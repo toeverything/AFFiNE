@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "source_package": "packages/frontend/core/src/components/affine/empty/assets",
+  "bundled_files": [
+    {
+      "path": "illustrations/collection-detail.dark.png",
+      "bytes": 25398,
+      "sha256": "1426e1ba9f946bad24d1ef86bcdadb9330098350507f017da0643bca62670eb1",
+      "width": 600,
+      "height": 440
+    },
+    {
+      "path": "illustrations/collection-detail.light.png",
+      "bytes": 28238,
+      "sha256": "9ca257933eba13a287aee03d760fe1616dea562cf426ea972cf687538dbb33ca",
+      "width": 600,
+      "height": 440
+    },
+    {
+      "path": "illustrations/collection-list.dark.png",
+      "bytes": 17739,
+      "sha256": "7dcd95775a6ce2be82589b934dbf4ba94af7574a4843c5be147d8525dc52fffc",
+      "width": 600,
+      "height": 441
+    },
+    {
+      "path": "illustrations/collection-list.light.png",
+      "bytes": 17031,
+      "sha256": "6ff011c8ede61f23fa2835fbdc0fe6c09c4f72f3178a8a71b66025ab294c8a46",
+      "width": 600,
+      "height": 441
+    },
+    {
+      "path": "illustrations/denied.dark.png",
+      "bytes": 20196,
+      "sha256": "089f56816ac078d72b65de30a188a1396002becf09b388b9a4ec12c2a1e063cb",
+      "width": 600,
+      "height": 441
+    },
+    {
+      "path": "illustrations/denied.light.png",
+      "bytes": 20197,
+      "sha256": "feccc90bc4411282e164cf36c9b1c91d4e47c79c0ff83a2f74b352be3e21c1fe",
+      "width": 600,
+      "height": 441
+    },
+    {
+      "path": "illustrations/docs.dark.png",
+      "bytes": 26111,
+      "sha256": "777864e39071b0a74f8394ad58b2f567417e951e53ff58b394afd867d06c9108",
+      "width": 600,
+      "height": 441
+    },
+    {
+      "path": "illustrations/docs.light.png",
+      "bytes": 29764,
+      "sha256": "20a28ef036b78200cc79552877f03d7786553dce05c48832c569840552f5296d",
+      "width": 600,
+      "height": 441
+    },
+    {
+      "path": "illustrations/tag-list.dark.png",
+      "bytes": 20204,
+      "sha256": "7ba4bd9c241ade9c6055194a5455708d868f4d02ad1e54bec9c12b115e5d8e75",
+      "width": 600,
+      "height": 441
+    },
+    {
+      "path": "illustrations/tag-list.light.png",
+      "bytes": 21220,
+      "sha256": "867f69922a769df69d9aafadf2f60d81c4133aa869c39a4a3c4c3ee81da15859",
+      "width": 600,
+      "height": 441
+    }
+  ]
+}
