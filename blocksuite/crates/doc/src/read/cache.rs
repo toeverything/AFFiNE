@@ -1,0 +1,2532 @@
+//! Incremental per-block leaf read cache for [`PageDocSession::read_page_snapshot`].
+//!
+//! Leaf block data decoded from `y-octo` is cached per block ID. When the assembled
+//! [`PageSnapshot`] is exclusively owned (`Arc::strong_count == 1`) and topology is
+//! unchanged, dirty leaves are patched in place in `O(depth)` while preserving
+//! cross-block invariants (numbered list indices and database rows). Otherwise,
+//! full tree assembly runs across the live cached leaves.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
+
+use serde_json::Value as JsonValue;
+use y_octo::{Any, PathSegment, SessionCommit, SessionReadValue, TypeIdentity, TypeTarget};
+
+use crate::{
+    DocError, DocResult,
+    session::{PageDocSession, SelectionSnapshot},
+};
+
+use super::{
+    BlockContent, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, RawBlock, RichText, SnapshotReadMode,
+    SnapshotReader, SurfaceElement, any_as_f64,
+    cache_assemble::{
+        CachedLeafBlock, CachedSurfaceElements, NodePath, SurfaceElementDirtyPatch,
+        assemble_searchable_snapshot, assemble_snapshot, assign_numbered_indices,
+        patch_surface_leaf, try_patch_assembled,
+    },
+};
+
+type SearchableProjector = fn(&PageDocSession, &mut SnapshotReadCache) -> DocResult<PageSnapshot>;
+
+/// Per-session L2 leaf cache for [`PageDocSession::read_page_snapshot`].
+///
+/// Contains only owned `Send` data (never `Rc`) so [`PageDocSession`] remains `Send`.
+#[derive(Default)]
+pub(crate) struct SnapshotReadCache {
+    initialized: bool,
+    leaves: BTreeMap<String, CachedLeafBlock>,
+    dirty_blocks: BTreeSet<String>,
+    dirty_surface_elements: BTreeMap<String, SurfaceElementDirtyPatch>,
+    surface_ids: BTreeSet<String>,
+    evicted_topology: HashMap<String, (String, Vec<String>)>,
+    assembled: Option<Arc<PageSnapshot>>,
+    assembled_paths: HashMap<String, NodePath>,
+    assembled_dirty_blocks: BTreeSet<String>,
+    assembled_full_rebuild: bool,
+    searchable_projector: Option<SearchableProjector>,
+}
+
+impl SnapshotReadCache {
+    pub(crate) fn is_initialized(&self) -> bool {
+        self.initialized
+    }
+
+    pub(super) fn searchable_projector(&self) -> Option<SearchableProjector> {
+        self.searchable_projector
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.initialized = false;
+        self.leaves.clear();
+        self.dirty_blocks.clear();
+        self.dirty_surface_elements.clear();
+        self.surface_ids.clear();
+        self.evicted_topology.clear();
+        self.assembled = None;
+        self.assembled_paths.clear();
+        self.assembled_dirty_blocks.clear();
+        self.assembled_full_rebuild = false;
+        self.searchable_projector = None;
+    }
+
+    pub(crate) fn mark_dirty(&mut self, block_id: &str) {
+        if !self.initialized {
+            return;
+        }
+        if let Some(old_leaf) = self.leaves.remove(block_id) {
+            self.evicted_topology
+                .entry(block_id.to_owned())
+                .or_insert((old_leaf.flavour, old_leaf.children));
+        } else if !self.dirty_blocks.contains(block_id) {
+            self.assembled_full_rebuild = true;
+        }
+        self.surface_ids.remove(block_id);
+        self.dirty_surface_elements.remove(block_id);
+        if !self.dirty_blocks.contains(block_id) {
+            self.dirty_blocks.insert(block_id.to_owned());
+        }
+        if !self.assembled_dirty_blocks.contains(block_id) {
+            self.assembled_dirty_blocks.insert(block_id.to_owned());
+        }
+    }
+
+    fn mark_surface_dirty(&mut self, sid: &str, el_ids: &[String], membership_changed: bool) {
+        if self.dirty_blocks.contains(sid)
+            || !self.leaves.get(sid).is_some_and(|l| l.surface.is_some())
+        {
+            return self.mark_dirty(sid);
+        }
+        let patch = self
+            .dirty_surface_elements
+            .entry(sid.to_owned())
+            .or_default();
+        patch.membership_changed |= membership_changed;
+        patch.dirty_ids.extend(el_ids.iter().cloned());
+        if !self.assembled_dirty_blocks.contains(sid) {
+            self.assembled_dirty_blocks.insert(sid.to_owned());
+        }
+    }
+
+    /// Evict blocks or surface elements touched by `commits`. Fails closed (full clear) on
+    /// any non-`blocks` root, missing path, indexed root segment, or empty change summary.
+    pub(crate) fn invalidate_commits(&mut self, commits: &[SessionCommit<SelectionSnapshot>]) {
+        if !self.initialized {
+            return;
+        }
+        for commit in commits {
+            if commit.changed.is_empty() {
+                return self.clear();
+            }
+            for change in &commit.changed {
+                let Some(path) = change.path.as_ref().filter(|p| p.root == "blocks") else {
+                    return self.clear();
+                };
+                use PathSegment::{Index, Key};
+                match path.segments.as_slice() {
+                    [] if change.keys.is_empty() => return self.clear(),
+                    [] => change.keys.iter().for_each(|id| self.mark_dirty(id)),
+                    [Index(_), ..] => return self.clear(),
+                    [Key(sid), Key(pe), Key(val), Key(el_id), ..]
+                        if pe == "prop:elements" && val == "value" =>
+                    {
+                        // Depth >= 4: mark the element dirty even when `keys` is empty (Y.Text)
+                        // or a deeper segment is `Index` (nested Y.Array).
+                        self.mark_surface_dirty(sid, std::slice::from_ref(el_id), false);
+                    }
+                    [Key(sid), Key(pe), Key(val)]
+                        if pe == "prop:elements" && val == "value" && !change.keys.is_empty() =>
+                    {
+                        self.mark_surface_dirty(sid, &change.keys, true);
+                    }
+                    [Key(block_id), ..] => self.mark_dirty(block_id),
+                }
+            }
+        }
+    }
+
+    fn store_leaf(&mut self, block_id: String, leaf: CachedLeafBlock) {
+        if leaf.flavour == "affine:surface" {
+            self.surface_ids.insert(block_id.clone());
+        } else {
+            self.surface_ids.remove(&block_id);
+        }
+        self.leaves.insert(block_id, leaf);
+    }
+}
+
+impl PageDocSession {
+    /// Read the whole `blocks` tree into a shared [`PageSnapshot`], reusing or patching the
+    /// cached assembled snapshot when possible.
+    pub fn read_page_snapshot_arc(&self) -> DocResult<Arc<PageSnapshot>> {
+        // Bypass cache while a transaction is open because uncommitted edits have not
+        // yet passed through `record_revision`.
+        if self.tx_depth() > 0 {
+            return self.read_page_snapshot_uncached().map(Arc::new);
+        }
+        let mut cache = self.snapshot_cache_mut();
+        self.ensure_assembled_snapshot(&mut cache).map(Arc::clone)
+    }
+
+    /// Read the whole `blocks` tree into a typed, ordered [`PageSnapshot`].
+    pub fn read_page_snapshot(&self) -> DocResult<PageSnapshot> {
+        if self.tx_depth() > 0 {
+            return self.read_page_snapshot_uncached();
+        }
+        let mut cache = self.snapshot_cache_mut();
+        self.ensure_assembled_snapshot(&mut cache)
+            .map(|snap| (**snap).clone())
+    }
+
+    /// Read the plain title of the lexicographically first `affine:page` block.
+    /// Uses [`SnapshotReadCache`] in `O(1)` when already warm outside a transaction,
+    /// and reads directly from `y-octo` without populating the cache when cold.
+    pub fn read_page_title(&self) -> DocResult<Option<String>> {
+        if self.tx_depth() == 0 {
+            let mut cache = self.snapshot_cache_mut();
+            if cache.is_initialized() {
+                if let Err(err) = self.refresh_snapshot_cache(&mut cache) {
+                    cache.clear();
+                    return Err(err);
+                }
+                return Ok(cache.leaves.values().find_map(|leaf| {
+                    if leaf.flavour == "affine:page"
+                        && let BlockContent::Page { title } = &leaf.content
+                    {
+                        Some(title.plain.clone())
+                    } else {
+                        None
+                    }
+                }));
+            }
+        }
+        let mut blocks: Vec<_> = self
+            .inner()
+            .read_map(self.blocks_target())?
+            .into_iter()
+            .filter_map(|(id, v)| match v {
+                SessionReadValue::Map(ident) => Some((id, ident)),
+                _ => None,
+            })
+            .collect();
+        blocks.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let reader = snapshot_reader(self);
+        for (_, ident) in &blocks {
+            let target = TypeTarget::Identity(ident.clone());
+            let flavour = self.inner().get_map_value(&target, "sys:flavour")?;
+            if matches!(flavour, Some(SessionReadValue::Any(Any::String(s))) if s == "affine:page")
+            {
+                let title_val = self.inner().get_map_value(&target, "prop:title")?;
+                let title =
+                    reader.rich_text_with_mode(title_val.as_ref(), SnapshotReadMode::Searchable)?;
+                return Ok(Some(title.plain));
+            }
+        }
+        Ok(None)
+    }
+
+    fn ensure_assembled_snapshot<'a>(
+        &self,
+        cache: &'a mut SnapshotReadCache,
+    ) -> DocResult<&'a Arc<PageSnapshot>> {
+        if let Err(err) = self.refresh_snapshot_cache(cache) {
+            cache.clear();
+            return Err(err);
+        }
+        cache.searchable_projector = Some(refresh_and_assemble_searchable);
+        let registration = self.surface_ref_registration();
+        let needs_rebuild = if let Some(prev) = cache.assembled.as_mut()
+            && Arc::ptr_eq(&prev.surface_ref_registration, &registration)
+        {
+            if !cache.assembled_full_rebuild && cache.assembled_dirty_blocks.is_empty() {
+                false
+            } else if !cache.assembled_full_rebuild
+                && let Some(snap) = Arc::get_mut(prev)
+                && try_patch_assembled(
+                    snap,
+                    &cache.leaves,
+                    &cache.assembled_paths,
+                    &cache.assembled_dirty_blocks,
+                )
+            {
+                cache.assembled_dirty_blocks.clear();
+                false
+            } else {
+                true
+            }
+        } else {
+            true
+        };
+        if needs_rebuild {
+            let rebuild_paths = cache.assembled_full_rebuild
+                || cache.assembled.is_none()
+                || cache.assembled_paths.is_empty();
+            let snap = if rebuild_paths {
+                assemble_snapshot(
+                    self,
+                    &cache.leaves,
+                    registration,
+                    Some(&mut cache.assembled_paths),
+                )
+            } else {
+                assemble_snapshot(self, &cache.leaves, registration, None)
+            };
+            cache.assembled = Some(Arc::new(snap));
+            cache.assembled_dirty_blocks.clear();
+            cache.assembled_full_rebuild = false;
+        }
+        cache
+            .assembled
+            .as_ref()
+            .ok_or_else(|| DocError::InvalidState("assembled snapshot missing".into()))
+    }
+
+    fn refresh_snapshot_cache(&self, cache: &mut SnapshotReadCache) -> DocResult {
+        if !cache.initialized {
+            cache.clear();
+            for (id, value) in self.inner().read_map(self.blocks_target())? {
+                if let SessionReadValue::Map(ident) = value {
+                    let leaf = decode_leaf_block(self, &id, ident)?;
+                    cache.store_leaf(id, leaf);
+                }
+            }
+            cache.initialized = true;
+            cache.assembled_full_rebuild = true;
+            return Ok(());
+        }
+        for (sid, patch) in std::mem::take(&mut cache.dirty_surface_elements) {
+            let patched = cache.dirty_blocks.contains(&sid)
+                || cache
+                    .leaves
+                    .get_mut(&sid)
+                    .map(|l| patch_surface_leaf(self, &sid, l, &patch))
+                    .transpose()?
+                    .unwrap_or(false);
+            if !patched {
+                cache.mark_dirty(&sid);
+            }
+        }
+        // Re-decode any surface block whose canvas tie-break order changed out of band.
+        let drifted: Vec<String> = cache
+            .surface_ids
+            .iter()
+            .filter(|sid| {
+                cache
+                    .leaves
+                    .get(*sid)
+                    .and_then(|l| l.surface.as_ref())
+                    .is_some_and(|s| !self.surface_element_order_matches(sid, &s.order))
+            })
+            .cloned()
+            .collect();
+        drifted.iter().for_each(|sid| cache.mark_dirty(sid));
+        let mut evicted = std::mem::take(&mut cache.evicted_topology);
+        for id in std::mem::take(&mut cache.dirty_blocks) {
+            let old_topology = evicted.remove(&id);
+            if let Some(SessionReadValue::Map(ident)) =
+                self.inner().get_map_value(self.blocks_target(), &id)?
+            {
+                let leaf = decode_leaf_block(self, &id, ident)?;
+                let topology_unchanged = old_topology.as_ref().is_some_and(|(old_f, old_c)| {
+                    *old_f == leaf.flavour && *old_c == leaf.children
+                });
+                if !topology_unchanged {
+                    cache.assembled_full_rebuild = true;
+                }
+                cache.store_leaf(id, leaf);
+            } else {
+                cache.assembled_full_rebuild = true;
+                cache.leaves.remove(&id);
+                cache.surface_ids.remove(&id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Cold full-document read bypassing [`SnapshotReadCache`].
+    pub(crate) fn read_page_snapshot_uncached(&self) -> DocResult<PageSnapshot> {
+        let mut reader = snapshot_reader(self);
+        reader.load()?;
+        let root_id = reader
+            .raw
+            .iter()
+            .find(|(_, b)| b.flavour == "affine:page")
+            .map(|(id, _)| id.clone());
+        let root = root_id
+            .map(|id| reader.build(&id, 0))
+            .transpose()?
+            .flatten();
+
+        // Detached subtrees start at unvisited blocks nobody else references; whatever is
+        // still unvisited afterwards sits on a reference cycle and is cut at its lowest id.
+        let referenced: BTreeSet<String> = reader
+            .raw
+            .values()
+            .flat_map(|b| b.children.iter().cloned())
+            .collect();
+        let ids: Vec<String> = reader.raw.keys().cloned().collect();
+        let mut detached = Vec::new();
+        for id in ids
+            .iter()
+            .filter(|id| !referenced.contains(*id))
+            .chain(&ids)
+        {
+            if let Some(node) = reader.build(id, 0)? {
+                detached.push(node);
+            }
+        }
+        Ok(PageSnapshot {
+            doc_id: self.guid().to_string(),
+            root,
+            detached,
+            surface_ref_registration: self.surface_ref_registration(),
+        })
+    }
+}
+
+impl SnapshotReader<'_> {
+    pub(super) fn load(&mut self) -> DocResult {
+        for (block_id, value) in self.page.inner().read_map(self.page.blocks_target())? {
+            let SessionReadValue::Map(identity) = value else {
+                continue;
+            };
+            let raw = read_raw_block(self.page, identity)?;
+            self.raw.insert(block_id, raw);
+        }
+        Ok(())
+    }
+
+    pub(super) fn build(&mut self, id: &str, depth: usize) -> DocResult<Option<BlockNode>> {
+        if depth > MAX_BLOCK_DEPTH || !self.raw.contains_key(id) || !self.visited.insert(id.into())
+        {
+            return Ok(None);
+        }
+        let Some(child_ids) = self.raw.get(id).map(|b| b.children.clone()) else {
+            return Ok(None);
+        };
+        let mut children = Vec::with_capacity(child_ids.len());
+        for child_id in &child_ids {
+            if let Some(child) = self.build(child_id, depth + 1)? {
+                children.push(child);
+            }
+        }
+        assign_numbered_indices(&mut children);
+
+        let Some(block) = self.raw.get(id) else {
+            return Ok(None);
+        };
+        let mut props = BTreeMap::new();
+        for (key, value) in &block.entries {
+            if key.starts_with("prop:") {
+                props.insert(key.clone(), self.page.export_y_value(value)?);
+            }
+        }
+        let mut content = self.read_content(id, block, &props, &children)?;
+        super::mindmap_conflicts::project_mindmap_owners(&mut content);
+        Ok(Some(BlockNode {
+            id: id.to_string(),
+            flavour: block.flavour.clone(),
+            version: block.version,
+            content,
+            props,
+            children,
+        }))
+    }
+
+    pub(super) fn surface_elements(
+        &self,
+        surface_id: &str,
+        value: Option<&SessionReadValue>,
+        normalized: Option<&JsonValue>,
+    ) -> DocResult<Vec<SurfaceElement>> {
+        let session = self.page.inner();
+        let (Some(SessionReadValue::Map(elements)), Some(raw)) =
+            (value, normalized.and_then(|v| v.get("value")?.as_object()))
+        else {
+            return Ok(vec![]);
+        };
+        let Some(SessionReadValue::Map(value)) =
+            session.get_map_value(&TypeTarget::Identity(elements.clone()), "value")?
+        else {
+            return Ok(vec![]);
+        };
+        let map_entries = session.read_map(&TypeTarget::Identity(value))?;
+        let ordered_ids = self
+            .page
+            .refresh_surface_element_order(surface_id, &map_entries);
+        let mut by_id: BTreeMap<String, SessionReadValue> = map_entries.into_iter().collect();
+        let mut elements = Vec::with_capacity(ordered_ids.len());
+        for id in &ordered_ids {
+            let Some(val) = by_id.remove(id) else {
+                continue;
+            };
+            let properties = raw.get(id).unwrap_or(&JsonValue::Null);
+            let (props, text) = if let SessionReadValue::Map(identity) = val {
+                let key = if properties["type"] == "group" {
+                    "title"
+                } else {
+                    "text"
+                };
+                let field = session.get_map_value(&TypeTarget::Identity(identity), key)?;
+                (properties.clone(), self.rich_text(field.as_ref())?)
+            } else {
+                (
+                    serde_json::json!({ "value": properties }),
+                    RichText::default(),
+                )
+            };
+            elements.push(SurfaceElement::from_properties(id.clone(), props, text));
+        }
+        elements.sort_by(|a, b| a.index.cmp(&b.index));
+        Ok(elements)
+    }
+}
+
+fn refresh_and_assemble_searchable(
+    page: &PageDocSession,
+    cache: &mut SnapshotReadCache,
+) -> DocResult<PageSnapshot> {
+    if let Err(err) = page.refresh_snapshot_cache(cache) {
+        cache.clear();
+        return Err(err);
+    }
+    Ok(assemble_searchable_snapshot(page, &cache.leaves))
+}
+
+pub(super) fn snapshot_reader(page: &PageDocSession) -> SnapshotReader<'_> {
+    SnapshotReader {
+        page,
+        raw: BTreeMap::new(),
+        visited: BTreeSet::new(),
+    }
+}
+
+fn read_raw_block(page: &PageDocSession, identity: TypeIdentity) -> DocResult<RawBlock> {
+    let session = page.inner();
+    let mut flavour = String::new();
+    let mut version = None;
+    let mut children = Vec::new();
+    let mut entries = BTreeMap::new();
+    for (key, value) in session.read_map(&TypeTarget::Identity(identity))? {
+        match (key.as_str(), value) {
+            ("sys:flavour", SessionReadValue::Any(Any::String(s))) => flavour = s,
+            ("sys:version", SessionReadValue::Any(any)) => {
+                version = any_as_f64(&any).map(|v| v as i64);
+            }
+            ("sys:children", SessionReadValue::Array(array)) => {
+                for item in session.read_array(&TypeTarget::Identity(array))? {
+                    if let SessionReadValue::Any(Any::String(child)) = item {
+                        children.push(child);
+                    }
+                }
+            }
+            (_, value) => {
+                entries.insert(key, value);
+            }
+        }
+    }
+    Ok(RawBlock {
+        flavour,
+        version,
+        children,
+        entries,
+    })
+}
+
+fn decode_leaf_block(
+    page: &PageDocSession,
+    block_id: &str,
+    identity: TypeIdentity,
+) -> DocResult<CachedLeafBlock> {
+    let raw = read_raw_block(page, identity)?;
+    let sys_created_at = raw.entries.get("sys:createdAt").and_then(|v| match v {
+        SessionReadValue::Any(any) => any_as_f64(any).map(|n| n as i64),
+        _ => None,
+    });
+    let is_surface = raw.flavour == "affine:surface";
+    let mut props = BTreeMap::new();
+    for (key, value) in &raw.entries {
+        if key.starts_with("prop:")
+            && !super::rich_blocks::skip_prop_export(&raw.flavour, key, value)
+        {
+            props.insert(key.clone(), page.export_y_value(value)?);
+        }
+    }
+    let (content, surface) = if is_surface {
+        decode_surface_prop_elements(page, block_id, raw.entries.get("prop:elements"), &mut props)?
+    } else {
+        (
+            snapshot_reader(page).decode_leaf_content(block_id, &raw, &mut props)?,
+            None,
+        )
+    };
+    Ok(CachedLeafBlock {
+        flavour: raw.flavour,
+        version: raw.version,
+        children: raw.children,
+        sys_created_at,
+        props,
+        content,
+        surface,
+    })
+}
+
+fn decode_surface_prop_elements(
+    page: &PageDocSession,
+    block_id: &str,
+    value: Option<&SessionReadValue>,
+    props: &mut BTreeMap<String, JsonValue>,
+) -> DocResult<(BlockContent, Option<CachedSurfaceElements>)> {
+    let (mut elements, mut surface) = (Vec::new(), None);
+    if let Some(SessionReadValue::Map(outer_id)) = value {
+        let session = page.inner();
+        let outer = session.read_map(&TypeTarget::Identity(outer_id.clone()))?;
+        let mut outer_json = serde_json::Map::with_capacity(outer.len());
+        let reader = snapshot_reader(page);
+        for (k, v) in outer {
+            if k == "value"
+                && let SessionReadValue::Map(value_map_id) = v
+            {
+                let entries = session.read_map(&TypeTarget::Identity(value_map_id.clone()))?;
+                let order = page.refresh_surface_element_order(block_id, &entries);
+                let mut by_id: HashMap<_, _> = entries.into_iter().collect();
+                let mut val_json = serde_json::Map::with_capacity(order.len());
+                elements = Vec::with_capacity(order.len());
+                for id in &order {
+                    if let Some(el_val) = by_id.remove(id) {
+                        let (el_json, el) = decode_surface_element(&reader, id, &el_val)?;
+                        val_json.insert(id.clone(), el_json);
+                        elements.push(el);
+                    }
+                }
+                elements.sort_by(|a, b| a.index.cmp(&b.index));
+                outer_json.insert(k, JsonValue::Object(val_json));
+                surface = Some(CachedSurfaceElements {
+                    value_map_id,
+                    order,
+                });
+            } else {
+                outer_json.insert(k, page.export_y_value(&v)?);
+            }
+        }
+        props.insert("prop:elements".to_owned(), JsonValue::Object(outer_json));
+    } else if let Some(other) = value {
+        props.insert("prop:elements".to_owned(), page.export_y_value(other)?);
+    }
+    let content = BlockContent::Surface {
+        element_count: elements.len(),
+        elements,
+    };
+    Ok((content, surface))
+}
+
+pub(super) fn decode_surface_element(
+    reader: &SnapshotReader<'_>,
+    id: &str,
+    value: &SessionReadValue,
+) -> DocResult<(JsonValue, SurfaceElement)> {
+    let page = reader.page;
+    let SessionReadValue::Map(identity) = value else {
+        let el_json = page.export_y_value(value)?;
+        let wrapped = serde_json::json!({ "value": el_json.clone() });
+        let el = SurfaceElement::from_properties(id.to_owned(), wrapped, RichText::default());
+        return Ok((el_json, el));
+    };
+    let entries = page
+        .inner()
+        .read_map(&TypeTarget::Identity(identity.clone()))?;
+    let mut map = serde_json::Map::with_capacity(entries.len());
+    let (mut text_field, mut title_field) = (None, None);
+    for (k, v) in entries {
+        match k.as_str() {
+            "text" => {
+                text_field = Some(v);
+                map.insert(k, JsonValue::Null);
+            }
+            "title" => {
+                title_field = Some(v);
+                map.insert(k, JsonValue::Null);
+            }
+            _ => {
+                map.insert(k, page.export_y_value(&v)?);
+            }
+        }
+    }
+    let is_group = map.get("type").and_then(JsonValue::as_str) == Some("group");
+    let (primary_key, primary, secondary_key, secondary) = if is_group {
+        ("title", title_field, "text", text_field)
+    } else {
+        ("text", text_field, "title", title_field)
+    };
+    if let Some(v) = secondary {
+        map.insert(secondary_key.to_owned(), page.export_y_value(&v)?);
+    }
+    let text = match primary {
+        Some(SessionReadValue::Text(text_id)) => {
+            let (rich, json) = reader.read_y_text_with_json(&text_id)?;
+            map.insert(primary_key.to_owned(), json);
+            rich
+        }
+        Some(v) => {
+            map.insert(primary_key.to_owned(), page.export_y_value(&v)?);
+            reader.rich_text(Some(&v))?
+        }
+        None => RichText::default(),
+    };
+    let el_json = JsonValue::Object(map);
+    let el = SurfaceElement::from_properties(id.to_owned(), el_json.clone(), text);
+    Ok((el_json, el))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use y_octo::{
+        Any, SessionChangedType, SessionCommit, SessionOriginKind, SessionTxOrigin, SessionValue,
+        TextAttributes, TypeIdentity, TypePath, TypeTarget,
+    };
+
+    use super::*;
+    use crate::{
+        DocResult,
+        schema::{
+            BlockSpec, ConnectorEndpointSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec,
+            DatabaseViewSpec, ListType, ParagraphType, SurfaceElementSpec,
+        },
+        session::PageDocSession,
+    };
+
+    fn assert_matches_uncached(page: &PageDocSession, step: &str) -> DocResult<PageSnapshot> {
+        let cached_first = page.read_page_snapshot()?;
+        let cached_second = page.read_page_snapshot()?;
+        let uncached = page.read_page_snapshot_uncached()?;
+        assert_eq!(
+            cached_first, uncached,
+            "first cached read mismatch at {step}"
+        );
+        assert_eq!(
+            cached_second, uncached,
+            "second cached read mismatch at {step}"
+        );
+        Ok(cached_first)
+    }
+
+    fn seed_rich_page(client_id: u64) -> DocResult<PageDocSession> {
+        let mut page = PageDocSession::new("doc:cache-parity", client_id)?;
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Cache Parity".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        page.add_block(
+            "note",
+            BlockSpec::Note {
+                xywh: Some("[0,0,800,600]".into()),
+            },
+            Some("root"),
+            None,
+            2,
+        )?;
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, 3)?;
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "First paragraph".into(),
+            },
+            Some("note"),
+            None,
+            4,
+        )?;
+        page.add_block(
+            "l1",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "Item one".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+            None,
+            5,
+        )?;
+        page.add_block(
+            "l2",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "Item two".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+            None,
+            6,
+        )?;
+        page.add_block(
+            "l3",
+            BlockSpec::List {
+                list_type: ListType::Numbered,
+                text: "Item three".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+            None,
+            7,
+        )?;
+        let mut cells = BTreeMap::new();
+        cells.insert(
+            "r1".to_string(),
+            BTreeMap::from([
+                (
+                    "col-status".to_string(),
+                    DatabaseCellSpec::Text("opt-a".into()),
+                ),
+                (
+                    "col-note".to_string(),
+                    DatabaseCellSpec::RichText("cell 1".into()),
+                ),
+            ]),
+        );
+        page.add_block(
+            "db",
+            BlockSpec::Database(DatabaseSpec {
+                title: "Tasks".into(),
+                columns: vec![
+                    DatabaseColumnSpec {
+                        id: "title".into(),
+                        column_type: "title".into(),
+                        name: "Title".into(),
+                        data: json!({}),
+                    },
+                    DatabaseColumnSpec {
+                        id: "col-status".into(),
+                        column_type: "select".into(),
+                        name: "Status".into(),
+                        data: json!({"options": [{"id": "opt-a", "value": "A", "color": "gray"}]}),
+                    },
+                    DatabaseColumnSpec {
+                        id: "col-note".into(),
+                        column_type: "rich-text".into(),
+                        name: "Note".into(),
+                        data: json!({}),
+                    },
+                ],
+                views: vec![DatabaseViewSpec {
+                    id: "v1".into(),
+                    name: "Table".into(),
+                    mode: "table".into(),
+                    raw: json!({"columns": [{"id": "title", "width": 200}]}),
+                }],
+                cells,
+            }),
+            Some("note"),
+            None,
+            8,
+        )?;
+        page.add_block(
+            "r1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Row one".into(),
+            },
+            Some("db"),
+            None,
+            9,
+        )?;
+        page.add_block(
+            "r2",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Row two".into(),
+            },
+            Some("db"),
+            None,
+            10,
+        )?;
+        page.add_surface_element(
+            "surface",
+            "s1",
+            "a0",
+            SurfaceElementSpec::Shape {
+                shape_type: "rect".into(),
+                xywh: "[0,0,120,60]".into(),
+                seed: 1,
+                filled: true,
+                text: Some("Box A".into()),
+            },
+            11,
+        )?;
+        page.add_surface_element(
+            "surface",
+            "c1",
+            "a1",
+            SurfaceElementSpec::Connector {
+                source: ConnectorEndpointSpec::element("s1", None),
+                target: ConnectorEndpointSpec::point(200.0, 50.0),
+                mode: 1,
+                seed: 2,
+                text: Some("Link".into()),
+                label_xywh: None,
+            },
+            12,
+        )?;
+        Ok(page)
+    }
+
+    #[test]
+    fn page_doc_session_remains_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<PageDocSession>();
+    }
+
+    #[test]
+    fn cached_snapshot_matches_uncached_across_full_edit_lifecycle() -> DocResult {
+        let mut page = seed_rich_page(10)?;
+        let mut peer = PageDocSession::new("doc:cache-parity", 20)?;
+        peer.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        assert_matches_uncached(&page, "initial seed")?;
+        assert_matches_uncached(&peer, "initial peer seed")?;
+
+        // 1. Paragraph typing, formatting, undo, redo (verify exact single-block eviction).
+        page.stop_capturing()?;
+        page.insert_text("p1", "prop:text", 5, " edited", 1000)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.is_initialized());
+            assert!(!cache.leaves.contains_key("p1"));
+            assert!(cache.leaves.contains_key("db"));
+            assert!(cache.leaves.contains_key("surface"));
+            assert!(cache.dirty_blocks.contains("p1"));
+            assert_eq!(cache.dirty_blocks.len(), 1);
+        }
+        assert_matches_uncached(&page, "paragraph insert")?;
+        page.stop_capturing()?;
+        let mut bold = TextAttributes::new();
+        bold.insert("bold".into(), Any::True);
+        page.format_text("p1", "prop:text", 0, 5, bold, 2000)?;
+        assert_matches_uncached(&page, "paragraph format")?;
+        assert!(page.undo()?.is_some());
+        assert_matches_uncached(&page, "undo format")?;
+        assert!(page.redo()?.is_some());
+        assert_matches_uncached(&page, "redo format")?;
+
+        // 2. Numbered list insertion, deletion, type toggle, explicit prop:order restart.
+        page.stop_capturing()?;
+        page.set_block_prop(
+            "l2",
+            "prop:type",
+            SessionValue::Any(Any::String("bulleted".into())),
+            3000,
+        )?;
+        assert_matches_uncached(&page, "list toggle to bulleted")?;
+        page.set_block_prop(
+            "l2",
+            "prop:type",
+            SessionValue::Any(Any::String("numbered".into())),
+            3100,
+        )?;
+        page.set_block_prop("l2", "prop:order", SessionValue::Any(Any::Integer(7)), 3200)?;
+        assert_matches_uncached(&page, "numbered list order restart")?;
+        page.delete_block_subtree("note", "l1", 3300)?;
+        assert_matches_uncached(&page, "delete numbered item")?;
+
+        // 3. Database child row title edit (db leaf stays cached, rows still refresh) & cell edit.
+        page.stop_capturing()?;
+        page.insert_text("r1", "prop:text", 7, " updated", 4000)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.leaves.contains_key("db"));
+            assert!(!cache.leaves.contains_key("r1"));
+        }
+        let snap_after_row = assert_matches_uncached(&page, "database child row title edit")?;
+        let BlockContent::Database(db) = &snap_after_row.block("db").unwrap().content else {
+            panic!("expected database");
+        };
+        assert_eq!(db.rows[0].title.plain, "Row one updated");
+
+        // Database child sys:createdAt fallback via inner_mut().
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("r2")),
+            "sys:createdAt".into(),
+            SessionValue::Any(Any::Integer(1_700_000_000)),
+        )?;
+        let snap_created = assert_matches_uncached(&page, "inner_mut sys:createdAt")?;
+        let BlockContent::Database(db_created) = &snap_created.block("db").unwrap().content else {
+            panic!("expected database");
+        };
+        assert_eq!(db_created.rows[1].created_at, Some(1_700_000_000));
+
+        // Database cell edit + row reorder + reparenting.
+        page.set_database_cell_value(
+            "db",
+            "r1",
+            "col-status",
+            DatabaseCellSpec::Text("opt-b".into()),
+            4500,
+        )?;
+        assert_matches_uncached(&page, "database cell edit")?;
+        page.reorder_child("db", "r2", 0, 4600)?;
+        assert_matches_uncached(&page, "database row reorder")?;
+        page.reparent_block("r2", "db", "note", 0, 4700)?;
+        assert_matches_uncached(&page, "reparent row out of database")?;
+
+        // 4. Surface element mutation, z-order change, group registration, equal-index remote sync.
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "index",
+            SessionValue::Any(Any::String("z9".into())),
+            5000,
+        )?;
+        assert_matches_uncached(&page, "surface z-order change")?;
+        page.add_surface_element(
+            "surface",
+            "g1",
+            "a2",
+            SurfaceElementSpec::Group {
+                seed: 3,
+                title: "Group 1".into(),
+                children: vec!["s1".into()],
+            },
+            5100,
+        )?;
+        assert_matches_uncached(&page, "surface group add")?;
+        page.splice_surface_element_text("surface", "s1", "text", 5, 0, "!", 5200)?;
+        assert_matches_uncached(&page, "surface label splice")?;
+
+        // Remote sync to peer (equal-index elements + accumulated updates + undo/redo).
+        page.add_surface_element(
+            "surface",
+            "z-eq",
+            "b0",
+            SurfaceElementSpec::Shape {
+                shape_type: "rect".into(),
+                xywh: "[10,10,40,40]".into(),
+                seed: 4,
+                filled: false,
+                text: None,
+            },
+            5300,
+        )?;
+        page.add_surface_element(
+            "surface",
+            "a-eq",
+            "b0",
+            SurfaceElementSpec::Shape {
+                shape_type: "rect".into(),
+                xywh: "[20,20,40,40]".into(),
+                seed: 5,
+                filled: false,
+                text: None,
+            },
+            5400,
+        )?;
+        assert_matches_uncached(&page, "surface equal-index local")?;
+
+        let diff = page.encode_diff_v1(&peer.encode_state_vector_v1()?)?;
+        peer.apply_remote_update_v1(&diff)?;
+        let peer_snap = assert_matches_uncached(&peer, "peer apply_remote_update_v1")?;
+        assert_eq!(peer_snap, page.read_page_snapshot()?);
+
+        // 5. Open transaction read (tx_depth > 0) must bypass cache without polluting it.
+        page.structural_edit(6000, |tx_page| {
+            tx_page.insert_text("p1", "prop:text", 0, "TX ", 6000)?;
+            let mid = tx_page.read_page_snapshot()?;
+            let mid_uncached = tx_page.read_page_snapshot_uncached()?;
+            assert_eq!(mid, mid_uncached);
+            Ok(())
+        })?;
+        assert_matches_uncached(&page, "post structural_edit with mid-tx read")?;
+
+        // 6. Outer inner_mut() transaction + undo/redo of surface & structural changes.
+        page.inner_mut().begin_tx(SessionTxOrigin::Tracked)?;
+        page.insert_text("p1", "prop:text", 0, "RAW ", 6100)?;
+        assert_matches_uncached(&page, "inside inner_mut tx")?;
+        page.inner_mut().commit_tx()?;
+        assert_matches_uncached(&page, "after inner_mut commit_tx")?;
+
+        assert!(page.undo()?.is_some());
+        assert_matches_uncached(&page, "final undo")?;
+        assert!(page.redo()?.is_some());
+        assert_matches_uncached(&page, "final redo")?;
+
+        // 7. Detached / cyclic blocks remain identical between cached and uncached paths.
+        page.add_block(
+            "orphan",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Detached".into(),
+            },
+            None,
+            None,
+            7000,
+        )?;
+        assert_matches_uncached(&page, "detached block")?;
+        Ok(())
+    }
+
+    #[test]
+    fn invalidate_commits_fails_closed_on_ambiguous_or_non_blocks_changes() -> DocResult {
+        let make_commit = |changed: Vec<SessionChangedType>| SessionCommit {
+            revision: 1,
+            update: Vec::new(),
+            is_local: true,
+            origin_kind: SessionOriginKind::LocalTransact,
+            changed,
+            subdocs_added: Vec::new(),
+            subdocs_removed: Vec::new(),
+            can_undo: false,
+            can_redo: false,
+            selection_meta: None,
+        };
+        let cases = [
+            ("empty changed", vec![]),
+            (
+                "missing path",
+                vec![SessionChangedType {
+                    identity: TypeIdentity::Root("blocks".into()),
+                    path: None,
+                    keys: vec!["p1".into()],
+                }],
+            ),
+            (
+                "non-blocks root",
+                vec![SessionChangedType {
+                    identity: TypeIdentity::Root("meta".into()),
+                    path: Some(TypePath::root("meta")),
+                    keys: vec!["title".into()],
+                }],
+            ),
+            (
+                "root empty keys",
+                vec![SessionChangedType {
+                    identity: TypeIdentity::Root("blocks".into()),
+                    path: Some(TypePath::root("blocks")),
+                    keys: vec![],
+                }],
+            ),
+            (
+                "indexed first segment",
+                vec![SessionChangedType {
+                    identity: TypeIdentity::Root("blocks".into()),
+                    path: Some(TypePath::root("blocks").index(0)),
+                    keys: vec![],
+                }],
+            ),
+        ];
+
+        for (label, changed) in cases {
+            let page = seed_rich_page(33)?;
+            page.read_page_snapshot()?;
+            let mut cache = page.snapshot_cache_mut();
+            assert!(cache.is_initialized(), "{label}: expected initialized");
+            cache.invalidate_commits(&[make_commit(changed)]);
+            assert!(
+                !cache.is_initialized() && cache.leaves.is_empty(),
+                "{label}: expected fail-closed full clear"
+            );
+        }
+
+        // Exact eviction for top-level keys and deep nested block paths (including nested Index).
+        let page = seed_rich_page(34)?;
+        page.read_page_snapshot()?;
+        {
+            let mut cache = page.snapshot_cache_mut();
+            cache.invalidate_commits(&[make_commit(vec![
+                SessionChangedType {
+                    identity: TypeIdentity::Root("blocks".into()),
+                    path: Some(TypePath::root("blocks")),
+                    keys: vec!["l1".into()],
+                },
+                SessionChangedType {
+                    identity: TypeIdentity::Root("blocks".into()),
+                    path: Some(
+                        TypePath::root("blocks")
+                            .key("db")
+                            .key("prop:columns")
+                            .index(0),
+                    ),
+                    keys: vec!["name".into()],
+                },
+            ])]);
+            assert!(cache.is_initialized());
+            assert!(!cache.leaves.contains_key("l1"));
+            assert!(!cache.leaves.contains_key("db"));
+            assert!(cache.leaves.contains_key("p1"));
+            assert!(cache.leaves.contains_key("surface"));
+            assert_eq!(
+                cache.dirty_blocks,
+                BTreeSet::from(["db".into(), "l1".into()])
+            );
+        }
+        assert_matches_uncached(&page, "after exact commit eviction")?;
+        Ok(())
+    }
+
+    #[test]
+    fn surface_element_incremental_patch_matches_cold_and_uncached_reads() -> DocResult {
+        let assert_cold_cache_parity =
+            |page: &PageDocSession, step: &str| -> DocResult<PageSnapshot> {
+                let snap = assert_matches_uncached(page, step)?;
+                *page.snapshot_cache_mut() = SnapshotReadCache::default();
+                let cold_snap = page.read_page_snapshot()?;
+                assert_eq!(snap, cold_snap, "cold SnapshotReadCache mismatch at {step}");
+                Ok(snap)
+            };
+        let assert_cold_parity = |page: &PageDocSession, step: &str| -> DocResult<PageSnapshot> {
+            let snap = assert_matches_uncached(page, step)?;
+            let mut cold = PageDocSession::new(page.guid(), page.client_id() + 100)?;
+            cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
+            let cold_snap = cold.read_page_snapshot()?;
+            assert_eq!(snap, cold_snap, "cold session mismatch at {step}");
+            Ok(snap)
+        };
+
+        let mut page = seed_rich_page(50)?;
+        let mut peer = PageDocSession::new("doc:cache-parity", 60)?;
+        peer.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        let initial = assert_cold_parity(&page, "initial cold load")?;
+        assert_eq!(
+            initial.block("surface").unwrap().props["prop:elements"]["type"],
+            json!("$blocksuite:internal:native$")
+        );
+        peer.read_page_snapshot()?;
+
+        // 1. Single-element field edit patches only that element without evicting surface.
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "xywh",
+            SessionValue::Any(Any::String("[50,60,140,80]".into())),
+            1000,
+        )?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            assert!(cache.leaves.contains_key("surface"));
+            let patch = cache.dirty_surface_elements.get("surface").unwrap();
+            assert_eq!(patch.dirty_ids, BTreeSet::from(["s1".to_string()]));
+            assert!(!patch.membership_changed);
+        }
+        assert_cold_parity(&page, "single element xywh edit")?;
+
+        // 2. Nested Y.Text edit (`change.keys == []`) stays element-granular (depth >= 4).
+        page.splice_surface_element_text("surface", "s1", "text", 5, 0, " typed", 1100)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            let patch = cache.dirty_surface_elements.get("surface").unwrap();
+            assert_eq!(patch.dirty_ids, BTreeSet::from(["s1".to_string()]));
+            assert!(!patch.membership_changed);
+        }
+        let after_text = assert_cold_parity(&page, "surface element Y.Text splice")?;
+        assert_eq!(
+            after_text.block("surface").unwrap().props["prop:elements"]["type"],
+            json!("$blocksuite:internal:native$")
+        );
+
+        // 3. Depth >= 4 nested Index stays element-granular. Depth == 3 empty keys fails closed.
+        let make_commit = |path: TypePath, keys: Vec<String>| SessionCommit {
+            revision: 1,
+            update: Vec::new(),
+            is_local: true,
+            origin_kind: SessionOriginKind::LocalTransact,
+            changed: vec![SessionChangedType {
+                identity: TypeIdentity::Root("blocks".into()),
+                path: Some(path),
+                keys,
+            }],
+            subdocs_added: Vec::new(),
+            subdocs_removed: Vec::new(),
+            can_undo: false,
+            can_redo: false,
+            selection_meta: None,
+        };
+        {
+            let mut cache = page.snapshot_cache_mut();
+            cache.invalidate_commits(&[make_commit(
+                TypePath::root("blocks")
+                    .key("surface")
+                    .key("prop:elements")
+                    .key("value")
+                    .key("s1")
+                    .key("points")
+                    .index(0),
+                vec![],
+            )]);
+            assert!(cache.dirty_blocks.is_empty());
+            assert_eq!(
+                cache.dirty_surface_elements["surface"].dirty_ids,
+                BTreeSet::from(["s1".to_string()])
+            );
+            cache.invalidate_commits(&[make_commit(
+                TypePath::root("blocks")
+                    .key("surface")
+                    .key("prop:elements")
+                    .key("value"),
+                vec![],
+            )]);
+            assert!(cache.dirty_blocks.contains("surface"));
+            assert!(!cache.dirty_surface_elements.contains_key("surface"));
+        }
+        assert_cold_parity(&page, "after depth-3 empty-keys fallback")?;
+
+        // 4. Add/remove elements and equal-index CRDT tie-break order (z-tie before a-tie).
+        for (id, idx, ts) in [("z-tie", "m0", 1200), ("a-tie", "m0", 1300)] {
+            page.add_surface_element(
+                "surface",
+                id,
+                idx,
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[0,0,40,40]".into(),
+                    seed: 7,
+                    filled: false,
+                    text: Some(id.into()),
+                },
+                ts,
+            )?;
+            {
+                let cache = page.snapshot_cache_mut();
+                assert!(cache.dirty_blocks.is_empty());
+                let patch = cache.dirty_surface_elements.get("surface").unwrap();
+                assert!(patch.membership_changed);
+                assert_eq!(patch.dirty_ids, BTreeSet::from([id.to_string()]));
+            }
+            assert_cold_parity(&page, &format!("add {id}"))?;
+        }
+        // Moving s1 onto the same index "m0" triggers resort using surface.order tie-break.
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "index",
+            SessionValue::Any(Any::String("m0".into())),
+            1400,
+        )?;
+        let tie_snap = assert_cold_parity(&page, "equal-index resort")?;
+        let BlockContent::Surface { elements, .. } = &tie_snap.block("surface").unwrap().content
+        else {
+            panic!("expected surface");
+        };
+        let tie_ids: Vec<&str> = elements
+            .iter()
+            .filter(|el| el.index == "m0")
+            .map(|el| el.id.as_str())
+            .collect();
+        assert_eq!(tie_ids, ["s1", "z-tie", "a-tie"]);
+
+        page.remove_surface_element("surface", "z-tie", 1500)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            assert!(cache.dirty_surface_elements["surface"].membership_changed);
+        }
+        assert_cold_parity(&page, "remove z-tie")?;
+
+        // 5. Preserve outer prop:elements keys (marker + custom metadata) across cold & patch.
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("surface").key("prop:elements")),
+            "$blocksuite:internal:native$".into(),
+            SessionValue::Any(Any::True),
+        )?;
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("surface").key("prop:elements")),
+            "customMeta".into(),
+            SessionValue::Any(Any::String("keep-me".into())),
+        )?;
+        let with_meta = assert_cold_parity(&page, "cold load with custom outer key")?;
+        assert_eq!(
+            with_meta.block("surface").unwrap().props["prop:elements"]["type"],
+            json!("$blocksuite:internal:native$")
+        );
+        assert_eq!(
+            with_meta.block("surface").unwrap().props["prop:elements"]["$blocksuite:internal:native$"],
+            json!(true)
+        );
+        assert_eq!(
+            with_meta.block("surface").unwrap().props["prop:elements"]["customMeta"],
+            json!("keep-me")
+        );
+        page.set_surface_element_field(
+            "surface",
+            "a-tie",
+            "xywh",
+            SessionValue::Any(Any::String("[12,34,56,78]".into())),
+            1600,
+        )?;
+        let after_meta_patch = assert_cold_parity(&page, "incremental patch keeps outer keys")?;
+        assert_eq!(
+            after_meta_patch.block("surface").unwrap().props["prop:elements"]["type"],
+            json!("$blocksuite:internal:native$")
+        );
+        assert_eq!(
+            after_meta_patch.block("surface").unwrap().props["prop:elements"]["customMeta"],
+            json!("keep-me")
+        );
+        assert_eq!(
+            after_meta_patch.block("surface").unwrap().props["prop:elements"]["$blocksuite:internal:native$"],
+            json!(true)
+        );
+
+        // 6. Same-transaction mixed edit (`prop:elements.value` + `sys:children`) clears patch.
+        page.structural_edit(1700, |tx| {
+            tx.set_surface_element_field(
+                "surface",
+                "a-tie",
+                "xywh",
+                SessionValue::Any(Any::String("[1,2,3,4]".into())),
+                1700,
+            )?;
+            tx.add_block(
+                "frame-mixed",
+                BlockSpec::Frame {
+                    title: "Mixed".into(),
+                    xywh: Some("[0,0,200,200]".into()),
+                    presentation_index: Some("a0".into()),
+                },
+                Some("surface"),
+                None,
+                1700,
+            )?;
+            Ok(())
+        })?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.contains("surface"));
+            assert!(!cache.dirty_surface_elements.contains_key("surface"));
+        }
+        assert_cold_parity(&page, "mixed transaction surface+children")?;
+
+        // 7. Remote field/text edits stay incremental. Membership changes clear the patch.
+        peer.apply_remote_update_v1(&page.encode_diff_v1(&peer.encode_state_vector_v1()?)?)?;
+        assert_cold_cache_parity(&peer, "peer synced before remote edits")?;
+        let base_sv = page.encode_state_vector_v1()?;
+        peer.set_surface_element_field(
+            "surface",
+            "s1",
+            "xywh",
+            SessionValue::Any(Any::String("[99,88,77,66]".into())),
+            1800,
+        )?;
+        peer.splice_surface_element_text("surface", "s1", "text", 0, 0, "Remote ", 1850)?;
+        page.apply_remote_update_v1(&peer.encode_diff_v1(&base_sv)?)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            assert_eq!(
+                cache.dirty_surface_elements["surface"].dirty_ids,
+                BTreeSet::from(["s1".to_string()])
+            );
+        }
+        assert_cold_parity(&page, "remote element field+text edit")?;
+
+        let before_add_sv = page.encode_state_vector_v1()?;
+        peer.add_surface_element(
+            "surface",
+            "remote-el",
+            "m0",
+            SurfaceElementSpec::Group {
+                seed: 9,
+                title: "Remote Group".into(),
+                children: vec!["s1".into()],
+            },
+            1900,
+        )?;
+        page.apply_remote_update_v1(&peer.encode_diff_v1(&before_add_sv)?)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.contains("surface"));
+            assert!(!cache.dirty_surface_elements.contains_key("surface"));
+        }
+        assert_cold_cache_parity(&page, "remote element add")?;
+
+        // Group title Y.Text incremental edit.
+        page.splice_surface_element_text("surface", "remote-el", "title", 6, 0, " Edited", 2000)?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(cache.dirty_blocks.is_empty());
+            assert_eq!(
+                cache.dirty_surface_elements["surface"].dirty_ids,
+                BTreeSet::from(["remote-el".to_string()])
+            );
+        }
+        assert_cold_cache_parity(&page, "group title Y.Text splice")?;
+        Ok(())
+    }
+
+    #[test]
+    fn single_pass_cold_load_and_editable_text_match_reference() -> DocResult {
+        use crate::read::DatabaseCellValue;
+        use std::collections::BTreeMap;
+        use y_octo::{TextDeltaOp, TextInsert};
+
+        let plain_text_val = |s: &str| {
+            SessionValue::Text(vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text(s.into()),
+                format: None,
+            }])
+        };
+
+        let mut page = seed_rich_page(99)?;
+
+        // 1. Paragraph with empty Content::String("") + Embed + formatted text (uncoalesced splits).
+        let p_id = "p-embed";
+        let p_text_target = TypeTarget::Path(TypePath::root("blocks").key(p_id).key("prop:text"));
+        page.add_block(
+            p_id,
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+            Some("note"),
+            None,
+            1000,
+        )?;
+        // Build uncoalesced splits: "" + embed + "a" + "b" (same attrs) -> read_editable_text keeps raw splits.
+        let mut bold = BTreeMap::new();
+        bold.insert("bold".into(), Any::True);
+        page.apply_text_delta(
+            p_id,
+            "prop:text",
+            &[
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text(String::new()),
+                    format: None,
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Embed(vec![Any::String("chip".into()), Any::Integer(7)]),
+                    format: None,
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("a".into()),
+                    format: Some(bold.clone()),
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("b".into()),
+                    format: Some(bold),
+                },
+            ],
+            1005,
+        )?;
+        let (editable_rich, editable_json) = page.read_editable_text(p_id)?;
+        let ref_editable_json = page.export_y_value(
+            &page
+                .inner()
+                .get_map_value(
+                    &TypeTarget::Path(TypePath::root("blocks").key(p_id)),
+                    "prop:text",
+                )?
+                .unwrap(),
+        )?;
+        assert_eq!(editable_json, ref_editable_json);
+        assert_eq!(
+            editable_rich.plain,
+            page.inner().read_text_string(&p_text_target)?
+        );
+        assert_eq!(
+            editable_rich.delta,
+            page.inner().read_text_delta(&p_text_target)?
+        );
+
+        // 2. Pseudo-text Any::String on paragraph prop:text and frame prop:title.
+        page.add_block(
+            "p-pseudo",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+            Some("note"),
+            None,
+            1010,
+        )?;
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("p-pseudo")),
+            "prop:text".into(),
+            SessionValue::Any(Any::String("pseudo-text".into())),
+        )?;
+        page.add_block(
+            "frame-pseudo",
+            BlockSpec::Frame {
+                title: String::new(),
+                xywh: Some("[0,0,100,100]".into()),
+                presentation_index: None,
+            },
+            Some("surface"),
+            None,
+            1020,
+        )?;
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks").key("frame-pseudo")),
+            "prop:title".into(),
+            SessionValue::Any(Any::String("pseudo-title".into())),
+        )?;
+
+        // 3. Surface shape + connector with inlineCode: true, plus redundant "title" on shape and "text" on group.
+        let mut inline_code = BTreeMap::new();
+        inline_code.insert("inlineCode".into(), Any::True);
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "text",
+            SessionValue::Text(vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text("code".into()),
+                format: Some(inline_code),
+            }]),
+            1025,
+        )?;
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "title",
+            SessionValue::Any(Any::String("extra-title".into())),
+            1030,
+        )?;
+        page.add_surface_element(
+            "surface",
+            "g-extra",
+            "z9",
+            SurfaceElementSpec::Group {
+                seed: 3,
+                title: "Group Title".into(),
+                children: vec!["s1".into()],
+            },
+            1040,
+        )?;
+        page.set_surface_element_field(
+            "surface",
+            "g-extra",
+            "text",
+            SessionValue::Any(Any::String("extra-group-text".into())),
+            1050,
+        )?;
+
+        // 4. Nested affine:table with non-colon key & extra cell metadata + flat affine:table with bad_no_colon key.
+        page.add_block(
+            "tbl-nested",
+            BlockSpec::Table { rows: vec![] },
+            Some("note"),
+            None,
+            1060,
+        )?;
+        let tbl_nested_target = TypeTarget::Path(TypePath::root("blocks").key("tbl-nested"));
+        let cell_map = vec![
+            ("bg".into(), SessionValue::Any(Any::String("#fff".into()))),
+            ("text".into(), plain_text_val("cell-val")),
+        ];
+        page.inner_mut().map_set(
+            &tbl_nested_target,
+            "prop:cells".into(),
+            SessionValue::Map(vec![
+                ("bad_no_colon".into(), SessionValue::Any(Any::Integer(42))),
+                ("r1:c1".into(), SessionValue::Map(cell_map)),
+            ]),
+        )?;
+
+        page.add_block(
+            "tbl-flat",
+            BlockSpec::Table { rows: vec![] },
+            Some("note"),
+            None,
+            1070,
+        )?;
+        let tbl_flat_target = TypeTarget::Path(TypePath::root("blocks").key("tbl-flat"));
+        page.inner_mut().map_set(
+            &tbl_flat_target,
+            "prop:cells.r1:c1.text".into(),
+            plain_text_val("flat-cell"),
+        )?;
+        page.inner_mut().map_set(
+            &tbl_flat_target,
+            "prop:cells.bad_no_colon.text".into(),
+            plain_text_val("bad-flat"),
+        )?;
+
+        // 5. Database with corrupted outer row, extra cell keys, missing "value", and duplicate MultiSelect.
+        let db_cells = TypeTarget::Path(TypePath::root("blocks").key("db").key("prop:cells"));
+        page.inner_mut().map_set(
+            &db_cells,
+            "corrupt-row".into(),
+            SessionValue::Any(Any::String("broken".into())),
+        )?;
+        let extra_cell = vec![
+            (
+                "columnId".into(),
+                SessionValue::Any(Any::String("c-extra".into())),
+            ),
+            ("customKey".into(), SessionValue::Any(Any::Integer(99))),
+        ];
+        let no_val_row = vec![("c-extra".into(), SessionValue::Map(extra_cell))];
+        page.inner_mut().map_set(
+            &db_cells,
+            "row-missing-val".into(),
+            SessionValue::Map(no_val_row),
+        )?;
+
+        let dup_cell = vec![
+            (
+                "columnId".into(),
+                SessionValue::Any(Any::String("c-multi".into())),
+            ),
+            (
+                "value".into(),
+                SessionValue::Array(vec![
+                    SessionValue::Any(Any::String("a".into())),
+                    SessionValue::Any(Any::String("a".into())),
+                    SessionValue::Any(Any::String("b".into())),
+                ]),
+            ),
+        ];
+        let dup_row = vec![("c-multi".into(), SessionValue::Map(dup_cell))];
+        page.inner_mut().map_set(
+            &db_cells,
+            "row-dup-multi".into(),
+            SessionValue::Map(dup_row),
+        )?;
+
+        // Cold-load parity against uncached SnapshotReader::build across the entire snapshot!
+        let mut cold = PageDocSession::new(page.guid(), page.client_id() + 200)?;
+        cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        let snap = assert_matches_uncached(&cold, "single-pass cold load")?;
+
+        // Verify P0-2: props["prop:elements"] was NOT mutated with "code": true on shape s1.
+        let surface_node = snap
+            .root
+            .as_ref()
+            .and_then(|r| r.children.iter().find(|c| c.id == "surface"))
+            .expect("surface node");
+        let s1_json_text = &surface_node.props["prop:elements"]["value"]["s1"]["text"];
+        let has_injected_code = s1_json_text
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|op| op.get("attributes").and_then(|a| a.get("code")).is_some());
+        assert!(
+            !has_injected_code,
+            "props must not receive injected code:true"
+        );
+        assert_eq!(
+            surface_node.props["prop:elements"]["value"]["s1"]["title"],
+            json!("extra-title")
+        );
+        assert_eq!(
+            surface_node.props["prop:elements"]["value"]["g-extra"]["text"],
+            json!("extra-group-text")
+        );
+
+        // Verify P0-3: nested table did not synthesize flat keys; flat table kept bad_no_colon.
+        let note = snap
+            .root
+            .as_ref()
+            .and_then(|r| r.children.iter().find(|c| c.id == "note"))
+            .expect("note");
+        let tbl_nested = note.children.iter().find(|c| c.id == "tbl-nested").unwrap();
+        assert!(!tbl_nested.props.contains_key("prop:cells.r1:c1.text"));
+        assert_eq!(tbl_nested.props["prop:cells"]["bad_no_colon"], json!(42));
+        let tbl_flat = note.children.iter().find(|c| c.id == "tbl-flat").unwrap();
+        assert!(tbl_flat.props.contains_key("prop:cells.bad_no_colon.text"));
+
+        // Verify P0-4: database keeps corrupt row, extra keys, missing value -> Null, and un-deduped JSON MultiSelect.
+        let db_node = note.children.iter().find(|c| c.id == "db").unwrap();
+        assert_eq!(db_node.props["prop:cells"]["corrupt-row"], json!("broken"));
+        assert_eq!(
+            db_node.props["prop:cells"]["row-missing-val"]["c-extra"]["customKey"],
+            json!(99)
+        );
+        assert_eq!(
+            db_node.props["prop:cells"]["row-dup-multi"]["c-multi"]["value"],
+            json!(["a", "a", "b"])
+        );
+        if let BlockContent::Database(db) = &db_node.content {
+            assert_eq!(
+                db.cell("row-missing-val", "c-extra"),
+                Some(&DatabaseCellValue::Null)
+            );
+            assert_eq!(
+                db.cell("row-dup-multi", "c-multi"),
+                Some(&DatabaseCellValue::MultiSelect(vec![
+                    "a".into(),
+                    "b".into()
+                ]))
+            );
+        } else {
+            panic!("expected Database content");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_page_snapshot_arc_reuses_steady_arc_and_invalidates_on_edits_registration_and_tx()
+    -> DocResult {
+        let mut page = seed_rich_page(55)?;
+        let first = page.read_page_snapshot_arc()?;
+        let second = page.read_page_snapshot_arc()?;
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(*first, page.read_page_snapshot_uncached()?);
+
+        // Leaf text mutation invalidates assembled snapshot.
+        page.insert_text("p1", "prop:text", 0, "Edit ", 10)?;
+        let after_text = page.read_page_snapshot_arc()?;
+        assert!(!Arc::ptr_eq(&first, &after_text));
+        assert_eq!(*after_text, page.read_page_snapshot_uncached()?);
+
+        // Surface registration change invalidates assembled snapshot via Arc::ptr_eq.
+        page.add_block(
+            "frame-1",
+            BlockSpec::Frame {
+                title: "Frame 1".into(),
+                xywh: None,
+                presentation_index: None,
+            },
+            Some("surface"),
+            None,
+            11,
+        )?;
+        let after_frame = page.read_page_snapshot_arc()?;
+        assert!(!Arc::ptr_eq(&after_text, &after_frame));
+        assert_eq!(
+            after_frame.surface_ref_registration.frame_ids.as_ref(),
+            ["frame-1"]
+        );
+
+        // Out-of-band registration swap without leaf dirtiness still triggers reassembly.
+        {
+            let mut cache = page.snapshot_cache_mut();
+            let mut stale = (*after_frame).clone();
+            stale.surface_ref_registration = Arc::default();
+            cache.assembled = Some(Arc::new(stale));
+        }
+        let refreshed = page.read_page_snapshot_arc()?;
+        assert_eq!(
+            refreshed.surface_ref_registration.frame_ids.as_ref(),
+            ["frame-1"]
+        );
+        assert!(Arc::ptr_eq(
+            &refreshed.surface_ref_registration,
+            &page.surface_ref_registration()
+        ));
+
+        // Open transaction bypasses cache without overwriting cached assembled Arc.
+        page.inner_mut().begin_tx(SessionTxOrigin::Tracked)?;
+        let in_tx = page.read_page_snapshot_arc()?;
+        assert_eq!(*in_tx, page.read_page_snapshot_uncached()?);
+        assert!(page.snapshot_cache_mut().assembled.is_none());
+        let _ = page.inner_mut().commit_tx()?;
+        let after_tx = page.read_page_snapshot_arc()?;
+        assert_eq!(*after_tx, page.read_page_snapshot_uncached()?);
+        Ok(())
+    }
+
+    #[test]
+    fn rotate_client_id_if_required_preserves_cache_and_revision() -> DocResult {
+        let mut page = seed_rich_page(77)?;
+        let initial_arc = page.read_page_snapshot_arc()?;
+        let initial_rev = page.revision();
+        let initial_client = page.client_id();
+
+        // When no client collision occurred, rotation is a no-op and preserves everything.
+        assert!(!page.rotate_client_id_if_required()?);
+        assert_eq!(page.client_id(), initial_client);
+        assert_eq!(page.revision(), initial_rev);
+        assert!(page.snapshot_cache_mut().is_initialized());
+        let after_noop = page.read_page_snapshot_arc()?;
+        assert!(Arc::ptr_eq(&initial_arc, &after_noop));
+
+        // Simulate a peer update authored with the same client_id (triggers client_required).
+        let mut colliding_peer = PageDocSession::new("doc:cache-parity", initial_client)?;
+        colliding_peer.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        let sv_before = page.encode_state_vector_v1()?;
+        colliding_peer.inner_mut().set_client(initial_client);
+        colliding_peer.insert_text("p1", "prop:text", 0, "Peer ", 9000)?;
+        let diff = colliding_peer.encode_diff_v1(&sv_before)?;
+        page.apply_remote_update_v1(&diff)?;
+        let rev_after_apply = page.revision();
+        assert!(page.inner().client_required());
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("db"));
+        assert!(!page.snapshot_cache_mut().leaves.contains_key("p1"));
+
+        // Rotation changes client_id without bumping revision or clearing SnapshotReadCache.
+        assert!(page.rotate_client_id_if_required()?);
+        assert!(!page.inner().client_required());
+        assert_eq!(page.revision(), rev_after_apply);
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("db"));
+        assert!(page.snapshot_cache_mut().leaves.contains_key("surface"));
+        assert_matches_uncached(&page, "after cache-preserving client rotation")?;
+        Ok(())
+    }
+
+    #[test]
+    fn try_patch_assembled_preserves_invariants_and_fails_closed() -> DocResult {
+        let mut page = seed_rich_page(88)?;
+
+        // Warm cache, keep only cache.assembled holding the Arc (strong_count == 1).
+        let ptr_before = {
+            let arc = page.read_page_snapshot_arc()?;
+            Arc::as_ptr(&arc) as usize
+        };
+
+        // 1. Paragraph text edit patches in place (same Arc allocation reused!).
+        page.insert_text("p1", "prop:text", 0, "InPlace ", 100)?;
+        {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_eq!(Arc::as_ptr(&arc) as usize, ptr_before);
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+        }
+
+        // 2. Page title edit patches in place.
+        page.insert_text("root", "prop:title", 0, "New ", 110)?;
+        {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_eq!(Arc::as_ptr(&arc) as usize, ptr_before);
+            assert_eq!(arc.title(), "New Cache Parity");
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+        }
+
+        // 3. Numbered list text edit preserves numbered_index == Some(2) in place!
+        page.insert_text("l2", "prop:text", 0, "Edited ", 120)?;
+        {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_eq!(Arc::as_ptr(&arc) as usize, ptr_before);
+            let BlockContent::List { numbered_index, .. } = &arc.block("l2").unwrap().content
+            else {
+                panic!("expected list");
+            };
+            assert_eq!(*numbered_index, Some(2));
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+        }
+
+        // 4. Database cell edit patches db block in place and preserves db.rows!
+        page.set_database_cell_value(
+            "db",
+            "r1",
+            "col-status",
+            DatabaseCellSpec::Text("opt-patched".into()),
+            130,
+        )?;
+        {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_eq!(Arc::as_ptr(&arc) as usize, ptr_before);
+            let BlockContent::Database(db) = &arc.block("db").unwrap().content else {
+                panic!("expected database");
+            };
+            assert_eq!(db.rows.len(), 2);
+            assert_eq!(db.rows[0].row_id, "r1");
+            assert_eq!(
+                db.cell("r1", "col-status").and_then(|v| v.as_str()),
+                Some("opt-patched")
+            );
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+        }
+
+        // 5. Database child row title + prop:meta:createdAt sync parent db.rows[0] in place!
+        page.insert_text("r1", "prop:text", 0, "Hot ", 140)?;
+        page.set_block_prop(
+            "r1",
+            "prop:meta:createdAt",
+            SessionValue::Any(Any::Integer(1_710_000_000)),
+            150,
+        )?;
+        {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_eq!(Arc::as_ptr(&arc) as usize, ptr_before);
+            let BlockContent::Database(db) = &arc.block("db").unwrap().content else {
+                panic!("expected database");
+            };
+            assert_eq!(db.rows[0].title.plain, "Hot Row one");
+            assert_eq!(db.rows[0].created_at, Some(1_710_000_000));
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+        }
+
+        // 6. Surface element field edit patches in place.
+        page.set_surface_element_field(
+            "surface",
+            "s1",
+            "xywh",
+            SessionValue::Any(Any::String("[5,5,100,50]".into())),
+            160,
+        )?;
+        {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_eq!(Arc::as_ptr(&arc) as usize, ptr_before);
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+        }
+
+        // 7. By-value read_page_snapshot() reuses the exclusive Arc in place on dirty reads.
+        page.insert_text("p1", "prop:text", 0, "Val ", 170)?;
+        let by_val = page.read_page_snapshot()?;
+        assert_eq!(by_val, page.read_page_snapshot_uncached()?);
+        assert_eq!(
+            Arc::as_ptr(page.snapshot_cache_mut().assembled.as_ref().unwrap()) as usize,
+            ptr_before
+        );
+
+        // 8. Shared Arc (strong_count >= 2) stays immutable and forces a new Arc allocation.
+        let held = page.read_page_snapshot_arc()?;
+        let held_p1 = match &held.block("p1").unwrap().content {
+            BlockContent::Paragraph { text, .. } => text.plain.clone(),
+            _ => panic!("expected paragraph"),
+        };
+        page.insert_text("p1", "prop:text", 0, "Shared ", 180)?;
+        let updated = page.read_page_snapshot_arc()?;
+        assert!(!Arc::ptr_eq(&held, &updated));
+        assert_eq!(*updated, page.read_page_snapshot_uncached()?);
+        match &held.block("p1").unwrap().content {
+            BlockContent::Paragraph { text, .. } => assert_eq!(text.plain, held_p1),
+            _ => panic!("expected paragraph"),
+        }
+        drop(held);
+        let ptr_after_shared = Arc::as_ptr(&updated) as usize;
+        drop(updated);
+
+        // 9. Fail-closed full rebuild on numbered list prop:order and prop:type changes.
+        page.set_block_prop("l2", "prop:order", SessionValue::Any(Any::Integer(5)), 190)?;
+        let ptr_after_order = {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_ne!(Arc::as_ptr(&arc) as usize, ptr_after_shared);
+            let BlockContent::List { numbered_index, .. } = &arc.block("l3").unwrap().content
+            else {
+                panic!("expected list");
+            };
+            assert_eq!(*numbered_index, Some(6));
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+            Arc::as_ptr(&arc) as usize
+        };
+        page.set_block_prop(
+            "l2",
+            "prop:type",
+            SessionValue::Any(Any::String("bulleted".into())),
+            200,
+        )?;
+        let ptr_after_type = {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_ne!(Arc::as_ptr(&arc) as usize, ptr_after_order);
+            let BlockContent::List { numbered_index, .. } = &arc.block("l3").unwrap().content
+            else {
+                panic!("expected list");
+            };
+            assert_eq!(*numbered_index, Some(1));
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+            Arc::as_ptr(&arc) as usize
+        };
+
+        // 10. Fail-closed full rebuild on block addition and deletion.
+        page.add_block(
+            "p-new",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Added".into(),
+            },
+            Some("note"),
+            None,
+            210,
+        )?;
+        let ptr_after_add = {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_ne!(Arc::as_ptr(&arc) as usize, ptr_after_type);
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+            Arc::as_ptr(&arc) as usize
+        };
+        page.delete_block_subtree("note", "p-new", 220)?;
+        {
+            let arc = page.read_page_snapshot_arc()?;
+            assert_ne!(Arc::as_ptr(&arc) as usize, ptr_after_add);
+            assert_eq!(*arc, page.read_page_snapshot_uncached()?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_searchable_page_snapshot_hot_cache_matches_cold_across_all_block_types() -> DocResult {
+        let mut page = seed_rich_page(91)?;
+
+        // Format page title, paragraph, list, and database row title with bold marks.
+        let mut bold = TextAttributes::new();
+        bold.insert("bold".into(), Any::True);
+        page.format_text("root", "prop:title", 0, 5, bold.clone(), 100)?;
+        page.format_text("p1", "prop:text", 0, 5, bold.clone(), 101)?;
+        page.set_block_prop(
+            "p1",
+            "prop:type",
+            SessionValue::Any(Any::String("h2".into())),
+            102,
+        )?;
+        page.set_block_prop("p1", "prop:collapsed", SessionValue::Any(Any::True), 103)?;
+        page.set_block_prop(
+            "p1",
+            "prop:textAlign",
+            SessionValue::Any(Any::String("center".into())),
+            104,
+        )?;
+        page.format_text("l1", "prop:text", 0, 4, bold.clone(), 105)?;
+        page.set_block_prop("l1", "prop:order", SessionValue::Any(Any::Integer(4)), 106)?;
+        page.set_block_prop("l1", "prop:checked", SessionValue::Any(Any::True), 107)?;
+        page.set_block_prop("l1", "prop:collapsed", SessionValue::Any(Any::True), 108)?;
+        page.format_text("r1", "prop:text", 0, 3, bold.clone(), 109)?;
+
+        // Add database grandchild (must be marked visited in searchable mode without emitting).
+        page.add_block(
+            "db-grandchild",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Hidden under db row".into(),
+            },
+            Some("r1"),
+            None,
+            110,
+        )?;
+        // Also reference db-grandchild under note so visited-set parity is exercised.
+        page.inner_mut().array_push(
+            &TypeTarget::Path(TypePath::root("blocks").key("note").key("sys:children")),
+            vec![SessionValue::Any(Any::String("db-grandchild".into()))],
+        )?;
+
+        // Hidden note + EdgelessOnly note with shared child to test keep=false visited poisoning.
+        page.add_block(
+            "note-hidden",
+            BlockSpec::Note {
+                xywh: Some("[0,0,400,300]".into()),
+            },
+            Some("root"),
+            Some(0),
+            111,
+        )?;
+        page.set_block_prop(
+            "note-hidden",
+            "prop:hidden",
+            SessionValue::Any(Any::True),
+            112,
+        )?;
+        page.add_block(
+            "shared-hidden-child",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Visited by hidden note first".into(),
+            },
+            Some("note-hidden"),
+            None,
+            113,
+        )?;
+        page.inner_mut().array_push(
+            &TypeTarget::Path(TypePath::root("blocks").key("note").key("sys:children")),
+            vec![SessionValue::Any(Any::String("shared-hidden-child".into()))],
+        )?;
+        page.add_block(
+            "note-edgeless",
+            BlockSpec::Note {
+                xywh: Some("[10,10,400,300]".into()),
+            },
+            Some("root"),
+            None,
+            114,
+        )?;
+        page.set_block_prop(
+            "note-edgeless",
+            "prop:displayMode",
+            SessionValue::Any(Any::String("edgeless".into())),
+            115,
+        )?;
+
+        // Remaining block flavours under visible note.
+        page.add_block("div-1", BlockSpec::Divider, Some("note"), None, 116)?;
+        page.add_block(
+            "code-1",
+            BlockSpec::Code {
+                language: Some("rust".into()),
+                text: "fn main() {}".into(),
+                caption: "Code cap".into(),
+            },
+            Some("note"),
+            None,
+            117,
+        )?;
+        page.set_block_prop("code-1", "prop:wrap", SessionValue::Any(Any::True), 118)?;
+        page.add_block(
+            "img-1",
+            BlockSpec::Image {
+                source_id: "blob-1".into(),
+                width: 320.0,
+                height: 240.0,
+                caption: "Img cap".into(),
+                xywh: None,
+            },
+            Some("note"),
+            None,
+            120,
+        )?;
+        page.add_block(
+            "bm-1",
+            BlockSpec::Bookmark {
+                url: "https://example.com".into(),
+                title: Some("Example".into()),
+                description: Some("Desc".into()),
+            },
+            Some("note"),
+            None,
+            121,
+        )?;
+        page.set_block_prop(
+            "bm-1",
+            "prop:caption",
+            SessionValue::Any(Any::String("BM cap".into())),
+            121,
+        )?;
+        page.add_block(
+            "latex-1",
+            BlockSpec::Latex {
+                latex: "E = mc^2".into(),
+            },
+            Some("note"),
+            None,
+            122,
+        )?;
+        page.add_block(
+            "callout-1",
+            BlockSpec::Callout {
+                icon: "🔥".into(),
+                background_color: Some("red".into()),
+            },
+            Some("note"),
+            None,
+            123,
+        )?;
+        page.set_block_prop(
+            "callout-1",
+            "prop:text",
+            SessionValue::Text(vec![y_octo::TextDeltaOp::Insert {
+                insert: y_octo::TextInsert::Text("Callout body".into()),
+                format: Some(bold),
+            }]),
+            124,
+        )?;
+        page.add_block(
+            "tbl-1",
+            BlockSpec::Table {
+                rows: vec![vec!["A1".into(), "B1".into()]],
+            },
+            Some("note"),
+            None,
+            125,
+        )?;
+        page.add_block(
+            "att-1",
+            BlockSpec::Attachment {
+                name: "spec.pdf".into(),
+                size: 4096,
+                mime_type: "application/pdf".into(),
+                source_id: "blob-pdf".into(),
+                caption: "PDF cap".into(),
+                embed: true,
+            },
+            Some("note"),
+            None,
+            126,
+        )?;
+        page.add_block(
+            "linked-1",
+            BlockSpec::EmbedLinkedDoc {
+                page_id: "other-doc".into(),
+                style: "vertical".into(),
+                caption: "Linked cap".into(),
+            },
+            Some("note"),
+            None,
+            127,
+        )?;
+        page.add_block(
+            "synced-1",
+            BlockSpec::EmbedSyncedDoc {
+                page_id: "synced-doc".into(),
+                caption: "Synced cap".into(),
+            },
+            Some("note"),
+            None,
+            128,
+        )?;
+        page.add_block(
+            "sref-1",
+            BlockSpec::SurfaceRef {
+                reference: "frame-s".into(),
+                ref_flavour: "affine:frame".into(),
+                caption: "Ref cap".into(),
+            },
+            Some("note"),
+            None,
+            129,
+        )?;
+        page.add_block(
+            "ext-1",
+            BlockSpec::ExternalEmbed {
+                kind: crate::read::ExternalEmbedKind::Youtube,
+                url: "https://example.com/watch".into(),
+                title: Some("Video".into()),
+                description: Some("Video desc".into()),
+                html: Some("<iframe></iframe>".into()),
+                caption: "Ext cap".into(),
+            },
+            Some("note"),
+            None,
+            130,
+        )?;
+        page.add_block(
+            "frame-s",
+            BlockSpec::Frame {
+                title: "Canvas Frame".into(),
+                xywh: Some("[0,0,200,200]".into()),
+                presentation_index: Some("a0".into()),
+            },
+            Some("surface"),
+            None,
+            131,
+        )?;
+        page.add_block(
+            "etext-1",
+            BlockSpec::EdgelessText {
+                xywh: Some("[10,10,100,40]".into()),
+            },
+            Some("surface"),
+            None,
+            132,
+        )?;
+        // Unknown flavour block under visible note.
+        page.inner_mut().map_set(
+            &TypeTarget::Path(TypePath::root("blocks")),
+            "unk-1".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:id".into(),
+                    SessionValue::Any(Any::String("unk-1".into())),
+                ),
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("custom:widget".into())),
+                ),
+                ("sys:children".into(), SessionValue::Array(Vec::new())),
+            ]),
+        )?;
+        page.inner_mut().array_push(
+            &TypeTarget::Path(TypePath::root("blocks").key("note").key("sys:children")),
+            vec![SessionValue::Any(Any::String("unk-1".into()))],
+        )?;
+
+        // Rehydrate into two fresh sessions: one cold, one warmed via read_page_snapshot().
+        let bytes = page.encode_update_v1()?;
+        let mut cold_session = PageDocSession::new("doc:cache-parity", 101)?;
+        cold_session.apply_remote_update_v1(&bytes)?;
+        let mut hot_session = PageDocSession::new("doc:cache-parity", 102)?;
+        hot_session.apply_remote_update_v1(&bytes)?;
+
+        let cold_searchable = cold_session.read_searchable_page_snapshot()?;
+        assert!(
+            !cold_session.snapshot_cache_mut().is_initialized(),
+            "cold read_searchable_page_snapshot must not populate SnapshotReadCache"
+        );
+        assert!(
+            cold_session
+                .snapshot_cache_mut()
+                .searchable_projector()
+                .is_none()
+        );
+
+        let _ = hot_session.read_page_snapshot()?;
+        assert!(hot_session.snapshot_cache_mut().is_initialized());
+        assert!(
+            hot_session
+                .snapshot_cache_mut()
+                .searchable_projector()
+                .is_some()
+        );
+        let hot_searchable = hot_session.read_searchable_page_snapshot()?;
+        assert_eq!(hot_searchable, cold_searchable);
+
+        // Dirty edit on hot session still matches cold read_searchable_page_snapshot().
+        hot_session.insert_text("p1", "prop:text", 0, "Updated ", 200)?;
+        let hot_after_edit = hot_session.read_searchable_page_snapshot()?;
+        let mut cold_after_edit = PageDocSession::new("doc:cache-parity", 103)?;
+        cold_after_edit.apply_remote_update_v1(&hot_session.encode_update_v1()?)?;
+        assert_eq!(
+            hot_after_edit,
+            cold_after_edit.read_searchable_page_snapshot()?
+        );
+
+        // Clearing cache (via inner_mut) drops the projector and returns to cold non-populating reads.
+        let _ = hot_session.inner_mut();
+        assert!(!hot_session.snapshot_cache_mut().is_initialized());
+        assert!(
+            hot_session
+                .snapshot_cache_mut()
+                .searchable_projector()
+                .is_none()
+        );
+        assert_eq!(
+            hot_session.read_searchable_page_snapshot()?,
+            cold_after_edit.read_searchable_page_snapshot()?
+        );
+        assert!(!hot_session.snapshot_cache_mut().is_initialized());
+        Ok(())
+    }
+
+    #[test]
+    fn database_mutations_preserve_hot_cache_and_session_mut_in_tx_guards() -> DocResult {
+        let mut page = seed_rich_page(95)?;
+        assert!(page.session_mut_in_tx().is_err());
+
+        let _ = page.read_page_snapshot_arc()?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+
+        // 1. Cell edit preserves unrelated cached leaves.
+        page.set_database_cell_value(
+            "db",
+            "r1",
+            "col-status",
+            DatabaseCellSpec::Text("opt-a".into()),
+            1000,
+        )?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert!(page.snapshot_cache_mut().leaves.contains_key("surface"));
+        assert_matches_uncached(&page, "db cell edit keeps cache warm")?;
+
+        // 2. Column add, rename, type change, select option upsert/toggle, and delete.
+        page.add_database_column(
+            "db",
+            Some("v1"),
+            DatabaseColumnSpec {
+                id: "col-tags".into(),
+                column_type: "multi-select".into(),
+                name: "Tags".into(),
+                data: json!({"options": [{"id": "t1", "value": "One", "color": "gray"}]}),
+            },
+            None,
+            1010,
+        )?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db add column keeps cache warm")?;
+
+        page.rename_database_column("db", "col-tags", "Labels", 1020)?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db rename column keeps cache warm")?;
+
+        page.upsert_database_select_option("db", "col-tags", "t2", "Two", "blue", 1030)?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db upsert option keeps cache warm")?;
+
+        page.toggle_database_multi_select_option("db", "r1", "col-tags", "t2", 1040)?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db toggle multi-select keeps cache warm")?;
+
+        // 3. Row insert, move, duplicate, delete.
+        page.insert_database_row_at_with_cells(
+            "db",
+            "r3",
+            None,
+            "Row three",
+            vec![("col-status".into(), DatabaseCellSpec::Text("opt-a".into()))],
+            true,
+            1050,
+        )?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db insert row keeps cache warm")?;
+
+        page.move_database_row(
+            "db",
+            "r3",
+            Some("r1"),
+            crate::session::DatabaseRowGroupUpdate::None,
+            1060,
+        )?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db move row keeps cache warm")?;
+
+        page.duplicate_database_row("db", "r1", "r1-dup", 1070)?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db duplicate row keeps cache warm")?;
+
+        page.delete_database_row("db", "r1-dup", 1080)?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db delete row keeps cache warm")?;
+
+        page.change_database_column_type("db", "col-tags", "rich-text", 1090)?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db change column type keeps cache warm")?;
+
+        page.delete_database_column("db", "col-tags", 1100)?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert!(page.snapshot_cache_mut().leaves.contains_key("p1"));
+        assert_matches_uncached(&page, "db delete column keeps cache warm")?;
+
+        // 4. Live-pass failure inside structural_edit fails closed and clears cache.
+        let calls = std::cell::Cell::new(0usize);
+        let live_err = page.structural_edit(1200, |_tx_page| {
+            let n = calls.get();
+            calls.set(n + 1);
+            if n == 1 {
+                return Err(DocError::InvalidState("simulated live failure".into()));
+            }
+            Ok(())
+        });
+        assert!(live_err.is_err());
+        assert!(!page.snapshot_cache_mut().is_initialized());
+        assert_matches_uncached(&page, "after live-pass failure")?;
+        Ok(())
+    }
+
+    #[test]
+    fn read_page_title_matches_between_cold_and_hot_including_multi_root() -> DocResult {
+        // Empty document -> None on both cold and hot paths.
+        let empty = PageDocSession::new("doc:empty-title", 41)?;
+        assert_eq!(empty.read_page_title()?, None);
+        assert!(!empty.snapshot_cache_mut().is_initialized());
+        let _ = empty.read_page_snapshot()?;
+        assert_eq!(empty.read_page_title()?, None);
+
+        // Multi-root document: lexicographically smallest affine:page wins on both cold and hot.
+        let mut page = PageDocSession::new("doc:multi-root", 42)?;
+        page.add_block(
+            "p-z",
+            BlockSpec::Page {
+                title: "Z Title".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        page.add_block(
+            "p-a",
+            BlockSpec::Page {
+                title: "A Title".into(),
+            },
+            None,
+            None,
+            2,
+        )?;
+        assert_eq!(page.read_page_title()?, Some("A Title".into()));
+        assert!(!page.snapshot_cache_mut().is_initialized());
+
+        let _ = page.read_page_snapshot()?;
+        assert!(page.snapshot_cache_mut().is_initialized());
+        assert_eq!(page.read_page_title()?, Some("A Title".into()));
+
+        // Editing title keeps assembled dirty while read_page_title() refreshes only the leaf.
+        page.insert_text("p-a", "prop:title", 0, "Updated ", 10)?;
+        assert_eq!(page.read_page_title()?, Some("Updated A Title".into()));
+        assert_eq!(page.read_page_snapshot()?.title(), "Updated A Title");
+        Ok(())
+    }
+}

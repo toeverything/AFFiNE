@@ -1,0 +1,30 @@
+[package]
+name = "affine-block-search"
+workspace = ".."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Read the searchable text of a page.
+extract = ["dep:blocksuite-playground-doc"]
+# The in-memory block index.
+index = ["dep:memory-indexer"]
+# Derive pinyin readings for Han text in the block index.
+pinyin = ["memory-indexer?/pinyin"]
+
+[dependencies]
+blocksuite-playground-doc = { path = "../../../blocksuite/crates/doc", default-features = false, optional = true }
+memory-indexer = { version = "0.5.0", optional = true, default-features = false, features = ["checkpoint-zstd"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[[test]]
+name = "corpus_report"
+required-features = ["index"]
