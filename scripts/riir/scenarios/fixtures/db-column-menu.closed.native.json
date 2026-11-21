@@ -1,0 +1,347 @@
+{
+  "elements": {
+    "overlay.database_popover.column_menu": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 388.0,
+        "width": 216.0,
+        "x": 992.0,
+        "y": 61.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "menu_item": false
+      },
+      "text": null,
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.delete": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 415.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.delete",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.delete",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Delete",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.duplicate": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 387.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.duplicate",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.duplicate",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Duplicate",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.filter": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 203.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.filter",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.filter",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Filter",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.hide": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 167.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.hide",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.hide",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Hide In View",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.input": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 172.0,
+        "x": 1030.0,
+        "y": 67.0
+      },
+      "cursor": null,
+      "focused": true,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.input",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.input",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "menu_item": false
+      },
+      "text": null,
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.insert_left": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 295.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.insert_left",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.insert_left",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Insert Left Column",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.insert_right": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 323.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.insert_right",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.insert_right",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Insert Right Column",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.move_left": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 351.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.move_left",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.move_left",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Move Left",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.number_format": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 131.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.number_format",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.number_format",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "expanded": false,
+        "submenu": "overlay.database_popover.column_menu.number_format_menu"
+      },
+      "text": "Number Format",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.rename": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 172.0,
+        "x": 1030.0,
+        "y": 67.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.rename",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.rename",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "menu_item": false
+      },
+      "text": null,
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.sort_asc": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 231.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.sort_asc",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.sort_asc",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Sort Ascending",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.sort_desc": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 259.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.sort_desc",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.sort_desc",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "submenu": false
+      },
+      "text": "Sort Descending",
+      "text_metrics": null
+    },
+    "overlay.database_popover.column_menu.type": {
+      "baseline_group": null,
+      "bounds": {
+        "height": 28.0,
+        "width": 204.0,
+        "x": 998.0,
+        "y": 103.0
+      },
+      "cursor": null,
+      "focused": false,
+      "footer": null,
+      "id": "overlay.database_popover.column_menu.type",
+      "interactive": false,
+      "local_id": "overlay.database_popover.column_menu.type",
+      "opacity": 1.0,
+      "role": "generic",
+      "selectable": false,
+      "state": {
+        "disabled": false,
+        "expanded": false,
+        "submenu": "overlay.database_popover.column_menu.type_menu"
+      },
+      "text": "Type Number",
+      "text_metrics": null
+    }
+  },
+  "hit_probes": [],
+  "scale_factor": 1.0,
+  "viewport": {
+    "height": 800.0,
+    "width": 1280.0,
+    "x": 0.0,
+    "y": 0.0
+  }
+}

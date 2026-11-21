@@ -1,0 +1,37 @@
+{
+  "config": {
+    "width": 1280,
+    "height": 800,
+    "scale": 1.0,
+    "host": { "theme": "light", "route": "page" }
+  },
+  "steps": [
+    {
+      "op": "dump_ids",
+      "prefix": "page.block.showcase-database",
+      "out": "initial.json"
+    },
+    { "op": "scroll", "id": "page.block.showcase-intro", "dx": 0, "dy": -2400 },
+    { "op": "wait_frames", "n": 2 },
+    {
+      "op": "dump_ids",
+      "prefix": "page.block.showcase-database.header",
+      "out": "headers.json"
+    },
+    {
+      "op": "click_id",
+      "id": "page.block.showcase-database.header.col-budget"
+    },
+    { "op": "advance_ms", "ms": 200 },
+    { "op": "shot", "out": "closed.png", "snapshot_out": "closed.json" },
+    {
+      "op": "click_id",
+      "id": "overlay.database_popover.column_menu.number_format"
+    },
+    { "op": "advance_ms", "ms": 200 },
+    { "op": "shot", "out": "formats.png", "snapshot_out": "formats.json" },
+    { "op": "click_id", "id": "overlay.database_popover.column_menu.type" },
+    { "op": "advance_ms", "ms": 200 },
+    { "op": "shot", "out": "types.png", "snapshot_out": "types.json" }
+  ]
+}
