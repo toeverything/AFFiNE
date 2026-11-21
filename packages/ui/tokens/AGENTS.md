@@ -1,0 +1,12 @@
+# Working in `packages/ui/tokens/` (for agents)
+
+`packages/ui/tokens/` defines the zero-dependency `ui-tokens` crate inside the client workspace at `packages/frontend/Cargo.toml`.
+
+## Invariants
+
+- Keep `ui-tokens` free of internal and external crate dependencies (`ALLOWED_DEPS["packages/ui/tokens"] = set()`).
+- Keep `#![forbid(unsafe_code)]` in `src/lib.rs`.
+- Keep `extract-tokens.mjs` and its outputs at the crate root. The generator checks `tokens.rs`, `icons.rs`, `file_icons.rs`, `brand_icons.rs`, and `fonts.lock` with `--check`.
+- Keep standalone tests for `tokens.rs` and `icons.rs`.
+- Render multicolor SVGs from `file_icon_svg(ext)` and `icons::TEMPLATE_COLORED` with `SvgRenderer::render_single_frame` and `PolychromeSprite`. Use the `IconDef` alpha masks with `paint_svg`.
+- Export the five tracked repository font payloads through `bundled_font_bytes()` so downstream crates never use cross-tree `include_bytes!` paths.
