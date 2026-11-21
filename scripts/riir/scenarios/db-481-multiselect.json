@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "id": "db-481-multiselect",
+  "description": "Database multi-select cell typing 5a and pressing Enter without hardcoded coordinates. JS selectors follow the AFFiNE 0.27.5 data-view DOM, and js_bindings find its row, column, and tag option IDs by their texts.",
+  "host": "bs",
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "scale_factor": 1.0,
+  "theme": "light",
+  "host_config": {
+    "route": "page"
+  },
+  "js_bindings": {
+    "row": {
+      "row_title": "Native Database Views"
+    },
+    "tags": {
+      "column_name": "Tags"
+    },
+    "tag_mobile": {
+      "tag_option": "Mobile"
+    },
+    "tag_core": {
+      "tag_option": "Core"
+    },
+    "tag_ui": {
+      "tag_option": "UI"
+    }
+  },
+  "steps": [
+    {
+      "op": "dump_ids",
+      "prefix": "page.block.showcase-database",
+      "out": "initial.json"
+    },
+    {
+      "op": "scroll",
+      "id": "page.block.showcase-intro",
+      "dx": 0,
+      "dy": -2400,
+      "js_selector": "affine-database"
+    },
+    {
+      "op": "wait_frames",
+      "n": 2
+    },
+    {
+      "op": "click_id",
+      "id": "page.block.showcase-database.cell.showcase-db-row-1.col-tags",
+      "js_selector": "dv-table-view-cell-container[data-row-id='{{row}}'][data-column-id='{{tags}}']"
+    },
+    {
+      "op": "wait_frames",
+      "n": 2
+    },
+    {
+      "op": "type_text",
+      "text": "5a"
+    },
+    {
+      "op": "key",
+      "key": "enter"
+    },
+    {
+      "op": "advance_ms",
+      "ms": 200
+    }
+  ],
+  "checks": [
+    {
+      "id": "popover-geometry",
+      "target": "overlay.database_popover",
+      "anchor": "page.block.showcase-database.cell.showcase-db-row-1.col-tags",
+      "js_selector": "affine-multi-tag-select",
+      "js_anchor_selector": "dv-table-view-cell-container[data-row-id='{{row}}'][data-column-id='{{tags}}']",
+      "text_axis": "none",
+      "metrics": [
+        "exists",
+        "dx",
+        "dy",
+        "width",
+        "height",
+        "interactive",
+        "paint.opacity"
+      ]
+    },
+    {
+      "id": "select-input",
+      "target": "overlay.database_popover.select.input",
+      "anchor": "overlay.database_popover.select",
+      "js_selector": "affine-multi-tag-select input",
+      "js_anchor_selector": "affine-multi-tag-select",
+      "text_axis": "horizontal",
+      "metrics": ["exists", "dy", "height", "focused", "text"]
+    },
+    {
+      "id": "select-tips",
+      "target": "overlay.database_popover.select.tips",
+      "anchor": "overlay.database_popover.select",
+      "js_selector": "affine-multi-tag-select div:has(+ [data-testid='tag-option-list'])",
+      "js_anchor_selector": "affine-multi-tag-select",
+      "text_axis": "none",
+      "metrics": ["exists", "dx", "dy", "width", "height", "text"]
+    },
+    {
+      "id": "select-existing-options-order",
+      "targets": [
+        "overlay.database_popover.select.option.tag-mobile",
+        "overlay.database_popover.select.option.tag-core",
+        "overlay.database_popover.select.option.tag-ui"
+      ],
+      "metrics": ["count", "order"],
+      "js_targets": {
+        "overlay.database_popover.select.option.tag-mobile": "affine-multi-tag-select [data-wc-dnd-draggable-id='{{tag_mobile}}']",
+        "overlay.database_popover.select.option.tag-core": "affine-multi-tag-select [data-wc-dnd-draggable-id='{{tag_core}}']",
+        "overlay.database_popover.select.option.tag-ui": "affine-multi-tag-select [data-wc-dnd-draggable-id='{{tag_ui}}']"
+      }
+    },
+    {
+      "id": "select-selected-count",
+      "prefix": "overlay.database_popover.select.selected.",
+      "direct": true,
+      "metrics": ["count"],
+      "js_item_selector": "affine-multi-tag-select div:has(> input) > div:has([data-testid='tag-name'])"
+    },
+    {
+      "id": "cell-tags-state",
+      "target": "page.block.showcase-database.cell.showcase-db-row-1.col-tags",
+      "js_selector": "dv-table-view-cell-container[data-row-id='{{row}}'][data-column-id='{{tags}}']",
+      "text_axis": "horizontal",
+      "metrics": ["exists", "text", "width", "height", "paint.opacity"]
+    }
+  ],
+  "capture": {
+    "image": "db-481-multiselect.png",
+    "snapshot": "db-481-multiselect.snapshot.json",
+    "audit": false
+  }
+}

@@ -2,7 +2,7 @@
 
 This list tracks code that exists only while `v0.27.5` and the native server run side by side.
 It also tracks code for data and clients from before the cutover.
-Each entry names one `// compat(<kind>): <slug> -- <reason>` marker in `packages/backend/`.
+Each entry names one marker in the server or client code.
 `scripts/ci/check-l0-tier-a.mjs` checks that markers and entries match one to one.
 
 These files are permanent external wire API contracts and are not part of this backlog:
@@ -185,3 +185,51 @@ Kinds:
 - Exit check: The product owner accepts a new error order for batch invites.
 
 - Removal: Merge the preflight read into the invite transaction.
+
+### bs-zip-snapshot-v1
+
+- Kind: `client`.
+
+- Code: `packages/frontend/desktop/src/import_export/compat_bs_zip_v1.rs`.
+
+- Reason: BlockSuite 0.27.5 exchanges page snapshots and their assets in a ZIP file.
+
+- Exit check: The product owner ends support for BlockSuite 0.27.5 snapshot files.
+
+- Removal: Remove the ZIP adapter and its tests. Keep the workspace import interface.
+
+### bs-slice-clipboard
+
+- Kind: `client`.
+
+- Code: `blocksuite/crates/editor/src/clipboard/compat_bs_slice_clipboard.rs`.
+
+- Reason: The native editor and v0.27.5 exchange block slices and media bytes. Both clients use clipboard metadata and the HTML snapshot wrapper.
+
+- Exit check: The supported clients no longer consume or produce v0.27.5 clipboard slices.
+
+- Removal: Remove the legacy MIME type and HTML snapshot wrapper. Keep HTML, Markdown, and plain text clipboard support.
+
+### electron-storage-migration
+
+- Kind: `client`.
+
+- Code: `packages/frontend/hosts/desktop/src/compat_electron_storage.rs`.
+
+- Reason: The Electron app keeps its local workspaces in `workspaces/local/<id>/storage.db` under its own data directory. The native desktop app copies each one once into its own store at start.
+
+- Exit check: The product owner ends support for upgrades from the Electron desktop app.
+
+- Removal: Delete the module, its call in `WorkspaceSessionPool::open`, and the `pub(crate)` index access that only the module uses.
+
+### notion-zip-import
+
+- Kind: `client`.
+
+- Code: `packages/frontend/desktop/src/import_export/compat_notion_import.rs`.
+
+- Reason: Notion exports a workspace as Markdown, HTML, and CSV files in a ZIP. An outer ZIP holds the export parts. Each file and folder name ends with the page ID.
+
+- Exit check: The product owner ends support for Notion export files.
+
+- Removal: Remove the Notion adapter, its dispatch in `zip_install.rs`, and its tests. Keep the Markdown ZIP import.

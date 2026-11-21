@@ -30,7 +30,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install sccache
+    - name: Install and configure sccache (R2)
       id: sccache-setup
       if: >-
         github.repository == 'toeverything/AFFiNE' &&
@@ -39,22 +39,10 @@ runs:
         inputs.bucket != '' &&
         inputs.endpoint != '' &&
         inputs.prefix != ''
-      uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
-      with:
-        version: ${{ inputs.version }}
-        disable_annotations: 'true'
-
-    - name: Configure sccache (R2)
-      if: >-
-        steps.sccache-setup.outcome == 'success' &&
-        github.repository == 'toeverything/AFFiNE' &&
-        (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-        inputs.bucket != '' &&
-        inputs.endpoint != '' &&
-        inputs.prefix != ''
       shell: bash
       env:
+        SCCACHE_VERSION: ${{ inputs.version }}
         SCCACHE_BUCKET: ${{ inputs.bucket }}
         SCCACHE_ENDPOINT: ${{ inputs.endpoint }}
         SCCACHE_S3_KEY_PREFIX: ${{ inputs.prefix }}
@@ -65,17 +53,218 @@ runs:
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
       run: |
         set -euo pipefail
-        sccache_bin="${SCCACHE_PATH:-}"
-        if [ -z "$sccache_bin" ] || [ ! -x "$sccache_bin" ]; then
-          echo "::warning::sccache binary not found; falling back to local compilation"
+
+        # Hard worst-case wall clock:
+        #   install/verify/extract/publish/cleanup <= 53s (timeout 50 + 3s SIGKILL, full process group)
+        #   daemon --start-server                  <= 17s (timeout 15 + 2s SIGKILL, foreground preserves daemon)
+        #   daemon --show-stats                    <= 12s (timeout 10 + 2s SIGKILL)
+        #   failure --stop-server                  <=  3s (timeout  2 + 1s SIGKILL)
+        #   total <= 85s (< 90s).
+        run_with_timeout() {
+          local mode="$1"
+          local kill_after="$2"
+          local secs="$3"
+          shift 3
+          local timeout_bin=""
+          if command -v timeout >/dev/null 2>&1; then
+            timeout_bin="timeout"
+          elif command -v gtimeout >/dev/null 2>&1; then
+            timeout_bin="gtimeout"
+          fi
+          if [ -n "$timeout_bin" ]; then
+            if [ "$mode" = "fg" ]; then
+              "$timeout_bin" --foreground -k "$kill_after" "$secs" "$@"
+            else
+              "$timeout_bin" -k "$kill_after" "$secs" "$@"
+            fi
+            return $?
+          fi
+          python3 -c '
+        import os, signal, subprocess, sys
+        mode, kill_after, secs = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+        cmd = sys.argv[4:]
+        pg = (mode != "fg")
+        proc = subprocess.Popen(cmd, start_new_session=pg)
+        try:
+            sys.exit(proc.wait(timeout=secs))
+        except subprocess.TimeoutExpired:
+            try:
+                if pg:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=kill_after)
+            except subprocess.TimeoutExpired:
+                try:
+                    if pg:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+            sys.exit(124)
+        ' "$mode" "$kill_after" "$secs" "$@"
+        }
+
+        IFS= read -r -d '' install_script <<'SCCACHE_INSTALL_EOF' || true
+        version="${SCCACHE_VERSION:-v0.21.0}"
+        ver_no_v="${version#v}"
+        os_name="$(uname -s)"
+        arch_raw="$(uname -m)"
+        case "${os_name}:${arch_raw}" in
+          Linux:x86_64|Linux:amd64)
+            target="x86_64-unknown-linux-musl"
+            arch_dir="x64"
+            pinned_sha256="178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80"
+            ;;
+          Linux:aarch64|Linux:arm64)
+            target="aarch64-unknown-linux-musl"
+            arch_dir="arm64"
+            pinned_sha256="3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918"
+            ;;
+          Darwin:x86_64)
+            target="x86_64-apple-darwin"
+            arch_dir="x64"
+            pinned_sha256="6147262d206bc0ab3ceff0bae4abdcbc22e9e0ff9993aea1f1d56217b84157de"
+            ;;
+          Darwin:arm64|Darwin:aarch64)
+            target="aarch64-apple-darwin"
+            arch_dir="arm64"
+            pinned_sha256="64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1"
+            ;;
+          *)
+            echo "::warning::Unsupported sccache platform ${os_name}/${arch_raw}; falling back to local compilation" >&2
+            exit 0
+            ;;
+        esac
+
+        matches_version() {
+          local candidate="$1"
+          [ -x "$candidate" ] || return 1
+          local out
+          out="$(run_with_timeout pg 1 4 "$candidate" --version 2>/dev/null || true)"
+          [ "$out" = "sccache ${ver_no_v}" ]
+        }
+
+        compute_sha256() {
+          local file="$1"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$file" | awk '{print tolower($1)}'
+          elif command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "$file" | awk '{print tolower($1)}'
+          else
+            return 1
+          fi
+        }
+
+        publish_binary() {
+          local src="$1"
+          local dest_dir="$2"
+          local tmp_bin
+          mkdir -p "$dest_dir" 2>/dev/null || return 1
+          tmp_bin="$(mktemp "${dest_dir}/.sccache.XXXXXX" 2>/dev/null)" || return 1
+          if cp "$src" "$tmp_bin" 2>/dev/null && chmod +x "$tmp_bin" 2>/dev/null && mv -f "$tmp_bin" "${dest_dir}/sccache" 2>/dev/null; then
+            return 0
+          fi
+          rm -f "$tmp_bin" 2>/dev/null || true
+          return 1
+        }
+
+        cache_root="${RUNNER_TOOL_CACHE:-${RUNNER_TEMP:-/tmp}}"
+        cache_dir="${cache_root}/sccache/${ver_no_v}/${arch_dir}"
+
+        if existing="$(command -v sccache 2>/dev/null || true)" && [ -n "$existing" ] && matches_version "$existing"; then
+          printf '%s\n' "$existing"
           exit 0
         fi
-        prefix="$(printf '%s' "$SCCACHE_S3_KEY_PREFIX" | sed -E 's#^/+##; s#/+$##')"
+        if matches_version "${cache_dir}/sccache"; then
+          printf '%s\n' "${cache_dir}/sccache"
+          exit 0
+        fi
+
+        staging_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/sccache-setup.XXXXXX")"
+        trap 'rm -rf "$staging_dir"' EXIT
+        trap 'exit 143' TERM INT
+
+        archive_name="sccache-${version}-${target}.tar.gz"
+        base_url="https://github.com/mozilla/sccache/releases/download/${version}"
+        archive_path="${staging_dir}/${archive_name}"
+
+        if [ "$version" = "v0.21.0" ]; then
+          expected_sha256="$pinned_sha256"
+        else
+          sha_raw="$(curl -fsSL --connect-timeout 10 --max-time 12 --retry 1 --retry-delay 2 --retry-max-time 12 "${base_url}/${archive_name}.sha256" 2>/dev/null || true)"
+          expected_sha256="$(printf '%s' "$sha_raw" | tr -d '\r\n' | awk '{print tolower($1)}')"
+          if [[ ! "$expected_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::warning::Failed to fetch valid sccache SHA-256 for ${version} (${target}); falling back to local compilation" >&2
+            exit 0
+          fi
+        fi
+
+        if ! curl -fsSL --connect-timeout 10 --max-time 20 --retry 1 --retry-delay 2 --retry-max-time 35 -o "$archive_path" "${base_url}/${archive_name}" >&2; then
+          echo "::warning::Failed to download sccache ${version} (${target}); falling back to local compilation" >&2
+          exit 0
+        fi
+
+        actual_sha256="$(compute_sha256 "$archive_path" || true)"
+        if [ -z "$actual_sha256" ] || [ "$actual_sha256" != "$expected_sha256" ]; then
+          echo "::warning::sccache SHA-256 mismatch for ${archive_name} (expected ${expected_sha256}, got ${actual_sha256:-none}); falling back to local compilation" >&2
+          exit 0
+        fi
+
+        extract_dir="${staging_dir}/extract"
+        mkdir -p "$extract_dir"
+        if ! tar -xzf "$archive_path" -C "$extract_dir" >&2; then
+          echo "::warning::Failed to extract ${archive_name}; falling back to local compilation" >&2
+          exit 0
+        fi
+
+        extracted_bin="${extract_dir}/sccache-${version}-${target}/sccache"
+        if [ ! -f "$extracted_bin" ]; then
+          echo "::warning::Extracted sccache binary missing from ${archive_name}; falling back to local compilation" >&2
+          exit 0
+        fi
+        chmod +x "$extracted_bin"
+
+        if publish_binary "$extracted_bin" "$cache_dir"; then
+          printf '%s\n' "${cache_dir}/sccache"
+        else
+          fallback_dir="${RUNNER_TEMP:-/tmp}/sccache-${ver_no_v}-${arch_dir}"
+          if publish_binary "$extracted_bin" "$fallback_dir"; then
+            printf '%s\n' "${fallback_dir}/sccache"
+          else
+            echo "::warning::Failed to stage sccache binary; falling back to local compilation" >&2
+          fi
+        fi
+        SCCACHE_INSTALL_EOF
+
+        sccache_bin="$(run_with_timeout pg 3 50 bash -euo pipefail -c "$(declare -f run_with_timeout)
+        ${install_script}" || true)"
+
+        if [ -z "$sccache_bin" ] || [ ! -x "$sccache_bin" ]; then
+          echo "::warning::sccache install unavailable or timed out; falling back to local compilation"
+          exit 0
+        fi
+
+        dirname "$sccache_bin" >> "$GITHUB_PATH"
+        echo "SCCACHE_PATH=$sccache_bin" >> "$GITHUB_ENV"
+
+        prefix="${SCCACHE_S3_KEY_PREFIX}"
+        while [[ "$prefix" == /* ]]; do prefix="${prefix#/}"; done
+        while [[ "$prefix" == */ ]]; do prefix="${prefix%/}"; done
         if [ -z "$prefix" ]; then
           echo "::warning::SCCACHE_R2_PREFIX is empty after normalization; falling back to local compilation"
           exit 0
         fi
         export SCCACHE_S3_KEY_PREFIX="${prefix}/"
+
         case "${GITHUB_EVENT_NAME}:${GITHUB_REF}" in
           push:refs/heads/darksky/np/nc|push:refs/heads/darksky/native-playground|push:refs/heads/canary)
             export SCCACHE_S3_RW_MODE="READ_WRITE"
@@ -88,17 +277,20 @@ runs:
             exit 0
             ;;
         esac
+
         if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
           echo "::notice::R2 sccache credentials not configured; falling back to local compilation"
           exit 0
         fi
-        if "$sccache_bin" --start-server && "$sccache_bin" --show-stats; then
+
+        if run_with_timeout fg 2 15 "$sccache_bin" --start-server && run_with_timeout fg 2 10 "$sccache_bin" --show-stats; then
           {
             echo "RUSTC_WRAPPER=$sccache_bin"
             echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
           } >> "$GITHUB_ENV"
           echo "sccache R2 enabled (bucket=${SCCACHE_BUCKET}, prefix=${SCCACHE_S3_KEY_PREFIX}, mode=${SCCACHE_S3_RW_MODE})"
-        else
-          echo "::warning::sccache R2 startup probe failed; falling back to local compilation"
-          "$sccache_bin" --stop-server >/dev/null 2>&1 || true
+          exit 0
         fi
+
+        echo "::warning::sccache R2 startup probe failed or timed out; falling back to local compilation"
+        run_with_timeout fg 1 2 "$sccache_bin" --stop-server >/dev/null 2>&1 || true

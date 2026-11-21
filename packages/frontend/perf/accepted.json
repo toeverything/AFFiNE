@@ -1,0 +1,18 @@
+[
+  {
+    "metric": "artifacts_bytes.headless_bin",
+    "action": "ceiling",
+    "accepted_value": 286000000,
+    "reason": "Native non-wasm32 targets link full blocksuite-preview (RaTeX math, Hayro PDF, Merman Mermaid, and Typst compiler with opt-level=s on dev/test deps) alongside desktop/mobile editing, edgeless spatial blocks, and touch interaction state machines (measured 280,311,728 B); wasm32 main bundle remains isolated via lazy workers."
+  },
+  {
+    "metric": "benchmarks.telemetry_emit_ns",
+    "action": "bootstrap",
+    "reason": "New benchmark: the steady-state latency of one telemetry emit. It is a debug-build timing on shared runners, so it is advisory against N-3."
+  },
+  {
+    "metric": "benchmarks.telemetry_emit_allocs",
+    "action": "bootstrap",
+    "reason": "New benchmark: the heap allocations of 10,000 steady-state telemetry emits. Any allocation is a hard regression, also without a baseline."
+  }
+]
