@@ -1,0 +1,370 @@
+{
+  "schema_version": 1,
+  "oracle_kind": "native-fixture",
+  "cache_key": "c45d958cbb2c98be10d689c676579be8828999d320582d462bc88c8e53a47cf8",
+  "v0275_sha": "native-fixture",
+  "scenario_hash": "b1eb8daa0afd6731c36781d63e83b2b3c932b590d0c482803153745098213904",
+  "env_hash": "722744622b008930f74506777b51e6fa469dac2dda4eb9fd2772f1cf2dab0b17",
+  "snapshot": {
+    "viewport": {
+      "x": 0,
+      "y": 0,
+      "width": 1280,
+      "height": 800
+    },
+    "scale_factor": 1,
+    "elements": {
+      "overlay.database_popover": {
+        "id": "overlay.database_popover",
+        "local_id": "overlay.database_popover",
+        "surface": [],
+        "bounds": {
+          "x": 577,
+          "y": 460,
+          "width": 400,
+          "height": 217
+        },
+        "opacity": 1,
+        "interactive": true,
+        "focused": false,
+        "text": null,
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 577,
+            "y": 460,
+            "width": 400,
+            "height": 217
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select": {
+        "id": "overlay.database_popover.select",
+        "local_id": "overlay.database_popover.select",
+        "surface": [],
+        "bounds": {
+          "x": 577,
+          "y": 460,
+          "width": 400,
+          "height": 217
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": null,
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 577,
+            "y": 460,
+            "width": 400,
+            "height": 217
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.input": {
+        "id": "overlay.database_popover.select.input",
+        "local_id": "overlay.database_popover.select.input",
+        "surface": [],
+        "bounds": {
+          "x": 782,
+          "y": 472,
+          "width": 183,
+          "height": 22
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": true,
+        "text": "",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 782,
+            "y": 472,
+            "width": 183,
+            "height": 22
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.tips": {
+        "id": "overlay.database_popover.select.tips",
+        "local_id": "overlay.database_popover.select.tips",
+        "surface": [],
+        "bounds": {
+          "x": 585,
+          "y": 507,
+          "width": 384,
+          "height": 30
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": "Select tag or create one",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 585,
+            "y": 507,
+            "width": 384,
+            "height": 30
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.option.tag-mobile": {
+        "id": "overlay.database_popover.select.option.tag-mobile",
+        "local_id": "overlay.database_popover.select.option.tag-mobile",
+        "surface": [],
+        "bounds": {
+          "x": 585,
+          "y": 537,
+          "width": 384,
+          "height": 30
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": "Mobile",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 585,
+            "y": 537,
+            "width": 384,
+            "height": 30
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.option.tag-core": {
+        "id": "overlay.database_popover.select.option.tag-core",
+        "local_id": "overlay.database_popover.select.option.tag-core",
+        "surface": [],
+        "bounds": {
+          "x": 585,
+          "y": 571,
+          "width": 384,
+          "height": 30
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": "Core",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 585,
+            "y": 571,
+            "width": 384,
+            "height": 30
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.option.tag-ui": {
+        "id": "overlay.database_popover.select.option.tag-ui",
+        "local_id": "overlay.database_popover.select.option.tag-ui",
+        "surface": [],
+        "bounds": {
+          "x": 585,
+          "y": 605,
+          "width": 384,
+          "height": 30
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": "UI",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 585,
+            "y": 605,
+            "width": 384,
+            "height": 30
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.selected.tag-mobile": {
+        "id": "overlay.database_popover.select.selected.tag-mobile",
+        "local_id": "overlay.database_popover.select.selected.tag-mobile",
+        "surface": [],
+        "bounds": {
+          "x": 589,
+          "y": 472,
+          "width": 79,
+          "height": 22
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": "Mobile",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 589,
+            "y": 472,
+            "width": 79,
+            "height": 22
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.selected.tag-mobile.remove": {
+        "id": "overlay.database_popover.select.selected.tag-mobile.remove",
+        "local_id": "overlay.database_popover.select.selected.tag-mobile.remove",
+        "surface": [],
+        "bounds": {
+          "x": 646,
+          "y": 472,
+          "width": 22,
+          "height": 22
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": null,
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 646,
+            "y": 472,
+            "width": 22,
+            "height": 22
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.selected.tag-ui": {
+        "id": "overlay.database_popover.select.selected.tag-ui",
+        "local_id": "overlay.database_popover.select.selected.tag-ui",
+        "surface": [],
+        "bounds": {
+          "x": 674,
+          "y": 472,
+          "width": 49,
+          "height": 22
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": "UI",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 674,
+            "y": 472,
+            "width": 49,
+            "height": 22
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.selected.tag-ui.remove": {
+        "id": "overlay.database_popover.select.selected.tag-ui.remove",
+        "local_id": "overlay.database_popover.select.selected.tag-ui.remove",
+        "surface": [],
+        "bounds": {
+          "x": 701,
+          "y": 472,
+          "width": 22,
+          "height": 22
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": null,
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 701,
+            "y": 472,
+            "width": 22,
+            "height": 22
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.selected.opt-5a": {
+        "id": "overlay.database_popover.select.selected.opt-5a",
+        "local_id": "overlay.database_popover.select.selected.opt-5a",
+        "surface": [],
+        "bounds": {
+          "x": 729,
+          "y": 472,
+          "width": 51,
+          "height": 22
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": "5a",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 729,
+            "y": 472,
+            "width": 51,
+            "height": 22
+          },
+          "opacity": 1
+        }
+      },
+      "overlay.database_popover.select.selected.opt-5a.remove": {
+        "id": "overlay.database_popover.select.selected.opt-5a.remove",
+        "local_id": "overlay.database_popover.select.selected.opt-5a.remove",
+        "surface": [],
+        "bounds": {
+          "x": 758,
+          "y": 472,
+          "width": 22,
+          "height": 22
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": null,
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 758,
+            "y": 472,
+            "width": 22,
+            "height": 22
+          },
+          "opacity": 1
+        }
+      },
+      "page.block.showcase-database.cell.showcase-db-row-1.col-tags": {
+        "id": "page.block.showcase-database.cell.showcase-db-row-1.col-tags",
+        "local_id": "page.block.showcase-database.cell.showcase-db-row-1.col-tags",
+        "surface": [],
+        "bounds": {
+          "x": 577,
+          "y": 460,
+          "width": 130,
+          "height": 52
+        },
+        "opacity": 1,
+        "interactive": false,
+        "focused": false,
+        "text": "Mobile UI 5a",
+        "role": "generic",
+        "paint": {
+          "bounds": {
+            "x": 577,
+            "y": 460,
+            "width": 130,
+            "height": 52
+          },
+          "opacity": 1
+        }
+      }
+    },
+    "hit_probes": []
+  }
+}
