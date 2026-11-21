@@ -131,7 +131,15 @@ runs:
 
     - name: Cache full yarn cache on non-Linux
       uses: actions/cache@v6
-      if: ${{ inputs.full-cache == 'true' && runner.os != 'Linux' }}
+      if: ${{ inputs.full-cache == 'true' && inputs.full-cache-save == 'true' && runner.os != 'Linux' }}
+      with:
+        path: |
+          ${{ steps.yarn-cache.outputs.yarn_global_cache }}
+        key: node_modules-cache-full-${{ runner.os }}-${{ runner.arch }}-${{ steps.system-info.outputs.name }}-${{ steps.system-info.outputs.release }}-${{ steps.system-info.outputs.version }}
+
+    - name: Restore full yarn cache on non-Linux
+      uses: actions/cache/restore@v6
+      if: ${{ inputs.full-cache == 'true' && inputs.full-cache-save != 'true' && runner.os != 'Linux' }}
       with:
         path: |
           ${{ steps.yarn-cache.outputs.yarn_global_cache }}
@@ -192,7 +200,11 @@ runs:
     - name: Install Playwright's dependencies
       shell: bash
       if: inputs.playwright-install == 'true'
-      run: yarn playwright install --with-deps $(echo "${{ inputs.playwright-platform }}" | tr ',' ' ')
+      run: |
+        if [ "${{ runner.os }}" = "Linux" ]; then
+          sudo apt-get update
+        fi
+        yarn playwright install --with-deps $(echo "${{ inputs.playwright-platform }}" | tr ',' ' ')
       working-directory: ${{ steps.workspace-path.outputs.workspace_path }}
       env:
         PLAYWRIGHT_BROWSERS_PATH: ${{ steps.workspace-path.outputs.workspace_path }}/node_modules/.cache/ms-playwright

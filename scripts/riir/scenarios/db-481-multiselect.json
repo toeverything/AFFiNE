@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "id": "db-481-multiselect",
+  "description": "Database multi-select cell typing 5a and pressing Enter without hardcoded coordinates.",
+  "host": "bs",
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "scale_factor": 1.0,
+  "theme": "light",
+  "host_config": {
+    "route": "page"
+  },
+  "steps": [
+    {
+      "op": "dump_ids",
+      "prefix": "page.block.showcase-database",
+      "out": "initial.json"
+    },
+    {
+      "op": "scroll",
+      "id": "page.block.showcase-intro",
+      "dx": 0,
+      "dy": -2400
+    },
+    {
+      "op": "wait_frames",
+      "n": 2
+    },
+    {
+      "op": "click_id",
+      "id": "page.block.showcase-database.cell.showcase-db-row-1.col-tags",
+      "js_selector": "[data-row-id='showcase-db-row-1'][data-col-id='col-tags']"
+    },
+    {
+      "op": "wait_frames",
+      "n": 2
+    },
+    {
+      "op": "type_text",
+      "text": "5a"
+    },
+    {
+      "op": "key",
+      "key": "enter"
+    },
+    {
+      "op": "advance_ms",
+      "ms": 200
+    }
+  ],
+  "checks": [
+    {
+      "id": "popover-geometry",
+      "target": "overlay.database_popover",
+      "anchor": "page.block.showcase-database.cell.showcase-db-row-1.col-tags",
+      "js_selector": "[data-testid='database-select-popover']",
+      "js_anchor_selector": "[data-row-id='showcase-db-row-1'][data-col-id='col-tags']",
+      "text_axis": "none",
+      "metrics": [
+        "exists",
+        "dx",
+        "dy",
+        "width",
+        "height",
+        "interactive",
+        "paint.opacity"
+      ]
+    },
+    {
+      "id": "select-input",
+      "target": "overlay.database_popover.select.input",
+      "anchor": "overlay.database_popover.select",
+      "js_selector": "[data-testid='database-select-popover'] input",
+      "js_anchor_selector": "[data-testid='database-select-popover']",
+      "text_axis": "horizontal",
+      "metrics": ["exists", "dy", "height", "focused", "text"]
+    },
+    {
+      "id": "select-tips",
+      "target": "overlay.database_popover.select.tips",
+      "anchor": "overlay.database_popover.select",
+      "js_selector": "[data-testid='database-select-popover-tips']",
+      "js_anchor_selector": "[data-testid='database-select-popover']",
+      "text_axis": "none",
+      "metrics": ["exists", "dx", "dy", "width", "height", "text"]
+    },
+    {
+      "id": "select-existing-options-order",
+      "targets": [
+        "overlay.database_popover.select.option.tag-mobile",
+        "overlay.database_popover.select.option.tag-core",
+        "overlay.database_popover.select.option.tag-ui"
+      ],
+      "metrics": ["count", "order"]
+    },
+    {
+      "id": "select-selected-count",
+      "prefix": "overlay.database_popover.select.selected.",
+      "metrics": ["count"]
+    },
+    {
+      "id": "cell-tags-state",
+      "target": "page.block.showcase-database.cell.showcase-db-row-1.col-tags",
+      "js_selector": "[data-row-id='showcase-db-row-1'][data-col-id='col-tags']",
+      "text_axis": "horizontal",
+      "metrics": ["exists", "text", "width", "height", "paint.opacity"]
+    }
+  ],
+  "capture": {
+    "image": "db-481-multiselect.png",
+    "snapshot": "db-481-multiselect.snapshot.json",
+    "audit": false
+  }
+}
