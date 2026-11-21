@@ -1,0 +1,1051 @@
+use std::sync::Arc;
+
+use blocksuite_editor::i18n;
+use blocksuite_playground_doc::{DocError, DocResult, read::BlockNode, session::split_delta};
+use y_octo::TextDeltaOp;
+
+use super::*;
+use crate::clipboard::{
+    MAX_CLIPBOARD_BLOB_BYTES, MAX_CLIPBOARD_TOTAL_BLOB_BYTES, Slice, SliceBlobs,
+};
+
+enum PasteMedia {
+    Slice { blobs: SliceBlobs, skipped: usize },
+    Image { source: String, bytes: Arc<Vec<u8>> },
+}
+
+enum PasteTarget {
+    TextSelection,
+    BlockSelection {
+        first_parent_id: String,
+        first_slot: usize,
+        first_id: String,
+        first_editable: bool,
+        first_len: u64,
+        extra_deletes: Vec<(String, String)>,
+    },
+}
+
+impl PlaygroundView {
+    pub(crate) fn clipboard_slice(&self) -> Option<crate::clipboard::Slice> {
+        let sel = self.editor.selection.as_ref()?;
+        if sel.empty() {
+            return None;
+        }
+        let layout = self.flow_layout()?;
+        let (start, end, _, _, _) = sel.ordered(&layout)?;
+        let snapshot = self.page_snapshot()?;
+        let page = self.page()?;
+        let scope = self.active_content_scope();
+        let range =
+            RangeBlocks::between_in_scope(snapshot, &scope, &start.block_id, &end.block_id)?;
+        let mut ids: BTreeSet<_> = range.intermediate.iter().map(String::as_str).collect();
+        ids.extend([start.block_id.as_str(), end.block_id.as_str()]);
+        let root = snapshot.root.as_ref()?;
+        let scope_roots = scope.content_roots(root);
+        let mut selected = BTreeMap::new();
+        let content =
+            std::iter::once(root).chain(scope_roots.iter().copied().flat_map(BlockNode::walk));
+        for node in content.filter(|n| ids.contains(n.id.as_str())) {
+            let delta = if text_content(node).is_some() {
+                let (rich, _) = page.read_editable_text(&node.id).ok()?;
+                let from = if node.id == start.block_id {
+                    start.offset()
+                } else {
+                    0
+                };
+                let (_, tail) = split_delta(&rich.delta, from).ok()?;
+                if node.id == end.block_id {
+                    split_delta(&tail, end.offset() - from).ok()?.0
+                } else {
+                    tail
+                }
+            } else {
+                Vec::new()
+            };
+            selected.insert(
+                node.id.clone(),
+                crate::clipboard::SliceBlock::from_node(
+                    node,
+                    page.export_slice_props(&node.id).ok()?,
+                    &delta,
+                ),
+            );
+        }
+        let mut blocks: Vec<_> = selected.remove(&root.id).into_iter().collect();
+        for child in scope_roots {
+            crate::clipboard::SliceBlock::keep_selected(child, &mut selected, &mut blocks);
+        }
+        Some(crate::clipboard::Slice::new(
+            self.state.workspace.room(),
+            self.page_id.as_deref()?,
+            blocks,
+        ))
+    }
+
+    pub(super) fn current_flow_layout(&mut self, w: &Window) -> Option<Rc<FlowLayout>> {
+        if self.mode == crate::PlaygroundMode::Page {
+            let width = self
+                .current_page_geometry(f32::from(self.canvas_rect(w).1.width))
+                .column_width;
+            self.ensure_layout(width, w)
+        } else {
+            self.flow_layout()
+        }
+    }
+
+    pub(crate) fn write_clipboard_slice(&mut self, slice: &Slice, cx: &mut Context<Self>) -> usize {
+        let skipped = crate::clipboard::write_slice_with_blobs(
+            slice,
+            |id| self.state.blobs.get(id).map(|blob| blob.as_slice()),
+            cx,
+        );
+        if skipped > 0 {
+            let message = i18n::editor_clipboard_copied_skipped(self.locale, skipped as u64);
+            self.show_timed_context_toast(&message, cx);
+        }
+        skipped
+    }
+
+    fn clipboard_image_slice(&self, item: &ui::ClipboardItem) -> Option<(Slice, PasteMedia)> {
+        if self.mode != crate::PlaygroundMode::Page || self.page_readonly {
+            return None;
+        }
+        let page_id = self.page_id.as_deref()?;
+        let (bytes, header) = item.entries().iter().find_map(|entry| {
+            let ui::ClipboardEntry::Image(image) = entry else {
+                return None;
+            };
+            if image.bytes.len() > MAX_CLIPBOARD_BLOB_BYTES {
+                return None;
+            }
+            crate::block_flow::probe_image_header(&image.bytes).map(|header| (&image.bytes, header))
+        })?;
+        let (width, height) = (header.width, header.height);
+        let source = crate::overlays::sha256_base64url(bytes);
+        let w = f64::from(width.max(1)).min(720.0);
+        let h = (f64::from(height) * w / f64::from(width.max(1)))
+            .round()
+            .max(1.0);
+        let slice = crate::clipboard::Slice::new(
+            self.state.workspace.room(),
+            page_id,
+            vec![crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: String::new(),
+                flavour: "affine:image".into(),
+                version: Some(1),
+                props: BTreeMap::from([
+                    ("sourceId".into(), serde_json::json!(source)),
+                    ("size".into(), serde_json::json!(bytes.len())),
+                    ("width".into(), serde_json::json!(w)),
+                    ("height".into(), serde_json::json!(h)),
+                ]),
+                children: Vec::new(),
+            }],
+        );
+        Some((
+            slice,
+            PasteMedia::Image {
+                source,
+                bytes: Arc::new(bytes.clone()),
+            },
+        ))
+    }
+
+    fn store_clipboard_blob(
+        &mut self,
+        source: String,
+        bytes: Arc<Vec<u8>>,
+        is_image: bool,
+        cx: &Context<Self>,
+    ) {
+        if self.state.blobs.contains_key(&source) {
+            return;
+        }
+        self.state.blobs.insert(source.clone(), bytes.clone());
+        if is_image {
+            self.images.decode_into_slot(source.clone(), &bytes);
+        }
+        self.queue_blob_upload(source, bytes, cx);
+        self.env_rev += 1;
+    }
+
+    pub(crate) fn store_clipboard_slice_blobs(
+        &mut self,
+        slice: &Slice,
+        mut blobs: SliceBlobs,
+        cx: &Context<Self>,
+    ) -> usize {
+        let mut stored_total = 0usize;
+        let mut size_skipped = 0usize;
+        for (source, block) in slice.media_blocks() {
+            if self.state.blobs.contains_key(source) {
+                continue;
+            }
+            let Some(bytes) = blobs.remove(source) else {
+                continue;
+            };
+            if bytes.len() > MAX_CLIPBOARD_BLOB_BYTES
+                || stored_total
+                    .checked_add(bytes.len())
+                    .is_none_or(|next| next > MAX_CLIPBOARD_TOTAL_BLOB_BYTES)
+            {
+                size_skipped += 1;
+                continue;
+            }
+            if bytes.is_empty() {
+                continue;
+            }
+            let padded_key = crate::overlays::sha256_base64url(&bytes);
+            if padded_key != source && padded_key.strip_suffix('=') != Some(source) {
+                continue;
+            }
+            let is_image = block.flavour == "affine:image";
+            if is_image && crate::block_flow::probe_image_header(&bytes).is_none() {
+                continue;
+            }
+            stored_total += bytes.len();
+            self.store_clipboard_blob(source.to_owned(), Arc::new(bytes), is_image, cx);
+        }
+        size_skipped
+    }
+
+    pub(crate) fn apply_clipboard_slice_blobs(
+        &mut self,
+        slice: &Slice,
+        blobs: SliceBlobs,
+        skipped: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let extra_skipped = if blobs.is_empty() {
+            0
+        } else {
+            self.store_clipboard_slice_blobs(slice, blobs, cx)
+        };
+        let total_skipped = skipped + extra_skipped;
+        if total_skipped > 0 {
+            let message = i18n::editor_clipboard_pasted_skipped(self.locale, total_skipped as u64);
+            self.show_timed_context_toast(&message, cx);
+        }
+    }
+
+    pub(crate) fn paste_into_block_selection(
+        &mut self,
+        item: &ui::ClipboardItem,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        let Some((slice, rich, media)) = self
+            .clipboard_image_slice(item)
+            .map(|(slice, media)| (slice, true, media))
+            .or_else(|| {
+                crate::clipboard::read_slice_with_blobs_within(
+                    item,
+                    MAX_CLIPBOARD_BLOB_BYTES,
+                    MAX_CLIPBOARD_TOTAL_BLOB_BYTES,
+                )
+                .map(|(slice, rich, blobs, skipped)| {
+                    (slice, rich, PasteMedia::Slice { blobs, skipped })
+                })
+            })
+        else {
+            return Ok(());
+        };
+        let Some(snapshot) = self.snapshot.clone() else {
+            return Ok(());
+        };
+        let Some(root) = snapshot.root.as_ref() else {
+            return Ok(());
+        };
+        let selected_set: BTreeSet<&str> = self
+            .editor
+            .block_selection
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let scope = self.active_content_scope();
+        let doc_nodes: Vec<&BlockNode> = scope
+            .content_roots(root)
+            .into_iter()
+            .flat_map(BlockNode::walk)
+            .collect();
+        let Some(&first_node) = doc_nodes.iter().find(|n| {
+            !matches!(
+                n.content,
+                BlockContent::Page { .. } | BlockContent::Note { .. }
+            ) && selected_set.contains(n.id.as_str())
+        }) else {
+            return Ok(());
+        };
+        let Some((first_parent, first_slot)) = parent_of(&snapshot, &first_node.id) else {
+            return Ok(());
+        };
+        let first_id = first_node.id.clone();
+        let first_editable = text_content(first_node).is_some();
+        let first_len = text_content(first_node).map_or(0, |s| s.encode_utf16().count() as u64);
+        // Walk the full document tree (including blocks hidden inside collapsed headings or
+        // toggles) and collect every other selected block not already covered by a subtree-deleted
+        // ancestor (`!first_editable` `first_id` or any non-`first_id` selected ancestor).
+        let mut extra_deletes: Vec<(String, String)> = Vec::new();
+        for n in doc_nodes {
+            if n.id == first_id
+                || matches!(
+                    n.content,
+                    BlockContent::Page { .. } | BlockContent::Note { .. }
+                )
+                || !selected_set.contains(n.id.as_str())
+            {
+                continue;
+            }
+            let mut cur = n.id.as_str();
+            let mut covered_by_deleted_ancestor = false;
+            while let Some((parent, _)) = parent_of(&snapshot, cur) {
+                if (parent.id == first_id && !first_editable)
+                    || (parent.id != first_id && selected_set.contains(parent.id.as_str()))
+                {
+                    covered_by_deleted_ancestor = true;
+                    break;
+                }
+                cur = &parent.id;
+            }
+            if !covered_by_deleted_ancestor && let Some((parent, _)) = parent_of(&snapshot, &n.id) {
+                extra_deletes.push((parent.id.clone(), n.id.clone()));
+            }
+        }
+        self.paste_with_target(
+            slice,
+            rich,
+            PasteTarget::BlockSelection {
+                first_parent_id: first_parent.id.clone(),
+                first_slot,
+                first_id,
+                first_editable,
+                first_len,
+                extra_deletes,
+            },
+            media,
+            w,
+            cx,
+        )
+    }
+
+    pub(super) fn paste_body_clipboard_image(
+        &mut self,
+        item: &ui::ClipboardItem,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DocResult> {
+        let (slice, media) = self.clipboard_image_slice(item)?;
+        Some(self.paste_with_target(slice, true, PasteTarget::TextSelection, media, w, cx))
+    }
+
+    pub(crate) fn paste_slice(
+        &mut self,
+        slice: crate::clipboard::Slice,
+        rich: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        self.paste_slice_with_blobs(slice, rich, SliceBlobs::new(), 0, w, cx)
+    }
+
+    pub(super) fn paste_slice_with_blobs(
+        &mut self,
+        slice: Slice,
+        rich: bool,
+        blobs: SliceBlobs,
+        skipped: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        self.paste_with_target(
+            slice,
+            rich,
+            PasteTarget::TextSelection,
+            PasteMedia::Slice { blobs, skipped },
+            w,
+            cx,
+        )
+    }
+
+    fn paste_with_target(
+        &mut self,
+        mut slice: crate::clipboard::Slice,
+        mut rich: bool,
+        target: PasteTarget,
+        media: PasteMedia,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+            return Ok(());
+        }
+        let (text_sel, start, end, single_block, first_editable, block_dest, extra_deletes) =
+            match target {
+                PasteTarget::TextSelection => {
+                    let Some(layout) = self.current_flow_layout(w) else {
+                        return Ok(());
+                    };
+                    let Some(sel) = self.editor.selection.clone() else {
+                        return Ok(());
+                    };
+                    let (start, end, single_block) = {
+                        let Some((s, e, a, b, _)) = sel.ordered(&layout) else {
+                            return Ok(());
+                        };
+                        (s.clone(), e.clone(), a == b)
+                    };
+                    (Some(sel), start, end, single_block, true, None, Vec::new())
+                }
+                PasteTarget::BlockSelection {
+                    first_parent_id,
+                    first_slot,
+                    first_id,
+                    first_editable,
+                    first_len,
+                    extra_deletes,
+                } => (
+                    None,
+                    DocPoint::new(&first_id, 0),
+                    DocPoint::new(&first_id, first_len),
+                    true,
+                    first_editable,
+                    Some((first_parent_id, first_slot)),
+                    extra_deletes,
+                ),
+            };
+        slice.unwrap_for_note_paste();
+        if slice.content.is_empty() {
+            return Ok(());
+        }
+        let is_block_paste = block_dest.is_some();
+        let now = self.now_ms(cx) as u64;
+        let from = start.offset();
+        let id = start.block_id.clone();
+        let snapshot = self
+            .snapshot
+            .clone()
+            .ok_or_else(|| DocError::InvalidState("missing document".into()))?;
+        let node = snapshot
+            .block(&id)
+            .ok_or_else(|| DocError::BlockNotFound(id.clone()))?;
+        if first_editable
+            && matches!(node.content, BlockContent::Code { .. })
+            && !matches!(media, PasteMedia::Image { .. })
+        {
+            if extra_deletes.is_empty()
+                && let Some(sel) = text_sel
+            {
+                return self.replace_selection(sel, &slice.plain(), w, cx);
+            }
+            let plain = slice.plain();
+            slice = crate::clipboard::Slice::new(
+                self.state.workspace.room(),
+                self.page_id.as_deref().unwrap_or(""),
+                vec![crate::clipboard::SliceBlock::plain_block(&plain, 0)],
+            );
+            rich = false;
+        }
+        let title = matches!(node.content, BlockContent::Page { .. });
+        let key = if title { "prop:title" } else { "prop:text" };
+        let empty = !first_editable
+            || (single_block
+                && text_content(node)
+                    .is_some_and(|s| s.encode_utf16().count() as u64 == end.offset() - from));
+        let first = &slice.content[0];
+        let use_existing = first_editable
+            && first.editable()
+            && (!rich || !empty || first.flavour == node.flavour || title);
+        let discard_empty = !use_existing && empty && !title;
+        if !slice.content.last().is_some_and(|b| b.editable()) {
+            slice
+                .content
+                .push(crate::clipboard::SliceBlock::plain_block(
+                    "",
+                    slice.content.len(),
+                ));
+        }
+        let dest = if let Some((ref parent_id, slot)) = block_dest {
+            Some((parent_id.clone(), slot + usize::from(!discard_empty)))
+        } else if title {
+            node.children
+                .iter()
+                .find(|n| n.is_page_visible_note())
+                .map(|n| (n.id.clone(), 0))
+        } else {
+            parent_of(&snapshot, &id)
+                .map(|(p, slot)| (p.id.clone(), slot + usize::from(!discard_empty)))
+        };
+        if dest.is_none()
+            && (slice.content.len() > 1 || !use_existing || !slice.content[0].children.is_empty())
+        {
+            return Err(DocError::InvalidState("no parent for pasted blocks".into()));
+        }
+        let scope = self.active_content_scope();
+        let blocks = RangeBlocks::between_in_scope(&snapshot, &scope, &id, &end.block_id)
+            .ok_or_else(|| DocError::InvalidState("selection outside page content".into()))?;
+        let keep_suffix = !first_editable
+            || (slice.content.len() == 1 && use_existing && slice.content[0].children.is_empty());
+        if title {
+            let current = text_content(node).unwrap_or("");
+            let from_byte = crate::rich_text::TextBiIndex::new(current).utf16_to_utf8_clamped(from);
+            let suffix = if !keep_suffix {
+                ""
+            } else if single_block {
+                let end_byte =
+                    crate::rich_text::TextBiIndex::new(current).utf16_to_utf8_clamped(end.offset());
+                &current[end_byte..]
+            } else {
+                let end_text = snapshot
+                    .block(&end.block_id)
+                    .and_then(text_content)
+                    .unwrap_or("");
+                let end_byte = crate::rich_text::TextBiIndex::new(end_text)
+                    .utf16_to_utf8_clamped(end.offset());
+                &end_text[end_byte..]
+            };
+            let inserted = if use_existing {
+                slice.content[0].plain()
+            } else {
+                String::new()
+            };
+            let next_title = format!("{}{}{}", &current[..from_byte], inserted, suffix);
+            if !self.preflight_title_change(&next_title) {
+                return Ok(());
+            }
+        }
+        let count = slice
+            .content
+            .iter()
+            .map(|b| b.walk().count())
+            .sum::<usize>();
+        let fresh: Vec<_> = (0..count).map(|_| self.fresh_block_id()).collect();
+        let mut next = fresh.iter();
+        let mut roots = Vec::new();
+        let mut staged = Vec::with_capacity(count);
+        let mut id_map = std::collections::HashMap::with_capacity(count);
+        for (i, block) in slice.content.iter().enumerate() {
+            let mut pending = vec![(block, None)];
+            while let Some((block, parent)) = pending.pop() {
+                let new_id = next
+                    .next()
+                    .ok_or_else(|| DocError::InvalidState("missing paste id".into()))?;
+                let existing = i == 0 && parent.is_none() && use_existing;
+                let target = if existing { id.clone() } else { new_id.clone() };
+                if parent.is_none() {
+                    roots.push(target.clone());
+                }
+                if !block.id.is_empty() {
+                    id_map.insert(block.id.clone(), target.clone());
+                }
+                staged.push((block, target.clone(), parent, existing));
+                pending.extend(
+                    block
+                        .children
+                        .iter()
+                        .rev()
+                        .map(|b| (b, Some(target.clone()))),
+                );
+            }
+        }
+        let mut entries = Vec::with_capacity(staged.len());
+        for (block, target, parent, existing) in staged {
+            entries.push((
+                block,
+                target,
+                parent,
+                existing,
+                block.properties_with_id_map(&id_map)?,
+            ));
+        }
+        let last_id = roots
+            .last()
+            .cloned()
+            .ok_or_else(|| DocError::InvalidState("empty paste".into()))?;
+        let last = slice
+            .content
+            .last()
+            .ok_or_else(|| DocError::InvalidState("empty paste".into()))?;
+        let last_pos =
+            last.plain().encode_utf16().count() as u64 + if last_id == id { from } else { 0 };
+        let page = self.page_mut()?;
+        let before = match text_sel {
+            Some(ref sel) => Some(sel.snapshot(page)?),
+            None => None,
+        };
+        if is_block_paste {
+            page.stop_capturing()?;
+        }
+        let commit = page.structural_edit(now, |page| {
+            for (parent_id, child_id) in extra_deletes.iter().rev() {
+                page.delete_block_subtree(parent_id, child_id, now)?;
+            }
+            if !single_block {
+                page.delete_cross_block_range(
+                    (&id, from),
+                    (&end.block_id, end.offset()),
+                    &blocks.intermediate,
+                    &blocks.survivors,
+                    now,
+                )?;
+            } else if first_editable && end.offset() > from {
+                page.remove_text(&id, key, from, end.offset() - from, now)?;
+            }
+            let suffix = if keep_suffix {
+                Vec::new()
+            } else {
+                let (original, _) = page.read_editable_text(&id)?;
+                let (_, suffix) = split_delta(&original.delta, from)?;
+                let suffix_len = original.plain.encode_utf16().count() as u64 - from;
+                if suffix_len > 0 {
+                    page.remove_text(&id, key, from, suffix_len, now)?;
+                }
+                suffix
+            };
+            let mut index = dest.as_ref().map_or(0, |(_, i)| *i);
+            for (block, target, parent, existing, props) in entries {
+                if existing {
+                    if rich && empty && !title {
+                        for (k, v) in props.iter().filter(|(k, _)| k != "prop:text") {
+                            page.set_block_prop(&target, k, v.clone(), now)?;
+                        }
+                    }
+                    let mut delta = vec![TextDeltaOp::Retain {
+                        retain: from,
+                        format: None,
+                    }];
+                    delta.extend(block.delta());
+                    page.apply_text_delta(&target, key, &delta, now)?;
+                } else {
+                    let root_parent = dest.as_ref().map(|(id, _)| id.as_str());
+                    let p = parent.as_deref().or(root_parent).ok_or_else(|| {
+                        DocError::InvalidState("missing paste destination".into())
+                    })?;
+                    let at = parent.is_none().then_some(index as u64);
+                    if at.is_some() {
+                        index += 1;
+                    }
+                    let flavour = if block.flavour == "affine:page" {
+                        "affine:paragraph"
+                    } else {
+                        &block.flavour
+                    };
+                    page.add_raw_block(
+                        &target,
+                        flavour,
+                        block
+                            .version
+                            .and_then(|n| i32::try_from(n).ok())
+                            .unwrap_or(1),
+                        props,
+                        Some(p),
+                        at,
+                        now,
+                    )?;
+                }
+            }
+            if discard_empty {
+                if !first_editable && let Some((ref first_parent_id, _)) = block_dest {
+                    page.delete_block_subtree(first_parent_id, &id, now)?;
+                } else {
+                    page.remove_lifting_children(&id, now)?;
+                }
+            }
+            if !suffix.is_empty() {
+                let mut delta = vec![TextDeltaOp::Retain {
+                    retain: last_pos,
+                    format: None,
+                }];
+                delta.extend(suffix);
+                page.apply_text_delta(
+                    &last_id,
+                    if last_id == id { key } else { "prop:text" },
+                    &delta,
+                    now,
+                )?;
+            }
+            Ok(())
+        })?;
+        if commit.is_some()
+            && let Some(before) = before
+        {
+            page.set_undo_selection_snapshot(before)?;
+        }
+        if commit.is_some() {
+            match media {
+                PasteMedia::Slice { blobs, skipped } => {
+                    self.apply_clipboard_slice_blobs(&slice, blobs, skipped, cx);
+                }
+                PasteMedia::Image { source, bytes } => {
+                    self.store_clipboard_blob(source, bytes, true, cx)
+                }
+            }
+        }
+        if is_block_paste {
+            self.clear_block_selection_fields();
+        }
+        self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(last_id, last_pos)));
+        self.editor.last_typing = None;
+        self.did_edit(commit, None, w, cx);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PlaygroundOptions, tests::open};
+
+    // Bytes and wire data from the v0.27.5 writer.
+    const LEGACY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 240, 12, 138, 6, 0,
+        1, 222, 0, 247, 166, 51, 85, 113, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    const LEGACY_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPwDIoGAAHeAPemM1VxAAAAAElFTkSuQmCC";
+    const ATTACHMENT: &[u8] = b"notes\n";
+    const ATTACHMENT_BASE64: &str = "bm90ZXMK";
+
+    #[test]
+    fn cross_workspace_media_slice_preserves_bytes_marks_order_and_single_undo() {
+        use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+        use serde_json::{Value, json};
+
+        let image_id = crate::overlays::sha256_base64url(LEGACY_PNG);
+        assert_eq!(image_id, "f4zvwK3UgKz1vea714L2FXk6bKEEklDGLEJZ2s4z08g=");
+        let attachment_id = crate::overlays::sha256_base64url(ATTACHMENT);
+        let mut slice = Slice::from_html("<p><strong>Rich selection</strong></p>").unwrap();
+        for (id, flavour, props) in [
+            (
+                "image",
+                "affine:image",
+                json!({"sourceId": image_id, "width": 1, "height": 1}),
+            ),
+            (
+                "file",
+                "affine:attachment",
+                json!({"sourceId": attachment_id, "type": "text/plain", "name": "notes.txt", "size": 6}),
+            ),
+        ] {
+            slice.content.push(crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: id.into(),
+                flavour: flavour.into(),
+                version: Some(1),
+                props: serde_json::from_value(props).unwrap(),
+                children: Vec::new(),
+            });
+        }
+        let assets = json!({
+            (image_id.clone()): {"name": "example.png", "type": "image/png", "content": LEGACY_PNG_BASE64},
+            (attachment_id.clone()): {"name": "notes.txt", "type": "text/plain", "content": ATTACHMENT_BASE64},
+        });
+        let envelope = json!({"snapshot": slice, "blobs": assets});
+        let wrap = |envelope: &Value| {
+            crate::clipboard::encode_html_snapshot(
+                &json!({"BLOCKSUITE/SNAPSHOT": envelope.to_string()}).to_string(),
+            )
+        };
+        let session = open(900, 600, PlaygroundOptions::default());
+        for meta in [
+            json!({"blocksuite/x-c+w": envelope.to_string()}),
+            json!({"text/html": format!("<div data-blocksuite-snapshot=\"{}\"></div>", wrap(&envelope))}),
+        ] {
+            let mut state = crate::DocState::new("clipboard-target", 43).unwrap();
+            let id = crate::HOME_PAGE_ID;
+            state.workspace.create_page(id, "Target", 1).unwrap();
+            let page = state.workspace.ensure_page(id).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Target".into(),
+                },
+                None,
+                None,
+                2,
+            )
+            .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                3,
+            )
+            .unwrap();
+            page.add_block(
+                "body",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: String::new(),
+                },
+                Some("note"),
+                None,
+                4,
+            )
+            .unwrap();
+            session.view(|view, cx| view.set_document(state, cx));
+            session.frame();
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |view, window, cx| {
+                        assert!(view.state.blobs.is_empty());
+                        view.select_document_range(
+                            DocumentSelection::caret(DocPoint::new("body", 0)),
+                            window,
+                            cx,
+                        );
+                        let before = view.page().unwrap().read_page_snapshot().unwrap();
+                        ui::EntityInputHandler::paste(
+                            view,
+                            ui::ClipboardItem::new_string_with_json_metadata(
+                                "fallback".into(),
+                                meta,
+                            ),
+                            window,
+                            cx,
+                        );
+                        let snapshot = view.page_snapshot().unwrap();
+                        let children = &snapshot.block("note").unwrap().children;
+                        assert_eq!(
+                            children
+                                .iter()
+                                .map(|block| block.flavour.as_str())
+                                .collect::<Vec<_>>(),
+                            [
+                                "affine:paragraph",
+                                "affine:image",
+                                "affine:attachment",
+                                "affine:paragraph"
+                            ]
+                        );
+                        let rich = view.page().unwrap().read_editable_text("body").unwrap().0;
+                        assert_eq!(rich.plain, "Rich selection");
+                        assert!(
+                            matches!(&rich.delta[0], TextDeltaOp::Insert { format: Some(attrs), .. }
+                        if attrs.get("bold") == Some(&y_octo::Any::True))
+                        );
+                        assert_eq!(
+                            view.state.blobs.get(&image_id).unwrap().as_slice(),
+                            LEGACY_PNG
+                        );
+                        assert_eq!(
+                            view.state.blobs.get(&attachment_id).unwrap().as_slice(),
+                            ATTACHMENT
+                        );
+                        let ids = children
+                            .iter()
+                            .take(3)
+                            .map(|block| block.id.clone())
+                            .collect();
+                        view.set_block_selection(ids, false, window, cx);
+                        let copied = view.block_selection_slice().unwrap();
+                        view.write_clipboard_slice(&copied, cx);
+                        let item = cx.read_from_clipboard().unwrap();
+                        let metadata: Value =
+                            serde_json::from_str(item.metadata().unwrap()).unwrap();
+                        let html = metadata["text/html"].as_str().unwrap();
+                        let (_, rest) = html.split_once("data-blocksuite-snapshot=\"").unwrap();
+                        let encoded = rest.split_once('"').unwrap().0;
+                        let outer: Value = serde_json::from_str(
+                            &crate::clipboard::decode_html_snapshot(encoded).unwrap(),
+                        )
+                        .unwrap();
+                        let wire_html: Value =
+                            serde_json::from_str(outer["BLOCKSUITE/SNAPSHOT"].as_str().unwrap())
+                                .unwrap();
+                        for wire in [&metadata["blocksuite/x-c+w"], &wire_html] {
+                            assert_eq!(wire["snapshot"], json!(copied));
+                            assert_eq!(wire["blobs"][&image_id]["type"], "image/png");
+                            assert_eq!(wire["blobs"][&image_id]["content"], LEGACY_PNG_BASE64);
+                            assert_eq!(wire["blobs"][&attachment_id], assets[&attachment_id]);
+                        }
+                        let (_, _, copied_blobs) =
+                            crate::clipboard::read_slice_with_blobs(&item).unwrap();
+                        assert_eq!(copied_blobs[&image_id], LEGACY_PNG);
+                        assert_eq!(copied_blobs[&attachment_id], ATTACHMENT);
+                        let page = view.page_mut().unwrap();
+                        assert!(page.undo().unwrap().is_some());
+                        assert_eq!(page.read_page_snapshot().unwrap(), before);
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn page_clipboard_pastes_legacy_blocks_or_image_in_one_undo_step() {
+        let session = open(900, 600, PlaygroundOptions::default());
+        session.frame();
+        let slice = crate::clipboard::Slice::from_html(
+            "<p><strong>Rich clipboard first</strong></p><p>Rich clipboard second</p>",
+        )
+        .unwrap();
+        let png = crate::showcase::showcase_gradient_png();
+        let source = crate::overlays::sha256_base64url(&png);
+        for image in [false, true] {
+            let mut item = ui::ClipboardItem::new_string_with_json_metadata(
+                "Plain clipboard fallback".into(),
+                serde_json::json!({"blocksuite/x-c+w": slice}),
+            );
+            if image {
+                item.entries
+                    .push(ui::ClipboardEntry::Image(ui::Image::from_bytes(
+                        ui::ImageFormat::Png,
+                        png.clone(),
+                    )));
+            }
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |view, window, cx| {
+                        view.select_document_range(
+                            DocumentSelection::caret(DocPoint::new("showcase-intro", 0)),
+                            window,
+                            cx,
+                        );
+                        let before = view.page().unwrap().read_page_snapshot().unwrap();
+                        ui::EntityInputHandler::paste(view, item, window, cx);
+                        let after = view.page().unwrap().read_page_snapshot().unwrap();
+                        let blocks: Vec<_> = after.root.iter().flat_map(BlockNode::walk).collect();
+                        let intro = view
+                            .page()
+                            .unwrap()
+                            .read_editable_text("showcase-intro")
+                            .unwrap()
+                            .0;
+                        if image {
+                            let image_count = |snapshot: &blocksuite_playground_doc::read::PageSnapshot| {
+                                snapshot.root.iter().flat_map(BlockNode::walk)
+                                    .filter(|block| matches!(&block.content,
+                                        BlockContent::Image { source_id, .. } if *source_id == source
+                                    ))
+                                    .count()
+                            };
+                            assert_eq!(image_count(&after), image_count(&before) + 1);
+                            let image = blocks.iter().find(|block| {
+                                block.props.get("prop:sourceId").and_then(serde_json::Value::as_str) == Some(source.as_str())
+                            }).expect("pasted image");
+                            assert_eq!(image.props["prop:size"].as_u64(), Some(png.len() as u64));
+                            assert_eq!(view.state.blobs.get(&source).unwrap().as_slice(), png);
+                            assert!(!blocks.iter().filter_map(|b| text_content(b))
+                                .any(|text| text.contains("Rich clipboard first")
+                                    || text.contains("Plain clipboard fallback")));
+                        } else {
+                            assert!(intro.plain.starts_with("Rich clipboard first"));
+                            assert!(matches!(&intro.delta[0], TextDeltaOp::Insert {
+                            format: Some(attrs), ..
+                        } if attrs.get("bold") == Some(&y_octo::Any::True)));
+                            assert!(
+                                blocks
+                                    .iter()
+                                    .filter_map(|b| text_content(b))
+                                    .any(|text| text.starts_with("Rich clipboard second"))
+                            );
+                        }
+                        let page = view.page_mut().unwrap();
+                        let undo = page.undo().unwrap();
+                        assert!(undo.is_some());
+                        assert_eq!(page.read_page_snapshot().unwrap(), before);
+                        view.did_edit(undo, None, window, cx);
+                    })
+                    .unwrap();
+            });
+            session.frame();
+        }
+    }
+
+    #[test]
+    fn paste_enforces_total_blob_budget_verifies_identity_and_keeps_text() {
+        const MIB: usize = 1024 * 1024;
+        let blob1 = vec![b'A'; 18 * MIB];
+        let blob2 = vec![b'B'; 18 * MIB];
+        let id1 = crate::overlays::sha256_base64url(&blob1);
+        let id2 = crate::overlays::sha256_base64url(&blob2);
+        let b64_1 = "QUFB".repeat(6 * MIB);
+        let b64_2 = "QkJC".repeat(6 * MIB);
+
+        let mut slice = Slice::from_html("<p>Preserved body text</p>").unwrap();
+        for (block_id, source_id) in [("att-1", id1.as_str()), ("att-2", id2.as_str())] {
+            slice.content.push(crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: block_id.into(),
+                flavour: "affine:attachment".into(),
+                version: Some(1),
+                props: serde_json::from_value(serde_json::json!({
+                    "sourceId": source_id,
+                    "type": "application/octet-stream",
+                    "name": "big.bin",
+                    "size": 18 * MIB,
+                }))
+                .unwrap(),
+                children: Vec::new(),
+            });
+        }
+        let envelope = serde_json::json!({
+            "snapshot": slice,
+            "blobs": {
+                (id1.clone()): {"name": "a.bin", "type": "application/octet-stream", "content": b64_1},
+                (id2.clone()): {"name": "b.bin", "type": "application/octet-stream", "content": b64_2},
+            }
+        });
+        let item = ui::ClipboardItem::new_string_with_json_metadata(
+            "plain fallback".into(),
+            serde_json::json!({"blocksuite/x-c+w": envelope.to_string()}),
+        );
+
+        let session = open(900, 600, PlaygroundOptions::default());
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    view.select_document_range(
+                        DocumentSelection::caret(DocPoint::new("showcase-intro", 0)),
+                        window,
+                        cx,
+                    );
+                    ui::EntityInputHandler::paste(view, item, window, cx);
+                    let snap = view.page_snapshot().unwrap();
+                    let note = snap
+                        .root
+                        .as_ref()
+                        .unwrap()
+                        .children
+                        .iter()
+                        .find(|n| n.flavour == "affine:note")
+                        .unwrap();
+                    assert!(note.children.iter().any(|b| {
+                        text_content(b).is_some_and(|t| t.contains("Preserved body text"))
+                    }));
+                    assert!(view.state.blobs.contains_key(&id1));
+                    assert!(!view.state.blobs.contains_key(&id2));
+
+                    // Spoofed identity must be rejected by store_clipboard_slice_blobs.
+                    let bogus = b"wrong-payload".to_vec();
+                    let spoof_id = crate::overlays::sha256_base64url(b"expected-payload");
+                    let spoof_slice = Slice::new(
+                        "ws",
+                        "page",
+                        vec![crate::clipboard::SliceBlock {
+                            kind: "block".into(),
+                            id: "sp1".into(),
+                            flavour: "affine:attachment".into(),
+                            version: Some(1),
+                            props: serde_json::from_value(
+                                serde_json::json!({"sourceId": spoof_id}),
+                            )
+                            .unwrap(),
+                            children: Vec::new(),
+                        }],
+                    );
+                    let spoof_blobs = BTreeMap::from([(spoof_id.clone(), bogus)]);
+                    view.store_clipboard_slice_blobs(&spoof_slice, spoof_blobs, cx);
+                    assert!(!view.state.blobs.contains_key(&spoof_id));
+                })
+                .unwrap();
+        });
+    }
+}
