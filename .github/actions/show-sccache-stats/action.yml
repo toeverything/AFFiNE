@@ -1,0 +1,12 @@
+name: Show sccache stats
+description: Print sccache statistics and stop the local daemon cleanly without failing the job.
+
+runs:
+  using: composite
+  steps:
+    - name: Print stats and stop sccache daemon
+      if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+      shell: bash
+      run: |
+        "$RUSTC_WRAPPER" --show-stats || true
+        "$RUSTC_WRAPPER" --stop-server >/dev/null 2>&1 || true
