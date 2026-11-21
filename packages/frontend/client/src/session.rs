@@ -1,0 +1,700 @@
+//! L3 workspace session driver unifying `StoreBackedDocDirectory`, `AuthController`,
+//! `SpaceSyncEngine`, cached `PageDocSession`s, and media/blob ingestion.
+//!
+//! Compiles on both native targets and `wasm32-unknown-unknown` with zero system wall-clock calls.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use affine_store::{
+    directory::WorkspaceDirectory,
+    sync::PushDocIntent,
+    workspace_db::{
+        PendingDocUpdate, WorkspaceDb, derive_page_id_for_op, rotate_doc_session_client_if_required,
+    },
+};
+#[cfg(feature = "cloud-sync")]
+use affine_store::{
+    id_converter::IdConverter,
+    sync::{SpaceSyncConfig, SpaceSyncEngine},
+};
+use blocksuite_editor::{
+    DirectoryError, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode, EditorDocSummary,
+    WorkspaceDocDirectory,
+};
+use blocksuite_playground_doc::{
+    read::PageSnapshot,
+    schema::{BlockSpec, ParagraphType},
+    session::PageDocSession,
+};
+use serde::{Deserialize, Serialize};
+
+#[cfg(any(feature = "cloud-sync", not(target_family = "wasm")))]
+use crate::doc_sync::parse_table_doc_id;
+#[cfg(not(target_family = "wasm"))]
+use crate::doc_sync::receipts::ClockReceipts;
+#[cfg(feature = "cloud-sync")]
+use crate::host::WsHandle;
+use crate::{
+    ClientError, ClientResult,
+    auth::{AuthController, NativeAuthPlatform},
+    blob_ingest::{
+        BlobUploadState, IngestedBlobRecord, InsertedMediaBlock, PickedMediaInput,
+        ingest_generated_media_into_doc_session,
+    },
+    doc_directory::StoreBackedDocDirectory,
+    doc_sync::DocSyncCoordinator,
+    host::{HostBridge, HostKind},
+    session_ops::RowStamp,
+};
+
+/// High-level sync status surfaced in workspace chrome and accessibility trees.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceSyncStatus {
+    #[default]
+    Offline,
+    Connecting,
+    Syncing {
+        pending_updates: usize,
+    },
+    Synced,
+    ReconnectScheduled {
+        next_attempt_at_ms: i64,
+        pending_updates: usize,
+    },
+    AuthRequired,
+    PermissionRevoked,
+}
+
+impl WorkspaceSyncStatus {
+    pub const fn pending_count(self) -> usize {
+        match self {
+            Self::Syncing { pending_updates }
+            | Self::ReconnectScheduled {
+                pending_updates, ..
+            } => pending_updates,
+            _ => 0,
+        }
+    }
+}
+
+pub(crate) fn rotate_page_client_if_required(page: &mut PageDocSession) -> ClientResult<()> {
+    rotate_doc_session_client_if_required(page.inner_mut())
+        .map_err(|e| ClientError::Store(e.to_string()))
+}
+
+fn generate_media_replica_seed_hex() -> ClientResult<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| ClientError::Store(format!("CSPRNG failure: {err}")))?;
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
+}
+
+/// Most documents and bytes of passive remote broadcasts that a SQLite-backed session stages
+/// before a flush finds their documents in SQLite.
+#[cfg(any(feature = "cloud-sync", test))]
+pub(crate) const MAX_UNVERIFIED_REMOTE_DOCS: usize = 64;
+#[cfg(any(feature = "cloud-sync", test))]
+pub(crate) const MAX_UNVERIFIED_REMOTE_BYTES: usize = 1024 * 1024;
+/// Most documents whose staged remote bytes a SQLite-backed session dropped before a flush
+/// looked them up in SQLite.
+#[cfg(any(feature = "cloud-sync", test))]
+pub(crate) const MAX_EVICTED_REMOTE_DOCS: usize = 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UnhydratedDeltaOrigin {
+    Local,
+    #[cfg_attr(not(any(feature = "cloud-sync", test)), allow(dead_code))]
+    Remote,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UnhydratedDelta {
+    pub(crate) update: Vec<u8>,
+    pub(crate) timestamp_ms: Option<i64>,
+    pub(crate) origin: UnhydratedDeltaOrigin,
+}
+
+/// Complete L3 workspace session driving multi-doc switching, `@` directory queries,
+/// auth credential hydration, `SpaceSync` WebSocket transport, and blob ingestion.
+pub struct WorkspaceSession {
+    pub(crate) space_id: String,
+    /// The user of the `userdata$` tables of this session.
+    pub(crate) user_id: String,
+    client_id: u64,
+    pub(crate) directory: StoreBackedDocDirectory,
+    pub(crate) auth: AuthController,
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) sync: Option<SpaceSyncEngine>,
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) ws_handle: Option<WsHandle>,
+    pub(crate) open_docs: BTreeMap<String, PageDocSession>,
+    pub(crate) unopened_unpushed_docs: BTreeMap<String, PageDocSession>,
+    pub(crate) disk_baseline_doc_ids: BTreeSet<String>,
+    pub(crate) unhydrated_pending_deltas: BTreeMap<String, Vec<UnhydratedDelta>>,
+    /// `true` when `SqliteWorkspaceStore` loaded this session, so other writers can add docs.
+    #[cfg(any(feature = "cloud-sync", test))]
+    pub(crate) has_sqlite_backing: bool,
+    /// Oldest first, documents with staged remote bytes that no flush found in SQLite yet.
+    pub(crate) unverified_remote_docs: VecDeque<(String, usize)>,
+    /// Oldest first, documents whose staged remote bytes left memory before a flush found them.
+    pub(crate) evicted_remote_doc_ids: VecDeque<String>,
+    pub(crate) active_doc_id: Option<String>,
+    pub(crate) blobs: BTreeMap<String, (IngestedBlobRecord, Vec<u8>)>,
+    pub(crate) pending_persist_updates: Vec<(PendingDocUpdate, RowStamp)>,
+    pub(crate) pending_deleted_docs: Vec<String>,
+    pub(crate) doc_sync: DocSyncCoordinator,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) clock_receipts: ClockReceipts,
+    media_replica_seed: String,
+    next_media_seq: u64,
+}
+
+impl WorkspaceSession {
+    /// Initialize a new in-memory workspace session backed by `WorkspaceDb` + `SpaceSyncEngine`.
+    pub fn new(
+        space_id: impl Into<String>,
+        user_id: impl Into<String>,
+        client_id: u64,
+        host_kind: HostKind,
+        server_id: impl Into<String>,
+        base_url: impl Into<String>,
+        initial_now_ms: i64,
+    ) -> ClientResult<Self> {
+        let space_id = space_id.into();
+        let mut db = WorkspaceDb::new(&space_id, user_id, client_id);
+        db.initialize_meta()?;
+        let _ = db.drain_pending_updates();
+        Self::from_workspace_db(
+            db,
+            client_id,
+            host_kind,
+            server_id,
+            base_url,
+            initial_now_ms,
+        )
+    }
+
+    /// Wrap an existing recovered [`WorkspaceDb`] (for example loaded from SQLite WAL).
+    pub fn from_workspace_db(
+        db: WorkspaceDb,
+        client_id: u64,
+        host_kind: HostKind,
+        server_id: impl Into<String>,
+        base_url: impl Into<String>,
+        initial_now_ms: i64,
+    ) -> ClientResult<Self> {
+        let auth = AuthController::new(server_id, base_url, host_kind);
+        #[cfg(feature = "cloud-sync")]
+        let sync = {
+            let mut sync_cfg = SpaceSyncConfig::workspace(db.space_id(), false);
+            sync_cfg.auth_mode = auth.socket_auth_mode();
+            SpaceSyncEngine::new(sync_cfg, IdConverter::new(db.space_id()))
+        };
+        Self::from_db(
+            db,
+            client_id,
+            auth,
+            #[cfg(feature = "cloud-sync")]
+            Some(sync),
+            initial_now_ms,
+        )
+    }
+
+    /// Open a workspace whose updates are written only to a local store.
+    pub fn from_local_workspace_db(
+        db: WorkspaceDb,
+        client_id: u64,
+        host_kind: HostKind,
+        initial_now_ms: i64,
+    ) -> ClientResult<Self> {
+        let auth = AuthController::new("local", "", host_kind);
+        Self::from_db(
+            db,
+            client_id,
+            auth,
+            #[cfg(feature = "cloud-sync")]
+            None,
+            initial_now_ms,
+        )
+    }
+
+    fn from_db(
+        db: WorkspaceDb,
+        client_id: u64,
+        auth: AuthController,
+        #[cfg(feature = "cloud-sync")] sync: Option<SpaceSyncEngine>,
+        initial_now_ms: i64,
+    ) -> ClientResult<Self> {
+        let space_id = db.space_id().to_string();
+        let user_id = db.user_id().to_string();
+        let directory = StoreBackedDocDirectory::new(WorkspaceDirectory::new(db), initial_now_ms);
+        let media_replica_seed = generate_media_replica_seed_hex()?;
+        Ok(Self {
+            space_id,
+            user_id,
+            client_id,
+            directory,
+            auth,
+            #[cfg(feature = "cloud-sync")]
+            sync,
+            #[cfg(feature = "cloud-sync")]
+            ws_handle: None,
+            open_docs: BTreeMap::new(),
+            unopened_unpushed_docs: BTreeMap::new(),
+            disk_baseline_doc_ids: BTreeSet::new(),
+            unhydrated_pending_deltas: BTreeMap::new(),
+            #[cfg(any(feature = "cloud-sync", test))]
+            has_sqlite_backing: false,
+            unverified_remote_docs: VecDeque::new(),
+            evicted_remote_doc_ids: VecDeque::new(),
+            active_doc_id: None,
+            blobs: BTreeMap::new(),
+            pending_persist_updates: Vec::new(),
+            pending_deleted_docs: Vec::new(),
+            doc_sync: DocSyncCoordinator::new(),
+            #[cfg(not(target_family = "wasm"))]
+            clock_receipts: ClockReceipts::default(),
+            media_replica_seed,
+            next_media_seq: 1,
+        })
+    }
+
+    pub const fn client_id(&self) -> u64 {
+        self.client_id
+    }
+
+    pub fn loaded_doc_count(&self) -> usize {
+        self.open_docs.len()
+    }
+
+    pub fn is_doc_loaded(&self, doc_id: &str) -> bool {
+        self.open_docs.contains_key(doc_id)
+    }
+
+    pub fn is_doc_loading(&self, doc_id: &str) -> bool {
+        self.doc_sync.is_loading(doc_id)
+    }
+
+    pub fn is_remote_doc_missing(&self, doc_id: &str) -> bool {
+        self.doc_sync.is_missing_on_server(doc_id)
+    }
+
+    pub fn doc_sync(&self) -> &DocSyncCoordinator {
+        &self.doc_sync
+    }
+
+    pub fn has_pending_push(&self, doc_id: &str) -> bool {
+        self.doc_sync.has_pending_push(doc_id)
+    }
+
+    pub fn pending_push_doc_ids(&self) -> Vec<String> {
+        self.doc_sync.pending_push_doc_ids()
+    }
+
+    pub fn space_id(&self) -> &str {
+        &self.space_id
+    }
+
+    pub fn active_doc_id(&self) -> Option<&str> {
+        self.active_doc_id.as_deref()
+    }
+
+    pub fn auth(&self) -> &AuthController {
+        &self.auth
+    }
+
+    pub fn auth_mut(&mut self) -> &mut AuthController {
+        &mut self.auth
+    }
+
+    pub fn directory(&self) -> &StoreBackedDocDirectory {
+        &self.directory
+    }
+
+    pub fn directory_mut(&mut self) -> &mut StoreBackedDocDirectory {
+        &mut self.directory
+    }
+
+    /// Hydrate Keychain / Android DataStore credentials via `HostBridge` and update `SpaceSync`.
+    pub fn hydrate_auth(
+        &mut self,
+        host: &dyn HostBridge,
+        platform: NativeAuthPlatform,
+    ) -> ClientResult<bool> {
+        let loaded = self.auth.load_stored_credentials(host, platform)?;
+        #[cfg(feature = "cloud-sync")]
+        if let Some(sync) = &mut self.sync {
+            sync.set_auth_mode(self.auth.socket_auth_mode());
+        }
+        Ok(loaded)
+    }
+
+    /// Return the offline status of a local workspace.
+    #[cfg(not(feature = "cloud-sync"))]
+    pub fn sync_status(&self) -> WorkspaceSyncStatus {
+        WorkspaceSyncStatus::Offline
+    }
+
+    /// Create a new document in `StoreBackedDocDirectory`, seed its page skeleton, queue its
+    /// pending updates into `SpaceSyncEngine`, and return both the summary and pending updates
+    /// ready for SQLite WAL persistence.
+    pub fn create_document(
+        &mut self,
+        title: &str,
+        mode: EditorDocMode,
+        intent_id: Option<&str>,
+        now_ms: i64,
+    ) -> ClientResult<(EditorDocSummary, Vec<PendingDocUpdate>)> {
+        if let Some(op_id) = intent_id
+            && !op_id.is_empty()
+        {
+            let derived_id = derive_page_id_for_op(&self.space_id, op_id);
+            if self.doc_sync.is_permanently_deleted(&derived_id) {
+                return Err(ClientError::DocNotFound(derived_id));
+            }
+        }
+        self.directory.set_now_ms(now_ms);
+        for u in self.directory.drain_pending_updates() {
+            self.pending_persist_updates.push((u, RowStamp::UNPROVEN));
+        }
+        let summary = self
+            .directory
+            .create_linked_doc(title, mode, intent_id)
+            .map_err(|e| ClientError::Store(e.to_string()))?;
+
+        let doc_id = summary.id.as_str().to_string();
+        if self.doc_sync.is_permanently_deleted(&doc_id) {
+            return Err(ClientError::DocNotFound(doc_id));
+        }
+        let mut page = PageDocSession::new(&doc_id, self.client_id)
+            .map_err(|e| ClientError::Store(e.to_string()))?;
+        let ts = now_ms.max(0) as u64;
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: title.to_string(),
+            },
+            None,
+            None,
+            ts,
+        )
+        .map_err(|e| ClientError::Store(e.to_string()))?;
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, ts)
+            .map_err(|e| ClientError::Store(e.to_string()))?;
+        page.add_block(
+            "note-1",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            ts,
+        )
+        .map_err(|e| ClientError::Store(e.to_string()))?;
+        page.add_block(
+            "p-1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+            Some("note-1"),
+            None,
+            ts,
+        )
+        .map_err(|e| ClientError::Store(e.to_string()))?;
+
+        let page_update = page
+            .encode_update_v1()
+            .map_err(|e| ClientError::Store(e.to_string()))?;
+        if let Ok(snap) = page.read_page_snapshot() {
+            self.directory.upsert_doc_snapshot(
+                &summary.id,
+                std::sync::Arc::new(snap),
+                page.revision(),
+            );
+        }
+        self.open_docs.insert(doc_id.clone(), page);
+        self.active_doc_id = Some(doc_id.clone());
+
+        let mut pending = self.directory.drain_pending_updates();
+        pending.push(PendingDocUpdate {
+            doc_id: doc_id.clone(),
+            update: page_update,
+        });
+        for item in &pending {
+            let intent = if item.doc_id == doc_id {
+                PushDocIntent::Create
+            } else {
+                PushDocIntent::Update
+            };
+            self.push_local_doc_update(
+                item.doc_id.as_str(),
+                item.update.as_slice(),
+                intent,
+                now_ms,
+            )?;
+        }
+        Ok((summary, pending))
+    }
+
+    /// Register an already-loaded [`PageDocSession`] (e.g. hydrated from SQLite WAL), replaying
+    /// any local or remote deltas staged while the document was unhydrated.
+    pub fn register_loaded_doc(&mut self, doc_id: impl Into<String>, mut page: PageDocSession) {
+        let doc_id = doc_id.into();
+        if self.doc_sync.is_permanently_deleted(&doc_id) {
+            return;
+        }
+        if let Some(unopened) = self.unopened_unpushed_docs.remove(&doc_id)
+            && let Ok(unopened_bytes) = unopened.encode_update_v1()
+            && !unopened_bytes.is_empty()
+            && unopened_bytes != [0, 0]
+            && page.apply_remote_update_v1(&unopened_bytes).is_ok()
+        {
+            let _ = rotate_page_client_if_required(&mut page);
+        }
+        self.forget_unverified_remote_doc(&doc_id);
+        if let Some(deltas) = self.unhydrated_pending_deltas.remove(&doc_id) {
+            for delta in deltas {
+                if !delta.update.is_empty()
+                    && delta.update != [0, 0]
+                    && page.apply_remote_update_v1(&delta.update).is_ok()
+                {
+                    let _ = rotate_page_client_if_required(&mut page);
+                    if delta.origin == UnhydratedDeltaOrigin::Remote {
+                        self.push_stamped_persist_update(
+                            PendingDocUpdate {
+                                doc_id: doc_id.clone(),
+                                update: delta.update,
+                            },
+                            RowStamp::remote(delta.timestamp_ms),
+                        );
+                    }
+                }
+            }
+        }
+        if let Ok(snap) = page.read_page_snapshot() {
+            self.directory.upsert_doc_snapshot(
+                &EditorDocId::new(&doc_id),
+                std::sync::Arc::new(snap),
+                page.revision(),
+            );
+        }
+        self.open_docs.insert(doc_id, page);
+    }
+
+    #[cfg(any(feature = "cloud-sync", not(target_family = "wasm")))]
+    pub(crate) fn local_doc_update_v1(&self, doc_id: &str) -> Option<Vec<u8>> {
+        self.open_docs
+            .get(doc_id)
+            .or_else(|| self.unopened_unpushed_docs.get(doc_id))
+            .and_then(|p| p.encode_update_v1().ok())
+    }
+
+    /// True when the workspace root, a `db$*` or `userdata$*` table, or an in-memory subdoc holds `doc_id`.
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn has_local_state(&self, doc_id: &str) -> bool {
+        doc_id == self.space_id
+            || parse_table_doc_id(doc_id, &self.user_id).is_some()
+            || self.open_docs.contains_key(doc_id)
+            || self.unopened_unpushed_docs.contains_key(doc_id)
+    }
+
+    /// Encode the whole in-memory state of `doc_id` (workspace root, `db$*` table, or subdoc).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn local_doc_state_v1(&self, doc_id: &str) -> Option<Vec<u8>> {
+        if doc_id == self.space_id {
+            return self
+                .directory
+                .lock_directory()
+                .db()
+                .root()
+                .encode_update_v1()
+                .ok();
+        }
+        if let Some(table) = parse_table_doc_id(doc_id, &self.user_id) {
+            return self
+                .directory
+                .lock_directory()
+                .db()
+                .table_doc(table)
+                .and_then(|t| t.encode_update_v1().ok());
+        }
+        self.local_doc_update_v1(doc_id)
+    }
+
+    /// Number of subdocs that are in memory only to push their local changes, and not open.
+    pub fn unopened_loaded_doc_count(&self) -> usize {
+        self.unopened_unpushed_docs.len()
+    }
+
+    /// Millisecond document switch: sets `active_doc_id` and returns the cached [`PageDocSession`].
+    pub fn open_document(&mut self, doc_id: &str) -> ClientResult<&PageDocSession> {
+        if !self.open_docs.contains_key(doc_id) {
+            return Err(ClientError::DocNotFound(doc_id.to_string()));
+        }
+        self.active_doc_id = Some(doc_id.to_string());
+        self.open_docs
+            .get(doc_id)
+            .ok_or_else(|| ClientError::DocNotFound(doc_id.to_string()))
+    }
+
+    /// Mutably borrow the currently active [`PageDocSession`].
+    pub fn active_doc_mut(&mut self) -> Option<&mut PageDocSession> {
+        let id = self.active_doc_id.as_deref()?;
+        self.open_docs.get_mut(id)
+    }
+
+    /// Return the current monotonic CRDT revision of `doc_id` if loaded in `open_docs`.
+    pub fn doc_revision(&self, doc_id: &str) -> Option<u64> {
+        self.open_docs.get(doc_id).map(|p| p.revision())
+    }
+
+    /// Iterate `(doc_id, revision)` pairs for all loaded documents in `open_docs` without copying.
+    pub fn open_doc_revisions(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.open_docs
+            .iter()
+            .map(|(id, page)| (id.as_str(), page.revision()))
+    }
+
+    /// Read the typed [`PageSnapshot`] of `doc_id` if loaded.
+    pub fn doc_snapshot(&self, doc_id: &str) -> Option<PageSnapshot> {
+        self.open_docs
+            .get(doc_id)
+            .and_then(|p| p.read_page_snapshot().ok())
+    }
+
+    /// Export the full authoritative Yjs V1 CRDT update bytes of `doc_id` if loaded.
+    pub fn doc_update_v1(&self, doc_id: &str) -> Option<Vec<u8>> {
+        self.open_docs
+            .get(doc_id)
+            .and_then(|p| p.encode_update_v1().ok())
+    }
+
+    /// Query linked documents via [`WorkspaceDocDirectory`] (`@` mention search).
+    pub fn query_linked_docs(&self, req: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
+        self.directory.query_linked_docs(req)
+    }
+
+    /// Push a local document incremental update into `SpaceSyncEngine` (offline-safe).
+    pub fn queue_doc_update(
+        &mut self,
+        doc_id: &str,
+        update_v1: Vec<u8>,
+        now_ms: i64,
+    ) -> ClientResult<()> {
+        let _ = self.push_local_doc_update(doc_id, update_v1, PushDocIntent::Update, now_ms)?;
+        Ok(())
+    }
+
+    /// Ingest a picked local image or file into the active document at `(parent_id, insert_index)`:
+    /// stores content-addressed blob bytes + metadata in the local blob map, queues upload,
+    /// atomically inserts `affine:image` or `affine:attachment` (single-step undoable), and
+    /// enqueues the CRDT update to `SpaceSyncEngine`.
+    pub fn ingest_picked_media(
+        &mut self,
+        doc_id: &str,
+        parent_id: &str,
+        insert_index: Option<u64>,
+        input: &PickedMediaInput,
+        now_ms: i64,
+    ) -> ClientResult<InsertedMediaBlock> {
+        let page = self
+            .open_docs
+            .get_mut(doc_id)
+            .ok_or_else(|| ClientError::DocNotFound(doc_id.to_string()))?;
+        let inserted = ingest_generated_media_into_doc_session(
+            page,
+            input,
+            parent_id,
+            insert_index,
+            &self.media_replica_seed,
+            &mut self.next_media_seq,
+            now_ms,
+        )?;
+        if let Ok(snap) = page.read_page_snapshot() {
+            self.directory.upsert_doc_snapshot(
+                &EditorDocId::new(doc_id),
+                std::sync::Arc::new(snap),
+                page.revision(),
+            );
+        }
+
+        self.blobs.insert(
+            inserted.blob.key.clone(),
+            (inserted.blob.clone(), input.bytes.clone()),
+        );
+        let push = self.push_local_doc_update(
+            doc_id,
+            inserted.update_v1.as_slice(),
+            PushDocIntent::Update,
+            now_ms,
+        )?;
+        if !inserted.update_v1.is_empty() && inserted.update_v1.as_slice() != [0, 0] {
+            self.push_stamped_persist_update(
+                PendingDocUpdate {
+                    doc_id: doc_id.to_string(),
+                    update: inserted.update_v1.clone(),
+                },
+                push.stamp(),
+            );
+        }
+        Ok(inserted)
+    }
+
+    /// Undo the last tracked edit on `doc_id` (e.g. single-step rollback of an inserted media block)
+    /// and enqueue the resulting CRDT update to `SpaceSyncEngine`.
+    pub fn undo_doc(&mut self, doc_id: &str, now_ms: i64) -> ClientResult<Option<Vec<u8>>> {
+        let page = self
+            .open_docs
+            .get_mut(doc_id)
+            .ok_or_else(|| ClientError::DocNotFound(doc_id.to_string()))?;
+        let commit = page.undo().map_err(|e| ClientError::Store(e.to_string()))?;
+        if let Ok(snap) = page.read_page_snapshot() {
+            self.directory.upsert_doc_snapshot(
+                &EditorDocId::new(doc_id),
+                std::sync::Arc::new(snap),
+                page.revision(),
+            );
+        }
+        if let Some(c) = commit {
+            let push = self.push_local_doc_update(
+                doc_id,
+                c.update.as_slice(),
+                PushDocIntent::Update,
+                now_ms,
+            )?;
+            if !c.update.is_empty() && c.update.as_slice() != [0, 0] {
+                self.push_stamped_persist_update(
+                    PendingDocUpdate {
+                        doc_id: doc_id.to_string(),
+                        update: c.update.clone(),
+                    },
+                    push.stamp(),
+                );
+            }
+            return Ok(Some(c.update));
+        }
+        Ok(None)
+    }
+
+    /// Mark a local blob as uploaded (updates `sync_status` pending count).
+    pub fn mark_blob_uploaded(&mut self, blob_key: &str) -> bool {
+        if let Some((rec, _)) = self.blobs.get_mut(blob_key) {
+            rec.upload_state = BlobUploadState::Uploaded;
+            return true;
+        }
+        false
+    }
+
+    pub fn blob_record(&self, key: &str) -> Option<&IngestedBlobRecord> {
+        self.blobs.get(key).map(|(rec, _)| rec)
+    }
+
+    pub fn blob_bytes(&self, key: &str) -> Option<&[u8]> {
+        self.blobs.get(key).map(|(_, bytes)| bytes.as_slice())
+    }
+}

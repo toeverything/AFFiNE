@@ -1,0 +1,807 @@
+//! Registration order for document references and tie order for canvas elements.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use y_octo::{Any, PathSegment, SessionReadValue, TypeIdentity, TypeTarget};
+
+use super::{
+    PageDocSession, SelectionSnapshot,
+    v1_order::{MapParent, V1Order},
+};
+use crate::read::SurfaceRefRegistration;
+
+#[derive(Default)]
+pub(super) struct RegistrationOrder {
+    frame_entries: Vec<(String, TypeIdentity)>,
+    surface_entries: Vec<(String, TypeIdentity)>,
+    pub(super) v1_order: V1Order,
+    group_ids_by_surface: BTreeMap<String, GroupOrder>,
+    published: Arc<SurfaceRefRegistration>,
+    pub(super) raw_mutation: bool,
+}
+
+struct GroupOrder {
+    map: TypeIdentity,
+    entries: Vec<(String, TypeIdentity)>,
+}
+
+fn array_index(id: &str) -> u32 {
+    if let Ok(value) = id.parse::<u32>()
+        && id.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && (value == 0 && id == "0" || !id.starts_with('0'))
+    {
+        return value;
+    }
+    u32::MAX
+}
+
+fn upsert_entry(
+    entries: &mut Vec<(String, TypeIdentity)>,
+    added: &mut Vec<(String, TypeIdentity)>,
+    key: &str,
+    identity: TypeIdentity,
+) {
+    if let Some((_, existing)) = entries.iter_mut().find(|(registered, _)| registered == key) {
+        *existing = identity;
+    } else {
+        added.push((key.to_owned(), identity));
+    }
+}
+
+fn published_ids(previous: &Arc<[String]>, entries: &[(String, TypeIdentity)]) -> Arc<[String]> {
+    if previous.iter().eq(entries.iter().map(|(key, _)| key)) {
+        Arc::clone(previous)
+    } else {
+        entries.iter().map(|(key, _)| key.clone()).collect()
+    }
+}
+
+impl RegistrationOrder {
+    fn publish(&mut self) {
+        let surface_id = self.surface_entries.first().map(|(key, _)| key);
+        let groups = surface_id
+            .and_then(|id| self.group_ids_by_surface.get(id))
+            .map_or(&[][..], |group| group.entries.as_slice());
+        let frame_ids = published_ids(&self.published.frame_ids, &self.frame_entries);
+        let group_ids = published_ids(&self.published.group_ids, groups);
+        if !Arc::ptr_eq(&self.published.frame_ids, &frame_ids)
+            || self.published.surface_id.as_ref() != surface_id
+            || !Arc::ptr_eq(&self.published.group_ids, &group_ids)
+        {
+            self.published = Arc::new(SurfaceRefRegistration {
+                frame_ids,
+                surface_id: surface_id.cloned(),
+                group_ids,
+            });
+        }
+    }
+}
+
+fn map_identity(value: Option<SessionReadValue>) -> Option<TypeIdentity> {
+    match value {
+        Some(SessionReadValue::Map(identity)) => Some(identity),
+        _ => None,
+    }
+}
+
+impl PageDocSession {
+    pub(crate) fn surface_ref_registration(&self) -> Arc<SurfaceRefRegistration> {
+        self.sync_raw_registration();
+        Arc::clone(&self.registration_order.borrow().published)
+    }
+
+    // The public raw session can also write outside the page commit methods.
+    pub(super) fn sync_raw_registration(&self) {
+        if self.session.tx_depth() != 0 || !self.registration_order.borrow().raw_mutation {
+            return;
+        }
+        let Ok(blocks) = self.session.read_map(&self.blocks_target) else {
+            return;
+        };
+        let mut order = self.registration_order.borrow_mut();
+        let keys: BTreeSet<_> = blocks.iter().map(|(id, _)| id.as_str()).collect();
+        order
+            .frame_entries
+            .retain(|(id, _)| keys.contains(id.as_str()));
+        order
+            .surface_entries
+            .retain(|(id, _)| keys.contains(id.as_str()));
+        order
+            .group_ids_by_surface
+            .retain(|id, _| keys.contains(id.as_str()));
+        self.sync_block_registrations(&mut order, keys);
+        order.raw_mutation = false;
+        order.publish();
+    }
+
+    pub(super) fn record_registration(&self, commits: &[y_octo::SessionCommit<SelectionSnapshot>]) {
+        self.sync_raw_registration();
+        let mut blocks = BTreeSet::new();
+        let mut surfaces = BTreeMap::<&str, Option<BTreeSet<&str>>>::new();
+        for change in commits.iter().flat_map(|commit| &commit.changed) {
+            let Some(path) = &change.path else {
+                continue;
+            };
+            if path.root != "blocks" {
+                continue;
+            }
+            let has = |key: &str| change.keys.iter().any(|field| field == key);
+            match path.segments.as_slice() {
+                [] => blocks.extend(change.keys.iter().map(String::as_str)),
+                [PathSegment::Key(id)] => {
+                    if has("sys:flavour") {
+                        blocks.insert(id);
+                    }
+                    if has("prop:elements") {
+                        surfaces.insert(id, None);
+                    }
+                }
+                [PathSegment::Key(id), PathSegment::Key(elements)]
+                    if elements == "prop:elements" && has("value") =>
+                {
+                    surfaces.insert(id, None);
+                }
+                [
+                    PathSegment::Key(id),
+                    PathSegment::Key(elements),
+                    PathSegment::Key(value),
+                ] if elements == "prop:elements" && value == "value" => {
+                    if let Some(keys) = surfaces.entry(id).or_insert_with(|| Some(BTreeSet::new()))
+                    {
+                        keys.extend(change.keys.iter().map(String::as_str));
+                    }
+                }
+                [
+                    PathSegment::Key(id),
+                    PathSegment::Key(elements),
+                    PathSegment::Key(value),
+                    PathSegment::Key(element),
+                ] if elements == "prop:elements" && value == "value" && has("type") => {
+                    if let Some(keys) = surfaces.entry(id).or_insert_with(|| Some(BTreeSet::new()))
+                    {
+                        keys.insert(element);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if blocks.is_empty() && surfaces.is_empty() {
+            return;
+        }
+        let mut order = self.registration_order.borrow_mut();
+        self.sync_block_registrations(&mut order, blocks);
+        for (id, keys) in surfaces {
+            if order
+                .surface_entries
+                .iter()
+                .any(|(registered, _)| registered == id)
+            {
+                self.sync_group_registrations(&mut order, id, keys);
+            }
+        }
+        order.publish();
+    }
+
+    fn sync_block_registrations(&self, order: &mut RegistrationOrder, keys: BTreeSet<&str>) {
+        let mut added_frames = Vec::new();
+        let mut added_surfaces = Vec::new();
+        for key in keys {
+            let block = map_identity(self.map_value(&self.blocks_target, key));
+            let flavour = block
+                .as_ref()
+                .and_then(|id| self.map_value(&TypeTarget::Identity(id.clone()), "sys:flavour"));
+            match (block, flavour) {
+                (Some(id), Some(SessionReadValue::Any(Any::String(flavour))))
+                    if flavour == "affine:frame" =>
+                {
+                    upsert_entry(&mut order.frame_entries, &mut added_frames, key, id);
+                    order
+                        .surface_entries
+                        .retain(|(registered, _)| registered != key);
+                    order.group_ids_by_surface.remove(key);
+                }
+                (Some(id), Some(SessionReadValue::Any(Any::String(flavour))))
+                    if flavour == "affine:surface" =>
+                {
+                    upsert_entry(&mut order.surface_entries, &mut added_surfaces, key, id);
+                    order
+                        .frame_entries
+                        .retain(|(registered, _)| registered != key);
+                    self.sync_group_registrations(order, key, None);
+                }
+                _ => {
+                    order
+                        .frame_entries
+                        .retain(|(registered, _)| registered != key);
+                    order
+                        .surface_entries
+                        .retain(|(registered, _)| registered != key);
+                    order.group_ids_by_surface.remove(key);
+                }
+            }
+        }
+        if added_frames.is_empty() && added_surfaces.is_empty() {
+            return;
+        }
+        let parent = MapParent::Root("blocks".into());
+        for (entries, mut added) in [
+            (&mut order.frame_entries, added_frames),
+            (&mut order.surface_entries, added_surfaces),
+        ] {
+            if !added.is_empty() {
+                order
+                    .v1_order
+                    .rank_new(&parent, &mut added, self.client_id());
+                entries.extend(added);
+                entries.sort_by_key(|(key, _)| array_index(key));
+            }
+        }
+    }
+
+    fn sync_group_registrations(
+        &self,
+        order: &mut RegistrationOrder,
+        surface_id: &str,
+        keys: Option<BTreeSet<&str>>,
+    ) {
+        let target = TypeTarget::Path(
+            y_octo::TypePath::root("blocks")
+                .key(surface_id)
+                .key("prop:elements"),
+        );
+        let Some(map) = map_identity(self.map_value(&target, "value")) else {
+            order.group_ids_by_surface.remove(surface_id);
+            return;
+        };
+        let target = TypeTarget::Identity(map.clone());
+        let bucket = order
+            .group_ids_by_surface
+            .entry(surface_id.to_owned())
+            .or_insert_with(|| GroupOrder {
+                map: map.clone(),
+                entries: Vec::new(),
+            });
+        let group_identity = |value| {
+            let id = map_identity(value)?;
+            matches!(
+                self.map_value(&TypeTarget::Identity(id.clone()), "type"),
+                Some(SessionReadValue::Any(Any::String(kind))) if kind == "group"
+            )
+            .then_some(id)
+        };
+
+        let mut added = Vec::new();
+        if let Some(keys) = keys
+            && bucket.map == map
+        {
+            for key in keys {
+                if let Some(id) = group_identity(self.map_value(&target, key)) {
+                    upsert_entry(&mut bucket.entries, &mut added, key, id);
+                } else {
+                    bucket.entries.retain(|(registered, _)| registered != key);
+                }
+            }
+        } else {
+            let Ok(entries) = self.session.read_map(&target) else {
+                return;
+            };
+            if bucket.map != map {
+                bucket.map = map;
+                bucket.entries.clear();
+            }
+            let mut groups: BTreeMap<_, _> = entries
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, group_identity(Some(value))?)))
+                .collect();
+            bucket.entries.retain_mut(|(key, identity)| {
+                if let Some(next) = groups.remove(key) {
+                    *identity = next;
+                    true
+                } else {
+                    false
+                }
+            });
+            added.extend(groups);
+        }
+        if !added.is_empty() {
+            let parent = match &bucket.map {
+                TypeIdentity::Item(id) => MapParent::Item(*id),
+                TypeIdentity::Root(name) => MapParent::Root(name.as_str().into()),
+            };
+            order
+                .v1_order
+                .rank_new(&parent, &mut added, self.client_id());
+            bucket.entries.extend(added);
+        }
+    }
+
+    fn map_value(&self, target: &TypeTarget, key: &str) -> Option<SessionReadValue> {
+        self.session.get_map_value(target, key).ok().flatten()
+    }
+}
+
+// Canvas paint order has its own tie rules. Reference registration does not use this cache.
+impl PageDocSession {
+    /// Update and return per-surface first-integration key order for `prop:elements.value`,
+    /// preserving established order for surviving keys and appending newly integrated keys
+    /// sorted by `(Reverse(id.client), id.clock)` from `TypeIdentity::Item(id)` to match
+    /// Yjs 13.6.21 merged update encoding order (higher client IDs first, ascending clock per client).
+    pub(crate) fn refresh_surface_element_order(
+        &self,
+        surface_id: &str,
+        entries: &[(String, SessionReadValue)],
+    ) -> Vec<String> {
+        let present: BTreeMap<&str, (u64, u64)> = entries
+            .iter()
+            .map(|(k, v)| {
+                let key_order = match v {
+                    SessionReadValue::Map(TypeIdentity::Item(id)) => (id.client, id.clock),
+                    _ => (0, u64::MAX),
+                };
+                (k.as_str(), key_order)
+            })
+            .collect();
+        let mut map = self.surface_element_order.borrow_mut();
+        let order = map.entry(surface_id.to_string()).or_default();
+        order.retain(|k| present.contains_key(k.as_str()));
+        let existing: BTreeSet<String> = order.iter().cloned().collect();
+        let mut added: Vec<(&str, (u64, u64))> = present
+            .iter()
+            .filter(|(k, _)| !existing.contains(**k))
+            .map(|(&k, &ord)| (k, ord))
+            .collect();
+        added.sort_by(|a, b| {
+            b.1.0
+                .cmp(&a.1.0)
+                .then_with(|| a.1.1.cmp(&b.1.1))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        order.extend(added.into_iter().map(|(k, _)| k.to_string()));
+        order.clone()
+    }
+
+    /// Refresh per-surface element orders across all `affine:surface` blocks currently in `blocks`.
+    pub(super) fn refresh_all_surface_orders(&self) {
+        let Ok(blocks) = self.session.read_map(&self.blocks_target) else {
+            return;
+        };
+        for (block_id, value) in blocks {
+            let SessionReadValue::Map(block_ident) = value else {
+                continue;
+            };
+            let block_target = TypeTarget::Identity(block_ident);
+            let is_surface = matches!(
+                self.session.get_map_value(&block_target, "sys:flavour"),
+                Ok(Some(SessionReadValue::Any(Any::String(f)))) if f == "affine:surface"
+            );
+            if !is_surface {
+                continue;
+            }
+            if let Ok(Some(SessionReadValue::Map(elems_ident))) =
+                self.session.get_map_value(&block_target, "prop:elements")
+                && let Ok(Some(SessionReadValue::Map(val_ident))) = self
+                    .session
+                    .get_map_value(&TypeTarget::Identity(elems_ident), "value")
+                && let Ok(entries) = self.session.read_map(&TypeTarget::Identity(val_ident))
+            {
+                self.refresh_surface_element_order(&block_id, &entries);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        DocResult,
+        schema::{BlockSpec, SurfaceElementSpec},
+    };
+
+    fn add_frame(page: &mut PageDocSession, id: &str, now_ms: u64) -> DocResult {
+        page.add_block(
+            id,
+            BlockSpec::Frame {
+                title: id.into(),
+                xywh: None,
+                presentation_index: None,
+            },
+            None,
+            None,
+            now_ms,
+        )?;
+        Ok(())
+    }
+
+    fn add_group(page: &mut PageDocSession, surface: &str, id: &str, index: &str) -> DocResult {
+        page.add_surface_element(
+            surface,
+            id,
+            index,
+            SurfaceElementSpec::Group {
+                seed: 1,
+                title: id.into(),
+                children: vec![],
+            },
+            0,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn frame_registration_keeps_local_batch_order_and_enumerates_array_indices() -> DocResult {
+        let mut page = PageDocSession::new("page", 42)?;
+        page.structural_edit(0, |page| {
+            for id in [
+                "B",
+                "A",
+                "10",
+                "2",
+                "02",
+                "4294967295",
+                "4294967294",
+                "+1",
+                "00",
+            ] {
+                add_frame(page, id, 0)?;
+            }
+            Ok(())
+        })?;
+        let snapshot = page.read_page_snapshot()?;
+        assert_eq!(snapshot.detached.len(), 9);
+        assert_eq!(
+            snapshot.surface_ref_registration.frame_ids.as_ref(),
+            [
+                "2",
+                "10",
+                "4294967294",
+                "B",
+                "A",
+                "02",
+                "4294967295",
+                "+1",
+                "00"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn group_registration_uses_first_surface_and_keeps_canvas_order_separate() -> DocResult {
+        let mut page = PageDocSession::new("page", 42)?;
+        page.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+        for id in ["z-surface", "a-surface"] {
+            page.add_block(id, BlockSpec::Surface, Some("page"), Some(0), 0)?;
+        }
+        page.structural_edit(2, |page| {
+            add_group(page, "z-surface", "10", "a1")?;
+            add_group(page, "z-surface", "2", "a0")?;
+            add_group(page, "a-surface", "other", "a0")
+        })?;
+        let snapshot = page.read_page_snapshot()?;
+        let registration = snapshot.surface_ref_registration;
+        assert_eq!(registration.surface_id.as_deref(), Some("z-surface"));
+        assert_eq!(registration.group_ids.as_ref(), ["10", "2"]);
+        let Some(crate::read::BlockContent::Surface { elements, .. }) = page
+            .read_page_snapshot()?
+            .block("z-surface")
+            .map(|node| node.content.clone())
+        else {
+            panic!("missing surface");
+        };
+        assert_eq!(
+            elements.iter().map(|el| el.id.as_str()).collect::<Vec<_>>(),
+            ["2", "10"]
+        );
+
+        page.delete_block_subtree("page", "z-surface", 10)?;
+        let second = page.read_page_snapshot()?;
+        assert_eq!(
+            second.surface_ref_registration.surface_id.as_deref(),
+            Some("a-surface")
+        );
+        assert_eq!(
+            second.surface_ref_registration.group_ids.as_ref(),
+            ["other"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_v1_replicas_follow_registration_through_rename_rebuild_and_history() -> DocResult
+    {
+        let mut page = PageDocSession::new("page", 42)?;
+        let mut replica = PageDocSession::new("page", 43)?;
+        let mut sync = |source: &PageDocSession, frames: &[&str], groups: &[&str]| -> DocResult {
+            replica.apply_remote_update_v1(
+                &source.encode_diff_v1(&replica.encode_state_vector_v1()?)?,
+            )?;
+            let registration = source.read_page_snapshot()?.surface_ref_registration;
+            assert_eq!(
+                registration,
+                replica.read_page_snapshot()?.surface_ref_registration
+            );
+            assert_eq!(registration.frame_ids.as_ref(), frames);
+            assert_eq!(registration.group_ids.as_ref(), groups);
+            Ok(())
+        };
+        page.add_block("surface", BlockSpec::Surface, None, None, 1)?;
+        sync(&page, &[], &[])?;
+        add_frame(&mut page, "B", 1000)?;
+        sync(&page, &["B"], &[])?;
+        add_frame(&mut page, "A", 2000)?;
+        sync(&page, &["B", "A"], &[])?;
+        page.structural_edit(2100, |page| {
+            let frame = BlockSpec::Frame {
+                title: "Replacement".into(),
+                xywh: None,
+                presentation_index: None,
+            };
+            let blocks = page.blocks_target.clone();
+            page.session.map_set(
+                &blocks,
+                "B".into(),
+                y_octo::SessionValue::Map(frame.into_yblock_entries("B")),
+            )?;
+            Ok(())
+        })?;
+        sync(&page, &["B", "A"], &[])?;
+
+        add_group(&mut page, "surface", "10", "a1")?;
+        sync(&page, &["B", "A"], &["10"])?;
+        page.stop_capturing()?;
+        add_group(&mut page, "surface", "2", "a0")?;
+        sync(&page, &["B", "A"], &["10", "2"])?;
+
+        let before = page.read_page_snapshot()?;
+        page.insert_text("B", "prop:title", 1, " renamed", 3000)?;
+        page.set_surface_element_text("surface", "10", "title", "Renamed", 4000)?;
+        sync(&page, &["B", "A"], &["10", "2"])?;
+        let renamed = page.read_page_snapshot()?;
+        assert!(Arc::ptr_eq(
+            &before.surface_ref_registration,
+            &renamed.surface_ref_registration
+        ));
+
+        page.remove_surface_element("surface", "10", 5000)?;
+        sync(&page, &["B", "A"], &["2"])?;
+        page.undo()?;
+        sync(&page, &["B", "A"], &["2", "10"])?;
+        page.redo()?;
+        sync(&page, &["B", "A"], &["2"])?;
+        page.stop_capturing()?;
+        add_group(&mut page, "surface", "10", "a1")?;
+        sync(&page, &["B", "A"], &["2", "10"])?;
+        Ok(())
+    }
+    #[test]
+    fn astra_remote_paste_into_existing_page() -> DocResult {
+        let mut writer = PageDocSession::new("test", 111)?;
+        let mut peer = PageDocSession::new("test", 222)?;
+        writer.add_block("page", BlockSpec::Page { title: "".into() }, None, None, 0)?;
+        writer.add_block("surface", BlockSpec::Surface, Some("page"), None, 1)?;
+        let init = writer.encode_update_v1()?;
+        peer.apply_remote_update_v1(&init)?;
+        writer.structural_edit(2, |p| {
+            add_frame(p, "frame-Z", 2)?;
+            add_frame(p, "frame-A", 2)?;
+            add_group(p, "surface", "group-Z", "a1")?;
+            add_group(p, "surface", "group-A", "a0")
+        })?;
+        let update = writer.encode_diff_v1(&peer.encode_state_vector_v1()?)?;
+        peer.apply_remote_update_v1(&update)?;
+        let full = writer.encode_update_v1()?;
+        let mut reopened = PageDocSession::new("test", 333)?;
+        reopened.apply_remote_update_v1(&full)?;
+        for (label, page) in [
+            ("writer", &writer),
+            ("live-peer", &peer),
+            ("reopened", &reopened),
+        ] {
+            let s = page.read_page_snapshot()?;
+            let r = s.surface_ref_registration;
+            assert_eq!(r.frame_ids.as_ref(), ["frame-Z", "frame-A"], "{label}");
+            assert_eq!(r.group_ids.as_ref(), ["group-Z", "group-A"], "{label}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn astra_v1_bytes_preserve_live_replayed_and_cold_registration() -> DocResult {
+        let initial = include_bytes!("fixtures/initial.bin");
+        let delta = include_bytes!("fixtures/delta.bin");
+        let full = include_bytes!("fixtures/full.bin");
+        let mut peer = PageDocSession::new("test", 222)?;
+        peer.apply_remote_update_v1(initial)?;
+        let before = peer.surface_ref_registration();
+        assert!(before.frame_ids.is_empty());
+        assert!(before.group_ids.is_empty());
+        let mut cold = PageDocSession::new("test", 333)?;
+        for (page, update) in [(&mut peer, delta.as_slice()), (&mut cold, full.as_slice())] {
+            for _ in 0..2 {
+                page.apply_remote_update_v1(update)?;
+                let order = page.surface_ref_registration();
+                assert_eq!(order.frame_ids.as_ref(), ["frame-Z", "frame-A"]);
+                assert_eq!(order.group_ids.as_ref(), ["group-Z", "group-A"]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cross_author_v1_order_follows_origin_left_only_when_present() -> DocResult {
+        let mut seed = PageDocSession::new("test", 333)?;
+        seed.add_block("surface", BlockSpec::Surface, None, None, 0)?;
+        let initial = seed.encode_update_v1()?;
+        let base = seed.encode_state_vector_v1()?;
+        for causal in [false, true] {
+            let mut a = PageDocSession::new("test", 111)?;
+            let mut b = PageDocSession::new("test", 222)?;
+            a.apply_remote_update_v1(&initial)?;
+            b.apply_remote_update_v1(&initial)?;
+            let sequence = TypeTarget::Path(
+                y_octo::TypePath::root("blocks")
+                    .key("surface")
+                    .key("sys:children"),
+            );
+            a.structural_edit(1, |page| {
+                add_frame(page, "frame-A", 1)?;
+                add_group(page, "surface", "group-A", "a1")?;
+                page.session.array_insert(
+                    &sequence,
+                    0,
+                    vec![y_octo::SessionValue::Any(Any::String("A".into()))],
+                )?;
+                Ok(())
+            })?;
+            let a_delta = a.encode_diff_v1(&base)?;
+            if causal {
+                b.apply_remote_update_v1(&a_delta)?;
+            }
+            let before_b = b.encode_state_vector_v1()?;
+            b.structural_edit(2, |page| {
+                page.session.array_insert(
+                    &sequence,
+                    u64::from(causal),
+                    vec![y_octo::SessionValue::Any(Any::String("B".into()))],
+                )?;
+                add_frame(page, "frame-B", 2)?;
+                add_group(page, "surface", "group-B", "a0")
+            })?;
+            let b_delta = b.encode_diff_v1(&before_b)?;
+            let full = crate::crdt_v1::merge_crdt_updates_v1(&[&initial, &a_delta, &b_delta])?;
+            let mut cold = PageDocSession::new("test", 444)?;
+            cold.apply_remote_update_v1(&full)?;
+            let registration = cold.read_page_snapshot()?.surface_ref_registration;
+            let (frames, groups) = if causal {
+                (["frame-A", "frame-B"], ["group-A", "group-B"])
+            } else {
+                (["frame-B", "frame-A"], ["group-B", "group-A"])
+            };
+            assert_eq!(registration.frame_ids.as_ref(), frames, "causal={causal}");
+            assert_eq!(registration.group_ids.as_ref(), groups, "causal={causal}");
+            if let Some(dir) = std::env::var_os("V1_ORDER_FIXTURES") {
+                let name = if causal {
+                    "causal.bin"
+                } else {
+                    "independent.bin"
+                };
+                std::fs::write(std::path::PathBuf::from(dir).join(name), full).unwrap();
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn out_of_order_v1_retries_pending_after_the_missing_prefix() -> DocResult {
+        let mut writer = PageDocSession::new("test", 111)?;
+        let mut peer = PageDocSession::new("test", 222)?;
+        writer.add_block("surface", BlockSpec::Surface, None, None, 0)?;
+        peer.apply_remote_update_v1(&writer.encode_update_v1()?)?;
+        let base = writer.encode_state_vector_v1()?;
+        writer.structural_edit(1, |page| {
+            add_frame(page, "frame-Z", 1)?;
+            add_group(page, "surface", "group-Z", "a1")
+        })?;
+        let prefix = writer.encode_diff_v1(&base)?;
+        let midpoint = writer.encode_state_vector_v1()?;
+        writer.structural_edit(2, |page| {
+            add_frame(page, "frame-A", 2)?;
+            add_group(page, "surface", "group-A", "a0")
+        })?;
+        let tail = writer.encode_diff_v1(&midpoint)?;
+        for _ in 0..2 {
+            peer.apply_remote_update_v1(&tail)?;
+            let pending = peer.surface_ref_registration();
+            assert!(pending.frame_ids.is_empty());
+            assert!(pending.group_ids.is_empty());
+        }
+        peer.apply_remote_update_v1(&prefix)?;
+        assert_eq!(
+            peer.surface_ref_registration().frame_ids.as_ref(),
+            ["frame-Z", "frame-A"]
+        );
+        assert_eq!(
+            peer.surface_ref_registration().group_ids.as_ref(),
+            ["group-Z", "group-A"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn later_array_index_precedes_text_ids_and_recreated_frame_moves_to_tail() -> DocResult {
+        let mut writer = PageDocSession::new("test", 111)?;
+        let mut peer = PageDocSession::new("test", 222)?;
+        add_frame(&mut writer, "frame-Z", 1)?;
+        peer.apply_remote_update_v1(&writer.encode_update_v1()?)?;
+        let sync = |writer: &PageDocSession,
+                    peer: &mut PageDocSession,
+                    frames: &[&str]|
+         -> DocResult {
+            peer.apply_remote_update_v1(&writer.encode_diff_v1(&peer.encode_state_vector_v1()?)?)?;
+            for page in [writer, peer] {
+                assert_eq!(page.surface_ref_registration().frame_ids.as_ref(), frames);
+            }
+            Ok(())
+        };
+        writer.structural_edit(2, |page| {
+            add_frame(page, "2", 2)?;
+            add_frame(page, "frame-A", 2)
+        })?;
+        sync(&writer, &mut peer, &["2", "frame-Z", "frame-A"])?;
+        writer.structural_edit(3, |page| {
+            page.session.map_remove(&page.blocks_target, "frame-Z")?;
+            Ok(())
+        })?;
+        sync(&writer, &mut peer, &["2", "frame-A"])?;
+        add_frame(&mut writer, "frame-Z", 4)?;
+        sync(&writer, &mut peer, &["2", "frame-A", "frame-Z"])
+    }
+
+    #[test]
+    fn astra_history_preserves_live_and_cold_keys_and_appends_after_visible_deletion() -> DocResult
+    {
+        let original = include_bytes!("fixtures/full.bin").as_slice();
+        let high_delta = include_bytes!("fixtures/history-444-delta.bin").as_slice();
+        let high_full = include_bytes!("fixtures/history-444-full.bin").as_slice();
+        let low_delta = include_bytes!("fixtures/history-44-delta.bin").as_slice();
+        let low_full = include_bytes!("fixtures/history-44-full.bin").as_slice();
+        let delete = include_bytes!("fixtures/history-44-delete.bin").as_slice();
+        let initial = &["Z", "A"][..];
+        let assert_order = |page: &PageDocSession, label: &str, suffixes: &[&str]| -> DocResult {
+            let snapshot = page.read_page_snapshot()?;
+            let order = snapshot.surface_ref_registration;
+            let ids = |prefix| {
+                suffixes
+                    .iter()
+                    .map(|suffix| format!("{prefix}-{suffix}"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(order.frame_ids.as_ref(), ids("frame"), "{label}");
+            assert_eq!(order.group_ids.as_ref(), ids("group"), "{label}");
+            Ok(())
+        };
+        // The high-author Undo and direct replacement updates are byte-identical.
+        for (label, updates) in [
+            ("444 cold undo or replacement", &[high_full][..]),
+            ("444 live undo or replacement", &[original, high_delta][..]),
+            ("44 cold undo", &[low_full][..]),
+            ("44 live undo", &[original, low_delta][..]),
+        ] {
+            let mut page = PageDocSession::new("test", 777)?;
+            for update in updates {
+                page.apply_remote_update_v1(update)?;
+            }
+            assert_order(&page, label, initial)?;
+        }
+        let mut page = PageDocSession::new("test", 777)?;
+        page.apply_remote_update_v1(original)?;
+        page.apply_remote_update_v1(delete)?;
+        assert_order(&page, "44 deletion", &["A"])?;
+        page.apply_remote_update_v1(low_delta)?;
+        assert_order(&page, "44 separate restore", &["A", "Z"])
+    }
+}

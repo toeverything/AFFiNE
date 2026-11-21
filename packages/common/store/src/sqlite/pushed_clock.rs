@@ -1,0 +1,393 @@
+//! `peer_clocks.pushed_clock` advance. SQLite is the only clock writer: each update row takes
+//! the event time or 1 ms after the document clock, whichever is later. A flush advances
+//! `pushed_clock` inside its write transaction from row metadata alone. Content checks for gaps
+//! of other writers run in a separate deferred transaction.
+
+use std::collections::{BTreeMap, HashSet};
+
+use chrono::{DateTime, NaiveDateTime};
+use sqlx::Row;
+use y_octo::{Doc, DocOptions, StateVector, encode_state_vector_from_update_v1};
+
+use super::{SqliteDocStorage, doc::is_empty_update};
+use crate::error::{StoreError, StoreResult};
+
+/// Event time and peer proof of one update row that a session flush writes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct UpdateStamp {
+    /// Event time in Unix ms. `None` uses the flush time.
+    pub event_ms: Option<i64>,
+    /// True when the sync peer holds the row content: content that came from the peer, or a
+    /// local push that the peer acknowledged.
+    pub held_by_peer: bool,
+}
+
+/// Clock slot of one committed update row: the document clock was `prev_clock` before the
+/// write, and the row took `timestamp`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommittedRow {
+    pub doc_id: String,
+    pub prev_clock: Option<NaiveDateTime>,
+    pub timestamp: NaiveDateTime,
+}
+
+/// Sync peer side of a session flush.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerProof<'a> {
+    pub peer: &'a str,
+    /// Rows of earlier flushes that the peer now holds.
+    pub held_rows: &'a [CommittedRow],
+    /// Documents whose whole in-memory state the peer holds.
+    pub held_doc_ids: &'a [String],
+}
+
+/// Result of a session flush.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SessionCommit {
+    /// One entry for each input update: its committed slot, or `None` when the update is empty
+    /// or its document is deleted.
+    pub rows: Vec<Option<CommittedRow>>,
+    /// `pushed_clock` after the commit for each document with a peer-held row or in
+    /// `PeerProof::held_doc_ids`.
+    pub pushed_clocks: BTreeMap<String, Option<NaiveDateTime>>,
+    /// Documents of `pushed_clocks` that still have rows newer than `pushed_clock`.
+    pub behind_doc_ids: Vec<String>,
+}
+
+impl SessionCommit {
+    pub fn committed_row_count(&self) -> usize {
+        self.rows.iter().flatten().count()
+    }
+}
+
+/// Outcome of a content-checked `pushed_clock` advance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckedAdvance {
+    Advanced(NaiveDateTime),
+    /// The oldest row newer than `pushed_clock` has a change outside the given state.
+    Unchanged,
+    /// Another connection wrote first. Nothing changed, so the caller tries again later.
+    Busy,
+}
+
+/// The frozen schema stores a missing `pushed_clock` as integer `0`, which reads as the epoch.
+fn pushed_or_none(clock: Option<NaiveDateTime>) -> Option<NaiveDateTime> {
+    clock.filter(|ts| *ts != DateTime::UNIX_EPOCH.naive_utc())
+}
+
+fn is_busy(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db
+        .code()
+        .and_then(|code| code.parse::<u32>().ok())
+        .is_some_and(|code| code & 0xFF == 5))
+}
+
+async fn read_pushed_clock(
+    conn: &mut sqlx::SqliteConnection,
+    peer: &str,
+    doc_id: &str,
+) -> StoreResult<Option<NaiveDateTime>> {
+    let clock: Option<NaiveDateTime> =
+        sqlx::query("SELECT pushed_clock FROM peer_clocks WHERE peer = $1 AND doc_id = $2")
+            .bind(peer)
+            .bind(doc_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .map(|row| row.try_get(0))
+            .transpose()?;
+    Ok(pushed_or_none(clock))
+}
+
+const UPSERT_PUSHED_CLOCK: &str = "INSERT INTO peer_clocks (peer, doc_id, pushed_clock) \
+     VALUES ($1, $2, $3) ON CONFLICT(peer, doc_id) DO UPDATE SET pushed_clock = excluded.pushed_clock";
+
+/// Advance `pushed_clock` of `peer` along `held` rows inside the write transaction of a flush.
+/// A row moves `pushed_clock` only when it took the slot right after it, so the row is the only
+/// one between the two clocks. Reads one `peer_clocks` and one `clocks` row per document and no
+/// row data.
+pub(super) async fn advance_on_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    peer: &str,
+    held: &[&CommittedRow],
+    held_doc_ids: &[String],
+    deleted: &HashSet<&str>,
+) -> StoreResult<(BTreeMap<String, Option<NaiveDateTime>>, Vec<String>)> {
+    let mut by_doc: BTreeMap<&str, Vec<&CommittedRow>> = BTreeMap::new();
+    for row in held {
+        by_doc.entry(row.doc_id.as_str()).or_default().push(row);
+    }
+    for doc_id in held_doc_ids {
+        by_doc.entry(doc_id.as_str()).or_default();
+    }
+    let mut pushed_clocks = BTreeMap::new();
+    let mut behind = Vec::new();
+    for (doc_id, mut rows) in by_doc {
+        if deleted.contains(doc_id) {
+            continue;
+        }
+        rows.sort_by_key(|row| row.timestamp);
+        let start = read_pushed_clock(tx, peer, doc_id).await?;
+        let mut pushed = start;
+        for row in rows {
+            if pushed.is_some_and(|clock| row.timestamp <= clock) {
+                continue;
+            }
+            if pushed != row.prev_clock {
+                break;
+            }
+            pushed = Some(row.timestamp);
+        }
+        if let Some(clock) = pushed.filter(|_| pushed != start) {
+            sqlx::query(UPSERT_PUSHED_CLOCK)
+                .bind(peer)
+                .bind(doc_id)
+                .bind(clock)
+                .execute(&mut **tx)
+                .await?;
+        }
+        let doc_clock: Option<NaiveDateTime> =
+            sqlx::query("SELECT timestamp FROM clocks WHERE doc_id = $1")
+                .bind(doc_id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .map(|row| row.try_get(0))
+                .transpose()?;
+        if doc_clock.is_some_and(|clock| pushed.is_none_or(|p| p < clock)) {
+            behind.push(doc_id.to_string());
+        }
+        pushed_clocks.insert(doc_id.to_string(), pushed);
+    }
+    Ok((pushed_clocks, behind))
+}
+
+/// True when `doc` already holds every struct and every deletion of `update`.
+fn doc_contains_update(doc: &mut Doc, encoded: &[u8], update: &[u8]) -> bool {
+    let state = doc.get_state_vector();
+    let structs_known = encode_state_vector_from_update_v1(update)
+        .and_then(StateVector::decode_v1)
+        .is_ok_and(|sv| sv.iter().all(|(client, clock)| state.get(client) >= *clock));
+    structs_known
+        && doc.apply_update_from_binary_v1(update).is_ok()
+        && doc.encode_update_v1().is_ok_and(|after| after == encoded)
+}
+
+/// Newest timestamp of the oldest run of rows that `state_v1` contains. Rows that share one
+/// timestamp pass or fail together, because `pushed_clock` holds whole timestamps.
+fn held_through(
+    doc_id: &str,
+    state_v1: &[u8],
+    rows: &[(NaiveDateTime, Vec<u8>)],
+) -> Option<NaiveDateTime> {
+    let mut doc = DocOptions::from_identity(1, doc_id.to_string()).build();
+    doc.apply_update_from_binary_v1(state_v1).ok()?;
+    let encoded = doc.encode_update_v1().ok()?;
+    let mut held = None;
+    let mut batch_ts = None;
+    for (ts, data) in rows {
+        if batch_ts != Some(*ts) {
+            held = batch_ts;
+            batch_ts = Some(*ts);
+        }
+        if !is_empty_update(data) && !doc_contains_update(&mut doc, &encoded, data) {
+            return held;
+        }
+    }
+    batch_ts
+}
+
+/// Read the rows of `doc_id` newer than `pushed_clock` of `peer` and return the newest
+/// timestamp up to which `state_v1` contains them.
+async fn held_on_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    peer: &str,
+    doc_id: &str,
+    state_v1: &[u8],
+) -> StoreResult<Option<NaiveDateTime>> {
+    let pushed = read_pushed_clock(tx, peer, doc_id).await?;
+    let rows = sqlx::query(
+        "SELECT updated_at AS ts, data FROM snapshots WHERE doc_id = $1 \
+         UNION ALL SELECT created_at AS ts, data FROM updates WHERE doc_id = $1",
+    )
+    .bind(doc_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    // Compare decoded times in Rust: SQLite orders every INTEGER before every TEXT.
+    let mut newer = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let ts: NaiveDateTime = row.try_get("ts")?;
+        if pushed.is_none_or(|clock| ts > clock) {
+            newer.push((ts, row.try_get::<Vec<u8>, _>("data")?));
+        }
+    }
+    newer.sort_by_key(|(ts, _)| *ts);
+    Ok(held_through(doc_id, state_v1, &newer))
+}
+
+/// Write `held` as `pushed_clock` in the transaction that read the rows, and commit.
+async fn write_checked_advance(
+    mut tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+    peer: &str,
+    doc_id: &str,
+    held: NaiveDateTime,
+) -> StoreResult<CheckedAdvance> {
+    let write = sqlx::query(UPSERT_PUSHED_CLOCK)
+        .bind(peer)
+        .bind(doc_id)
+        .bind(held)
+        .execute(&mut *tx)
+        .await;
+    match write {
+        Err(err) if is_busy(&err) => return Ok(CheckedAdvance::Busy),
+        other => {
+            other?;
+        }
+    }
+    match tx.commit().await {
+        Err(err) if is_busy(&err) => Ok(CheckedAdvance::Busy),
+        other => {
+            other?;
+            Ok(CheckedAdvance::Advanced(held))
+        }
+    }
+}
+
+impl SqliteDocStorage {
+    /// Advance `pushed_clock` of `peer` for `doc_id` over the oldest rows newer than it that
+    /// `state_v1` contains. One deferred transaction reads the rows and writes the clock, so the
+    /// write fails with `SQLITE_BUSY_SNAPSHOT` when another connection changed a row after the
+    /// read. The check runs without the write lock, and a conflict returns
+    /// [`CheckedAdvance::Busy`] with nothing written.
+    pub async fn advance_pushed_clock_with_state(
+        &self,
+        peer: &str,
+        doc_id: &str,
+        state_v1: &[u8],
+    ) -> StoreResult<CheckedAdvance> {
+        let mut tx = match self.pool.begin().await {
+            Err(err) if is_busy(&err) => return Ok(CheckedAdvance::Busy),
+            other => other?,
+        };
+        match held_on_tx(&mut tx, peer, doc_id, state_v1).await {
+            Ok(Some(held)) => write_checked_advance(tx, peer, doc_id, held).await,
+            Ok(None) => Ok(CheckedAdvance::Unchanged),
+            Err(StoreError::Sqlx(err)) if is_busy(&err) => Ok(CheckedAdvance::Busy),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sqlite::{DocRecord, millis_to_naive_utc};
+
+    /// Returns `(held, outside)`: the peer holds `held`, and `outside` is a concurrent change of
+    /// another writer that the peer does not hold.
+    fn held_and_outside_updates() -> (Vec<u8>, Vec<u8>) {
+        let doc = DocOptions::from_identity(1, "doc-same-ms".into()).build();
+        let mut text = doc.get_or_create_text("content").unwrap();
+        text.insert(0, "held").unwrap();
+        let other = DocOptions::from_identity(2, "doc-same-ms".into()).build();
+        let mut other_text = other.get_or_create_text("content").unwrap();
+        other_text.insert(0, "outside").unwrap();
+        (
+            doc.encode_update_v1().unwrap(),
+            other.encode_update_v1().unwrap(),
+        )
+    }
+
+    async fn insert_snapshot(storage: &SqliteDocStorage, data: &[u8], at: NaiveDateTime) {
+        sqlx::query(
+            "INSERT INTO snapshots (doc_id, data, created_at, updated_at) \
+             VALUES ('doc-same-ms', $1, $2, $2)",
+        )
+        .bind(data)
+        .bind(at)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn checked_advance_never_passes_an_uncontained_row_of_the_same_millisecond() {
+        let (held, outside) = held_and_outside_updates();
+        let same_ms = millis_to_naive_utc(5_000);
+        // Each case puts the contained row in one table and the uncontained row in the other, so
+        // one of the two cases reads the contained row first whatever order SQLite returns.
+        for (snapshot, update) in [(&held, &outside), (&outside, &held)] {
+            let storage = SqliteDocStorage::new(":memory:");
+            storage.connect().await.unwrap();
+            insert_snapshot(&storage, snapshot, same_ms).await;
+            sqlx::query(
+                "INSERT INTO updates (doc_id, data, created_at) VALUES ('doc-same-ms', $1, $2)",
+            )
+            .bind(update.as_slice())
+            .bind(same_ms)
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+            let outcome = storage
+                .advance_pushed_clock_with_state("server", "doc-same-ms", &held)
+                .await
+                .unwrap();
+            assert_eq!(outcome, CheckedAdvance::Unchanged);
+            assert!(
+                storage
+                    .get_peer_pushed_clock("server", "doc-same-ms")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn checked_advance_reports_busy_when_another_connection_rewrites_a_checked_row() {
+        let dir = std::env::temp_dir().join(format!("checked-advance-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ws.db").to_string_lossy().into_owned();
+        let checker = SqliteDocStorage::new(path.clone());
+        checker.connect().await.unwrap();
+        let writer = SqliteDocStorage::new(path);
+        writer.connect().await.unwrap();
+        let (held, outside) = held_and_outside_updates();
+        let at = millis_to_naive_utc(5_000);
+        insert_snapshot(&checker, &held, at).await;
+
+        // The checker reads the snapshot that the state contains. Then another connection keeps
+        // the timestamp and replaces the data before the checker writes.
+        let mut tx = checker.pool.begin().await.unwrap();
+        let checked = held_on_tx(&mut tx, "server", "doc-same-ms", &held)
+            .await
+            .unwrap();
+        assert_eq!(checked, Some(at));
+        let replaced = DocRecord {
+            doc_id: "doc-same-ms".into(),
+            bin: outside,
+            timestamp: at,
+        };
+        assert!(writer.set_doc_snapshot(&replaced).await.unwrap());
+        let outcome = write_checked_advance(tx, "server", "doc-same-ms", at)
+            .await
+            .unwrap();
+        assert_eq!(outcome, CheckedAdvance::Busy);
+        assert!(
+            checker
+                .get_peer_pushed_clock("server", "doc-same-ms")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // A new check reads the replaced snapshot and keeps the clock.
+        let outcome = checker
+            .advance_pushed_clock_with_state("server", "doc-same-ms", &held)
+            .await
+            .unwrap();
+        assert_eq!(outcome, CheckedAdvance::Unchanged);
+        checker.close().await;
+        writer.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
