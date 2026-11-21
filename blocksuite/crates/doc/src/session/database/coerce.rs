@@ -1,0 +1,284 @@
+//! Safe cell value coercion helpers for `PageDocSession::change_database_column_type`.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Map as JsonMap, Value as JsonValue, json};
+
+use crate::{
+    read::{DatabaseCellValue, DatabaseColumn, DatabaseData},
+    schema::DatabaseCellSpec,
+};
+
+const DEFAULT_TAG_COLORS: [&str; 9] = [
+    "var(--affine-tag-blue)",
+    "var(--affine-tag-green)",
+    "var(--affine-tag-purple)",
+    "var(--affine-tag-orange)",
+    "var(--affine-tag-teal)",
+    "var(--affine-tag-pink)",
+    "var(--affine-tag-yellow)",
+    "var(--affine-tag-red)",
+    "var(--affine-tag-gray)",
+];
+
+fn parse_numeric_str(raw: &str) -> Option<f64> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ',' | '$' | '€' | '£' | '¥' | '₹' | ' '))
+        .collect();
+    if let Some(pct) = cleaned.strip_suffix('%') {
+        pct.trim().parse::<f64>().ok().map(|v| v / 100.0)
+    } else {
+        cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
+    }
+}
+
+fn parse_civil_date_ms(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if let Ok(ms) = trimmed.parse::<i64>()
+        && ms.abs() >= 31_536_000_000
+    {
+        return Some(ms);
+    }
+    let sep = if trimmed.contains('-') {
+        '-'
+    } else if trimmed.contains('/') {
+        '/'
+    } else {
+        return None;
+    };
+    let mut parts = trimmed.split(sep);
+    let y: i32 = parts.next()?.trim().parse().ok()?;
+    let m: u32 = parts.next()?.trim().parse().ok()?;
+    let d: u32 = parts.next()?.trim().parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y_adj = i64::from(y) - i64::from(m <= 2);
+    let era = y_adj.div_euclid(400);
+    let yoe = (y_adj - era * 400) as u64;
+    let m64 = u64::from(m);
+    let d64 = u64::from(d);
+    let doy = (153 * (if m64 > 2 { m64 - 3 } else { m64 + 9 }) + 2) / 5 + d64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    Some(days * 86_400_000)
+}
+
+fn cell_to_plain_text(val: &DatabaseCellValue, old_col: &DatabaseColumn) -> String {
+    match val {
+        DatabaseCellValue::Null => String::new(),
+        DatabaseCellValue::RichText(rt) => rt.plain.clone(),
+        DatabaseCellValue::Text(s) => {
+            if matches!(old_col.column_type.as_str(), "select" | "multi-select") {
+                old_col
+                    .select_options()
+                    .into_iter()
+                    .find(|o| o.id == *s || o.value == *s)
+                    .map_or_else(|| s.clone(), |o| o.value)
+            } else {
+                s.clone()
+            }
+        }
+        DatabaseCellValue::MultiSelect(ids) => {
+            let opts = old_col.select_options();
+            ids.iter()
+                .map(|id| {
+                    opts.iter()
+                        .find(|o| o.id == *id || o.value == *id)
+                        .map_or_else(|| id.clone(), |o| o.value.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        DatabaseCellValue::Integer(n) => n.to_string(),
+        DatabaseCellValue::Number(n) => {
+            if n.fract().abs() < 1e-9 {
+                format!("{n:.0}")
+            } else {
+                n.to_string()
+            }
+        }
+        DatabaseCellValue::Bool(b) => b.to_string(),
+        DatabaseCellValue::Json(v) if !v.is_null() => v.to_string(),
+        DatabaseCellValue::Json(_) => String::new(),
+    }
+}
+
+fn default_data_for_type(col_type: &str) -> JsonValue {
+    match col_type {
+        "select" | "multi-select" => json!({ "options": [] }),
+        "number" => json!({ "format": "number" }),
+        _ => json!({}),
+    }
+}
+
+/// Coerce all existing cell values in `column_id` from `old_col.column_type` to `target_type`,
+/// returning `(new_column_data, coerced_row_cells)`.
+pub(super) fn coerce_column_cells(
+    db: &DatabaseData,
+    old_col: &DatabaseColumn,
+    column_id: &str,
+    target_type: &str,
+    client_id: u64,
+) -> (JsonValue, Vec<(String, DatabaseCellSpec)>) {
+    let mut next_options: Vec<JsonValue> = old_col
+        .data
+        .get("options")
+        .and_then(JsonValue::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut option_id_by_label: BTreeMap<String, String> = BTreeMap::new();
+    for opt in &next_options {
+        if let (Some(id), Some(val)) = (
+            opt.get("id").and_then(JsonValue::as_str),
+            opt.get("value").and_then(JsonValue::as_str),
+        ) {
+            option_id_by_label.insert(val.to_string(), id.to_string());
+        }
+    }
+    let mut ensure_option = |label: &str| -> String {
+        let trimmed = label.trim();
+        if let Some(existing_id) = option_id_by_label.get(trimmed) {
+            return existing_id.clone();
+        }
+        let idx = next_options.len();
+        let id = format!("opt-{client_id:x}-{idx:x}");
+        let color = DEFAULT_TAG_COLORS[idx % DEFAULT_TAG_COLORS.len()];
+        next_options.push(json!({
+            "id": id,
+            "value": trimmed,
+            "color": color,
+        }));
+        option_id_by_label.insert(trimmed.to_string(), id.clone());
+        id
+    };
+
+    let mut coerced_cells: Vec<(String, DatabaseCellSpec)> = Vec::new();
+    for row in &db.rows {
+        let Some(val) = db.cells.get(&(row.row_id.clone(), column_id.to_string())) else {
+            continue;
+        };
+        if matches!(val, DatabaseCellValue::Null) {
+            continue;
+        }
+        let plain = cell_to_plain_text(val, old_col);
+        let is_blank_text = !matches!(
+            val,
+            DatabaseCellValue::Bool(_)
+                | DatabaseCellValue::Integer(_)
+                | DatabaseCellValue::Number(_)
+        ) && plain.trim().is_empty();
+        if is_blank_text {
+            coerced_cells.push((row.row_id.clone(), DatabaseCellSpec::Null));
+            continue;
+        }
+
+        let coerced = match target_type {
+            "rich-text" => DatabaseCellSpec::RichText(plain),
+            "link" => DatabaseCellSpec::Text(plain),
+            "number" => {
+                let num = val.as_f64().or_else(|| parse_numeric_str(&plain));
+                num.map_or(DatabaseCellSpec::Null, DatabaseCellSpec::Number)
+            }
+            "progress" => {
+                let raw = val
+                    .as_i64()
+                    .or_else(|| parse_numeric_str(&plain).map(|n| n.round() as i64));
+                raw.map_or(DatabaseCellSpec::Null, |v| {
+                    DatabaseCellSpec::Integer(v.clamp(0, 100))
+                })
+            }
+            "checkbox" => {
+                let b = match val {
+                    DatabaseCellValue::Bool(b) => *b,
+                    DatabaseCellValue::Integer(n) => *n != 0,
+                    DatabaseCellValue::Number(n) => *n != 0.0,
+                    _ => {
+                        let s = plain.trim().to_ascii_lowercase();
+                        matches!(s.as_str(), "true" | "1" | "yes" | "done" | "checked")
+                    }
+                };
+                DatabaseCellSpec::Bool(b)
+            }
+            "date" => {
+                let ts = if old_col.column_type == "date" {
+                    val.as_i64()
+                } else {
+                    match val {
+                        DatabaseCellValue::Integer(ms) if ms.abs() >= 31_536_000_000 => Some(*ms),
+                        DatabaseCellValue::Number(ms)
+                            if ms.is_finite()
+                                && ms.fract().abs() < 1e-9
+                                && ms.abs() >= 31_536_000_000.0 =>
+                        {
+                            Some(ms.round() as i64)
+                        }
+                        _ => parse_civil_date_ms(&plain),
+                    }
+                };
+                ts.map_or(DatabaseCellSpec::Null, DatabaseCellSpec::Integer)
+            }
+            "select" => {
+                let label = match val {
+                    DatabaseCellValue::MultiSelect(items) => items
+                        .first()
+                        .map(|id| {
+                            old_col
+                                .select_options()
+                                .into_iter()
+                                .find(|o| o.id == *id || o.value == *id)
+                                .map_or_else(|| id.clone(), |o| o.value)
+                        })
+                        .unwrap_or_default(),
+                    _ => plain,
+                };
+                let trimmed = label.trim();
+                if trimmed.is_empty() {
+                    DatabaseCellSpec::Null
+                } else {
+                    DatabaseCellSpec::Text(ensure_option(trimmed))
+                }
+            }
+            "multi-select" => {
+                let raw_labels: Vec<String> = match val {
+                    DatabaseCellValue::MultiSelect(items) => items
+                        .iter()
+                        .map(|id| {
+                            old_col
+                                .select_options()
+                                .into_iter()
+                                .find(|o| o.id == *id || o.value == *id)
+                                .map_or_else(|| id.clone(), |o| o.value)
+                        })
+                        .filter(|s| !s.trim().is_empty())
+                        .collect(),
+                    _ => plain
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                };
+                if raw_labels.is_empty() {
+                    DatabaseCellSpec::Null
+                } else {
+                    let ids: Vec<String> = raw_labels.iter().map(|l| ensure_option(l)).collect();
+                    DatabaseCellSpec::MultiSelect(ids)
+                }
+            }
+            _ => DatabaseCellSpec::Text(plain),
+        };
+        coerced_cells.push((row.row_id.clone(), coerced));
+    }
+
+    let new_data = match target_type {
+        "select" | "multi-select" => {
+            let mut map = JsonMap::new();
+            map.insert("options".to_string(), JsonValue::Array(next_options));
+            JsonValue::Object(map)
+        }
+        other => default_data_for_type(other),
+    };
+    (new_data, coerced_cells)
+}

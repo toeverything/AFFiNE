@@ -1,0 +1,282 @@
+use std::{fmt, str::FromStr};
+
+use crate::{
+    StoreError, StoreResult,
+    directory::DocId,
+    workspace_db::{TableDocId, UserdataTableName, WorkspaceDbTableName},
+};
+
+/// The canonical HTTP or HTTPS origin of a server.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct CanonicalOrigin(String);
+
+impl CanonicalOrigin {
+    pub fn parse(endpoint: &str) -> StoreResult<Self> {
+        let invalid = || StoreError::InvalidPath("expected an HTTP or HTTPS origin".into());
+        let url = url::Url::parse(endpoint.trim()).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err(invalid());
+        }
+        Ok(Self(url.origin().ascii_serialization()))
+    }
+
+    pub fn matches_transport_endpoint(&self, endpoint: &str) -> bool {
+        let Ok(url) = url::Url::parse(endpoint) else {
+            return false;
+        };
+        if !url.username().is_empty() || url.password().is_some() {
+            return false;
+        }
+        let origin = url.origin().ascii_serialization();
+        match url.scheme() {
+            "http" | "https" => self.0 == origin,
+            "ws" => self.0.strip_prefix("http:") == origin.strip_prefix("ws:"),
+            "wss" => self.0.strip_prefix("https:") == origin.strip_prefix("wss:"),
+            _ => false,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CanonicalOrigin {
+    type Err = StoreError;
+
+    fn from_str(endpoint: &str) -> StoreResult<Self> {
+        Self::parse(endpoint)
+    }
+}
+
+impl fmt::Display for CanonicalOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct AccountScope {
+    pub origin: CanonicalOrigin,
+    pub user_id: String,
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SpaceKind {
+    Workspace(String),
+    Userspace(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum WorkspaceTableKind {
+    Database(WorkspaceDbTableName),
+    UserSettings,
+    DocIntegrationRef,
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum WorkspaceResource {
+    Root,
+    Page(String),
+    Table(WorkspaceTableKind),
+    UserFavorite,
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum UserspaceResource {
+    EditorSetting,
+}
+
+/// A resource and its space form one route. The enum prevents a cross-space pairing.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum DocRoute {
+    Workspace {
+        id: String,
+        resource: WorkspaceResource,
+    },
+    Userspace {
+        id: String,
+        resource: UserspaceResource,
+    },
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DocAddress {
+    pub scope: AccountScope,
+    pub route: DocRoute,
+}
+
+impl DocAddress {
+    pub fn space(&self) -> SpaceKind {
+        match &self.route {
+            DocRoute::Workspace { id, .. } => SpaceKind::Workspace(id.clone()),
+            DocRoute::Userspace { id, .. } => SpaceKind::Userspace(id.clone()),
+        }
+    }
+
+    /// Interpret a storage key within a known workspace.
+    pub fn from_workspace_storage_key(
+        scope: AccountScope,
+        workspace_id: &str,
+        key: &str,
+    ) -> Option<Self> {
+        let resource = if key == workspace_id {
+            WorkspaceResource::Root
+        } else {
+            match TableDocId::parse(key, &scope.user_id) {
+                Some(TableDocId::Db(table)) => {
+                    WorkspaceResource::Table(WorkspaceTableKind::Database(table))
+                }
+                Some(TableDocId::Userdata(UserdataTableName::Favorite)) => {
+                    WorkspaceResource::UserFavorite
+                }
+                Some(TableDocId::Userdata(UserdataTableName::Settings)) => {
+                    WorkspaceResource::Table(WorkspaceTableKind::UserSettings)
+                }
+                Some(TableDocId::Userdata(UserdataTableName::DocIntegrationRef)) => {
+                    WorkspaceResource::Table(WorkspaceTableKind::DocIntegrationRef)
+                }
+                None if DocId::is_canonical(key) => WorkspaceResource::Page(key.into()),
+                None => return None,
+            }
+        };
+        Some(Self {
+            scope,
+            route: DocRoute::Workspace {
+                id: workspace_id.into(),
+                resource,
+            },
+        })
+    }
+
+    /// Find the local storage key for a route in this account and workspace.
+    pub fn workspace_storage_key(
+        &self,
+        scope: &AccountScope,
+        workspace_id: &str,
+    ) -> Option<String> {
+        if &self.scope != scope {
+            return None;
+        }
+        let DocRoute::Workspace { id, resource } = &self.route else {
+            return None;
+        };
+        if id != workspace_id {
+            return None;
+        }
+        Some(match resource {
+            WorkspaceResource::Root => id.clone(),
+            WorkspaceResource::Page(page) if page != id && DocId::is_canonical(page) => {
+                page.clone()
+            }
+            WorkspaceResource::Page(_) => return None,
+            WorkspaceResource::Table(table) => match table {
+                WorkspaceTableKind::Database(table) => table.local_doc_id(),
+                WorkspaceTableKind::UserSettings => {
+                    UserdataTableName::Settings.local_doc_id(&scope.user_id)
+                }
+                WorkspaceTableKind::DocIntegrationRef => {
+                    UserdataTableName::DocIntegrationRef.local_doc_id(&scope.user_id)
+                }
+            },
+            WorkspaceResource::UserFavorite => {
+                UserdataTableName::Favorite.local_doc_id(&scope.user_id)
+            }
+        })
+    }
+}
+
+/// The monotonic sequence of a local commit.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct LocalSeq(pub u64);
+
+/// Proof that a peer durably accepted this commit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommitReceipt {
+    pub address: DocAddress,
+    pub seq: LocalSeq,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn websocket_endpoint_must_match_the_account_origin() {
+        let scope = CanonicalOrigin::parse("https://example.org:8443").unwrap();
+        for (url, matches) in [
+            ("wss://EXAMPLE.org:8443/socket.io/?EIO=4", true),
+            ("https://example.org:8443/sync", true),
+            ("ws://example.org:8443/sync", false),
+            ("wss://example.org/sync", false),
+            ("wss://example.org.evil.test:8443/sync", false),
+            ("wss://person:secret@example.org:8443/sync", false),
+        ] {
+            assert_eq!(scope.matches_transport_endpoint(url), matches, "{url}");
+        }
+    }
+
+    #[test]
+    fn normalizes_http_origins_and_rejects_non_http_origins() {
+        for (input, expected) in [
+            (
+                " HTTPS://EXAMPLE.COM:443/path?q=1#f ",
+                Some("https://example.com"),
+            ),
+            ("http://[::1]:80/", Some("http://[::1]")),
+            ("https://[::1]:8443", Some("https://[::1]:8443")),
+            (
+                "https://bücher.example/",
+                Some("https://xn--bcher-kva.example"),
+            ),
+            ("file:///tmp/a", None),
+            ("//example.com", None),
+            ("about:blank", None),
+        ] {
+            let actual = CanonicalOrigin::parse(input).ok();
+            assert_eq!(actual.as_ref().map(CanonicalOrigin::as_str), expected);
+        }
+    }
+
+    #[test]
+    fn identical_space_ids_do_not_alias_across_spaces_or_accounts() {
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://example.com").unwrap(),
+            user_id: "alice".into(),
+        };
+        let favorite = DocAddress {
+            scope: scope.clone(),
+            route: DocRoute::Workspace {
+                id: "same-id".into(),
+                resource: WorkspaceResource::UserFavorite,
+            },
+        };
+        let setting = DocAddress {
+            scope,
+            route: DocRoute::Userspace {
+                id: "same-id".into(),
+                resource: UserspaceResource::EditorSetting,
+            },
+        };
+        assert_ne!(favorite, setting);
+        assert_ne!(favorite.space(), setting.space());
+        let mut other_account = favorite.clone();
+        other_account.scope.user_id = "bob".into();
+        assert_ne!(favorite, other_account);
+        let mut forged_page = favorite.clone();
+        forged_page.route = DocRoute::Workspace {
+            id: "same-id".into(),
+            resource: WorkspaceResource::Page("db$folders".into()),
+        };
+        assert!(
+            forged_page
+                .workspace_storage_key(&favorite.scope, "same-id")
+                .is_none()
+        );
+        assert!(
+            favorite
+                .workspace_storage_key(&other_account.scope, "same-id")
+                .is_none()
+        );
+    }
+}

@@ -1,0 +1,617 @@
+use std::collections::HashMap;
+
+use chrono::NaiveDateTime;
+use sqlx::Row;
+
+use super::{
+    DocClock, PeerWorkspaceState, SqliteDocStorage, WorkspaceDocInventory, millis_to_naive_utc,
+    naive_utc_to_millis,
+};
+use crate::{AccountScope, PeerSyncEvent, error::StoreResult};
+
+fn row_to_doc_clock(row: &sqlx::sqlite::SqliteRow) -> StoreResult<DocClock> {
+    Ok(DocClock {
+        doc_id: row.try_get("doc_id")?,
+        timestamp: row.try_get("timestamp")?,
+    })
+}
+
+impl SqliteDocStorage {
+    pub async fn get_peer_remote_clocks(&self, peer: &str) -> StoreResult<Vec<DocClock>> {
+        let rows =
+            sqlx::query("SELECT doc_id, remote_clock AS timestamp FROM peer_clocks WHERE peer = ?")
+                .bind(peer)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter().map(row_to_doc_clock).collect()
+    }
+
+    pub async fn get_peer_remote_clock(
+        &self,
+        peer: &str,
+        doc_id: &str,
+    ) -> StoreResult<Option<DocClock>> {
+        let row = sqlx::query(
+            "SELECT doc_id, remote_clock AS timestamp FROM peer_clocks \
+             WHERE peer = ? AND doc_id = ?",
+        )
+        .bind(peer)
+        .bind(doc_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_doc_clock).transpose()
+    }
+
+    pub async fn set_peer_remote_clock(
+        &self,
+        peer: &str,
+        doc_id: &str,
+        clock: NaiveDateTime,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO peer_clocks (peer, doc_id, remote_clock) VALUES ($1, $2, $3) \
+             ON CONFLICT(peer, doc_id) DO UPDATE SET remote_clock = $3 WHERE remote_clock < $3;",
+        )
+        .bind(peer)
+        .bind(doc_id)
+        .bind(clock)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_peer_pulled_remote_clocks(&self, peer: &str) -> StoreResult<Vec<DocClock>> {
+        let rows = sqlx::query(
+            "SELECT doc_id, pulled_remote_clock AS timestamp FROM peer_clocks WHERE peer = ?",
+        )
+        .bind(peer)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_doc_clock).collect()
+    }
+
+    pub async fn get_peer_pulled_remote_clock(
+        &self,
+        peer: &str,
+        doc_id: &str,
+    ) -> StoreResult<Option<DocClock>> {
+        let row = sqlx::query(
+            "SELECT doc_id, pulled_remote_clock AS timestamp FROM peer_clocks \
+             WHERE peer = ? AND doc_id = ?",
+        )
+        .bind(peer)
+        .bind(doc_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_doc_clock).transpose()
+    }
+
+    pub async fn set_peer_pulled_remote_clock(
+        &self,
+        peer: &str,
+        doc_id: &str,
+        clock: NaiveDateTime,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO peer_clocks (peer, doc_id, pulled_remote_clock) VALUES ($1, $2, $3) \
+             ON CONFLICT(peer, doc_id) DO UPDATE SET pulled_remote_clock = $3 \
+             WHERE pulled_remote_clock < $3;",
+        )
+        .bind(peer)
+        .bind(doc_id)
+        .bind(clock)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_peer_pushed_clocks(&self, peer: &str) -> StoreResult<Vec<DocClock>> {
+        let rows =
+            sqlx::query("SELECT doc_id, pushed_clock AS timestamp FROM peer_clocks WHERE peer = ?")
+                .bind(peer)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter().map(row_to_doc_clock).collect()
+    }
+
+    pub async fn get_peer_pushed_clock(
+        &self,
+        peer: &str,
+        doc_id: &str,
+    ) -> StoreResult<Option<DocClock>> {
+        let row = sqlx::query(
+            "SELECT doc_id, pushed_clock AS timestamp FROM peer_clocks \
+             WHERE peer = ? AND doc_id = ?",
+        )
+        .bind(peer)
+        .bind(doc_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_doc_clock).transpose()
+    }
+
+    pub async fn set_peer_pushed_clock(
+        &self,
+        peer: &str,
+        doc_id: &str,
+        clock: NaiveDateTime,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO peer_clocks (peer, doc_id, pushed_clock) VALUES ($1, $2, $3) \
+             ON CONFLICT(peer, doc_id) DO UPDATE SET pushed_clock = $3 WHERE pushed_clock < $3;",
+        )
+        .bind(peer)
+        .bind(doc_id)
+        .bind(clock)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// List all document IDs whose local `clocks.timestamp` is strictly newer than
+    /// `peer_clocks.pushed_clock` for `peer` (or that have no `peer_clocks` row for `peer`).
+    pub async fn list_unpushed_doc_ids(&self, peer: &str) -> StoreResult<Vec<String>> {
+        Ok(self
+            .list_unpushed_doc_clocks(peer)
+            .await?
+            .into_iter()
+            .map(|(doc_id, _)| doc_id)
+            .collect())
+    }
+
+    /// List `(doc_id, local_clock_ms)` pairs for all documents whose local `clocks.timestamp` is
+    /// strictly newer than `peer_clocks.pushed_clock` for `peer` (or lacking a `peer_clocks` row).
+    pub async fn list_unpushed_doc_clocks(&self, peer: &str) -> StoreResult<Vec<(String, i64)>> {
+        let rows = sqlx::query(
+            "SELECT c.doc_id, c.timestamp AS local_clock, pc.pushed_clock AS pushed_clock \
+             FROM clocks c \
+             LEFT JOIN peer_clocks pc ON pc.peer = ? AND pc.doc_id = c.doc_id \
+             ORDER BY c.doc_id",
+        )
+        .bind(peer)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let local_clock: NaiveDateTime = row.try_get("local_clock")?;
+            let pushed_clock: Option<NaiveDateTime> = row.try_get("pushed_clock")?;
+            if pushed_clock.is_none_or(|pushed| local_clock > pushed) {
+                let doc_id: String = row.try_get("doc_id")?;
+                out.push((doc_id, naive_utc_to_millis(local_clock)));
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn get_peer_workspace_state(
+        &self,
+        peer: &str,
+        root_doc_id: &str,
+    ) -> StoreResult<PeerWorkspaceState> {
+        let mut tx = self.pool.begin().await?;
+        let records = sqlx::query(
+            "SELECT doc_id, remote_clock, inventory_kind, lifecycle, lifecycle_changed_at, \
+             pending_create, inventory_ready, cache_token FROM peer_clocks WHERE peer = ?",
+        )
+        .bind(peer)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut state = PeerWorkspaceState {
+            cache_token: 0,
+            ready: false,
+            docs: Vec::new(),
+            clocks: HashMap::new(),
+        };
+
+        for record in records {
+            let doc_id: String = record.try_get("doc_id")?;
+            if doc_id == root_doc_id {
+                state.cache_token = record.try_get("cache_token")?;
+                state.ready = record.try_get("inventory_ready")?;
+            }
+            let kind: Option<String> = record.try_get("inventory_kind")?;
+            let pending: bool = record.try_get("pending_create")?;
+            let remote_clock: NaiveDateTime = record.try_get("remote_clock")?;
+            let timestamp = naive_utc_to_millis(remote_clock);
+
+            if kind.as_deref() == Some("doc") || pending {
+                state.docs.push(WorkspaceDocInventory {
+                    doc_id,
+                    timestamp,
+                    lifecycle: record.try_get("lifecycle")?,
+                    lifecycle_changed_at: record.try_get("lifecycle_changed_at")?,
+                    pending_create: pending,
+                });
+            } else if kind.as_deref() == Some("reserved") {
+                state.clocks.insert(doc_id, timestamp);
+            }
+        }
+        tx.commit().await?;
+        Ok(state)
+    }
+
+    pub async fn invalidate_peer_workspace_state(
+        &self,
+        peer: &str,
+        root_doc_id: &str,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO peer_clocks (peer, doc_id, cache_token) VALUES ($1, $2, 1) \
+             ON CONFLICT(peer, doc_id) DO UPDATE SET cache_token = cache_token + 1",
+        )
+        .bind(peer)
+        .bind(root_doc_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn install_peer_workspace_state(
+        &self,
+        peer: &str,
+        root_doc_id: &str,
+        cache_token: i64,
+        docs: &[WorkspaceDocInventory],
+        clocks: &HashMap<String, i64>,
+    ) -> StoreResult<bool> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO peer_clocks (peer, doc_id) VALUES ($1, $2) \
+             ON CONFLICT(peer, doc_id) DO NOTHING",
+        )
+        .bind(peer)
+        .bind(root_doc_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let installed = sqlx::query(
+            "UPDATE peer_clocks SET cache_token = cache_token + 1, inventory_ready = TRUE \
+             WHERE peer = $1 AND doc_id = $2 AND cache_token = $3",
+        )
+        .bind(peer)
+        .bind(root_doc_id)
+        .bind(cache_token)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if installed == 0 {
+            return Ok(false);
+        }
+
+        sqlx::query(
+            "UPDATE peer_clocks SET inventory_kind = NULL, lifecycle = NULL, \
+             lifecycle_changed_at = NULL WHERE peer = ?",
+        )
+        .bind(peer)
+        .execute(&mut *tx)
+        .await?;
+
+        for (doc_id, timestamp) in clocks {
+            sqlx::query(
+                "INSERT INTO peer_clocks (peer, doc_id, remote_clock, inventory_kind) \
+                 VALUES ($1, $2, $3, 'reserved') \
+                 ON CONFLICT(peer, doc_id) DO UPDATE SET \
+                   remote_clock = MAX(remote_clock, excluded.remote_clock), \
+                   inventory_kind = 'reserved'",
+            )
+            .bind(peer)
+            .bind(doc_id)
+            .bind(millis_to_naive_utc(*timestamp))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        for doc in docs {
+            sqlx::query(
+                "INSERT INTO peer_clocks (\
+                   peer, doc_id, remote_clock, inventory_kind, lifecycle, lifecycle_changed_at\
+                 ) VALUES ($1, $2, $3, 'doc', $4, $5) \
+                 ON CONFLICT(peer, doc_id) DO UPDATE SET \
+                   remote_clock = MAX(remote_clock, excluded.remote_clock), \
+                   inventory_kind = 'doc', \
+                   lifecycle = excluded.lifecycle, \
+                   lifecycle_changed_at = excluded.lifecycle_changed_at",
+            )
+            .bind(peer)
+            .bind(&doc.doc_id)
+            .bind(millis_to_naive_utc(doc.timestamp))
+            .bind(&doc.lifecycle)
+            .bind(doc.lifecycle_changed_at)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn confirm_peer_doc_create(&self, peer: &str, doc_id: &str) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        let changed = sqlx::query(
+            "UPDATE peer_clocks SET pending_create = FALSE \
+             WHERE peer = $1 AND doc_id = $2 AND pending_create = TRUE",
+        )
+        .bind(peer)
+        .bind(doc_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if changed > 0 {
+            sqlx::query(
+                "INSERT INTO peer_clocks (peer, doc_id, cache_token) \
+                 SELECT $1, space_id, 1 FROM meta WHERE TRUE \
+                 ON CONFLICT(peer, doc_id) DO UPDATE SET cache_token = cache_token + 1",
+            )
+            .bind(peer)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn clear_clocks(&self) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM peer_clocks WHERE inventory_kind IS NULL \
+             AND pending_create = FALSE AND inventory_ready = FALSE AND cache_token = 0",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE peer_clocks SET \
+               remote_clock = CASE WHEN inventory_kind IS NULL THEN 0 ELSE remote_clock END, \
+               pulled_remote_clock = 0, pushed_clock = 0, cache_token = cache_token + 1 \
+             WHERE inventory_kind IS NULL \
+                OR inventory_kind NOT IN ('receipt_watermark', 'revoked_quarantine', 'tombstone')",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    /// Persist inbound `PeerSyncEvent` document updates atomically inside a single
+    /// `BEGIN IMMEDIATE` transaction via [`Self::push_updates_batch`], then advance both
+    /// `remote_clock` and `pulled_remote_clock` in `peer_clocks` using each event's server
+    /// `timestamp` (distinct from `local_now_ms`).
+    pub async fn persist_inbound_sync_events(
+        &self,
+        peer: &str,
+        scope: &AccountScope,
+        workspace_id: &str,
+        events: &[PeerSyncEvent],
+        local_now_ms: i64,
+    ) -> StoreResult<Vec<(String, NaiveDateTime)>> {
+        let mut batch = Vec::new();
+        let mut remote_clocks: HashMap<String, i64> = HashMap::new();
+        for event in events {
+            let (address, updates, timestamp_ms) = match event {
+                PeerSyncEvent::Loaded {
+                    address,
+                    diff,
+                    timestamp_ms,
+                } => (
+                    address,
+                    std::slice::from_ref(&diff.update_v1),
+                    *timestamp_ms,
+                ),
+                PeerSyncEvent::Updated {
+                    address,
+                    updates_v1,
+                    timestamp_ms,
+                } => (address, updates_v1.as_slice(), *timestamp_ms),
+                _ => continue,
+            };
+            let Some(doc_id) = address.workspace_storage_key(scope, workspace_id) else {
+                continue;
+            };
+            remote_clocks
+                .entry(doc_id.clone())
+                .and_modify(|ts| *ts = (*ts).max(timestamp_ms))
+                .or_insert(timestamp_ms);
+            for update in updates {
+                if !update.is_empty() && update.as_slice() != [0, 0] {
+                    batch.push(crate::workspace_db::PendingDocUpdate {
+                        doc_id: doc_id.clone(),
+                        update: update.clone(),
+                    });
+                }
+            }
+        }
+        let persisted = self.push_updates_batch(&batch, None, local_now_ms).await?;
+        for (doc_id, remote_ms) in remote_clocks {
+            let remote_dt = millis_to_naive_utc(remote_ms);
+            self.set_peer_remote_clock(peer, &doc_id, remote_dt).await?;
+            self.set_peer_pulled_remote_clock(peer, &doc_id, remote_dt)
+                .await?;
+        }
+        Ok(persisted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn peer_clocks_and_workspace_inventory_lifecycle() {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+        storage.set_space_id("ws-root").await.unwrap();
+
+        storage
+            .push_update_with_peer("doc-new", [0u8, 0u8], Some("acct-1"), 10_000)
+            .await
+            .unwrap();
+        let initial = storage
+            .get_peer_workspace_state("acct-1", "ws-root")
+            .await
+            .unwrap();
+        assert!(!initial.ready);
+        assert_eq!(initial.cache_token, 1);
+        assert_eq!(initial.docs.len(), 1);
+        assert!(initial.docs[0].pending_create);
+
+        let installed = storage
+            .install_peer_workspace_state(
+                "acct-1",
+                "ws-root",
+                initial.cache_token,
+                &[WorkspaceDocInventory {
+                    doc_id: "doc-remote".into(),
+                    timestamp: 20_000,
+                    lifecycle: Some("trashed".into()),
+                    lifecycle_changed_at: Some(21_000),
+                    pending_create: false,
+                }],
+                &HashMap::from([("db$folders".to_string(), 19_000)]),
+            )
+            .await
+            .unwrap();
+        assert!(installed);
+
+        let after = storage
+            .get_peer_workspace_state("acct-1", "ws-root")
+            .await
+            .unwrap();
+        assert!(after.ready);
+        assert_eq!(after.docs.len(), 2);
+        assert_eq!(after.clocks.get("db$folders"), Some(&19_000));
+
+        storage
+            .confirm_peer_doc_create("acct-1", "doc-new")
+            .await
+            .unwrap();
+        let confirmed = storage
+            .get_peer_workspace_state("acct-1", "ws-root")
+            .await
+            .unwrap();
+        assert_eq!(confirmed.docs.len(), 1);
+        assert_eq!(confirmed.docs[0].doc_id, "doc-remote");
+
+        storage.clear_clocks().await.unwrap();
+        let cleared = storage
+            .get_peer_workspace_state("acct-1", "ws-root")
+            .await
+            .unwrap();
+        assert_eq!(cleared.docs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn persist_inbound_sync_events_updates_doc_and_peer_remote_clocks() {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+        let mut ws = crate::workspace_db::WorkspaceDb::new("ws-sync", "u1", 1);
+        let init = ws.initialize_meta().unwrap().unwrap();
+        let scope = AccountScope {
+            origin: crate::CanonicalOrigin::parse("https://example.com").unwrap(),
+            user_id: "u1".into(),
+        };
+        let events = [PeerSyncEvent::Loaded {
+            address: crate::DocAddress {
+                scope: scope.clone(),
+                route: crate::DocRoute::Workspace {
+                    id: "ws-sync".into(),
+                    resource: crate::WorkspaceResource::Root,
+                },
+            },
+            diff: crate::DocDiff {
+                update_v1: init,
+                state_vector_v1: Vec::new(),
+            },
+            timestamp_ms: 42_000,
+        }];
+        let persisted = storage
+            .persist_inbound_sync_events("cloud", &scope, "ws-sync", &events, 50_000)
+            .await
+            .unwrap();
+        assert_eq!(persisted.len(), 1);
+        let remote = storage
+            .get_peer_remote_clock("cloud", "ws-sync")
+            .await
+            .unwrap()
+            .unwrap();
+        let pulled = storage
+            .get_peer_pulled_remote_clock("cloud", "ws-sync")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(naive_utc_to_millis(remote.timestamp), 42_000);
+        assert_eq!(naive_utc_to_millis(pulled.timestamp), 42_000);
+    }
+
+    #[tokio::test]
+    async fn list_unpushed_doc_clocks_left_join_matches_missing_zero_equal_and_ms_boundaries() {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+
+        storage
+            .push_update("doc-a-no-peer", [1u8, 2u8], 10_000)
+            .await
+            .unwrap();
+        storage
+            .push_update("doc-b-zero-pushed", [1u8, 2u8], 10_005)
+            .await
+            .unwrap();
+        storage
+            .push_update("doc-c-equal", [1u8, 2u8], 10_010)
+            .await
+            .unwrap();
+        storage
+            .push_update("doc-d-plus-1ms", [1u8, 2u8], 10_011)
+            .await
+            .unwrap();
+        storage
+            .push_update("doc-e-behind", [1u8, 2u8], 10_000)
+            .await
+            .unwrap();
+
+        // Default zero sentinel pushed_clock row for doc-b-zero-pushed.
+        sqlx::query("INSERT INTO peer_clocks (peer, doc_id) VALUES (?, ?)")
+            .bind("cloud")
+            .bind("doc-b-zero-pushed")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        // Equal pushed_clock -> excluded.
+        storage
+            .set_peer_pushed_clock("cloud", "doc-c-equal", millis_to_naive_utc(10_010))
+            .await
+            .unwrap();
+        // 1 ms older pushed_clock -> included.
+        storage
+            .set_peer_pushed_clock("cloud", "doc-d-plus-1ms", millis_to_naive_utc(10_010))
+            .await
+            .unwrap();
+        // Newer pushed_clock -> excluded.
+        storage
+            .set_peer_pushed_clock("cloud", "doc-e-behind", millis_to_naive_utc(20_000))
+            .await
+            .unwrap();
+        // Another peer's pushed_clock must not hide unpushed state for "cloud".
+        storage
+            .set_peer_pushed_clock("other-peer", "doc-a-no-peer", millis_to_naive_utc(99_000))
+            .await
+            .unwrap();
+
+        let unpushed = storage.list_unpushed_doc_clocks("cloud").await.unwrap();
+        assert_eq!(
+            unpushed,
+            vec![
+                ("doc-a-no-peer".to_string(), 10_000),
+                ("doc-b-zero-pushed".to_string(), 10_005),
+                ("doc-d-plus-1ms".to_string(), 10_011),
+            ]
+        );
+        assert_eq!(
+            storage.list_unpushed_doc_ids("cloud").await.unwrap(),
+            vec![
+                "doc-a-no-peer".to_string(),
+                "doc-b-zero-pushed".to_string(),
+                "doc-d-plus-1ms".to_string(),
+            ]
+        );
+    }
+}
