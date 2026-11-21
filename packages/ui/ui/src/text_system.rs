@@ -1,0 +1,1313 @@
+mod font_fallbacks;
+mod font_features;
+mod line;
+mod line_layout;
+mod line_wrapper;
+
+pub use font_fallbacks::*;
+pub use font_features::*;
+pub use line::*;
+pub use line_layout::*;
+pub use line_wrapper::*;
+use serde::{Deserialize, Serialize};
+
+use crate::collections::{FxHashMap, FxHashSet};
+use crate::{
+    Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
+    StrikethroughStyle, TextRenderingMode, UnderlineStyle, px,
+};
+use anyhow::Context as _;
+use core::fmt;
+use derive_more::{Add, Deref, FromStr, Sub};
+use itertools::Itertools;
+use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
+use smallvec::{SmallVec, smallvec};
+use std::{
+    borrow::Cow,
+    cell::Cell,
+    cmp,
+    collections::VecDeque,
+    fmt::{Debug, Display, Formatter},
+    hash::{Hash, Hasher},
+    ops::{Deref, DerefMut, Range},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+};
+
+/// An opaque identifier for a specific font.
+#[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
+#[repr(C)]
+pub struct FontId(pub usize);
+
+/// An opaque identifier for a specific font family.
+#[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
+pub struct FontFamilyId(pub usize);
+
+/// Number of subpixel glyph variants along the X axis.
+pub const SUBPIXEL_VARIANTS_X: u8 = 4;
+
+/// Number of subpixel glyph variants along the Y axis.
+pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
+
+// Leave enough room below the underline for its stroke while keeping it below the baseline.
+const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
+
+/// Returns the vertical offset used to paint an underline within a line.
+pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
+    let padding_top = (line_height - ascent - descent) / 2.;
+    padding_top + ascent + descent * UNDERLINE_DESCENT_OFFSET_FACTOR
+}
+
+const MAX_REPORTED_MISSING_GLYPHS: usize = 1024;
+
+/// The spacing behavior required of a fallback font.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum FallbackFontClass {
+    /// A proportionally spaced fallback font.
+    Proportional,
+    /// A fixed-width fallback font.
+    Monospace,
+}
+
+/// A grapheme cluster that could not be represented by any available font.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct MissingGlyph {
+    grapheme: SharedString,
+    font_class: FallbackFontClass,
+}
+
+impl MissingGlyph {
+    /// Creates a missing-glyph report.
+    pub fn new(grapheme: SharedString, font_class: FallbackFontClass) -> Self {
+        Self {
+            grapheme,
+            font_class,
+        }
+    }
+
+    /// Returns the unresolved grapheme cluster.
+    pub fn grapheme(&self) -> &str {
+        &self.grapheme
+    }
+
+    /// Returns the spacing behavior required of a fallback font.
+    pub fn font_class(&self) -> FallbackFontClass {
+        self.font_class
+    }
+}
+
+/// Accepts missing glyphs detected by a platform text system.
+pub trait MissingGlyphSink: Send + Sync {
+    /// Reports grapheme clusters that exhausted font fallback.
+    fn report(&self, missing_glyphs: Vec<MissingGlyph>);
+}
+
+#[derive(Default)]
+struct MissingGlyphState {
+    reported: FxHashSet<MissingGlyph>,
+    reported_order: VecDeque<MissingGlyph>,
+    generation: usize,
+}
+
+impl MissingGlyphState {
+    fn reset(&mut self, generation: usize) {
+        self.reported.clear();
+        self.reported_order.clear();
+        self.generation = generation;
+    }
+}
+
+struct QueuedMissingGlyph {
+    generation: usize,
+    missing_glyph: MissingGlyph,
+}
+
+/// Collects missing-glyph reports without invoking application code during layout.
+struct MissingGlyphReporter {
+    generation: Arc<AtomicUsize>,
+    sender: async_channel::Sender<QueuedMissingGlyph>,
+}
+
+impl MissingGlyphSink for MissingGlyphReporter {
+    fn report(&self, missing_glyphs: Vec<MissingGlyph>) {
+        if self.sender.is_closed() {
+            return;
+        }
+
+        let generation = self.generation.load(Ordering::Acquire);
+        // Repetitions within a line must not fill the queue before its other
+        // missing glyphs. Cross-report deduplication belongs to the receiver.
+        for missing_glyph in missing_glyphs.into_iter().unique() {
+            let queued = QueuedMissingGlyph {
+                generation,
+                missing_glyph,
+            };
+            if self.sender.try_send(queued).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+impl MissingGlyphReporter {
+    fn reset(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Receives batches of grapheme clusters that exhausted font fallback.
+pub(crate) struct MissingGlyphReceiver {
+    state: MissingGlyphState,
+    generation: Arc<AtomicUsize>,
+    receiver: async_channel::Receiver<QueuedMissingGlyph>,
+}
+
+impl MissingGlyphReceiver {
+    /// Waits until at least one new missing glyph has been observed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`async_channel::RecvError`] if the reporting channel is closed.
+    pub(crate) async fn recv(
+        &mut self,
+    ) -> std::result::Result<Vec<MissingGlyph>, async_channel::RecvError> {
+        loop {
+            let queued = self.receiver.recv().await?;
+            let mut missing_glyphs = Vec::new();
+            for queued in std::iter::once(queued)
+                .chain(std::iter::from_fn(|| self.receiver.try_recv().ok()))
+                .take(MAX_REPORTED_MISSING_GLYPHS)
+            {
+                let generation = self.generation.load(Ordering::Acquire);
+                if self.state.generation != generation {
+                    self.state.reset(generation);
+                    missing_glyphs.clear();
+                }
+                if queued.generation != generation
+                    || !self.state.reported.insert(queued.missing_glyph.clone())
+                {
+                    continue;
+                }
+                self.state
+                    .reported_order
+                    .push_back(queued.missing_glyph.clone());
+                missing_glyphs.push(queued.missing_glyph);
+                if self.state.reported.len() > MAX_REPORTED_MISSING_GLYPHS
+                    && let Some(expired) = self.state.reported_order.pop_front()
+                {
+                    self.state.reported.remove(&expired);
+                }
+            }
+            if !missing_glyphs.is_empty() {
+                return Ok(missing_glyphs);
+            }
+            // A producer can keep refilling the queue with already-reported
+            // glyphs. Bound work per poll even when every report is filtered out.
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if std::mem::replace(&mut yielded, true) {
+                    std::task::Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+        }
+    }
+}
+
+impl Drop for MissingGlyphReceiver {
+    fn drop(&mut self) {
+        self.receiver.close();
+        while self.receiver.try_recv().is_ok() {}
+    }
+}
+
+static NEXT_TEXT_SYSTEM_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The GPUI text rendering sub system.
+pub struct TextSystem {
+    id: u64,
+    pub(crate) platform_text_system: Arc<dyn PlatformTextSystem>,
+    pub(crate) font_ids_by_font: RwLock<FxHashMap<Font, CachedFont>>,
+    font_metrics: RwLock<FxHashMap<FontId, FontMetrics>>,
+    raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
+    wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
+    pub(crate) fallback_font_stack: SmallVec<[Font; 2]>,
+    font_generation: Arc<AtomicUsize>,
+    missing_glyph_reporter: Arc<MissingGlyphReporter>,
+    missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
+}
+
+#[derive(Clone)]
+pub(crate) enum CachedFont {
+    Direct(FontId),
+    Fallback(FontId),
+    Missing(Arc<anyhow::Error>),
+}
+
+impl TextSystem {
+    /// Create a new TextSystem with the given platform text system.
+    pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
+        let (sender, receiver) = async_channel::bounded(MAX_REPORTED_MISSING_GLYPHS);
+        let missing_glyph_generation = Arc::<AtomicUsize>::default();
+        TextSystem {
+            id: NEXT_TEXT_SYSTEM_ID.fetch_add(1, Ordering::Relaxed),
+            platform_text_system,
+            font_metrics: RwLock::default(),
+            raster_bounds: RwLock::default(),
+            font_ids_by_font: RwLock::default(),
+            wrapper_pool: Mutex::default(),
+            fallback_font_stack: smallvec![
+                // TODO: Remove this when Linux have implemented setting fallbacks.
+                font(".ZedMono"),
+                font(".ZedSans"),
+                font("Helvetica"),
+                font("Segoe UI"),     // Windows
+                font("Ubuntu"),       // Gnome (Ubuntu)
+                font("Adwaita Sans"), // Gnome 47
+                font("Cantarell"),    // Gnome
+                font("Noto Sans"),    // KDE
+                font("DejaVu Sans"),
+                font("Arial"), // macOS, Windows
+            ],
+            font_generation: Arc::default(),
+            missing_glyph_reporter: Arc::new(MissingGlyphReporter {
+                generation: missing_glyph_generation.clone(),
+                sender,
+            }),
+            missing_glyph_receiver: Mutex::new(Some(MissingGlyphReceiver {
+                state: MissingGlyphState::default(),
+                generation: missing_glyph_generation,
+                receiver,
+            })),
+        }
+    }
+
+    /// Get sorted, unique font family names available to the platform text system.
+    ///
+    /// Includes fonts registered with [`Self::add_fonts`].
+    pub fn all_font_names(&self) -> Vec<String> {
+        let mut names = self.platform_text_system.all_font_names();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// Get font families and their full font names for search.
+    ///
+    /// A family can occur more than once when it has multiple font faces.
+    pub fn font_families_with_full_names(&self) -> Vec<(String, Option<String>)> {
+        self.platform_text_system.font_families_with_full_names()
+    }
+
+    /// Add a font's data to the text system.
+    ///
+    /// Cached font resolution and line layouts are invalidated after installation.
+    /// Layouts already in progress may complete against the previous font set.
+    pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        crate::fast::text::fonts_changed();
+        self.platform_text_system.add_fonts(fonts)?;
+        self.font_ids_by_font.write().clear();
+        self.missing_glyph_reporter.reset();
+        self.font_generation.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    /// Returns a counter that increments whenever [`Self::add_fonts`] updates the font set.
+    pub fn font_generation(&self) -> usize {
+        self.font_generation.load(Ordering::Acquire)
+    }
+
+    /// Returns the text system identity and the current font generation.
+    pub fn font_cache_key(&self) -> (u64, usize) {
+        (self.id, self.font_generation())
+    }
+
+    /// Resolves the specified font, falling back to the default font stack if
+    /// the font fails to load.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the font and none of the fallbacks can be resolved.
+    pub fn resolve_font(&self, font: &Font) -> FontId {
+        crate::fast::text::resolve_font(self, font)
+    }
+
+    /// Prewarm any system font caches needed to shape text.
+    ///
+    /// This may be expensive, so callers should generally invoke it on a
+    /// background executor. Missing entries are still populated on demand by
+    /// the normal shaping path.
+    pub fn prewarm_fonts(&self, fonts: &[Font]) {
+        let mut font_ids = SmallVec::<[FontId; 8]>::new();
+        for font in fonts {
+            let font_id = self.resolve_font(font);
+            if !font_ids.contains(&font_id) {
+                font_ids.push(font_id);
+            }
+        }
+        self.platform_text_system.prewarm_fonts(&font_ids);
+    }
+
+    /// Get the bounding box for the given font and font size.
+    /// A font's bounding box is the smallest rectangle that could enclose all glyphs
+    /// in the font. superimposed over one another.
+    pub fn bounding_box(&self, font_id: FontId, font_size: Pixels) -> Bounds<Pixels> {
+        self.read_metrics(font_id, |metrics| metrics.bounding_box(font_size))
+    }
+
+    /// Get the typographic bounds for the given character, in the given font and size.
+    pub fn typographic_bounds(
+        &self,
+        font_id: FontId,
+        font_size: Pixels,
+        character: char,
+    ) -> Result<Bounds<Pixels>> {
+        let glyph_id = self
+            .platform_text_system
+            .glyph_for_char(font_id, character)
+            .with_context(|| format!("glyph not found for character '{character}'"))?;
+        let bounds = self
+            .platform_text_system
+            .typographic_bounds(font_id, glyph_id)?;
+        Ok(self.read_metrics(font_id, |metrics| {
+            (bounds / metrics.units_per_em as f32 * font_size.0).map(px)
+        }))
+    }
+
+    /// Get the advance width for the given character, in the given font and size.
+    pub fn advance(&self, font_id: FontId, font_size: Pixels, ch: char) -> Result<Size<Pixels>> {
+        let glyph_id = self
+            .platform_text_system
+            .glyph_for_char(font_id, ch)
+            .with_context(|| format!("glyph not found for character '{ch}'"))?;
+        let result = self.platform_text_system.advance(font_id, glyph_id)?
+            / self.units_per_em(font_id) as f32;
+
+        Ok(result * font_size)
+    }
+
+    // Consider removing this?
+    /// Returns the shaped layout width of for the given character, in the given font and size.
+    pub fn layout_width(&self, font_id: FontId, font_size: Pixels, ch: char) -> Pixels {
+        let mut buf = [0; 4];
+        let s = ch.encode_utf8(&mut buf);
+        let runs = [FontRun {
+            len: s.len(),
+            font_id,
+        }];
+        self.platform_text_system
+            .layout_line(s, font_size, &runs)
+            .width
+    }
+
+    /// Returns the width of an `em`.
+    ///
+    /// Uses the width of the `m` character in the given font and size.
+    pub fn em_width(&self, font_id: FontId, font_size: Pixels) -> Result<Pixels> {
+        crate::fast::em_metrics::em_width(self, font_id, font_size)
+    }
+
+    /// Returns the advance width of an `em`.
+    ///
+    /// Uses the advance width of the `m` character in the given font and size.
+    pub fn em_advance(&self, font_id: FontId, font_size: Pixels) -> Result<Pixels> {
+        crate::fast::em_metrics::em_advance(self, font_id, font_size)
+    }
+
+    /// Get the number of font size units per 'em square',
+    /// Per MDN: "an abstract square whose height is the intended distance between
+    /// lines of type in the same type size"
+    pub fn units_per_em(&self, font_id: FontId) -> u32 {
+        self.read_metrics(font_id, |metrics| metrics.units_per_em)
+    }
+
+    /// Get the height of a capital letter in the given font and size.
+    pub fn cap_height(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+        self.read_metrics(font_id, |metrics| metrics.cap_height(font_size))
+    }
+
+    /// Get the height of the x character in the given font and size.
+    pub fn x_height(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+        self.read_metrics(font_id, |metrics| metrics.x_height(font_size))
+    }
+
+    /// Get the recommended distance from the baseline for the given font
+    pub fn ascent(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+        self.read_metrics(font_id, |metrics| metrics.ascent(font_size))
+    }
+
+    /// Get the recommended distance below the baseline for the given font,
+    /// in single spaced text.
+    pub fn descent(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+        self.read_metrics(font_id, |metrics| metrics.descent(font_size))
+    }
+
+    /// Get the recommended additional space between lines for the given font.
+    pub fn line_gap(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+        self.read_metrics(font_id, |metrics| metrics.line_gap(font_size))
+    }
+
+    /// Get the recommended baseline offset for the given font and line height.
+    pub fn baseline_offset(
+        &self,
+        font_id: FontId,
+        font_size: Pixels,
+        line_height: Pixels,
+    ) -> Pixels {
+        let (a, d) = (
+            self.ascent(font_id, font_size),
+            self.descent(font_id, font_size),
+        );
+        (line_height - a - d) / 2. + a
+    }
+
+    fn read_metrics<T>(&self, font_id: FontId, read: impl FnOnce(&FontMetrics) -> T) -> T {
+        let lock = self.font_metrics.upgradable_read();
+        if let Some(metrics) = lock.get(&font_id) {
+            return read(metrics);
+        }
+        let mut lock = RwLockUpgradableReadGuard::upgrade(lock);
+        read(
+            lock.entry(font_id)
+                .or_insert_with(|| self.platform_text_system.font_metrics(font_id)),
+        )
+    }
+
+    /// Returns a handle to a line wrapper, for the given font and font size.
+    pub fn line_wrapper(self: &Arc<Self>, font: Font, font_size: Pixels) -> LineWrapperHandle {
+        let font_id = self.resolve_font(&font);
+        let key = FontIdWithSize { font_id, font_size };
+        let widths = self
+            .wrapper_pool
+            .lock()
+            .entry(key)
+            .or_default()
+            .pop()
+            .unwrap_or_default();
+        LineWrapperHandle {
+            wrapper: Some(LineWrapper::new(font_id, font_size, self.clone(), widths)),
+            text_system: self.clone(),
+        }
+    }
+
+    /// Get the rasterized size and location of a specific, rendered glyph.
+    pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        let raster_bounds = self.raster_bounds.upgradable_read();
+        if let Some(&bounds) = raster_bounds.get(params) {
+            return Ok(bounds);
+        }
+        let bounds = self.platform_text_system.glyph_raster_bounds(params)?;
+        RwLockUpgradableReadGuard::upgrade(raster_bounds).insert(params.clone(), bounds);
+        Ok(bounds)
+    }
+
+    pub(crate) fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        let raster_bounds = self.raster_bounds(params)?;
+        self.platform_text_system
+            .rasterize_glyph(params, raster_bounds)
+    }
+
+    /// Returns the dilation level to use for a glyph painted in the given color.
+    pub(crate) fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
+        self.platform_text_system.glyph_dilation_for_color(color)
+    }
+
+    /// Returns the text rendering mode recommended by the platform for the given font and size.
+    /// The return value will never be [`TextRenderingMode::PlatformDefault`].
+    pub(crate) fn recommended_rendering_mode(
+        &self,
+        font_id: FontId,
+        font_size: Pixels,
+    ) -> TextRenderingMode {
+        self.platform_text_system
+            .recommended_rendering_mode(font_id, font_size)
+    }
+
+    pub(crate) fn resolve_font_uncached(&self, font: &Font) -> FontId {
+        let mut font_error = None;
+        let font_id = {
+            let mut font_ids = self.font_ids_by_font.upgradable_read();
+            if let Some(CachedFont::Direct(font_id) | CachedFont::Fallback(font_id)) =
+                font_ids.get(font)
+            {
+                return *font_id;
+            }
+
+            let mut lookup_font = |candidate: &Font| {
+                let cached = if let Some(cached) = font_ids.get(candidate) {
+                    cached.clone()
+                } else {
+                    let cached = match self.platform_text_system.font_id(candidate) {
+                        Ok(font_id) => CachedFont::Direct(font_id),
+                        Err(error) => CachedFont::Missing(Arc::new(error)),
+                    };
+                    font_ids.with_upgraded(|font_ids| {
+                        font_ids.insert(candidate.clone(), cached.clone());
+                    });
+                    cached
+                };
+                match cached {
+                    CachedFont::Direct(font_id) => Some(font_id),
+                    CachedFont::Fallback(_) => None,
+                    CachedFont::Missing(error) => {
+                        if candidate == font {
+                            font_error = Some(error);
+                        }
+                        None
+                    }
+                }
+            };
+
+            if let Some(font_id) = lookup_font(font) {
+                Some(font_id)
+            } else {
+                let candidate = |family: &str| Font {
+                    family: SharedString::from(family.to_owned()),
+                    fallbacks: None,
+                    ..font.clone()
+                };
+                let font_id = font
+                    .fallbacks
+                    .as_ref()
+                    .and_then(|fb| {
+                        fb.fallback_list()
+                            .iter()
+                            .find_map(|f| lookup_font(&candidate(f)))
+                    })
+                    .or_else(|| self.fallback_font_stack.iter().find_map(&mut lookup_font))
+                    .or_else(|| {
+                        self.platform_text_system
+                            .all_font_names()
+                            .into_iter()
+                            .find_map(|f| lookup_font(&candidate(&f)))
+                    });
+                if let Some(font_id) = font_id {
+                    font_ids.with_upgraded(|m| {
+                        m.insert(font.clone(), CachedFont::Fallback(font_id));
+                    });
+                }
+                font_id
+            }
+        };
+        if let Some(error) = font_error {
+            log::warn!("failed to load font {font:?}: {error:#}");
+        }
+        font_id.unwrap_or_else(|| {
+            let stack = self
+                .fallback_font_stack
+                .iter()
+                .map(|f| &f.family)
+                .join(", ");
+            panic!(
+                "failed to resolve font '{}' or any of the fallbacks: {stack}",
+                font.family
+            );
+        })
+    }
+}
+
+/// The GPUI text layout subsystem.
+#[derive(Deref)]
+pub struct WindowTextSystem {
+    pub(crate) line_layout_cache: LineLayoutCache,
+    font_runs_buffer: Cell<Vec<FontRun>>,
+    #[deref]
+    text_system: Arc<TextSystem>,
+}
+
+impl WindowTextSystem {
+    /// Create a new WindowTextSystem with the given TextSystem.
+    pub fn new(text_system: Arc<TextSystem>) -> Self {
+        Self {
+            line_layout_cache: LineLayoutCache::new(
+                text_system.platform_text_system.clone(),
+                text_system.font_generation.clone(),
+            ),
+            font_runs_buffer: Cell::default(),
+            text_system,
+        }
+    }
+
+    pub(crate) fn layout_index(&self) -> LineLayoutIndex {
+        self.line_layout_cache.layout_index()
+    }
+
+    pub(crate) fn reuse_layouts(&self, index: Range<LineLayoutIndex>) {
+        self.line_layout_cache.reuse_layouts(index)
+    }
+
+    pub(crate) fn truncate_layouts(&self, index: LineLayoutIndex) {
+        self.line_layout_cache.truncate_layouts(index)
+    }
+
+    /// Shape the given line, at the given font_size, for painting to the screen.
+    /// Subsets of the line can be styled independently with the `runs` parameter.
+    ///
+    /// Note that this method can only shape a single line of text. It will panic
+    /// if the text contains newlines. If you need to shape multiple lines of text,
+    /// use [`Self::shape_text`] instead.
+    pub fn shape_line(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        force_width: Option<Pixels>,
+    ) -> ShapedLine {
+        let layout = self.layout_line(&text, font_size, runs, force_width);
+        Self::paintable_line(text, layout, runs)
+    }
+
+    /// Shape a single line with an explicit UAX #9 paragraph base direction.
+    pub fn shape_line_with_direction(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        force_width: Option<Pixels>,
+        base_direction: BaseDirection,
+    ) -> ShapedLine {
+        let layout =
+            self.layout_line_with_direction(&text, font_size, runs, force_width, base_direction);
+        Self::paintable_line(text, layout, runs)
+    }
+
+    /// Layout the given line of text with an explicit UAX #9 paragraph base direction.
+    pub fn layout_line_with_direction<Text>(
+        &self,
+        text: Text,
+        font_size: Pixels,
+        runs: &[TextRun],
+        force_width: Option<Pixels>,
+        base_direction: BaseDirection,
+    ) -> Arc<LineLayout>
+    where
+        Text: AsRef<str>,
+        SharedString: From<Text>,
+    {
+        let font_runs = self.font_runs(runs);
+        let layout = self.line_layout_cache.layout_line_with_direction(
+            text,
+            font_size,
+            &font_runs,
+            force_width,
+            base_direction,
+        );
+        self.font_runs_buffer.set(font_runs);
+        layout
+    }
+
+    fn push_decoration_run(
+        last: Option<&mut DecorationRun>,
+        run: &TextRun,
+        len: u32,
+    ) -> Option<DecorationRun> {
+        if let Some(last) = last
+            && last.color == run.color
+            && last.underline == run.underline
+            && last.strikethrough == run.strikethrough
+            && last.background_color == run.background_color
+        {
+            last.len += len;
+            return None;
+        }
+        Some(DecorationRun {
+            len,
+            color: run.color,
+            background_color: run.background_color,
+            underline: run.underline,
+            strikethrough: run.strikethrough,
+        })
+    }
+
+    fn paintable_line(text: SharedString, layout: Arc<LineLayout>, runs: &[TextRun]) -> ShapedLine {
+        debug_assert!(!text.contains('\n'), "text argument cannot have newlines");
+        let mut decoration_runs = SmallVec::<[DecorationRun; 4]>::new();
+        for run in runs {
+            let next = Self::push_decoration_run(decoration_runs.last_mut(), run, run.len as u32);
+            decoration_runs.extend(next);
+        }
+        ShapedLine {
+            layout,
+            text,
+            decoration_runs,
+        }
+    }
+
+    /// Shape a paintable line with the given pixel tracking per cluster.
+    pub fn shape_line_with_spacing(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        letter_spacing_px: f32,
+    ) -> ShapedLine {
+        let mut fonts = self.font_runs_buffer.take();
+        fonts.clear();
+        for run in runs {
+            let font_id = self.resolve_font(&run.font);
+            if let Some(last) = fonts.last_mut()
+                && last.font_id == font_id
+            {
+                last.len += run.len;
+            } else {
+                fonts.push(FontRun {
+                    len: run.len,
+                    font_id,
+                });
+            }
+        }
+        let layout = self
+            .line_layout_cache
+            .layout_line(&text, font_size, &fonts, None);
+        self.font_runs_buffer.set(fonts);
+        let mut line = Self::paintable_line(text, layout, runs);
+        if letter_spacing_px != 0.0 {
+            Arc::make_mut(&mut line.layout).apply_letter_spacing(crate::px(letter_spacing_px));
+        }
+        line
+    }
+
+    /// Shape a multi line string of text, at the given font_size, for painting to the screen.
+    /// Subsets of the text can be styled independently with the `runs` parameter.
+    /// If `wrap_width` is provided, the line breaks will be adjusted to fit within the given width.
+    pub fn shape_text(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        self.shape_text_with_direction(
+            text,
+            font_size,
+            runs,
+            wrap_width,
+            line_clamp,
+            crate::BaseDirection::Ltr,
+        )
+    }
+
+    /// Shape a multi line string of text with an explicit UAX #9 paragraph base direction.
+    pub fn shape_text_with_direction(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+        base_direction: crate::BaseDirection,
+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
+        let mut font_runs = self.font_runs_buffer.take();
+
+        let mut lines = SmallVec::new();
+        let max_wrap_lines = line_clamp;
+        let mut wrapped_lines = 0;
+
+        let mut process_line = |line_text: SharedString, line_start, line_end| {
+            font_runs.clear();
+
+            let mut decoration_runs = crate::fast::text::decoration_runs();
+            let mut run_start = line_start;
+            while run_start < line_end {
+                let Some(run) = runs.peek_mut() else {
+                    log::warn!("`TextRun`s do not cover the entire to be shaped text");
+                    break;
+                };
+
+                let run_len_within_line = cmp::min(line_end - run_start, run.len);
+                let next = Self::push_decoration_run(
+                    decoration_runs.last_mut(),
+                    run,
+                    run_len_within_line as u32,
+                );
+                let decoration_changed = next.is_some();
+                decoration_runs.extend(next);
+
+                let font_id = self.resolve_font(&run.font);
+                if let Some(font_run) = font_runs.last_mut()
+                    && font_id == font_run.font_id
+                    && !decoration_changed
+                {
+                    font_run.len += run_len_within_line;
+                } else {
+                    font_runs.push(FontRun {
+                        len: run_len_within_line,
+                        font_id,
+                    });
+                }
+
+                // Preserve the remainder of the run for the next line
+                run.len -= run_len_within_line;
+                if run.len == 0 {
+                    runs.next();
+                }
+                run_start += run_len_within_line;
+            }
+
+            let layout = self.line_layout_cache.layout_wrapped_line_with_direction(
+                &line_text,
+                font_size,
+                &font_runs,
+                wrap_width,
+                max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
+                base_direction,
+            );
+            wrapped_lines += if !layout.visual_rows.is_empty() {
+                layout.visual_rows.len().saturating_sub(1)
+            } else {
+                layout.wrap_boundaries.len()
+            };
+
+            lines.push(WrappedLine {
+                layout,
+                decoration_runs,
+                text: line_text,
+            });
+
+            // Skip `\n` character.
+            if let Some(run) = runs.peek_mut() {
+                run.len -= 1;
+                if run.len == 0 {
+                    runs.next();
+                }
+            }
+        };
+
+        let mut split_lines = text.split('\n');
+
+        // Special case single lines to prevent allocating a sharedstring
+        if let Some(first_line) = split_lines.next()
+            && let Some(second_line) = split_lines.next()
+        {
+            let mut emit =
+                |s: &str, start| process_line(SharedString::new(s), start, start + s.len());
+            let mut line_start = 0;
+            emit(first_line, line_start);
+            line_start += first_line.len() + '\n'.len_utf8();
+            emit(second_line, line_start);
+            for line_text in split_lines {
+                line_start += line_text.len() + '\n'.len_utf8();
+                emit(line_text, line_start);
+            }
+        } else {
+            let end = text.len();
+            process_line(text, 0, end);
+        }
+
+        self.font_runs_buffer.set(font_runs);
+
+        Ok(lines)
+    }
+
+    pub(crate) fn finish_frame(&self) {
+        self.line_layout_cache.finish_frame()
+    }
+
+    /// Layout the given line of text, at the given font_size.
+    /// Subsets of the line can be styled independently with the `runs` parameter.
+    /// Generally, you should prefer to use [`Self::shape_line`] instead, which
+    /// can be painted directly.
+    pub fn layout_line<Text>(
+        &self,
+        text: Text,
+        font_size: Pixels,
+        runs: &[TextRun],
+        force_width: Option<Pixels>,
+    ) -> Arc<LineLayout>
+    where
+        Text: AsRef<str>,
+        SharedString: From<Text>,
+    {
+        let font_runs = self.font_runs(runs);
+        let layout = self
+            .line_layout_cache
+            .layout_line(text, font_size, &font_runs, force_width);
+        self.font_runs_buffer.set(font_runs);
+        layout
+    }
+
+    fn font_runs(&self, runs: &[TextRun]) -> Vec<FontRun> {
+        let mut last_run = None::<&TextRun>;
+        let mut font_runs = self.font_runs_buffer.take();
+        font_runs.clear();
+        for run in runs {
+            let same = last_run.is_some_and(|l| {
+                l.color == run.color
+                    && l.underline == run.underline
+                    && l.strikethrough == run.strikethrough
+            });
+            if !same {
+                last_run = Some(run);
+            }
+            let font_id = self.resolve_font(&run.font);
+            if let Some(fr) = font_runs.last_mut()
+                && font_id == fr.font_id
+                && same
+            {
+                fr.len += run.len;
+            } else {
+                font_runs.push(FontRun {
+                    len: run.len,
+                    font_id,
+                });
+            }
+        }
+        font_runs
+    }
+
+    /// Returns the shaped layout width of for the given character, in the given font and size.
+    pub fn layout_width(&self, font_id: FontId, font_size: Pixels, ch: char) -> Pixels {
+        let mut buf = [0; 4];
+        let s = ch.encode_utf8(&mut buf);
+        let runs = [FontRun {
+            len: s.len(),
+            font_id,
+        }];
+        self.line_layout_cache
+            .layout_line(s, font_size, &runs, None)
+            .width
+    }
+}
+
+#[derive(Hash, Eq, PartialEq)]
+struct FontIdWithSize {
+    font_id: FontId,
+    font_size: Pixels,
+}
+
+/// A handle into the text system, which can be used to compute the wrapped layout of text
+pub struct LineWrapperHandle {
+    wrapper: Option<LineWrapper>,
+    text_system: Arc<TextSystem>,
+}
+
+impl Drop for LineWrapperHandle {
+    fn drop(&mut self) {
+        let w = self.wrapper.take().unwrap();
+        let key = FontIdWithSize {
+            font_id: w.font_id,
+            font_size: w.font_size,
+        };
+        self.text_system
+            .wrapper_pool
+            .lock()
+            .get_mut(&key)
+            .unwrap()
+            .push(w.into_char_widths());
+    }
+}
+
+impl Deref for LineWrapperHandle {
+    type Target = LineWrapper;
+
+    fn deref(&self) -> &Self::Target {
+        self.wrapper.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for LineWrapperHandle {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.wrapper.as_mut().unwrap()
+    }
+}
+
+/// The degree of blackness or stroke thickness of a font. This value ranges from 100.0 to 900.0,
+/// with 400.0 as normal.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, Add, Sub, FromStr)]
+#[serde(transparent)]
+pub struct FontWeight(pub f32);
+
+impl Display for FontWeight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl From<f32> for FontWeight {
+    fn from(weight: f32) -> Self {
+        FontWeight(weight)
+    }
+}
+
+impl Default for FontWeight {
+    #[inline]
+    fn default() -> FontWeight {
+        FontWeight::NORMAL
+    }
+}
+
+impl Hash for FontWeight {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u32(u32::from_be_bytes(self.0.to_be_bytes()));
+    }
+}
+
+impl Eq for FontWeight {}
+
+impl FontWeight {
+    /// Thin weight (100), the thinnest value.
+    pub const THIN: FontWeight = FontWeight(100.0);
+    /// Extra light weight (200).
+    pub const EXTRA_LIGHT: FontWeight = FontWeight(200.0);
+    /// Light weight (300).
+    pub const LIGHT: FontWeight = FontWeight(300.0);
+    /// Normal (400).
+    pub const NORMAL: FontWeight = FontWeight(400.0);
+    /// Medium weight (500, higher than normal).
+    pub const MEDIUM: FontWeight = FontWeight(500.0);
+    /// Semibold weight (600).
+    pub const SEMIBOLD: FontWeight = FontWeight(600.0);
+    /// Bold weight (700).
+    pub const BOLD: FontWeight = FontWeight(700.0);
+    /// Extra-bold weight (800).
+    pub const EXTRA_BOLD: FontWeight = FontWeight(800.0);
+    /// Black weight (900), the thickest value.
+    pub const BLACK: FontWeight = FontWeight(900.0);
+
+    /// All of the font weights, in order from thinnest to thickest.
+    pub const ALL: [FontWeight; 9] = [
+        Self::THIN,
+        Self::EXTRA_LIGHT,
+        Self::LIGHT,
+        Self::NORMAL,
+        Self::MEDIUM,
+        Self::SEMIBOLD,
+        Self::BOLD,
+        Self::EXTRA_BOLD,
+        Self::BLACK,
+    ];
+}
+
+/// Allows italic or oblique faces to be selected.
+#[derive(Clone, Copy, Eq, PartialEq, Debug, Hash, Default, Serialize, Deserialize)]
+pub enum FontStyle {
+    /// A face that is neither italic not obliqued.
+    #[default]
+    Normal,
+    /// A form that is generally cursive in nature.
+    Italic,
+    /// A typically-sloped version of the regular face.
+    Oblique,
+}
+
+impl Display for FontStyle {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        Debug::fmt(self, f)
+    }
+}
+
+/// A styled run of text, for use in [`crate::TextLayout`].
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct TextRun {
+    /// A number of utf8 bytes
+    pub len: usize,
+    /// The font to use for this run.
+    pub font: Font,
+    /// The color
+    pub color: Hsla,
+    /// The background color (if any)
+    pub background_color: Option<Hsla>,
+    /// The underline style (if any)
+    pub underline: Option<UnderlineStyle>,
+    /// The strikethrough style (if any)
+    pub strikethrough: Option<StrikethroughStyle>,
+}
+
+#[cfg(all(target_os = "macos", test))]
+impl TextRun {
+    fn with_len(&self, len: usize) -> Self {
+        let mut this = self.clone();
+        this.len = len;
+        this
+    }
+}
+
+/// An identifier for a specific glyph, as returned by [`WindowTextSystem::layout_line`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[repr(C)]
+pub struct GlyphId(pub u32);
+
+/// Parameters for rendering a glyph, used as cache keys for raster bounds.
+///
+/// This struct identifies a specific glyph rendering configuration including
+/// font, size, subpixel positioning, and scale factor. It's used to look up
+/// cached raster bounds and sprite atlas entries.
+#[derive(Clone, Debug, PartialEq)]
+#[expect(missing_docs)]
+pub struct RenderGlyphParams {
+    pub font_id: FontId,
+    pub glyph_id: GlyphId,
+    pub font_size: Pixels,
+    pub subpixel_variant: Point<u8>,
+    pub scale_factor: f32,
+    pub is_emoji: bool,
+    pub subpixel_rendering: bool,
+    pub dilation: u8,
+}
+
+impl Eq for RenderGlyphParams {}
+
+impl Hash for RenderGlyphParams {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.font_id.0.hash(state);
+        self.glyph_id.0.hash(state);
+        self.font_size.0.to_bits().hash(state);
+        self.subpixel_variant.hash(state);
+        self.scale_factor.to_bits().hash(state);
+        self.is_emoji.hash(state);
+        self.subpixel_rendering.hash(state);
+        self.dilation.hash(state);
+    }
+}
+
+/// The configuration details for identifying a specific font.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct Font {
+    /// The font family name.
+    ///
+    /// The special name ".SystemUIFont" is used to identify the system UI font, which varies based on platform.
+    pub family: SharedString,
+
+    /// The font features to use.
+    pub features: FontFeatures,
+
+    /// The fallbacks fonts to use.
+    pub fallbacks: Option<FontFallbacks>,
+
+    /// The font weight.
+    pub weight: FontWeight,
+
+    /// The font style.
+    pub style: FontStyle,
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        font(".SystemUIFont")
+    }
+}
+
+/// Get a [`Font`] for a given name.
+pub fn font(family: impl Into<SharedString>) -> Font {
+    Font {
+        family: family.into(),
+        features: FontFeatures::default(),
+        weight: FontWeight::default(),
+        style: FontStyle::default(),
+        fallbacks: None,
+    }
+}
+
+impl Font {
+    /// Set this Font to be bold
+    pub fn bold(mut self) -> Self {
+        self.weight = FontWeight::BOLD;
+        self
+    }
+
+    /// Set this Font to be italic
+    pub fn italic(mut self) -> Self {
+        self.style = FontStyle::Italic;
+        self
+    }
+}
+
+/// A struct for storing font metrics.
+/// It is used to define the measurements of a typeface.
+#[derive(Clone, Copy, Debug)]
+pub struct FontMetrics {
+    /// The number of font units that make up the "em square",
+    /// a scalable grid for determining the size of a typeface.
+    pub units_per_em: u32,
+
+    /// The vertical distance from the baseline of the font to the top of the glyph covers.
+    pub ascent: f32,
+
+    /// The vertical distance from the baseline of the font to the bottom of the glyph covers.
+    pub descent: f32,
+
+    /// The recommended additional space to add between lines of type.
+    pub line_gap: f32,
+
+    /// The suggested position of the underline.
+    pub underline_position: f32,
+
+    /// The suggested thickness of the underline.
+    pub underline_thickness: f32,
+
+    /// The height of a capital letter measured from the baseline of the font.
+    pub cap_height: f32,
+
+    /// The height of a lowercase x.
+    pub x_height: f32,
+
+    /// The outer limits of the area that the font covers.
+    /// Corresponds to the xMin / xMax / yMin / yMax values in the OpenType `head` table
+    pub bounding_box: Bounds<f32>,
+}
+
+impl FontMetrics {
+    /// Returns the vertical distance from the baseline of the font to the top of the glyph covers in pixels.
+    pub fn ascent(&self, font_size: Pixels) -> Pixels {
+        Pixels((self.ascent / self.units_per_em as f32) * font_size.0)
+    }
+
+    /// Returns the vertical distance from the baseline of the font to the bottom of the glyph covers in pixels.
+    pub fn descent(&self, font_size: Pixels) -> Pixels {
+        Pixels((self.descent / self.units_per_em as f32) * font_size.0)
+    }
+
+    /// Returns the recommended additional space to add between lines of type in pixels.
+    pub fn line_gap(&self, font_size: Pixels) -> Pixels {
+        Pixels((self.line_gap / self.units_per_em as f32) * font_size.0)
+    }
+
+    /// Returns the suggested position of the underline in pixels.
+    pub fn underline_position(&self, font_size: Pixels) -> Pixels {
+        Pixels((self.underline_position / self.units_per_em as f32) * font_size.0)
+    }
+
+    /// Returns the suggested thickness of the underline in pixels.
+    pub fn underline_thickness(&self, font_size: Pixels) -> Pixels {
+        Pixels((self.underline_thickness / self.units_per_em as f32) * font_size.0)
+    }
+
+    /// Returns the height of a capital letter measured from the baseline of the font in pixels.
+    pub fn cap_height(&self, font_size: Pixels) -> Pixels {
+        Pixels((self.cap_height / self.units_per_em as f32) * font_size.0)
+    }
+
+    /// Returns the height of a lowercase x in pixels.
+    pub fn x_height(&self, font_size: Pixels) -> Pixels {
+        Pixels((self.x_height / self.units_per_em as f32) * font_size.0)
+    }
+
+    /// Returns the outer limits of the area that the font covers in pixels.
+    pub fn bounding_box(&self, font_size: Pixels) -> Bounds<Pixels> {
+        (self.bounding_box / self.units_per_em as f32 * font_size.0).map(px)
+    }
+}
+
+/// Maps well-known virtual font names to their concrete equivalents.
+#[allow(unused)]
+pub fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'a str {
+    // Note: the "Zed Plex" fonts were deprecated as we are not allowed to use "Plex"
+    // in a derived font name. They are essentially indistinguishable from IBM Plex/Lilex,
+    // and so retained here for backward compatibility.
+    match name {
+        ".SystemUIFont" => system,
+        ".ZedSans" | "Zed Plex Sans" => "IBM Plex Sans",
+        ".ZedMono" | "Zed Plex Mono" => "Lilex",
+        _ => name,
+    }
+}
