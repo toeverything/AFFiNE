@@ -1,0 +1,248 @@
+//! Edgeless smooth `170ms` camera zoom/fit transition and `230ms` Shape subpanel motion glue.
+
+use ui::{AnyElement, Context, Pixels, Size, Window, prelude::*};
+
+use crate::{PlaygroundView, theme::Palette};
+
+use super::{CameraTransition, EdgelessCamera, ShapePickerVisualState};
+
+impl PlaygroundView {
+    /// Step any in-flight `170ms` camera zoom/fit transition before preparing the Edgeless scene.
+    pub(crate) fn step_edgeless_camera_transition(
+        &mut self,
+        now_ms: f64,
+        vp_size: Size<Pixels>,
+        window: &mut Window,
+    ) {
+        if let Some(transition) = self.edgeless_camera_transition {
+            self.edgeless.camera = transition.camera_at(now_ms, vp_size);
+            if transition.is_finished(now_ms) {
+                self.edgeless_camera_transition = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+    }
+
+    /// Step active Edgeless shape-picker transitions and build the zoom bar + toolbar.
+    pub(crate) fn step_edgeless_controls_and_toolbar(
+        &mut self,
+        vp_origin: ui::Point<Pixels>,
+        vp_size: Size<Pixels>,
+        viewport_width: f32,
+        palette: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
+        let now_ms = self.now_ms(cx);
+        // Structural invariant: whenever the Shape tool or its subpanel is no longer active,
+        // ensure any open subpanel presence begins its 230ms close transition.
+        if (!self.edgeless.authoring.tool.is_shape() || !self.edgeless.authoring.shape_picker_open)
+            && let Some(p) = self.edgeless_shape_picker_presence.as_mut()
+            && !p.closing
+        {
+            p.close(now_ms);
+        }
+        if self
+            .edgeless_shape_picker_presence
+            .is_some_and(|p| p.gone(now_ms))
+        {
+            self.edgeless_shape_picker_presence = None;
+        }
+        if self
+            .edgeless_shape_picker_presence
+            .is_some_and(|p| p.in_flight(now_ms) || p.closing)
+        {
+            window.request_animation_frame();
+        }
+
+        let toolbar_visible = !self.edgeless_readonly;
+        let direction = window.layout_direction();
+        let safe = window.insets().safe_area;
+        let safe_start = f32::from(match direction {
+            ui::Direction::Ltr => safe.left,
+            ui::Direction::Rtl => safe.right,
+        })
+        .max(0.0);
+        let safe_bottom = f32::from(safe.bottom).max(0.0);
+        let zoom_controls = super::build_zoom_controls(
+            self.edgeless.camera.zoom,
+            viewport_width,
+            toolbar_visible,
+            self.form_factor.is_touch_form_factor(),
+            direction,
+            safe_start,
+            safe_bottom,
+            palette,
+            self.theme,
+            move |this: &mut Self, _, _, cx| {
+                this.animate_edgeless_camera(vp_size, |cam| cam.zoom_out(vp_origin, vp_size), cx);
+            },
+            move |this: &mut Self, _, _, cx| {
+                this.animate_edgeless_camera(vp_size, |cam| cam.reset_zoom(vp_origin, vp_size), cx);
+            },
+            move |this: &mut Self, _, _, cx| {
+                this.animate_edgeless_camera(vp_size, |cam| cam.zoom_in(vp_origin, vp_size), cx);
+            },
+            move |this: &mut Self, _, _, cx| {
+                if let Some(snap) = this.snapshot.clone() {
+                    let bounds = this.edgeless.scene_world_bounds(&snap);
+                    this.animate_edgeless_camera(
+                        vp_size,
+                        |cam| cam.fit_to_bounds(bounds, vp_size, 48.0),
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
+        // Sync deterministic Edgeless remote presence from room awareness (O(1) no-op when solo).
+        if self.state.awareness.has_remote_clients() {
+            self.edgeless.remote_peers = self.edgeless_remote_peers(palette);
+        } else if !self.edgeless.remote_peers.is_empty() {
+            self.edgeless.remote_peers.clear();
+        }
+
+        let viewport_height = f32::from(vp_size.height);
+        if !self.edgeless.authoring.selection.is_empty()
+            && let Some(snap) = self.snapshot.as_ref()
+        {
+            super::sync_selection_from_snapshot(&mut self.edgeless.authoring, snap);
+        }
+        let note_slicer = (toolbar_visible
+            && !self.is_page_write_readonly()
+            && self.edgeless.authoring.inline_edit.is_none()
+            && self.edgeless.authoring.gesture.is_none())
+        .then(|| {
+            let snap = self.snapshot.as_ref()?;
+            let single = self.edgeless.authoring.single_selected()?;
+            if single.kind != super::SpatialItemKind::Note || single.locked {
+                return None;
+            }
+            let split_idx = self
+                .edgeless
+                .authoring
+                .hovered_note_slice
+                .as_ref()
+                .filter(|(id, _)| id == &single.id)
+                .map(|(_, idx)| *idx)?;
+            let layout = self.edgeless.cached_block_layout(&single.id, true)?;
+            super::build_note_slicer_overlay(
+                snap,
+                single,
+                &layout,
+                split_idx,
+                self.edgeless.camera,
+                viewport_width,
+                viewport_height,
+                palette,
+                cx,
+            )
+        })
+        .flatten();
+        let element_toolbar_built = self.render_element_toolbar(vp_size, palette, window, cx);
+        let element_toolbar = if let Some((el, hitboxes)) = element_toolbar_built {
+            self.edgeless.authoring.toolbar_hitboxes = hitboxes;
+            Some(el)
+        } else {
+            self.edgeless.authoring.toolbar_hitboxes.clear();
+            None
+        };
+        // The link picker goes over every canvas control, the creation toolbar included.
+        let link_picker =
+            self.edgeless_link_picker_layer(vp_size, palette, cx)
+                .map(|(el, rect)| {
+                    self.edgeless.authoring.toolbar_hitboxes.push(rect);
+                    el
+                });
+        let canvas_controls = if let Some(element_toolbar) = element_toolbar {
+            ui::div()
+                .absolute()
+                .inset_0()
+                .child(zoom_controls)
+                .child(element_toolbar)
+                .into_any_element()
+        } else {
+            zoom_controls
+        };
+        let toolbar = toolbar_visible.then(|| {
+            let picker_state = self.edgeless_shape_picker_presence.and_then(|presence| {
+                let progress = presence.progress(now_ms);
+                if presence.closing && progress <= 0.0 {
+                    return None;
+                }
+                Some(ShapePickerVisualState {
+                    active_shape: self.edgeless.authoring.active_shape_type(),
+                    progress,
+                    interactive: !presence.closing,
+                })
+            });
+            let is_hl = self.edgeless.authoring.tool == super::EdgelessTool::Highlighter;
+            let brush_style = (
+                self.edgeless.authoring.active_stroke_color(is_hl),
+                self.edgeless.authoring.active_stroke_width(is_hl),
+            );
+            let creation = super::build_edgeless_toolbar(
+                self.edgeless.authoring.tool,
+                picker_state,
+                brush_style,
+                viewport_width,
+                self.form_factor.is_touch_form_factor(),
+                palette,
+                self.theme,
+                cx,
+            );
+            if let Some(note_slicer) = note_slicer {
+                ui::div()
+                    .absolute()
+                    .inset_0()
+                    .child(note_slicer)
+                    .child(creation)
+                    .into_any_element()
+            } else {
+                creation
+            }
+        });
+        match (link_picker, toolbar) {
+            (Some(picker), toolbar) => {
+                let layer = ui::div()
+                    .absolute()
+                    .inset_0()
+                    .children(toolbar)
+                    .child(picker)
+                    .into_any_element();
+                (canvas_controls, Some(layer))
+            }
+            (None, toolbar) => (canvas_controls, toolbar),
+        }
+    }
+
+    /// Start or smoothly retarget a `170ms` ease-out camera transition on the scheduler clock.
+    pub(crate) fn animate_edgeless_camera(
+        &mut self,
+        vp_size: Size<Pixels>,
+        compute_target: impl FnOnce(&mut EdgelessCamera),
+        cx: &mut Context<Self>,
+    ) {
+        let now_ms = self.now_ms(cx);
+        let current = match self.edgeless_camera_transition {
+            Some(tr) => tr.camera_at(now_ms, vp_size),
+            None => self.edgeless.camera,
+        };
+        let mut target = match self.edgeless_camera_transition {
+            Some(tr) => tr.target_camera(),
+            None => current,
+        };
+        compute_target(&mut target);
+        self.edgeless.camera_initialized = true;
+        if cx.reduce_motion() {
+            self.edgeless.camera = target;
+            self.edgeless_camera_transition = None;
+        } else {
+            self.edgeless.camera = current;
+            self.edgeless_camera_transition =
+                Some(CameraTransition::new(current, target, vp_size, now_ms));
+        }
+        cx.notify();
+    }
+}

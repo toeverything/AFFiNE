@@ -1,0 +1,410 @@
+//! Canvas media & embed block toolbar actions (`Caption`, `Card/Embed` view toggle,
+//! `Style`, `Rotate`, `Scale`, `Open`, `Copy link`, `Reload`, `Info`, `Download`).
+
+use blocksuite_playground_doc::{
+    read::{BlockContent, BlockNode, ExternalEmbedKind, PageSnapshot},
+    schema::{BlockSpec, json_to_session_value},
+};
+use ui::{ClipboardItem, Context, Window};
+use y_octo::{Any, SessionValue};
+
+use crate::{
+    BlobFetchState, DocPanelTab, PlaygroundView,
+    block_flow::{ImageSlot, embed_card_size},
+    overlays::{OverlayEvent, block_caption_text, embed_view_kind_for_url},
+    room_client::RoomCommand,
+};
+
+use super::{EdgelessElementAction, SpatialItemInfo, SpatialItemKind, prop_f32};
+
+/// Runtime timer state owned by `PlaygroundView` for Edgeless quick-connect previews.
+#[derive(Default)]
+pub(crate) struct EdgelessHostRuntime {
+    pub(crate) quick_connect_hover_timer: Option<ui::Task<()>>,
+    pub(crate) quick_connect_hover_gen: u64,
+}
+
+/// Caption of a captioned canvas block, empty when it has none.
+fn caption_of(node: &BlockNode) -> String {
+    block_caption_text(&node.content)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Standard canvas frame of a card or embed `style`, at the block's scale and keeping its
+/// top-left corner, as BlockSuite writes it when the style or the view changes.
+fn standard_frame(single: &SpatialItemInfo, node: &BlockNode, style: &str) -> [f64; 4] {
+    let (w, h) = embed_card_size(style).unwrap_or((752.0, 544.0));
+    let scale = f64::from(prop_f32(node, "prop:scale", 1.0).clamp(0.1, 10.0));
+    [
+        f64::from(single.rect.x),
+        f64::from(single.rect.y),
+        f64::from(w) * scale,
+        f64::from(h) * scale,
+    ]
+}
+
+/// `prop:style` BlockSuite gives an external embed in embed view.
+fn embed_view_style(kind: ExternalEmbedKind) -> Option<&'static str> {
+    match kind {
+        ExternalEmbedKind::Youtube | ExternalEmbedKind::Loom => Some("video"),
+        ExternalEmbedKind::Figma => Some("figma"),
+        ExternalEmbedKind::Github => Some("horizontal"),
+        ExternalEmbedKind::Html => Some("html"),
+        ExternalEmbedKind::Iframe | ExternalEmbedKind::Web => None,
+    }
+}
+
+fn find_parent_block_id(snapshot: &PageSnapshot, block_id: &str) -> Option<String> {
+    let root = snapshot.root.as_ref()?;
+    for node in root.walk() {
+        if node.children.iter().any(|c| c.id == block_id) {
+            return Some(node.id.clone());
+        }
+    }
+    None
+}
+
+impl PlaygroundView {
+    pub(super) fn apply_edgeless_media_action(
+        &mut self,
+        action: &EdgelessElementAction,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(single) = self.edgeless.authoring.single_selected().cloned() else {
+            return;
+        };
+        if single.kind != SpatialItemKind::SurfaceBlock || single.locked {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let Some(node) = snapshot.block(&single.id) else {
+            return;
+        };
+        let block_id = single.id.clone();
+        let now_ms = self.now_ms(cx) as u64;
+        match action {
+            EdgelessElementAction::MediaCaption => {
+                self.dismiss_edgeless_element_popovers();
+                if let Some(win) = window {
+                    self.focus_caption(block_id, None, 1, false, win, cx);
+                }
+            }
+            EdgelessElementAction::MediaToggleView => {
+                self.apply_edgeless_media_toggle_view(&snapshot, node, &single, now_ms, cx);
+            }
+            EdgelessElementAction::MediaSetCardStyle(style) => {
+                self.edgeless.authoring.open_sub_menu = None;
+                let style = style.clone();
+                // Bookmark and linked-doc cards take the standard size of their new style.
+                let frame = matches!(
+                    node.content,
+                    BlockContent::Bookmark { .. } | BlockContent::EmbedLinkedDoc { .. }
+                )
+                .then(|| standard_frame(&single, node, &style));
+                let commit = self.page_mut().ok().and_then(|page| {
+                    page.structural_edit(now_ms, move |page| {
+                        page.set_block_prop(
+                            &block_id,
+                            "prop:style",
+                            SessionValue::Any(Any::String(style.clone())),
+                            now_ms,
+                        )?;
+                        if let Some(frame) = frame {
+                            page.set_block_xywh(&block_id, frame, now_ms)?;
+                        }
+                        Ok(())
+                    })
+                    .ok()
+                    .flatten()
+                });
+                if let Some(c) = commit {
+                    self.did_edgeless_doc_commit(c, cx);
+                }
+            }
+            EdgelessElementAction::MediaRotateCw => {
+                let next_rot = ((single.rotate_deg as f64) + 90.0).rem_euclid(360.0);
+                let commit = self.page_mut().ok().and_then(|page| {
+                    page.structural_edit(now_ms, move |page| {
+                        page.set_block_rotate(&block_id, next_rot, now_ms)?;
+                        Ok(())
+                    })
+                    .ok()
+                    .flatten()
+                });
+                if let Some(c) = commit {
+                    self.did_edgeless_doc_commit(c, cx);
+                }
+            }
+            EdgelessElementAction::MediaSetScale(scale) => {
+                self.edgeless.authoring.open_sub_menu = None;
+                let cur_scale = super::prop_f32(node, "prop:scale", 1.0).max(0.1) as f64;
+                let ratio = (*scale / cur_scale).clamp(0.1, 10.0);
+                let new_w = (single.rect.w as f64 * ratio).max(40.0);
+                let new_h = (single.rect.h as f64 * ratio).max(40.0);
+                let xywh = [single.rect.x as f64, single.rect.y as f64, new_w, new_h];
+                let scale = *scale;
+                let commit = self.page_mut().ok().and_then(|page| {
+                    page.structural_edit(now_ms, move |page| {
+                        page.set_block_prop(
+                            &block_id,
+                            "prop:scale",
+                            SessionValue::Any(Any::Float64(scale.into())),
+                            now_ms,
+                        )?;
+                        page.set_block_xywh(&block_id, xywh, now_ms)?;
+                        Ok(())
+                    })
+                    .ok()
+                    .flatten()
+                });
+                if let Some(c) = commit {
+                    self.did_edgeless_doc_commit(c, cx);
+                }
+            }
+            EdgelessElementAction::MediaOpenLink => match &node.content {
+                BlockContent::Bookmark { url, .. } | BlockContent::ExternalEmbed { url, .. }
+                    if url.starts_with("http://") || url.starts_with("https://") =>
+                {
+                    cx.open_url(url);
+                }
+                BlockContent::EmbedLinkedDoc { page_id, .. }
+                | BlockContent::EmbedSyncedDoc { page_id, .. } => {
+                    let target_page_id = page_id.clone();
+                    if let Some(win) = window {
+                        self.dispatch_overlay(
+                            OverlayEvent::OpenEmbedDoc {
+                                page_id: target_page_id,
+                            },
+                            win,
+                            cx,
+                        );
+                    } else {
+                        self.open_linked_doc(&target_page_id, None, cx);
+                    }
+                }
+                _ => {}
+            },
+            EdgelessElementAction::MediaCopyLink => {
+                let link = match &node.content {
+                    BlockContent::Bookmark { url, .. }
+                    | BlockContent::ExternalEmbed { url, .. } => Some(url.clone()),
+                    BlockContent::EmbedLinkedDoc { page_id, .. }
+                    | BlockContent::EmbedSyncedDoc { page_id, .. } => Some(page_id.clone()),
+                    _ => None,
+                };
+                if let Some(text) = link {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            EdgelessElementAction::MediaInfo => {
+                self.edgeless.authoring.open_sub_menu = None;
+                self.set_doc_panel_tab(Some(DocPanelTab::Info), cx);
+            }
+            EdgelessElementAction::MediaReload => {
+                self.apply_edgeless_media_reload(node, &block_id, cx);
+            }
+            EdgelessElementAction::MediaDownload => {
+                self.edgeless.authoring.open_sub_menu = None;
+                self.download_media_block(&block_id, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_edgeless_media_toggle_view(
+        &mut self,
+        snapshot: &PageSnapshot,
+        node: &BlockNode,
+        single: &super::SpatialItemInfo,
+        now_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let block_id = node.id.clone();
+        match &node.content {
+            BlockContent::Attachment { .. } => {
+                let cur = node
+                    .props
+                    .get("prop:embed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let next = !cur;
+                let commit = self.page_mut().ok().and_then(|page| {
+                    page.structural_edit(now_ms, move |page| {
+                        page.set_block_prop(
+                            &block_id,
+                            "prop:embed",
+                            SessionValue::Any(if next { Any::True } else { Any::False }),
+                            now_ms,
+                        )?;
+                        Ok(())
+                    })
+                    .ok()
+                    .flatten()
+                });
+                if let Some(c) = commit {
+                    self.did_edgeless_doc_commit(c, cx);
+                }
+            }
+            BlockContent::EmbedLinkedDoc { page_id, .. } => {
+                let spec = BlockSpec::EmbedSyncedDoc {
+                    page_id: page_id.clone(),
+                    caption: caption_of(node),
+                };
+                let frame = standard_frame(single, node, "syncedDoc");
+                self.replace_canvas_media_block(snapshot, node, spec, frame, None, now_ms, cx);
+            }
+            BlockContent::EmbedSyncedDoc { page_id, .. } => {
+                let spec = BlockSpec::EmbedLinkedDoc {
+                    page_id: page_id.clone(),
+                    style: "horizontal".to_string(),
+                    caption: caption_of(node),
+                };
+                let frame = standard_frame(single, node, "horizontal");
+                self.replace_canvas_media_block(snapshot, node, spec, frame, None, now_ms, cx);
+            }
+            BlockContent::Bookmark {
+                url,
+                title,
+                description,
+                caption,
+            } => {
+                let Some(kind) = embed_view_kind_for_url(url) else {
+                    return;
+                };
+                let style = embed_view_style(kind);
+                let spec = BlockSpec::ExternalEmbed {
+                    kind,
+                    url: url.clone(),
+                    title: title.clone(),
+                    description: description.clone(),
+                    html: None,
+                    caption: caption.clone(),
+                };
+                let frame = standard_frame(single, node, style.unwrap_or("video"));
+                self.replace_canvas_media_block(snapshot, node, spec, frame, style, now_ms, cx);
+            }
+            BlockContent::ExternalEmbed {
+                url,
+                title,
+                description,
+                ..
+            } => {
+                let spec = BlockSpec::Bookmark {
+                    url: url.clone(),
+                    title: title.clone(),
+                    description: description.clone(),
+                };
+                let frame = standard_frame(single, node, "horizontal");
+                self.replace_canvas_media_block(snapshot, node, spec, frame, None, now_ms, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Replace a canvas block by `spec` at `frame` in one undo step, keeping its z-index,
+    /// rotation, scale, caption, and linked-doc `params`, and select the new block.
+    #[allow(clippy::too_many_arguments)]
+    fn replace_canvas_media_block(
+        &mut self,
+        snapshot: &PageSnapshot,
+        node: &BlockNode,
+        spec: BlockSpec,
+        frame: [f64; 4],
+        style: Option<&str>,
+        now_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(parent_id) = find_parent_block_id(snapshot, &node.id) else {
+            return;
+        };
+        let old_id = node.id.clone();
+        let fresh_id = self.fresh_block_id();
+        let index = node
+            .props
+            .get("prop:index")
+            .and_then(|v| v.as_str())
+            .unwrap_or("a0")
+            .to_string();
+        let caption = caption_of(node);
+        let carried: Vec<(&str, SessionValue)> = ["prop:rotate", "prop:scale", "prop:params"]
+            .into_iter()
+            .filter_map(|key| Some((key, json_to_session_value(node.props.get(key)?))))
+            .chain(style.map(|s| ("prop:style", SessionValue::Any(Any::String(s.to_string())))))
+            .collect();
+        let fresh_clone = fresh_id.clone();
+        let commit = self.page_mut().ok().and_then(|page| {
+            page.structural_edit(now_ms, move |page| {
+                page.add_block(&fresh_clone, spec, Some(&parent_id), None, now_ms)?;
+                page.set_block_xywh(&fresh_clone, frame, now_ms)?;
+                page.set_block_index(&fresh_clone, &index, now_ms)?;
+                for &(key, ref value) in &carried {
+                    page.set_block_prop(&fresh_clone, key, value.clone(), now_ms)?;
+                }
+                if !caption.is_empty() {
+                    page.set_block_caption(&fresh_clone, &caption, now_ms)?;
+                }
+                page.delete_block_subtree(&parent_id, &old_id, now_ms)?;
+                Ok(())
+            })
+            .ok()
+            .flatten()
+        });
+        if let Some(c) = commit {
+            self.did_edgeless_doc_commit(c, cx);
+            self.edgeless.authoring.selection.clear();
+            self.edgeless.authoring.selection.insert(fresh_id);
+        }
+    }
+
+    fn apply_edgeless_media_reload(
+        &mut self,
+        node: &BlockNode,
+        block_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.edgeless.authoring.open_sub_menu = None;
+        let source_id = match &node.content {
+            BlockContent::Image { source_id, .. } | BlockContent::Attachment { source_id, .. }
+                if !source_id.is_empty() =>
+            {
+                Some(source_id.clone())
+            }
+            _ => None,
+        };
+        if let Some(sid) = source_id {
+            self.images.remove(&sid);
+            self.blob_fetches.remove(&sid);
+            if let Some(prev) = self.pdf_previews.remove(block_id) {
+                self.images.retire_render_image(prev.image);
+            }
+            self.pdf_preview_keys.remove(block_id);
+            self.failed_pdf_blobs.retain(|(s, _, _)| s != &sid);
+            if let Some(bytes) = self.state.blobs.get(&sid) {
+                if matches!(node.content, BlockContent::Image { .. }) {
+                    let slot = crate::block_flow::decode_image(bytes)
+                        .map_or(ImageSlot::Unavailable, ImageSlot::Ready);
+                    self.images.insert(sid, slot);
+                } else {
+                    let pdf_attachments = self.active_pdf_attachments();
+                    self.refresh_pdf_previews(&pdf_attachments);
+                }
+            } else if let Some(room) = &self.room {
+                self.blob_fetches.insert(
+                    sid.clone(),
+                    BlobFetchState {
+                        in_flight: true,
+                        ..BlobFetchState::default()
+                    },
+                );
+                self.images.insert(sid.clone(), ImageSlot::Loading);
+                room.link.send(RoomCommand::FetchBlob(sid));
+            }
+        }
+        self.env_rev = self.env_rev.wrapping_add(1);
+        cx.notify();
+    }
+}

@@ -1,0 +1,609 @@
+//! Group/ungroup (`Mod+G` / `Mod+Shift+G`), wrap-selection-in-Frame (`F`), delete, and z-order ops.
+
+use std::collections::BTreeSet;
+
+use blocksuite_playground_doc::{
+    DocResult,
+    read::{BlockContent, PageSnapshot, SurfaceElementKind},
+    schema::SurfaceElementSpec,
+    session::PageDocSession,
+};
+use ui::Context;
+use y_octo::{Any, SessionValue};
+
+use crate::PlaygroundView;
+
+use super::{
+    EdgelessTool, SpatialItemInfo, SpatialItemKind,
+    commands::min_spatial_index,
+    max_spatial_index,
+    mindmap_ops::{MindmapDeletePlan, plan_mindmap_deletes},
+    next_index_after, next_spatial_index, prev_index_before,
+};
+
+/// Blocks and surface elements that one Edgeless delete removes in one undo step.
+pub(super) struct EdgelessDeletePlan {
+    block_ids: Vec<String>,
+    surface_elements: Vec<(String, String)>,
+    protected_note_id: Option<String>,
+    mindmaps: MindmapDeletePlan,
+}
+
+impl EdgelessDeletePlan {
+    /// Delete the planned items. Inside a `structural_edit` this joins the enclosing undo step.
+    pub(super) fn apply(
+        &self,
+        page: &mut PageDocSession,
+        now_ms: u64,
+    ) -> DocResult<
+        Option<y_octo::SessionCommit<blocksuite_playground_doc::session::SelectionSnapshot>>,
+    > {
+        let blocks: Vec<&str> = self.block_ids.iter().map(String::as_str).collect();
+        let elements: Vec<(&str, &str)> = self
+            .surface_elements
+            .iter()
+            .map(|(s, e)| (s.as_str(), e.as_str()))
+            .collect();
+        if blocks.is_empty() && elements.is_empty() {
+            return Ok(None);
+        }
+        let protected: Vec<&str> = self.protected_note_id.iter().map(String::as_str).collect();
+        page.delete_blocks_and_elements_with_mindmap_updates(
+            &blocks,
+            &elements,
+            &protected,
+            &self.mindmaps.mindmap_removals,
+            &self.mindmaps.relayout_xywh,
+            now_ms,
+        )
+    }
+
+    /// Every block and surface element ID that the plan removes.
+    pub(super) fn removed_ids(&self) -> BTreeSet<String> {
+        self.block_ids
+            .iter()
+            .chain(self.surface_elements.iter().map(|(_, eid)| eid))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Compute the next JS-compatible Group title (`"Group 1"`, `"Group 2"`, ...) matching
+/// BlockSuite `gfx/group/src/command/group-api.ts` (`Group ${groups.length + 1}`).
+pub(super) fn next_group_title(snapshot: Option<&PageSnapshot>) -> String {
+    let existing = snapshot
+        .and_then(|s| s.root.as_ref())
+        .map(|root| {
+            root.walk()
+                .filter_map(|node| match &node.content {
+                    BlockContent::Surface { elements, .. } => Some(elements.iter()),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|el| matches!(el.kind, SurfaceElementKind::Group { .. }))
+                .count()
+        })
+        .unwrap_or(0);
+    format!("Group {}", existing + 1)
+}
+
+/// Create a `Group` surface element (optionally locked) inside an active `structural_edit`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn add_surface_group(
+    page: &mut PageDocSession,
+    group_id: String,
+    index: &str,
+    seed: i32,
+    title: String,
+    children: Vec<String>,
+    locked: bool,
+    now_ms: u64,
+) -> DocResult<String> {
+    let surface_id = page.ensure_surface_block(now_ms)?;
+    page.add_surface_element(
+        &surface_id,
+        group_id.clone(),
+        index,
+        SurfaceElementSpec::Group {
+            seed,
+            title,
+            children,
+        },
+        now_ms,
+    )?;
+    if locked {
+        page.set_surface_element_field(
+            &surface_id,
+            &group_id,
+            "lockedBySelf",
+            SessionValue::Any(Any::True),
+            now_ms,
+        )?;
+    }
+    Ok(surface_id)
+}
+
+impl PlaygroundView {
+    /// Wrap the current non-empty Edgeless selection inside a new Frame and populate `prop:childElementIds`.
+    pub(crate) fn edgeless_wrap_selection_in_frame(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_edgeless_write_readonly() || self.edgeless.authoring.selection.is_empty() {
+            return false;
+        }
+        let Some(sel_box) = self.edgeless.authoring.selection_world_box() else {
+            return false;
+        };
+        let pad = 40.0_f32;
+        let frame_xywh = [
+            (sel_box.x - pad) as f64,
+            (sel_box.y - pad) as f64,
+            (sel_box.w + pad * 2.0).max(120.0) as f64,
+            (sel_box.h + pad * 2.0).max(80.0) as f64,
+        ];
+        let children: Vec<String> = self
+            .edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .filter(|item| {
+                self.edgeless.authoring.selection.contains(&item.id)
+                    && !item.locked
+                    && item.kind != SpatialItemKind::Frame
+            })
+            .map(|item| item.id.clone())
+            .collect();
+        let Ok(next_idx) = self
+            .snapshot
+            .as_deref()
+            .map(next_spatial_index)
+            .unwrap_or_else(|| next_index_after(None))
+        else {
+            return false;
+        };
+        let Some(cid) = self.page().map(|p| p.client_id()) else {
+            return false;
+        };
+        let frame_id = self.edgeless.authoring.next_id("frame", cid);
+        let now_ms = self.now_ms(cx) as u64;
+        let frame_id_clone = frame_id.clone();
+        let commit = self.page_mut().ok().and_then(|page| {
+            let child_refs: Vec<&str> = children.iter().map(String::as_str).collect();
+            page.add_frame_with_children(
+                None,
+                &frame_id_clone,
+                "Frame",
+                &next_idx,
+                frame_xywh,
+                &child_refs,
+                now_ms,
+            )
+            .ok()
+            .flatten()
+        });
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
+            self.edgeless.authoring.selection.clear();
+            self.edgeless.authoring.selection.insert(frame_id);
+            self.set_edgeless_authoring_tool(EdgelessTool::Select);
+            return true;
+        }
+        false
+    }
+
+    /// Group selected items (`Mod+G`) into a new `Group` surface element in one atomic undo step.
+    pub(crate) fn edgeless_group_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_edgeless_write_readonly() {
+            return false;
+        }
+        let members: Vec<String> = self
+            .edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .filter(|item| {
+                self.edgeless.authoring.selection.contains(&item.id)
+                    && !item.locked
+                    && item.kind != SpatialItemKind::Frame
+            })
+            .map(|item| item.id.clone())
+            .collect();
+        if members.len() < 2 {
+            return false;
+        }
+        let Ok(next_idx) = self
+            .snapshot
+            .as_deref()
+            .map(next_spatial_index)
+            .unwrap_or_else(|| next_index_after(None))
+        else {
+            return false;
+        };
+        let Some(cid) = self.page().map(|p| p.client_id()) else {
+            return false;
+        };
+        let group_id = self.edgeless.authoring.next_id("group", cid);
+        let seed = (self.edgeless.authoring.next_id_seq as i32 + 71) * 53;
+        let title = next_group_title(self.snapshot.as_deref());
+        let now_ms = self.now_ms(cx) as u64;
+        let group_id_clone = group_id.clone();
+        let commit = self.page_mut().ok().and_then(|page| {
+            page.structural_edit(now_ms, move |page| {
+                add_surface_group(
+                    page,
+                    group_id_clone.clone(),
+                    &next_idx,
+                    seed,
+                    title.clone(),
+                    members.clone(),
+                    false,
+                    now_ms,
+                )?;
+                Ok(())
+            })
+            .ok()
+            .flatten()
+        });
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
+            self.edgeless.authoring.selection.clear();
+            self.edgeless.authoring.selection.insert(group_id);
+            return true;
+        }
+        false
+    }
+
+    /// Ungroup any selected `Group` elements (`Mod+Shift+G`), restoring their children to selection.
+    pub(crate) fn edgeless_ungroup_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_edgeless_write_readonly() {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let direct_parent_group = super::ungroup_ops::collect_direct_parent_groups(snapshot);
+        let group_ids: Vec<String> = self
+            .edgeless
+            .authoring
+            .selection
+            .iter()
+            .filter(|id| {
+                super::find_surface_element(snapshot, id).is_some_and(|(_, el)| {
+                    !el.locked_by_self && matches!(el.kind, SurfaceElementKind::Group { .. })
+                })
+            })
+            .cloned()
+            .collect();
+        let plans = super::ungroup_ops::plan_batch_ungroup_operations(
+            snapshot,
+            &group_ids,
+            &direct_parent_group,
+        );
+        if plans.is_empty() {
+            return false;
+        }
+        let mut next_selection: BTreeSet<String> = self.edgeless.authoring.selection.clone();
+        for plan in &plans {
+            next_selection.remove(&plan.group_id);
+            for child in &plan.ordered_children {
+                next_selection.insert(child.id.clone());
+            }
+        }
+        let now_ms = self.now_ms(cx) as u64;
+        let commit = self.page_mut().ok().and_then(|page| {
+            page.structural_edit(now_ms, move |page| {
+                for plan in &plans {
+                    super::ungroup_ops::apply_ungroup_plan(page, plan, now_ms)?;
+                }
+                Ok(())
+            })
+            .ok()
+            .flatten()
+        });
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
+            self.edgeless.authoring.selection = next_selection;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn edgeless_delete_selection(&mut self, cx: &mut Context<Self>) {
+        let targets = self.edgeless.authoring.selection.clone();
+        self.edgeless_delete_ids(&targets, cx);
+    }
+
+    pub(crate) fn edgeless_delete_ids(
+        &mut self,
+        targets: &BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_edgeless_write_readonly() || targets.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let plan = self.edgeless_delete_plan(&snapshot, targets, true);
+        let now_ms = self.now_ms(cx) as u64;
+        let commit = self
+            .page_mut()
+            .ok()
+            .and_then(|page| plan.apply(page, now_ms).ok().flatten());
+        let removed_all = plan.removed_ids();
+        self.edgeless
+            .authoring
+            .selection
+            .retain(|id| !removed_all.contains(id));
+        self.dismiss_edgeless_element_popovers();
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
+        }
+        cx.notify();
+    }
+
+    /// Plan the deletion of `targets` with their frame and group members: locked items and the
+    /// root stay, the last page-visible note stays when `protect_last_note` is set, and mind map
+    /// nodes take their subtrees along.
+    pub(super) fn edgeless_delete_plan(
+        &self,
+        snapshot: &PageSnapshot,
+        targets: &BTreeSet<String>,
+        protect_last_note: bool,
+    ) -> EdgelessDeletePlan {
+        let root_id = snapshot.root.as_ref().map(|r| r.id.clone());
+        let page_visible_notes: Vec<String> = snapshot
+            .root
+            .as_ref()
+            .map(|r| {
+                r.children
+                    .iter()
+                    .filter(|c| c.is_page_visible_note())
+                    .map(|c| c.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let expanded_ids = self.expand_selection_with_containers(targets);
+        let selected: Vec<SpatialItemInfo> = self
+            .edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .filter(|i| expanded_ids.contains(&i.id))
+            .cloned()
+            .collect();
+
+        let mut protected_note_id: Option<String> = None;
+        if protect_last_note
+            && !page_visible_notes.is_empty()
+            && page_visible_notes
+                .iter()
+                .all(|nid| expanded_ids.contains(nid))
+        {
+            protected_note_id = Some(page_visible_notes[0].clone());
+        }
+
+        let mut block_ids: Vec<String> = Vec::new();
+        let mut surface_elements: Vec<(String, String)> = Vec::new();
+        for item in &selected {
+            if item.locked {
+                continue;
+            }
+            if root_id.as_deref() == Some(item.id.as_str()) {
+                continue;
+            }
+            if protected_note_id.as_deref() == Some(item.id.as_str()) {
+                continue;
+            }
+            if item.kind.is_block() {
+                block_ids.push(item.id.clone());
+            } else if let Some(surface_id) = &item.surface_id {
+                surface_elements.push((surface_id.clone(), item.id.clone()));
+            }
+        }
+        // Cascade MindMap node deletions: delete descendant shapes + remove from `mindmap.children`
+        // `Y.Map` + relayout surviving nodes (or delete entire MindMap when root is deleted).
+        let deleting_surface_ids: BTreeSet<String> = surface_elements
+            .iter()
+            .map(|(_, eid)| eid.clone())
+            .collect();
+        let mindmaps = plan_mindmap_deletes(snapshot, &deleting_surface_ids);
+        if !mindmaps.refused_surface_elements.is_empty() {
+            surface_elements.retain(|(_, eid)| !mindmaps.refused_surface_elements.contains(eid));
+        }
+        for extra in &mindmaps.extra_surface_elements {
+            if !surface_elements.contains(extra) {
+                surface_elements.push(extra.clone());
+            }
+        }
+        EdgelessDeletePlan {
+            block_ids,
+            surface_elements,
+            protected_note_id,
+            mindmaps,
+        }
+    }
+
+    pub(crate) fn edgeless_reorder_selection(
+        &mut self,
+        bring_to_front: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_edgeless_write_readonly() || self.edgeless.authoring.selection.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
+            return;
+        };
+        let mut cursor = if bring_to_front {
+            max_spatial_index(&snapshot)
+        } else {
+            min_spatial_index(&snapshot)
+        };
+        let selected: Vec<SpatialItemInfo> = self
+            .edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .filter(|i| self.edgeless.authoring.selection.contains(&i.id) && !i.locked)
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return;
+        }
+        // The selection already ends its paint stream (blocks or canvas elements): no new
+        // indices and no undo step.
+        let painted = &self.edgeless.authoring.painted_items;
+        let at_end = [true, false].into_iter().all(|blocks| {
+            let stream: Vec<&SpatialItemInfo> = painted
+                .iter()
+                .filter(|i| i.kind.is_block() == blocks)
+                .collect();
+            let picked = selected
+                .iter()
+                .filter(|s| s.kind.is_block() == blocks)
+                .count();
+            let end = if bring_to_front {
+                &stream[stream.len().saturating_sub(picked)..]
+            } else {
+                &stream[..picked.min(stream.len())]
+            };
+            end.iter().all(|i| selected.iter().any(|s| s.id == i.id))
+        });
+        if at_end {
+            return;
+        }
+        let now_ms = self.now_ms(cx) as u64;
+        let mut updates = Vec::new();
+        let ordered: Vec<SpatialItemInfo> = if bring_to_front {
+            selected
+        } else {
+            selected.into_iter().rev().collect()
+        };
+        for item in ordered {
+            let next = if bring_to_front {
+                next_index_after(cursor.as_deref()).ok()
+            } else {
+                prev_index_before(cursor.as_deref()).ok()
+            };
+            let Some(key) = next else {
+                return;
+            };
+            cursor = Some(key.clone());
+            updates.push((item, key));
+        }
+        if updates.is_empty() {
+            return;
+        }
+        let commit = self.page_mut().ok().and_then(|page| {
+            page.structural_edit(now_ms, move |page| {
+                for (item, key) in &updates {
+                    if item.kind.is_block() {
+                        page.set_block_index(&item.id, key, now_ms)?;
+                    } else if let Some(surface_id) = &item.surface_id {
+                        page.set_surface_element_field(
+                            surface_id,
+                            &item.id,
+                            "index",
+                            SessionValue::Any(Any::String(key.clone())),
+                            now_ms,
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .ok()
+            .flatten()
+        });
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
+        }
+    }
+
+    /// Ungroup a selected `Frame` block: deletes the Frame container while keeping its children intact.
+    pub(crate) fn edgeless_ungroup_frame(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_edgeless_write_readonly() {
+            return false;
+        }
+        let Some(single) = self.edgeless.authoring.single_selected().cloned() else {
+            return false;
+        };
+        if single.kind != SpatialItemKind::Frame || single.locked {
+            return false;
+        }
+        let child_ids = single.frame_children.clone();
+        let frame_id = single.id.clone();
+        let now_ms = self.now_ms(cx) as u64;
+        let commit = self.page_mut().ok().and_then(|page| {
+            page.delete_blocks_and_elements_preserving(&[frame_id.as_str()], &[], &[], now_ms)
+                .ok()
+                .flatten()
+        });
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
+            self.edgeless.authoring.selection = child_ids.into_iter().collect();
+            return true;
+        }
+        false
+    }
+
+    /// Insert a `affine:surface-ref` block referencing the selected Frame into the primary Page Note.
+    pub(crate) fn edgeless_insert_frame_into_page(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_edgeless_write_readonly() || self.is_page_write_readonly() {
+            return false;
+        }
+        let Some(single) = self.edgeless.authoring.single_selected().cloned() else {
+            return false;
+        };
+        if single.kind != SpatialItemKind::Frame || single.locked {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
+            return false;
+        };
+        let Some(root) = snapshot.root.as_ref() else {
+            return false;
+        };
+        let Some(note) = root.children.iter().find(|c| c.is_page_visible_note()) else {
+            return false;
+        };
+        let caption = snapshot
+            .block(&single.id)
+            .and_then(|n| match &n.content {
+                blocksuite_playground_doc::read::BlockContent::Frame { title, .. } => {
+                    Some(title.plain.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        let Some(cid) = self.page().map(|p| p.client_id()) else {
+            return false;
+        };
+        let ref_id = self.edgeless.authoring.next_id("sref", cid);
+        let note_id = note.id.clone();
+        let frame_id = single.id.clone();
+        let now_ms = self.now_ms(cx) as u64;
+        let commit = self.page_mut().ok().and_then(|page| {
+            page.structural_edit(now_ms, move |page| {
+                page.add_block(
+                    &ref_id,
+                    blocksuite_playground_doc::schema::BlockSpec::SurfaceRef {
+                        reference: frame_id.clone(),
+                        ref_flavour: "affine:frame".into(),
+                        caption: caption.clone(),
+                    },
+                    Some(&note_id),
+                    None,
+                    now_ms,
+                )?;
+                Ok(())
+            })
+            .ok()
+            .flatten()
+        });
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
+            return true;
+        }
+        false
+    }
+}

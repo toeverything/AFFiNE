@@ -1,0 +1,792 @@
+//! Layout cache, document refresh, and mode/scroll transitions for [`PlaygroundView`].
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
+use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
+use ui::{Motion, MotionCurve, Window};
+
+fn extract_page_snippet(snap: &PageSnapshot) -> String {
+    snap.root
+        .as_ref()
+        .map(|root| {
+            let mut parts = Vec::new();
+            for node in root.walk() {
+                let text = match &node.content {
+                    BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
+                        text.plain.trim()
+                    }
+                    BlockContent::Callout { text, .. } => text.plain.trim(),
+                    _ => "",
+                };
+                if !text.is_empty() {
+                    parts.push(text.replace("\r\n", " ").replace(['\r', '\n'], " "));
+                    if parts.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+            parts.join(" ")
+        })
+        .unwrap_or_default()
+}
+
+use crate::{
+    HOME_PAGE_ID, PILL_EDGELESS_X, PILL_PAGE_X, PILL_TRANSITION_MS, PlaygroundMode,
+    PlaygroundTheme, PlaygroundView,
+    block_flow::{FlowInput, FlowLayout, FormFactor, ImageSlot, decode_image},
+    directory,
+    room_client::RoomCommand,
+    view_room::BlobFetchState,
+};
+
+/// The inputs of one cached page layout. Equation draft, database view state and table focus
+/// are local to one block: they are not in `FlowInput::env_rev`, which every block hashes.
+#[derive(Clone, PartialEq)]
+pub(crate) struct LayoutKey {
+    doc_rev: u64,
+    draft_hash: u64,
+    db_revision: u64,
+    table_focus_hash: u64,
+    environment: LayoutEnvironment,
+}
+
+/// The inputs that every block reads. A pass reuses unchanged blocks only while these are equal.
+#[derive(Clone, PartialEq)]
+struct LayoutEnvironment {
+    width_bits: u32,
+    theme: PlaygroundTheme,
+    typography: crate::block_flow::EditorTypography,
+    env_rev: u64,
+    preview_rev: u64,
+    is_rtl: bool,
+    form_factor: FormFactor,
+    utc_offset_minutes: i32,
+    local_day: i64,
+}
+
+impl PlaygroundView {
+    pub(crate) fn capture_reading_anchor(&mut self) {
+        if self.reading_anchor.is_none() && self.scroll_y > 0.0 {
+            self.reading_anchor = self.flow_layout().and_then(|layout| {
+                layout
+                    .blocks
+                    .iter()
+                    .find(|block| block.rect().bottom() > self.scroll_y)
+                    .map(|block| (block.block_id.clone(), block.y - self.scroll_y))
+            });
+        }
+    }
+
+    /// Re-read the shown page from the workspace and bring images in line with the blobs.
+    pub(crate) fn refresh_document(&mut self) {
+        self.table_axis_ids.clear();
+        self.dirty_text = None;
+        let pages = self.state.workspace.list_pages().ok();
+        if let Some(ref pages) = pages {
+            let titles: BTreeMap<String, String> = pages
+                .iter()
+                .map(|page| (page.id.clone(), page.title.clone()))
+                .collect();
+            if titles != self.page_titles {
+                self.page_titles = titles;
+                self.env_rev += 1;
+            }
+            let keep_current = self
+                .page_id
+                .as_deref()
+                .is_some_and(|cur| pages.iter().any(|page| page.id == cur));
+            if !keep_current {
+                self.page_id = pages
+                    .iter()
+                    .find(|page| page.id == HOME_PAGE_ID)
+                    .or(pages.first())
+                    .map(|page| page.id.clone());
+            }
+        } else if self
+            .page_id
+            .as_deref()
+            .is_some_and(|id| self.state.workspace.page(id).is_none())
+        {
+            self.page_id = None;
+        }
+        if let Some(full_width) = self.state.workspace.full_width_pages()
+            && full_width != self.full_width_pages
+        {
+            self.full_width_pages = full_width;
+            self.env_rev += 1;
+        }
+        self.snapshot = self
+            .page_id
+            .as_deref()
+            .and_then(|id| self.state.workspace.page(id))
+            .and_then(|page| page.read_page_snapshot().ok())
+            .filter(|snapshot| snapshot.root.is_some())
+            .map(Rc::new);
+        self.doc_rev += 1;
+        // Invalidate cached paint-only database hover so stale row_id/rects after Undo or remote
+        // edits can never be painted or clicked while the pointer is stationary.
+        self.database_hover.block_id = None;
+        self.database_hover.target = None;
+        self.database_hover.cursor = None;
+        if let Some(pages) = pages
+            && self.custom_doc_directory.is_none()
+        {
+            use blocksuite_editor::WorkspaceDocDirectory as _;
+            let mode = match self.mode {
+                PlaygroundMode::Page => directory::EditorDocMode::Page,
+                PlaygroundMode::Edgeless => directory::EditorDocMode::Edgeless,
+            };
+            let docs = pages.iter().map(|page| directory::EditorDocSummary {
+                id: directory::EditorDocId::new(&page.id),
+                title: page.title.clone(),
+                mode,
+                updated_at_ms: page
+                    .updated_date
+                    .filter(|&d| d > 0)
+                    .unwrap_or(page.create_date),
+            });
+            self.default_doc_directory.retain_and_upsert_docs(docs);
+            self.cached_page_revisions
+                .retain(|id, _| pages.iter().any(|p| p.id == *id));
+
+            for page in &pages {
+                let doc_id = directory::EditorDocId::new(&page.id);
+                let page_updated_ms = page
+                    .updated_date
+                    .filter(|&d| d > 0)
+                    .unwrap_or(page.create_date);
+                let is_active = self.page_id.as_deref() == Some(page.id.as_str());
+                let cached_preview = self.default_doc_directory.doc_preview(&doc_id);
+                let has_snapshot = self.default_doc_directory.doc_snapshot(&doc_id).is_some();
+                let current_rev = (!is_active)
+                    .then(|| self.state.workspace.page(&page.id).map(|s| s.revision()))
+                    .flatten();
+                // Avoid re-decoding non-active workspace pages on every local keystroke while
+                // immediately invalidating whenever any local or remote update (including pure
+                // Yjs deletes that leave the state vector unchanged) bumps `page.revision()`
+                // or changes the workspace title or updated timestamp.
+                if !is_active
+                    && has_snapshot
+                    && cached_preview.as_ref().is_some_and(|p| {
+                        p.title == page.title && p.updated_at_ms == page_updated_ms
+                    })
+                    && current_rev.is_some()
+                    && self.cached_page_revisions.get(&page.id).copied() == current_rev
+                {
+                    continue;
+                }
+                if is_active {
+                    self.cached_page_revisions.remove(&page.id);
+                    self.default_doc_directory.clear_doc_snapshot(&page.id);
+                    if let Some(snap) = self.snapshot.as_deref() {
+                        let snippet = extract_page_snippet(snap);
+                        let next_rev =
+                            cached_preview.map_or(1, |prev| prev.revision.wrapping_add(1));
+                        self.default_doc_directory.upsert_preview(
+                            doc_id,
+                            directory::EditorDocPreview {
+                                title: page.title.clone(),
+                                snippet,
+                                updated_at_ms: page_updated_ms,
+                                revision: next_rev,
+                            },
+                        );
+                    }
+                    continue;
+                }
+                if let Some(snap) = self
+                    .state
+                    .workspace
+                    .page(&page.id)
+                    .and_then(|s| s.read_page_snapshot().ok())
+                {
+                    if let Some(rev) = current_rev {
+                        self.cached_page_revisions.insert(page.id.clone(), rev);
+                    }
+                    let snippet = extract_page_snippet(&snap);
+                    let next_rev = match cached_preview {
+                        Some(prev)
+                            if prev.title == page.title
+                                && prev.snippet == snippet
+                                && prev.updated_at_ms == page_updated_ms
+                                && self.default_doc_directory.doc_snapshot(&doc_id).as_deref()
+                                    == Some(&snap) =>
+                        {
+                            prev.revision
+                        }
+                        Some(prev) => {
+                            self.env_rev += 1;
+                            prev.revision.wrapping_add(1)
+                        }
+                        None => 1,
+                    };
+                    self.default_doc_directory.upsert_preview(
+                        doc_id.clone(),
+                        directory::EditorDocPreview {
+                            title: page.title.clone(),
+                            snippet,
+                            updated_at_ms: page_updated_ms,
+                            revision: next_rev,
+                        },
+                    );
+                    self.default_doc_directory
+                        .upsert_snapshot(doc_id, std::sync::Arc::new(snap));
+                }
+            }
+        }
+        self.edgeless_refresh_label_editor_from_snapshot();
+        self.sync_table_cell_from_snapshot();
+        self.sync_caption_editor_from_snapshot();
+        self.sync_database_authoring_from_snapshot();
+        self.sync_database_record_sheet_from_snapshot();
+
+        let mut referenced = BTreeSet::new();
+        for node in self
+            .snapshot
+            .iter()
+            .flat_map(|snapshot| snapshot.root.iter())
+            .flat_map(|root| root.walk())
+        {
+            match &node.content {
+                BlockContent::Image { source_id, .. }
+                | BlockContent::Attachment { source_id, .. }
+                    if !source_id.is_empty() =>
+                {
+                    referenced.insert(source_id.clone());
+                }
+                _ => {}
+            }
+        }
+        let pdf_attachments = self.active_pdf_attachments();
+        self.refresh_pdf_previews(&pdf_attachments);
+        if self.pdf_viewer.is_open() {
+            self.refresh_pdf_viewer_pages();
+        }
+        // Fetches of blobs the page no longer references stop. An ordinary document
+        // update never restarts a fetch that is already tracked.
+        self.blob_fetches
+            .retain(|source_id, _| referenced.contains(source_id));
+        self.images.reconcile(&referenced);
+        for source_id in referenced {
+            if let Some(bytes) = self.state.blobs.get(&source_id) {
+                // Decoded once; a blob that is no image stays unavailable.
+                if self.blob_fetches.remove(&source_id).is_some()
+                    || self.images.needs_decode(&source_id)
+                {
+                    let slot = decode_image(bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
+                    self.images.insert(source_id, slot);
+                    self.env_rev += 1;
+                }
+            } else if let Some(room) = &self.room
+                && !self.blob_fetches.contains_key(&source_id)
+            {
+                self.blob_fetches.insert(
+                    source_id.clone(),
+                    BlobFetchState {
+                        in_flight: true,
+                        ..BlobFetchState::default()
+                    },
+                );
+                room.link.send(RoomCommand::FetchBlob(source_id));
+            } else if self.room.is_none() && self.images.mark_missing(source_id) {
+                self.env_rev += 1;
+            }
+        }
+    }
+
+    /// Authoritative single-entry invariant: returns `true` iff `block_id` exists in `snap`
+    /// AND belongs to an editing surface addressable in the current `PlaygroundMode`:
+    /// - `PlaygroundMode::Page`: `root.id` or a descendant of a root-level `is_page_visible_note()`.
+    /// - `PlaygroundMode::Edgeless`: a block inside the currently active spatial inline-edited
+    ///   `Note` or `EdgelessText` (or read-only touch selection target).
+    pub(crate) fn is_block_addressable_in_current_mode(
+        &self,
+        snap: &blocksuite_playground_doc::read::PageSnapshot,
+        block_id: &str,
+    ) -> bool {
+        let Some(root) = snap.root.as_ref() else {
+            return false;
+        };
+        match self.mode {
+            PlaygroundMode::Page => {
+                root.id == block_id
+                    || root
+                        .children
+                        .iter()
+                        .any(|c| c.is_page_visible_note() && c.walk().any(|n| n.id == block_id))
+            }
+            PlaygroundMode::Edgeless => self
+                .edgeless
+                .authoring
+                .editing_spatial_block()
+                .map(|(id, _)| id)
+                .or_else(|| {
+                    self.edgeless_readonly_selection_target
+                        .as_ref()
+                        .map(|(id, _)| id.as_str())
+                })
+                .and_then(|active_id| snap.block(active_id))
+                .is_some_and(|sub| sub.walk().any(|n| n.id == block_id)),
+        }
+    }
+
+    /// Drop any body caret/range or block selection whose target block was removed or is
+    /// unaddressable in the current mode, and clamp surviving endpoints to each block's
+    /// current UTF-16 length so subsequent edits never hit out-of-bounds CRDT indices.
+    pub(crate) fn prune_dangling_selection(
+        &mut self,
+        w: Option<&mut Window>,
+        cx: &mut ui::Context<Self>,
+    ) {
+        let endpoint_bounds = self.editor.selection.as_ref().and_then(|sel| {
+            let snap = self.snapshot.as_ref()?;
+            if !self.is_block_addressable_in_current_mode(snap, &sel.anchor.block_id)
+                || !self.is_block_addressable_in_current_mode(snap, &sel.focus.block_id)
+            {
+                return None;
+            }
+            let a_max = self
+                .block_text(&sel.anchor.block_id)?
+                .encode_utf16()
+                .count() as u64;
+            let f_max = self.block_text(&sel.focus.block_id)?.encode_utf16().count() as u64;
+            Some((a_max, f_max))
+        });
+        let mut pruned = false;
+        if self.editor.selection.is_some() {
+            match endpoint_bounds {
+                None => {
+                    self.editor.selection = None;
+                    self.editor.preedit = None;
+                    self.editor.last_typing = None;
+                    self.editor.pending_marks.clear();
+                    self.editor.slash_trigger = None;
+                    self.overlays.set_keyboard_toolbar_visible(false);
+                    pruned = true;
+                }
+                Some((a_max, f_max)) => {
+                    if let Some(sel) = self.editor.selection.as_mut()
+                        && (sel.anchor.caret.utf16_offset > a_max
+                            || sel.focus.caret.utf16_offset > f_max)
+                    {
+                        sel.anchor.caret.utf16_offset = sel.anchor.caret.utf16_offset.min(a_max);
+                        sel.focus.caret.utf16_offset = sel.focus.caret.utf16_offset.min(f_max);
+                        self.editor.preedit = None;
+                        self.editor.last_typing = None;
+                        pruned = true;
+                    }
+                }
+            }
+        }
+        if !self.editor.block_selection.is_empty() {
+            let valid_ids: std::collections::HashSet<String> = self
+                .snapshot
+                .as_ref()
+                .map(|snap| {
+                    self.editor
+                        .block_selection
+                        .iter()
+                        .filter(|id| self.is_block_addressable_in_current_mode(snap, id))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let before_len = self.editor.block_selection.len();
+            self.editor
+                .block_selection
+                .retain(|id| valid_ids.contains(id));
+            if self.editor.block_selection.len() != before_len {
+                pruned = true;
+            }
+        }
+        if pruned {
+            self.announce_selection(cx);
+            if let Some(w) = w {
+                w.notify_text_input_changed(&self.editor_focus);
+                w.notify_text_selection_changed(&self.editor_focus);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn target_pill_x(mode: PlaygroundMode) -> f64 {
+        match mode {
+            PlaygroundMode::Page => PILL_PAGE_X,
+            PlaygroundMode::Edgeless => PILL_EDGELESS_X,
+        }
+    }
+
+    pub(crate) fn indicator_x(&self, now_ms: f64) -> f64 {
+        match self.pill_motion {
+            Some(motion) => motion.value_at(now_ms),
+            None => Self::target_pill_x(self.mode),
+        }
+    }
+
+    pub fn set_mode(
+        &mut self,
+        target: PlaygroundMode,
+        window: &mut Window,
+        cx: &mut ui::Context<Self>,
+    ) {
+        if self.mode == target {
+            return;
+        }
+        let now_ms = self.now_ms(cx);
+        let current_x = self.indicator_x(now_ms);
+        self.apply_mode_switch_cleanup(target, Some(window), cx);
+        self.pill_motion = Some(Motion::new(
+            current_x,
+            Self::target_pill_x(target),
+            MotionCurve::EaseInOutCubic,
+            now_ms,
+            PILL_TRANSITION_MS,
+        ));
+        cx.notify();
+    }
+
+    /// [`crate::block_flow::snapshot_has_math`] of `snapshot`, walked once per page and document
+    /// revision and reused in O(1) by every other frame.
+    pub(crate) fn snapshot_has_math_cached(&mut self, snapshot: &PageSnapshot) -> bool {
+        match &self.flow.has_math_cache {
+            Some((page_id, rev, has_math)) if *page_id == self.page_id && *rev == self.doc_rev => {
+                *has_math
+            }
+            _ => {
+                #[cfg(test)]
+                tests::MATH_WALKS.set(tests::MATH_WALKS.get() + 1);
+                let has_math = crate::block_flow::snapshot_has_math(snapshot);
+                self.flow.has_math_cache = Some((self.page_id.clone(), self.doc_rev, has_math));
+                has_math
+            }
+        }
+    }
+
+    /// Carries the math memo across a text edit of one block that moved the document from
+    /// `prev_rev` to the current revision, given whether the block held math before and after
+    /// the edit. A block that lost its math may have held the last formula, so the memo is
+    /// dropped and the next frame walks the document again.
+    pub(crate) fn advance_math_cache(&mut self, prev_rev: u64, old_has: bool, new_has: bool) {
+        self.flow.has_math_cache = match self.flow.has_math_cache.take() {
+            Some((page_id, rev, has_math))
+                if page_id == self.page_id && rev == prev_rev && !(old_has && !new_has) =>
+            {
+                Some((page_id, self.doc_rev, has_math || new_has))
+            }
+            _ => None,
+        };
+    }
+
+    pub(crate) fn ensure_layout(&mut self, width: f32, window: &Window) -> Option<Rc<FlowLayout>> {
+        use std::hash::{Hash, Hasher};
+
+        let snapshot = self.snapshot.clone()?;
+        let is_rtl = window.layout_direction().is_rtl();
+        let (now_ms, utc_offset_minutes) = self.local_calendar_clock();
+        let local_day =
+            (now_ms.saturating_add(i64::from(utc_offset_minutes) * 60_000)).div_euclid(86_400_000);
+        let equation_draft = self
+            .overlays
+            .equation_editor()
+            .map(|editor| match &editor.target {
+                crate::overlays::EquationTarget::Block { block_id } => {
+                    crate::block_flow::EquationDraft::Block {
+                        block_id: block_id.clone(),
+                        latex: editor.committed_draft().to_string(),
+                    }
+                }
+                crate::overlays::EquationTarget::Inline {
+                    block_id,
+                    utf16_offset,
+                } => crate::block_flow::EquationDraft::Inline {
+                    block_id: block_id.clone(),
+                    utf16_offset: *utf16_offset,
+                    latex: editor.committed_draft().to_string(),
+                },
+            });
+        // An equation draft or a code preview already follows every preview result, so the
+        // document is not walked for math.
+        let has_math = equation_draft.is_none()
+            && self.flow.code_preview_blocks.is_empty()
+            && self.snapshot_has_math_cached(&snapshot);
+        let focused_table = (!self.table_is_readonly())
+            .then(|| self.table_cell.as_ref().map(|c| c.block_id.as_str()))
+            .flatten();
+        let preview_rev = crate::block_flow::document_preview_revision(
+            has_math,
+            equation_draft.as_ref(),
+            &self.flow.code_preview_blocks,
+        )
+        .wrapping_add(self.pdf_viewer.preview_rev);
+        fn hash_of(value: impl Hash) -> u64 {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            value.hash(&mut h);
+            h.finish()
+        }
+        let (draft_hash, table_focus_hash) = (hash_of(&equation_draft), hash_of(focused_table));
+        let key = LayoutKey {
+            doc_rev: self.doc_rev,
+            draft_hash,
+            db_revision: self.flow.database_state.revision(),
+            table_focus_hash,
+            environment: LayoutEnvironment {
+                width_bits: width.to_bits(),
+                theme: self.theme,
+                typography: self.editor_typography,
+                env_rev: self.env_rev,
+                preview_rev,
+                is_rtl,
+                form_factor: self.form_factor,
+                utc_offset_minutes,
+                local_day,
+            },
+        };
+        if let Some((cached, layout)) = &self.layout
+            && *cached == key
+        {
+            return Some(layout.clone());
+        }
+        let snapshot = self.preedit_snapshot().map(Rc::new).unwrap_or(snapshot);
+        let old = self.layout.as_ref().map(|(old, _)| old);
+        let draft_changed = old.is_some_and(|old| old.draft_hash != key.draft_hash);
+        let same_environment = old.is_some_and(|old| old.environment == key.environment);
+        let mut dirty = self.dirty_text.take().filter(|_| same_environment);
+        if draft_changed {
+            // A changed equation draft marks only its block dirty, so one keystroke lays out
+            // one block. A closed equation editor names no block: the pass lays out all blocks.
+            dirty = dirty.zip(equation_draft.as_ref()).map(|(mut set, draft)| {
+                let (crate::block_flow::EquationDraft::Block { block_id, .. }
+                | crate::block_flow::EquationDraft::Inline { block_id, .. }) = draft;
+                set.insert(block_id.clone());
+                set
+            });
+        }
+        // A pass over the changed blocks also lays out each database block whose view state
+        // changed and the tables that lost and got the focus. It reuses all other blocks.
+        let mut db_dirty = self.flow.database_state.take_dirty_blocks();
+        if self.flow.focused_table_block.as_deref() != focused_table {
+            db_dirty.extend(self.flow.focused_table_block.take());
+            self.flow.focused_table_block = focused_table.map(str::to_string);
+            db_dirty.extend(self.flow.focused_table_block.clone());
+        }
+        if let Some(set) = &mut dirty {
+            set.append(&mut db_dirty);
+        }
+        self.flow.database_state.mobile_readonly = self.database_readonly;
+        self.flow.database_state.clock_ms = now_ms;
+        let offset_at = self.utc_offset_resolver();
+        let doc_dir = self
+            .custom_doc_directory
+            .as_deref()
+            .unwrap_or(&self.default_doc_directory);
+        self.active_note_flow.invalidate();
+        let layout = Rc::new(self.flow.layout_changed(
+            &FlowInput {
+                typography: Some(self.editor_typography),
+                snapshot: &snapshot,
+                width,
+                theme: self.theme,
+                page_titles: &self.page_titles,
+                images: &self.images,
+                pdf_previews: Some(&self.pdf_previews),
+                doc_directory: Some(doc_dir),
+                equation_draft: equation_draft.as_ref(),
+                env_rev: self.env_rev,
+                direction: window.layout_direction(),
+                form_factor: self.form_factor,
+                utc_offset_minutes,
+                utc_offset_at: Some(&offset_at),
+            },
+            window,
+            dirty.as_ref(),
+        ));
+        self.dirty_text = Some(BTreeSet::new());
+        self.layout = Some((key, layout.clone()));
+        Some(layout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::{
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+    use ui::{AppContext, Context};
+    use y_octo::{Any, TextAttributes};
+
+    use super::*;
+    use crate::room_client::DocState;
+
+    thread_local! {
+        pub(super) static MATH_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    const PARAGRAPHS: usize = 10_000;
+
+    type Commit = y_octo::SessionCommit<blocksuite_playground_doc::session::SelectionSnapshot>;
+
+    /// `PARAGRAPHS` plain paragraphs `p<i>`, then the plain paragraphs `m1` and `m2`.
+    fn plain_page() -> DocState {
+        let mut state = DocState::new("math-memo", 21).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Page", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        let root = BlockSpec::Page {
+            title: "Page".into(),
+        };
+        page.add_block("root", root, None, None, 1).unwrap();
+        let note = BlockSpec::Note { xywh: None };
+        page.add_block("note", note, Some("root"), None, 2).unwrap();
+        let ids = (0..PARAGRAPHS).map(|i| format!("p{i}"));
+        for id in ids.chain(["m1".to_string(), "m2".to_string()]) {
+            let spec = BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "x y".into(),
+            };
+            page.add_block(&id, spec, Some("note"), None, 3).unwrap();
+        }
+        state
+    }
+
+    fn add_formula(page: &mut PageDocSession, id: &str, now: u64) -> Option<Commit> {
+        let latex = TextAttributes::from([("latex".to_string(), Any::String("x^2".into()))]);
+        page.format_text(id, "prop:text", 0, 1, latex, now).unwrap()
+    }
+
+    #[test]
+    fn text_edits_carry_the_math_memo_and_other_edits_walk_the_page() {
+        type TextEdit = fn(&mut PageDocSession, u64) -> Option<Commit>;
+        type ViewEdit = fn(&mut PlaygroundView, &mut Window, &mut Context<PlaygroundView>);
+        enum Step {
+            Text(&'static str, TextEdit),
+            View(ViewEdit),
+        }
+        let rows: [(&str, Step, usize, bool); 10] = [
+            (
+                "keystroke in a page without math",
+                Step::Text("p5000", |p, t| {
+                    p.insert_text("p5000", "prop:text", 0, "a", t).unwrap()
+                }),
+                0,
+                false,
+            ),
+            (
+                "formula added",
+                Step::Text("m1", |p, t| add_formula(p, "m1", t)),
+                0,
+                true,
+            ),
+            (
+                "second formula added",
+                Step::Text("m2", |p, t| add_formula(p, "m2", t)),
+                0,
+                true,
+            ),
+            (
+                "keystroke beside formulas",
+                Step::Text("p1", |p, t| {
+                    p.insert_text("p1", "prop:text", 0, "a", t).unwrap()
+                }),
+                0,
+                true,
+            ),
+            (
+                "keystroke in a block that keeps its formula",
+                Step::Text("m1", |p, t| {
+                    p.insert_text("m1", "prop:text", 2, "a", t).unwrap()
+                }),
+                0,
+                true,
+            ),
+            (
+                "a formula removed while another stays",
+                Step::Text("m1", |p, t| {
+                    p.remove_text("m1", "prop:text", 0, 1, t).unwrap()
+                }),
+                1,
+                true,
+            ),
+            (
+                "the last formula removed",
+                Step::Text("m2", |p, t| {
+                    p.remove_text("m2", "prop:text", 0, 1, t).unwrap()
+                }),
+                1,
+                false,
+            ),
+            (
+                "undo",
+                Step::View(|v, w, cx| v.history(false, w, cx).unwrap()),
+                1,
+                true,
+            ),
+            (
+                "redo",
+                Step::View(|v, w, cx| v.history(true, w, cx).unwrap()),
+                1,
+                false,
+            ),
+            (
+                "full document refresh",
+                Step::View(|v, _, _| v.refresh_document()),
+                1,
+                false,
+            ),
+        ];
+
+        let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                crate::block_flow::bump_preview_revision();
+                view.set_document(plain_page(), cx);
+                let snapshot = view.snapshot.clone().unwrap();
+                assert!(!view.snapshot_has_math_cached(&snapshot));
+                for (now, (name, step, walks, has_math)) in (1_000..).step_by(1_000).zip(rows) {
+                    match step {
+                        Step::Text(id, edit) => {
+                            let page = view.page_mut().unwrap();
+                            page.stop_capturing().unwrap();
+                            let commit = edit(page, now);
+                            page.stop_capturing().unwrap();
+                            assert!(commit.is_some(), "{name}: the edit writes");
+                            view.did_edit(commit, Some(id), w, cx);
+                        }
+                        Step::View(edit) => edit(view, w, cx),
+                    }
+                    let snapshot = view.snapshot.clone().unwrap();
+                    let before = MATH_WALKS.get();
+                    assert_eq!(view.snapshot_has_math_cached(&snapshot), has_math, "{name}");
+                    assert_eq!(MATH_WALKS.get() - before, walks, "{name}: page walks");
+                    assert_eq!(
+                        crate::block_flow::snapshot_has_math(&snapshot),
+                        has_math,
+                        "{name}: the memo matches a walk"
+                    );
+                    let preview_rev = crate::block_flow::document_preview_revision(
+                        has_math,
+                        None,
+                        &BTreeSet::new(),
+                    );
+                    assert_eq!(preview_rev != 0, has_math, "{name}: preview revision");
+                }
+            })
+            .unwrap()
+        });
+    }
+}
