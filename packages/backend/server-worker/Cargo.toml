@@ -1,0 +1,32 @@
+[package]
+name                   = "server-worker"
+version                = "0.1.0"
+edition.workspace      = true
+license.workspace      = true
+publish.workspace      = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace       = true
+hex.workspace          = true
+redis.workspace        = true
+serde_json.workspace   = true
+server-blob.workspace  = true
+server-db.workspace    = true
+server-domain.workspace = true
+server-types.workspace = true
+sha2.workspace         = true
+sqlx.workspace         = true
+thiserror.workspace    = true
+tokio.workspace        = true
+tracing.workspace      = true
+uuid.workspace         = true
+y-octo.workspace       = true
+
+[dev-dependencies]
+async-trait.workspace     = true
+server-spi.workspace      = true
+test-db-harness.workspace = true
