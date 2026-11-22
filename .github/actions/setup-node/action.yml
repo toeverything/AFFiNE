@@ -35,6 +35,10 @@ inputs:
   full-cache:
     description: 'Full installation cache'
     required: false
+  full-cache-save:
+    description: 'Save the full yarn cache and the Playwright cache. Set to false to restore them only.'
+    required: false
+    default: 'true'
 runs:
   using: 'composite'
   steps:
@@ -109,7 +113,16 @@ runs:
 
     - name: Cache full yarn cache on Linux
       uses: actions/cache@v6
-      if: ${{ inputs.full-cache == 'true' && runner.os == 'Linux' }}
+      if: ${{ inputs.full-cache == 'true' && inputs.full-cache-save == 'true' && runner.os == 'Linux' }}
+      with:
+        path: |
+          node_modules
+          ${{ steps.yarn-cache.outputs.yarn_global_cache }}
+        key: node_modules-cache-full-${{ runner.os }}-${{ runner.arch }}-${{ steps.system-info.outputs.name }}-${{ steps.system-info.outputs.release }}-${{ steps.system-info.outputs.version }}
+
+    - name: Restore full yarn cache on Linux
+      uses: actions/cache/restore@v6
+      if: ${{ inputs.full-cache == 'true' && inputs.full-cache-save != 'true' && runner.os == 'Linux' }}
       with:
         path: |
           node_modules
@@ -150,7 +163,7 @@ runs:
       # it out for us.
     - uses: actions/cache@v6
       id: playwright-cache
-      if: ${{ inputs.playwright-install == 'true' }}
+      if: ${{ inputs.playwright-install == 'true' && inputs.full-cache-save == 'true' }}
       with:
         path: ${{ steps.workspace-path.outputs.workspace_path }}/node_modules/.cache/ms-playwright
         key: '${{ runner.os }}-${{ runner.arch }}-${{ steps.system-info.outputs.name }}-${{ steps.system-info.outputs.release }}-${{ steps.system-info.outputs.version }}-playwright-${{ steps.playwright-version.outputs.version }}'
@@ -162,6 +175,15 @@ runs:
         # will be `false`. This allows us to restore the potentially out of
         # date cache, but still let Playwright decide if it needs to download
         # new binaries or not.
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-${{ steps.system-info.outputs.name }}-${{ steps.system-info.outputs.release }}-${{ steps.system-info.outputs.version }}-playwright-
+
+    - name: Restore Playwright cache
+      uses: actions/cache/restore@v6
+      if: ${{ inputs.playwright-install == 'true' && inputs.full-cache-save != 'true' }}
+      with:
+        path: ${{ steps.workspace-path.outputs.workspace_path }}/node_modules/.cache/ms-playwright
+        key: '${{ runner.os }}-${{ runner.arch }}-${{ steps.system-info.outputs.name }}-${{ steps.system-info.outputs.release }}-${{ steps.system-info.outputs.version }}-playwright-${{ steps.playwright-version.outputs.version }}'
         restore-keys: |
           ${{ runner.os }}-${{ runner.arch }}-${{ steps.system-info.outputs.name }}-${{ steps.system-info.outputs.release }}-${{ steps.system-info.outputs.version }}-playwright-
 
