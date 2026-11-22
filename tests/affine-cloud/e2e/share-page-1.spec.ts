@@ -230,6 +230,9 @@ test('image preview should be shown', async ({ page, browser }) => {
   await title.click();
   await page.keyboard.press('Enter');
   await importImage(page, 'large-image.png');
+  await expect(page.locator('affine-page-image').first()).toBeVisible({
+    timeout: 20_000,
+  });
 
   // enable share page and copy page link
   await enableShare(page);
@@ -251,7 +254,6 @@ test('image preview should be shown', async ({ page, browser }) => {
     const locator = page.getByTestId('image-preview-modal');
     await expect(locator).toBeVisible();
     await page.getByTestId('image-preview-close-button').first().click();
-    await page.waitForTimeout(500);
     await expect(locator).not.toBeVisible();
   }
 });
