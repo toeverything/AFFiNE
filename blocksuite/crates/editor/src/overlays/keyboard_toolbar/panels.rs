@@ -1,0 +1,316 @@
+//! Painting for the docked tool panels of `KeyboardToolbar`: the `+` insert panel,
+//! `Turn into`, and the `Highlight` swatches. All three use the `0.27.5` four-column
+//! grid of `keyboardToolPanelStyles` and paint only the rows inside the viewport.
+
+use ui::{AnyElement, ClickEvent, Context, FontWeight, Hsla, SharedString, div, prelude::*, px};
+
+use crate::{
+    block_flow::FlowRect,
+    overlays::{
+        OverlayEvent, OverlayHost, Overlays,
+        paint_page::{emit, icon},
+    },
+    theme::Palette,
+};
+
+use super::{
+    DocTargetTile, HighlightColor, KeyboardToolbarAction, KeyboardToolbarPanel,
+    TURN_INTO_PANEL_ITEMS,
+    config::{ToolPanelTile, panel_layout as layout},
+    more_tool_groups,
+    render::image_icon_glyph,
+};
+
+/// The scrolled list that groups are painted into.
+struct PanelList {
+    list: ui::Div,
+    inner_w: f32,
+    list_h: f32,
+    tile_w: f32,
+    scroll: f32,
+    cursor_y: f32,
+}
+
+impl PanelList {
+    /// Whether a band from `top` to `top + h` (in list coordinates) is fully visible.
+    fn fully_visible(&self, top: f32, h: f32) -> bool {
+        top >= 0.0 && top + h <= self.list_h
+    }
+
+    fn intersects(&self, top: f32, h: f32) -> bool {
+        top + h > 0.0 && top < self.list_h
+    }
+}
+
+impl Overlays {
+    pub(super) fn render_tool_panel<V: OverlayHost>(
+        &self,
+        panel: KeyboardToolbarPanel,
+        rect: FlowRect,
+        targets: &[DocTargetTile],
+        palette: &Palette,
+        cx: &mut Context<V>,
+    ) -> ui::Stateful<ui::Div> {
+        let (inner_w, list_h) = layout::list_size(rect.w, rect.h);
+        let mut list = PanelList {
+            list: div()
+                .relative()
+                .flex_none()
+                .w(px(inner_w))
+                .h(px(list_h))
+                .overflow_hidden(),
+            inner_w,
+            list_h,
+            tile_w: layout::tile_width(inner_w),
+            scroll: self.keyboard_toolbar.panel_scroll.max(0.0),
+            cursor_y: 0.0,
+        };
+        let can_pick_images = self.keyboard_toolbar.capabilities.can_pick_images;
+        match panel {
+            KeyboardToolbarPanel::More => {
+                for (group, tiles) in more_tool_groups(
+                    targets,
+                    can_pick_images,
+                    self.keyboard_toolbar.capabilities.can_pick_attachments,
+                    self.database_readonly,
+                ) {
+                    paint_group(&mut list, group.id, group.name, tiles, palette, cx);
+                }
+            }
+            KeyboardToolbarPanel::TurnInto => {
+                let tiles = TURN_INTO_PANEL_ITEMS
+                    .iter()
+                    .filter(|i| i.is_visible_for(can_pick_images))
+                    .map(ToolPanelTile::from);
+                paint_group(&mut list, "turn_into", "Turn into", tiles, palette, cx);
+            }
+            KeyboardToolbarPanel::Highlight => {
+                let groups: [(_, _, fn(HighlightColor) -> KeyboardToolbarAction); 2] = [
+                    ("color", "Color", KeyboardToolbarAction::SetTextColor),
+                    (
+                        "background",
+                        "Background",
+                        KeyboardToolbarAction::SetBgColor,
+                    ),
+                ];
+                for (group_id, title, action) in groups {
+                    let tiles = HighlightColor::ALL.into_iter().map(|color| ToolPanelTile {
+                        id: color.id(),
+                        name: color.label().into(),
+                        icon: "",
+                        action: action(color),
+                    });
+                    paint_group(&mut list, group_id, title, tiles, palette, cx);
+                }
+            }
+        }
+        let PanelList {
+            list: mut body,
+            cursor_y: content_h,
+            scroll,
+            ..
+        } = list;
+        if content_h > list_h {
+            let thumb_h = (list_h * list_h / content_h).max(24.0).round();
+            let max_scroll = (content_h - list_h).max(1.0);
+            let thumb_top = ((list_h - thumb_h) * (scroll / max_scroll).clamp(0.0, 1.0)).round();
+            body = body.child(
+                div()
+                    .absolute()
+                    .left(px(inner_w - 3.0))
+                    .top(px(thumb_top))
+                    .w(px(3.0))
+                    .h(px(thumb_h))
+                    .rounded(px(1.5))
+                    .bg(palette.text_secondary.opacity(0.35)),
+            );
+        }
+
+        div()
+            .id("keyboard-tool-panel")
+            .flex_none()
+            .w(px(rect.w))
+            .h(px(rect.h))
+            .pt(px(layout::PAD_TOP))
+            .pr(px(layout::PAD_RIGHT))
+            .pb(px(layout::PAD_BOTTOM))
+            .pl(px(layout::PAD_LEFT))
+            .bg(palette.background)
+            .border_1()
+            .border_color(palette.border)
+            .overflow_hidden()
+            .occlude()
+            .on_scroll(emit(cx, |ev: &ui::ScrollEvent| {
+                OverlayEvent::KeyboardToolbarPanelScroll(f32::from(
+                    ev.delta.pixel_delta(px(20.0)).y,
+                ))
+            }))
+            .snapshot("overlay.keyboard_toolbar.panel", Some("root.canvas"))
+            .child(body)
+    }
+}
+
+/// Paint one group header and its grid at the list cursor, then move the cursor past it.
+fn paint_group<'a, V: OverlayHost>(
+    list: &mut PanelList,
+    group_id: &'static str,
+    title: &'static str,
+    tiles: impl Iterator<Item = ToolPanelTile<'a>>,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) {
+    if list.cursor_y > 0.0 {
+        list.cursor_y += layout::GROUP_GAP;
+    }
+    let header_top = list.cursor_y - list.scroll;
+    let mut body = std::mem::replace(&mut list.list, div());
+    if list.intersects(header_top, layout::HEADER_HEIGHT) {
+        body = body.child(
+            div()
+                .absolute()
+                .left(px(0.0))
+                .top(px(header_top))
+                .w(px(list.inner_w))
+                .h(px(layout::HEADER_HEIGHT))
+                .flex()
+                .items_center()
+                .text_size(px(layout::HEADER_FONT))
+                .line_height(px(layout::HEADER_HEIGHT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.text_secondary)
+                .when(
+                    list.fully_visible(header_top, layout::HEADER_HEIGHT),
+                    |header| {
+                        header
+                            .snapshot(
+                                format_args!("overlay.keyboard_toolbar.group.{group_id}"),
+                                Some("overlay.keyboard_toolbar.panel"),
+                            )
+                            .snapshot_text(title)
+                    },
+                )
+                .child(title),
+        );
+    }
+    let rows_top = header_top + layout::HEADER_HEIGHT + layout::HEADER_GAP;
+    let mut count = 0;
+    for (index, tile) in tiles.enumerate() {
+        count = index + 1;
+        let (x, y) = layout::item_offset(index, list.tile_w);
+        let top = rows_top + y;
+        if !list.intersects(top, layout::ITEM_HEIGHT) {
+            continue;
+        }
+        let rect = FlowRect::new(x, top, list.tile_w, layout::ITEM_HEIGHT);
+        let snapshot = list.fully_visible(top, layout::ITEM_HEIGHT);
+        body = body.child(panel_tile(group_id, tile, rect, snapshot, palette, cx));
+    }
+    list.list = body;
+    list.cursor_y += layout::group_height(count);
+}
+
+/// Button background and glyph color of a tile: Highlight swatches show their color.
+fn tile_colors(action: KeyboardToolbarAction, palette: &Palette) -> (Hsla, Hsla) {
+    let css = |var: Option<&str>| var.and_then(|v| palette.theme.css_color(v));
+    match action {
+        KeyboardToolbarAction::SetBgColor(color) => (
+            css(color.bg_css_var()).unwrap_or(palette.background_secondary),
+            palette.text_primary,
+        ),
+        KeyboardToolbarAction::SetTextColor(color) => (
+            palette.background_secondary,
+            css(color.fg_css_var()).unwrap_or(palette.text_primary),
+        ),
+        _ => (palette.background_secondary, palette.icon),
+    }
+}
+
+/// One grid item: a `64px` button with a `32px` glyph over a `13px` label.
+fn panel_tile<V: OverlayHost>(
+    group_id: &'static str,
+    tile: ToolPanelTile<'_>,
+    rect: FlowRect,
+    record_snapshot: bool,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> ui::Stateful<ui::Div> {
+    let action = tile.action;
+    let (button_bg, ink) = tile_colors(action, palette);
+    let swatch = matches!(
+        action,
+        KeyboardToolbarAction::SetTextColor(_) | KeyboardToolbarAction::SetBgColor(_)
+    );
+    let glyph: AnyElement = match action {
+        KeyboardToolbarAction::Date(kind) => div()
+            .text_size(px(16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink)
+            .child(kind.badge())
+            .into_any_element(),
+        KeyboardToolbarAction::Image => image_icon_glyph(ink, layout::ICON_SIZE),
+        _ if swatch => div()
+            .text_size(px(24.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink)
+            .child("A")
+            .into_any_element(),
+        _ if !tile.icon.is_empty() => icon(tile.icon, layout::ICON_SIZE, ink).into_any_element(),
+        _ => div()
+            .text_size(px(12.0))
+            .text_color(ink)
+            .child(tile.name.clone())
+            .into_any_element(),
+    };
+    let hover = palette.hover;
+    div()
+        .id(SharedString::from(format!(
+            "kb-panel-{group_id}-{}",
+            tile.id
+        )))
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.w))
+        .h(px(rect.h))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(layout::LABEL_GAP))
+        .cursor_pointer()
+        .on_click(emit(cx, move |_: &ClickEvent| {
+            OverlayEvent::KeyboardToolbar(action)
+        }))
+        .when(record_snapshot, |el| {
+            el.snapshot(
+                format_args!("overlay.keyboard_toolbar.panel.{group_id}.{}", tile.id),
+                Some("overlay.keyboard_toolbar.panel"),
+            )
+            .snapshot_text(tile.name.clone())
+        })
+        .child(
+            div()
+                .w(px(rect.w))
+                .h(px(layout::BUTTON_HEIGHT))
+                .rounded(px(layout::BUTTON_RADIUS))
+                .bg(button_bg)
+                .when(swatch, |el| el.border_1().border_color(palette.border))
+                .hover(move |style| style.bg(hover))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph),
+        )
+        .child(
+            div()
+                .w(px(rect.w))
+                .h(px(layout::LABEL_HEIGHT))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(layout::LABEL_FONT))
+                .line_height(px(layout::LABEL_HEIGHT))
+                .text_color(palette.text_secondary)
+                .flex()
+                .justify_center()
+                .child(div().min_w(px(0.0)).truncate().child(tile.name)),
+        )
+}

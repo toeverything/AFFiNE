@@ -1,0 +1,90 @@
+use blocksuite_playground_doc::schema::ParagraphType;
+
+use super::{TextSpec, paragraph_spec};
+use crate::theme::{FONT_CODE, FONT_SANS};
+
+pub const EDITOR_FONT_SIZE_MIN: f32 = 12.0;
+pub const EDITOR_FONT_SIZE_MAX: f32 = 24.0;
+pub const EDITOR_FONT_SIZE_DEFAULT: f32 = 16.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EditorFontStyle {
+    #[default]
+    Sans,
+    Serif,
+    Mono,
+}
+
+impl EditorFontStyle {
+    pub const fn as_key(&self) -> &'static str {
+        match self {
+            Self::Sans => "sans",
+            Self::Serif => "serif",
+            Self::Mono => "mono",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "serif" => Self::Serif,
+            "mono" => Self::Mono,
+            _ => Self::Sans,
+        }
+    }
+
+    pub const fn family(self) -> &'static str {
+        match self {
+            Self::Sans => FONT_SANS,
+            Self::Serif => "Source Serif 4",
+            Self::Mono => FONT_CODE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditorTypography {
+    style: EditorFontStyle,
+    size_px: f32,
+}
+
+impl Default for EditorTypography {
+    fn default() -> Self {
+        Self::new(EditorFontStyle::default(), EDITOR_FONT_SIZE_DEFAULT)
+    }
+}
+
+impl EditorTypography {
+    pub fn new(style: EditorFontStyle, size_px: f32) -> Self {
+        let size_px = if size_px.is_nan() {
+            EDITOR_FONT_SIZE_DEFAULT
+        } else {
+            size_px.clamp(EDITOR_FONT_SIZE_MIN, EDITOR_FONT_SIZE_MAX)
+        };
+        Self { style, size_px }
+    }
+
+    pub fn style(self) -> EditorFontStyle {
+        self.style
+    }
+
+    pub fn size_px(self) -> f32 {
+        self.size_px
+    }
+
+    pub fn paragraph_spec(self, kind: ParagraphType) -> TextSpec {
+        self.scale_spec(paragraph_spec(kind))
+    }
+
+    pub(super) fn scale(self) -> f32 {
+        self.size_px / EDITOR_FONT_SIZE_DEFAULT
+    }
+
+    pub(super) fn scale_spec(self, mut spec: TextSpec) -> TextSpec {
+        let scale = self.scale();
+        spec.font_size *= scale;
+        spec.line_height *= scale;
+        spec.baseline *= scale;
+        spec.letter_spacing *= scale;
+        spec
+    }
+}

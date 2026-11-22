@@ -1,0 +1,615 @@
+//! Floating / bottom-docked selection toolbar for `affine:bookmark` blocks
+//! (`overlay.bookmark_toolbar`): `Open`, `Copy link`, `Edit`, view switcher (`Inline` / active
+//! `Card` / conditional `Embed`), Page-mode card style (`Horizontal` / `List`), `Caption`, and
+//! the `Copy` / `Copy as Markdown` / `Copy link to block` / `Duplicate` / `Delete` menu, aligned
+//! with BlockSuite `0.27.5` `bookmark/configs/toolbar.ts` and the AFFiNE linkable card actions.
+
+use blocksuite_playground_doc::read::BlockContent;
+use ui::{AnyElement, ClickEvent, Context, FontWeight, MouseButton, div, prelude::*, px};
+
+use crate::{
+    block_flow::FlowRect,
+    theme::{Palette, TYPOGRAPHY},
+};
+
+use super::{
+    BlockCopyRow, BlockToolbarSubmenu, ChromeIcon, MenuActionVariant, OverlayEvent, OverlayHost,
+    OverlayScene, Overlays, POPOVER_EDGE_MARGIN, Placement, TOOLBAR_CHROME_BORDER,
+    TOOLBAR_CHROME_BTN, TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT,
+    TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON,
+    TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING, TOOLBAR_MENU_ROW_H, TOOLBAR_SEP_SLOT,
+    append_toolbar_groups, block_copy_rows, chrome_icon, chrome_link_color,
+    dismiss_submenu_outside, embed_view_kind_for_url, emit, hostname_preview, icon,
+    menu_horizontal_separator, place_popover, toolbar_chrome_container, toolbar_dropdown_panel,
+    toolbar_icon_button, toolbar_menu_row,
+};
+
+/// Card visual style for `affine:bookmark` (`prop:style`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookmarkCardStyle {
+    Horizontal,
+    List,
+    Vertical,
+    Cube,
+}
+
+impl BookmarkCardStyle {
+    pub const ALL: [Self; 4] = [Self::Horizontal, Self::List, Self::Vertical, Self::Cube];
+    pub const PAGE_STYLES: [Self; 2] = [Self::Horizontal, Self::List];
+
+    pub const fn wire_value(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::List => "list",
+            Self::Vertical => "vertical",
+            Self::Cube => "cube",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Horizontal => "Wide",
+            Self::List => "Compact",
+            Self::Vertical => "Vertical",
+            Self::Cube => "Cube",
+        }
+    }
+
+    pub fn from_wire(raw: Option<&str>) -> Self {
+        match raw.unwrap_or("horizontal") {
+            "list" => Self::List,
+            "vertical" => Self::Vertical,
+            "cube" => Self::Cube,
+            _ => Self::Horizontal,
+        }
+    }
+
+    /// Toggle between Page-mode bookmark styles (`horizontal` <-> `list`, matching JS
+    /// `bookmark/configs/toolbar.ts:248-255` which filters out Edgeless-only `vertical`/`cube`).
+    pub const fn next_in_page(self) -> Self {
+        match self {
+            Self::Horizontal => Self::List,
+            Self::List | Self::Vertical | Self::Cube => Self::Horizontal,
+        }
+    }
+}
+
+/// Actions offered by `overlay.bookmark_toolbar`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookmarkToolbarAction {
+    Open,
+    /// Copy the bookmark URL.
+    CopyLink,
+    /// Edit the bookmark URL.
+    Edit,
+    /// Edit the card title and description.
+    EditDescription,
+    /// Copy the bookmark URL from the touch toolbar.
+    Copy,
+    CopyBlock,
+    CopyAsMarkdown,
+    CopyLinkToBlock,
+    ConvertToInline,
+    ConvertToEmbed,
+    SetStyle(BookmarkCardStyle),
+    Caption,
+    Duplicate,
+    Delete,
+}
+
+impl Overlays {
+    pub(super) fn render_bookmark_toolbar<V: OverlayHost>(
+        &mut self,
+        scene: &OverlayScene<'_>,
+        palette: &Palette,
+        cx: &mut Context<V>,
+    ) -> Vec<AnyElement> {
+        self.bookmark_toolbar_rect = None;
+        self.bookmark_submenu_rect = None;
+        if scene.page_readonly {
+            return Vec::new();
+        }
+        let Some(block_id) = scene.selected_bookmark_block else {
+            return Vec::new();
+        };
+        if self
+            .bookmark_prompt()
+            .is_some_and(|p| p.block_id == block_id)
+        {
+            return Vec::new();
+        }
+        let Some(flow_block) = scene.layout.block(block_id) else {
+            return Vec::new();
+        };
+        let block_world = flow_block.rect();
+        if !scene.anchor_visible(&block_world) {
+            return Vec::new();
+        }
+        let Some(node) = scene.snapshot.block(block_id) else {
+            return Vec::new();
+        };
+        let url = match &node.content {
+            BlockContent::Bookmark { url, .. } => url.as_str(),
+            _ => return Vec::new(),
+        };
+        let can_embed = embed_view_kind_for_url(url).is_some();
+        let current_style =
+            BookmarkCardStyle::from_wire(node.props.get("prop:style").and_then(|v| v.as_str()));
+        let touch = scene.is_touch || scene.form_factor != crate::block_flow::FormFactor::Desktop;
+        let vp = scene.popover_viewport();
+        let max_w = (vp.w - 2.0 * POPOVER_EDGE_MARGIN).max(200.0);
+        let link_group_w = 2.0 * TOOLBAR_CHROME_BTN + TOOLBAR_CHROME_GAP;
+        let link_group_slot = link_group_w + TOOLBAR_SEP_SLOT + 2.0 * TOOLBAR_CHROME_GAP;
+        let desktop_raw = link_group_slot + if can_embed { 474.0_f32 } else { 426.0_f32 };
+        let hover_bg = palette.hover;
+
+        if touch || max_w < desktop_raw {
+            return self.render_bookmark_touch_bar(
+                scene,
+                palette,
+                block_id,
+                can_embed,
+                current_style,
+                touch,
+                block_world,
+                cx,
+            );
+        }
+
+        // Desktop `ToolbarChrome`:
+        // [hostname preview] │ Copy link, Edit │ Card view ▾ │ Style ▾ │ Caption │ ⋮ More
+        let block_id_owned = block_id.to_string();
+        let host = hostname_preview(url);
+        let btn = TOOLBAR_CHROME_BTN;
+        let group_gap = TOOLBAR_CHROME_GAP;
+        let sep_w = TOOLBAR_SEP_SLOT;
+        let preview_w = (host.chars().count() as f32 * 6.8 + 16.0).clamp(60.0, 140.0);
+        let view_w = 88.0_f32;
+        let style_w = 68.0_f32;
+
+        let view_open = matches!(
+            &self.block_submenu,
+            Some(BlockToolbarSubmenu::BookmarkView(id)) if id == block_id
+        );
+        let style_open = matches!(
+            &self.block_submenu,
+            Some(BlockToolbarSubmenu::BookmarkStyle(id)) if id == block_id
+        );
+        let more_open = matches!(
+            &self.block_submenu,
+            Some(BlockToolbarSubmenu::BookmarkMore(id)) if id == block_id
+        );
+        let group_widths = [preview_w, link_group_w, view_w, style_w, btn, btn];
+        let inner_w = group_widths.iter().sum::<f32>() + 5.0 * sep_w + 10.0 * group_gap;
+        let width = (inner_w + 2.0 * (TOOLBAR_CHROME_PX + TOOLBAR_CHROME_BORDER))
+            .min(max_w)
+            .round();
+        let height = (TOOLBAR_CHROME_HEIGHT + 2.0 * TOOLBAR_CHROME_BORDER).round();
+        let rect = place_popover(
+            scene.world_to_screen(&block_world),
+            (width, height),
+            vp,
+            Placement::AboveStart,
+            TOOLBAR_CHROME_OFFSET,
+            POPOVER_EDGE_MARGIN,
+        )
+        .rect;
+        self.bookmark_toolbar_rect = Some(rect);
+
+        let mut cursor_x = rect.x + TOOLBAR_CHROME_BORDER + TOOLBAR_CHROME_PX;
+        let btn_y = rect.y + (TOOLBAR_CHROME_HEIGHT - btn) * 0.5;
+        let open_ev = OverlayEvent::BookmarkToolbarAction {
+            block_id: block_id_owned.clone(),
+            action: BookmarkToolbarAction::Open,
+        };
+        let preview_chip = div()
+            .id("bm-tb-open")
+            .flex_none()
+            .w(px(preview_w))
+            .h(px(btn))
+            .px(px(6.0))
+            .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .text_size(px(TYPOGRAPHY.font_sm_px))
+            .text_color(chrome_link_color(palette))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(emit(cx, move |_: &ClickEvent| open_ev.clone()))
+            .snapshot(
+                "overlay.bookmark_toolbar.open",
+                Some("overlay.bookmark_toolbar"),
+            )
+            .snapshot_text(&host)
+            .child(host)
+            .into_any_element();
+        cursor_x += preview_w + group_gap + sep_w + group_gap;
+
+        let mut link_group = Vec::with_capacity(2);
+        for (id, snap, label, glyph, action) in [
+            (
+                "bm-tb-copy-link",
+                ui::snap_id!("overlay.bookmark_toolbar.copy_link"),
+                "Copy link",
+                icon("CopyIcon", TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
+                BookmarkToolbarAction::CopyLink,
+            ),
+            (
+                "bm-tb-edit",
+                ui::snap_id!("overlay.bookmark_toolbar.edit"),
+                "Edit Description",
+                chrome_icon(ChromeIcon::Edit, TOOLBAR_CHROME_ICON, palette.icon),
+                BookmarkToolbarAction::EditDescription,
+            ),
+        ] {
+            link_group.push(toolbar_icon_button(
+                id,
+                snap,
+                "overlay.bookmark_toolbar",
+                label,
+                FlowRect::new(cursor_x, btn_y, btn, btn),
+                false,
+                true,
+                glyph,
+                OverlayEvent::BookmarkToolbarAction {
+                    block_id: block_id_owned.clone(),
+                    action,
+                },
+                palette,
+                cx,
+            ));
+            cursor_x += btn + group_gap;
+        }
+        cursor_x += sep_w + group_gap;
+
+        let view_ink = if view_open {
+            palette.brand
+        } else {
+            palette.text_primary
+        };
+        let toggle_view = OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::BookmarkView(
+            block_id_owned.clone(),
+        ));
+        let view_btn = div()
+            .id("bm-tb-card")
+            .relative()
+            .child(self.toolbar_bounds.measure("bm-tb-card", view_open))
+            .flex_none()
+            .w(px(view_w))
+            .h(px(btn))
+            .px(px(6.0))
+            .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .text_size(px(TYPOGRAPHY.font_xs_px))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(view_ink)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(emit(cx, move |_: &ClickEvent| toggle_view.clone()))
+            .snapshot(
+                "overlay.bookmark_toolbar.card",
+                Some("overlay.bookmark_toolbar"),
+            )
+            .snapshot_focused(view_open)
+            .snapshot_text("Card view")
+            .child("Card view")
+            .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink))
+            .into_any_element();
+        cursor_x += view_w + group_gap + sep_w + group_gap;
+
+        let style_ink = if style_open {
+            palette.brand
+        } else {
+            palette.text_primary
+        };
+        let toggle_style = OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::BookmarkStyle(
+            block_id_owned.clone(),
+        ));
+        let style_btn = div()
+            .id("bm-tb-style")
+            .relative()
+            .child(self.toolbar_bounds.measure("bm-tb-style", style_open))
+            .flex_none()
+            .w(px(style_w))
+            .h(px(btn))
+            .px(px(6.0))
+            .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .text_size(px(TYPOGRAPHY.font_xs_px))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(style_ink)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(emit(cx, move |_: &ClickEvent| toggle_style.clone()))
+            .snapshot(
+                "overlay.bookmark_toolbar.style",
+                Some("overlay.bookmark_toolbar"),
+            )
+            .snapshot_focused(style_open)
+            .snapshot_text("Style")
+            .child("Style")
+            .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, style_ink))
+            .into_any_element();
+        cursor_x += style_w + group_gap + sep_w + group_gap;
+
+        let cap_btn = toolbar_icon_button(
+            "bm-tb-caption",
+            ui::snap_id!("overlay.bookmark_toolbar.caption"),
+            "overlay.bookmark_toolbar",
+            "Caption",
+            FlowRect::new(cursor_x, btn_y, btn, btn),
+            false,
+            true,
+            chrome_icon(ChromeIcon::Caption, TOOLBAR_CHROME_ICON, palette.icon),
+            OverlayEvent::BookmarkToolbarAction {
+                block_id: block_id_owned.clone(),
+                action: BookmarkToolbarAction::Caption,
+            },
+            palette,
+            cx,
+        );
+        cursor_x += btn + group_gap + sep_w + group_gap;
+
+        let more_ink = if more_open {
+            palette.brand
+        } else {
+            palette.icon
+        };
+        let more_btn = self.toolbar_bounds.button(
+            "bm-tb-more",
+            more_open,
+            toolbar_icon_button(
+                "bm-tb-more",
+                ui::snap_id!("overlay.bookmark_toolbar.more"),
+                "overlay.bookmark_toolbar",
+                "More",
+                FlowRect::new(cursor_x, btn_y, btn, btn),
+                more_open,
+                true,
+                chrome_icon(ChromeIcon::MoreVertical, TOOLBAR_CHROME_ICON, more_ink),
+                OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::BookmarkMore(
+                    block_id_owned.clone(),
+                )),
+                palette,
+                cx,
+            ),
+        );
+
+        let root = append_toolbar_groups(
+            toolbar_chrome_container(
+                "bookmark-toolbar",
+                rect,
+                1.0,
+                true,
+                ui::snap_id!("overlay.bookmark_toolbar"),
+                palette,
+            )
+            .child(
+                self.toolbar_bounds
+                    .measure("bookmark", view_open || style_open || more_open),
+            ),
+            vec![
+                vec![preview_chip],
+                link_group,
+                vec![view_btn],
+                vec![style_btn],
+                vec![cap_btn],
+                vec![more_btn],
+            ],
+            palette,
+        );
+        let mut out = vec![root.into_any_element()];
+
+        if view_open {
+            let mut rows = vec![
+                (
+                    "inline",
+                    "Inline view",
+                    false,
+                    Some(BookmarkToolbarAction::ConvertToInline),
+                ),
+                ("card", "Card view", true, None),
+            ];
+            if can_embed {
+                rows.push((
+                    "embed",
+                    "Embed view",
+                    false,
+                    Some(BookmarkToolbarAction::ConvertToEmbed),
+                ));
+            }
+            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
+                + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
+                .round();
+            let menu_placed = place_popover(
+                self.toolbar_bounds.anchor(
+                    "bookmark",
+                    "bm-tb-card",
+                    rect,
+                    TOOLBAR_MENU_MIN_W,
+                    scene.direction,
+                ),
+                (TOOLBAR_MENU_MIN_W, menu_h),
+                vp,
+                Placement::BelowStart,
+                4.0,
+                POPOVER_EDGE_MARGIN,
+            );
+            self.bookmark_submenu_rect = Some(menu_placed.rect);
+            let mut panel = toolbar_dropdown_panel(
+                "bm-view-menu",
+                menu_placed.rect,
+                1.0,
+                true,
+                ui::snap_id!("overlay.bookmark_toolbar.view_menu"),
+                "overlay.bookmark_toolbar",
+                palette,
+            );
+            for (suffix, label, selected, act) in rows {
+                let ev = match act {
+                    Some(action) => OverlayEvent::BookmarkToolbarAction {
+                        block_id: block_id_owned.clone(),
+                        action,
+                    },
+                    None => OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::BookmarkView(
+                        block_id_owned.clone(),
+                    )),
+                };
+                panel = panel.child(toolbar_menu_row(
+                    format!("bm-view-{suffix}"),
+                    ui::snap_id!("overlay.bookmark_toolbar.{suffix}"),
+                    "overlay.bookmark_toolbar.view_menu",
+                    label,
+                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
+                    selected,
+                    MenuActionVariant::Normal,
+                    true,
+                    ev,
+                    palette,
+                    cx,
+                ));
+            }
+            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
+        } else if style_open {
+            let rows = [
+                (
+                    "horizontal",
+                    "Large horizontal",
+                    BookmarkCardStyle::Horizontal,
+                ),
+                ("list", "Small horizontal", BookmarkCardStyle::List),
+            ];
+            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
+                + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
+                .round();
+            let menu_placed = place_popover(
+                self.toolbar_bounds.anchor(
+                    "bookmark",
+                    "bm-tb-style",
+                    rect,
+                    TOOLBAR_MENU_MIN_W,
+                    scene.direction,
+                ),
+                (TOOLBAR_MENU_MIN_W, menu_h),
+                vp,
+                Placement::BelowStart,
+                4.0,
+                POPOVER_EDGE_MARGIN,
+            );
+            self.bookmark_submenu_rect = Some(menu_placed.rect);
+            let mut panel = toolbar_dropdown_panel(
+                "bm-style-menu",
+                menu_placed.rect,
+                1.0,
+                true,
+                ui::snap_id!("overlay.bookmark_toolbar.style_menu"),
+                "overlay.bookmark_toolbar",
+                palette,
+            );
+            for (suffix, label, style) in rows {
+                panel = panel.child(toolbar_menu_row(
+                    format!("bm-style-{suffix}"),
+                    ui::snap_id!("overlay.bookmark_toolbar.style.{suffix}"),
+                    "overlay.bookmark_toolbar.style_menu",
+                    label,
+                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
+                    current_style == style,
+                    MenuActionVariant::Normal,
+                    true,
+                    OverlayEvent::BookmarkToolbarAction {
+                        block_id: block_id_owned.clone(),
+                        action: BookmarkToolbarAction::SetStyle(style),
+                    },
+                    palette,
+                    cx,
+                ));
+            }
+            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
+        } else if more_open {
+            let rows = block_copy_rows(scene);
+            let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
+                + (rows.len() + 1) as f32 * TOOLBAR_MENU_ROW_H
+                + 9.0)
+                .round();
+            let anchor = self.toolbar_bounds.anchor(
+                "bookmark",
+                "bm-tb-more",
+                rect,
+                TOOLBAR_MENU_MIN_W,
+                scene.direction,
+            );
+            let menu_placed = place_popover(
+                anchor,
+                (TOOLBAR_MENU_MIN_W, menu_h),
+                vp,
+                Placement::BelowStart,
+                4.0,
+                POPOVER_EDGE_MARGIN,
+            );
+            self.bookmark_submenu_rect = Some(menu_placed.rect);
+            let mut panel = toolbar_dropdown_panel(
+                "bm-more-menu",
+                menu_placed.rect,
+                1.0,
+                true,
+                ui::snap_id!("overlay.bookmark_toolbar.more_menu"),
+                "overlay.bookmark_toolbar",
+                palette,
+            );
+            for row in rows {
+                let (suffix, label, icon_name) = row.label();
+                let action = match row {
+                    BlockCopyRow::Copy => BookmarkToolbarAction::CopyBlock,
+                    BlockCopyRow::CopyAsMarkdown => BookmarkToolbarAction::CopyAsMarkdown,
+                    BlockCopyRow::CopyLinkToBlock => BookmarkToolbarAction::CopyLinkToBlock,
+                    BlockCopyRow::Duplicate => BookmarkToolbarAction::Duplicate,
+                };
+                panel = panel.child(toolbar_menu_row(
+                    format!("bm-more-{suffix}"),
+                    ui::snap_id!("overlay.bookmark_toolbar.{suffix}"),
+                    "overlay.bookmark_toolbar.more_menu",
+                    label,
+                    icon(icon_name, TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
+                    false,
+                    MenuActionVariant::Normal,
+                    true,
+                    OverlayEvent::BookmarkToolbarAction {
+                        block_id: block_id_owned.clone(),
+                        action,
+                    },
+                    palette,
+                    cx,
+                ));
+            }
+            panel = panel.child(menu_horizontal_separator(palette));
+            panel = panel.child(toolbar_menu_row(
+                "bm-more-delete",
+                ui::snap_id!("overlay.bookmark_toolbar.delete"),
+                "overlay.bookmark_toolbar.more_menu",
+                "Delete",
+                icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
+                false,
+                MenuActionVariant::Destructive,
+                true,
+                OverlayEvent::BookmarkToolbarAction {
+                    block_id: block_id_owned,
+                    action: BookmarkToolbarAction::Delete,
+                },
+                palette,
+                cx,
+            ));
+            out.push(dismiss_submenu_outside(panel, rect, cx).into_any_element());
+        }
+        out
+    }
+}
