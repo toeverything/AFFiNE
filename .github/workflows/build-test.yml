@@ -11,6 +11,8 @@ on:
     paths-ignore:
       - README.md
   pull_request:
+    branches-ignore:
+      - 'darksky/np/ns'
   merge_group:
 
 env:
