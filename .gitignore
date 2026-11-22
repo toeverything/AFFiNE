@@ -50,6 +50,8 @@ testem.log
 tsconfig.tsbuildinfo
 .context
 /*.md
+!/AGENTS.md
+!/CLAUDE.md
 .codex
 .cursor
 
@@ -67,7 +69,8 @@ Thumbs.db
 out/
 storybook-static
 
-test-results
+test-results/
+.artifacts/
 playwright-report
 playwright/.cache
 download
