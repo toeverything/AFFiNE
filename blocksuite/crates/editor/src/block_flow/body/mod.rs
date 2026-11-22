@@ -1,0 +1,544 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    sync::Arc,
+};
+
+use blocksuite_playground_doc::{
+    read::PageSnapshot,
+    schema::{ListType, ParagraphType},
+};
+use ui::{point, px};
+
+use crate::rich_text::{CaretPosition, LaidOutRichParagraph, WrapAffinity};
+use crate::theme::PlaygroundTheme;
+
+mod paint;
+
+pub use paint::paint_chevron;
+pub(super) use paint::patch_inline_latex_draft;
+
+use super::{
+    BlockPaint, CAPTION_GAP, CaptionSlot, CodeScroll, EditorTypography, FlowRect, ImageSlot,
+    InlineLayout, PdfPreviewPage, Prim, paint_quad,
+};
+
+/// What a laid-out block is, for tests and snapshot consumers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowKind {
+    Title,
+    Paragraph(ParagraphType),
+    List(ListType),
+    Divider,
+    Code,
+    Image,
+    Bookmark,
+    Latex,
+    Callout,
+    Table,
+    Attachment,
+    EmbedLinkedDoc,
+    EmbedSyncedDoc,
+    SurfaceRef,
+    ExternalEmbed,
+    Database,
+    Unknown,
+}
+
+/// Four-state interaction contract for external embed cards (`showOverlay` pointer shield).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EmbedCardState {
+    /// Unselected GPU card with pointer shield; scrolling over it never swallows gestures.
+    #[default]
+    Idle,
+    /// Selected card showing brand outline and interactive activation affordance.
+    Selected,
+    /// Interactive embed view active (Web mounts sandboxed iframe in `#embed-layer`).
+    Active,
+    /// Temporarily shielded because an overlay/drawer/popover is open above the page.
+    Shielded,
+}
+
+/// Laid-out text of a block: rich paragraph text or a plain single-style label.
+#[derive(Clone)]
+pub enum FlowTextLayout {
+    Rich(Arc<LaidOutRichParagraph>),
+    Plain(Rc<InlineLayout>),
+}
+
+impl FlowTextLayout {
+    pub fn line_height(&self) -> f32 {
+        match self {
+            Self::Rich(layout) => f32::from(layout.line_height()),
+            Self::Plain(layout) => layout.line_height,
+        }
+    }
+
+    pub fn line_count(&self) -> usize {
+        match self {
+            Self::Rich(layout) => layout.lines().len(),
+            Self::Plain(layout) => layout.line_count,
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        self.line_count() as f32 * self.line_height()
+    }
+
+    pub fn decorations(&self) -> &[crate::rich_text::InlineDecoration] {
+        match self {
+            Self::Rich(layout) => layout.inline_decorations(),
+            Self::Plain(_) => &[],
+        }
+    }
+
+    /// Effective inherited horizontal alignment used when laying out this block's text.
+    pub fn block_align(&self) -> blocksuite_playground_doc::read::TextAlign {
+        match self {
+            Self::Rich(layout) => layout.block_align(),
+            Self::Plain(layout) => layout.align.to_block_align(),
+        }
+    }
+
+    /// Width of the widest line.
+    pub fn content_width(&self) -> f32 {
+        match self {
+            Self::Rich(layout) => f32::from(layout.size().width),
+            Self::Plain(layout) => layout.content_width(),
+        }
+    }
+
+    /// Natural unshifted max line width (excluding center/right/RTL alignment offsets).
+    pub fn natural_width(&self) -> f32 {
+        match self {
+            Self::Rich(layout) => layout
+                .lines()
+                .iter()
+                .map(|l| f32::from(l.width))
+                .fold(0.0_f32, f32::max),
+            Self::Plain(layout) => layout.content_width(),
+        }
+    }
+
+    /// Position of a UTF-16 source offset as `(x, line)`.
+    pub fn caret(&self, source_offset: usize) -> (f32, usize) {
+        match self {
+            Self::Rich(layout) => {
+                let (line, x) = layout.caret_line_and_x(CaretPosition {
+                    utf16_offset: source_offset as u64,
+                    affinity: WrapAffinity::Downstream,
+                });
+                (f32::from(x), line)
+            }
+            Self::Plain(layout) => layout.caret(source_offset),
+        }
+    }
+
+    /// Per-line `(line, x0, x1)` spans covering the UTF-16 source range `start..end`.
+    pub fn selection_spans(&self, start: usize, end: usize) -> Vec<(usize, f32, f32)> {
+        match self {
+            Self::Rich(layout) => {
+                let line_height = f32::from(layout.line_height());
+                layout
+                    .selection_rects(start as u64, end as u64)
+                    .into_iter()
+                    .map(|rect| {
+                        let x0 = f32::from(rect.origin.x);
+                        (
+                            (f32::from(rect.origin.y) / line_height).round() as usize,
+                            x0,
+                            x0 + f32::from(rect.size.width),
+                        )
+                    })
+                    .collect()
+            }
+            Self::Plain(layout) => layout.selection_spans(start, end),
+        }
+    }
+
+    pub(super) fn prim(&self, x: f32, y: f32) -> Prim {
+        match self {
+            Self::Rich(layout) => Prim::Rich {
+                x,
+                y,
+                layout: layout.clone(),
+                clip: None,
+            },
+            Self::Plain(layout) => Prim::Text {
+                x,
+                y,
+                layout: layout.clone(),
+                clip: None,
+            },
+        }
+    }
+}
+
+/// Primary text of a block, kept for caret and selection geometry.
+#[derive(Clone)]
+pub struct FlowText {
+    pub x: f32,
+    pub y: f32,
+    pub layout: FlowTextLayout,
+    /// UTF-16 length of the block's plain text: where a selection that leaves the block ends.
+    pub plain_utf16_len: usize,
+}
+
+/// Interactive Prev/Next/CenterPeek hit targets and geometry of an embedded PDF attachment block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachmentPdfControls {
+    pub canvas: FlowRect,
+    pub page_rect: FlowRect,
+    pub prev: FlowRect,
+    pub next: FlowRect,
+    pub peek: FlowRect,
+    pub page_index: usize,
+    pub page_count: usize,
+}
+
+/// Interactive hit target and laid-out rich text geometry of one `affine:table` cell,
+/// relative to the table block.
+#[derive(Clone)]
+pub struct TableCellHit {
+    pub row_id: String,
+    pub column_id: String,
+    pub rect: FlowRect,
+    pub text_origin: (f32, f32),
+    pub text: FlowTextLayout,
+}
+
+impl TableCellHit {
+    /// Hit-test table-block-local `(x, y)` against this cell's laid-out text.
+    pub fn hit_text(&self, local_x: f32, local_y: f32, plain: &str) -> CaretPosition {
+        let x = local_x - self.text_origin.0;
+        let y = local_y - self.text_origin.1;
+        match &self.text {
+            FlowTextLayout::Rich(rich) => rich.hit_test(point(px(x), px(y))),
+            FlowTextLayout::Plain(p) => {
+                let line = ((y / p.line_height).floor().max(0.0) as usize)
+                    .min(p.line_count.saturating_sub(1));
+                let index = crate::rich_text::TextBiIndex::new(plain);
+                let mut offset = 0;
+                let mut best = (usize::MAX, f32::MAX, 0);
+                loop {
+                    let (at, row) = p.caret(offset as usize);
+                    let distance = (line.abs_diff(row), (at - x).abs(), offset);
+                    if distance < best {
+                        best = distance;
+                    }
+                    if offset == index.utf16_len() {
+                        break;
+                    }
+                    offset = index.next_grapheme_utf16(offset);
+                }
+                CaretPosition {
+                    utf16_offset: best.2,
+                    affinity: WrapAffinity::Downstream,
+                }
+            }
+        }
+    }
+}
+
+/// Position-independent layout of one block: size, margins and paint primitives.
+#[derive(Clone)]
+pub struct BlockBody {
+    pub kind: FlowKind,
+    pub width: f32,
+    pub height: f32,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
+    /// Plain text recorded on the block's element snapshot.
+    pub plain: String,
+    pub text: Option<FlowText>,
+    /// Box of the list prefix (bullet, number, checkbox or toggle), if the block has one.
+    pub prefix: Option<FlowRect>,
+    /// Horizontal scroll range of an unwrapped code block whose lines overflow.
+    pub code_scroll: Option<CodeScroll>,
+    /// Pagination buttons of an embedded PDF attachment block, if active.
+    pub pdf_controls: Option<AttachmentPdfControls>,
+    /// Cell hit boxes of an `affine:table` block.
+    pub table_cells: Vec<TableCellHit>,
+    /// Laid-out caption slot of a captioned block, when non-empty or actively edited.
+    pub caption_slot: Option<CaptionSlot>,
+    pub(super) prims: Vec<Prim>,
+}
+
+impl BlockBody {
+    /// Read the text and checkbox state of a database cell from its paint primitives.
+    pub fn database_cell_accessibility(
+        &self,
+        cell: &crate::database::DatabaseTableCell<'_>,
+    ) -> (String, Option<bool>) {
+        let mut text = String::new();
+        let mut checked = None;
+        for prim in self
+            .prims
+            .get(cell.primitives.clone())
+            .into_iter()
+            .flatten()
+        {
+            match prim {
+                Prim::Text { layout, .. } => {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    for piece in &layout.pieces {
+                        text.push_str(piece.shaped.text.as_ref());
+                    }
+                }
+                Prim::Rich { layout, .. } => layout.append_accessibility_text(&mut text),
+                Prim::Icon { icon, .. }
+                    if icon.svg_str() == ui_tokens::icons::CHECKBOX_CHECKED_SOLID.svg =>
+                {
+                    checked = Some(true)
+                }
+                Prim::Icon { icon, .. }
+                    if icon.svg_str() == ui_tokens::icons::CHECKBOX_UNCHECKED.svg =>
+                {
+                    checked = Some(false)
+                }
+                _ => {}
+            }
+        }
+        (text, checked)
+    }
+}
+
+/// The snapshot ID of a laid-out block.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockSnapshotId<'a> {
+    block_id: &'a str,
+    is_title: bool,
+}
+
+impl core::fmt::Display for BlockSnapshotId<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.is_title {
+            f.write_str("page.title_block")
+        } else {
+            write!(f, "page.block.{}", self.block_id)
+        }
+    }
+}
+
+/// A block placed in world space.
+#[derive(Clone)]
+pub struct FlowBlock {
+    pub block_id: String,
+    pub is_title_block: bool,
+    pub x: f32,
+    pub y: f32,
+    /// Whether this block renders a hover/collapsed chevron in the inline-start gutter.
+    pub has_gutter_chevron: bool,
+    pub body: Rc<BlockBody>,
+}
+
+impl FlowBlock {
+    pub fn snapshot_id(&self) -> BlockSnapshotId<'_> {
+        BlockSnapshotId {
+            block_id: &self.block_id,
+            is_title: self.is_title_block,
+        }
+    }
+
+    pub fn editable(&self) -> bool {
+        matches!(
+            self.body.kind,
+            FlowKind::Title | FlowKind::Paragraph(_) | FlowKind::List(_) | FlowKind::Code
+        )
+    }
+
+    pub fn caret_rect(&self, caret: CaretPosition) -> Option<FlowRect> {
+        let text = self.body.text.as_ref()?;
+        let height = text.layout.line_height();
+        let (x, line) = match &text.layout {
+            FlowTextLayout::Rich(rich) => {
+                let (line, x) = rich.caret_line_and_x(caret);
+                (f32::from(x), line)
+            }
+            FlowTextLayout::Plain(plain) => plain.caret(caret.utf16_offset as usize),
+        };
+        Some(FlowRect::new(
+            self.x + text.x + x,
+            self.y + text.y + line as f32 * height,
+            1.0,
+            height,
+        ))
+    }
+
+    pub fn hit_text(&self, x: f32, y: f32) -> Option<CaretPosition> {
+        let text = self.body.text.as_ref()?;
+        let x = x - self.x - text.x;
+        let y = y - self.y - text.y;
+        Some(match &text.layout {
+            FlowTextLayout::Rich(rich) => rich.hit_test(point(px(x), px(y))),
+            FlowTextLayout::Plain(plain) => {
+                let line =
+                    ((y / plain.line_height).floor().max(0.0) as usize).min(plain.line_count - 1);
+                let index = crate::rich_text::TextBiIndex::new(&self.body.plain);
+                let mut offset = 0;
+                let mut best = (usize::MAX, f32::MAX, 0);
+                loop {
+                    let (at, row) = plain.caret(offset as usize);
+                    let distance = (line.abs_diff(row), (at - x).abs(), offset);
+                    if distance < best {
+                        best = distance;
+                    }
+                    if offset == index.utf16_len() {
+                        break;
+                    }
+                    offset = index.next_grapheme_utf16(offset);
+                }
+                CaretPosition {
+                    utf16_offset: best.2,
+                    affinity: WrapAffinity::Downstream,
+                }
+            }
+        })
+    }
+
+    pub fn rect(&self) -> FlowRect {
+        FlowRect::new(self.x, self.y, self.body.width, self.body.height)
+    }
+}
+
+/// Transient committed draft of an open equation editor, used for live zero-writeback preview.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EquationDraft {
+    Block {
+        block_id: String,
+        latex: String,
+    },
+    Inline {
+        block_id: String,
+        utf16_offset: u64,
+        latex: String,
+    },
+}
+
+pub use crate::capabilities::FormFactor;
+
+impl FlowInput<'_> {
+    pub(super) fn font_family(&self) -> ui::SharedString {
+        self.typography
+            .as_ref()
+            .map_or_else(|| crate::theme::FONT_SANS.into(), EditorTypography::family)
+    }
+}
+
+/// Everything the layout pass reads besides the window's text system.
+pub struct FlowInput<'a> {
+    /// Page text settings. Canvas flows retain their fixed world-space metrics.
+    pub typography: Option<EditorTypography>,
+    pub snapshot: &'a PageSnapshot,
+    /// Width of the page column, the world-space width of the flow.
+    pub width: f32,
+    pub theme: PlaygroundTheme,
+    /// Titles of the workspace pages by id, for linked-page references.
+    pub page_titles: &'a BTreeMap<String, String>,
+    /// Image blobs by `sourceId`; a missing entry is still loading.
+    pub images: &'a HashMap<String, ImageSlot>,
+    /// Rasterized PDF attachment previews keyed by block id or `sourceId`.
+    pub pdf_previews: Option<&'a HashMap<String, PdfPreviewPage>>,
+    /// Host document directory providing read-only summaries and snapshots for embedded docs.
+    pub doc_directory: Option<&'a dyn crate::directory::WorkspaceDocDirectory>,
+    /// Transient committed draft from an open equation editor (zero CRDT writeback).
+    pub equation_draft: Option<&'a EquationDraft>,
+    /// Bumped whenever `page_titles` or `pdf_previews` change.
+    pub env_rev: u64,
+    /// Explicit layout direction supplied by the host shell.
+    pub direction: ui::Direction,
+    /// Language of the editor texts, supplied by the host shell. A change must also change
+    /// `env_rev`, so that cached bodies take the new texts.
+    pub locale: ui_i18n::Locale,
+    /// Explicit device form factor supplied by the host shell.
+    pub form_factor: FormFactor,
+    /// Optional host override for code block line numbers when a block has no explicit
+    /// `prop:lineNumber` set (`None` falls back to [`super::code_line_number_default`]).
+    pub default_code_line_numbers: Option<bool>,
+    /// Fallback local timezone offset in minutes east of UTC (e.g. `+480` for UTC+8, `-300` for EST).
+    pub utc_offset_minutes: i32,
+    /// Optional per-timestamp timezone offset resolver (`utc_ms -> offset_minutes_east`) so historical
+    /// document timestamps honor DST rules at the instant of update without wall-clock I/O.
+    pub utc_offset_at: Option<&'a dyn Fn(i64) -> i32>,
+}
+
+impl FlowInput<'_> {
+    pub fn utc_offset_for(&self, utc_ms: i64) -> i32 {
+        self.utc_offset_at
+            .map_or(self.utc_offset_minutes, |f| f(utc_ms))
+    }
+
+    /// The logical start alignment of [`FlowInput::direction`], which blocks without their own
+    /// `prop:textAlign` inherit.
+    pub(super) fn start_align(&self) -> blocksuite_playground_doc::read::TextAlign {
+        use blocksuite_playground_doc::read::TextAlign;
+        match self.direction {
+            ui::Direction::Ltr => TextAlign::Left,
+            ui::Direction::Rtl => TextAlign::Right,
+        }
+    }
+}
+
+/// Counters of the latest [`super::BlockFlow::layout`] pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlowStats {
+    /// Blocks whose body was laid out from scratch.
+    pub laid_out: usize,
+    /// Blocks whose unchanged body was reused from the previous pass.
+    pub reused: usize,
+}
+
+/// Result of a layout pass: blocks in document order, in world space.
+pub struct FlowLayout {
+    pub blocks: Vec<FlowBlock>,
+    pub width: f32,
+    pub height: f32,
+    pub direction: ui::Direction,
+    pub stats: FlowStats,
+}
+
+impl FlowLayout {
+    /// Hit-test document coordinates against the editable text, including margins
+    /// between blocks while dragging. Ties go to the earlier block.
+    pub fn hit_document(&self, x: f32, y: f32) -> Option<(String, CaretPosition)> {
+        let block = self.blocks.iter().filter(|b| b.editable()).min_by(|a, b| {
+            let distance =
+                |block: &FlowBlock| (block.y - y).max(y - block.rect().bottom()).max(0.0);
+            distance(a).total_cmp(&distance(b))
+        })?;
+        Some((block.block_id.clone(), block.hit_text(x, y)?))
+    }
+
+    pub fn block(&self, block_id: &str) -> Option<&FlowBlock> {
+        self.blocks.iter().find(|block| block.block_id == block_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::schema::ParagraphType;
+
+    use super::{BlockBody, FlowKind};
+
+    impl BlockBody {
+        pub(crate) fn test_paragraph(width: f32, height: f32) -> Self {
+            Self {
+                kind: FlowKind::Paragraph(ParagraphType::Text),
+                width,
+                height,
+                margin_top: 0.0,
+                margin_bottom: 0.0,
+                plain: String::new(),
+                text: None,
+                prefix: None,
+                code_scroll: None,
+                pdf_controls: None,
+                table_cells: Vec::new(),
+                caption_slot: None,
+                prims: Vec::new(),
+            }
+        }
+    }
+}

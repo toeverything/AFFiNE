@@ -1,0 +1,1032 @@
+mod fingerprint;
+mod title;
+
+pub(super) use fingerprint::{
+    CachedSpatialBlock, ResolvedSurfaceCache, SurfaceRefBoundsEntry, SurfaceRefOwnerEntry,
+    SurfaceRefPassCache, SurfaceRefPassScope,
+};
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
+
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, RichText, TextAlign as BlockAlign};
+use ui::{Hsla, Window};
+
+use crate::theme::Palette;
+
+use super::rich_blocks::FlowEnvironment;
+use super::*;
+
+/// Optional container-level text style inherited by child blocks (used by `affine:edgeless-text`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContainerTextStyle {
+    pub font_family: Option<String>,
+    pub font_weight: Option<f32>,
+    pub italic: bool,
+    pub default_align: Option<BlockAlign>,
+}
+
+/// World-space page layout with per-block reuse across passes.
+#[derive(Default)]
+pub struct BlockFlow {
+    pub(super) bodies: HashMap<String, (u64, Rc<BlockBody>)>,
+    bodies_scratch: HashMap<String, (u64, Rc<BlockBody>)>,
+    database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
+    database_accessibility: HashMap<String, crate::database::DatabaseAccessibility>,
+    database_authoring_hits: HashMap<String, Vec<crate::database::DatabaseAuthoringHit>>,
+    database_popover_anchors: HashMap<String, crate::database::DatabasePopoverAnchor>,
+    database_active_cells: HashMap<String, crate::database::DatabaseActiveCellLayout>,
+    database_overflow_tabs: HashMap<String, Vec<usize>>,
+    database_view_tabs_max_scroll: HashMap<String, (f32, f32)>,
+    pub database_state: crate::database::DatabaseFlowState,
+    /// `affine:code` block ids currently toggled into visual preview mode (zero CRDT writeback).
+    pub code_preview_blocks: BTreeSet<String>,
+    /// Non-heading `Paragraph`/`Quote` block ids collapsed strictly in local view state
+    /// (zero CRDT `prop:collapsed` writeback; cleared when switching documents).
+    pub local_collapsed: BTreeSet<String>,
+    /// Collapsed `List` and heading block ids shown open in local view state only
+    /// (zero CRDT `prop:collapsed` writeback), so a jump can show a block below them.
+    pub local_expanded: BTreeSet<String>,
+    /// Currently focused editable `affine:table` block id, if any (`None` when unfocused/readonly).
+    pub focused_table_block: Option<String>,
+    /// Transient four-state interaction map for external embed cards (`showOverlay` shield).
+    pub embed_states: HashMap<String, EmbedCardState>,
+    /// True whenever a modal/popover/drawer/panel is open above the page (`embed.no_overlay_punchthrough`).
+    pub embeds_shielded: bool,
+    /// Optional container-level default text color override (used by `affine:edgeless-text`).
+    pub text_color_override: Option<Hsla>,
+    /// Optional container-level typography and alignment override (used by `affine:edgeless-text`).
+    pub container_text_style: ContainerTextStyle,
+    /// Transient `(block_id, width, height)` preview during an interactive Page `affine:image` resize drag.
+    pub image_resize_preview: Option<(String, f32, f32)>,
+    /// Transient in-place caption editing state so only the active captioned block re-lays out.
+    pub caption_draft: Option<CaptionDraft>,
+    /// Host memo of [`snapshot_has_math`] keyed by `(page id, document revision)`.
+    pub has_math_cache: Option<(Option<String>, u64, bool)>,
+}
+
+pub(super) struct FlowPass<'a> {
+    pub(super) dirty: Option<&'a BTreeSet<String>>,
+    pub(super) input: &'a FlowInput<'a>,
+    pub(super) palette: Palette,
+    pub(super) window: &'a Window,
+    pub(super) direction: ui::Direction,
+    // Incremental passes update this map in place. Full passes move live entries into next.
+    pub(super) previous: HashMap<String, (u64, Rc<BlockBody>)>,
+    pub(super) next: HashMap<String, (u64, Rc<BlockBody>)>,
+    pub(super) database_state: &'a crate::database::DatabaseFlowState,
+    pub(super) database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
+    pub(super) database_accessibility: HashMap<String, crate::database::DatabaseAccessibility>,
+    pub(super) database_authoring_hits: HashMap<String, Vec<crate::database::DatabaseAuthoringHit>>,
+    pub(super) database_popover_anchors: HashMap<String, crate::database::DatabasePopoverAnchor>,
+    pub(super) database_active_cells: HashMap<String, crate::database::DatabaseActiveCellLayout>,
+    pub(super) database_overflow_tabs: HashMap<String, Vec<usize>>,
+    pub(super) database_view_tabs_max_scroll: HashMap<String, (f32, f32)>,
+    pub(super) code_preview_blocks: &'a BTreeSet<String>,
+    pub(super) local_collapsed: &'a BTreeSet<String>,
+    pub(super) local_expanded: &'a BTreeSet<String>,
+    pub(super) focused_table_block: Option<&'a str>,
+    pub(super) embed_states: &'a HashMap<String, EmbedCardState>,
+    pub(super) embeds_shielded: bool,
+    pub(super) text_color_override: Option<Hsla>,
+    pub(super) container_text_style: &'a ContainerTextStyle,
+    pub(super) image_resize_preview: Option<(&'a str, f32, f32)>,
+    pub(super) caption_draft: Option<&'a CaptionDraft>,
+    pub(super) blocks: Vec<FlowBlock>,
+    pub(super) stats: FlowStats,
+    pub(super) y: f32,
+    /// Bottom margin of the previous sibling, `None` at the start of a flow root.
+    pub(super) pending_margin: Option<f32>,
+    pub(super) embed_depth: usize,
+    pub(super) visited_embeds: BTreeSet<String>,
+}
+
+impl BlockFlow {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The accessibility geometry of the cached database body.
+    pub fn database_accessibility(
+        &self,
+        block_id: &str,
+    ) -> Option<&crate::database::DatabaseAccessibility> {
+        self.database_accessibility.get(block_id)
+    }
+
+    /// Clickable regions recorded for `block_id` during the latest layout pass.
+    pub fn database_hits(&self, block_id: &str) -> &[crate::database::DatabaseHitTarget] {
+        self.database_hits.get(block_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Desktop authoring hit targets recorded for `block_id` during the latest layout pass.
+    pub fn database_authoring_hits(
+        &self,
+        block_id: &str,
+    ) -> &[crate::database::DatabaseAuthoringHit] {
+        self.database_authoring_hits
+            .get(block_id)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Block-local popover trigger anchor recorded for `block_id` during the latest layout pass.
+    pub fn database_popover_anchor(
+        &self,
+        block_id: &str,
+    ) -> Option<crate::database::DatabasePopoverAnchor> {
+        self.database_popover_anchors.get(block_id).cloned()
+    }
+
+    /// Block-local `(rect, scrolls_x)` of the active inline-edited cell for `block_id`.
+    pub fn database_active_cell_rect(&self, block_id: &str) -> Option<(FlowRect, bool)> {
+        self.database_active_cells
+            .get(block_id)
+            .map(|c| (c.rect, c.scrolls_x))
+    }
+
+    /// Laid-out rich-text geometry (`TableCellHit`) of the active `LiveRichCell` for `block_id`.
+    pub fn database_active_cell_rich(&self, block_id: &str) -> Option<&super::body::TableCellHit> {
+        self.database_active_cells
+            .get(block_id)
+            .and_then(|c| c.rich_hit.as_ref())
+    }
+
+    /// Overflow view indices computed for `block_id`'s desktop `"N More"` view menu.
+    pub fn database_overflow_tabs(&self, block_id: &str) -> &[usize] {
+        self.database_overflow_tabs
+            .get(block_id)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Measured `(scroll_px, max_scroll_px)` of `block_id`'s touch view-tab strip.
+    pub fn database_view_tabs_metrics(&self, block_id: &str) -> (f32, f32) {
+        self.database_view_tabs_max_scroll
+            .get(block_id)
+            .copied()
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// Measured horizontal overflow (logical px, `0.0` when not overflowing) of `block_id`'s
+    /// touch view-tab strip from the latest layout pass.
+    pub fn database_view_tabs_max_scroll(&self, block_id: &str) -> f32 {
+        self.database_view_tabs_metrics(block_id).1
+    }
+
+    /// Lay the snapshot out in world space, reusing the body of every block whose content,
+    /// width and theme did not change since the previous pass.
+    pub fn layout(&mut self, input: &FlowInput<'_>, window: &Window) -> FlowLayout {
+        self.layout_changed(input, window, None)
+    }
+
+    fn run_pass(
+        &mut self,
+        input: &FlowInput<'_>,
+        window: &Window,
+        dirty: Option<&BTreeSet<String>>,
+        embed_depth: usize,
+        visited_embeds: BTreeSet<String>,
+        run: impl FnOnce(&mut FlowPass<'_>, u64),
+    ) -> FlowLayout {
+        let previous = std::mem::take(&mut self.bodies);
+        let expected_blocks = previous.len();
+        let mut pass = FlowPass {
+            dirty,
+            input,
+            palette: input.theme.palette(),
+            window,
+            direction: input.direction,
+            previous,
+            next: if dirty.is_none() {
+                let mut scratch = std::mem::take(&mut self.bodies_scratch);
+                scratch.reserve(expected_blocks);
+                scratch
+            } else {
+                HashMap::new()
+            },
+            database_state: &self.database_state,
+            database_hits: std::mem::take(&mut self.database_hits),
+            database_accessibility: std::mem::take(&mut self.database_accessibility),
+            database_authoring_hits: std::mem::take(&mut self.database_authoring_hits),
+            database_popover_anchors: std::mem::take(&mut self.database_popover_anchors),
+            database_active_cells: std::mem::take(&mut self.database_active_cells),
+            database_overflow_tabs: std::mem::take(&mut self.database_overflow_tabs),
+            database_view_tabs_max_scroll: std::mem::take(&mut self.database_view_tabs_max_scroll),
+            code_preview_blocks: &self.code_preview_blocks,
+            local_collapsed: &self.local_collapsed,
+            local_expanded: &self.local_expanded,
+            focused_table_block: self.focused_table_block.as_deref(),
+            embed_states: &self.embed_states,
+            embeds_shielded: self.embeds_shielded,
+            text_color_override: self.text_color_override,
+            container_text_style: &self.container_text_style,
+            image_resize_preview: self
+                .image_resize_preview
+                .as_ref()
+                .map(|(id, w, h)| (id.as_str(), *w, *h)),
+            caption_draft: self.caption_draft.as_ref(),
+            blocks: Vec::with_capacity(expected_blocks),
+            stats: FlowStats::default(),
+            y: 0.0,
+            pending_margin: None,
+            embed_depth,
+            visited_embeds,
+        };
+        let _surface_ref_scope = SurfaceRefPassScope::enter();
+        let env_fp = pass.env_fingerprint_hash();
+        run(&mut pass, env_fp);
+        debug_assert!(pass.blocks.windows(2).all(|w| w[0].y <= w[1].y));
+        if dirty.is_some() {
+            self.bodies = pass.previous;
+        } else {
+            self.bodies = pass.next;
+            pass.previous.clear();
+            self.bodies_scratch = pass.previous;
+        }
+        self.database_hits = pass.database_hits;
+        self.database_accessibility = pass.database_accessibility;
+        self.database_accessibility
+            .retain(|id, _| self.bodies.contains_key(id));
+        self.database_authoring_hits = pass.database_authoring_hits;
+        self.database_popover_anchors = pass.database_popover_anchors;
+        self.database_active_cells = pass.database_active_cells;
+        self.database_overflow_tabs = pass.database_overflow_tabs;
+        self.database_view_tabs_max_scroll = pass.database_view_tabs_max_scroll;
+        FlowLayout {
+            blocks: pass.blocks,
+            width: input.width,
+            height: pass.y,
+            direction: pass.direction,
+            stats: pass.stats,
+        }
+    }
+
+    /// The caller may identify text-only changes since the last pass when the environment
+    /// and topology are identical. All other passes fingerprint each block normally.
+    pub fn layout_changed(
+        &mut self,
+        input: &FlowInput<'_>,
+        window: &Window,
+        dirty: Option<&BTreeSet<String>>,
+    ) -> FlowLayout {
+        self.layout_with_title_slot(input, window, dirty, None, true)
+    }
+
+    /// Lay out a page with an optional host title. The title slot takes space but does not
+    /// add an editable block to the flow.
+    pub fn layout_with_title_slot(
+        &mut self,
+        input: &FlowInput<'_>,
+        window: &Window,
+        dirty: Option<&BTreeSet<String>>,
+        title_height: Option<f32>,
+        calendar_can_add: bool,
+    ) -> FlowLayout {
+        if dirty.is_none() {
+            self.prune_local_expanded(input.snapshot);
+        }
+        let default_align = self
+            .container_text_style
+            .default_align
+            .unwrap_or_else(|| input.start_align());
+        let phone_calendar_can_add = calendar_can_add && input.form_factor == FormFactor::Phone;
+        self.run_pass(input, window, dirty, 0, BTreeSet::new(), |pass, env_fp| {
+            let env = FlowEnvironment::new(env_fp, phone_calendar_can_add);
+            let Some(root) = &input.snapshot.root else {
+                return;
+            };
+            if let Some(height) = title_height {
+                pass.y = TITLE_SPEC.margin_top + height + TITLE_SPEC.margin_bottom;
+            } else {
+                pass.push_title(root, TITLE_SPEC.margin_top, TITLE_SPEC.margin_bottom);
+            }
+            for child in &root.children {
+                if child.is_edgeless_only() {
+                    continue;
+                }
+                // Each note is its own flow root: margins never collapse across notes.
+                pass.pending_margin = None;
+                match &child.content {
+                    BlockContent::Note { hidden: true, .. } => continue,
+                    BlockContent::Note { .. } => {
+                        pass.flow(&child.children, 0.0, input.width, 0, default_align, env)
+                    }
+                    _ => pass.flow(
+                        std::slice::from_ref(child),
+                        0.0,
+                        input.width,
+                        0,
+                        default_align,
+                        env,
+                    ),
+                }
+                pass.y += pass.pending_margin.take().unwrap_or(0.0);
+            }
+            pass.y += BOTTOM_PADDING;
+        })
+    }
+
+    /// Lay an arbitrary slice of block nodes out in local coordinates (no page title or bottom
+    /// padding), reusing cached block bodies across passes.
+    pub fn layout_nodes(
+        &mut self,
+        nodes: &[BlockNode],
+        input: &FlowInput<'_>,
+        window: &Window,
+    ) -> FlowLayout {
+        self.layout_scoped_nodes(nodes, input, window, 0, BTreeSet::new(), None)
+    }
+
+    /// Lay out the document title and children of the primary Page Note in one flow.
+    pub fn layout_page_note(
+        &mut self,
+        nodes: &[BlockNode],
+        input: &FlowInput<'_>,
+        window: &Window,
+    ) -> FlowLayout {
+        let root = input.snapshot.root.as_ref();
+        self.layout_scoped_nodes(nodes, input, window, 0, BTreeSet::new(), root)
+    }
+
+    pub(super) fn layout_nodes_nested(
+        &mut self,
+        nodes: &[BlockNode],
+        input: &FlowInput<'_>,
+        window: &Window,
+        embed_depth: usize,
+        visited_embeds: BTreeSet<String>,
+    ) -> FlowLayout {
+        self.layout_scoped_nodes(nodes, input, window, embed_depth, visited_embeds, None)
+    }
+
+    fn layout_scoped_nodes(
+        &mut self,
+        nodes: &[BlockNode],
+        input: &FlowInput<'_>,
+        window: &Window,
+        embed_depth: usize,
+        visited_embeds: BTreeSet<String>,
+        page_note_root: Option<&BlockNode>,
+    ) -> FlowLayout {
+        let default_align = self
+            .container_text_style
+            .default_align
+            .unwrap_or_else(|| input.start_align());
+        self.run_pass(
+            input,
+            window,
+            None,
+            embed_depth,
+            visited_embeds,
+            |pass, env_fp| {
+                if let Some(root) = page_note_root {
+                    const TITLE_PADDING: f32 = 26.0;
+                    pass.push_title(root, TITLE_PADDING, TITLE_PADDING);
+                }
+                let env = FlowEnvironment::new(env_fp, false);
+                pass.flow(nodes, 0.0, input.width, 0, default_align, env);
+                pass.y += pass.pending_margin.take().unwrap_or(0.0);
+            },
+        )
+    }
+}
+
+impl<'a> FlowPass<'a> {
+    pub(super) fn reuse_clean_body(&mut self, key: &str) -> Option<Rc<BlockBody>> {
+        if !self.dirty.is_some_and(|ids| !ids.contains(key)) {
+            return None;
+        }
+        let (_, body) = self.previous.get(key)?;
+        self.stats.reused += 1;
+        Some(body.clone())
+    }
+
+    pub(super) fn body_with_hash(
+        &mut self,
+        key: &str,
+        fingerprint: u64,
+        build: impl FnOnce(&mut Self) -> BlockBody,
+    ) -> Rc<BlockBody> {
+        if self.dirty.is_some() {
+            if let Some((prev_fp, prev_body)) = self.previous.get(key)
+                && *prev_fp == fingerprint
+            {
+                self.stats.reused += 1;
+                return prev_body.clone();
+            }
+            self.stats.laid_out += 1;
+            let body = Rc::new(build(self));
+            if let Some(slot) = self.previous.get_mut(key) {
+                *slot = (fingerprint, body.clone());
+            } else {
+                self.previous
+                    .insert(key.to_string(), (fingerprint, body.clone()));
+            }
+            return body;
+        }
+
+        let owned_key =
+            if let Some((owned_key, (prev_fp, prev_body))) = self.previous.remove_entry(key) {
+                if prev_fp == fingerprint {
+                    self.stats.reused += 1;
+                    self.next
+                        .insert(owned_key, (fingerprint, prev_body.clone()));
+                    return prev_body;
+                }
+                owned_key
+            } else if let Some((prev_fp, prev_body)) = self.next.get(key)
+                && *prev_fp == fingerprint
+            {
+                self.stats.reused += 1;
+                return prev_body.clone();
+            } else {
+                key.to_string()
+            };
+        self.stats.laid_out += 1;
+        let body = Rc::new(build(self));
+        self.next.insert(owned_key, (fingerprint, body.clone()));
+        body
+    }
+
+    /// Place `nodes` as siblings at horizontal offset `x` within `max_right`, collapsing
+    /// vertical margins. `inherited_align` is the text alignment of the nearest ancestor
+    /// that sets one.
+    fn flow(
+        &mut self,
+        nodes: &[BlockNode],
+        x: f32,
+        max_right: f32,
+        list_depth: usize,
+        inherited_align: BlockAlign,
+        env: FlowEnvironment,
+    ) {
+        let mut collapsed_heading: Option<u8> = None;
+        for (idx, node) in nodes.iter().enumerate() {
+            if let Some(level) = collapsed_heading {
+                match node.heading_level() {
+                    Some(next) if next <= level => collapsed_heading = None,
+                    _ => continue,
+                }
+            }
+            if node.is_edgeless_only() {
+                continue;
+            }
+
+            let width = (max_right - x).max(0.0);
+            let block_x = match self.direction {
+                ui::Direction::Ltr => x,
+                ui::Direction::Rtl => (self.input.width - max_right).max(0.0),
+            };
+            let align = match &node.content {
+                BlockContent::Paragraph { text_align, .. }
+                | BlockContent::List { text_align, .. } => text_align.unwrap_or(inherited_align),
+                _ => inherited_align,
+            };
+            let body = if let Some(cached) = self.reuse_clean_body(&node.id) {
+                cached
+            } else {
+                let env_fp = env.fingerprint_for(&node.content);
+                let fp =
+                    self.node_fingerprint_hash_with_env(node, width, list_depth, align, env_fp);
+                self.body_with_hash(&node.id, fp, |pass| {
+                    pass.block_body(node, width, list_depth, align, env.phone_calendar_can_add)
+                })
+            };
+            let (margin_top, height, margin_bottom, kind) =
+                (body.margin_top, body.height, body.margin_bottom, body.kind);
+            let gap = self
+                .pending_margin
+                .map_or(margin_top, |previous| previous.max(margin_top));
+            self.y += gap;
+            let block_idx = self.blocks.len();
+            let block_top = self.y;
+            let is_callout = matches!(node.content, BlockContent::Callout { .. });
+            let callout_has_own_text = matches!(
+                &node.content,
+                BlockContent::Callout { text, .. } if !text.plain.trim().is_empty()
+            );
+            let next_sibling = nodes[idx + 1..].iter().find(|n| !n.is_edgeless_only());
+            self.blocks.push(FlowBlock {
+                block_id: node.id.clone(),
+                is_title_block: false,
+                x: block_x,
+                y: self.y,
+                has_gutter_chevron: node_has_gutter_chevron(kind, node, next_sibling),
+                body,
+            });
+            self.y += height;
+            self.pending_margin = Some(margin_bottom);
+
+            let folded = self.folded(node);
+            let (shows_children, child_depth) = match &node.content {
+                BlockContent::List { .. } => (!folded, list_depth + 1),
+                BlockContent::Database(_) | BlockContent::Unknown(_) => (false, 0),
+                _ => (!folded, 0),
+            };
+            if shows_children && !node.children.is_empty() {
+                if is_callout {
+                    // Horizontal callout layout (`callout-block-styles.ts:11`, `padding: 5px 10px`):
+                    // emoji sits at `(x + 10, block_top + 5)` and child content starts on the
+                    // SAME row at `(x + 44, block_top + 5)` with width `width - 54`.
+                    let pad_top = super::rich_blocks::CALLOUT_PAD_Y;
+                    let pad_x = super::rich_blocks::CALLOUT_PAD_X;
+                    let content_indent = pad_x
+                        + super::rich_blocks::CALLOUT_ICON_SLOT
+                        + super::rich_blocks::CALLOUT_CONTENT_GAP;
+                    let start_y = if callout_has_own_text {
+                        self.y
+                    } else {
+                        block_top + pad_top
+                    };
+                    self.y = start_y;
+                    self.pending_margin = None;
+                    let child_start_idx = self.blocks.len();
+                    let child_x = x + content_indent;
+                    let child_max_right = (x + width - pad_x).max(child_x + 1.0);
+                    self.flow(
+                        &node.children,
+                        child_x,
+                        child_max_right,
+                        child_depth,
+                        align,
+                        env,
+                    );
+                    // Suppress top margin of the first child so it aligns directly with the emoji.
+                    if !callout_has_own_text
+                        && let Some(first_child) = self.blocks.get(child_start_idx)
+                    {
+                        let shift_up = first_child.y - start_y;
+                        if shift_up > 0.0 {
+                            for child_blk in &mut self.blocks[child_start_idx..] {
+                                child_blk.y -= shift_up;
+                            }
+                            self.y -= shift_up;
+                        }
+                    }
+                    let content_bottom = self.blocks[child_start_idx..]
+                        .iter()
+                        .map(|b| b.rect().bottom())
+                        .fold(start_y, f32::max);
+                    let wrapped_h = (content_bottom - block_top + pad_top)
+                        .max(super::rich_blocks::CALLOUT_MIN_HEIGHT);
+                    let mut wrapped = (*self.blocks[block_idx].body).clone();
+                    wrapped.height = wrapped_h;
+                    if let Some(Prim::Quad { rect, .. }) = wrapped.prims.first_mut() {
+                        rect.h = wrapped_h;
+                    }
+                    self.blocks[block_idx].body = Rc::new(wrapped);
+                    self.y = block_top + wrapped_h;
+                    self.pending_margin = Some(super::rich_blocks::CALLOUT_MARGIN_Y);
+                } else {
+                    // The block's own row has no bottom margin; the last child's bottom margin
+                    // collapses through the children container into the block's.
+                    self.pending_margin = Some(0.0);
+                    self.flow(
+                        &node.children,
+                        x + CHILD_INDENT,
+                        max_right,
+                        child_depth,
+                        align,
+                        env,
+                    );
+                    self.pending_margin =
+                        Some(self.pending_margin.unwrap_or(0.0).max(margin_bottom));
+                }
+            }
+
+            if folded && let Some(level) = node.heading_level() {
+                collapsed_heading = Some(level);
+            }
+        }
+    }
+
+    pub(super) fn plain_inline(
+        &self,
+        text: &str,
+        style: InlineStyle,
+        width: f32,
+        line_height: f32,
+        align: InlineAlign,
+    ) -> Rc<InlineLayout> {
+        Rc::new(layout_inline(
+            text,
+            &style,
+            width,
+            line_height,
+            InlineBaseline::Of(&style),
+            align,
+            self.window,
+        ))
+    }
+
+    /// Lay out a block's rich text with the shared paragraph engine, at the block's
+    /// typography. A delta the engine rejects falls back to its plain string.
+    pub(super) fn block_text(
+        &self,
+        text: &RichText,
+        spec: &TextSpec,
+        ink: Hsla,
+        width: f32,
+        align: BlockAlign,
+    ) -> FlowTextLayout {
+        let prepared = self.prepare_block_text(text, spec, ink, align);
+        self.layout_block_text(prepared.as_ref(), &text.plain, spec, ink, width, align)
+    }
+}
+
+pub(super) struct DebugPick<'a, T>(pub(super) &'a [T], pub(super) &'a [usize]);
+
+impl<T: std::fmt::Debug> std::fmt::Debug for DebugPick<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.1.iter().filter_map(|&i| self.0.get(i)))
+            .finish()
+    }
+}
+
+pub(super) fn parse_cached_spatial_block(sp: &BlockNode) -> CachedSpatialBlock {
+    match &sp.content {
+        BlockContent::Note {
+            xywh,
+            hidden: false,
+            ..
+        } => {
+            if let Some((nx, ny, nw, nh)) = super::surface_ref::parse_xywh_rect(xywh)
+                && nw > 1.0
+                && nh > 1.0
+            {
+                let xywh64 = [nx.into(), ny.into(), nw.into(), nh.into()];
+                return CachedSpatialBlock {
+                    id: sp.id.clone(),
+                    is_note_with_bounds: true,
+                    is_edgeless_text: false,
+                    world_bounds: Some(crate::surface::WorldBounds {
+                        xywh: xywh64,
+                        rotate: 0.0,
+                    }),
+                    aabb_xywh: Some(xywh64),
+                };
+            }
+        }
+        BlockContent::Frame { xywh, .. } => {
+            if let Some((bx, by, bw, bh)) = super::surface_ref::parse_xywh_rect(xywh) {
+                let rot = crate::edgeless::prop_f32(sp, "prop:rotate", 0.0);
+                return CachedSpatialBlock {
+                    id: sp.id.clone(),
+                    is_note_with_bounds: false,
+                    is_edgeless_text: false,
+                    world_bounds: Some(crate::surface::WorldBounds {
+                        xywh: [bx.into(), by.into(), bw.into(), bh.into()],
+                        rotate: rot.into(),
+                    }),
+                    aabb_xywh: None,
+                };
+            }
+        }
+        BlockContent::EdgelessText { xywh } => {
+            if let Some((bx, by, bw, bh)) = super::surface_ref::parse_xywh_rect(xywh) {
+                let rot = crate::edgeless::prop_f32(sp, "prop:rotate", 0.0);
+                let wb = crate::surface::WorldBounds {
+                    xywh: [bx.into(), by.into(), bw.into(), bh.into()],
+                    rotate: rot.into(),
+                };
+                return CachedSpatialBlock {
+                    id: sp.id.clone(),
+                    is_note_with_bounds: false,
+                    is_edgeless_text: true,
+                    aabb_xywh: Some(wb.aabb().xywh),
+                    world_bounds: Some(wb),
+                };
+            }
+        }
+        _ => {}
+    }
+    CachedSpatialBlock {
+        id: sp.id.clone(),
+        is_note_with_bounds: false,
+        is_edgeless_text: false,
+        world_bounds: None,
+        aabb_xywh: None,
+    }
+}
+
+pub(super) fn collect_spatial_in_frame(
+    spatial: &[CachedSpatialBlock],
+    excluded_spatial_idx: Option<usize>,
+    frect: (f32, f32, f32, f32),
+) -> BTreeSet<String> {
+    let mut spatial_in_frame = BTreeSet::new();
+    for (idx, sp) in spatial.iter().enumerate() {
+        if Some(idx) == excluded_spatial_idx {
+            continue;
+        }
+        if (sp.is_note_with_bounds || sp.is_edgeless_text)
+            && let Some(aabb_xywh) = sp.aabb_xywh
+            && super::surface_ref::xywh_intersects(aabb_xywh, frect)
+        {
+            spatial_in_frame.insert(sp.id.clone());
+        }
+    }
+    spatial_in_frame
+}
+
+pub(in crate::block_flow) fn node_at_path<'r>(
+    root: &'r BlockNode,
+    path: &[usize],
+) -> Option<&'r BlockNode> {
+    let mut cur = root;
+    for &idx in path {
+        cur = cur.children.get(idx)?;
+    }
+    Some(cur)
+}
+
+pub(super) fn build_bounds_entry(
+    owner_entry: &SurfaceRefOwnerEntry,
+    local_snapshot: &blocksuite_playground_doc::read::PageSnapshot,
+    excluded_spatial_idx: Option<usize>,
+) -> SurfaceRefBoundsEntry {
+    use blocksuite_playground_doc::read::SurfaceElementKind;
+    let mut external_bounds = std::collections::BTreeMap::new();
+    for (idx, sp) in owner_entry.spatial.iter().enumerate() {
+        if Some(idx) == excluded_spatial_idx {
+            continue;
+        }
+        if let Some(wb) = sp.world_bounds {
+            external_bounds.insert(sp.id.clone(), wb);
+        }
+    }
+    let mut resolved_surfaces = Vec::with_capacity(owner_entry.surfaces.len());
+    if let Some(root) = owner_entry.owner_root(local_snapshot) {
+        for surf in &owner_entry.surfaces {
+            let Some(node) = node_at_path(root, &surf.path) else {
+                continue;
+            };
+            let BlockContent::Surface { elements, .. } = &node.content else {
+                continue;
+            };
+            let (all_bounds, collapsed_hidden) =
+                crate::surface::resolve_surface_element_bounds(elements, &external_bounds);
+            let visible_shape_indices = elements
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, el)| {
+                    if !el.hidden
+                        && !collapsed_hidden.contains(&el.id)
+                        && let SurfaceElementKind::Shape(s) = &el.kind
+                    {
+                        Some((idx, s.shape_type))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            resolved_surfaces.push(ResolvedSurfaceCache {
+                all_bounds,
+                collapsed_hidden,
+                visible_shape_indices,
+            });
+        }
+    }
+    SurfaceRefBoundsEntry {
+        external_bounds,
+        resolved_surfaces,
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::{
+        read::{NoteDisplayMode, PageSnapshot},
+        schema::ParagraphType,
+    };
+    use ui::{AppContext as _, Application, HeadlessPlatform, WindowOptions};
+    use y_octo::{TextDeltaOp, TextInsert};
+
+    use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+
+    use super::*;
+
+    fn rich(text: &str) -> RichText {
+        RichText {
+            plain: text.into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text(text.into()),
+                format: None,
+            }],
+        }
+    }
+
+    fn node(
+        id: impl Into<String>,
+        flavour: &str,
+        content: BlockContent,
+        children: Vec<BlockNode>,
+    ) -> BlockNode {
+        BlockNode {
+            id: id.into(),
+            flavour: flavour.into(),
+            version: Some(1),
+            content,
+            props: BTreeMap::new(),
+            children,
+        }
+    }
+
+    fn paragraph(text: &str) -> BlockContent {
+        BlockContent::Paragraph {
+            kind: ParagraphType::Text,
+            text: rich(text),
+            collapsed: false,
+            text_align: None,
+        }
+    }
+
+    pub(in crate::block_flow) fn large_page() -> PageSnapshot {
+        let mut children: Vec<_> = (0..500)
+            .map(|i| node(format!("p{i}"), "affine:paragraph", paragraph("a"), vec![]))
+            .collect();
+        children[5] = node(
+            "callout",
+            "affine:callout",
+            BlockContent::Callout {
+                icon: "Info".into(),
+                text: rich(""),
+                background_color: None,
+            },
+            vec![
+                node("callout-text", "affine:paragraph", paragraph("a"), vec![]),
+                node("callout-tail", "affine:paragraph", paragraph("a"), vec![]),
+            ],
+        );
+        children[6] = node(
+            "folded",
+            "affine:paragraph",
+            paragraph("Folded"),
+            vec![node(
+                "hidden",
+                "affine:paragraph",
+                paragraph("Hidden"),
+                vec![],
+            )],
+        );
+        children[7] = node(
+            "code",
+            "affine:code",
+            BlockContent::Code {
+                language: "text".into(),
+                wrap: false,
+                text: "code ".repeat(50),
+                caption: String::new(),
+            },
+            vec![],
+        );
+        PageSnapshot {
+            doc_id: "page".into(),
+            root: Some(node(
+                "page",
+                "affine:page",
+                BlockContent::Page {
+                    title: rich("Page"),
+                },
+                vec![node(
+                    "note",
+                    "affine:note",
+                    BlockContent::Note {
+                        display_mode: NoteDisplayMode::Both,
+                        xywh: String::new(),
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    children,
+                )],
+            )),
+            detached: vec![],
+            surface_ref_registration: Default::default(),
+        }
+    }
+
+    pub(in crate::block_flow) fn layout_page(
+        flow: &mut BlockFlow,
+        page: &PageSnapshot,
+        window: &Window,
+        dirty: Option<&BTreeSet<String>>,
+    ) -> FlowLayout {
+        flow.layout_changed(
+            &FlowInput {
+                typography: None,
+                snapshot: page,
+                width: 450.0,
+                theme: PlaygroundTheme::Light,
+                page_titles: &BTreeMap::new(),
+                images: &HashMap::new(),
+                pdf_previews: None,
+                doc_directory: None,
+                equation_draft: None,
+                env_rev: 0,
+                direction: ui::Direction::Ltr,
+                locale: ui_i18n::Locale::En,
+                form_factor: FormFactor::Desktop,
+                default_code_line_numbers: None,
+                utc_offset_minutes: 0,
+                utc_offset_at: None,
+            },
+            window,
+            dirty,
+        )
+    }
+
+    #[test]
+    fn large_page_dirty_edits_reuse_bodies_and_full_layout_prunes_stale_blocks() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let mut page = large_page();
+                    let mut flow = BlockFlow::new();
+                    let before = layout_page(&mut flow, &page, window, None);
+                    let old_text = before.block("callout-text").unwrap().body.clone();
+                    let old_title = before.blocks[0].body.clone();
+                    let callout = flow.bodies["callout"].1.clone();
+                    let key_ptr = flow
+                        .bodies
+                        .get_key_value("callout-text")
+                        .unwrap()
+                        .0
+                        .as_ptr();
+                    assert!(before.block("callout").unwrap().body.height > callout.height);
+
+                    page.root.as_mut().unwrap().children[0].children[5].children[0].content =
+                        paragraph("ab");
+                    let dirty = BTreeSet::from(["callout-text".into()]);
+                    let edited = layout_page(&mut flow, &page, window, Some(&dirty));
+                    let text = &edited.block("callout-text").unwrap().body;
+                    assert_eq!(text.plain, "ab");
+                    assert!(!Rc::ptr_eq(text, &old_text));
+                    assert!(Rc::ptr_eq(&old_title, &edited.blocks[0].body));
+                    assert_eq!(edited.stats.laid_out, 1);
+                    assert_eq!(edited.stats.reused, edited.blocks.len() - 1);
+                    assert_eq!(
+                        flow.bodies
+                            .get_key_value("callout-text")
+                            .unwrap()
+                            .0
+                            .as_ptr(),
+                        key_ptr
+                    );
+
+                    let fresh = layout_page(&mut BlockFlow::new(), &page, window, None);
+                    assert_eq!(edited.height, fresh.height);
+                    assert_eq!(edited.blocks.len(), fresh.blocks.len());
+                    for (incremental, full) in edited.blocks.iter().zip(&fresh.blocks) {
+                        assert_eq!(incremental.block_id, full.block_id);
+                        assert_eq!(incremental.rect(), full.rect());
+                        assert_eq!(incremental.body.plain, full.body.plain);
+                    }
+
+                    let unchanged = layout_page(&mut flow, &page, window, Some(&dirty));
+                    assert_eq!(unchanged.stats.laid_out, 0);
+                    assert_eq!(unchanged.stats.reused, unchanged.blocks.len());
+                    assert!(Rc::ptr_eq(
+                        text,
+                        &unchanged.block("callout-text").unwrap().body
+                    ));
+                    assert!(Rc::ptr_eq(&callout, &flow.bodies["callout"].1));
+                    let wrapped = &unchanged.block("callout").unwrap().body;
+                    assert!(!Rc::ptr_eq(&callout, wrapped));
+                    assert!(wrapped.height > callout.height);
+
+                    flow.bodies.remove("p498").unwrap();
+                    let repaired = layout_page(&mut flow, &page, window, Some(&dirty));
+                    assert_eq!(repaired.stats.laid_out, 1);
+                    assert_eq!(
+                        repaired.block("p498").unwrap().body.plain,
+                        before.block("p498").unwrap().body.plain
+                    );
+                    assert!(flow.bodies.contains_key("p498"));
+
+                    let note = &mut page.root.as_mut().unwrap().children[0];
+                    note.children.pop().unwrap();
+                    flow.local_collapsed.insert("folded".into());
+                    let full = layout_page(&mut flow, &page, window, None);
+                    for absent in ["p499", "hidden"] {
+                        assert!(full.block(absent).is_none());
+                        assert!(!flow.bodies.contains_key(absent));
+                    }
+                    assert!(flow.bodies_scratch.is_empty());
+                    assert!(flow.bodies_scratch.capacity() > 0);
+                    assert!(Rc::ptr_eq(&old_title, &full.blocks[0].body));
+                })
+                .unwrap();
+        });
+    }
+}

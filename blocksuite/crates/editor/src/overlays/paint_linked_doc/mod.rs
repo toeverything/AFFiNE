@@ -1,0 +1,611 @@
+//! `@` / `[[` linked-document picker (`overlay.linked_doc_menu`):
+//! scrollable matched documents + `More` expansion, `Journal` dynamic date group
+//! (`@today`/`@tomorrow`/`@yesterday`/`YYYY-MM-DD`), `New` group (`Page` + `Edgeless`)
+//! with divider, active `@query` `.input-mask` highlight, long-title `…` ellipsis, and
+//! `affine:table` cell anchoring.
+
+use ui::{AnyElement, Context};
+
+use crate::{
+    block_flow::{FlowRect, civil_from_days},
+    i18n::Key,
+    theme::Palette,
+};
+
+mod render;
+
+use super::{
+    OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement,
+    Presence, SLASH_ITEM_HEIGHT, SLASH_MENU_PADDING, SLASH_MENU_RADIUS, SLASH_MENU_WIDTH,
+    SLASH_SCROLL_GUTTER, caret_world_rect, emit, icon, place, place_popover,
+};
+
+/// Maximum height of the scrollable `@` linked-document list before internal scrolling kicks in.
+const LINKED_DOC_LIST_MAX_HEIGHT: f32 = 340.0;
+const LINKED_DOC_HEADER_HEIGHT: f32 = 24.0;
+const LINKED_DOC_DIVIDER_HEIGHT: f32 = 9.0;
+const LINKED_DOC_MAX_TITLE_CHARS: usize = 26;
+
+/// One dynamic Journal date entry in the `@` linked-doc menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedDocJournalItem {
+    /// Display label (`Today`, `Tomorrow`, `Yesterday`, or `Journal`).
+    pub label: Key,
+    /// Canonical ISO date title (`"YYYY-MM-DD"`).
+    pub date_title: String,
+}
+
+/// Selectable row inside the `@` linked-document picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkedDocRowKind {
+    Doc(usize),
+    More,
+    Journal(LinkedDocJournalItem),
+    CreatePage,
+    CreateEdgeless,
+}
+
+/// Active `@` linked-document menu state populated from [`crate::directory::WorkspaceDocDirectory`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkedDocMenuState {
+    pub block_id: String,
+    /// When triggered inside an `affine:table` cell, holds `(row_id, column_id)`.
+    pub table_cell: Option<(String, String)>,
+    pub utf16_offset: usize,
+    pub query: String,
+    pub query_in_document: bool,
+    pub selected: usize,
+    pub scroll: f32,
+    pub reveal_selected: bool,
+    pub expanded: bool,
+    /// Deterministic local calendar clock `(utc_epoch_ms, utc_offset_minutes)`.
+    pub calendar_now: (i64, i32),
+    pub results: crate::directory::DocQueryPage,
+    pub presence: Presence,
+    pub rect: Option<FlowRect>,
+}
+
+impl LinkedDocMenuState {
+    /// Ordered selectable rows: matched documents, optional `More`, dynamic `Journal` entries,
+    /// and the `New` group (`CreatePage`, `CreateEdgeless`).
+    pub fn rows(&self) -> Vec<LinkedDocRowKind> {
+        let mut out = Vec::with_capacity(self.results.items.len() + 6);
+        for i in 0..self.results.items.len() {
+            out.push(LinkedDocRowKind::Doc(i));
+        }
+        if self.results.next_cursor.is_some() {
+            out.push(LinkedDocRowKind::More);
+        }
+        for j in linked_doc_journal_entries(&self.query, self.calendar_now.0, self.calendar_now.1) {
+            out.push(LinkedDocRowKind::Journal(j));
+        }
+        out.push(LinkedDocRowKind::CreatePage);
+        out.push(LinkedDocRowKind::CreateEdgeless);
+        out
+    }
+
+    /// Total selectable rows without heap allocation.
+    pub fn row_count(&self) -> usize {
+        self.results.items.len()
+            + usize::from(self.results.next_cursor.is_some())
+            + linked_doc_journal_count(&self.query, self.calendar_now.0, self.calendar_now.1)
+            + 2
+    }
+}
+
+fn local_today_days(utc_epoch_ms: i64, utc_offset_minutes: i32) -> i64 {
+    let local_ms = utc_epoch_ms.saturating_add(i64::from(utc_offset_minutes) * 60_000);
+    local_ms.div_euclid(1_000).div_euclid(86_400)
+}
+
+fn format_iso_date(days: i64) -> String {
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn format_iso_date_stack(days: i64) -> Option<[u8; 10]> {
+    let (y, m, d) = civil_from_days(days);
+    if !(0..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = y as u32;
+    Some([
+        b'0' + (y / 1000) as u8,
+        b'0' + ((y / 100) % 10) as u8,
+        b'0' + ((y / 10) % 10) as u8,
+        b'0' + (y % 10) as u8,
+        b'-',
+        b'0' + (m / 10) as u8,
+        b'0' + (m % 10) as u8,
+        b'-',
+        b'0' + (d / 10) as u8,
+        b'0' + (d % 10) as u8,
+    ])
+}
+
+struct StackDateBuf {
+    bytes: [u8; 24],
+    len: usize,
+}
+
+impl StackDateBuf {
+    fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(&[])
+    }
+}
+
+impl core::fmt::Write for StackDateBuf {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let src = s.as_bytes();
+        let avail = self.bytes.len().saturating_sub(self.len);
+        let n = src.len().min(avail);
+        if let Some(dst) = self.bytes.get_mut(self.len..self.len + n)
+            && let Some(part) = src.get(..n)
+        {
+            dst.copy_from_slice(part);
+            self.len += n;
+        }
+        Ok(())
+    }
+}
+
+fn starts_with_ignore_ascii_case(haystack: &[u8], prefix: &[u8]) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn iso_date_starts_with(days: i64, query_ascii: &[u8]) -> bool {
+    if let Some(buf) = format_iso_date_stack(days) {
+        return starts_with_ignore_ascii_case(&buf, query_ascii);
+    }
+    let (y, m, d) = civil_from_days(days);
+    let mut buf = StackDateBuf {
+        bytes: [0; 24],
+        len: 0,
+    };
+    let _ = core::fmt::Write::write_fmt(&mut buf, format_args!("{y:04}-{m:02}-{d:02}"));
+    starts_with_ignore_ascii_case(buf.as_bytes(), query_ascii)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn parse_explicit_iso_date_ymd(raw: &str) -> Option<(i32, u32, u32)> {
+    let mut parts = raw.split('-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some()
+        || !(1900..=2999).contains(&y)
+        || !(1..=12).contains(&m)
+        || d < 1
+        || d > days_in_month(y, m)
+    {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+fn parse_explicit_iso_date(raw: &str) -> Option<String> {
+    let (y, m, d) = parse_explicit_iso_date_ymd(raw)?;
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+fn linked_doc_journal_count(query: &str, utc_epoch_ms: i64, utc_offset_minutes: i32) -> usize {
+    let q = query.trim();
+    if q.is_empty() {
+        return 1;
+    }
+    if !q.is_ascii() {
+        return 0;
+    }
+    if parse_explicit_iso_date_ymd(q).is_some() {
+        return 1;
+    }
+    let qb = q.as_bytes();
+    let today_days = local_today_days(utc_epoch_ms, utc_offset_minutes);
+    let journal_prefix = starts_with_ignore_ascii_case(b"journal", qb);
+    let mut count = 0;
+    if journal_prefix
+        || starts_with_ignore_ascii_case(b"today", qb)
+        || iso_date_starts_with(today_days, qb)
+    {
+        count += 1;
+    }
+    if journal_prefix
+        || starts_with_ignore_ascii_case(b"tomorrow", qb)
+        || iso_date_starts_with(today_days + 1, qb)
+    {
+        count += 1;
+    }
+    if journal_prefix
+        || starts_with_ignore_ascii_case(b"yesterday", qb)
+        || iso_date_starts_with(today_days - 1, qb)
+    {
+        count += 1;
+    }
+    count
+}
+
+/// Compute dynamic `Journal` date entries for `query` using the deterministic local calendar clock.
+pub fn linked_doc_journal_entries(
+    query: &str,
+    utc_epoch_ms: i64,
+    utc_offset_minutes: i32,
+) -> Vec<LinkedDocJournalItem> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        let today_days = local_today_days(utc_epoch_ms, utc_offset_minutes);
+        return vec![LinkedDocJournalItem {
+            label: Key::EditorCommonToday,
+            date_title: format_iso_date(today_days),
+        }];
+    }
+    if !trimmed.is_ascii() {
+        return Vec::new();
+    }
+    let today_days = local_today_days(utc_epoch_ms, utc_offset_minutes);
+    let today_str = format_iso_date(today_days);
+    let tomorrow_str = format_iso_date(today_days + 1);
+    let yesterday_str = format_iso_date(today_days - 1);
+
+    let q = trimmed.to_ascii_lowercase();
+    let mut out = Vec::new();
+    if let Some(iso) = parse_explicit_iso_date(&q) {
+        let label = if iso == today_str {
+            Key::EditorCommonToday
+        } else if iso == tomorrow_str {
+            Key::EditorCommonTomorrow
+        } else if iso == yesterday_str {
+            Key::EditorCommonYesterday
+        } else {
+            Key::EditorLinkedDocMenuJournal
+        };
+        out.push(LinkedDocJournalItem {
+            label,
+            date_title: iso,
+        });
+        return out;
+    }
+    if "today".starts_with(&q) || "journal".starts_with(&q) || today_str.starts_with(&q) {
+        out.push(LinkedDocJournalItem {
+            label: Key::EditorCommonToday,
+            date_title: today_str,
+        });
+    }
+    if "tomorrow".starts_with(&q) || "journal".starts_with(&q) || tomorrow_str.starts_with(&q) {
+        out.push(LinkedDocJournalItem {
+            label: Key::EditorCommonTomorrow,
+            date_title: tomorrow_str,
+        });
+    }
+    if "yesterday".starts_with(&q) || "journal".starts_with(&q) || yesterday_str.starts_with(&q) {
+        out.push(LinkedDocJournalItem {
+            label: Key::EditorCommonYesterday,
+            date_title: yesterday_str,
+        });
+    }
+    out
+}
+
+fn truncate_with_ellipsis(text: &str, max_chars: usize) -> (String, bool) {
+    let mut chars = text.chars();
+    let mut out = String::new();
+    for _ in 0..max_chars {
+        match chars.next() {
+            Some(ch) => out.push(ch),
+            None => return (out, false),
+        }
+    }
+    if chars.next().is_some() {
+        out.pop();
+        out.push('\u{2026}');
+        (out, true)
+    } else {
+        (out, false)
+    }
+}
+
+enum VisualRow {
+    /// A group header: its snapshot id segment and its title.
+    Header(&'static str, Key),
+    Divider,
+    Selectable {
+        index: usize,
+        kind: LinkedDocRowKind,
+    },
+}
+
+fn build_visual_rows(rows: &[LinkedDocRowKind]) -> (Vec<(VisualRow, f32, f32)>, f32) {
+    let mut out = Vec::with_capacity(rows.len() + 6);
+    let mut y = 0.0_f32;
+    let mut emitted_docs_header = false;
+    let mut emitted_journal_header = false;
+    let mut emitted_new_header = false;
+
+    for (index, kind) in rows.iter().enumerate() {
+        match kind {
+            LinkedDocRowKind::Doc(_) | LinkedDocRowKind::More => {
+                if !emitted_docs_header {
+                    emitted_docs_header = true;
+                    out.push((
+                        VisualRow::Header("link_to_doc", Key::EditorLinkedDocMenuLinkToDoc),
+                        y,
+                        LINKED_DOC_HEADER_HEIGHT,
+                    ));
+                    y += LINKED_DOC_HEADER_HEIGHT;
+                }
+            }
+            LinkedDocRowKind::Journal(_) => {
+                if !emitted_journal_header {
+                    emitted_journal_header = true;
+                    if y > 0.0 {
+                        out.push((VisualRow::Divider, y, LINKED_DOC_DIVIDER_HEIGHT));
+                        y += LINKED_DOC_DIVIDER_HEIGHT;
+                    }
+                    out.push((
+                        VisualRow::Header("journal", Key::EditorLinkedDocMenuJournal),
+                        y,
+                        LINKED_DOC_HEADER_HEIGHT,
+                    ));
+                    y += LINKED_DOC_HEADER_HEIGHT;
+                }
+            }
+            LinkedDocRowKind::CreatePage | LinkedDocRowKind::CreateEdgeless => {
+                if !emitted_new_header {
+                    emitted_new_header = true;
+                    if y > 0.0 {
+                        out.push((VisualRow::Divider, y, LINKED_DOC_DIVIDER_HEIGHT));
+                        y += LINKED_DOC_DIVIDER_HEIGHT;
+                    }
+                    out.push((
+                        VisualRow::Header("new", Key::EditorLinkedDocMenuNew),
+                        y,
+                        LINKED_DOC_HEADER_HEIGHT,
+                    ));
+                    y += LINKED_DOC_HEADER_HEIGHT;
+                }
+            }
+        }
+        out.push((
+            VisualRow::Selectable {
+                index,
+                kind: kind.clone(),
+            },
+            y,
+            SLASH_ITEM_HEIGHT,
+        ));
+        y += SLASH_ITEM_HEIGHT;
+    }
+    (out, y)
+}
+
+impl Overlays {
+    fn linked_doc_anchor_world(
+        &self,
+        scene: &OverlayScene<'_>,
+        menu: &LinkedDocMenuState,
+    ) -> Option<FlowRect> {
+        if let Some((row_id, col_id)) = &menu.table_cell {
+            let block = scene.layout.block(&menu.block_id)?;
+            let hit = block
+                .body
+                .table_cells
+                .iter()
+                .find(|c| c.row_id == *row_id && c.column_id == *col_id)?;
+            let scroll_x = self.code_scroll_x(&menu.block_id);
+            let (cx, line) = hit.text.caret(menu.utf16_offset);
+            let lh = hit.text.line_height();
+            return Some(FlowRect::new(
+                block.x + hit.text_origin.0 - scroll_x + cx,
+                block.y + hit.text_origin.1 + line as f32 * lh,
+                1.5,
+                lh,
+            ));
+        }
+        caret_world_rect(scene.layout, &menu.block_id, menu.utf16_offset)
+    }
+
+    pub(super) fn render_linked_doc<V: OverlayHost>(
+        &mut self,
+        scene: &OverlayScene<'_>,
+        palette: &Palette,
+        now_ms: f64,
+        cx: &mut Context<V>,
+    ) -> Vec<AnyElement> {
+        render::render_linked_doc(self, scene, palette, now_ms, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::directory::{
+        DocQueryPage, EditorDocId, EditorDocMode, EditorDocSummary, MatchedDocSummary,
+    };
+
+    fn make_doc(index: usize) -> MatchedDocSummary {
+        MatchedDocSummary {
+            doc: EditorDocSummary {
+                id: EditorDocId::new(format!("doc-{index}")),
+                title: format!("Document {index}"),
+                mode: if index.is_multiple_of(2) {
+                    EditorDocMode::Page
+                } else {
+                    EditorDocMode::Edgeless
+                },
+                updated_at_ms: 0,
+            },
+            score: 0.0,
+            title_highlights: Vec::new(),
+        }
+    }
+
+    fn make_menu(
+        query: &str,
+        doc_count: usize,
+        has_more: bool,
+        expanded: bool,
+        calendar_now: (i64, i32),
+    ) -> LinkedDocMenuState {
+        LinkedDocMenuState {
+            block_id: "p1".to_string(),
+            table_cell: None,
+            utf16_offset: 0,
+            query: query.to_string(),
+            query_in_document: true,
+            selected: 0,
+            scroll: 0.0,
+            reveal_selected: false,
+            expanded,
+            calendar_now,
+            results: DocQueryPage {
+                items: (0..doc_count).map(make_doc).collect(),
+                next_cursor: has_more.then(|| "cursor-next".to_string()),
+                cancelled: false,
+            },
+            presence: Presence::opening(0.0),
+            rect: None,
+        }
+    }
+
+    #[test]
+    fn row_count_matches_rows_len_across_queries_clocks_and_pagination() {
+        // 2026-12-09 12:00:00 UTC, 2026-12-31 23:30:00 UTC (year rollover under +480),
+        // 2024-02-29 12:00:00 UTC (leap day), and extreme out-of-range timestamps.
+        let clocks: [(i64, i32); 7] = [
+            (1_796_817_600_000, 0),
+            (1_796_817_600_000, 480),
+            (1_798_759_800_000, 0),
+            (1_798_759_800_000, 480),
+            (1_798_759_800_000, -300),
+            (1_709_208_000_000, 0),
+            (i64::MIN / 4, 0),
+        ];
+        let queries = [
+            "",
+            "   ",
+            "\t\n",
+            "\u{3000}",
+            "2",
+            "20",
+            "2026",
+            "2026-",
+            "2026-12",
+            "2026-12-0",
+            "2026-12-08",
+            "2026-12-09",
+            "2026-12-10",
+            "2026-12-11",
+            "2026-12-31",
+            "2027",
+            "2027-01-01",
+            "2024-02-29",
+            "2026-02-29",
+            "2026-02-31",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-01",
+            "2026-01-00",
+            "1899-12-31",
+            "1900-01-01",
+            "2999-12-31",
+            "3000-01-01",
+            "2026-1-5",
+            "+2026-12-09",
+            "  2026-12-09  ",
+            "2026-12-09-01",
+            "2026--09",
+            "t",
+            "T",
+            "to",
+            "ToD",
+            "today",
+            "TODAY",
+            "tom",
+            "tomorrow",
+            "y",
+            "YESTERDAY",
+            "j",
+            "Jour",
+            "journal",
+            "  ToM  ",
+            "todays",
+            "nomatch",
+            "文档",
+            "今天",
+            "📝",
+            "🚀",
+            "2026年",
+            "today中文",
+            "café",
+            "-",
+            "-1",
+        ];
+
+        for clock in clocks {
+            for query in queries {
+                let expected_journals = linked_doc_journal_entries(query, clock.0, clock.1).len();
+                assert_eq!(
+                    linked_doc_journal_count(query, clock.0, clock.1),
+                    expected_journals,
+                    "journal count mismatch for query={query:?} clock={clock:?}"
+                );
+            }
+        }
+
+        // Cross-product with doc counts, More pagination, and expanded toggle.
+        let sample_queries = [
+            "",
+            "2026",
+            "2026-12",
+            "2026-12-09",
+            "2026-02-31",
+            "journal",
+            "文档",
+            "📝",
+            "nomatch",
+        ];
+        for doc_count in [0, 1, 5] {
+            for has_more in [false, true] {
+                for expanded in [false, true] {
+                    for query in sample_queries {
+                        let menu =
+                            make_menu(query, doc_count, has_more, expanded, (1_796_817_600_000, 0));
+                        assert_eq!(
+                            menu.row_count(),
+                            menu.rows().len(),
+                            "row_count mismatch: docs={doc_count} more={has_more} expanded={expanded} query={query:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stack_iso_date_matches_heap_format_across_calendar_boundaries() {
+        // Test epoch day 0 (1970-01-01), year 0000, year 9999, leap days, and negative/5-digit years.
+        for days in [
+            -719_528, -1, 0, 19_782, 20_796, 2_932_896, -1_000_000, 4_000_000,
+        ] {
+            let formatted = format_iso_date(days);
+            if let Some(stack) = format_iso_date_stack(days) {
+                assert_eq!(stack.as_slice(), formatted.as_bytes());
+            }
+            for prefix_len in 1..=formatted.len() {
+                let prefix = &formatted.as_bytes()[..prefix_len];
+                assert!(iso_date_starts_with(days, prefix));
+            }
+            assert!(!iso_date_starts_with(days, b"zzzz"));
+        }
+    }
+}

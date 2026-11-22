@@ -1,0 +1,532 @@
+//! Screen-space column header action menu popover and Table select tag pill rendering.
+
+use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData};
+
+use crate::{
+    block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::Key,
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
+};
+
+use super::{
+    COLUMN_TYPES, ColumnAction, ColumnMenuState, DatabaseAuthoringHit, DatabaseAuthoringHitKind,
+    DatabasePrim, DbRenderCtx, NumberFormat, SelectColumnStyleCache, column_icon_name,
+    column_type_label, for_each_select_cell_id,
+};
+
+fn column_menu_rows(
+    data: &DatabaseData,
+    menu: &ColumnMenuState,
+) -> (
+    bool,
+    Vec<(&'static str, Key, DatabaseAuthoringHitKind, bool)>,
+) {
+    let col = data.columns.iter().find(|c| c.id == menu.column_id);
+    let is_title = col.is_some_and(|c| c.column_type == "title") || menu.column_id == "title";
+    let mut rows = Vec::new();
+    if !is_title {
+        rows.push((
+            "ToggleTypeSubmenu",
+            Key::EditorDatabaseColumnMenuKind,
+            DatabaseAuthoringHitKind::ColumnMenuToggleTypeSubmenu,
+            false,
+        ));
+    }
+    if col.is_some_and(|col| col.column_type == "number") {
+        rows.push((
+            "NumberFormat",
+            Key::EditorDatabaseColumnMenuNumberFormat,
+            DatabaseAuthoringHitKind::ColumnAction(ColumnAction::ToggleNumberFormat),
+            false,
+        ));
+    }
+    for (tag, label, action) in [
+        ("Filter", Key::EditorCommonFilter, ColumnAction::Filter),
+        (
+            "SortAsc",
+            Key::EditorDatabaseColumnMenuSortAscending,
+            ColumnAction::Sort { descending: false },
+        ),
+        (
+            "SortDesc",
+            Key::EditorDatabaseColumnMenuSortDescending,
+            ColumnAction::Sort { descending: true },
+        ),
+    ] {
+        rows.push((
+            tag,
+            label,
+            DatabaseAuthoringHitKind::ColumnAction(action),
+            false,
+        ));
+    }
+    if !is_title {
+        rows.push((
+            "InsertLeft",
+            Key::EditorDatabaseColumnMenuInsertLeft,
+            DatabaseAuthoringHitKind::ColumnMenuInsertLeft {
+                column_id: menu.column_id.clone(),
+            },
+            false,
+        ));
+    }
+    rows.push((
+        "InsertRight",
+        Key::EditorDatabaseColumnMenuInsertRight,
+        DatabaseAuthoringHitKind::ColumnMenuInsertRight {
+            column_id: menu.column_id.clone(),
+        },
+        false,
+    ));
+    if !is_title {
+        rows.push((
+            "MoveLeft",
+            Key::EditorDatabaseColumnMenuMoveLeft,
+            DatabaseAuthoringHitKind::ColumnMenuMoveLeft {
+                column_id: menu.column_id.clone(),
+            },
+            false,
+        ));
+        rows.push((
+            "MoveRight",
+            Key::EditorDatabaseColumnMenuMoveRight,
+            DatabaseAuthoringHitKind::ColumnMenuMoveRight {
+                column_id: menu.column_id.clone(),
+            },
+            false,
+        ));
+        rows.push((
+            "Hide",
+            Key::EditorDatabaseColumnMenuHide,
+            DatabaseAuthoringHitKind::ColumnMenuHide {
+                column_id: menu.column_id.clone(),
+            },
+            false,
+        ));
+        rows.push((
+            "Duplicate",
+            Key::EditorCommonDuplicate,
+            DatabaseAuthoringHitKind::ColumnAction(ColumnAction::Duplicate),
+            false,
+        ));
+        rows.push((
+            "Delete",
+            Key::EditorCommonDelete,
+            DatabaseAuthoringHitKind::ColumnMenuDelete {
+                column_id: menu.column_id.clone(),
+            },
+            true,
+        ));
+    }
+    (is_title, rows)
+}
+
+const COLUMN_MENU_ROW_HEIGHT: f32 = 28.0;
+const COLUMN_MENU_FIXED_HEIGHT: f32 = 48.0;
+
+fn column_menu_visible_rows(height: f32) -> usize {
+    ((height - COLUMN_MENU_FIXED_HEIGHT).max(0.0) / COLUMN_MENU_ROW_HEIGHT).floor() as usize
+}
+
+pub(in crate::database) fn measure_column_menu_size(
+    data: &DatabaseData,
+    menu: &ColumnMenuState,
+    viewport_height: f32,
+) -> (f32, f32) {
+    let (_, rows) = column_menu_rows(data, menu);
+    let available = (viewport_height - 16.0).max(1.0);
+    let visible = rows.len().min(column_menu_visible_rows(available));
+    let height = COLUMN_MENU_FIXED_HEIGHT + visible as f32 * COLUMN_MENU_ROW_HEIGHT;
+    (216.0, height.min(available))
+}
+
+pub fn column_menu_scroll_limit(data: &DatabaseData, menu: &ColumnMenuState, height: f32) -> f32 {
+    let (_, rows) = column_menu_rows(data, menu);
+    rows.len().saturating_sub(column_menu_visible_rows(height)) as f32 * COLUMN_MENU_ROW_HEIGHT
+}
+
+/// Render the column header action menu (and optional type-picker submenu) at `menu_rect` in
+/// screen space. Returns the screen-space rect of the rename text input box.
+pub(in crate::database) fn render_column_menu_at(
+    ctx: &DbRenderCtx<'_>,
+    menu: &ColumnMenuState,
+    menu_rect: FlowRect,
+    viewport: FlowRect,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) -> (FlowRect, Option<(FlowRect, usize)>) {
+    let col = ctx.data.columns.iter().find(|c| c.id == menu.column_id);
+    let current_type = col.map_or("rich-text", |c| c.column_type.as_str());
+    let (is_title, rows) = column_menu_rows(ctx.data, menu);
+
+    let pad = 6.0_f32;
+    let row_h = COLUMN_MENU_ROW_HEIGHT;
+    let input_h = 28.0_f32;
+
+    prims.push(DatabasePrim::Quad {
+        rect: menu_rect,
+        fill: Some(ctx.palette.panel),
+        border: Some(ctx.palette.border),
+        radius: 8.0,
+        dashed: false,
+    });
+
+    // Rename text box at top of menu (text + caret painted live by InlineBoxPaint).
+    let input_rect = FlowRect::new(
+        menu_rect.x + pad,
+        menu_rect.y + pad,
+        (menu_rect.w - 2.0 * pad).max(1.0),
+        input_h,
+    );
+    prims.push(DatabasePrim::Quad {
+        rect: input_rect,
+        fill: Some(ctx.palette.background),
+        border: Some(ctx.palette.brand),
+        radius: 4.0,
+        dashed: false,
+    });
+    if menu.rename_draft.is_empty() {
+        prims.push(ctx.single_line_clipped(
+            Key::EditorDatabaseColumnMenuNamePlaceholder.t(ctx.locale),
+            InlineStyle::new(
+                FONT_SANS,
+                TYPOGRAPHY.font_xs_px + 1.0,
+                500.0,
+                ctx.palette.placeholder,
+            ),
+            input_rect.x + 8.0,
+            input_rect.y,
+            (input_rect.w - 16.0).max(1.0),
+            input_h,
+            InlineAlign::Left,
+        ));
+    }
+    hits.push(DatabaseAuthoringHit {
+        rect: input_rect,
+        kind: DatabaseAuthoringHitKind::ColumnMenuRenameInput,
+        scrolls_x: false,
+    });
+
+    let div_y = input_rect.bottom() + 4.0;
+    if !ctx.form_factor.is_touch_form_factor() {
+        prims.push(DatabasePrim::Quad {
+            rect: FlowRect::new(
+                menu_rect.x + pad,
+                div_y,
+                (menu_rect.w - 2.0 * pad).max(1.0),
+                1.0,
+            ),
+            fill: Some(ctx.palette.border),
+            border: None,
+            radius: 0.0,
+            dashed: false,
+        });
+    }
+
+    let mut ry = div_y + 4.0;
+    let mut submenu_y = None;
+    let visible = column_menu_visible_rows(menu_rect.h);
+    let max_skip = rows.len().saturating_sub(visible);
+    let skip = (ctx.ui_state.authoring.toolbar_scroll_y / row_h).floor() as usize;
+    for (tag, label, hit_kind, is_danger) in rows.into_iter().skip(skip.min(max_skip)).take(visible)
+    {
+        let row_rect = FlowRect::new(
+            menu_rect.x + pad,
+            ry,
+            (menu_rect.w - 2.0 * pad).max(1.0),
+            row_h,
+        );
+        if (tag == "ToggleTypeSubmenu" && menu.type_submenu_open)
+            || (tag == "NumberFormat" && ctx.ui_state.authoring.number_format_open)
+        {
+            submenu_y = Some(ry);
+            prims.push(DatabasePrim::Quad {
+                rect: row_rect,
+                fill: Some(ctx.palette.hover),
+                border: None,
+                radius: 4.0,
+                dashed: false,
+            });
+        }
+        let icon = match tag {
+            "ToggleTypeSubmenu" => IconPaint::named(column_icon_name(current_type)),
+            "InsertLeft" => IconPaint::from_def(&ui_tokens::icons::INSERT_LEFT),
+            "InsertRight" => IconPaint::from_def(&ui_tokens::icons::INSERT_RIGHT),
+            "MoveLeft" => IconPaint::from_def(&ui_tokens::icons::MOVE_LEFT),
+            "MoveRight" => IconPaint::from_def(&ui_tokens::icons::MOVE_RIGHT),
+            "Duplicate" => IconPaint::from_def(&ui_tokens::icons::DUPLICATE),
+            "NumberFormat" => IconPaint::named(column_icon_name("number")),
+            "Filter" => IconPaint::from_def(&ui_tokens::icons::FILTER),
+            "SortAsc" => IconPaint::from_def(&ui_tokens::icons::SORT),
+            "SortDesc" => IconPaint::from_def(&ui_tokens::icons::SORT),
+            "Hide" => IconPaint::from_def(&ui_tokens::icons::INVISIBLE),
+            "Delete" => IconPaint::from_def(&ui_tokens::icons::DELETE),
+            _ => IconPaint::from_def(&ui_tokens::icons::SQUARE),
+        };
+        let (bg, icon_color, ink) = ctx.menu_item_colors(row_rect, is_danger);
+        if let Some(fill) = bg {
+            prims.push(DatabasePrim::Quad {
+                rect: row_rect,
+                fill: Some(fill),
+                border: None,
+                radius: 4.0,
+                dashed: false,
+            });
+        }
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(row_rect.x + 6.0, row_rect.y + 7.0, 14.0, 14.0),
+            icon,
+            color: icon_color,
+        });
+        let label_w = if tag == "ToggleTypeSubmenu" {
+            (row_rect.w - 92.0).max(1.0)
+        } else {
+            (row_rect.w - 30.0).max(1.0)
+        };
+        prims.push(ctx.single_line_clipped(
+            label.t(ctx.locale),
+            InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 400.0, ink),
+            row_rect.x + 26.0,
+            row_rect.y,
+            label_w,
+            row_h,
+            InlineAlign::Left,
+        ));
+        if matches!(tag, "NumberFormat" | "ToggleTypeSubmenu") {
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(
+                    row_rect.right() - 16.0,
+                    row_rect.y + (row_h - 14.0) * 0.5,
+                    14.0,
+                    14.0,
+                ),
+                icon: IconPaint::from_def(&ui_tokens::icons::ARROW_RIGHT_SMALL),
+                color: ctx.palette.text_secondary,
+            });
+        }
+        if tag == "ToggleTypeSubmenu" {
+            prims.push(ctx.single_line_clipped(
+                column_type_label(current_type).t(ctx.locale),
+                InlineStyle::new(
+                    FONT_SANS,
+                    TYPOGRAPHY.font_xs_px,
+                    500.0,
+                    ctx.palette.text_secondary,
+                ),
+                row_rect.right() - 78.0,
+                row_rect.y,
+                58.0,
+                row_h,
+                InlineAlign::Right,
+            ));
+        }
+        hits.push(DatabaseAuthoringHit {
+            rect: row_rect,
+            kind: hit_kind,
+            scrolls_x: false,
+        });
+        ry += row_h;
+    }
+
+    let mut submenu_rect = None;
+    let format_open = current_type == "number" && ctx.ui_state.authoring.number_format_open;
+    if let Some(submenu_y) = submenu_y
+        && (format_open || (menu.type_submenu_open && !is_title))
+    {
+        let sub_w = 164.0_f32;
+        let items: Vec<_> = if format_open {
+            let selected = ctx
+                .data
+                .columns
+                .iter()
+                .find(|col| col.id == menu.column_id)
+                .and_then(|col| col.data.get("format"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("number");
+            NumberFormat::ALL
+                .into_iter()
+                .map(|(format, label, symbol)| {
+                    (
+                        label,
+                        symbol,
+                        format.wire() == selected,
+                        DatabaseAuthoringHitKind::ColumnAction(ColumnAction::SetNumberFormat(
+                            format,
+                        )),
+                    )
+                })
+                .collect()
+        } else {
+            COLUMN_TYPES
+                .iter()
+                .copied()
+                .filter(|(id, _)| *id != "title")
+                .map(|(type_id, label)| {
+                    (
+                        label,
+                        column_icon_name(type_id),
+                        type_id == current_type,
+                        DatabaseAuthoringHitKind::ColumnMenuSelectType {
+                            column_id: menu.column_id.clone(),
+                            target_type: type_id.to_string(),
+                        },
+                    )
+                })
+                .collect()
+        };
+        let sub_h = pad * 2.0 + items.len() as f32 * 26.0;
+        let right_x = menu_rect.right() + 4.0;
+        let left_x = menu_rect.x - sub_w - 4.0;
+        let (sub_x, sub_top) = if right_x + sub_w <= viewport.right() - 8.0 {
+            (right_x, submenu_y - 2.0)
+        } else if left_x >= viewport.x + 8.0 {
+            (left_x, submenu_y - 2.0)
+        } else {
+            (viewport.x + 8.0, menu_rect.bottom() - sub_h)
+        };
+        let sub_y = sub_top
+            .min((viewport.bottom() - 8.0 - sub_h).max(viewport.y + 8.0))
+            .max(viewport.y + 8.0);
+        let sub_rect = FlowRect::new(sub_x, sub_y, sub_w, sub_h);
+        submenu_rect = Some((sub_rect, hits.len()));
+        prims.push(DatabasePrim::Quad {
+            rect: sub_rect,
+            fill: Some(ctx.palette.panel),
+            border: Some(ctx.palette.border),
+            radius: 8.0,
+            dashed: false,
+        });
+        let mut sy = sub_rect.y + pad;
+        for (label, icon, active, kind) in items {
+            let item_rect = FlowRect::new(sub_rect.x + pad, sy, (sub_w - 2.0 * pad).max(1.0), 26.0);
+            if active {
+                prims.push(DatabasePrim::Quad {
+                    rect: item_rect,
+                    fill: Some(ctx.palette.hover),
+                    border: None,
+                    radius: 4.0,
+                    dashed: false,
+                });
+            }
+            let ink = if active {
+                ctx.palette.brand
+            } else {
+                ctx.palette.icon
+            };
+            if format_open {
+                prims.push(ctx.single_line_clipped(
+                    icon,
+                    InlineStyle::new(FONT_SANS, 14.0, 500.0, ink),
+                    item_rect.x + 6.0,
+                    item_rect.y,
+                    16.0,
+                    26.0,
+                    InlineAlign::Left,
+                ));
+            } else {
+                prims.push(DatabasePrim::Icon {
+                    rect: FlowRect::new(item_rect.x + 6.0, item_rect.y + 6.0, 14.0, 14.0),
+                    icon: IconPaint::named(icon),
+                    color: ink,
+                });
+            }
+            prims.push(ctx.single_line_clipped(
+                label.t(ctx.locale),
+                InlineStyle::new(
+                    FONT_SANS,
+                    TYPOGRAPHY.font_xs_px + 1.0,
+                    if active { 500.0 } else { 400.0 },
+                    if active {
+                        ctx.palette.brand
+                    } else {
+                        ctx.palette.text_primary
+                    },
+                ),
+                item_rect.x + 26.0,
+                item_rect.y,
+                (item_rect.w - 32.0).max(1.0),
+                26.0,
+                InlineAlign::Left,
+            ));
+            hits.push(DatabaseAuthoringHit {
+                rect: item_rect,
+                kind,
+                scrolls_x: false,
+            });
+            sy += 26.0;
+        }
+    }
+
+    (input_rect, submenu_rect)
+}
+
+/// Paint horizontal select / multi-select tag pills inside a Table view cell.
+pub(in crate::database) fn render_table_select_pills<'a>(
+    ctx: &DbRenderCtx<'a>,
+    cache: &mut SelectColumnStyleCache<'a>,
+    cell_val: Option<&'a DatabaseCellValue>,
+    cell_rect: FlowRect,
+    inner_x: f32,
+    inner_w: f32,
+    prims: &mut Vec<DatabasePrim>,
+) {
+    let Some(cell_val) = cell_val else {
+        return;
+    };
+    let mut px_cursor = inner_x;
+    for_each_select_cell_id(cell_val, |opt_id| {
+        let (bg, measured, pill_w) = cache.measure_pill(ctx, opt_id, inner_w);
+        if px_cursor + pill_w > cell_rect.right() - 6.0 && px_cursor > inner_x {
+            return false;
+        }
+        let pill_rect = FlowRect::new(px_cursor, cell_rect.y + 7.0, pill_w, 20.0);
+        prims.push(DatabasePrim::Quad {
+            rect: pill_rect,
+            fill: Some(bg),
+            border: None,
+            radius: 4.0,
+            dashed: false,
+        });
+        prims.push(DatabasePrim::Text {
+            x: pill_rect.x + 6.0,
+            y: pill_rect.y,
+            layout: measured,
+            clip: Some(FlowRect::new(
+                pill_rect.x + 4.0,
+                pill_rect.y,
+                (pill_rect.w - 8.0).max(1.0),
+                20.0,
+            )),
+        });
+        px_cursor += pill_w + 4.0;
+        true
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_menu_move_and_hide_icons_are_non_empty_valid_svgs() {
+        let icons = [
+            (
+                "MoveLeft",
+                IconPaint::from_def(&ui_tokens::icons::MOVE_LEFT),
+            ),
+            (
+                "MoveRight",
+                IconPaint::from_def(&ui_tokens::icons::MOVE_RIGHT),
+            ),
+            ("Hide", IconPaint::from_def(&ui_tokens::icons::INVISIBLE)),
+        ];
+        for (action, icon) in icons {
+            let svg = icon.svg_str();
+            assert!(!svg.is_empty(), "{action} icon svg must not be empty");
+            assert!(svg.starts_with("<svg "), "{action} svg: {svg}");
+            assert!(svg.ends_with("</svg>"), "{action} svg: {svg}");
+            assert!(svg.contains("<path "), "{action} svg missing path: {svg}");
+            assert!(!svg.contains("currentColor"), "{action} svg: {svg}");
+        }
+    }
+}
