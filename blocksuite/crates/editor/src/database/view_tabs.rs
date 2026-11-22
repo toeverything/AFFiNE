@@ -1,0 +1,424 @@
+use blocksuite_playground_doc::read::{DatabaseView, DatabaseViewMode};
+
+pub(super) fn tab_label_for(view: &DatabaseView) -> &str {
+    if view.name.is_empty() {
+        match view.mode {
+            DatabaseViewMode::Table => "Table View",
+            DatabaseViewMode::Kanban => "Kanban View",
+            DatabaseViewMode::Calendar => "Calendar View",
+            DatabaseViewMode::Unknown(ref s) => s.as_str(),
+        }
+    } else {
+        view.name.as_str()
+    }
+}
+
+/// Partition desktop view tabs into `(visible_indices, overflow_indices)` within `avail_w`,
+/// guaranteeing that `active_idx` always stays visible in natural order rather than hiding behind
+/// an inactive index-0 tab.
+pub(super) fn partition_desktop_view_tabs(
+    tab_widths: &[f32],
+    active_idx: usize,
+    avail_w: f32,
+    tab_gap: f32,
+) -> (Vec<usize>, Vec<usize>) {
+    if tab_widths.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let total_w: f32 =
+        tab_widths.iter().sum::<f32>() + tab_widths.len().saturating_sub(1) as f32 * tab_gap;
+    if total_w <= avail_w + 0.5 {
+        return ((0..tab_widths.len()).collect(), Vec::new());
+    }
+    let active_idx = active_idx.min(tab_widths.len() - 1);
+    let more_reserve = 68.0_f32 + tab_gap;
+    let limit = (avail_w - more_reserve).max(tab_widths[active_idx]);
+    let mut visible = Vec::with_capacity(tab_widths.len());
+    let mut overflow = Vec::new();
+    let mut used = tab_widths[active_idx];
+    for (idx, &w) in tab_widths.iter().enumerate() {
+        if idx == active_idx {
+            visible.push(idx);
+            continue;
+        }
+        let step = w + tab_gap;
+        if used + step <= limit + 0.5 {
+            used += step;
+            visible.push(idx);
+        } else {
+            overflow.push(idx);
+        }
+    }
+    (visible, overflow)
+}
+
+use blocksuite_playground_doc::{DocResult, read::DatabaseData, session::PageDocSession};
+use y_octo::{Any, SessionReadValue, SessionValue};
+
+use crate::{
+    block_flow::{FlowRect, InlineAlign, InlineStyle},
+    theme::{FONT_SANS, TYPOGRAPHY},
+};
+
+use super::{
+    AuthoringActionResult, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseFlowState,
+    DatabasePrim,
+    authoring_id::fresh_database_id,
+    render::DbRenderCtx,
+    wire_entries::{copy_value, database_field, field, find_entry, set_entry_field},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewMenuState {
+    pub view_id: String,
+    pub name_draft: String,
+    initial_name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMenuAction {
+    MoveLeft,
+    MoveRight,
+    Duplicate,
+    Delete,
+}
+
+pub fn rename_view(
+    page: &mut PageDocSession,
+    block_id: &str,
+    view_id: &str,
+    name: &str,
+    now_ms: u64,
+) -> DocResult<bool> {
+    page.structural_edit(now_ms, |page| {
+        let array = database_field(block_id, "prop:views");
+        let entries = page.inner().read_array(&array)?;
+        if let Some(i) = find_entry(page, &entries, view_id)?
+            && !matches!(field(page, &entries[i], "name")?, Some(SessionReadValue::Any(Any::String(old))) if old == name)
+        {
+            set_entry_field(page, &array, i, &entries[i], "name", SessionValue::Any(Any::String(name.to_string())))?;
+        }
+        Ok(())
+    }).map(|commit| commit.is_some())
+}
+
+pub(super) fn handle_view_menu(
+    page: &mut PageDocSession,
+    flow: &mut DatabaseFlowState,
+    block_id: &str,
+    data: &DatabaseData,
+    action: &ViewMenuAction,
+    now_ms: u64,
+) -> DocResult<AuthoringActionResult> {
+    let Some(menu) = flow.authoring_mut(block_id).view_menu.take() else {
+        return Ok(AuthoringActionResult {
+            handled: false,
+            doc_mutated: false,
+        });
+    };
+    let new_id =
+        (*action == ViewMenuAction::Duplicate).then(|| fresh_database_id(page, data, "view"));
+    let changed = page
+        .structural_edit(now_ms, |page| {
+            let array = database_field(block_id, "prop:views");
+            let entries = page.inner().read_array(&array)?;
+            let Some(i) = find_entry(page, &entries, &menu.view_id)? else {
+                return Ok(());
+            };
+            match action {
+                ViewMenuAction::Delete if entries.len() > 1 => {
+                    page.inner_mut().array_remove(&array, i as u64, 1)?;
+                }
+                ViewMenuAction::Duplicate => {
+                    let original = copy_view(page, entries[i].clone(), &menu)?;
+                    if menu.name_draft != menu.initial_name {
+                        set_entry_field(
+                            page,
+                            &array,
+                            i,
+                            &entries[i],
+                            "name",
+                            SessionValue::Any(Any::String(menu.name_draft.clone())),
+                        )?;
+                    }
+                    if let (SessionValue::Map(mut fields), Some(id)) = (original, &new_id) {
+                        fields.retain(|(key, _)| key != "id");
+                        fields.push(("id".into(), SessionValue::Any(Any::String(id.clone()))));
+                        page.inner_mut().array_insert(
+                            &array,
+                            i as u64 + 1,
+                            vec![SessionValue::Map(fields)],
+                        )?;
+                    }
+                }
+                ViewMenuAction::MoveLeft | ViewMenuAction::MoveRight => {
+                    let target = match action {
+                        ViewMenuAction::MoveLeft if i > 0 => i - 1,
+                        ViewMenuAction::MoveRight if i + 1 < entries.len() => i + 1,
+                        _ => return Ok(()),
+                    };
+                    let value = copy_view(page, entries[i].clone(), &menu)?;
+                    page.inner_mut().array_remove(&array, i as u64, 1)?;
+                    page.inner_mut()
+                        .array_insert(&array, target as u64, vec![value])?;
+                }
+                _ => {}
+            }
+            Ok(())
+        })?
+        .is_some();
+    if changed && let Some(new_id) = new_id {
+        flow.set_active_view(block_id, new_id);
+    } else if changed
+        && *action == ViewMenuAction::Delete
+        && let Some(first) = data.views.iter().find(|view| view.id != menu.view_id)
+    {
+        flow.set_active_view(block_id, first.id.clone());
+    }
+    Ok(AuthoringActionResult {
+        handled: true,
+        doc_mutated: changed,
+    })
+}
+
+fn copy_view(
+    page: &PageDocSession,
+    entry: SessionReadValue,
+    menu: &ViewMenuState,
+) -> DocResult<SessionValue> {
+    let mut value = match entry {
+        SessionReadValue::Any(Any::Object(fields)) => SessionValue::Map(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, SessionValue::Any(value)))
+                .collect(),
+        ),
+        other => copy_value(page, other)?,
+    };
+    if menu.name_draft != menu.initial_name
+        && let SessionValue::Map(fields) = &mut value
+    {
+        fields.retain(|(key, _)| key != "name");
+        fields.push((
+            "name".into(),
+            SessionValue::Any(Any::String(menu.name_draft.clone())),
+        ));
+    }
+    Ok(value)
+}
+
+fn view_menu_rows(
+    data: &DatabaseData,
+    menu: &ViewMenuState,
+) -> impl Iterator<Item = (ViewMenuAction, &'static str, &'static str)> {
+    let position = data.views.iter().position(|view| view.id == menu.view_id);
+    [
+        (
+            position.is_some_and(|i| i > 0),
+            ViewMenuAction::MoveLeft,
+            "Move Left",
+            "MoveLeftIcon",
+        ),
+        (
+            position.is_some_and(|i| i + 1 < data.views.len()),
+            ViewMenuAction::MoveRight,
+            "Move Right",
+            "MoveRightIcon",
+        ),
+        (
+            true,
+            ViewMenuAction::Duplicate,
+            "Duplicate",
+            "DuplicateIcon",
+        ),
+        (
+            data.views.len() > 1,
+            ViewMenuAction::Delete,
+            "Delete",
+            "DeleteIcon",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(show, action, label, icon)| show.then_some((action, label, icon)))
+}
+
+pub(super) fn measure_view_menu(data: &DatabaseData, menu: &ViewMenuState) -> (f32, f32) {
+    (
+        200.0,
+        44.0 + 28.0 * view_menu_rows(data, menu).count() as f32,
+    )
+}
+
+pub(super) fn render_view_menu(
+    ctx: &DbRenderCtx<'_>,
+    menu: &ViewMenuState,
+    bounds: FlowRect,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) -> FlowRect {
+    prims.push(DatabasePrim::Quad {
+        rect: bounds,
+        fill: Some(ctx.palette.panel),
+        border: Some(ctx.palette.border),
+        radius: 8.0,
+        dashed: false,
+    });
+    let input = FlowRect::new(bounds.x + 6.0, bounds.y + 6.0, bounds.w - 12.0, 28.0);
+    prims.push(DatabasePrim::Quad {
+        rect: input,
+        fill: Some(ctx.palette.background),
+        border: Some(ctx.palette.brand),
+        radius: 4.0,
+        dashed: false,
+    });
+    let font = TYPOGRAPHY.font_xs_px + 1.0;
+    if menu.name_draft.is_empty() {
+        prims.push(ctx.single_line_clipped(
+            "View name",
+            InlineStyle::new(FONT_SANS, font, 400.0, ctx.palette.placeholder),
+            input.x + 8.0,
+            input.y,
+            input.w - 16.0,
+            input.h,
+            InlineAlign::Left,
+        ));
+    }
+    for (index, (action, label, icon)) in view_menu_rows(ctx.data, menu).enumerate() {
+        let rect = FlowRect::new(
+            input.x,
+            input.bottom() + 4.0 + 28.0 * index as f32,
+            input.w,
+            28.0,
+        );
+        let ink = if action == ViewMenuAction::Delete {
+            ctx.theme
+                .css_var("--affine-v2-status-error")
+                .unwrap_or(ctx.palette.text_primary)
+        } else {
+            ctx.palette.text_primary
+        };
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(rect.x + 6.0, rect.y + 7.0, 14.0, 14.0),
+            icon: crate::theme::IconPaint::named(icon),
+            color: if action == ViewMenuAction::Delete {
+                ink
+            } else {
+                ctx.palette.icon
+            },
+        });
+        prims.push(ctx.single_line_clipped(
+            label,
+            InlineStyle::new(FONT_SANS, font, 400.0, ink),
+            rect.x + 26.0,
+            rect.y,
+            rect.w - 30.0,
+            rect.h,
+            InlineAlign::Left,
+        ));
+        hits.push(DatabaseAuthoringHit {
+            rect,
+            kind: DatabaseAuthoringHitKind::ViewMenu(action),
+            scrolls_x: false,
+        });
+    }
+    input
+}
+
+pub(super) fn view_menu_trigger(
+    hits: &[super::DatabaseHitTarget],
+    active: &DatabaseView,
+    writable: bool,
+    authoring: &mut Vec<DatabaseAuthoringHit>,
+) -> Option<super::DatabasePopoverAnchor> {
+    if !writable {
+        return None;
+    }
+    let tab = hits.iter().find(|hit| {
+        matches!(&hit.kind,
+        super::DatabaseHitKind::SwitchView { view_id } if view_id == &active.id)
+    })?;
+    authoring.push(DatabaseAuthoringHit {
+        rect: tab.rect,
+        kind: DatabaseAuthoringHitKind::OpenViewMenu {
+            view_id: active.id.clone(),
+        },
+        scrolls_x: false,
+    });
+    Some(super::DatabasePopoverAnchor {
+        rect: tab.rect,
+        scrolls_x: false,
+    })
+}
+
+pub(super) fn render_more_icon(
+    tab: FlowRect,
+    clip: Option<FlowRect>,
+    direction: ui::Direction,
+    ink: ui::Hsla,
+    prims: &mut Vec<DatabasePrim>,
+) {
+    let x = if direction.is_rtl() {
+        tab.x + 3.0
+    } else {
+        tab.right() - 15.0
+    };
+    if clip.is_none_or(|clip| x >= clip.x && x + 12.0 <= clip.right()) {
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(x, tab.y + (tab.h - 12.0) * 0.5, 12.0, 12.0),
+            icon: crate::theme::IconPaint::from_def(&ui_tokens::icons::MORE_HORIZONTAL),
+            color: ink,
+        });
+    }
+}
+
+pub(super) fn open_view_menu(
+    flow: &mut DatabaseFlowState,
+    block_id: &str,
+    data: &DatabaseData,
+    view_id: &str,
+) -> AuthoringActionResult {
+    let auth = flow.authoring_mut(block_id);
+    let open = auth
+        .view_menu
+        .as_ref()
+        .is_none_or(|menu| menu.view_id != view_id);
+    auth.dismiss_popovers();
+    if open && let Some(view) = data.views.iter().find(|view| view.id == view_id) {
+        auth.view_menu = Some(ViewMenuState {
+            view_id: view.id.clone(),
+            name_draft: view.name.clone(),
+            initial_name: view.name.clone(),
+        });
+    }
+    AuthoringActionResult {
+        handled: true,
+        doc_mutated: false,
+    }
+}
+
+pub(super) fn default_table_view() -> DatabaseView {
+    DatabaseView {
+        id: "default-table".to_string(),
+        name: "Table View".to_string(),
+        mode: DatabaseViewMode::Table,
+        columns: Vec::new(),
+        filter: None,
+        sort: None,
+        group_by: None,
+        group_properties: Vec::new(),
+        header: None,
+        date: None,
+        card: None,
+        ui: None,
+        extra: Default::default(),
+    }
+}
+
+pub(super) fn active_render_view<'a>(
+    data: &'a DatabaseData,
+    active_view_id: Option<&str>,
+) -> Option<&'a DatabaseView> {
+    active_view_id
+        .and_then(|id| data.views.iter().find(|view| view.id == id))
+        .or_else(|| data.views.first())
+}
