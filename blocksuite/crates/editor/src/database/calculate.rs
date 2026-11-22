@@ -1,0 +1,744 @@
+//! Table footer statistics (`0.27.5` `table/stats`): per-column `Calculate` cells below the rows
+//! of the table and of each group, their result formatting, and the statistic menu.
+
+use std::collections::HashSet;
+
+use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData, DatabaseRow};
+
+use crate::{
+    block_flow::{FlowRect, InlineAlign, InlineStyle},
+    i18n::{Key, Locale},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
+};
+
+use super::{
+    DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabasePopoverAnchor, DatabaseViewAction,
+    column_ops::ResolvedTableCol,
+    format_number_cell,
+    render::{DatabasePrim, DbRenderCtx},
+};
+
+/// Height of one footer statistic row.
+pub(super) const CALC_ROW_HEIGHT: f32 = 32.0;
+const MENU_ITEM_H: f32 = 30.0;
+
+/// Footer statistics as `(statCalcType, menu label, cell label, numeric columns only)`.
+pub const STAT_CALC_TYPES: &[(&str, Key, Option<Key>, bool)] = &[
+    ("none", Key::EditorDatabaseCalcNone, None, false),
+    (
+        "count-all",
+        Key::EditorDatabaseCalcCountAll,
+        Some(Key::EditorDatabaseCalcFooterAll),
+        false,
+    ),
+    (
+        "count-values",
+        Key::EditorDatabaseCalcCountValues,
+        Some(Key::EditorDatabaseCalcFooterValues),
+        false,
+    ),
+    (
+        "count-unique-values",
+        Key::EditorDatabaseCalcCountUniqueValues,
+        Some(Key::EditorDatabaseCalcFooterUniqueValues),
+        false,
+    ),
+    (
+        "count-empty",
+        Key::EditorDatabaseCalcCountEmpty,
+        Some(Key::EditorDatabaseCalcFooterEmpty),
+        false,
+    ),
+    (
+        "count-not-empty",
+        Key::EditorDatabaseCalcCountNotEmpty,
+        Some(Key::EditorDatabaseCalcFooterNotEmpty),
+        false,
+    ),
+    (
+        "percent-empty",
+        Key::EditorDatabaseCalcPercentEmpty,
+        Some(Key::EditorDatabaseCalcFooterEmpty),
+        false,
+    ),
+    (
+        "percent-not-empty",
+        Key::EditorDatabaseCalcPercentNotEmpty,
+        Some(Key::EditorDatabaseCalcFooterNotEmpty),
+        false,
+    ),
+    (
+        "sum",
+        Key::EditorDatabaseCalcSum,
+        Some(Key::EditorDatabaseCalcSum),
+        true,
+    ),
+    (
+        "average",
+        Key::EditorDatabaseCalcAverage,
+        Some(Key::EditorDatabaseCalcAverage),
+        true,
+    ),
+    (
+        "median",
+        Key::EditorDatabaseCalcMedian,
+        Some(Key::EditorDatabaseCalcMedian),
+        true,
+    ),
+    (
+        "min",
+        Key::EditorDatabaseCalcMin,
+        Some(Key::EditorDatabaseCalcMin),
+        true,
+    ),
+    (
+        "max",
+        Key::EditorDatabaseCalcMax,
+        Some(Key::EditorDatabaseCalcMax),
+        true,
+    ),
+    (
+        "range",
+        Key::EditorDatabaseCalcRange,
+        Some(Key::EditorDatabaseCalcRange),
+        true,
+    ),
+];
+
+fn canonical_stat_calc(calc: &str) -> &str {
+    match calc {
+        "avg" => "average",
+        _ => calc,
+    }
+}
+
+fn stat_labels(calc: &str, col_type: &str) -> Option<(Key, Option<Key>)> {
+    if col_type == "checkbox" {
+        let unchecked = Some(Key::EditorDatabaseCalcFooterUnchecked);
+        let checked = Some(Key::EditorDatabaseCalcFooterChecked);
+        match calc {
+            "count-empty" => return Some((Key::EditorDatabaseCalcCountUnchecked, unchecked)),
+            "count-not-empty" => return Some((Key::EditorDatabaseCalcCountChecked, checked)),
+            "percent-empty" => return Some((Key::EditorDatabaseCalcPercentUnchecked, unchecked)),
+            "percent-not-empty" => return Some((Key::EditorDatabaseCalcPercentChecked, checked)),
+            _ => {}
+        }
+    }
+    STAT_CALC_TYPES
+        .iter()
+        .find(|(id, ..)| *id == canonical_stat_calc(calc))
+        .map(|(_, menu, footer, _)| (*menu, *footer))
+}
+
+/// Menu label of the statistic `calc`, or `None` for an unknown `statCalcType`.
+pub fn stat_calc_label(calc: &str) -> Option<Key> {
+    stat_labels(calc, "").map(|(menu, _)| menu)
+}
+
+fn is_numeric_type(col_type: &str) -> bool {
+    matches!(col_type, "number" | "progress")
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum DistinctValue<'a> {
+    Text(&'a str),
+    Number(u64),
+    Bool(bool),
+    Json(String),
+}
+
+impl DistinctValue<'_> {
+    fn number(value: f64) -> Self {
+        Self::Number(if value == 0.0 { 0 } else { value.to_bits() })
+    }
+}
+
+fn trim_decimals(value: f64) -> String {
+    let raw = format!("{value:.2}");
+    raw.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Compute the footer statistic `calc` of `column_id` over `rows`.
+pub fn compute_stat(
+    calc: &str,
+    data: &DatabaseData,
+    column_id: &str,
+    rows: &[DatabaseRow],
+    locale: Locale,
+) -> Option<String> {
+    let calc = canonical_stat_calc(calc);
+    match calc {
+        "none" => return None,
+        "count-all" => return Some(rows.len().to_string()),
+        _ => {}
+    }
+    let column = data.columns.iter().find(|c| c.id == column_id);
+    let col_type = column.map_or("title", |c| c.column_type.as_str());
+    let mut key = (String::new(), column_id.to_string());
+    let mut non_empty = 0;
+    let mut count_values = 0;
+    let mut checked = 0;
+    let mut distinct = HashSet::new();
+    // Only the median needs the values. The other numeric statistics fold as they go.
+    let mut numbers = Vec::new();
+    let mut number_count = 0_usize;
+    let mut sum = -0.0_f64;
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    for row in rows {
+        key.0.clone_from(&row.row_id);
+        let (value_count, value, number) = match col_type {
+            "title" => {
+                let text = &row.title.plain;
+                let present = !text.trim().is_empty();
+                (
+                    usize::from(present),
+                    present.then_some(DistinctValue::Text(text)),
+                    None,
+                )
+            }
+            "created-time" => (
+                usize::from(row.created_at.is_some()),
+                row.created_at
+                    .map(|time| DistinctValue::number(time as f64)),
+                None,
+            ),
+            _ => match data.cells.get(&key) {
+                None | Some(DatabaseCellValue::Null) => (0, None, None),
+                Some(value) if is_numeric_type(col_type) => {
+                    let number = value.as_f64();
+                    (
+                        usize::from(number.is_some()),
+                        number.map(DistinctValue::number),
+                        number,
+                    )
+                }
+                Some(DatabaseCellValue::MultiSelect(items)) => {
+                    if calc == "count-unique-values" {
+                        distinct.extend(items.iter().map(|item| DistinctValue::Text(item)));
+                    }
+                    (items.len(), None, None)
+                }
+                Some(DatabaseCellValue::Bool(value)) => {
+                    checked += usize::from(*value);
+                    (1, Some(DistinctValue::Bool(*value)), None)
+                }
+                Some(DatabaseCellValue::RichText(text)) => {
+                    let present = !text.plain.trim().is_empty() || !text.delta.is_empty();
+                    (
+                        usize::from(present),
+                        present.then_some(DistinctValue::Text(&text.plain)),
+                        None,
+                    )
+                }
+                Some(DatabaseCellValue::Text(text)) => {
+                    let present = !text.trim().is_empty();
+                    (
+                        usize::from(present),
+                        present.then_some(DistinctValue::Text(text)),
+                        None,
+                    )
+                }
+                Some(DatabaseCellValue::Integer(value)) => {
+                    (1, Some(DistinctValue::number(*value as f64)), None)
+                }
+                Some(DatabaseCellValue::Number(value)) if value.is_finite() => {
+                    (1, Some(DistinctValue::number(*value)), None)
+                }
+                Some(DatabaseCellValue::Json(value)) if !value.is_null() => (
+                    1,
+                    (calc == "count-unique-values").then(|| DistinctValue::Json(value.to_string())),
+                    None,
+                ),
+                Some(_) => (0, None, None),
+            },
+        };
+        non_empty += usize::from(value_count > 0);
+        count_values += value_count;
+        if calc == "count-unique-values" {
+            distinct.extend(value);
+        }
+        if let Some(number) = number {
+            number_count += 1;
+            sum += number;
+            min = min.min(number);
+            max = max.max(number);
+            if calc == "median" {
+                numbers.push(number);
+            }
+        }
+    }
+    let total = rows.len();
+    let present = if col_type == "checkbox" {
+        checked
+    } else {
+        non_empty
+    };
+    let empty = total - present;
+    let percent = |part: usize| {
+        let ratio = if total == 0 {
+            0.0
+        } else {
+            part as f64 * 100.0 / total as f64
+        };
+        format!("{}%", trim_decimals(ratio))
+    };
+    let numeric = |value: f64| match col_type {
+        "progress" => format!("{}%", trim_decimals(value)),
+        _ => format_number_cell(value, column.map_or(&serde_json::Value::Null, |c| &c.data)),
+    };
+    let numeric_stat = matches!(calc, "sum" | "average" | "median" | "min" | "max" | "range");
+    if numeric_stat && is_numeric_type(col_type) && number_count == 0 {
+        return Some(Key::EditorDatabaseCalcNone.t(locale).into());
+    }
+    match calc {
+        "count-values" => Some(count_values.to_string()),
+        "count-unique-values" => Some(distinct.len().to_string()),
+        "count-empty" => Some(empty.to_string()),
+        "count-not-empty" => Some(present.to_string()),
+        "percent-empty" => Some(percent(empty)),
+        "percent-not-empty" => Some(percent(present)),
+        "sum" if is_numeric_type(col_type) => Some(numeric(sum)),
+        "average" if is_numeric_type(col_type) => Some(numeric(sum / number_count as f64)),
+        "median" if is_numeric_type(col_type) => {
+            numbers.sort_unstable_by(f64::total_cmp);
+            let mid = numbers.len() / 2;
+            let median = if numbers.len().is_multiple_of(2) {
+                f64::midpoint(numbers[mid - 1], numbers[mid])
+            } else {
+                numbers[mid]
+            };
+            Some(numeric(median))
+        }
+        "min" if is_numeric_type(col_type) => Some(numeric(min)),
+        "max" if is_numeric_type(col_type) => Some(numeric(max)),
+        "range" if is_numeric_type(col_type) => Some(numeric(max - min)),
+        _ => None,
+    }
+}
+
+fn stat_calc_of<'a>(ctx: &'a DbRenderCtx<'_>, column_id: &str) -> &'a str {
+    canonical_stat_calc(
+        ctx.view
+            .columns
+            .iter()
+            .find(|c| c.id == column_id)
+            .and_then(|c| c.stat_calc_type.as_deref())
+            .unwrap_or("none"),
+    )
+}
+
+/// Paint one footer statistic row for `rows` (the whole table or one group `group_key`) at `y`
+/// and return its height.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_calc_footer(
+    ctx: &DbRenderCtx<'_>,
+    cols: &[ResolvedTableCol<'_>],
+    ordered_col_indices: &[usize],
+    rows: &[DatabaseRow],
+    group_key: &str,
+    start_x: f32,
+    y: f32,
+    prims: &mut Vec<DatabasePrim>,
+    authoring_hits: &mut Vec<DatabaseAuthoringHit>,
+    popover_anchor: &mut Option<DatabasePopoverAnchor>,
+) -> f32 {
+    let open = ctx.ui_state.authoring.calc_menu.as_ref();
+    let mut x = start_x;
+    for &c_idx in ordered_col_indices {
+        let col = &cols[c_idx];
+        let rect = FlowRect::new(x, y, col.width, CALC_ROW_HEIGHT);
+        x += col.width;
+        let calc = stat_calc_of(ctx, &col.id);
+        let is_open = open.is_some_and(|(c, g)| *c == col.id && g == group_key);
+        if is_open {
+            prims.push(DatabasePrim::Quad {
+                rect,
+                fill: Some(ctx.palette.hover),
+                border: None,
+                radius: 0.0,
+                dashed: false,
+            });
+            *popover_anchor = Some(DatabasePopoverAnchor {
+                rect,
+                scrolls_x: true,
+            });
+        }
+        let inner_w = (rect.w - 16.0).max(1.0);
+        let col_type = ctx
+            .data
+            .columns
+            .iter()
+            .find(|c| c.id == col.id)
+            .map_or("title", |c| c.column_type.as_str());
+        let label = stat_labels(calc, col_type)
+            .and_then(|(_, label)| label)
+            .map_or("", |label| label.t(ctx.locale));
+        match compute_stat(calc, ctx.data, &col.id, rows, ctx.locale) {
+            Some(value) => {
+                let value_style = InlineStyle::new(
+                    FONT_SANS,
+                    TYPOGRAPHY.font_xs_px + 1.0,
+                    500.0,
+                    ctx.palette.text_primary,
+                );
+                let (_, value_layout) =
+                    ctx.truncate_text(&value, value_style, inner_w, CALC_ROW_HEIGHT);
+                let value_w = value_layout.content_width().ceil();
+                let value_x = rect.right() - 8.0 - value_w;
+                prims.push(DatabasePrim::Text {
+                    x: value_x,
+                    y,
+                    layout: value_layout,
+                    clip: Some(FlowRect::new(rect.x + 8.0, y, inner_w, CALC_ROW_HEIGHT)),
+                });
+                let label_w = (value_x - rect.x - 14.0).max(0.0);
+                if label_w > 12.0 {
+                    prims.push(ctx.single_line_clipped(
+                        &label.to_uppercase(),
+                        InlineStyle::new(
+                            FONT_SANS,
+                            TYPOGRAPHY.font_xs_px - 1.0,
+                            500.0,
+                            ctx.palette.text_secondary,
+                        ),
+                        rect.x + 8.0,
+                        y,
+                        label_w,
+                        CALC_ROW_HEIGHT,
+                        InlineAlign::Right,
+                    ));
+                }
+            }
+            None if is_open => prims.push(ctx.single_line_clipped(
+                Key::EditorDatabaseCalculate.t(ctx.locale),
+                InlineStyle::new(
+                    FONT_SANS,
+                    TYPOGRAPHY.font_xs_px,
+                    400.0,
+                    ctx.palette.placeholder,
+                ),
+                rect.x + 8.0,
+                y,
+                inner_w,
+                CALC_ROW_HEIGHT,
+                InlineAlign::Right,
+            )),
+            None => {}
+        }
+        if !ctx.mobile_readonly {
+            authoring_hits.push(DatabaseAuthoringHit {
+                rect,
+                kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::OpenCalcMenu {
+                    column_id: col.id.clone(),
+                    group_key: group_key.to_string(),
+                }),
+                scrolls_x: true,
+            });
+        }
+    }
+    // `column-stats-bar.ts`: the statistics row has no border of its own.
+    CALC_ROW_HEIGHT
+}
+
+/// Statistics offered for the column of an open `Calculate` menu.
+fn menu_items(ctx: &DbRenderCtx<'_>, column_id: &str) -> Vec<(&'static str, &'static str)> {
+    let col_type = ctx
+        .data
+        .columns
+        .iter()
+        .find(|c| c.id == column_id)
+        .map_or("title", |c| c.column_type.as_str());
+    STAT_CALC_TYPES
+        .iter()
+        .filter(|(.., numeric)| !numeric || is_numeric_type(col_type))
+        .filter_map(|(id, ..)| {
+            stat_labels(id, col_type).map(|(label, _)| (*id, label.t(ctx.locale)))
+        })
+        .collect()
+}
+
+pub(super) fn measure_calc_menu(ctx: &DbRenderCtx<'_>, column_id: &str) -> (f32, f32) {
+    (
+        200.0,
+        menu_items(ctx, column_id).len() as f32 * MENU_ITEM_H + 8.0,
+    )
+}
+
+/// Paint the open `Calculate` menu of `column_id` at `rect` (screen space).
+pub(super) fn render_calc_menu_at(
+    ctx: &DbRenderCtx<'_>,
+    column_id: &str,
+    rect: FlowRect,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) {
+    prims.push(DatabasePrim::Quad {
+        rect,
+        fill: Some(ctx.palette.panel),
+        border: Some(ctx.palette.border),
+        radius: 8.0,
+        dashed: false,
+    });
+    let current = stat_calc_of(ctx, column_id);
+    for (idx, (id, label)) in menu_items(ctx, column_id).into_iter().enumerate() {
+        let item = FlowRect::new(
+            rect.x + 4.0,
+            rect.y + 4.0 + idx as f32 * MENU_ITEM_H,
+            rect.w - 8.0,
+            MENU_ITEM_H,
+        );
+        let selected = id == current;
+        if selected {
+            prims.push(DatabasePrim::Quad {
+                rect: item,
+                fill: Some(ctx.palette.hover),
+                border: None,
+                radius: 4.0,
+                dashed: false,
+            });
+        }
+        let ink = if selected {
+            ctx.palette.brand
+        } else {
+            ctx.palette.text_primary
+        };
+        let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 400.0, ink);
+        prims.push(ctx.single_line_clipped(
+            label,
+            style.clone(),
+            item.x + 8.0,
+            item.y,
+            item.w - 36.0,
+            MENU_ITEM_H,
+            InlineAlign::Left,
+        ));
+        if selected {
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(
+                    item.right() - 24.0,
+                    item.y + (MENU_ITEM_H - 14.0) * 0.5,
+                    14.0,
+                    14.0,
+                ),
+                icon: IconPaint::from_def(&ui_tokens::icons::DONE),
+                color: ctx.palette.icon,
+            });
+        }
+        hits.push(DatabaseAuthoringHit {
+            rect: item,
+            kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::SetCalc {
+                column_id: column_id.to_string(),
+                calc: id.to_string(),
+            }),
+            scrolls_x: false,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::read::{DatabaseColumn, RichText};
+
+    use super::*;
+
+    #[test]
+    fn compute_stat_covers_statistics_for_number_text_multi_select_and_checkbox_columns() {
+        let column = |id: &str, ty: &str| DatabaseColumn {
+            id: id.to_string(),
+            name: id.to_string(),
+            column_type: ty.to_string(),
+            data: serde_json::json!({}),
+        };
+        let row = |id: &str, title: &str| DatabaseRow {
+            row_id: id.to_string(),
+            title: RichText {
+                plain: title.to_string(),
+                delta: Vec::new(),
+            },
+            created_at: None,
+        };
+        let mut data = DatabaseData {
+            columns: vec![
+                column("n", "number"),
+                column("t", "rich-text"),
+                column("m", "multi-select"),
+                column("c", "checkbox"),
+            ],
+            rows: vec![
+                row("r1", "A"),
+                row("r2", ""),
+                row("r3", "C"),
+                row("r4", "D"),
+            ],
+            ..Default::default()
+        };
+        for (r, n, t, m) in [
+            ("r1", Some(1.5), "x", vec!["a", "b"]),
+            ("r2", Some(4.0), "", vec![]),
+            ("r3", None, "x", vec!["c", "a"]),
+            ("r4", Some(-2.0), "z", vec![]),
+        ] {
+            if let Some(n) = n {
+                data.cells
+                    .insert((r.into(), "n".into()), DatabaseCellValue::Number(n));
+            }
+            data.cells
+                .insert((r.into(), "t".into()), DatabaseCellValue::Text(t.into()));
+            data.cells.insert(
+                (r.into(), "m".into()),
+                DatabaseCellValue::MultiSelect(m.into_iter().map(String::from).collect()),
+            );
+        }
+        for (row, value) in [("r1", true), ("r2", false), ("r3", false)] {
+            data.cells
+                .insert((row.into(), "c".into()), DatabaseCellValue::Bool(value));
+        }
+        let rows = data.rows.clone();
+        // (statistic, column, expected)
+        let cases = [
+            ("none", "n", None),
+            ("count-all", "n", Some("4")),
+            ("count-values", "n", Some("3")),
+            ("count-empty", "n", Some("1")),
+            ("count-not-empty", "n", Some("3")),
+            ("count-unique-values", "n", Some("3")),
+            ("percent-empty", "n", Some("25%")),
+            ("percent-not-empty", "n", Some("75%")),
+            ("sum", "n", Some("3.5")),
+            ("average", "n", Some("1.1667")),
+            ("avg", "n", Some("1.1667")),
+            ("median", "n", Some("1.5")),
+            ("range", "n", Some("6")),
+            ("min", "n", Some("-2")),
+            ("max", "n", Some("4")),
+            ("count-values", "t", Some("3")),
+            ("count-unique-values", "t", Some("2")),
+            ("percent-not-empty", "t", Some("75%")),
+            ("sum", "t", None),
+            ("count-values", "m", Some("4")),
+            ("count-unique-values", "m", Some("3")),
+            ("count-not-empty", "m", Some("2")),
+            ("count-empty", "m", Some("2")),
+            ("count-empty", "title", Some("1")),
+            ("count-values", "c", Some("3")),
+            ("count-unique-values", "c", Some("2")),
+            ("count-empty", "c", Some("3")),
+            ("count-not-empty", "c", Some("1")),
+            ("percent-empty", "c", Some("75%")),
+            ("percent-not-empty", "c", Some("25%")),
+        ];
+        for (calc, col, expected) in cases {
+            let got = compute_stat(calc, &data, col, &rows, Locale::En).map(|s| {
+                s.trim_start_matches('\u{2066}')
+                    .trim_end_matches('\u{2069}')
+                    .to_string()
+            });
+            assert_eq!(got.as_deref(), expected, "{calc} on {col}");
+        }
+        assert_eq!(
+            compute_stat("percent-empty", &data, "n", &[], Locale::En).as_deref(),
+            Some("0%")
+        );
+    }
+
+    #[test]
+    fn numeric_statistics_match_collected_values_and_count_all_reads_only_the_row_count() {
+        let row = |id: String| DatabaseRow {
+            row_id: id,
+            title: RichText {
+                plain: String::new(),
+                delta: Vec::new(),
+            },
+            created_at: None,
+        };
+        for (col_type, values) in [
+            ("number", vec![]),
+            ("number", vec![Some(0.0)]),
+            ("number", vec![Some(-0.0), None, Some(0.0)]),
+            ("number", vec![Some(0.1), Some(0.2), Some(0.3), None]),
+            (
+                "number",
+                vec![Some(1e15), Some(-3.25), Some(7.0), Some(-1e15)],
+            ),
+            ("progress", vec![Some(10.0), Some(35.0), None, Some(90.0)]),
+        ] {
+            let mut data = DatabaseData {
+                columns: vec![DatabaseColumn {
+                    id: "n".into(),
+                    name: "n".into(),
+                    column_type: col_type.into(),
+                    data: serde_json::json!({}),
+                }],
+                ..Default::default()
+            };
+            let rows: Vec<_> = (0..values.len()).map(|i| row(format!("r{i}"))).collect();
+            for (row, value) in rows.iter().zip(&values) {
+                if let Some(value) = value {
+                    data.cells.insert(
+                        (row.row_id.clone(), "n".into()),
+                        DatabaseCellValue::Number(*value),
+                    );
+                }
+            }
+            let numbers: Vec<f64> = values.iter().flatten().copied().collect();
+            let format = |value: f64| match col_type {
+                "progress" => format!("{}%", trim_decimals(value)),
+                _ => format_number_cell(value, &data.columns[0].data),
+            };
+            let min = numbers.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let sum: f64 = numbers.iter().sum();
+            let mut sorted = numbers.clone();
+            sorted.sort_unstable_by(f64::total_cmp);
+            let mid = sorted.len() / 2;
+            let median = match sorted.len() {
+                0 => 0.0,
+                n if n.is_multiple_of(2) => f64::midpoint(sorted[mid - 1], sorted[mid]),
+                _ => sorted[mid],
+            };
+            let reference = |value: f64| {
+                if numbers.is_empty() {
+                    "None".to_string()
+                } else {
+                    format(value)
+                }
+            };
+            for (calc, expected) in [
+                ("count-all", values.len().to_string()),
+                ("sum", reference(sum)),
+                ("average", reference(sum / numbers.len() as f64)),
+                ("median", reference(median)),
+                ("min", reference(min)),
+                ("max", reference(max)),
+                ("range", reference(max - min)),
+            ] {
+                assert_eq!(
+                    compute_stat(calc, &data, "n", &rows, Locale::En).as_deref(),
+                    Some(expected.as_str()),
+                    "{calc} on {col_type} {values:?}"
+                );
+            }
+            assert_eq!(
+                compute_stat("count-all", &data, "missing", &rows, Locale::En),
+                Some(rows.len().to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn statistic_labels_use_canonical_wire_keys_and_checkbox_names() {
+        let en = |key: Key| key.t(Locale::En);
+        assert_eq!(stat_calc_label("avg").map(en), Some("Average"));
+        assert_eq!(stat_calc_label("average").map(en), Some("Average"));
+        for (id, menu, footer) in [
+            ("count-empty", "Count Unchecked", "Unchecked"),
+            ("count-not-empty", "Count Checked", "Checked"),
+            ("percent-empty", "Percent Unchecked", "Unchecked"),
+            ("percent-not-empty", "Percent Checked", "Checked"),
+        ] {
+            let labels = stat_labels(id, "checkbox").map(|(m, f)| (en(m), f.map(en)));
+            assert_eq!(labels, Some((menu, Some(footer))));
+        }
+    }
+}
