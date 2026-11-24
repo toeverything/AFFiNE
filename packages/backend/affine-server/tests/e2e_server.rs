@@ -133,6 +133,26 @@ async fn drop_empty_prisma_table(db_url: &str) {
   reset_pool.close().await;
 }
 
+/// Reserves a free loopback TCP port strictly below the OS ephemeral client port pool
+/// (`32768..60999`) with a per-process CSPRNG stride so neither outbound PG/Redis sockets
+/// nor concurrent `nextest` / test-binary processes collide in the bind-and-drop window.
+async fn reserve_non_ephemeral_loopback_port() -> u16 {
+  static NEXT_LOW_PORT: std::sync::OnceLock<std::sync::atomic::AtomicU16> = std::sync::OnceLock::new();
+  let counter = NEXT_LOW_PORT.get_or_init(|| {
+    let seed = 18_200 + (uuid::Uuid::new_v4().as_u128() % 10_000) as u16;
+    std::sync::atomic::AtomicU16::new(seed)
+  });
+  for _ in 0..4_000 {
+    let idx = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let candidate = 18_200 + (idx.wrapping_sub(18_200) % 10_000);
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", candidate)).await {
+      drop(listener);
+      return candidate;
+    }
+  }
+  panic!("unable to reserve non-ephemeral loopback port in 18200..28200");
+}
+
 /// Minimal local SMTP capture sink that records both raw SMTP commands (to detect
 /// any unexpected `AUTH` credential leakage) and received message bodies.
 struct LocalSmtpSink {
@@ -1766,9 +1786,7 @@ fn file_configured_metrics_port_and_dynamic_toggle_via_update_app_config() {
     let pool = db.pool().clone();
 
     // Reserve a free loopback port, then drop the probe listener and write it to config.json.
-    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mport = probe.local_addr().unwrap().port();
-    drop(probe);
+    let mport = reserve_non_ephemeral_loopback_port().await;
     std::fs::write(
       &tmp_cfg_task,
       serde_json::json!({ "metrics": { "enabled": true, "port": mport } }).to_string(),
@@ -2031,12 +2049,8 @@ fn dual_instance_metrics_broadcast_invalidates_cache_and_cli_port_priority() {
     let cookie = format!("affine_session={session_id}; affine_user_id={admin_id}");
 
     // Reserve two loopback ports for instances A and B.
-    let p_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port_a = p_a.local_addr().unwrap().port();
-    let p_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port_b = p_b.local_addr().unwrap().port();
-    drop(p_a);
-    drop(p_b);
+    let port_a = reserve_non_ephemeral_loopback_port().await;
+    let port_b = reserve_non_ephemeral_loopback_port().await;
 
     let cfg_a = tmp_dir_task.join("a.json");
     let cfg_b = tmp_dir_task.join("b.json");
@@ -2065,8 +2079,9 @@ fn dual_instance_metrics_broadcast_invalidates_cache_and_cli_port_priority() {
       config_path: Some(cfg_path),
       database_url: db_url.clone(),
       redis_url: Some(redis_url.clone()),
+      redis_key_prefix: redis.key_prefix().to_owned(),
       channel: Some("canary".into()),
-      db_max_connections: 4,
+      db_max_connections: 8,
       skip_schema_check: true,
       ..ServerCli::default()
     };
@@ -2250,12 +2265,8 @@ fn dual_instance_metrics_broadcast_invalidates_cache_and_cli_port_priority() {
     b_url.set_password(Some("pw")).unwrap();
     let b_db_url = b_url.to_string();
 
-    let p_a2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port_a2 = p_a2.local_addr().unwrap().port();
-    let p_b2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port_b2 = p_b2.local_addr().unwrap().port();
-    drop(p_a2);
-    drop(p_b2);
+    let port_a2 = reserve_non_ephemeral_loopback_port().await;
+    let port_b2 = reserve_non_ephemeral_loopback_port().await;
     let cfg_a2 = tmp_dir_task.join("a2.json");
     let cfg_b2 = tmp_dir_task.join("b2.json");
     std::fs::write(
@@ -2437,9 +2448,7 @@ fn dual_instance_metrics_broadcast_invalidates_cache_and_cli_port_priority() {
     // 4c. Isolated Redis PubSub channel regression for exact cache_generation, DB-read count,
     //     and 800ms backoff preservation under unrelated business and config events (immune to
     //     parallel tests sharing AFFINE_TEST_REDIS_URL on "affine:eventbus:v1").
-    let p_iso = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port_iso = p_iso.local_addr().unwrap().port();
-    drop(p_iso);
+    let port_iso = reserve_non_ephemeral_loopback_port().await;
     let cfg_iso = tmp_dir_task.join("iso.json");
     std::fs::write(
       &cfg_iso,
