@@ -1,0 +1,53 @@
+//! Text input ownership for the iOS shell.
+
+use affine_mobile::{MobileRoute, MobileSheet};
+
+use crate::editor_runtime::IosEditorRuntime;
+
+impl IosEditorRuntime {
+    /// Whether a shell text field holds keyboard focus.
+    pub(crate) fn shell_search_focused(&self) -> bool {
+        self.shell_text_focus() == Some(true)
+    }
+
+    /// Whether a sheet covers the shell and blocks text and composition edits.
+    pub(crate) fn shell_blocks_text_input(&self) -> bool {
+        self.shell_text_focus() == Some(false)
+    }
+
+    /// `Some(true)` when a shell field or a contributed field with an input handler has focus,
+    /// `Some(false)` when a sheet covers the shell without one, and `None` when the shell takes
+    /// no part in text input.
+    fn shell_text_focus(&self) -> Option<bool> {
+        let shell = self.root.shell()?;
+        self.app
+            .update(|cx| {
+                shell.update(cx, |s, window, cx| match s.state.active_sheet {
+                    MobileSheet::None => (s.state.route == MobileRoute::Search
+                        && s.search_focus.is_focused(window))
+                    .then_some(true),
+                    // The sheet claims focus before a field registers its input handler.
+                    MobileSheet::Contributed => Some(
+                        self.window
+                            .state
+                            .borrow()
+                            .input_handler
+                            .as_ref()
+                            .and_then(ui::PlatformInputHandler::focus_id)
+                            .is_some_and(|focus| focus.is_focused(window))
+                            && s.sheet_text_field_focused(window, cx),
+                    ),
+                    _ => Some(s.sheet_text_field_focused(window, cx)),
+                })
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Ask the platform for the software keyboard when a touch leaves a shell field focused.
+    pub(crate) fn request_keyboard_for_search_focus(&mut self) {
+        if self.shell_search_focused() {
+            self.window.state.borrow_mut().soft_keyboard_requested = true;
+        }
+    }
+}
