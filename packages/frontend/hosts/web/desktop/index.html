@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-Wj52by3APtAVrFx15WjOaf+NMvWUDCTxnHjS5M1qQdk=' 'sha256-mTOQbdjf2oyD1jYEbRRjEw5PsiwsNyAYO1fGDPqsN84='; worker-src 'self' blob:; frame-src blob: about:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; object-src 'none'"
+    />
+    <title>AFFiNE Desktop</title>
+    <link rel="icon" href="data:," />
+    <script>
+      try {
+        var s, t, q, m;
+        try {
+          s = localStorage.getItem('affine:desktop:theme-preference');
+        } catch {}
+        t =
+          s === 'light' || s === 'dark' || s === 'system'
+            ? s
+            : ((q = new URLSearchParams(location.search).get('theme')),
+              q === 'light' || q === 'dark' ? q : 'system');
+        m =
+          t === 'system'
+            ? matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light'
+            : t;
+        document.documentElement.dataset.theme = m;
+      } catch {}
+    </script>
+    <link rel="modulepreload" href="/desktop/start.js" />
+    <link rel="modulepreload" href="/src/audio-client.js" />
+    <link rel="modulepreload" href="/src/auth-host.js" />
+    <link rel="modulepreload" href="/src/boot-progress.js" />
+    <link rel="modulepreload" href="/preview-workers.js" />
+    <link rel="modulepreload" href="/desktop/cloud.js" />
+    <link rel="modulepreload" href="/desktop/external-drop.js" />
+    <link rel="modulepreload" href="/desktop/open-in-app.js" />
+    <link rel="modulepreload" href="/src/auth-intent.js" />
+    <link rel="modulepreload" href="/src/auth-trampoline.js" />
+    <link rel="modulepreload" href="/src/cloud-transport.js" />
+    <link rel="modulepreload" href="/src/i18n-pools.js" />
+    <link rel="modulepreload" href="/src/idb-storage.js" />
+    <link rel="modulepreload" href="/src/worker-loader.js" />
+    <link rel="modulepreload" href="/src/auth-callback-crypto.js" />
+    <style>
+      :root {
+        --boot-bg: #ffffff;
+        --boot-fg: #121212;
+        --boot-muted: #57575b;
+        --boot-badge-bg: #1c1e21;
+        --boot-badge-fg: #ffffff;
+        --boot-badge-border: transparent;
+        --boot-track: #e6e6e8;
+        --boot-fill: #1c1e21;
+        --boot-error: #c9342e;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) {
+          --boot-bg: #141414;
+          --boot-fg: #eaeaea;
+          --boot-muted: #a3a3a8;
+          --boot-badge-bg: #242629;
+          --boot-badge-fg: #f4f4f5;
+          --boot-badge-border: rgba(255, 255, 255, 0.08);
+          --boot-track: #2a2a2d;
+          --boot-fill: #eaeaea;
+          --boot-error: #f87171;
+        }
+      }
+
+      :root[data-theme='dark'] {
+        --boot-bg: #141414;
+        --boot-fg: #eaeaea;
+        --boot-muted: #a3a3a8;
+        --boot-badge-bg: #242629;
+        --boot-badge-fg: #f4f4f5;
+        --boot-badge-border: rgba(255, 255, 255, 0.08);
+        --boot-track: #2a2a2d;
+        --boot-fill: #eaeaea;
+        --boot-error: #f87171;
+      }
+
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--boot-bg);
+        color: var(--boot-fg);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+
+      #embed-layer {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+      }
+
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 24px;
+        padding: 24px;
+        background: var(--boot-bg);
+        color: var(--boot-fg);
+        opacity: 1;
+        transition: opacity 150ms ease-out;
+      }
+
+      #boot[data-state='ready'] {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      #boot[data-state='hidden'] {
+        display: none;
+      }
+
+      .boot-logo {
+        width: 64px;
+        height: 64px;
+        border-radius: 16px;
+        background: var(--boot-badge-bg);
+        color: var(--boot-badge-fg);
+        border: 1px solid var(--boot-badge-border);
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .boot-logo-mark {
+        width: 36px;
+        height: 36px;
+        display: block;
+        transform: translateY(-1px);
+      }
+
+      .boot-progress-wrap {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        width: min(220px, 64vw);
+      }
+
+      .boot-progress {
+        position: relative;
+        width: 100%;
+        height: 5px;
+        border-radius: 999px;
+        background: var(--boot-track);
+        overflow: hidden;
+      }
+
+      .boot-progress-fill {
+        width: 100%;
+        height: 100%;
+        border-radius: inherit;
+        background: var(--boot-fill);
+        transform-origin: left center;
+        transform: scaleX(0);
+        transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      #boot[data-progress='indeterminate'] .boot-progress-fill {
+        width: 38%;
+        transform: translateX(-100%);
+        transition: none;
+        animation: boot-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1)
+          infinite;
+      }
+
+      #boot[data-state='error'] .boot-progress {
+        display: none;
+      }
+
+      #boot-message {
+        margin: 0;
+        min-height: 1.4em;
+        font-size: 13px;
+        line-height: 1.4;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+        color: var(--boot-muted);
+        text-align: center;
+        max-width: min(360px, 84vw);
+      }
+
+      #boot[data-state='error'] #boot-message {
+        color: var(--boot-error);
+        font-variant-numeric: normal;
+      }
+
+      @keyframes boot-indeterminate {
+        0% {
+          transform: translateX(-100%);
+        }
+        100% {
+          transform: translateX(265%);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #boot,
+        .boot-progress-fill {
+          transition: none;
+        }
+
+        #boot[data-progress='indeterminate'] .boot-progress-fill {
+          width: 45%;
+          transform: translateX(60%);
+          animation: none;
+          opacity: 0.6;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="embed-layer"></div>
+    <div
+      id="boot"
+      data-state="loading"
+      data-progress="indeterminate"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="boot-logo" aria-hidden="true">
+        <svg
+          class="boot-logo-mark"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+        >
+          <path
+            d="m21.6 18.54-1.46-2.52-.5-.86-.85-1.47c-1.49-2.57-4.42-7.67-5.89-10.19-.45-.7-1.5-.65-1.89.08L9.59 6.07l-.5.86-6.41 11.1c-.09.17-.26.43-.35.61-.15.32-.12.72.07 1.02.21.35.61.54 1.01.52h3.83c4.62 0 11.67 0 13.4 0 .84 0 1.37-.92.95-1.65zm-9.94-3.27-.85-1.47a.39.39 0 0 1 .34-.58h1.7c.3 0 .49.32.34.58l-.85 1.47a.39.39 0 0 1-.67 0m-1.42-2.74a5 5 0 0 1-.18-.55l2.81.55zm1.29 3.87q-.18.23-.38.43l-.93-2.71zm2.71-3.05q.29.04.56.12l-1.88 2.16zm-4.35-2.29a7 7 0 0 1-.04-.83l3.71 1.81-3.67-.98zm-.44 2.71.98 3.67a7 7 0 0 1-.7.45zm6.24.01q.38.17.74.38l-3.43 2.31zM9.93 9.06a12 12 0 0 1 .3-1.47l5.64 4.91zm-1.25 9.34c-.47.19-.95.35-1.43.48l1.43-7.34zm8.72-3.59c.4.31.78.65 1.13 1l-7.07 2.43zm-5.15-9.98c1.04 1.81 2.55 4.42 3.99 6.91l-5.37-5.37.89-1.54c.11-.19.38-.19.49 0m-8.39 13.68c.3-.51.7-1.21.79-1.37l3.2-5.54-1.97 7.34h-1.78a.28.28 0 0 1-.25-.43m16.04.43h-7.99l7.34-1.97.89 1.54a.28.28 0 0 1-.24.43z"
+            fill="currentColor"
+            fill-rule="nonzero"
+            clip-rule="nonzero"
+          />
+        </svg>
+      </div>
+      <div class="boot-progress-wrap">
+        <div
+          class="boot-progress"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-label="Loading AFFiNE"
+        >
+          <div class="boot-progress-fill"></div>
+        </div>
+        <p id="boot-message"></p>
+      </div>
+    </div>
+    <script id="affine-desktop-manifest" type="application/json">
+      {}
+    </script>
+    <script type="module" src="/desktop/boot.js"></script>
+  </body>
+</html>
