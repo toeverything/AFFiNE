@@ -23,6 +23,44 @@ fn parse_shell(raw: &str) -> Option<&'static str> {
     .into_iter()
     .find(|&s| raw.trim().eq_ignore_ascii_case(s))
 }
+pub(crate) fn resolve_canary_shell(
+  uri: &Uri,
+  headers: &HeaderMap,
+  channel: &str,
+) -> (&'static str, Option<&'static str>) {
+  if channel != "canary" {
+    return ("desktop", None);
+  }
+  let q_shell = uri.query().and_then(|q| {
+    q.split('&').find_map(|p| {
+      p.split_once('=')
+        .and_then(|(k, v)| (k == "shell").then(|| parse_shell(v)).flatten())
+    })
+  });
+  if let Some(ex) = q_shell {
+    (ex, Some(ex))
+  } else {
+    let def = if is_mobile_request(headers) {
+      "native"
+    } else {
+      "desktop"
+    };
+    (
+      extract_cookie(&parse_cookies(headers), SHELL_COOKIE_NAME)
+        .and_then(parse_shell)
+        .unwrap_or(def),
+      None,
+    )
+  }
+}
+pub(crate) fn append_shell_cookie(headers: &mut HeaderMap, shell: &str, https: bool) {
+  if let Ok(v) = HeaderValue::from_str(&format!(
+    "{SHELL_COOKIE_NAME}={shell}; Path=/; SameSite=Lax{}",
+    if https { "; Secure" } else { "" }
+  )) {
+    headers.append(header::SET_COOKIE, v);
+  }
+}
 fn found_redirect(state: &RouterState, target: &str) -> Response {
   let cfg = state.app.config.load();
   let base = cfg.app_config_baseline.server.path.trim().trim_end_matches('/');
@@ -137,15 +175,14 @@ fn content_type_for_path(path: &Path) -> &'static str {
     })
     .unwrap_or("application/octet-stream")
 }
-async fn serve_file(
-  r: &Path,
-  rel: &str,
-  m: &Method,
-  h: &HeaderMap,
-  ns: bool,
-  sh: Option<&str>,
+#[derive(Clone, Copy)]
+struct ServeOpts<'a> {
+  no_store: bool,
+  vary_shell: bool,
+  set_shell: Option<&'a str>,
   https: bool,
-) -> Option<Response> {
+}
+async fn serve_file(r: &Path, rel: &str, m: &Method, h: &HeaderMap, opts: ServeOpts<'_>) -> Option<Response> {
   let path = safe_join(r, rel)?;
   let meta = tokio::fs::metadata(&path).await.ok()?;
   if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
@@ -201,16 +238,14 @@ async fn serve_file(
       }
     }
   }
-  if ns {
+  if opts.no_store || opts.set_shell.is_some() {
     rh.insert(header::CACHE_CONTROL, HeaderValue::from_static(CACHE_CONTROL_NO_STORE));
   }
-  if let Some(sh) = sh
-    && let Ok(v) = HeaderValue::from_str(&format!(
-      "{SHELL_COOKIE_NAME}={sh}; Path=/; SameSite=Lax{}",
-      if https { "; Secure" } else { "" }
-    ))
-  {
-    rh.append(header::SET_COOKIE, v);
+  if opts.vary_shell || opts.set_shell.is_some() {
+    rh.insert(header::VARY, HeaderValue::from_static("User-Agent, Cookie"));
+  }
+  if let Some(sh) = opts.set_shell {
+    append_shell_cookie(rh, sh, opts.https);
   }
   Some(resp)
 }
@@ -233,10 +268,17 @@ async fn handle_static(state: RouterState, method: Method, uri: Uri, headers: He
     cfg.deployment_mode == DeploymentMode::Selfhosted && matches!(method, Method::GET | Method::HEAD);
   let is_setup_path = path == "/admin/setup";
   let (m, h, https) = (&method, &headers, cfg.https);
+  let is_canary = cfg.channel == "canary";
+  let opts = |no_store, vary_shell, set_shell| ServeOpts {
+    no_store,
+    vary_shell,
+    set_shell,
+    https,
+  };
   if path == "/admin" || path.starts_with("/admin/") {
     let admin_root = static_root.join("admin");
     if let Some(rel) = path.strip_prefix("/admin/").filter(|r| !r.is_empty())
-      && let Some(resp) = serve_file(&admin_root, rel, m, h, false, None, https).await
+      && let Some(resp) = serve_file(&admin_root, rel, m, h, opts(false, false, None)).await
     {
       return resp;
     }
@@ -248,16 +290,16 @@ async fn handle_static(state: RouterState, method: Method, uri: Uri, headers: He
         return found_redirect(&state, "/admin");
       }
     }
-    return or_404(serve_file(&admin_root, html_entry, m, h, true, None, https).await);
+    return or_404(serve_file(&admin_root, html_entry, m, h, opts(true, false, None)).await);
   }
   if !is_front {
-    let mobile = cfg.channel == "canary" && is_mobile_request(h);
+    let mobile = is_canary && is_mobile_request(h);
     let mobile_root = static_root.join("mobile");
     for root in [mobile.then_some(mobile_root.as_path()), Some(static_root)]
       .into_iter()
       .flatten()
     {
-      if let Some(resp) = serve_file(root, path, m, h, false, None, https).await {
+      if let Some(resp) = serve_file(root, path, m, h, opts(false, is_canary, None)).await {
         return resp;
       }
     }
@@ -272,36 +314,19 @@ async fn handle_static(state: RouterState, method: Method, uri: Uri, headers: He
     } else {
       static_root
     };
-    return or_404(serve_file(fb, html_entry, m, h, true, None, https).await);
+    return or_404(serve_file(fb, html_entry, m, h, opts(true, is_canary, None)).await);
   }
   for (prefix, sub) in [
     ("/wasm/", "mobile/wasm"),
     ("/pkg/", "mobile/pkg"),
+    ("/mobile/", "mobile"),
     ("/mobile-legacy/", "mobile-legacy"),
   ] {
     if let Some(rel) = path.strip_prefix(prefix) {
-      return or_404(serve_file(&static_root.join(sub), rel, m, h, false, None, https).await);
+      return or_404(serve_file(&static_root.join(sub), rel, m, h, opts(false, false, None)).await);
     }
   }
-  let q_shell = uri.query().and_then(|q| {
-    q.split('&').find_map(|p| {
-      p.split_once('=')
-        .and_then(|(k, v)| (k == "shell").then(|| parse_shell(v)).flatten())
-    })
-  });
-  let (shell, explicit) = if cfg.channel != "canary" {
-    ("desktop", None)
-  } else if let Some(ex) = q_shell {
-    (ex, Some(ex))
-  } else {
-    let def = if is_mobile_request(h) { "native" } else { "desktop" };
-    (
-      extract_cookie(&parse_cookies(h), SHELL_COOKIE_NAME)
-        .and_then(parse_shell)
-        .unwrap_or(def),
-      None,
-    )
-  };
+  let (shell, explicit) = resolve_canary_shell(&uri, h, &cfg.channel);
   let (mut shell_root, mut is_mobile_shell) = (static_root.to_path_buf(), false);
   for (cond, sub) in [
     (shell == "legacy", "mobile-legacy"),
@@ -314,9 +339,9 @@ async fn handle_static(state: RouterState, method: Method, uri: Uri, headers: He
     }
   }
   if STRICT_ASSET_PREFIXES.iter().any(|prefix| path.starts_with(prefix)) {
-    return or_404(serve_file(&shell_root, path, m, h, false, explicit, https).await);
+    return or_404(serve_file(&shell_root, path, m, h, opts(false, is_canary, None)).await);
   }
-  if let Some(resp) = serve_file(&shell_root, path, m, h, true, explicit, https).await {
+  if let Some(resp) = serve_file(&shell_root, path, m, h, opts(true, is_canary, explicit)).await {
     return resp;
   }
   if is_selfhost_get
@@ -328,11 +353,10 @@ async fn handle_static(state: RouterState, method: Method, uri: Uri, headers: He
   let is_auth = MOBILE_AUTH_PATHS
     .iter()
     .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')));
-  let fb =
-    if cfg.channel == "canary" && is_mobile_shell && is_auth && is_file_async(&shell_root.join("sign-in.html")).await {
-      "sign-in.html"
-    } else {
-      "index.html"
-    };
-  or_404(serve_file(&shell_root, fb, m, h, true, explicit, https).await)
+  let fb = if is_canary && is_mobile_shell && is_auth && is_file_async(&shell_root.join("sign-in.html")).await {
+    "sign-in.html"
+  } else {
+    "index.html"
+  };
+  or_404(serve_file(&shell_root, fb, m, h, opts(true, is_canary, explicit)).await)
 }
