@@ -1,0 +1,47 @@
+[package]
+name = "affine-android-host"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+workspace = "../.."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["entry", "preview-typst"]
+entry = []
+host-jni = []
+preview-typst = ["playground/preview-typst"]
+
+[dependencies]
+affine-client = { path = "../../client" }
+affine-compat-v027 = { path = "../../compat-v027" }
+affine-legacy-import = { path = "../../legacy-import" }
+affine-mobile-cloud = { path = "../mobile-cloud" }
+affine-mobile = { path = "../../mobile", features = ["block-search"] }
+affine-store = { path = "../../../common/store" }
+anyhow.workspace = true
+base64.workspace = true
+blocksuite-playground-doc = { path = "../../../../blocksuite/crates/doc", default-features = false }
+chrono.workspace = true
+futures.workspace = true
+playground = { path = "../../../../blocksuite/crates/playground", default-features = false }
+raw-window-handle.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+smallvec.workspace = true
+ui = { path = "../../../ui/ui" }
+ui-tokens = { path = "../../../ui/tokens" }
+url.workspace = true
+uuid.workspace = true
+y-octo.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+sqlx.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

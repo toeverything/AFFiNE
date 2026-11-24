@@ -1,0 +1,27 @@
+[package]
+name = "affine-web-desktop-host"
+workspace = "../.."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["entry"]
+entry = []
+
+[lints]
+workspace = true
+
+[dependencies]
+affine-client = { path = "../../client" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+affine-compat-v027 = { path = "../../compat-v027" }
+affine-desktop = { path = "../../desktop" }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
