@@ -1,0 +1,677 @@
+//! Closed-form animated mobile bottom sheets (`Location & Trail`,
+//! `WorkspaceSelector`, `Experimental`, `DocActions` and its `Doc Info`, `Table of contents`,
+//! and journal conflict sheets) with closing-transition content retention and input release.
+
+use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
+use ui::{
+    Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+use ui_kit::LogicalStyled;
+
+use crate::{
+    state::{MobileAppState, MobileRoute, MobileSheet},
+    strings::MobileStrings,
+};
+
+use super::{
+    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_active_sheet(
+    state: &mut MobileAppState,
+    sheet_kind: MobileSheet,
+    viewport_h: f32,
+    safe_bottom: f32,
+    now_ms: f64,
+    progress: f32,
+    accepts_input: bool,
+    text_focus: (&FocusHandle, bool),
+    palette: MobilePalette,
+    dir: Direction,
+    strings: &'static MobileStrings,
+    a11y_bounds: &A11yBoundsMap,
+    window: &Window,
+    cx: &mut Context<MobileShellView>,
+) -> impl IntoElement {
+    let dark = state.resolved_theme() == ui_tokens::ThemeMode::Dark;
+    let panel_bg = if dark {
+        palette.bg_canvas
+    } else {
+        palette.bg_elevated
+    };
+    let palette = if dark {
+        MobilePalette {
+            bg_canvas: palette.bg_surface,
+            ..palette
+        }
+    } else {
+        palette
+    };
+    let palette = if matches!(
+        sheet_kind,
+        MobileSheet::DocActions | MobileSheet::Export | MobileSheet::Toc | MobileSheet::DocInfo
+    ) {
+        let theme = state.resolved_theme();
+        MobilePalette {
+            accent: ui::rgba(ui_tokens::tokens::theme(theme).link.to_u32()).into(),
+            danger: if sheet_kind == MobileSheet::DocActions && theme == ui_tokens::ThemeMode::Light
+            {
+                palette.danger.blend(palette.text_primary.opacity(0.12))
+            } else {
+                palette.danger
+            },
+            ..palette
+        }
+    } else {
+        palette
+    };
+    let compact = viewport_h < 460.0;
+
+    let mut content = div().w_full().flex().flex_col().gap(px(10.0));
+
+    match sheet_kind {
+        MobileSheet::LocationAndTrail => {
+            let derivation = state.derive_breadcrumb();
+            let cur_seq = state
+                .active_workspace()
+                .history
+                .current()
+                .map(|e| e.seq)
+                .unwrap_or(0);
+            let cur_doc_id = match &state.route {
+                MobileRoute::Page(id) => id.clone(),
+                _ => String::new(),
+            };
+
+            let trail_steps = if derivation.can_return_to_trail {
+                &derivation.recoverable_trail
+            } else {
+                &derivation.trail
+            };
+
+            let mut trail_box = div()
+                .w_full()
+                .rounded(px(10.0))
+                .bg(palette.bg_canvas)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .flex_col()
+                .overflow_hidden();
+            for (idx, step) in trail_steps.iter().enumerate() {
+                let seq = step.seq;
+                let is_cur = step.is_current;
+                let trail_id = format!("mobile.sheet.trail.{idx}");
+                let mut row = row_dir(dir)
+                    .id(trail_id.clone())
+                    .snapshot(trail_id.clone(), Some("mobile.sheet.panel"))
+                    .relative()
+                    .h(px(44.0))
+                    .flex_shrink(0.0)
+                    .ps(px(12.0), dir)
+                    .pe(px(12.0), dir)
+                    .justify_between()
+                    .child(a11y_bounds_probe(trail_id, a11y_bounds.clone()))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(if is_cur {
+                                palette.accent
+                            } else {
+                                palette.text_primary
+                            })
+                            .child(step.title.clone()),
+                    );
+                if accepts_input {
+                    row = row.on_click(cx.listener(move |this, _, _, cx| {
+                        let t = this.now_ms(cx);
+                        if !is_cur {
+                            this.state.click_breadcrumb(
+                                &BreadcrumbAction::NavigateHistoryAnchor { anchor_seq: seq },
+                                t,
+                            );
+                        }
+                        this.state.close_sheet(t);
+                        cx.notify();
+                    }));
+                }
+                if idx > 0 {
+                    row = row.border_t(px(1.0)).border_color(palette.border);
+                }
+                trail_box = trail_box.child(row);
+            }
+
+            // If chain head `d0 != cur` has multi-location ambiguity, expose `owner_doc`'s
+            // location picker targeting `owner_seq`.
+            let owner_multi = match &derivation.context {
+                ContextState::MultiLocation {
+                    owner_doc_id,
+                    owner_doc_title,
+                    owner_seq,
+                    options,
+                    ..
+                } if *owner_doc_id != cur_doc_id => {
+                    Some((owner_doc_title.clone(), *owner_seq, options.clone()))
+                }
+                _ => None,
+            };
+
+            let loc_box = if derivation.current_doc_locations.is_empty() {
+                div()
+                    .w_full()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(palette.bg_canvas)
+                    .border_1()
+                    .border_color(palette.border)
+                    .text_size(px(13.0))
+                    .text_color(palette.text_secondary)
+                    .align_start_for(dir)
+                    .child(strings.no_locations_label)
+            } else {
+                let mut loc_box = div()
+                    .w_full()
+                    .rounded(px(10.0))
+                    .bg(palette.bg_canvas)
+                    .border_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden();
+                for (idx, opt) in derivation.current_doc_locations.iter().enumerate() {
+                    let loc = opt.location.clone();
+                    // Current-document location picker ALWAYS targets `cur_seq`, never `d0.seq`.
+                    let loc_id = format!("mobile.sheet.loc.{idx}");
+                    let mut row = row_dir(dir)
+                        .id(loc_id.clone())
+                        .snapshot(loc_id.clone(), Some("mobile.sheet.panel"))
+                        .relative()
+                        .h(px(46.0))
+                        .flex_shrink(0.0)
+                        .ps(px(12.0), dir)
+                        .pe(px(12.0), dir)
+                        .justify_between()
+                        .child(a11y_bounds_probe(loc_id, a11y_bounds.clone()))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(palette.text_primary)
+                                .child(opt.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(palette.accent)
+                                .child(if opt.selected { "✓" } else { "" }),
+                        );
+                    if accepts_input {
+                        row = row.on_click(cx.listener(move |this, _, _, cx| {
+                            let t = this.now_ms(cx);
+                            this.state.pick_location(
+                                cur_seq,
+                                Some(LocationChoice::Location(loc.clone())),
+                                t,
+                            );
+                            cx.notify();
+                        }));
+                    }
+                    if idx > 0 {
+                        row = row.border_t(px(1.0)).border_color(palette.border);
+                    }
+                    loc_box = loc_box.child(row);
+                }
+                loc_box
+            };
+
+            let mut trail_col = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(12.0))
+                        .text_color(palette.text_secondary)
+                        .align_start_for(dir)
+                        .child(strings.current_trail_heading),
+                )
+                .child(trail_box);
+
+            let mut owner_col_opt = None;
+            if let Some((owner_title, owner_seq, owner_opts)) = owner_multi {
+                let mut owner_box = div()
+                    .w_full()
+                    .rounded(px(10.0))
+                    .bg(palette.bg_canvas)
+                    .border_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden();
+                for (idx, opt) in owner_opts.into_iter().enumerate() {
+                    let loc = opt.location.clone();
+                    let owner_id = format!("mobile.sheet.owner_loc.{idx}");
+                    let mut row = row_dir(dir)
+                        .id(owner_id.clone())
+                        .snapshot(owner_id.clone(), Some("mobile.sheet.panel"))
+                        .relative()
+                        .h(px(44.0))
+                        .flex_shrink(0.0)
+                        .ps(px(12.0), dir)
+                        .pe(px(12.0), dir)
+                        .justify_between()
+                        .child(a11y_bounds_probe(owner_id, a11y_bounds.clone()))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(palette.text_primary)
+                                .child(opt.label),
+                        );
+                    if accepts_input {
+                        row = row.on_click(cx.listener(move |this, _, _, cx| {
+                            let t = this.now_ms(cx);
+                            this.state.pick_location(
+                                owner_seq,
+                                Some(LocationChoice::Location(loc.clone())),
+                                t,
+                            );
+                            cx.notify();
+                        }));
+                    }
+                    if idx > 0 {
+                        row = row.border_t(px(1.0)).border_color(palette.border);
+                    }
+                    owner_box = owner_box.child(row);
+                }
+                if compact {
+                    owner_col_opt = Some(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(12.0))
+                                    .text_color(palette.text_secondary)
+                                    .align_start_for(dir)
+                                    .child(owner_title),
+                            )
+                            .child(owner_box),
+                    );
+                } else {
+                    trail_col = trail_col
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(12.0))
+                                .text_color(palette.text_secondary)
+                                .align_start_for(dir)
+                                .child(owner_title),
+                        )
+                        .child(owner_box);
+                }
+            }
+
+            let mut loc_col = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(12.0))
+                        .text_color(palette.text_secondary)
+                        .align_start_for(dir)
+                        .child(strings.doc_locations_heading),
+                )
+                .child(loc_box);
+
+            if derivation.can_return_to_trail {
+                let mut btn = div()
+                    .id("mobile.sheet.use_trail_btn")
+                    .snapshot("mobile.sheet.use_trail_btn", Some("mobile.sheet.panel"))
+                    .relative()
+                    .w_full()
+                    .h(px(44.0))
+                    .flex_shrink(0.0)
+                    .rounded(px(10.0))
+                    .bg(palette.accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.0))
+                    .text_color(ui::white())
+                    .child(a11y_bounds_probe(
+                        "mobile.sheet.use_trail_btn",
+                        a11y_bounds.clone(),
+                    ))
+                    .child(strings.use_trail_action);
+                if accepts_input {
+                    btn = btn.on_click(cx.listener(move |this, _, _, cx| {
+                        let t = this.now_ms(cx);
+                        this.state
+                            .pick_location(cur_seq, Some(LocationChoice::UseTrail), t);
+                        cx.notify();
+                    }));
+                }
+                loc_col = loc_col.child(btn);
+            }
+
+            if compact {
+                let mut cols = row_dir(dir)
+                    .w_full()
+                    .gap(px(10.0))
+                    .items_start()
+                    .child(trail_col);
+                if let Some(owner_col) = owner_col_opt {
+                    cols = cols.child(owner_col);
+                }
+                cols = cols.child(loc_col);
+                content = content.child(cols);
+            } else {
+                content = content.child(trail_col).child(loc_col);
+            }
+        }
+        MobileSheet::WorkspaceSelector => {
+            content = content.child(
+                super::workspace_selector::render_workspace_selector_content(
+                    state,
+                    compact,
+                    accepts_input,
+                    palette,
+                    dir,
+                    strings,
+                    a11y_bounds,
+                    cx,
+                ),
+            );
+        }
+        MobileSheet::ExplorerDocActions => {
+            content = content.child(super::explorer_cards::render_menu(
+                state,
+                super::explorer_rows::ExplorerEnv {
+                    palette,
+                    dir,
+                    strings,
+                    a11y_bounds,
+                },
+                accepts_input,
+                cx,
+            ));
+        }
+        MobileSheet::DocActions => {
+            content = content.child(super::sheet_actions::render_doc_actions_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::Export => {
+            content = content.child(super::native_export::render_sheet(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc => {
+            content = content.child(super::sheet_actions::render_confirm_delete_content(
+                state,
+                sheet_kind == MobileSheet::ConfirmTrashDoc,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::Toc => {
+            let toc_viewport = if state.sheet_extent.viewport > 0.0 {
+                state.sheet_extent.viewport
+            } else {
+                viewport_h
+            };
+            content = content.child(super::toc_sheet::render_toc_content(
+                state,
+                toc_viewport,
+                accepts_input,
+                palette,
+                dir,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::JournalConflicts => {
+            content = content.child(super::journal_conflicts::render_journal_conflicts_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::JournalConflictOps => {
+            content = content.child(
+                super::journal_conflicts::render_journal_conflict_ops_content(
+                    state,
+                    accepts_input,
+                    palette,
+                    dir,
+                    strings,
+                    a11y_bounds,
+                    cx,
+                ),
+            );
+        }
+        MobileSheet::Experimental => {
+            content = content.child(super::experimental_sheet::render_experimental_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::DocInfo => {
+            content = content.child(super::doc_info_sheet::render_doc_info_content(
+                state,
+                viewport_h,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::JournalActivity => {
+            content = content.child(
+                super::journal_activity_sheet::render_journal_activity_content(
+                    state,
+                    viewport_h,
+                    accepts_input,
+                    palette,
+                    dir,
+                    strings,
+                    a11y_bounds,
+                    cx,
+                ),
+            );
+        }
+        MobileSheet::SignIn => {
+            content = content.child(super::sign_in_sheet::render_sign_in_content(
+                state,
+                compact,
+                now_ms,
+                accepts_input,
+                text_focus,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+        }
+        MobileSheet::AddServer => {
+            content = content.child(super::workspace_selector::render_add_server_content(
+                state,
+                accepts_input,
+                text_focus,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+        }
+        MobileSheet::Account => {
+            content = content.child(super::cloud_sheets::render_account_content(
+                state,
+                compact,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::ConfirmSignOut => {
+            content = content.child(super::cloud_sheets::render_confirm_sign_out_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::EnableCloud => {
+            content = content.child(super::cloud_sheets::render_enable_cloud_content(
+                state,
+                compact,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::Members => {
+            content = content.child(super::members_sheet::render_members_content(
+                state,
+                accepts_input,
+                text_focus,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+        }
+        MobileSheet::InviteAccept => {
+            content = content.child(super::members_sheet::render_invite_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::Share => {
+            content = content.child(super::share_sheet::render_share_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::History => {
+            content = content.child(super::history_sheet::render_history_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::Comments => {
+            content = content.child(super::comments_sheet::render_comments_content(
+                state,
+                accepts_input,
+                text_focus,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+        }
+        MobileSheet::Notifications => {
+            content = content.child(super::notifications_sheet::render_notifications_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::None => {}
+    }
+
+    super::sheet_motion::render_sheet_frame(
+        state,
+        sheet_kind,
+        viewport_h,
+        if sheet_kind == MobileSheet::Export {
+            safe_bottom
+        } else {
+            0.0
+        },
+        progress,
+        accepts_input,
+        palette,
+        panel_bg,
+        dir,
+        strings,
+        a11y_bounds,
+        content,
+        cx,
+    )
+}

@@ -1,0 +1,457 @@
+//! Isolated per-workspace data slice with revision-stamped documents and CRDT caches.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use affine_client::{
+    BlobUploadState, FolderForestCache, LinkGraph, NavHistory, Scope, WorkspaceSyncStatus,
+    domain::{CollectionRule, PropertyKind},
+};
+use affine_store::{
+    directory::DocMode,
+    workspace_db::{FavoriteRecord, FolderRow},
+};
+use blocksuite_playground_doc::refs::DocRefEdge;
+
+use super::derived::DerivedCache;
+use crate::strings::MobileLocale;
+
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// Return a revision stamp that is unique in the process, so caches keyed by a stamp never
+/// match a different workspace slice or a replaced state.
+pub(crate) fn next_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Read the Unix seconds that early workspaces stored in millisecond fields.
+pub(crate) fn stored_doc_time(ms: i64) -> Option<i64> {
+    match ms {
+        1_000_000_000..=9_999_999_999 => Some(ms * 1_000),
+        1.. => Some(ms),
+        _ => None,
+    }
+}
+
+/// Single-document changes kept for incremental consumers before they fall back to a full pass.
+const DOC_CHANGE_LOG_CAPACITY: usize = 32;
+
+/// Workspace item shown in `WorkspaceSelector`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceSummary {
+    pub id: String,
+    pub name: String,
+    pub doc_count: usize,
+    pub is_cloud: bool,
+}
+
+/// The active account's role on a document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DocRole {
+    Unknown,
+    Reader,
+    Editor,
+    Manager,
+    Owner,
+}
+
+impl DocRole {
+    pub(crate) fn can_write(self) -> bool {
+        matches!(self, Self::Editor | Self::Manager | Self::Owner)
+    }
+}
+
+/// Named collection with explicit member document IDs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MobileCollection {
+    pub id: String,
+    pub name: String,
+    pub doc_ids: Vec<String>,
+}
+
+/// A workspace property of a type that the shell shows (`text`, `number`, `checkbox`, or
+/// `date`), with the value of each document that has one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MobileDocProperty {
+    pub id: String,
+    /// The stored name, empty when the property has none.
+    pub name: String,
+    pub kind: PropertyKind,
+    /// `always-show`, `always-hide`, or `hide-when-empty`.
+    pub show: String,
+    pub values: BTreeMap<String, String>,
+}
+
+/// The tags, collections, page widths, and properties that a store projects into a workspace.
+pub(crate) struct NavigationTargets {
+    pub(crate) tags: Vec<(String, String)>,
+    pub(crate) collections: Vec<MobileCollection>,
+    pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
+    pub(crate) page_widths: BTreeMap<String, String>,
+    pub(crate) doc_properties: Vec<MobileDocProperty>,
+}
+
+/// Revision bookkeeping of the documents and CRDT caches of one [`WorkspaceData`].
+#[derive(Clone, Debug)]
+pub(crate) struct DocRevisions {
+    /// Advances on every document change.
+    docs: u64,
+    /// Advances on changes that the change log does not describe (insertions, removals,
+    /// reordering, or a log overflow).
+    bulk: u64,
+    changes: Vec<(u64, String)>,
+    crdt: HashMap<String, u64>,
+    crdt_generation: u64,
+    index: OnceLock<HashMap<String, usize>>,
+}
+
+impl Default for DocRevisions {
+    fn default() -> Self {
+        let rev = next_revision();
+        Self {
+            docs: rev,
+            bulk: rev,
+            changes: Vec::new(),
+            crdt: HashMap::new(),
+            crdt_generation: rev,
+            index: OnceLock::new(),
+        }
+    }
+}
+
+/// Bytes and MIME type shared by the workspace and editor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalMediaBlob {
+    pub mime: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+/// Isolated per-workspace data slice swapped on `select_workspace`.
+#[derive(Clone, Debug)]
+pub struct WorkspaceData {
+    pub summary: WorkspaceSummary,
+    pub scope: Scope,
+    pub folders_resolved: bool,
+    pub folder_rows: Vec<FolderRow>,
+    pub folder_revision: u64,
+    pub folder_cache: FolderForestCache,
+    pub(crate) docs: Vec<MobileDocRecord>,
+    pub collections: Vec<MobileCollection>,
+    pub(crate) doc_page_widths: BTreeMap<String, String>,
+    pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
+    pub tags: Vec<(String, String)>,
+    /// Properties in the order of their `index`, shown in `Doc Info`.
+    pub doc_properties: Vec<MobileDocProperty>,
+    pub(crate) favorite_records: Option<Vec<FavoriteRecord>>,
+    pub(crate) navigation_revision: u64,
+    pub link_graph: LinkGraph,
+    pub workspace_index_seeded: bool,
+    pub history: NavHistory,
+    pub(crate) recent_doc_ids: Vec<String>,
+    pub(crate) catalog_read_only: bool,
+    pub(crate) doc_roles: BTreeMap<String, DocRole>,
+    pub next_doc_seq: u64,
+    pub sync_status: WorkspaceSyncStatus,
+    pub collapsed_folders: BTreeSet<String>,
+    /// Authoritative Yjs V1 CRDT state bytes per document id (single persistence/reload source of truth).
+    pub(crate) doc_crdt_updates: BTreeMap<String, Vec<u8>>,
+    /// Bytes of media that the shell imported, by blob key, until a store keeps them.
+    pub(crate) local_blobs: BTreeMap<String, LocalMediaBlob>,
+    /// The shell connected the workspace to a SQLite store, which then holds its pages.
+    pub store_backed: bool,
+    /// Creation time in Unix milliseconds per document id, where the workspace records one.
+    pub doc_created_ms: BTreeMap<String, i64>,
+    pub(crate) revisions: DocRevisions,
+    pub(crate) derived: DerivedCache,
+}
+
+impl WorkspaceData {
+    /// Empty local/cloud workspace container ready for navigation and document population.
+    pub fn empty(scope: Scope, summary: WorkspaceSummary, locale: MobileLocale) -> Self {
+        let mut history = NavHistory::new();
+        history.push(
+            scope.clone(),
+            affine_client::NavTarget::Home,
+            affine_client::Origin::Direct(affine_client::DirectKind::Home),
+            None,
+        );
+        let _ = locale;
+        Self {
+            summary,
+            scope,
+            folders_resolved: true,
+            folder_rows: Vec::new(),
+            folder_revision: 1,
+            folder_cache: FolderForestCache::new(),
+            docs: Vec::new(),
+            collections: Vec::new(),
+            collection_rules: BTreeMap::new(),
+            doc_page_widths: BTreeMap::new(),
+            tags: Vec::new(),
+            doc_properties: Vec::new(),
+            favorite_records: None,
+            navigation_revision: 0,
+            link_graph: LinkGraph::default(),
+            workspace_index_seeded: true,
+            history,
+            recent_doc_ids: Vec::new(),
+            catalog_read_only: false,
+            doc_roles: BTreeMap::new(),
+            next_doc_seq: 1,
+            sync_status: WorkspaceSyncStatus::Offline,
+            collapsed_folders: BTreeSet::new(),
+            doc_crdt_updates: BTreeMap::new(),
+            local_blobs: BTreeMap::new(),
+            store_backed: false,
+            doc_created_ms: BTreeMap::new(),
+            revisions: Default::default(),
+            derived: Default::default(),
+        }
+    }
+
+    pub(crate) fn set_favorite_records(&mut self, records: Vec<FavoriteRecord>) {
+        if self.favorite_records.as_ref() != Some(&records) {
+            self.favorite_records = Some(records);
+            self.navigation_revision = next_revision();
+        }
+    }
+
+    pub(crate) fn set_navigation_targets(&mut self, targets: NavigationTargets) {
+        if self.tags != targets.tags
+            || self.collections != targets.collections
+            || self.collection_rules != targets.collection_rules
+            || self.doc_page_widths != targets.page_widths
+            || self.doc_properties != targets.doc_properties
+        {
+            self.tags = targets.tags;
+            self.collections = targets.collections;
+            self.collection_rules = targets.collection_rules;
+            self.doc_page_widths = targets.page_widths;
+            self.doc_properties = targets.doc_properties;
+            self.navigation_revision = next_revision();
+        }
+    }
+
+    /// Set the saved filter rules of a workspace collection.
+    pub fn set_collection_rules(&mut self, id: &str, rules: Vec<CollectionRule>) {
+        self.collection_rules.insert(id.to_string(), rules);
+        self.navigation_revision = next_revision();
+    }
+
+    /// Set the role for a document in this workspace. Use `Unknown` while a role is pending.
+    pub fn set_doc_role(&mut self, doc_id: &str, role: DocRole) {
+        self.doc_roles.insert(doc_id.to_string(), role);
+    }
+
+    /// Count of non-trashed documents in this workspace.
+    pub fn active_doc_count(&self) -> usize {
+        self.docs.iter().filter(|d| !d.trashed).count()
+    }
+
+    /// Documents in display order.
+    pub fn docs(&self) -> &[MobileDocRecord] {
+        &self.docs
+    }
+
+    /// Mutable access to the whole document list. Every call counts as a bulk change.
+    pub fn docs_mut(&mut self) -> &mut Vec<MobileDocRecord> {
+        let rev = next_revision();
+        self.revisions.docs = rev;
+        self.revisions.bulk = rev;
+        self.revisions.changes.clear();
+        self.revisions.index = OnceLock::new();
+        &mut self.docs
+    }
+
+    /// Look up a document by id in O(1).
+    pub fn doc(&self, id: &str) -> Option<&MobileDocRecord> {
+        let idx = *self.doc_index().get(id)?;
+        self.docs.get(idx)
+    }
+
+    /// Mutable access to one document. Every call counts as a change of that document.
+    pub fn doc_mut(&mut self, id: &str) -> Option<&mut MobileDocRecord> {
+        let idx = *self.doc_index().get(id)?;
+        let rev = next_revision();
+        self.revisions.docs = rev;
+        if self.revisions.changes.len() == DOC_CHANGE_LOG_CAPACITY {
+            self.revisions.bulk = rev;
+            self.revisions.changes.clear();
+        } else {
+            self.revisions.changes.push((rev, id.to_string()));
+        }
+        self.docs.get_mut(idx)
+    }
+
+    /// Revision of the document list; it advances on every document change.
+    pub fn docs_revision(&self) -> u64 {
+        self.revisions.docs
+    }
+
+    /// Revision of the last bulk change of the document list.
+    pub(crate) fn doc_bulk_revision(&self) -> u64 {
+        self.revisions.bulk
+    }
+
+    /// IDs of the documents changed after the docs revision `since_docs` that this workspace
+    /// had under the bulk revision `since_bulk`. Revisions are process-wide, so a pair taken
+    /// from another workspace or from before a bulk change gives `None`, and the caller must
+    /// take a full pass.
+    pub(crate) fn doc_changes_since(
+        &self,
+        since_docs: u64,
+        since_bulk: u64,
+    ) -> Option<impl Iterator<Item = &str>> {
+        let revs = &self.revisions;
+        (since_bulk == revs.bulk && (revs.bulk..=revs.docs).contains(&since_docs)).then(|| {
+            revs.changes
+                .iter()
+                .filter(move |(rev, _)| *rev > since_docs)
+                .map(|(_, id)| id.as_str())
+        })
+    }
+
+    pub(crate) fn doc_index(&self) -> &HashMap<String, usize> {
+        self.revisions.index.get_or_init(|| {
+            self.derived.count_index_build();
+            self.docs
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (d.id.clone(), i))
+                .collect()
+        })
+    }
+
+    /// Cached Yjs V1 CRDT state bytes per document id.
+    pub fn doc_crdt_updates(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.doc_crdt_updates
+    }
+
+    /// Store the CRDT state bytes of `doc_id` and return their revision. Bytes equal to the
+    /// cached ones keep the current revision.
+    pub fn set_doc_crdt_update(&mut self, doc_id: &str, update_v1: Vec<u8>) -> u64 {
+        if let (Some(cached), Some(rev)) = (
+            self.doc_crdt_updates.get(doc_id),
+            self.revisions.crdt.get(doc_id),
+        ) && *cached == update_v1
+        {
+            return *rev;
+        }
+        let rev = next_revision();
+        self.doc_crdt_updates.insert(doc_id.to_string(), update_v1);
+        self.revisions.crdt.insert(doc_id.to_string(), rev);
+        self.revisions.crdt_generation = rev;
+        rev
+    }
+
+    /// Bytes of the media that the shell imported, by blob key.
+    pub fn local_blobs(&self) -> &BTreeMap<String, LocalMediaBlob> {
+        &self.local_blobs
+    }
+
+    /// Keep the bytes of imported media under `key`.
+    pub fn put_local_blob(&mut self, key: &str, mime: &str, bytes: impl Into<Arc<Vec<u8>>>) {
+        let blob = LocalMediaBlob {
+            mime: mime.to_string(),
+            bytes: bytes.into(),
+        };
+        self.local_blobs.insert(key.to_string(), blob);
+    }
+
+    /// Drop the cached CRDT state bytes of `doc_id`.
+    pub fn remove_doc_crdt_update(&mut self, doc_id: &str) {
+        if self.doc_crdt_updates.remove(doc_id).is_some() {
+            self.revisions.crdt.remove(doc_id);
+            self.revisions.crdt_generation = next_revision();
+        }
+    }
+
+    /// Revision of the cached CRDT state bytes of `doc_id`.
+    pub fn doc_crdt_revision(&self, doc_id: &str) -> Option<u64> {
+        self.revisions.crdt.get(doc_id).copied()
+    }
+
+    /// Revision of the whole CRDT cache; it advances on every stored or dropped entry.
+    pub(crate) fn crdt_generation(&self) -> u64 {
+        self.revisions.crdt_generation
+    }
+
+    /// Cached CRDT entries stored after generation `since`, with their revisions.
+    pub(crate) fn crdt_updates_since(
+        &self,
+        since: u64,
+    ) -> impl Iterator<Item = (&str, u64, &[u8])> {
+        self.doc_crdt_updates.iter().filter_map(move |(id, bytes)| {
+            let rev = self.revisions.crdt.get(id).copied().unwrap_or(u64::MAX);
+            (rev > since).then_some((id.as_str(), rev, bytes.as_slice()))
+        })
+    }
+}
+
+/// Typed document block rendered inside the mobile Page canvas and exported to accessibility.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MobileDocBlock {
+    Paragraph {
+        id: String,
+        text: String,
+    },
+    Image {
+        id: String,
+        blob_key: String,
+        caption: String,
+        width: u32,
+        height: u32,
+        byte_size: usize,
+        mime_type: String,
+        upload_state: BlobUploadState,
+    },
+    Attachment {
+        id: String,
+        blob_key: String,
+        name: String,
+        mime_type: String,
+        byte_size: usize,
+        upload_state: BlobUploadState,
+    },
+}
+
+impl MobileDocBlock {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Paragraph { id, .. } | Self::Image { id, .. } | Self::Attachment { id, .. } => id,
+        }
+    }
+}
+
+/// Document record stored in the mobile shell view model.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MobileDocRecord {
+    pub id: String,
+    pub title: String,
+    pub body_preview: String,
+    pub tags: Vec<String>,
+    pub updated_at_ms: i64,
+    pub is_favorite: bool,
+    pub trashed: bool,
+    pub journal_date: Option<String>,
+    pub primary_mode: DocMode,
+    pub clock: u64,
+    pub outgoing_edges: Vec<DocRefEdge>,
+    pub blocks: Vec<MobileDocBlock>,
+}
+
+impl MobileDocRecord {
+    /// Localized display title, falling back to the locale's untitled placeholder when empty.
+    pub fn display_title(&self, locale: MobileLocale) -> String {
+        if self.title.trim().is_empty() {
+            locale.strings().untitled_doc.to_string()
+        } else {
+            self.title.clone()
+        }
+    }
+}

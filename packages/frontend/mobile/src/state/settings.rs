@@ -1,0 +1,179 @@
+//! Settings groups and preferences.
+
+use serde::{Deserialize, Serialize};
+use ui_tokens::ThemeMode;
+
+use super::MobileSheet;
+
+use crate::strings::{MobileLocale, MobileStrings};
+
+/// Appearance mode preference in Settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePreference {
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemePreference {
+    pub const fn resolve(self, system_dark: bool) -> ThemeMode {
+        match self {
+            Self::Light => ThemeMode::Light,
+            Self::Dark => ThemeMode::Dark,
+            Self::System if system_dark => ThemeMode::Dark,
+            Self::System => ThemeMode::Light,
+        }
+    }
+}
+
+/// The 10 mobile settings sections (Experimental intentionally omits `enable_editor_rtl`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum SettingsGroupId {
+    Account,
+    Workspace,
+    Appearance,
+    Language,
+    Editor,
+    SyncOffline,
+    Storage,
+    Notifications,
+    Experimental,
+    About,
+}
+
+/// Honest interaction kind for each mobile Settings row: a read-only value, a preference that
+/// cycles in place, or a sheet that the row opens.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum SettingRowInteraction {
+    Info,
+    Cycle,
+    Sheet(MobileSheet),
+}
+
+impl SettingsGroupId {
+    pub const ALL: [Self; 10] = [
+        Self::Account,
+        Self::Workspace,
+        Self::Appearance,
+        Self::Language,
+        Self::Editor,
+        Self::SyncOffline,
+        Self::Storage,
+        Self::Notifications,
+        Self::Experimental,
+        Self::About,
+    ];
+
+    pub const fn interaction(self) -> SettingRowInteraction {
+        match self {
+            Self::Account => SettingRowInteraction::Sheet(MobileSheet::Account),
+            Self::Appearance | Self::Language | Self::Editor => SettingRowInteraction::Cycle,
+            Self::Workspace => SettingRowInteraction::Sheet(MobileSheet::WorkspaceSelector),
+            Self::Experimental => SettingRowInteraction::Sheet(MobileSheet::Experimental),
+            Self::SyncOffline | Self::Storage | Self::Notifications | Self::About => {
+                SettingRowInteraction::Info
+            }
+        }
+    }
+
+    /// Accessibility and snapshot ID of the row: by position for a read-only row, by key for a
+    /// row that reacts to a tap.
+    pub fn a11y_id(self) -> String {
+        match self.interaction() {
+            SettingRowInteraction::Info => format!("mobile.settings.group.{}", self as usize),
+            _ => format!("mobile.settings.row.{}", self.a11y_key()),
+        }
+    }
+
+    pub const fn a11y_key(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Workspace => "workspace",
+            Self::Appearance => "appearance",
+            Self::Language => "language",
+            Self::Editor => "editor",
+            Self::SyncOffline => "sync_offline",
+            Self::Storage => "storage",
+            Self::Notifications => "notifications",
+            Self::Experimental => "experimental",
+            Self::About => "about",
+        }
+    }
+}
+
+/// Experimental features of the `Settings -> Experimental` sheet: the `0.27.5` feature flags
+/// that mobile can configure and this shell implements. `enable_editor_rtl` is never one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ExperimentalFlag {
+    /// `enable_mobile_edgeless_editing`: Edgeless mode accepts edits on writable documents.
+    MobileEdgelessEditing,
+}
+
+impl ExperimentalFlag {
+    pub const ALL: [Self; 1] = [Self::MobileEdgelessEditing];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::MobileEdgelessEditing => "enable_mobile_edgeless_editing",
+        }
+    }
+
+    pub fn a11y_id(self) -> String {
+        format!("mobile.sheet.experimental.{}", self.key())
+    }
+
+    pub const fn name(self, strings: &MobileStrings) -> &'static str {
+        match self {
+            Self::MobileEdgelessEditing => strings.edgeless_editing_name,
+        }
+    }
+
+    pub const fn description(self, strings: &MobileStrings) -> &'static str {
+        match self {
+            Self::MobileEdgelessEditing => strings.edgeless_editing_description,
+        }
+    }
+}
+
+/// Full 10-group mobile settings model.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettingsState {
+    pub account_email: String,
+    pub account_plan: String,
+    pub theme_preference: ThemePreference,
+    pub locale: MobileLocale,
+    pub editor_font_scale_pct: u16,
+    pub enable_mobile_edgeless_editing: bool,
+    pub app_version: &'static str,
+}
+
+impl SettingsState {
+    pub const fn flag(&self, flag: ExperimentalFlag) -> bool {
+        match flag {
+            ExperimentalFlag::MobileEdgelessEditing => self.enable_mobile_edgeless_editing,
+        }
+    }
+
+    pub fn set_flag(&mut self, flag: ExperimentalFlag, enabled: bool) {
+        match flag {
+            ExperimentalFlag::MobileEdgelessEditing => {
+                self.enable_mobile_edgeless_editing = enabled
+            }
+        }
+    }
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            account_email: String::new(),
+            account_plan: "Free".to_string(),
+            theme_preference: ThemePreference::Light,
+            locale: MobileLocale::En,
+            editor_font_scale_pct: 100,
+            enable_mobile_edgeless_editing: false,
+            app_version: "0.27.5",
+        }
+    }
+}

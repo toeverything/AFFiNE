@@ -1,0 +1,730 @@
+//! Editor session state of the open mobile `Page`: the current view mode, the `Read-only`
+//! toggle, the table of contents, the journal week strip, document info, and same-day journal
+//! conflicts.
+
+use affine_client::{NavTarget, Origin};
+use affine_store::directory::DocMode;
+use playground::PlaygroundView;
+use ui_tokens::IconDef;
+
+use super::{MobileAppState, MobileDocRecord, MobileRoute, MobileSheet, MobileTab};
+use crate::strings::MobileStrings;
+
+/// One row of the `Table of contents` sheet.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TocEntry {
+    /// Heading block id, or `None` for the document title.
+    pub heading: Option<String>,
+    /// Heading level `1..=6`, or `0` for the document title.
+    pub level: u8,
+    pub text: String,
+    pub active: bool,
+}
+
+impl TocEntry {
+    pub(crate) const ROW_H: f32 = 44.0;
+}
+
+/// A place in the page that the editor scrolls to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum PageReveal {
+    /// An outline heading, or the title for `None`.
+    Heading(Option<String>),
+    /// A block hit of `Search`, which the editor also selects.
+    Block { doc_id: String, block_id: String },
+}
+
+impl PageReveal {
+    pub(crate) fn apply(self, editor: &mut PlaygroundView, cx: &mut ui::Context<PlaygroundView>) {
+        match self {
+            Self::Heading(heading) => editor.reveal_outline_heading(heading, cx),
+            Self::Block { block_id, .. } => editor.reveal_linked_block(block_id, cx),
+        }
+    }
+}
+
+/// One row of the `DocActions` sheet, in the order of the `0.27.5` mobile page menu.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DocAction {
+    /// `Today's activity` of a journal.
+    JournalActivity,
+    /// `Default to Edgeless mode` / `Default to Page mode`, carrying the mode it sets.
+    DefaultMode(DocMode),
+    Favorite {
+        favorited: bool,
+    },
+    ViewInfo,
+    Toc,
+    /// `Share` and `History` of a document in a cloud workspace.
+    Share,
+    History,
+    /// `Comments` of a document in a cloud workspace whose host has a comment port.
+    Comments,
+    Export,
+    JournalConflicts,
+    Trash,
+    /// A row that the app root adds (`WindowContributions::add_context_action`).
+    Contributed {
+        id: &'static str,
+        label: &'static str,
+        icon: IconDef,
+    },
+}
+
+impl DocAction {
+    pub const fn a11y_id(self) -> &'static str {
+        match self {
+            Self::JournalActivity => "mobile.sheet.doc_action.journal_activity",
+            Self::DefaultMode(_) => "mobile.sheet.doc_action.default_mode",
+            Self::Favorite { .. } => "mobile.sheet.doc_action.favorite",
+            Self::ViewInfo => "mobile.sheet.doc_action.view_info",
+            Self::Toc => "mobile.sheet.doc_action.toc",
+            Self::Share => "mobile.sheet.doc_action.share",
+            Self::History => "mobile.sheet.doc_action.history",
+            Self::Comments => "mobile.sheet.doc_action.comments",
+            Self::Export => "mobile.sheet.doc_action.export",
+            Self::JournalConflicts => "mobile.sheet.doc_action.journal_conflicts",
+            Self::Trash => "mobile.sheet.doc_action.trash",
+            Self::Contributed { id, .. } => id,
+        }
+    }
+
+    pub const fn label(self, strings: &MobileStrings) -> &'static str {
+        match self {
+            Self::JournalActivity => strings.today_activity,
+            Self::DefaultMode(DocMode::Edgeless) => strings.default_to_edgeless,
+            Self::DefaultMode(DocMode::Page) => strings.default_to_page,
+            Self::Favorite { favorited: true } => strings.remove_from_favorites,
+            Self::Favorite { favorited: false } => strings.add_to_favorites,
+            Self::ViewInfo => strings.view_info,
+            Self::Toc => strings.view_toc,
+            Self::Share => strings.collab.share_title,
+            Self::History => strings.collab.history_title,
+            Self::Comments => strings.discussion.comments_title,
+            Self::Export => strings.export_title,
+            Self::JournalConflicts => strings.journal_conflicts,
+            Self::Trash => strings.move_to_trash,
+            Self::Contributed { label, .. } => label,
+        }
+    }
+
+    pub const fn danger(self) -> bool {
+        matches!(self, Self::JournalConflicts | Self::Trash)
+    }
+}
+
+type ViewModeSegment = (DocMode, fn(&MobileStrings) -> &'static str, &'static str);
+
+/// View modes of the `Page | Edgeless` switch at the top of the `DocActions` sheet.
+pub const VIEW_MODE_SWITCH: [ViewModeSegment; 2] = [
+    (
+        DocMode::Page,
+        |s| s.mode_page,
+        "mobile.sheet.doc_action.mode.page",
+    ),
+    (
+        DocMode::Edgeless,
+        |s| s.mode_edgeless,
+        "mobile.sheet.doc_action.mode.edgeless",
+    ),
+];
+
+/// Session state of the open page editor. Each value is keyed by the document it belongs to, so
+/// another document opens with its own defaults, as a new editor does.
+#[derive(Clone, Debug, Default)]
+pub struct PageSession {
+    view_mode: Option<(String, DocMode)>,
+    pub(crate) doc_info: Option<DocInfoContext>,
+    readonly_doc: Option<String>,
+    /// Outline of the open page, refreshed from the editor while the `Toc` sheet is open.
+    pub toc: Vec<TocEntry>,
+    pub(crate) toc_key: Option<(String, u64)>,
+    /// What the editor shows once it shows its document.
+    pending_reveal: Option<PageReveal>,
+    /// Journal whose conflict operations the `JournalConflictOps` sheet shows.
+    conflict_target: Option<String>,
+    /// `(doc, date)`: a date of the week the journal strip of the doc shows, when the strip
+    /// moved away from the week of the journal date.
+    journal_week: Option<(String, String)>,
+    pub(crate) journal_month_expanded: bool,
+    pub(crate) journal_month_scroll_y: f32,
+    pub(crate) immersive: Option<super::page_chrome::ImmersiveChrome>,
+    /// What the open `Today's activity` lists.
+    pub(crate) journal_activity: Option<super::JournalActivity>,
+    /// Whether the keyboard toolbar or one of its panels of the page editor shows, which owns
+    /// the bottom edge in place of the tab bar.
+    pub(crate) keyboard_toolbar_visible: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DocInfoContext {
+    pub(crate) doc_id: String,
+    pub(crate) breadcrumb: affine_client::BreadcrumbDerivation,
+    pub(crate) backlinks: affine_client::BacklinksResult,
+    /// `Backlinks` and `Outgoing links` start expanded, as `PropertyCollapsibleSection` does.
+    pub(crate) backlinks_collapsed: bool,
+    pub(crate) outgoing_collapsed: bool,
+    pub(crate) properties_expanded: bool,
+}
+
+impl PageSession {
+    pub(crate) fn reset_journal_calendar(&mut self) {
+        self.journal_week = None;
+        self.journal_month_expanded = false;
+        self.journal_month_scroll_y = 0.0;
+    }
+
+    pub(crate) fn release_toc(&mut self) {
+        self.toc_key = None;
+        self.toc = Vec::new();
+    }
+}
+
+impl MobileAppState {
+    pub(crate) fn activate_doc_info_crumb(&mut self, index: usize, now_ms: f64) -> bool {
+        let Some(action) = self
+            .page_session
+            .doc_info
+            .as_ref()
+            .and_then(|info| info.breadcrumb.crumbs.get(index))
+            .map(|crumb| crumb.action.clone())
+        else {
+            return false;
+        };
+        match action {
+            affine_client::BreadcrumbAction::None => return false,
+            affine_client::BreadcrumbAction::OpenLocationSheet { .. } => {
+                self.open_sheet_from(
+                    MobileSheet::LocationAndTrail,
+                    Some("mobile.page.more_btn"),
+                    now_ms,
+                );
+            }
+            _ => {
+                self.close_sheet(now_ms);
+                self.click_breadcrumb(&action, now_ms);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn activate_doc_info_backlink(&mut self, index: usize, now_ms: f64) -> bool {
+        let Some(info) = self.page_session.doc_info.as_ref() else {
+            return false;
+        };
+        let Some(item) = info.backlinks.items.get(index) else {
+            return false;
+        };
+        let source = item.source_doc_id.clone();
+        let origin = Origin::Backlink {
+            source_doc_id: info.doc_id.clone(),
+            block_id: Some(item.source_block_id.clone()),
+        };
+        self.close_sheet(now_ms);
+        self.open_doc(&source, origin);
+        true
+    }
+
+    /// Document of the current `Page` route.
+    pub fn page_doc_id(&self) -> Option<&str> {
+        match &self.route {
+            MobileRoute::Page(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Mode the editor shows `doc_id` in: the mode picked in this session, else the document's
+    /// primary mode.
+    pub fn page_view_mode(&self, doc_id: &str) -> DocMode {
+        match &self.page_session.view_mode {
+            Some((id, mode)) if id == doc_id => *mode,
+            _ => self
+                .doc_by_id(doc_id)
+                .map_or(DocMode::Page, |d| d.primary_mode),
+        }
+    }
+
+    /// `EditorModeSwitch`: show `doc_id` in `mode` without changing its primary mode, and close
+    /// the menu.
+    pub fn set_page_view_mode(&mut self, doc_id: &str, mode: DocMode, now_ms: f64) {
+        self.page_session.view_mode = Some((doc_id.to_string(), mode));
+        self.close_sheet(now_ms);
+    }
+
+    pub(crate) fn doc_role_allows_write(&self, doc_id: &str) -> bool {
+        self.active_workspace()
+            .doc_roles
+            .get(doc_id)
+            .is_none_or(|role| role.can_write())
+    }
+
+    /// Whether the active workspace permits a write to this document.
+    pub(crate) fn can_write_doc(&self, ws_id: &str, doc_id: &str) -> bool {
+        let ws = self.active_workspace();
+        ws.scope.workspace_id == ws_id
+            && !self.active_workspace_read_only()
+            && ws.doc(doc_id).is_some()
+            && self.doc_role_allows_write(doc_id)
+    }
+
+    /// Whether the header shows the `Read-only` / `Editing` toggle: an untrashed document outside a
+    /// write fence in Page mode, or in Edgeless mode with `enable_mobile_edgeless_editing`
+    /// (Edgeless is read-only on mobile without it).
+    pub fn page_toggles_readonly(&self, doc_id: &str) -> bool {
+        self.can_write_doc(self.active_workspace_id(), doc_id)
+            && self.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
+            && (self.page_view_mode(doc_id) == DocMode::Page
+                || self.settings.enable_mobile_edgeless_editing)
+    }
+
+    /// Whether a cloud switch holds the write fence of workspace `ws_id`. The fence keeps the
+    /// local workspace equal to the copy that the switch checks against its cloud target.
+    pub fn is_workspace_write_fenced(&self, ws_id: &str) -> bool {
+        self.cloud.local_write_fenced_ws_id.as_deref() == Some(ws_id)
+    }
+
+    /// Whether a cloud switch holds the write fence of the active workspace.
+    pub fn is_active_workspace_write_fenced(&self) -> bool {
+        self.is_workspace_write_fenced(self.active_workspace_id())
+    }
+
+    pub(crate) fn active_workspace_read_only(&self) -> bool {
+        self.active_workspace().catalog_read_only || self.is_active_workspace_write_fenced()
+    }
+
+    /// Whether the editor gates Page-mode edits of `doc_id`.
+    pub fn page_readonly(&self, doc_id: &str) -> bool {
+        !self.can_write_doc(self.active_workspace_id(), doc_id)
+            || self.doc_by_id(doc_id).is_none_or(|d| d.trashed)
+            || (self.page_toggles_readonly(doc_id)
+                && self.page_session.readonly_doc.as_deref() == Some(doc_id))
+    }
+
+    /// Flip the `Read-only` mode of the open page. Returns whether the toggle applies.
+    pub fn toggle_page_readonly(&mut self) -> bool {
+        let Some(doc_id) = self.page_doc_id().map(str::to_string) else {
+            return false;
+        };
+        if !self.page_toggles_readonly(&doc_id) {
+            return false;
+        }
+        let session = &mut self.page_session;
+        session.readonly_doc = match session.readonly_doc.take() {
+            Some(id) if id == doc_id => None,
+            _ => Some(doc_id),
+        };
+        true
+    }
+
+    /// Set the primary mode of an untrashed document of the active workspace and show it in that
+    /// mode, as `Default to Edgeless mode` / `Default to Page mode` does.
+    pub fn set_doc_primary_mode_scoped(
+        &mut self,
+        ws_id: &str,
+        doc_id: &str,
+        mode: DocMode,
+    ) -> bool {
+        if !self.can_write_doc(ws_id, doc_id) {
+            return false;
+        }
+        let ws = self.active_workspace_mut();
+        if ws.scope.workspace_id != ws_id || !ws.doc(doc_id).is_some_and(|d| !d.trashed) {
+            return false;
+        }
+        if let Some(doc) = ws.doc_mut(doc_id) {
+            doc.primary_mode = mode;
+            doc.clock += 1;
+        }
+        self.page_session.view_mode = Some((doc_id.to_string(), mode));
+        true
+    }
+
+    /// Rows of the `DocActions` sheet for `doc_id`.
+    pub fn doc_actions(&self, doc_id: &str) -> Vec<DocAction> {
+        let Some(doc) = self.doc_by_id(doc_id) else {
+            return Vec::new();
+        };
+        let writable = self.can_write_doc(self.active_workspace_id(), doc_id) && !doc.trashed;
+        let mut rows = Vec::new();
+        if doc.journal_date.is_some() {
+            rows.push(DocAction::JournalActivity);
+        }
+        if writable {
+            rows.extend([
+                DocAction::DefaultMode(match doc.primary_mode {
+                    DocMode::Page => DocMode::Edgeless,
+                    DocMode::Edgeless => DocMode::Page,
+                }),
+                DocAction::Favorite {
+                    favorited: doc.is_favorite,
+                },
+            ]);
+        }
+        rows.extend([DocAction::ViewInfo, DocAction::Toc]);
+        if writable && self.active_workspace_is_cloud() {
+            rows.extend([DocAction::Share, DocAction::History]);
+        }
+        if self.comment_key(doc_id).is_some() {
+            rows.push(DocAction::Comments);
+        }
+        rows.extend(self.context_actions.iter().copied());
+        rows.push(DocAction::Export);
+        if doc
+            .journal_date
+            .as_deref()
+            .is_some_and(|date| self.has_journal_conflicts_on(date))
+        {
+            rows.push(DocAction::JournalConflicts);
+        }
+        if writable {
+            rows.push(DocAction::Trash);
+        }
+        rows
+    }
+
+    /// Untrashed journals of the active workspace that share the journal date of `doc_id`, when
+    /// there is more than one.
+    pub fn journal_conflicts(&self, doc_id: &str) -> Vec<&MobileDocRecord> {
+        self.doc_by_id(doc_id)
+            .and_then(|d| d.journal_date.as_deref())
+            .map_or_else(Vec::new, |date| self.journal_conflicts_on(date))
+    }
+
+    fn journals_on<'a>(&'a self, date: &str) -> impl Iterator<Item = &'a MobileDocRecord> {
+        self.active_workspace()
+            .docs()
+            .iter()
+            .filter(move |doc| !doc.trashed && doc.journal_date.as_deref() == Some(date))
+    }
+
+    /// Whether at least two untrashed journals share this date.
+    pub(crate) fn has_journal_conflicts_on(&self, date: &str) -> bool {
+        self.journals_on(date).nth(1).is_some()
+    }
+
+    /// Untrashed journals of the active workspace for `date`, when there is more than one.
+    pub fn journal_conflicts_on(&self, date: &str) -> Vec<&MobileDocRecord> {
+        let mut journals = self.journals_on(date);
+        match (journals.next(), journals.next()) {
+            (Some(first), Some(second)) => {
+                let mut conflicts = vec![first, second];
+                conflicts.extend(journals);
+                conflicts
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Journals the `JournalConflicts` sheet lists: those of the open journal's date on a page,
+    /// or of the selected date on the `Journals` tab.
+    pub fn listed_journal_conflicts(&self) -> Vec<&MobileDocRecord> {
+        match &self.route {
+            MobileRoute::Page(id) => self.journal_conflicts(id),
+            MobileRoute::Journals => self.journal_conflicts_on(&self.selected_journal_date),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Remove the journal date of `doc_id` (`removeJournalDate`).
+    pub fn remove_journal_date_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
+        if !self.can_write_doc(ws_id, doc_id) {
+            return false;
+        }
+        let ws = self.active_workspace_mut();
+        if ws.scope.workspace_id != ws_id
+            || !ws.doc(doc_id).is_some_and(|d| d.journal_date.is_some())
+        {
+            return false;
+        }
+        if let Some(doc) = ws.doc_mut(doc_id) {
+            doc.journal_date = None;
+            doc.clock += 1;
+        }
+        true
+    }
+
+    /// Open the `Remove journal mark` / `Move to trash` sheet of one conflicting journal.
+    pub fn open_journal_conflict_ops(&mut self, doc_id: &str, now_ms: f64) {
+        if !self.can_write_doc(self.active_workspace_id(), doc_id) {
+            return;
+        }
+        self.page_session.conflict_target = Some(doc_id.to_string());
+        self.open_sheet_from(
+            MobileSheet::JournalConflictOps,
+            Some("mobile.page.more_btn"),
+            now_ms,
+        );
+    }
+
+    pub fn journal_conflict_target(&self) -> Option<&str> {
+        self.page_session.conflict_target.as_deref()
+    }
+
+    /// Open the `Delete doc?` confirmation that moves an untrashed document of the active
+    /// workspace to trash, as `0.27.5` `useTrashModalHelper` does before the journal conflict
+    /// `Move to trash` writes anything.
+    pub fn request_trash_doc_scoped(
+        &mut self,
+        ws_id: &str,
+        doc_id: &str,
+        trigger_a11y_id: Option<&str>,
+        now_ms: f64,
+    ) -> bool {
+        let ws = self.active_workspace();
+        if !self.can_write_doc(ws_id, doc_id) || !ws.doc(doc_id).is_some_and(|d| !d.trashed) {
+            return false;
+        }
+        self.pending_delete_target = Some((ws_id.to_string(), doc_id.to_string()));
+        self.open_sheet_from(MobileSheet::ConfirmTrashDoc, trigger_a11y_id, now_ms);
+        true
+    }
+
+    /// Close the outline and scroll the editor to `heading` (`None` is the title).
+    pub fn reveal_toc_entry(&mut self, heading: Option<String>, now_ms: f64) {
+        self.page_session.pending_reveal = Some(PageReveal::Heading(heading));
+        self.close_sheet(now_ms);
+    }
+
+    /// Open document `doc_id` in Page mode and select block `block_id` in it once the editor shows
+    /// it. The primary mode of the document stays.
+    pub fn open_doc_block(&mut self, doc_id: &str, block_id: &str, origin: Origin) {
+        self.open_doc(doc_id, origin);
+        self.page_session.view_mode = Some((doc_id.to_owned(), DocMode::Page));
+        self.page_session.pending_reveal = Some(PageReveal::Block {
+            doc_id: doc_id.to_owned(),
+            block_id: block_id.to_owned(),
+        });
+    }
+
+    /// After a route change: a reveal leaves with its page, and `Search` sends its query again
+    /// when it shows next, because the documents can change meanwhile.
+    pub(super) fn settle_route_change(&mut self) {
+        if self.route != MobileRoute::Search {
+            self.block_search.sent = None;
+        }
+        if self.page_doc_id().is_none() {
+            self.page_session.pending_reveal = None;
+        }
+    }
+
+    /// The reveal for the editor of `doc_id`. A block reveal waits until the content of a
+    /// stored page loaded, and a block reveal of another document leaves.
+    pub(crate) fn take_page_reveal(&mut self, doc_id: &str) -> Option<PageReveal> {
+        if let Some(PageReveal::Block { doc_id: target, .. }) = &self.page_session.pending_reveal {
+            if target != doc_id {
+                self.page_session.pending_reveal = None;
+                return None;
+            }
+            let ws = self.active_workspace();
+            if ws.store_backed && ws.doc_crdt_revision(doc_id).is_none() {
+                return None;
+            }
+        }
+        self.page_session.pending_reveal.take()
+    }
+
+    /// A date of the week that the journal strip of `doc_id` shows, or `None` when the document
+    /// is no journal.
+    pub fn journal_strip_date(&self, doc_id: &str) -> Option<String> {
+        let date = self.doc_by_id(doc_id)?.journal_date.clone()?;
+        Some(match &self.page_session.journal_week {
+            Some((id, week)) if id == doc_id => week.clone(),
+            _ => date,
+        })
+    }
+
+    /// Whether the journal strip of `doc_id` shows `Today`: the journal is of another day, or
+    /// the strip shows a week without today.
+    pub fn journal_strip_shows_today(&self, doc_id: &str) -> bool {
+        let Some(week_date) = self.journal_strip_date(doc_id) else {
+            return false;
+        };
+        let today = self.today_date.as_str();
+        self.doc_by_id(doc_id)
+            .is_some_and(|d| d.journal_date.as_deref() != Some(today))
+            || !crate::views::week_days_for_date(&week_date)
+                .iter()
+                .any(|(_, _, date)| date == today)
+    }
+
+    /// Move the journal strip of the open journal by `weeks` weeks without opening a journal.
+    pub fn shift_journal_strip(&mut self, weeks: i64) -> bool {
+        let Some(doc_id) = self.page_doc_id().map(str::to_string) else {
+            return false;
+        };
+        let Some(date) = self.journal_strip_date(&doc_id) else {
+            return false;
+        };
+        let week = if self.page_session.journal_month_expanded {
+            crate::views::shift_iso_month(&date, weeks)
+        } else {
+            crate::views::shift_iso_date(&date, weeks * 7)
+        };
+        self.page_session.journal_week = Some((doc_id, week));
+        self.page_session.journal_month_scroll_y = 0.0;
+        true
+    }
+
+    pub(crate) fn toggle_journal_calendar(&mut self) -> bool {
+        if self
+            .page_doc_id()
+            .is_none_or(|id| self.journal_strip_date(id).is_none())
+        {
+            return false;
+        }
+        self.page_session.journal_month_expanded = !self.page_session.journal_month_expanded;
+        self.page_session.journal_month_scroll_y = 0.0;
+        true
+    }
+
+    /// Show the journal of `date` in place of the open page, as the `0.27.5` journal date
+    /// picker does: the first journal of that date replaces the current history entry, and a
+    /// date without a journal opens the `Journals` tab on that date.
+    pub fn open_journal_date(&mut self, date: &str, now_ms: f64) -> bool {
+        let Some(journal_id) = self.journals_on(date).next().map(|d| d.id.clone()) else {
+            self.switch_tab(MobileTab::Journals, now_ms);
+            self.select_journal_date(date);
+            return true;
+        };
+        if self.page_doc_id() == Some(journal_id.as_str()) {
+            // The open journal stays; only the strip returns to its week.
+            return self.page_session.journal_week.take().is_some();
+        }
+        self.page_session.journal_week = None;
+        self.page_scroll_y = 0.0;
+        let ws = self.active_workspace_mut();
+        let scope = ws.scope.clone();
+        ws.history
+            .replace_current(scope, NavTarget::Doc(journal_id), Origin::Journal, None);
+        self.sync_route_from_history();
+        true
+    }
+
+    /// Whether an untrashed journal of the active workspace has the journal date `date`.
+    pub fn has_journal_on(&self, date: &str) -> bool {
+        self.journals_on(date).next().is_some()
+    }
+
+    /// Set the tag IDs of an untrashed document of the active workspace.
+    pub fn set_doc_tags_scoped(&mut self, ws_id: &str, doc_id: &str, tags: Vec<String>) -> bool {
+        if !self.can_write_doc(ws_id, doc_id) {
+            return false;
+        }
+        let ws = self.active_workspace_mut();
+        if ws.scope.workspace_id != ws_id
+            || !ws.doc(doc_id).is_some_and(|d| !d.trashed && d.tags != tags)
+        {
+            return false;
+        }
+        if let Some(doc) = ws.doc_mut(doc_id) {
+            doc.tags = tags;
+            doc.clock += 1;
+        }
+        true
+    }
+
+    /// Tag IDs of `doc_id` with `tag_id` added, or removed when the document has it.
+    pub fn toggled_doc_tags(&self, doc_id: &str, tag_id: &str) -> Option<Vec<String>> {
+        let doc = self.doc_by_id(doc_id)?;
+        let mut tags = doc.tags.clone();
+        if let Some(pos) = tags.iter().position(|t| t == tag_id) {
+            tags.remove(pos);
+        } else {
+            tags.push(tag_id.to_string());
+        }
+        Some(tags)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{DirectKind, Origin};
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{MobileLocale, showcase::seed_showcase_state};
+
+    #[test]
+    fn a_block_reveal_opens_page_mode_waits_for_stored_content_and_leaves_with_its_page() {
+        let block = |doc: &str| PageReveal::Block {
+            doc_id: doc.into(),
+            block_id: "b1".into(),
+        };
+        let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let search = Origin::Direct(DirectKind::Search);
+        s.open_doc_block("doc-arch", "b1", search.clone());
+        assert_eq!(s.route, MobileRoute::Page("doc-arch".into()));
+        // An editor of another document drops the reveal.
+        assert_eq!(s.take_page_reveal("doc-sync"), None);
+        assert_eq!(s.take_page_reveal("doc-arch"), None);
+
+        // A store-backed page reveals only once its content loaded; the reveal is taken once.
+        s.active_workspace_mut().store_backed = true;
+        s.open_doc_block("doc-arch", "b1", search);
+        assert_eq!(s.take_page_reveal("doc-arch"), None);
+        s.active_workspace_mut()
+            .set_doc_crdt_update("doc-arch", vec![0, 0]);
+        assert_eq!(s.take_page_reveal("doc-arch"), Some(block("doc-arch")));
+        assert_eq!(s.take_page_reveal("doc-arch"), None);
+
+        // A block opens in Page mode, and the primary mode stays.
+        s.active_workspace_mut()
+            .doc_mut("doc-arch")
+            .unwrap()
+            .primary_mode = DocMode::Edgeless;
+        s.page_session.view_mode = None;
+        assert_eq!(s.page_view_mode("doc-arch"), DocMode::Edgeless);
+        let search = Origin::Direct(DirectKind::Search);
+        s.open_doc_block("doc-arch", "b1", search.clone());
+        assert_eq!(s.page_view_mode("doc-arch"), DocMode::Page);
+        assert_eq!(
+            s.doc_by_id("doc-arch").unwrap().primary_mode,
+            DocMode::Edgeless
+        );
+
+        // A reveal that no editor took leaves with the page.
+        s.switch_tab(MobileTab::Home, 0.0);
+        s.open_doc("doc-arch", search);
+        assert_eq!(s.take_page_reveal("doc-arch"), None);
+
+        // An outline reveal goes to the editor that shows the page.
+        s.reveal_toc_entry(Some("h1".into()), 0.0);
+        assert_eq!(
+            s.take_page_reveal("doc-arch"),
+            Some(PageReveal::Heading(Some("h1".into())))
+        );
+    }
+
+    #[test]
+    fn view_mode_primary_mode_and_readonly_toggle_follow_the_open_doc_and_edgeless_flag() {
+        let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let ws = s.active_workspace_id().to_string();
+        s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+        assert_eq!(s.page_view_mode("doc-arch"), DocMode::Page);
+        assert!(s.page_toggles_readonly("doc-arch") && !s.page_readonly("doc-arch"));
+
+        assert!(s.toggle_page_readonly());
+        assert!(s.page_readonly("doc-arch"));
+        assert!(!s.page_readonly("doc-sync"), "another doc opens editable");
+
+        s.set_page_view_mode("doc-arch", DocMode::Edgeless, 0.0);
+        assert_eq!(s.page_view_mode("doc-arch"), DocMode::Edgeless);
+        assert_eq!(s.doc_by_id("doc-arch").unwrap().primary_mode, DocMode::Page);
+        assert!(!s.page_toggles_readonly("doc-arch") && !s.toggle_page_readonly());
+        s.settings.enable_mobile_edgeless_editing = true;
+        assert!(s.page_toggles_readonly("doc-arch") && s.toggle_page_readonly());
+        assert!(!s.page_readonly("doc-arch"));
+        s.settings.enable_mobile_edgeless_editing = false;
+
+        assert!(s.set_doc_primary_mode_scoped(&ws, "doc-sync", DocMode::Edgeless));
+        assert_eq!(
+            s.doc_by_id("doc-sync").unwrap().primary_mode,
+            DocMode::Edgeless
+        );
+        assert_eq!(s.page_view_mode("doc-sync"), DocMode::Edgeless);
+        assert_eq!(s.page_view_mode("doc-arch"), DocMode::Page);
+        assert!(!s.set_doc_primary_mode_scoped("ws-other", "doc-sync", DocMode::Page));
+        assert!(!s.set_doc_primary_mode_scoped(&ws, "doc-trash", DocMode::Edgeless));
+        assert!(s.page_readonly("doc-trash"));
+    }
+}

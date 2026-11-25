@@ -1,0 +1,223 @@
+//! `Notifications` sheet of the signed-in cloud account: unread and read notifications,
+//! `Mark all as read`, a `Mark as read` control on each unread row, and `Load more`. A tap on a
+//! row leads to the workspace, document, comment thread, or invitation of its typed target.
+
+use affine_client::remote::Notification;
+use ui::{Context, Direction, IntoElement, ParentElement, Styled, div, px};
+
+use crate::state::MobileAppState;
+use crate::strings::MobileStrings;
+
+use super::{
+    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
+    collab_widgets::{ButtonKind, button, card, column, message_line, note, tappable},
+    format_utc_ms, row_dir,
+};
+
+const ROOT: &str = "mobile.sheet.notifications";
+
+pub(super) fn render_notifications_content(
+    state: &MobileAppState,
+    accepts_input: bool,
+    palette: MobilePalette,
+    dir: Direction,
+    strings: &'static MobileStrings,
+    a11y_bounds: &A11yBoundsMap,
+    cx: &mut Context<MobileShellView>,
+) -> ui::AnyElement {
+    let d = strings.discussion;
+    let inbox = &state.discussion.inbox;
+    let unread = inbox.unread();
+    let mut body = column().child(
+        row_dir(dir)
+            .w_full()
+            .gap(px(8.0))
+            .px(px(4.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(13.0))
+                    .text_color(palette.text_secondary)
+                    .align_start_for(dir)
+                    .child(d.unread.replace("{count}", &unread.to_string())),
+            )
+            .child(
+                button(
+                    "mobile.sheet.notifications.read_all",
+                    d.mark_all_read,
+                    ButtonKind::Secondary,
+                    inbox.busy || (unread == 0 && !inbox.may_have_more_unread()),
+                    accepts_input,
+                    palette,
+                    a11y_bounds,
+                    cx,
+                )
+                .w(px(150.0))
+                .h(px(36.0)),
+            ),
+    );
+    if let Some(message) = &inbox.message {
+        body = body.child(message_line(
+            "mobile.sheet.notifications.message",
+            message,
+            palette,
+            dir,
+            a11y_bounds,
+        ));
+    }
+    if inbox.entries.is_empty() {
+        let text = if inbox.loaded {
+            d.notifications_empty
+        } else {
+            strings.collab.reader_loading
+        };
+        body = body.child(div().w_full().py(px(16.0)).child(note(text, palette, dir)));
+    } else {
+        let mut list = card(palette);
+        for (idx, entry) in inbox.entries.iter().enumerate() {
+            list = list.child(row(
+                idx,
+                entry,
+                accepts_input && !inbox.busy,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        body = body.child(list);
+    }
+    if inbox.has_more() || (inbox.message.is_some() && !inbox.loaded) {
+        body = body.child(button(
+            "mobile.sheet.notifications.load_more",
+            strings.collab.load_more,
+            ButtonKind::Secondary,
+            inbox.busy,
+            accepts_input,
+            palette,
+            a11y_bounds,
+            cx,
+        ));
+    }
+    body.into_any_element()
+}
+
+/// The subject of a notification: its document, else its workspace.
+fn subject(entry: &Notification) -> Option<&str> {
+    let target = &entry.target;
+    target
+        .doc_title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| {
+            target
+                .workspace_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row(
+    idx: usize,
+    entry: &Notification,
+    accepts_input: bool,
+    palette: MobilePalette,
+    dir: Direction,
+    strings: &MobileStrings,
+    a11y_bounds: &A11yBoundsMap,
+    cx: &mut Context<MobileShellView>,
+) -> ui::Div {
+    let d = strings.discussion;
+    let mut text = column().gap(px(2.0)).flex_1().min_w(px(0.0)).child(
+        div()
+            .w_full()
+            .truncate()
+            .text_size(px(14.0))
+            .font_weight(if entry.read {
+                ui::FontWeight::NORMAL
+            } else {
+                ui::FontWeight::SEMIBOLD
+            })
+            .text_color(palette.text_primary)
+            .align_start_for(dir)
+            .child(d.kind_title(&entry.kind)),
+    );
+    if let Some(subject) = subject(entry) {
+        text = text.child(
+            div()
+                .w_full()
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(palette.text_secondary)
+                .align_start_for(dir)
+                .child(subject.to_owned()),
+        );
+    }
+    text = text.child(
+        div()
+            .w_full()
+            .text_size(px(12.0))
+            .text_color(palette.text_muted)
+            .align_start_for(dir)
+            .child(format_utc_ms(entry.created_at_ms)),
+    );
+    let dot = div()
+        .w(px(8.0))
+        .h(px(8.0))
+        .mt(px(6.0))
+        .flex_shrink(0.0)
+        .rounded(px(4.0))
+        .bg(if entry.read {
+            ui::transparent_black()
+        } else {
+            palette.accent
+        });
+    let open = row_dir(dir)
+        .flex_1()
+        .min_w(px(0.0))
+        .items_start()
+        .gap(px(10.0))
+        .child(dot)
+        .child(text);
+    let mut line = row_dir(dir)
+        .w_full()
+        .min_h(px(64.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .gap(px(8.0))
+        .child(tappable(
+            open,
+            format!("{ROOT}.entry.{idx}"),
+            accepts_input,
+            a11y_bounds,
+            cx,
+        ));
+    if !entry.read {
+        let read = div()
+            .h(px(32.0))
+            .px(px(10.0))
+            .flex_shrink(0.0)
+            .rounded(px(8.0))
+            .bg(palette.bg_pill)
+            .flex()
+            .items_center()
+            .text_size(px(12.0))
+            .text_color(palette.text_secondary)
+            .child(d.mark_read);
+        line = line.child(tappable(
+            read,
+            format!("{ROOT}.read.{idx}"),
+            accepts_input,
+            a11y_bounds,
+            cx,
+        ));
+    }
+    if idx > 0 {
+        line = line.border_t(px(1.0)).border_color(palette.border);
+    }
+    line
+}
