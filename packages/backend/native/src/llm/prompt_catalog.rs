@@ -536,6 +536,47 @@ mod tests {
       Some("gpt-6.1-terra")
     );
 
+    let hydrogen_actions = built_in_prompt_specs()
+      .iter()
+      .filter_map(|spec| built_in_prompt(&spec.name))
+      .filter(|prompt| {
+        prompt
+          .managed_targets
+          .iter()
+          .any(|target| target.model_id == "gemini-4-hydrogen")
+      })
+      .collect::<Vec<_>>();
+    assert_eq!(hydrogen_actions.len(), 15);
+    // Actions that edit the user's text keep their quality at a low thinking level.
+    // Actions that write new text stay on the model default.
+    let low_effort_actions = [
+      "Improve writing for it",
+      "Fix spelling for it",
+      "Translate to",
+      "Change tone to",
+      "Make it shorter",
+      "Create headings",
+      "Generate a caption",
+      "Write a twitter about this",
+    ];
+    for prompt in hydrogen_actions {
+      let effort = prompt
+        .config
+        .as_ref()
+        .and_then(|config| config.get("reasoningEffort"))
+        .and_then(Value::as_str);
+      if low_effort_actions.contains(&prompt.name.as_str()) {
+        assert_eq!(
+          effort,
+          Some("low"),
+          "{} should send a low reasoning effort",
+          prompt.name
+        );
+      } else {
+        assert_eq!(effort, None, "{} should keep the model default", prompt.name);
+      }
+    }
+
     for name in ["Transcript audio", "Transcript audio structured"] {
       let transcript = built_in_prompt(name).expect("transcript prompt");
       assert_eq!(

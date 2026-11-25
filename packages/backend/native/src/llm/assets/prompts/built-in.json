@@ -46,6 +46,7 @@
       "operations": ["chat"]
     },
     "config": {
+      "reasoningEffort": "low",
       "requireContent": false,
       "requireAttachment": true
     },
@@ -193,6 +194,9 @@
       "targets": ["gemini"],
       "operations": ["chat"]
     },
+    "config": {
+      "reasoningEffort": "low"
+    },
     "params": {
       "language": {
         "default": "English",
@@ -301,6 +305,9 @@
       "targets": ["gemini"],
       "operations": ["chat"]
     },
+    "config": {
+      "reasoningEffort": "low"
+    },
     "messages": [
       {
         "role": "system",
@@ -372,6 +379,9 @@
     "managedRoute": {
       "targets": ["gemini"],
       "operations": ["chat"]
+    },
+    "config": {
+      "reasoningEffort": "low"
     },
     "params": {
       "tone": {
@@ -455,6 +465,9 @@
       "targets": ["gemini"],
       "operations": ["chat"]
     },
+    "config": {
+      "reasoningEffort": "low"
+    },
     "messages": [
       {
         "role": "system",
@@ -490,6 +503,9 @@
     "managedRoute": {
       "targets": ["gemini"],
       "operations": ["chat"]
+    },
+    "config": {
+      "reasoningEffort": "low"
     },
     "messages": [
       {
@@ -563,6 +579,9 @@
       "targets": ["gemini"],
       "operations": ["chat"]
     },
+    "config": {
+      "reasoningEffort": "low"
+    },
     "messages": [
       {
         "role": "system",
@@ -634,6 +653,9 @@
     "managedRoute": {
       "targets": ["gemini"],
       "operations": ["chat"]
+    },
+    "config": {
+      "reasoningEffort": "low"
     },
     "messages": [
       {

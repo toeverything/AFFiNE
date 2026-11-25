@@ -232,7 +232,11 @@ export class CapabilityRuntime {
       toolContracts: buildToolContracts(toolSet),
       attachmentCapability,
       include: options.reasoning ? ['reasoning'] : undefined,
-      reasoning: options.reasoning ? { effort: 'medium' } : undefined,
+      reasoning: options.reasoning
+        ? { effort: 'medium' }
+        : options.reasoningEffort
+          ? { effort: options.reasoningEffort }
+          : undefined,
     });
     return { request: { ...request, stream: true }, toolSet };
   }

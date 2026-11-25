@@ -347,6 +347,25 @@ test('chat and structured requests materialize attachments and consume native re
   );
 });
 
+test('prompt reasoning effort is sent unless reasoning is requested', async t => {
+  const { runtime, calls } = runtimeFixture();
+  const messages = [{ role: 'user' as const, content: 'hello' }];
+  await collect(runtime.streamObject({}, messages));
+  await collect(runtime.streamObject({}, messages, { reasoningEffort: 'low' }));
+  await collect(
+    runtime.streamObject({}, messages, {
+      reasoningEffort: 'low',
+      reasoning: true,
+    })
+  );
+  const reasoning = calls.map(
+    call => (call.request as { reasoning?: unknown }).reasoning
+  );
+  t.falsy(reasoning[0]);
+  t.deepEqual(reasoning[1], { effort: 'low' });
+  t.deepEqual(reasoning[2], { effort: 'medium' });
+});
+
 test('product event consumer records route activity and real usage', async t => {
   const records: unknown[] = [];
   const activity: string[] = [];

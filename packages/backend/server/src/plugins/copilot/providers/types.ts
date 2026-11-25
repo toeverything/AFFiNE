@@ -65,6 +65,7 @@ export const PromptConfigStrictSchema = z.object({
   temperature: z.number().nullable().optional(),
   topP: z.number().nullable().optional(),
   maxOutputTokens: z.number().nullable().optional(),
+  reasoningEffort: z.enum(['low', 'medium', 'high']).nullable().optional(),
   // fal
   modelName: z.string().nullable().optional(),
   loras: z
