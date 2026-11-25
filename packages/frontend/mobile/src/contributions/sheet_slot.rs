@@ -1,0 +1,1367 @@
+//! Bottom sheet extension slot for mobile contributions, integrated with the shell's
+//! `MobileSheet` presentation and `MobileBackCoordinator` back stack.
+
+use std::{cell::RefCell, fmt, rc::Rc};
+
+use affine_client::PickedMediaInput;
+use ui::{AnyView, App, Context, WeakEntity};
+
+use super::{DocScope, LiveEditorState};
+use crate::{Locale, MobileSheet, MobileShellView, views::ContribFocusSync};
+
+/// Kind of native OS media picker requested by an active contributed sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaPickKind {
+    /// OS photo library / camera picker (wire kind `1`).
+    Image,
+    /// OS file / document picker (wire kind `2`).
+    File,
+}
+
+impl MediaPickKind {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) const fn wire_bits(self) -> u32 {
+        match self {
+            Self::Image => 1,
+            Self::File => 2,
+        }
+    }
+}
+
+/// Synchronous failure when starting a native media pick from a contributed sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickStartError {
+    /// Another native media picker request is already pending or presented.
+    Busy,
+    /// Native media picking is unavailable on this host, while rendering, or for an inactive
+    /// sheet handle.
+    Unavailable,
+}
+
+impl fmt::Display for PickStartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => f.write_str("a native media picker request is already active"),
+            Self::Unavailable => f.write_str("native media picking is unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for PickStartError {}
+
+/// How the mobile shell presents a [`ContributedSheet`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ContributedPresentation {
+    #[default]
+    BottomSheet,
+    /// Full-bleed viewport overlay without modal backdrop, grabber, or shell header.
+    /// Hides the 4-tab bar and isolates background hit-testing/a11y while keeping the
+    /// underlying Page route and editor alive.
+    FullScreen,
+    /// Unmasked bottom dock anchored to the bottom of the viewport above safe area / IME.
+    /// When `captures_input` is `false`, pointer events outside the dock pass through to
+    /// the underlying editor and back navigation is not intercepted (compact banner/receipt mode).
+    BottomDock { captures_input: bool },
+}
+
+impl ContributedPresentation {
+    /// Whether this presentation owns input focus and intercepts platform back navigation.
+    pub const fn captures_input(self) -> bool {
+        match self {
+            Self::BottomSheet | Self::FullScreen => true,
+            Self::BottomDock { captures_input } => captures_input,
+        }
+    }
+
+    /// Whether this presentation isolates background hit-testing and screen-reader landmarks.
+    pub const fn isolates_background(self) -> bool {
+        matches!(self, Self::BottomSheet | Self::FullScreen)
+    }
+
+    /// Whether this presentation hides the bottom 4-tab bar across all routes while active.
+    pub const fn hides_tabbar(self) -> bool {
+        matches!(self, Self::FullScreen)
+    }
+
+    /// Whether this presentation uses the `SWIPE_DIALOG` slide transition (`320 ms`, `0 ms` when
+    /// reduce-motion is active).
+    pub const fn animates_slide(self) -> bool {
+        matches!(
+            self,
+            Self::BottomSheet
+                | Self::BottomDock {
+                    captures_input: true
+                }
+        )
+    }
+}
+
+/// A contributed overlay registered with the mobile shell.
+#[derive(Clone)]
+pub struct ContributedSheet {
+    /// Starts with [`super::CONTRIBUTED_ID_PREFIX`] and is unique among contributed sheets.
+    pub id: &'static str,
+    pub title: &'static str,
+    /// Optional localized title. `None` shows `title` in every language.
+    pub title_in: Option<fn(Locale) -> &'static str>,
+    /// Whether the sheet hosts text input (keeps shell text focus routing active while open).
+    pub takes_text: bool,
+    /// Presentation strategy used when opening this contributed overlay.
+    pub presentation: ContributedPresentation,
+    /// Optional visibility predicate for the current scope. `None` shows it for every scope.
+    pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
+    /// Builds the sheet content view when the sheet opens.
+    pub build: Rc<dyn Fn(&DocScope, &SheetHandle, &mut App) -> AnyView>,
+}
+
+impl ContributedSheet {
+    pub fn title(&self, locale: Locale) -> &'static str {
+        self.title_in.map_or(self.title, |f| f(locale))
+    }
+
+    pub(crate) fn shows(&self, scope: &DocScope, cx: &App) -> bool {
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible(scope, cx))
+    }
+}
+
+/// Active (or closing-animation) instance of a contributed overlay.
+pub(crate) struct ActiveContributedSheet {
+    pub(crate) id: &'static str,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(crate) instance_id: u64,
+    pub(crate) title: &'static str,
+    pub(crate) title_in: Option<fn(Locale) -> &'static str>,
+    pub(crate) takes_text: bool,
+    pub(crate) presentation: ContributedPresentation,
+    pub(crate) bound_local_commits: Option<u64>,
+    pub(crate) last_seen_keyboard_h: Option<f32>,
+    pub(crate) view: AnyView,
+    pub(crate) on_sub_overlay_cancel: Option<Rc<dyn Fn(&mut App)>>,
+}
+
+impl ActiveContributedSheet {
+    pub(crate) fn title(&self, locale: Locale) -> &'static str {
+        self.title_in.map_or(self.title, |f| f(locale))
+    }
+}
+
+/// Handle for opening, closing, and coordinating contributed bottom sheets with the shell's
+/// back stack (`IME -> sub-picker -> Sheet -> Editor`).
+#[derive(Clone)]
+pub struct SheetHandle {
+    shell: WeakEntity<MobileShellView>,
+    live: Rc<RefCell<LiveEditorState>>,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    owner_instance: Option<u64>,
+}
+
+impl SheetHandle {
+    pub(super) fn new(
+        shell: WeakEntity<MobileShellView>,
+        live: Rc<RefCell<LiveEditorState>>,
+    ) -> Self {
+        Self {
+            shell,
+            live,
+            owner_instance: None,
+        }
+    }
+
+    fn with_owner(&self, instance_id: u64) -> Self {
+        Self {
+            shell: self.shell.clone(),
+            live: self.live.clone(),
+            owner_instance: Some(instance_id),
+        }
+    }
+
+    fn ready(&self) -> Option<ui::Entity<MobileShellView>> {
+        if self.live.borrow().rendering.get() {
+            return None;
+        }
+        self.shell.upgrade()
+    }
+
+    /// Open the registered contributed bottom sheet `id` for the current shell scope.
+    ///
+    /// Returns `false` with no side effects while rendering, if `id` is not registered or not
+    /// visible for the current scope.
+    pub fn open_bottom_sheet(&self, id: &str, cx: &mut App) -> bool {
+        let Some(entity) = self.ready() else {
+            return false;
+        };
+        let (sheet, scope) = {
+            let shell = entity.read(cx);
+            let Some(sheet) = shell.contributions.sheet(id).cloned() else {
+                return false;
+            };
+            let doc_id = shell.state.page_doc_id().unwrap_or("");
+            (sheet, shell.doc_scope(doc_id))
+        };
+        if !sheet.shows(&scope, cx) {
+            return false;
+        }
+        let instance_id = entity.update(cx, |shell, _| {
+            shell.contributions.next_sheet_instance = shell
+                .contributions
+                .next_sheet_instance
+                .wrapping_add(1)
+                .max(1);
+            shell.contributions.next_sheet_instance
+        });
+        let bound_handle = self.with_owner(instance_id);
+        let view = (sheet.build)(&scope, &bound_handle, cx);
+        let reduce_motion = cx.reduce_motion();
+        entity.update(cx, |shell, cx| {
+            if shell.contributions.sheet(sheet.id).is_none() {
+                return false;
+            }
+            let now_ms = shell.now_ms(cx);
+            let prev_captured = shell.state.active_sheet_captures_input();
+            shell.state.contrib_sub_overlay_active = false;
+            let resolved_title = sheet.title(shell.state.locale());
+            shell.state.contrib_sheet_title = Some(resolved_title);
+            let presentation = sheet.presentation;
+            let bound_doc_id = (!scope.doc_id.is_empty()).then(|| scope.doc_id.clone());
+            let bound_local_commits = (!presentation.captures_input())
+                .then(|| {
+                    shell
+                        .page_editor_entity()
+                        .map(|e| e.read(cx).local_commits())
+                })
+                .flatten();
+            let last_seen_keyboard_h =
+                (!presentation.captures_input()).then_some(shell.last_safe_area.keyboard);
+            if presentation.captures_input() {
+                shell.contrib_focus_sync = ContribFocusSync::Claim;
+            } else if prev_captured {
+                shell.contrib_focus_sync = ContribFocusSync::Release;
+            }
+            shell.contributions.active_sheet = Some(ActiveContributedSheet {
+                id: sheet.id,
+                instance_id,
+                title: sheet.title,
+                title_in: sheet.title_in,
+                takes_text: sheet.takes_text,
+                presentation,
+                bound_local_commits,
+                last_seen_keyboard_h,
+                view,
+                on_sub_overlay_cancel: None,
+            });
+            #[cfg(not(target_family = "wasm"))]
+            shell.reconcile_contributed_media();
+            let animate = presentation.animates_slide() && !reduce_motion;
+            shell
+                .state
+                .open_contributed_sheet(presentation, bound_doc_id, animate, now_ms);
+            cx.notify();
+            true
+        })
+    }
+
+    /// Close the currently open contributed overlay, returning `true` if one was open.
+    pub fn close_bottom_sheet(&self, cx: &mut App) -> bool {
+        let Some(entity) = self.ready() else {
+            return false;
+        };
+        let reduce_motion = cx.reduce_motion();
+        entity.update(cx, |shell, cx| {
+            if shell.state.active_sheet != MobileSheet::Contributed {
+                return false;
+            }
+            let now_ms = shell.now_ms(cx);
+            shell.state.contrib_sub_overlay_active = false;
+            let presentation = shell
+                .contributions
+                .active_sheet
+                .as_mut()
+                .map(|active| {
+                    active.on_sub_overlay_cancel = None;
+                    active.presentation
+                })
+                .unwrap_or(shell.state.contrib_sheet_presentation);
+            let animate = presentation.animates_slide() && !reduce_motion;
+            shell.state.close_contributed_sheet(animate, now_ms);
+            #[cfg(not(target_family = "wasm"))]
+            shell.reconcile_contributed_media();
+            cx.notify();
+            true
+        })
+    }
+
+    /// Switch the presentation strategy of the active contributed overlay in place (for example,
+    /// from [`ContributedPresentation::FullScreen`] to a non-capturing
+    /// [`ContributedPresentation::BottomDock`]).
+    ///
+    /// When switching from an input-capturing presentation to `captures_input: false`, clears
+    /// sub-overlay state and schedules focus release before the non-capturing dock renders.
+    /// Callers must apply any document edits before switching into `captures_input: false`, so
+    /// the recorded `local_commits` baseline does not treat the caller's own edit as a user edit.
+    pub fn set_presentation(&self, presentation: ContributedPresentation, cx: &mut App) -> bool {
+        let Some(entity) = self.ready() else {
+            return false;
+        };
+        let reduce_motion = cx.reduce_motion();
+        entity.update(cx, |shell, cx| {
+            if shell.state.active_sheet != MobileSheet::Contributed {
+                return false;
+            }
+            let page_doc_id = shell.state.page_doc_id().map(str::to_owned);
+            let page_commits = shell
+                .page_editor_entity()
+                .map(|e| e.read(cx).local_commits());
+            let current_keyboard_h = shell.last_safe_area.keyboard;
+            let Some(active) = shell.contributions.active_sheet.as_mut() else {
+                return false;
+            };
+            let prev = active.presentation;
+            active.presentation = presentation;
+            shell.state.contrib_sheet_presentation = presentation;
+            if !presentation.captures_input() {
+                shell.state.contrib_sheet_bound_doc_id = page_doc_id;
+                active.bound_local_commits = page_commits;
+                active.last_seen_keyboard_h = Some(current_keyboard_h);
+                shell.state.contrib_sub_overlay_active = false;
+                active.on_sub_overlay_cancel = None;
+                if prev.captures_input() {
+                    shell.contrib_focus_sync = ContribFocusSync::Release;
+                }
+            } else if !prev.captures_input() {
+                active.bound_local_commits = None;
+                active.last_seen_keyboard_h = None;
+                shell.contrib_focus_sync = ContribFocusSync::Claim;
+            }
+            if !presentation.isolates_background() {
+                shell.state.focused_a11y_id = None;
+            }
+            if !presentation.animates_slide() || reduce_motion {
+                let now_ms = shell.now_ms(cx);
+                shell
+                    .state
+                    .sheet_motion
+                    .settle(now_ms + ui_kit::SWIPE_DIALOG_OPEN_MS + 1.0);
+            }
+            cx.notify();
+            true
+        })
+    }
+
+    /// Presentation strategy of the currently active contributed overlay, if any.
+    pub fn active_presentation(&self, cx: &App) -> Option<ContributedPresentation> {
+        let entity = self.shell.upgrade()?;
+        let shell = entity.read(cx);
+        (shell.state.active_sheet == MobileSheet::Contributed)
+            .then(|| {
+                shell
+                    .contributions
+                    .active_sheet
+                    .as_ref()
+                    .map(|s| s.presentation)
+            })
+            .flatten()
+    }
+
+    /// Whether the contributed bottom sheet `id` is currently open.
+    pub fn is_open(&self, id: &str, cx: &App) -> bool {
+        let Some(entity) = self.shell.upgrade() else {
+            return false;
+        };
+        let shell = entity.read(cx);
+        shell.state.active_sheet == MobileSheet::Contributed
+            && shell
+                .contributions
+                .active_sheet
+                .as_ref()
+                .is_some_and(|active| active.id == id)
+    }
+
+    /// ID of the currently open contributed bottom sheet, if any.
+    pub fn active_sheet_id(&self, cx: &App) -> Option<&'static str> {
+        let entity = self.shell.upgrade()?;
+        let shell = entity.read(cx);
+        (shell.state.active_sheet == MobileSheet::Contributed)
+            .then(|| shell.contributions.active_sheet.as_ref().map(|s| s.id))
+            .flatten()
+    }
+
+    /// Request a native OS image or file pick on behalf of the active contributed sheet instance
+    /// that received this handle in [`ContributedSheet::build`].
+    ///
+    /// Returns [`PickStartError::Unavailable`] when called on a non-view handle, while rendering,
+    /// on Wasm, when native media picking is disabled, or after the sheet instance closes or
+    /// reopens. Returns [`PickStartError::Busy`] when another picker request already occupies the
+    /// single native media slot.
+    pub fn request_media_pick(
+        &self,
+        kind: MediaPickKind,
+        done: impl FnOnce(Option<PickedMediaInput>, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Result<(), PickStartError> {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (kind, done, cx);
+            Err(PickStartError::Unavailable)
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(instance_id) = self.owner_instance else {
+                return Err(PickStartError::Unavailable);
+            };
+            let Some(entity) = self.ready() else {
+                return Err(PickStartError::Unavailable);
+            };
+            entity.update(cx, |shell, cx| {
+                shell.start_contributed_media_pick(instance_id, kind, Box::new(done), cx)
+            })
+        }
+    }
+
+    /// Mark whether a sub-picker or secondary overlay is open inside the active contributed
+    /// sheet. When active, the next back gesture cancels the sub-picker (invoking `on_cancel`)
+    /// before closing the sheet itself.
+    pub fn set_sub_overlay(
+        &self,
+        active: bool,
+        on_cancel: Option<Rc<dyn Fn(&mut App)>>,
+        cx: &mut App,
+    ) {
+        let Some(entity) = self.ready() else {
+            return;
+        };
+        entity.update(cx, |shell, cx| {
+            if shell.state.active_sheet != MobileSheet::Contributed {
+                return;
+            }
+            shell.state.contrib_sub_overlay_active = active;
+            if let Some(sheet) = shell.contributions.active_sheet.as_mut() {
+                sheet.on_sub_overlay_cancel = if active { on_cancel } else { None };
+            }
+            cx.notify();
+        });
+    }
+}
+
+impl MobileShellView {
+    /// Notify the active contributed sheet if a back gesture cancelled its sub-overlay, and drop
+    /// cached sheet views once the close transition finishes.
+    pub(crate) fn sync_contributed_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.state.contrib_sub_overlay_cancelled {
+            self.state.contrib_sub_overlay_cancelled = false;
+            if let Some(cb) = self
+                .contributions
+                .active_sheet
+                .as_mut()
+                .and_then(|sheet| sheet.on_sub_overlay_cancel.take())
+            {
+                cx.defer(move |cx| cb(cx));
+            }
+        }
+        if self.state.active_sheet != MobileSheet::Contributed
+            && self.state.closing_sheet != Some(MobileSheet::Contributed)
+        {
+            self.contributions.active_sheet = None;
+            self.state.contrib_sub_overlay_active = false;
+            self.state.contrib_sheet_title = None;
+            self.state.contrib_sheet_presentation = ContributedPresentation::BottomSheet;
+            self.state.contrib_sheet_bound_doc_id = None;
+            #[cfg(not(target_family = "wasm"))]
+            self.reconcile_contributed_media();
+        } else if let Some(active) = self.contributions.active_sheet.as_ref() {
+            self.state.contrib_sheet_title = Some(active.title(self.state.locale()));
+            self.state.contrib_sheet_presentation = active.presentation;
+        }
+    }
+
+    /// Whether a non-capturing bottom dock should yield because the keyboard rose on a rising
+    /// edge (after entering passthrough mode) or the bound page editor received a local edit.
+    pub(crate) fn passive_dock_should_yield(&mut self, keyboard: f32, cx: &App) -> bool {
+        if self.state.active_sheet != MobileSheet::Contributed
+            || self.state.contrib_sheet_presentation.captures_input()
+        {
+            return false;
+        }
+        let current_commits = self
+            .page_editor_entity()
+            .map(|editor| editor.read(cx).local_commits());
+        let Some(sheet) = self.contributions.active_sheet.as_mut() else {
+            return false;
+        };
+        if let (Some(bound), Some(current)) = (sheet.bound_local_commits, current_commits)
+            && current != bound
+        {
+            return true;
+        }
+        match sheet.last_seen_keyboard_h.as_mut() {
+            Some(last) if keyboard > *last + 0.5 => true,
+            Some(last) => {
+                *last = last.min(keyboard);
+                false
+            }
+            None => {
+                sheet.last_seen_keyboard_h = Some(keyboard);
+                false
+            }
+        }
+    }
+
+    /// Title of the active or closing contributed bottom sheet.
+    pub(crate) fn contributed_sheet_title(&self) -> &'static str {
+        self.contributions
+            .active_sheet
+            .as_ref()
+            .map_or("", |sheet| sheet.title(self.state.locale()))
+    }
+
+    /// Whether the active contributed overlay hosts text input and owns shell input focus.
+    pub(crate) fn contributed_sheet_takes_text(&self) -> bool {
+        self.state.active_sheet == MobileSheet::Contributed
+            && self
+                .contributions
+                .active_sheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.takes_text && sheet.presentation.captures_input())
+    }
+
+    /// Cloned view of the active or closing contributed bottom sheet.
+    pub(crate) fn contributed_sheet_view(&self) -> Option<AnyView> {
+        self.contributions
+            .active_sheet
+            .as_ref()
+            .map(|sheet| sheet.view.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use affine_client::{DirectKind, Origin};
+    use ui::{
+        Context, Edges, IntoElement, Render, Styled, Window, WindowInsets, div, prelude::*, px,
+    };
+    use ui_tokens::icons;
+
+    use super::*;
+    use crate::{
+        BackOutcome, KeyboardToolbarAction, MobileBackCoordinator, MobileRoute, MobileSheet,
+        contributions::{WindowContributions, tests::MobileTestHost},
+    };
+
+    struct StubOverlayView {
+        id: &'static str,
+        height: f32,
+    }
+
+    impl Render for StubOverlayView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id(self.id)
+                .snapshot(self.id, Some("mobile.shell.root"))
+                .w_full()
+                .h(px(self.height))
+        }
+    }
+
+    #[test]
+    fn fullscreen_presentation_hides_chrome_isolates_background_and_preserves_page_editor() {
+        let host = MobileTestHost::open(None, None);
+        let sub_cancelled = Rc::new(Cell::new(false));
+        let (sheets, doc_id) = host.update(|shell, _, cx| {
+            let doc_id = shell.state.active_workspace().docs[0].id.clone();
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            let mut slots = WindowContributions { shell };
+            slots.register_bottom_sheet(ContributedSheet {
+                id: "contrib.full",
+                title: "Full View",
+                title_in: None,
+                takes_text: true,
+                presentation: ContributedPresentation::FullScreen,
+                visible: None,
+                build: Rc::new(|_, _, cx| {
+                    cx.new(|_| StubOverlayView {
+                        id: "contrib.full.body",
+                        height: 200.0,
+                    })
+                    .into()
+                }),
+            });
+            let sheets = slots.sheets();
+            cx.notify();
+            (sheets, doc_id)
+        });
+        host.pump();
+
+        let editor_id_before = host.update(|shell, _, _| {
+            shell
+                .page_editor_entity()
+                .expect("live page editor")
+                .entity_id()
+        });
+
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.full", cx))
+        );
+        assert!(host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            shell.state.sheet_motion.snapshot_at(now).accepts_input
+        }));
+        host.pump();
+
+        let snap = host.frame_snapshot();
+        assert!(snap.elements.contains_key("mobile.sheet.fullscreen"));
+        assert!(snap.elements.contains_key("contrib.full.body"));
+        assert!(!snap.elements.contains_key("mobile.sheet.backdrop"));
+        assert!(!snap.elements.contains_key("mobile.sheet.grabber"));
+        assert!(!snap.elements.contains_key("mobile.sheet.done_btn"));
+        assert!(!snap.elements.contains_key("mobile.sheet.scroll_viewport"));
+        assert!(!snap.elements.contains_key("mobile.tab.home"));
+        let full_bounds = snap.elements["mobile.sheet.fullscreen"].bounds;
+        assert_eq!(full_bounds.width, 390.0);
+        assert_eq!(full_bounds.height, 844.0);
+
+        let (has_text, a11y, editor_id_during) = host.update(|shell, _, _| {
+            (
+                shell.contributed_sheet_takes_text(),
+                shell.published_a11y_tree().clone(),
+                shell
+                    .page_editor_entity()
+                    .expect("page editor stays alive")
+                    .entity_id(),
+            )
+        });
+        assert!(has_text);
+        assert_eq!(editor_id_during, editor_id_before);
+        assert!(crate::validate_accessibility_tree(&a11y).is_empty());
+        assert!(!a11y.nodes.contains_key("app.main"));
+        assert!(!a11y.nodes.contains_key("mobile.sheet.done_btn"));
+        assert_eq!(a11y.nodes["app.sheet.dialog"].bounds.height, 844.0);
+
+        // Back stack: cancel sub-overlay first, then close fullscreen back to the live Page route.
+        let cancel_flag = sub_cancelled.clone();
+        host.app.update(|cx| {
+            sheets.set_sub_overlay(true, Some(Rc::new(move |_| cancel_flag.set(true))), cx);
+        });
+        let outcome1 = host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            let out = MobileBackCoordinator::handle_back(&mut shell.state, now);
+            cx.notify();
+            out
+        });
+        assert_eq!(outcome1, BackOutcome::CancelledConfirmation);
+        host.pump();
+        assert!(sub_cancelled.get());
+        assert!(host.app.update(|cx| sheets.is_open("contrib.full", cx)));
+
+        let outcome2 = host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            let out = MobileBackCoordinator::handle_back(&mut shell.state, now);
+            cx.notify();
+            out
+        });
+        assert_eq!(outcome2, BackOutcome::ClosedSheet(MobileSheet::Contributed));
+        host.pump();
+        assert!(!host.app.update(|cx| sheets.is_open("contrib.full", cx)));
+        let (route_after, editor_id_after) = host.update(|shell, _, _| {
+            (
+                shell.state.route.clone(),
+                shell
+                    .page_editor_entity()
+                    .expect("page editor preserved after close")
+                    .entity_id(),
+            )
+        });
+        assert_eq!(route_after, MobileRoute::Page(doc_id));
+        assert_eq!(editor_id_after, editor_id_before);
+    }
+
+    #[test]
+    fn bottom_dock_capturing_and_passthrough_modes_and_in_place_switch() {
+        let base_insets = WindowInsets {
+            safe_area: Edges {
+                bottom: px(34.0),
+                ..Edges::default()
+            },
+            ..WindowInsets::default()
+        };
+        let ime_insets = WindowInsets {
+            ime: Edges {
+                bottom: px(260.0),
+                ..Edges::default()
+            },
+            ..base_insets
+        };
+        // Drive real window insets (no shell override) so the embedded editor observes the same
+        // `window.insets()` that native iOS and Android hosts report.
+        let host = MobileTestHost::open(None, None);
+        host.headless.set_insets(base_insets.clone());
+        let (sheets, doc_id, second_doc_id) = host.update(|shell, _, cx| {
+            let doc_id = shell.state.active_workspace().docs[0].id.clone();
+            let second_doc_id = shell.state.active_workspace().docs[1].id.clone();
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            let mut slots = WindowContributions { shell };
+            slots.add_keyboard_toolbar_action(KeyboardToolbarAction {
+                id: "contrib.dock_kb",
+                label: "KB",
+                label_in: None,
+                icon: icons::INFORMATION,
+                visible: None,
+                run: Rc::new(|_, _| {}),
+            });
+            slots.register_bottom_sheet(ContributedSheet {
+                id: "contrib.dock_capture",
+                title: "Inline Dock",
+                title_in: None,
+                takes_text: true,
+                presentation: ContributedPresentation::BottomDock {
+                    captures_input: true,
+                },
+                visible: None,
+                build: Rc::new(|_, _, cx| {
+                    cx.new(|_| StubOverlayView {
+                        id: "contrib.dock.body",
+                        height: 120.0,
+                    })
+                    .into()
+                }),
+            });
+            slots.register_bottom_sheet(ContributedSheet {
+                id: "contrib.dock_passive",
+                title: "Receipt Dock",
+                title_in: None,
+                takes_text: true,
+                presentation: ContributedPresentation::BottomDock {
+                    captures_input: false,
+                },
+                visible: None,
+                build: Rc::new(|_, _, cx| {
+                    cx.new(|_| StubOverlayView {
+                        id: "contrib.receipt.body",
+                        height: 52.0,
+                    })
+                    .into()
+                }),
+            });
+            let sheets = slots.sheets();
+            cx.notify();
+            (sheets, doc_id, second_doc_id)
+        });
+        host.pump();
+
+        // 1. Capturing BottomDock: unmasked, owns text input and back stack, releases hit on frame 0.
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_capture", cx))
+        );
+        host.pump();
+        let capture_snap = host.frame_snapshot();
+        assert!(capture_snap.elements.contains_key("mobile.sheet.dock"));
+        assert!(capture_snap.elements.contains_key("contrib.dock.body"));
+        assert!(!capture_snap.elements.contains_key("mobile.sheet.backdrop"));
+        assert!(!capture_snap.elements.contains_key("mobile.sheet.grabber"));
+        assert!(!capture_snap.elements.contains_key("mobile.sheet.done_btn"));
+        assert!(!capture_snap.elements.contains_key("mobile.tab.home"));
+        assert!(host.update(|shell, _, _| shell.contributed_sheet_takes_text()));
+        #[cfg(not(target_family = "wasm"))]
+        assert!(host.update(|shell, _, _| shell.has_text_field()));
+
+        let (back_capture, frame0_accepts_input) = host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            let out = MobileBackCoordinator::handle_back(&mut shell.state, now);
+            let accepts = shell.state.sheet_motion.snapshot_at(now).accepts_input;
+            cx.notify();
+            (out, accepts)
+        });
+        assert_eq!(
+            back_capture,
+            BackOutcome::ClosedSheet(MobileSheet::Contributed)
+        );
+        assert!(!frame0_accepts_input);
+        host.pump();
+
+        // 2. Switch in place from capturing BottomDock to non-capturing BottomDock (receipt mode):
+        // releases focus, hides keyboard toolbar, has_text_field == false, does not intercept back.
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_capture", cx))
+        );
+        host.pump();
+        assert!(host.app.update(|cx| {
+            sheets.set_presentation(
+                ContributedPresentation::BottomDock {
+                    captures_input: false,
+                },
+                cx,
+            )
+        }));
+        assert_eq!(
+            host.app.update(|cx| sheets.active_presentation(cx)),
+            Some(ContributedPresentation::BottomDock {
+                captures_input: false,
+            })
+        );
+        host.pump();
+        let passive_snap = host.frame_snapshot();
+        assert!(passive_snap.elements.contains_key("mobile.sheet.dock"));
+        assert!(
+            !passive_snap
+                .elements
+                .contains_key("mobile.keyboard_toolbar.contrib")
+        );
+        assert!(!passive_snap.elements.contains_key("mobile.sheet.backdrop"));
+        assert!(!passive_snap.elements.contains_key("mobile.sheet.done_btn"));
+        assert!(host.update(|shell, window, _| {
+            !shell.contributed_sheet_takes_text()
+                && !shell.search_focus.is_focused(window)
+                && !shell.state.page_session.keyboard_toolbar_visible
+        }));
+        #[cfg(not(target_family = "wasm"))]
+        assert!(host.update(|shell, _, _| !shell.has_text_field()));
+
+        let passive_a11y = host.update(|shell, _, _| shell.published_a11y_tree().clone());
+        assert!(crate::validate_accessibility_tree(&passive_a11y).is_empty());
+        assert!(passive_a11y.nodes.contains_key("app.main"));
+        assert!(passive_a11y.nodes.contains_key("app.sheet.dialog"));
+        assert!(!passive_a11y.nodes.contains_key("mobile.sheet.done_btn"));
+
+        // Back navigation passes through to Page history, auto-closes the bound non-capturing dock,
+        // and leaves Home's 4-tab bar visible.
+        let back_passive = host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            let out = MobileBackCoordinator::handle_back(&mut shell.state, now);
+            cx.notify();
+            out
+        });
+        assert_eq!(back_passive, BackOutcome::NavigatedBack);
+        host.pump();
+        assert_eq!(
+            host.update(|shell, _, _| shell.state.route.clone()),
+            MobileRoute::Home
+        );
+        assert!(
+            !host
+                .app
+                .update(|cx| sheets.is_open("contrib.dock_capture", cx))
+        );
+        let home_snap = host.frame_snapshot();
+        assert!(!home_snap.elements.contains_key("mobile.sheet.dock"));
+        assert!(home_snap.elements.contains_key("mobile.tab.home"));
+        assert!(home_snap.elements.contains_key("mobile.tab.explorer"));
+        assert!(home_snap.elements.contains_key("mobile.tab.journals"));
+        assert!(home_snap.elements.contains_key("mobile.tab.new_page"));
+
+        // 3. Direct open of non-capturing BottomDock: auto-closes on switching to another doc,
+        // and yields immediately when the software keyboard rises while passing real IME height
+        // to the editor.
+        host.update(|shell, _, cx| {
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            cx.notify();
+        });
+        host.pump();
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_passive", cx))
+        );
+        host.pump();
+        assert!(host.update(|shell, _, _| !shell.contributed_sheet_takes_text()));
+        #[cfg(not(target_family = "wasm"))]
+        assert!(host.update(|shell, _, _| !shell.has_text_field()));
+
+        // Navigating to another doc auto-closes the bound non-capturing dock.
+        host.update(|shell, _, cx| {
+            shell
+                .state
+                .open_doc(&second_doc_id, Origin::Direct(DirectKind::Home));
+            cx.notify();
+        });
+        host.pump();
+        assert!(
+            !host
+                .app
+                .update(|cx| sheets.is_open("contrib.dock_passive", cx))
+        );
+
+        // Raising the keyboard while a non-capturing dock is open delivers real ime.bottom to the
+        // editor and auto-closes the dock to yield.
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_passive", cx))
+        );
+        host.pump();
+        assert!(
+            host.app
+                .update(|cx| sheets.is_open("contrib.dock_passive", cx))
+        );
+        host.update(|shell, window, cx| {
+            if let Some(editor) = shell.page_editor_entity().cloned() {
+                let block_id = editor
+                    .read(cx)
+                    .page_snapshot()
+                    .and_then(|snap| {
+                        snap.root
+                            .as_ref()
+                            .and_then(|r| r.children.first())
+                            .and_then(|n| n.children.first())
+                            .map(|b| b.id.clone())
+                    })
+                    .expect("first body block");
+                editor.update(cx, |pv, cx| {
+                    pv.dispatch_overlay(
+                        playground::overlays::OverlayEvent::SetSelection(Some(
+                            playground::overlays::ActiveSelection::caret(&block_id, 0),
+                        )),
+                        window,
+                        cx,
+                    );
+                });
+            }
+            shell.set_insets_override(Some(ime_insets.clone()));
+            cx.notify();
+        });
+        host.pump();
+        assert!(
+            !host
+                .app
+                .update(|cx| sheets.is_open("contrib.dock_passive", cx))
+        );
+        let ime_snap = host.frame_snapshot();
+        assert!(!ime_snap.elements.contains_key("mobile.sheet.dock"));
+        assert!(
+            ime_snap
+                .elements
+                .contains_key("mobile.keyboard_toolbar.contrib")
+        );
+        assert!(host.update(|shell, _, _| shell.state.page_session.keyboard_toolbar_visible));
+
+        // 4. Edge-triggered keyboard yield: switching into passthrough mode while the keyboard is
+        // still open (ime = 260) keeps the dock alive as the keyboard lowers to 0, then closes on
+        // the next rising edge (0 -> 260).
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_capture", cx))
+        );
+        host.pump();
+        assert!(host.app.update(|cx| {
+            sheets.set_presentation(
+                ContributedPresentation::BottomDock {
+                    captures_input: false,
+                },
+                cx,
+            )
+        }));
+        host.pump();
+        assert!(
+            host.app
+                .update(|cx| sheets.is_open("contrib.dock_capture", cx))
+        );
+
+        // Keyboard lowers to 0: dock stays open.
+        host.update(|shell, _, cx| {
+            shell.set_insets_override(Some(base_insets));
+            cx.notify();
+        });
+        host.pump();
+        assert!(
+            host.app
+                .update(|cx| sheets.is_open("contrib.dock_capture", cx))
+        );
+
+        // Keyboard rises again (0 -> 260): rising edge closes the dock.
+        host.update(|shell, _, cx| {
+            shell.set_insets_override(Some(ime_insets));
+            cx.notify();
+        });
+        host.pump();
+        assert!(
+            !host
+                .app
+                .update(|cx| sheets.is_open("contrib.dock_capture", cx))
+        );
+    }
+
+    #[test]
+    fn bottom_dock_flex_layout_overlap_ime_tabbar_and_restore() {
+        use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+        use playground::overlays::{ActiveSelection, OverlayEvent};
+
+        let base_insets = WindowInsets {
+            safe_area: Edges {
+                bottom: px(34.0),
+                ..Edges::default()
+            },
+            ..WindowInsets::default()
+        };
+        let ime_insets = WindowInsets {
+            ime: Edges {
+                bottom: px(260.0),
+                ..Edges::default()
+            },
+            ..base_insets
+        };
+        // Drive real window insets (no shell override) so the embedded editor observes the same
+        // `window.insets()` that native iOS and Android hosts report.
+        let host = MobileTestHost::open(None, None);
+        host.headless.set_insets(base_insets.clone());
+        let (sheets, editors, doc_id, doc_scope) = host.update(|shell, _, cx| {
+            let doc_id = shell.state.active_workspace().docs[0].id.clone();
+            let doc_scope = shell.doc_scope(&doc_id);
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            let mut slots = WindowContributions { shell };
+            slots.register_bottom_sheet(ContributedSheet {
+                id: "contrib.dock_layout_passive",
+                title: "Passive Dock",
+                title_in: None,
+                takes_text: false,
+                presentation: ContributedPresentation::BottomDock {
+                    captures_input: false,
+                },
+                visible: None,
+                build: Rc::new(|_, _, cx| {
+                    cx.new(|_| StubOverlayView {
+                        id: "contrib.dock_layout_passive.body",
+                        height: 120.0,
+                    })
+                    .into()
+                }),
+            });
+            slots.register_bottom_sheet(ContributedSheet {
+                id: "contrib.dock_layout_capture",
+                title: "Capture Dock",
+                title_in: None,
+                takes_text: true,
+                presentation: ContributedPresentation::BottomDock {
+                    captures_input: true,
+                },
+                visible: None,
+                build: Rc::new(|_, _, cx| {
+                    cx.new(|_| StubOverlayView {
+                        id: "contrib.dock_layout_capture.body",
+                        height: 140.0,
+                    })
+                    .into()
+                }),
+            });
+            let sheets = slots.sheets();
+            let editors = slots.editors();
+            cx.notify();
+            (sheets, editors, doc_id, doc_scope)
+        });
+        host.pump();
+
+        // Populate enough trailing paragraphs so the final block lies well past one screen.
+        let handle = host
+            .app
+            .update(|cx| editors.for_doc(&doc_scope, cx))
+            .expect("live page editor handle");
+        let note_id = host
+            .app
+            .update(|cx| handle.read_page(cx))
+            .expect("read page")
+            .root
+            .as_ref()
+            .and_then(|root| root.children.first())
+            .map(|note| note.id.clone())
+            .expect("first note");
+        let last_block_id = "dock-layout-tail-27".to_owned();
+        let last_block_text = "Final paragraph near document end for bottom dock layout test";
+        let note_for_edit = note_id.clone();
+        host.app
+            .update(|cx| {
+                handle.edit_page(cx, move |page| {
+                    for idx in 0..28 {
+                        let id = format!("dock-layout-tail-{idx}");
+                        let text = if idx == 27 {
+                            last_block_text.to_owned()
+                        } else {
+                            format!("Filler paragraph {idx} extending document past viewport")
+                        };
+                        page.add_block(
+                            &id,
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text,
+                            },
+                            Some(&note_for_edit),
+                            None,
+                            100 + idx as u64,
+                        )?;
+                    }
+                    Ok(())
+                })
+            })
+            .expect("append trailing paragraphs");
+        host.pump();
+
+        let select_tail = |host: &MobileTestHost| {
+            let tail_id = last_block_id.clone();
+            let tail_len = last_block_text.encode_utf16().count();
+            host.update(|shell, window, cx| {
+                let editor = shell
+                    .page_editor_entity()
+                    .expect("live page editor")
+                    .clone();
+                editor.update(cx, |pv, cx| {
+                    pv.dispatch_overlay(
+                        OverlayEvent::SetSelection(Some(ActiveSelection {
+                            block_id: tail_id,
+                            start_utf16: 0,
+                            end_utf16: tail_len,
+                        })),
+                        window,
+                        cx,
+                    );
+                });
+                cx.notify();
+            });
+            host.pump();
+        };
+
+        // 1. No dock: record baseline reading-mode page surface geometry (with tabbar + bottom
+        // safe area), then select the end-of-document block to verify baseline selection visibility.
+        let baseline_snap = host.frame_snapshot();
+        assert!(!baseline_snap.elements.contains_key("mobile.sheet.dock"));
+        assert!(baseline_snap.elements.contains_key("mobile.tabbar"));
+        let baseline_surface = baseline_snap.elements["page.editor_surface"].bounds;
+        let baseline_bottom = baseline_surface.y + baseline_surface.height;
+        select_tail(&host);
+        let baseline_sel_snap = host.frame_snapshot();
+        assert!(baseline_sel_snap.elements.contains_key("page.selection"));
+
+        // 2a. Non-capturing BottomDock open: page surface sits strictly above the dock (0pt overlap),
+        // end-of-document block & selection stay unoccluded, and page above remains scrollable.
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_layout_passive", cx))
+        );
+        host.pump();
+        select_tail(&host);
+        let passive_snap = host.frame_snapshot();
+        let passive_dock = passive_snap.elements["mobile.sheet.dock"].bounds;
+        let passive_surface = passive_snap.elements["page.editor_surface"].bounds;
+        let passive_surface_bottom = passive_surface.y + passive_surface.height;
+        assert!(
+            passive_surface_bottom <= passive_dock.y + 0.5,
+            "page surface bottom ({passive_surface_bottom}) must not overlap bottom dock top ({})",
+            passive_dock.y
+        );
+        assert!(
+            passive_surface.height < baseline_surface.height - 50.0,
+            "page surface height ({}) should shrink below baseline ({}) while dock is open",
+            passive_surface.height,
+            baseline_surface.height
+        );
+
+        let selection_bounds = passive_snap.elements["page.selection"].bounds;
+        assert!(
+            selection_bounds.y + selection_bounds.height <= passive_dock.y + 0.5,
+            "end-of-doc selection bottom ({}) must not overlap bottom dock top ({})",
+            selection_bounds.y + selection_bounds.height,
+            passive_dock.y
+        );
+        let tail_key = format!("page.block.{last_block_id}");
+        let tail_bounds = passive_snap.elements[&tail_key].bounds;
+        assert!(
+            tail_bounds.y + tail_bounds.height <= passive_dock.y + 0.5,
+            "end-of-doc block bottom ({}) must not overlap bottom dock top ({})",
+            tail_bounds.y + tail_bounds.height,
+            passive_dock.y
+        );
+
+        let scroll_before = host.update(|shell, _, cx| {
+            shell
+                .page_editor_entity()
+                .expect("live page editor")
+                .read(cx)
+                .scroll_offset()
+        });
+        assert!(
+            scroll_before > 100.0,
+            "expected editor scrolled near document end, got {scroll_before}"
+        );
+        host.headless
+            .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                position: ui::point(
+                    px(passive_surface.x + passive_surface.width * 0.5),
+                    px(passive_surface.y + passive_surface.height * 0.5),
+                ),
+                delta: ui::ScrollDelta::Pixels(ui::point(px(0.0), px(120.0))),
+                ..ui::ScrollEvent::default()
+            }));
+        host.pump();
+        let scroll_after = host.update(|shell, _, cx| {
+            shell
+                .page_editor_entity()
+                .expect("live page editor")
+                .read(cx)
+                .scroll_offset()
+        });
+        assert!(
+            scroll_after < scroll_before,
+            "page above non-capturing bottom dock must remain scrollable ({scroll_before} -> {scroll_after})"
+        );
+
+        // 2b. Capturing BottomDock open (with and without IME): page stays above dock, dock lifts
+        // cleanly above IME, and the editor does not subtract IME height a second time.
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_layout_capture", cx))
+        );
+        host.pump();
+        let capture_snap = host.frame_snapshot();
+        let capture_dock = capture_snap.elements["mobile.sheet.dock"].bounds;
+        let capture_surface = capture_snap.elements["page.editor_surface"].bounds;
+        assert!(
+            capture_surface.y + capture_surface.height <= capture_dock.y + 0.5,
+            "page surface bottom ({}) must not overlap capturing dock top ({})",
+            capture_surface.y + capture_surface.height,
+            capture_dock.y
+        );
+
+        host.headless.set_insets(ime_insets.clone());
+        host.update(|_, _, cx| cx.notify());
+        host.pump();
+        select_tail(&host);
+        let ime_dock_snap = host.frame_snapshot();
+        let ime_dock = ime_dock_snap.elements["mobile.sheet.dock"].bounds;
+        let ime_surface = ime_dock_snap.elements["page.editor_surface"].bounds;
+        assert!(
+            ime_dock.y + ime_dock.height <= 844.0 - 260.0 + 0.5,
+            "capturing dock bottom ({}) must clear IME inset (584.0)",
+            ime_dock.y + ime_dock.height
+        );
+        assert!(
+            ime_surface.y + ime_surface.height <= ime_dock.y + 0.5,
+            "page surface bottom ({}) must not overlap IME-lifted dock top ({})",
+            ime_surface.y + ime_surface.height,
+            ime_dock.y
+        );
+        // With real window insets (ime.bottom = 260, safe_area.bottom = 34), the embedded canvas
+        // sits strictly above the dock + IME, so effective overlap is 0 and the end-of-doc
+        // selection stays just above the dock instead of being pushed up by another 260 pt.
+        let ime_selection = ime_dock_snap.elements["page.selection"].bounds;
+        assert!(
+            ime_selection.y + ime_selection.height <= ime_dock.y + 0.5,
+            "IME-lifted dock must not overlap selection ({} vs {})",
+            ime_selection.y + ime_selection.height,
+            ime_dock.y
+        );
+        assert!(
+            ime_dock.y - (ime_selection.y + ime_selection.height) < 120.0,
+            "editor must not subtract window IME inset twice (selection bottom {} vs dock top {})",
+            ime_selection.y + ime_selection.height,
+            ime_dock.y
+        );
+
+        host.headless.set_insets(base_insets.clone());
+        host.update(|_, _, cx| cx.notify());
+        host.pump();
+
+        // 2c. During close animation on Page route, tabbar stays hidden in both UI and a11y until
+        // the dock finishes closing so it never jumps between body and dock mid-flight.
+        assert!(host.app.update(|cx| sheets.close_bottom_sheet(cx)));
+        host.platform
+            .advance_clock(std::time::Duration::from_millis(40));
+        host.pump();
+        let mid_close_snap = host.frame_snapshot();
+        assert!(mid_close_snap.elements.contains_key("mobile.sheet.dock"));
+        assert!(
+            !mid_close_snap.elements.contains_key("mobile.tabbar"),
+            "tabbar must stay hidden during Page BottomDock close animation"
+        );
+        let mid_close_a11y = host.update(|shell, _, _| shell.published_a11y_tree().clone());
+        assert!(
+            !mid_close_a11y.nodes.contains_key("app.nav.tabbar"),
+            "a11y tree must not publish tabbar during Page BottomDock close animation"
+        );
+
+        // 3. Dock closed: page surface height and bottom edge restore to baseline.
+        host.platform
+            .advance_clock(std::time::Duration::from_millis(600));
+        host.pump();
+        let restored_snap = host.frame_snapshot();
+        assert!(!restored_snap.elements.contains_key("mobile.sheet.dock"));
+        let restored_surface = restored_snap.elements["page.editor_surface"].bounds;
+        let restored_bottom = restored_surface.y + restored_surface.height;
+        assert!(
+            (restored_surface.height - baseline_surface.height).abs() <= 0.5,
+            "restored page surface height ({}) must match baseline ({})",
+            restored_surface.height,
+            baseline_surface.height
+        );
+        assert!(
+            (restored_bottom - baseline_bottom).abs() <= 0.5,
+            "restored page surface bottom ({restored_bottom}) must match baseline ({baseline_bottom})"
+        );
+
+        // 4. Non-Page route with non-capturing BottomDock: dock sits above tabbar, never below.
+        host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            MobileBackCoordinator::handle_back(&mut shell.state, now);
+            cx.notify();
+        });
+        host.pump();
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.dock_layout_passive", cx))
+        );
+        host.pump();
+        let home_dock_snap = host.frame_snapshot();
+        let home_dock = home_dock_snap.elements["mobile.sheet.dock"].bounds;
+        let home_tabbar = home_dock_snap.elements["mobile.tabbar"].bounds;
+        assert!(
+            home_dock.y + home_dock.height <= home_tabbar.y + 0.5,
+            "on non-Page routes BottomDock bottom ({}) must sit above tabbar top ({})",
+            home_dock.y + home_dock.height,
+            home_tabbar.y
+        );
+        assert!(host.app.update(|cx| sheets.close_bottom_sheet(cx)));
+        host.pump();
+
+        // 5. Regression guard: with dock closed, root preserves `avoid_ime: true` so both Search
+        // (`mobile.search.results`) and Edgeless (`edgeless.viewport`) shrink above the keyboard.
+        host.headless.set_insets(ime_insets);
+        host.update(|shell, _, cx| {
+            shell.state.open_home_search();
+            cx.notify();
+        });
+        host.pump();
+        let search_ime_snap = host.frame_snapshot();
+        assert!(!search_ime_snap.elements.contains_key("mobile.sheet.dock"));
+        let search_results = search_ime_snap.elements["mobile.search.results"].bounds;
+        assert!(
+            search_results.y + search_results.height <= 844.0 - 260.0 + 0.5,
+            "Search results bottom ({}) must clear IME (584.0) when dock is closed",
+            search_results.y + search_results.height
+        );
+        // Also verify Edgeless route keeps root IME avoidance when dock is closed.
+        host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            shell
+                .state
+                .set_page_view_mode(&doc_id, crate::state::DocMode::Edgeless, now);
+            cx.notify();
+        });
+        host.pump();
+        let edgeless_ime_snap = host.frame_snapshot();
+        let edgeless_vp = edgeless_ime_snap.elements["edgeless.viewport"].bounds;
+        assert!(
+            edgeless_vp.y + edgeless_vp.height <= 844.0 - 260.0 + 0.5,
+            "Edgeless viewport bottom ({}) must clear IME (584.0) when dock is closed",
+            edgeless_vp.y + edgeless_vp.height
+        );
+    }
+}
