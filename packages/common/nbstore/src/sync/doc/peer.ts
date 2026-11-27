@@ -726,10 +726,15 @@ export class DocSyncPeer {
       jobs: (Job & { type: 'save' })[],
       signal?: AbortSignal
     ) => {
-      const remoteClock = jobs.reduce(
-        (a, b) => (a.getTime() > b.remoteClock.getTime() ? a : b.remoteClock),
-        new Date(0)
-      );
+      // push acks carry no update and do not prove earlier remote updates
+      // were received, so only jobs with an update advance the pulled clock
+      const remoteClock = jobs
+        .filter(job => job.update)
+        .reduce(
+          (a, b) =>
+            a.getTime() > b.remoteClock.getTime() ? a : b.remoteClock,
+          new Date(0)
+        );
       if (this.status.docs.has(docId)) {
         const data = jobs
           .map(j => j.update)
@@ -755,10 +760,12 @@ export class DocSyncPeer {
         }
         throwIfAborted(signal);
 
-        await this.syncMetadata.setPeerPulledRemoteClock(this.metadataPeer, {
-          docId,
-          timestamp: remoteClock,
-        });
+        if (remoteClock.getTime() > 0) {
+          await this.syncMetadata.setPeerPulledRemoteClock(this.metadataPeer, {
+            docId,
+            timestamp: remoteClock,
+          });
+        }
       }
     },
   };

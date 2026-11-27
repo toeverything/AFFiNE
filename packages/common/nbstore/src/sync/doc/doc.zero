@@ -1,0 +1,21 @@
+packages/common/nbstore/src/sync/doc in toeverything/AFFiNE
+
+What must hold:
+
+1. After sync, local and every remote converge to the merge of all their updates. A doc given priority is
+   pulled even when its saved pushed clock says it is up to date.
+2. A doc's pulled clock is saved only after the pulled data has been committed to local storage. A crash
+   between the two causes a repeated pull, never a skipped one.
+
+What we assume:
+
+3. Socket.IO gives no exactly-once delivery. Acks and broadcasts can be lost when a socket drops, nothing is
+   replayed after a reconnect, and the client turns off Socket.IO's built-in reconnection and handles
+   reconnects itself.
+4. The Redis event bus that carries cluster doc-update, awareness and permission-change events to other server
+   nodes is best-effort: an event can be delayed or lost.
+5. The sync metadata store keeps pushed and pulled clocks durably and independently of the doc store.
+6. Server nodes have roughly synchronized wall clocks, because doc timestamps compared across nodes and by
+   clients come from server time.
+7. A server node or a browser tab can crash between any two awaited steps. IndexedDB transactions are atomic
+   and survive a tab crash, and in-memory sync state does not.
