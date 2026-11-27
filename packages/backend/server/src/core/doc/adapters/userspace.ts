@@ -64,9 +64,13 @@ export class PgUserspaceDocStorageAdapter extends DocStorageAdapter {
       timestamp: now + i,
     }));
 
-    const { timestamp, bin } = await this.squash(
+    const squashed = await this.squash(
       snapshot ? [snapshot, ...pendings] : pendings
     );
+    const { bin } = squashed;
+    const timestamp = snapshot
+      ? Math.max(squashed.timestamp, snapshot.timestamp + 1)
+      : squashed.timestamp;
 
     await this.setDocSnapshot({
       spaceId: userId,

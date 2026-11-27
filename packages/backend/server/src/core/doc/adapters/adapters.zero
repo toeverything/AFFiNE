@@ -1,0 +1,14 @@
+packages/backend/server/src/core/doc/adapters in toeverything/AFFiNE
+
+What must hold:
+
+1. Reading or compacting a doc never loses an update. The new snapshot contains every update that was merged,
+   only those exact updates are removed from the pending queue, and updates appended at the same time stay
+   pending. Each new snapshot's timestamp is later than the one it replaces.
+
+What we assume:
+
+2. Server nodes have roughly synchronized wall clocks, because doc timestamps compared across nodes and by
+   clients come from server time.
+3. The distributed mutex excludes other writers of the same doc only while the holder finishes within the
+   60-second lock expiry.
