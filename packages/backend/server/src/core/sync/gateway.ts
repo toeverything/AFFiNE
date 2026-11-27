@@ -357,6 +357,7 @@ export class SpaceSyncGateway
     string,
     { pending: Set<string>; promise: Promise<void> }
   >();
+  private readonly permissionChangeEpochs = new Map<string, number>();
   private readonly socketProtocolVersions = new Map<string, number>();
   private readonly socketAdapters = new WeakMap<
     Socket,
@@ -1028,6 +1029,10 @@ export class SpaceSyncGateway
       ? this.activeDocKey(event.spaceType, event.spaceId, event.docId)
       : undefined;
     const spaceKey = `${event.spaceType}:${event.spaceId}`;
+    this.permissionChangeEpochs.set(
+      spaceKey,
+      (this.permissionChangeEpochs.get(spaceKey) ?? 0) + 1
+    );
     let revalidation = this.subscriptionRevalidations.get(spaceKey);
     const pending = revalidation?.pending ?? new Set<string>();
     for (const [socketId, docs] of this.activeSocketDocs) {
@@ -1323,7 +1328,9 @@ export class SpaceSyncGateway
           docActions.set(space.docId, new Set(['Doc.Read', 'Doc.Update']));
         }
       } else {
+        const spaceKey = `${first.spaceType}:${first.spaceId}`;
         for (let attempt = 0; attempt < 3; attempt++) {
+          const epoch = this.permissionChangeEpochs.get(spaceKey) ?? 0;
           const before = await this.runtime.getSyncPermissionGenerationV1(
             first.spaceId
           );
@@ -1358,6 +1365,9 @@ export class SpaceSyncGateway
             first.spaceId
           );
           if (installedAt !== after) continue;
+          // A revalidation that ran during the awaits above cannot see this join.
+          if ((this.permissionChangeEpochs.get(spaceKey) ?? 0) !== epoch)
+            continue;
           permissionGeneration = installedAt;
           for (const [docId, actions] of authorized) {
             docActions.set(docId, actions);

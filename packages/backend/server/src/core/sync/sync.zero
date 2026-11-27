@@ -1,0 +1,19 @@
+packages/backend/server/src/core/sync in toeverything/AFFiNE
+
+What must hold:
+
+1. Once a user loses read or update access to a doc, the server stops delivering that doc's updates to the
+   user's sockets and stops accepting the user's writes to it. This includes joins, loads and pushes that are
+   in flight while the permission changes; none of them may finish under the old permissions.
+2. Awareness reads and updates require an active subscription with read access, but not update access. A
+   socket that has left a doc, or has disconnected, gets no further updates or awareness for that doc.
+
+What we assume:
+
+3. A server node or a browser tab can crash between any two awaited steps. IndexedDB transactions are atomic
+   and survive a tab crash, and in-memory sync state does not.
+4. The Redis event bus that carries cluster doc-update, awareness and permission-change events to other server
+   nodes is best-effort: an event can be delayed or lost.
+5. Socket.IO gives no exactly-once delivery. Acks and broadcasts can be lost when a socket drops, nothing is
+   replayed after a reconnect, and the client turns off Socket.IO's built-in reconnection and handles
+   reconnects itself.
