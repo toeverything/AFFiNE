@@ -406,11 +406,15 @@ fn non_empty_string(value: &str) -> Option<String> {
   }
 }
 
-fn extract_existing_properties(properties_bin: &[u8], target_doc_id: &str) -> Result<(Option<String>, Option<String>)> {
+fn extract_existing_properties_with_limits(
+  properties_bin: &[u8],
+  target_doc_id: &str,
+  limits: y_octo::ReadLimits,
+) -> Result<(Option<String>, Option<String>)> {
   if is_empty_doc_bin(properties_bin) {
     return Ok((None, None));
   }
-  match y_octo::ReadDoc::from_full_update_v1(properties_bin.to_vec()) {
+  match y_octo::ReadDoc::from_update_v1_with_limits(properties_bin, limits) {
     Ok(doc) => {
       let Some(entry) = doc.map(target_doc_id) else {
         return Ok((None, None));
@@ -427,27 +431,16 @@ fn extract_existing_properties(properties_bin: &[u8], target_doc_id: &str) -> Re
         .and_then(non_empty_string);
       Ok((created_by, updated_by))
     }
-    Err(y_octo::ReadError::IncompleteSnapshot(_)) => {
-      let doc = map_napi_err(y_octo::Doc::try_from_binary_v1(properties_bin), Status::GenericFailure)?;
-      let Ok(entry) = doc.get_map(target_doc_id) else {
-        return Ok((None, None));
-      };
-      let created_by = match entry.get("createdBy") {
-        Some(y_octo::Value::Any(y_octo::Any::String(s))) => non_empty_string(&s),
-        _ => None,
-      };
-      let updated_by = match entry.get("updatedBy") {
-        Some(y_octo::Value::Any(y_octo::Any::String(s))) => non_empty_string(&s),
-        _ => None,
-      };
-      Ok((created_by, updated_by))
-    }
     Err(err @ y_octo::ReadError::ResourceLimit(_)) => Err(napi::Error::new(
       Status::GenericFailure,
       format!("[affine-doc:resource_limit] {err}"),
     )),
     Err(err) => Err(napi::Error::new(Status::GenericFailure, err.to_string())),
   }
+}
+
+fn extract_existing_properties(properties_bin: &[u8], target_doc_id: &str) -> Result<(Option<String>, Option<String>)> {
+  extract_existing_properties_with_limits(properties_bin, target_doc_id, y_octo::ReadLimits::default())
 }
 
 #[napi]
@@ -502,31 +495,6 @@ fn extract_aliases_from_read_doc(doc: &y_octo::ReadDoc) -> HashMap<String, Strin
   aliases
 }
 
-fn extract_aliases_from_doc(doc: &y_octo::Doc) -> HashMap<String, String> {
-  let mut aliases = HashMap::new();
-  let Ok(meta) = doc.get_map("meta") else {
-    return aliases;
-  };
-  let Some(y_octo::Value::Array(pages)) = meta.get("pages") else {
-    return aliases;
-  };
-  let Ok(spaces) = doc.get_map("spaces") else {
-    return aliases;
-  };
-  for entry in pages.iter() {
-    let y_octo::Value::Map(page) = entry else {
-      continue;
-    };
-    let Some(y_octo::Value::Any(y_octo::Any::String(id))) = page.get("id") else {
-      continue;
-    };
-    if let Some(y_octo::Value::Doc(subdoc)) = spaces.get(&id) {
-      aliases.insert(id, subdoc.guid().to_string());
-    }
-  }
-  aliases
-}
-
 pub(crate) const WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS: y_octo::ReadLimits = y_octo::ReadLimits {
   max_input_bytes: 256 * 1024 * 1024,
   max_structs: 16_000_000,
@@ -544,12 +512,8 @@ fn extract_root_doc_id_aliases_with_limits(
     return Ok(HashMap::new());
   }
 
-  match y_octo::ReadDoc::from_full_update_v1_with_limits(bytes.clone(), limits) {
+  match y_octo::ReadDoc::from_update_v1_with_limits(bytes, limits) {
     Ok(doc) => Ok(extract_aliases_from_read_doc(&doc)),
-    Err(y_octo::ReadError::IncompleteSnapshot(_)) => {
-      let doc = map_napi_err(y_octo::Doc::try_from_binary_v1(&bytes), Status::GenericFailure)?;
-      Ok(extract_aliases_from_doc(&doc))
-    }
     Err(err @ y_octo::ReadError::ResourceLimit(_)) => Err(napi::Error::new(
       Status::GenericFailure,
       format!("[affine-doc:resource_limit] {err}"),
@@ -575,16 +539,6 @@ fn push_lifecycle_page(pages_out: &mut Vec<NativeLifecycleRootPage>, doc_id: &st
 fn push_lifecycle_page_from_read_any(pages_out: &mut Vec<NativeLifecycleRootPage>, any: &y_octo::ReadAny<'_>) {
   if let Some(doc_id) = any.get("id").and_then(|a| a.as_str()) {
     let trashed = any.get("trash").and_then(|a| a.as_bool()) == Some(true);
-    push_lifecycle_page(pages_out, doc_id, trashed);
-  }
-}
-
-fn push_lifecycle_page_from_object(
-  pages_out: &mut Vec<NativeLifecycleRootPage>,
-  object: &y_octo::AHashMap<String, y_octo::Any>,
-) {
-  if let Some(y_octo::Any::String(doc_id)) = object.get("id") {
-    let trashed = matches!(object.get("trash"), Some(y_octo::Any::True));
     push_lifecycle_page(pages_out, doc_id, trashed);
   }
 }
@@ -621,38 +575,6 @@ fn extract_lifecycle_pages_from_read_doc(doc: &y_octo::ReadDoc) -> Vec<NativeLif
   pages_out
 }
 
-fn extract_lifecycle_pages_from_doc(doc: &y_octo::Doc) -> Vec<NativeLifecycleRootPage> {
-  let mut pages_out = Vec::new();
-  let Ok(meta) = doc.get_map("meta") else {
-    return pages_out;
-  };
-  match meta.get("pages") {
-    Some(y_octo::Value::Array(pages)) => {
-      for entry in pages.iter() {
-        match entry {
-          y_octo::Value::Map(page) => {
-            if let Some(y_octo::Value::Any(y_octo::Any::String(doc_id))) = page.get("id") {
-              let trashed = matches!(page.get("trash"), Some(y_octo::Value::Any(y_octo::Any::True)));
-              push_lifecycle_page(&mut pages_out, &doc_id, trashed);
-            }
-          }
-          y_octo::Value::Any(y_octo::Any::Object(object)) => push_lifecycle_page_from_object(&mut pages_out, &object),
-          _ => {}
-        }
-      }
-    }
-    Some(y_octo::Value::Any(y_octo::Any::Array(entries))) => {
-      for entry in entries {
-        if let y_octo::Any::Object(object) = entry {
-          push_lifecycle_page_from_object(&mut pages_out, &object);
-        }
-      }
-    }
-    _ => {}
-  }
-  pages_out
-}
-
 fn extract_workspace_lifecycle_root_pages_with_limits(
   bytes: Vec<u8>,
   limits: y_octo::ReadLimits,
@@ -661,12 +583,8 @@ fn extract_workspace_lifecycle_root_pages_with_limits(
     return Ok(Vec::new());
   }
 
-  match y_octo::ReadDoc::from_full_update_v1_with_limits(bytes.clone(), limits) {
+  match y_octo::ReadDoc::from_update_v1_with_limits(bytes, limits) {
     Ok(doc) => Ok(extract_lifecycle_pages_from_read_doc(&doc)),
-    Err(y_octo::ReadError::IncompleteSnapshot(_)) => {
-      let doc = map_napi_err(y_octo::Doc::try_from_binary_v1(&bytes), Status::GenericFailure)?;
-      Ok(extract_lifecycle_pages_from_doc(&doc))
-    }
     Err(err @ y_octo::ReadError::ResourceLimit(_)) => Err(napi::Error::new(
       Status::GenericFailure,
       format!("[affine-doc:resource_limit] {err}"),
@@ -818,7 +736,7 @@ mod tests {
   }
 
   #[test]
-  fn root_extractors_enforce_resource_limits_and_fallback_on_incomplete_snapshot() {
+  fn root_extractors_enforce_resource_limits_on_complete_and_incomplete_updates() {
     let doc = Doc::default();
     let mut meta = doc.get_or_create_map("meta").unwrap();
     let mut pages = doc.create_array().unwrap();
@@ -837,7 +755,7 @@ mod tests {
       ..y_octo::ReadLimits::default()
     };
     assert!(matches!(
-      y_octo::ReadDoc::from_full_update_v1_with_limits(bin.clone(), tiny_limits.clone()),
+      y_octo::ReadDoc::from_update_v1_with_limits(bin.clone(), tiny_limits.clone()),
       Err(y_octo::ReadError::ResourceLimit(_))
     ));
 
@@ -859,8 +777,9 @@ mod tests {
       }]
     );
 
-    // IncompleteSnapshot (multi-client update where one client has a Skip)
-    // still falls back to Doc and reads the complete client's entries.
+    // Multi-client update where one client has a clock gap:
+    // ReadDoc::from_update_v1_with_limits decodes the ready prefix directly
+    // while still enforcing ReadLimits.
     let doc_c1 = DocOptions::new().with_client_id(1).build();
     let mut delta_meta = doc_c1.get_or_create_map("meta").unwrap();
     let mut delta_pages = doc_c1.create_array().unwrap();
@@ -887,17 +806,16 @@ mod tests {
       .unwrap();
 
     let delta_bin = doc_c2.encode_state_as_update_v1(&sv_c2).unwrap();
-    assert!(matches!(
-      y_octo::ReadDoc::from_full_update_v1_with_limits(delta_bin.clone(), y_octo::ReadLimits::default()),
-      Err(y_octo::ReadError::IncompleteSnapshot(_))
-    ));
+    let read_delta =
+      y_octo::ReadDoc::from_update_v1_with_limits(delta_bin.clone(), y_octo::ReadLimits::default()).unwrap();
+    assert!(read_delta.is_incomplete());
 
     let delta_aliases = extract_root_doc_id_aliases(Buffer::from(delta_bin.clone())).unwrap();
     assert_eq!(
       delta_aliases.get("delta-doc-1").map(String::as_str),
       Some("delta-guid-1")
     );
-    let delta_lifecycle = extract_workspace_lifecycle_root_pages(Buffer::from(delta_bin), None).unwrap();
+    let delta_lifecycle = extract_workspace_lifecycle_root_pages(Buffer::from(delta_bin.clone()), None).unwrap();
     assert_eq!(
       delta_lifecycle,
       vec![NativeLifecycleRootPage {
@@ -905,6 +823,45 @@ mod tests {
         trashed: true,
       }]
     );
+
+    let delta_alias_limit_err =
+      extract_root_doc_id_aliases_with_limits(delta_bin.clone(), tiny_limits.clone()).unwrap_err();
+    assert!(delta_alias_limit_err.reason.contains("[affine-doc:resource_limit]"));
+    let delta_lifecycle_limit_err =
+      extract_workspace_lifecycle_root_pages(Buffer::from(delta_bin), Some(1)).unwrap_err();
+    assert!(delta_lifecycle_limit_err.reason.contains("[affine-doc:resource_limit]"));
+
+    // Properties extraction also reads ready prefix and enforces ReadLimits on
+    // incomplete updates.
+    let props_c1 = DocOptions::new().with_client_id(1).build();
+    let mut entry = props_c1.get_or_create_map("doc-prop-1").unwrap();
+    entry.insert("createdBy".into(), Any::String("user-a".into())).unwrap();
+    entry.insert("updatedBy".into(), Any::String("user-b".into())).unwrap();
+    let props_c1_bin = props_c1.encode_update_v1().unwrap();
+
+    let props_c2 = DocOptions::new().with_client_id(2).build();
+    let mut c2_gap = props_c2.get_or_create_map("other").unwrap();
+    c2_gap.insert("a".into(), Any::String("first".into())).unwrap();
+    let props_sv_c2 = props_c2.get_state_vector();
+    c2_gap.insert("b".into(), Any::String("second".into())).unwrap();
+    let props_c2_tail = props_c2.encode_state_as_update_v1(&props_sv_c2).unwrap();
+
+    let incomplete_props = y_octo::merge_updates_v1([props_c1_bin.as_slice(), props_c2_tail.as_slice()])
+      .unwrap()
+      .encode_v1()
+      .unwrap();
+    assert!(
+      y_octo::ReadDoc::from_update_v1(incomplete_props.as_slice())
+        .unwrap()
+        .is_incomplete()
+    );
+    assert_eq!(
+      extract_existing_properties(&incomplete_props, "doc-prop-1").unwrap(),
+      (Some("user-a".to_string()), Some("user-b".to_string()))
+    );
+    let props_limit_err =
+      extract_existing_properties_with_limits(&incomplete_props, "doc-prop-1", tiny_limits).unwrap_err();
+    assert!(props_limit_err.reason.contains("[affine-doc:resource_limit]"));
   }
 
   #[test]

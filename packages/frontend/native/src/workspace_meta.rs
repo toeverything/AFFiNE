@@ -135,12 +135,15 @@ fn read_meta_via_session(bytes: &[u8]) -> napi::Result<WorkspaceRootDocMeta> {
   })
 }
 
-fn parse_workspace_root_doc_meta_slices(updates: &[&[u8]]) -> napi::Result<WorkspaceRootDocMeta> {
+fn parse_workspace_root_doc_meta_with_limits(
+  updates: &[&[u8]],
+  limits: ReadLimits,
+) -> napi::Result<WorkspaceRootDocMeta> {
   let Some(merged) = merge_non_empty_updates(updates)? else {
     return Ok(WorkspaceRootDocMeta::default());
   };
 
-  match ReadDoc::from_full_update_v1_with_limits(merged.as_ref(), ReadLimits::default()) {
+  match ReadDoc::from_update_v1_with_limits(merged.as_ref(), limits) {
     Ok(read_doc) => {
       let Some(meta) = read_doc.map("meta") else {
         return Ok(WorkspaceRootDocMeta::default());
@@ -165,9 +168,12 @@ fn parse_workspace_root_doc_meta_slices(updates: &[&[u8]]) -> napi::Result<Works
         page_count,
       })
     }
-    Err(ReadError::IncompleteSnapshot(_)) => read_meta_via_session(merged.as_ref()),
     Err(err) => Err(generic_err(err)),
   }
+}
+
+fn parse_workspace_root_doc_meta_slices(updates: &[&[u8]]) -> napi::Result<WorkspaceRootDocMeta> {
+  parse_workspace_root_doc_meta_with_limits(updates, ReadLimits::default())
 }
 
 fn compact_doc_updates_v1_with_limits(updates: &[&[u8]], limits: ReadLimits) -> napi::Result<Vec<u8>> {
@@ -354,7 +360,7 @@ mod tests {
   }
 
   #[test]
-  fn falls_back_to_session_on_incomplete_snapshot() {
+  fn reads_incomplete_snapshot_with_read_doc_and_enforces_limits() {
     let doc = DocOptions::new().with_client_id(1).build();
     let mut meta = doc.get_or_create_map("meta").unwrap();
     meta.insert("name".to_string(), "Arrived").unwrap();
@@ -363,14 +369,21 @@ mod tests {
     meta.insert("pages".to_string(), pages).unwrap();
     let arrived_meta = doc.encode_update_v1().unwrap();
 
-    // Create a second client with a clock gap so ReadDoc returns
-    // IncompleteSnapshot.
+    // Create a second client with a clock gap so the merged update has pending
+    // structs.
     let peer = DocOptions::new().with_client_id(2).build();
     let mut text = peer.get_or_create_text("notes").unwrap();
     text.insert(0, "first").unwrap();
     let sv_after_first = peer.get_state_vector();
     text.insert(5, "second").unwrap();
     let pending_tail = peer.encode_state_as_update_v1(&sv_after_first).unwrap();
+
+    let merged = y_octo::merge_updates_v1([arrived_meta.as_slice(), pending_tail.as_slice()])
+      .unwrap()
+      .encode_v1()
+      .unwrap();
+    let read_doc = ReadDoc::from_update_v1_with_limits(merged.as_slice(), ReadLimits::default()).unwrap();
+    assert!(read_doc.is_incomplete());
 
     let parsed = parse_workspace_root_doc_meta_slices(&[&arrived_meta, &pending_tail]).unwrap();
     assert_eq!(
@@ -381,6 +394,13 @@ mod tests {
         page_count: Some(1),
       }
     );
+
+    let tiny_limits = ReadLimits {
+      max_structs: 1,
+      ..ReadLimits::default()
+    };
+    let err = parse_workspace_root_doc_meta_with_limits(&[&arrived_meta, &pending_tail], tiny_limits).unwrap_err();
+    assert_eq!(err.status, Status::GenericFailure);
   }
 
   #[test]
