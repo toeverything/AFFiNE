@@ -628,6 +628,22 @@ mod tests {
       .unwrap();
     assert!(incomplete_blob.len() > 1024 * 1024);
 
+    let read_doc = y_octo::ReadDoc::from_update_v1_with_limits(
+      incomplete_blob.clone(),
+      crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS,
+    )
+    .unwrap();
+    assert!(read_doc.is_incomplete());
+
+    let tiny_limits = y_octo::ReadLimits {
+      max_structs: 1,
+      ..y_octo::ReadLimits::default()
+    };
+    assert_eq!(
+      crate::runtime::extract_workspace_avatar_keys_with_limits(incomplete_blob.clone(), tiny_limits),
+      Err(crate::runtime::BlobRefProjectionError::Unsupported)
+    );
+
     let cache = BlobRefCache::with_limits(4096, 1, 2);
     for (stamp, blob) in [("complete", complete_blob), ("incomplete", incomplete_blob)] {
       let source = LoadedSource {
