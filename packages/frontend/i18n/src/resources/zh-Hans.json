@@ -2482,7 +2482,7 @@
   "com.affine.realtime.connection-error.server": "服务器拒绝了实时请求。请稍后重试。",
   "com.affine.realtime.connection-error.timeout": "服务器未及时响应。AFFiNE 将继续尝试重新连接。",
   "error.TOO_MANY_REQUEST": "请求过多。",
-  "error.SSRF_BLOCKED_ERROR": "无效的 URL",
+  "error.SSRF_BLOCKED_ERROR": "URL 已被 SSRF 防护拦截：{{reason}}",
   "error.RESPONSE_TOO_LARGE_ERROR": "响应过大（{{receivedBytes}} 字节），限制为 {{limitBytes}} 字节",
   "error.NOT_FOUND": "未找到资源。",
   "error.BAD_REQUEST": "错误请求。",

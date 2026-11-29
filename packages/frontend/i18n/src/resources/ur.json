@@ -2303,7 +2303,7 @@
   "error.SPACE_NOT_FOUND": "جگہ {{spaceId}} نہیں ملی۔",
   "error.SPACE_OWNER_NOT_FOUND": "اسپیس {{spaceId}} کا مالک نہیں ملا۔",
   "error.SPACE_SHOULD_HAVE_ONLY_ONE_OWNER": "اسپیس کا صرف ایک مالک ہونا چاہیے۔",
-  "error.SSRF_BLOCKED_ERROR": "غلط URL",
+  "error.SSRF_BLOCKED_ERROR": "URL کو SSRF تحفظ نے بلاک کر دیا: {{reason}}",
   "error.STORAGE_QUOTA_EXCEEDED": "آپ اپنے اسٹوریج کوٹہ سے تجاوز کر چکے ہیں۔",
   "error.SUBSCRIPTION_ALREADY_EXISTS": "آپ پہلے ہی {{plan}} پلان کو سبسکرائب کر چکے ہیں۔",
   "error.SUBSCRIPTION_EXPIRED": "آپ کی رکنیت ختم ہو گئی ہے۔",

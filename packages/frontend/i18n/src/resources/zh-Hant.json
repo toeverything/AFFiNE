@@ -2465,7 +2465,7 @@
   "error.BAD_REQUEST": "錯誤請求。",
   "error.GRAPHQL_BAD_REQUEST": "GraphQL 請求錯誤，代碼：{{code}}，{{message}}",
   "error.HTTP_REQUEST_ERROR": "HTTP 請求錯誤，訊息：{{message}}",
-  "error.SSRF_BLOCKED_ERROR": "無效的 URL",
+  "error.SSRF_BLOCKED_ERROR": "URL 已被 SSRF 防護攔截：{{reason}}",
   "error.RESPONSE_TOO_LARGE_ERROR": "響應過大（{{receivedBytes}} 位元組），限制為 {{limitBytes}} 位元組",
   "error.EMAIL_SERVICE_NOT_CONFIGURED": "郵箱服務還未配置。",
   "error.IMAGE_FORMAT_NOT_SUPPORTED": "不支援的圖片格式：{{format}}",

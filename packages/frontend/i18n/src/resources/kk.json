@@ -2202,7 +2202,7 @@
   "error.BAD_REQUEST": "Қате сұраныс.",
   "error.GRAPHQL_BAD_REQUEST": "GraphQL қате сұранысы, код: {{code}}, {{message}}",
   "error.HTTP_REQUEST_ERROR": "HTTP сұраныс қатесі, хабарлама: {{message}}",
-  "error.SSRF_BLOCKED_ERROR": "Жарамсыз URL",
+  "error.SSRF_BLOCKED_ERROR": "URL SSRF қорғанысымен бұғатталды: {{reason}}",
   "error.RESPONSE_TOO_LARGE_ERROR": "Жауап тым үлкен ({{receivedBytes}} байт), шек {{limitBytes}} байт",
   "error.EMAIL_SERVICE_NOT_CONFIGURED": "Пошта қызметі бапталмаған.",
   "error.IMAGE_FORMAT_NOT_SUPPORTED": "Сурет пішіміне қолдау көрсетілмейді: {{format}}",
