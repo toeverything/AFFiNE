@@ -1,6 +1,7 @@
 import { ListBlockModel, ParagraphBlockModel } from '@blocksuite/affine-model';
 import {
   calculateCollapsedSiblings,
+  correctNumberedListsOrderToPrev,
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import type { Command } from '@blocksuite/std';
@@ -49,16 +50,17 @@ export const indentBlock: Command<{
 
   if (stopCapture) store.captureSync();
 
-  if (
+  const movedBlocks =
     matchModels(model, [ParagraphBlockModel]) &&
     model.props.type.startsWith('h') &&
     model.props.collapsed
-  ) {
-    const collapsedSiblings = calculateCollapsedSiblings(model);
-    store.moveBlocks([model, ...collapsedSiblings], previousSibling);
-  } else {
-    store.moveBlocks([model], previousSibling);
-  }
+      ? [model, ...calculateCollapsedSiblings(model)]
+      : [model];
+  const nextSibling = store.getNext(movedBlocks[movedBlocks.length - 1]);
+
+  store.moveBlocks(movedBlocks, previousSibling);
+  correctNumberedListsOrderToPrev(store, model);
+  if (nextSibling) correctNumberedListsOrderToPrev(store, nextSibling);
 
   // update collapsed state of affine list
   if (
