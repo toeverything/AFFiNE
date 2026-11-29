@@ -542,7 +542,7 @@ const ProjectedEntityRow = ({
   );
   const t = useI18n();
   if (!entry) return null;
-  if (entry.kind === 'doc' && entry.canRead !== true) {
+  if (entry.kind === 'doc' && entry.canRead === false) {
     return (
       <div
         className={styles.permission}
@@ -552,9 +552,7 @@ const ProjectedEntityRow = ({
         aria-level={row.depth + 1}
         tabIndex={-1}
       >
-        {entry.canRead === false
-          ? t['com.affine.no-permission']()
-          : t['Loading']()}
+        {t['com.affine.no-permission']()}
       </div>
     );
   }
