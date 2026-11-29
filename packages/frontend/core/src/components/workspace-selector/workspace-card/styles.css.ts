@@ -120,6 +120,9 @@ globalStyle(`.${workspaceStatus} svg`, {
 });
 
 export const workspaceActiveStatus = style({
+  display: 'flex',
+  gap: 2,
+  alignItems: 'center',
   justifyContent: 'flex-start',
   padding: 0,
   fontSize: cssVar('fontSm'),
