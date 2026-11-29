@@ -315,37 +315,49 @@ const WorkspaceSyncInfo = ({
         {/* when syncing/offline/... */}
         {syncStatus && (
           <div className={styles.workspaceInfo} data-type="events">
-            <Popover
-              content={
-                <>
-                  <div>{syncStatus.message}</div>
-                  {syncStatus.diagnostics && (
-                    <>
-                      <Button variant="plain" onClick={copyDiagnostics}>
-                        Copy diagnostics
+            {syncStatus.diagnostics ? (
+              <Popover
+                content={
+                  <>
+                    <div>{syncStatus.message}</div>
+                    <Button variant="plain" onClick={copyDiagnostics}>
+                      Copy diagnostics
+                    </Button>
+                    {BUILD_CONFIG.isElectron && (
+                      <Button variant="plain" onClick={openExport}>
+                        Open Quick Export
                       </Button>
-                      {BUILD_CONFIG.isElectron && (
-                        <Button variant="plain" onClick={openExport}>
-                          Open Quick Export
-                        </Button>
-                      )}
-                    </>
-                  )}
-                </>
-              }
-              contentOptions={{ className: styles.workspaceInfoTooltip }}
-            >
-              <Button
-                variant="plain"
-                size="custom"
-                aria-label="Sync status"
-                className={styles.workspaceActiveStatus}
-                contentClassName={styles.workspaceActiveStatusContent}
-                onClick={event => event.stopPropagation()}
+                    )}
+                  </>
+                }
+                contentOptions={{ className: styles.workspaceInfoTooltip }}
               >
-                {syncStatus.icon}
-              </Button>
-            </Popover>
+                <Button
+                  variant="plain"
+                  size="custom"
+                  withoutHover
+                  tooltip={syncStatus.message}
+                  tooltipOptions={{
+                    options: { className: styles.workspaceInfoTooltip },
+                  }}
+                  aria-label="Sync status"
+                  className={styles.workspaceActiveStatus}
+                  contentClassName={styles.workspaceActiveStatusContent}
+                  onClick={event => event.stopPropagation()}
+                >
+                  {syncStatus.icon}
+                </Button>
+              </Popover>
+            ) : (
+              <Tooltip
+                content={syncStatus.message}
+                options={{ className: styles.workspaceInfoTooltip }}
+              >
+                <div className={styles.workspaceActiveStatus}>
+                  {syncStatus.icon}
+                </div>
+              </Tooltip>
+            )}
           </div>
         )}
       </div>

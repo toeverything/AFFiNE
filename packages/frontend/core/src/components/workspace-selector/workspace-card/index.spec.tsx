@@ -98,6 +98,7 @@ test.each([undefined, 'server-revision'])(
     try {
       expect(await screen.findByText('Upload paused')).toBeTruthy();
       const status = screen.getByRole('button', { name: 'Sync status' });
+      expect(Object.hasOwn(status.dataset, 'noHover')).toBe(true);
       status.focus();
       expect(document.activeElement).toBe(status);
       fireEvent.click(status);
@@ -129,3 +130,38 @@ test.each([undefined, 'server-revision'])(
     }
   }
 );
+
+test('syncing status shows progress tooltip without nested hover button', async () => {
+  const onCardClick = vi.fn();
+  mocks.workspace = {
+    id: 'workspace-syncing',
+    flavour: 'affine-cloud',
+    engine: {
+      doc: {
+        state$: new BehaviorSubject({
+          total: 10,
+          syncing: 4,
+          synced: false,
+          syncRetrying: false,
+          syncErrorMessage: null,
+        }),
+      },
+    },
+  };
+  const view = render(
+    <WorkspaceCard
+      workspaceMetadata={{ id: 'workspace-syncing', flavour: 'affine-cloud' }}
+      showSyncStatus
+      onClick={onCardClick}
+    />
+  );
+  try {
+    const syncing = await screen.findByText('Syncing...');
+    expect(screen.getByText('Syncing with AFFiNE Cloud (60%)')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sync status' })).toBeNull();
+    fireEvent.click(syncing);
+    expect(onCardClick).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
