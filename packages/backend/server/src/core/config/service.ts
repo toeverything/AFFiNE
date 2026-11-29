@@ -4,6 +4,7 @@ import {
   OnApplicationBootstrap,
   OnApplicationShutdown,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { get, has, set, unset } from 'lodash-es';
 
 import {
@@ -405,9 +406,19 @@ export class ServerService
   }
 
   private async loadDbOverrides() {
-    const configs = await this.models.appConfig.load([
-      'auth.session.signingKeys',
-    ]);
+    let configs;
+    try {
+      configs = await this.models.appConfig.load(['auth.session.signingKeys']);
+    } catch (error) {
+      if (
+        env.flavors.script &&
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2021'
+      ) {
+        return {};
+      }
+      throw error;
+    }
     const overrides: DeepPartial<AppConfig> = {};
 
     configs.forEach(config => {

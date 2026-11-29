@@ -9,6 +9,9 @@ export class MonitorService {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async monitor() {
+    if (env.flavors.script) {
+      return;
+    }
     const memoryUsage = process.memoryUsage();
     this.logger.log(
       `memory usage: rss: ${memoryUsage.rss}, heapTotal: ${memoryUsage.heapTotal}, heapUsed: ${memoryUsage.heapUsed}, external: ${memoryUsage.external}, arrayBuffers: ${memoryUsage.arrayBuffers}`
