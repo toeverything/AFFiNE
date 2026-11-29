@@ -46,7 +46,7 @@ Other targets: `@affine/server`, `@affine/electron`, `@affine/mobile`,
 
 ### Local server (accounts, sync, collaboration, AI)
 
-1. Copy and start [`.docker/dev`](https://github.com/toeverything/AFFiNE/tree/canary/.docker/dev) compose (Postgres **pgvector**, Redis, Mailhog) — see [developing-server.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/developing-server.md).
+1. Copy and start [`.docker/dev`](https://github.com/toeverything/AFFiNE/tree/canary/.docker/dev) compose (Postgres **pgvector**, Redis, Mailpit) — see [developing-server.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/developing-server.md).
 2. `cp packages/backend/server/.env.example packages/backend/server/.env` and uncomment needed vars.
 3. `yarn affine server init` (again after new migrations).
 4. `yarn affine server dev`.

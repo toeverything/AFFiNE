@@ -39,7 +39,7 @@ Example config: [`.docker/selfhost/config.json.example`](https://github.com/toev
 ## Agent checklist
 
 1. Point the user at Docker Compose as the recommended path (not ad-hoc containers).
-2. Before first start: persistent DB / upload / config locations, and a strong DB password.
+2. Before first start: persistent DB / upload / config locations, and a strong DB password. For a new database, remove `POSTGRES_HOST_AUTH_METHOD: trust`, set `POSTGRES_PASSWORD` (e.g. from a `.env` variable), and put that password into `DATABASE_URL` for both `affine` and `affine_migration` (`postgresql://affine:<password>@postgres:5432/affine`).
 3. Start the stack, then create the first admin at `/admin` once the server is up ([after installation](https://docs.affine.pro/self-host-affine/install/after-installation)).
 4. Set `server.externalUrl` (and HTTPS / reverse proxy) before inviting users.
 5. Back up Postgres, blob storage, and exported admin config; verify restore before upgrades.
