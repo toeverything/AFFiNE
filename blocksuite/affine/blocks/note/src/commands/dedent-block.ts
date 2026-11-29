@@ -1,6 +1,7 @@
 import { ParagraphBlockModel } from '@blocksuite/affine-model';
 import {
   calculateCollapsedSiblings,
+  correctNumberedListsOrderToPrev,
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import type { Command } from '@blocksuite/std';
@@ -58,7 +59,10 @@ export const dedentBlock: Command<{
   try {
     const nextSiblings = store.getNexts(model);
     store.moveBlocks(nextSiblings, model);
+    const nextSibling = nextSiblings.at(0);
+    if (nextSibling) correctNumberedListsOrderToPrev(store, nextSibling);
     store.moveBlocks([model], grandParent, parent, false);
+    correctNumberedListsOrderToPrev(store, model);
   } catch {
     return;
   }
