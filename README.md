@@ -180,6 +180,27 @@ Begin with Docker to deploy your own feature-rich, unrestricted version of AFFiN
 
 [![Run on Sealos](https://sealos.io/Deploy-on-Sealos.svg)](https://sealos.io/products/app-store/affine)
 
+## Agents plugin marketplace
+
+This repository ships an agent-agnostic skills marketplace for AFFiNE (self-hosting, monorepo development, workspaces / docs / edgeless, BlockSuite plugins and blocks, AI / Copilot). Entry point: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). Plugin and skills live under [`plugins/affine/`](plugins/affine/).
+
+```sh
+# Any agent that reads .agents/plugins/marketplace.json:
+# add this repo as a marketplace, then install affine@affine
+
+# Codex
+codex plugin marketplace add toeverything/AFFiNE
+codex plugin add affine@affine
+
+# Claude Code
+claude plugin marketplace add toeverything/AFFiNE
+claude plugin install affine@affine
+```
+
+Logo used in listings:
+[`packages/frontend/apps/electron/resources/icons/icon.png`](packages/frontend/apps/electron/resources/icons/icon.png)
+([raw on canary](https://raw.githubusercontent.com/toeverything/AFFiNE/canary/packages/frontend/apps/electron/resources/icons/icon.png)).
+
 ## Feature Request
 
 For feature requests, please see [discussions](https://github.com/toeverything/AFFiNE/discussions/categories/ideas).

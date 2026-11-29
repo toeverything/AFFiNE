@@ -1,0 +1,20 @@
+{
+  "name": "affine",
+  "version": "0.1.0",
+  "description": "Skills for self-hosting AFFiNE, developing the monorepo, workspaces and edgeless docs, BlockSuite plugins and blocks, and AI/copilot configuration.",
+  "author": {
+    "name": "Toeverything",
+    "url": "https://github.com/toeverything"
+  },
+  "homepage": "https://affine.pro",
+  "repository": "https://github.com/toeverything/AFFiNE",
+  "license": "MIT",
+  "keywords": [
+    "affine",
+    "blocksuite",
+    "self-host",
+    "edgeless",
+    "copilot",
+    "agent-skills"
+  ]
+}

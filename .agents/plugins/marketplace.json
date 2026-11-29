@@ -1,0 +1,20 @@
+{
+  "name": "affine",
+  "interface": {
+    "displayName": "AFFiNE"
+  },
+  "plugins": [
+    {
+      "name": "affine",
+      "source": {
+        "source": "local",
+        "path": "./plugins/affine"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Coding"
+    }
+  ]
+}

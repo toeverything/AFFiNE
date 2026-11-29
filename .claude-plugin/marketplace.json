@@ -1,0 +1,25 @@
+{
+  "name": "affine",
+  "description": "Agent skills marketplace for developing, self-hosting, and extending AFFiNE",
+  "owner": {
+    "name": "Toeverything",
+    "url": "https://github.com/toeverything"
+  },
+  "plugins": [
+    {
+      "name": "affine",
+      "displayName": "AFFiNE",
+      "source": "./plugins/affine",
+      "description": "Skills for self-hosting AFFiNE, developing the monorepo, workspaces and edgeless docs, BlockSuite plugins and blocks, and AI/copilot configuration.",
+      "category": "development",
+      "keywords": [
+        "affine",
+        "blocksuite",
+        "self-host",
+        "edgeless",
+        "copilot",
+        "agent-skills"
+      ]
+    }
+  ]
+}

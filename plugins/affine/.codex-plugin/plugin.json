@@ -1,0 +1,37 @@
+{
+  "name": "affine",
+  "version": "0.1.0",
+  "description": "Skills for self-hosting AFFiNE, developing the monorepo, workspaces and edgeless docs, BlockSuite plugins and blocks, and AI/copilot configuration.",
+  "author": {
+    "name": "Toeverything",
+    "url": "https://github.com/toeverything"
+  },
+  "homepage": "https://affine.pro",
+  "repository": "https://github.com/toeverything/AFFiNE",
+  "license": "MIT",
+  "keywords": [
+    "affine",
+    "blocksuite",
+    "self-host",
+    "edgeless",
+    "copilot",
+    "workspace",
+    "knowledge-base",
+    "agent-skills"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "AFFiNE",
+    "shortDescription": "Build, self-host, and extend AFFiNE",
+    "longDescription": "Agent skills grounded in the AFFiNE repository docs: Docker Compose self-hosting under .docker/selfhost, monorepo develop/build flow (Node, Yarn, Rust, yarn dev), workspaces with page docs and edgeless canvas via BlockSuite, extension loading for plugins and custom blocks, and AFFiNE AI / Copilot configuration (BYOK providers, env keys, self-host config). Points agents at docs/BUILDING.md, docs/developing-server.md, blocksuite docs, and https://docs.affine.pro/self-host-affine rather than guessing from package sources.",
+    "category": "Coding",
+    "developerName": "Toeverything",
+    "websiteUrl": "https://affine.pro",
+    "logo": "../../packages/frontend/apps/electron/resources/icons/icon.png",
+    "defaultPrompt": [
+      "Self-host AFFiNE with Docker Compose from .docker/selfhost and enable Copilot BYOK.",
+      "Set up the AFFiNE monorepo for web development and start yarn dev for @affine/web.",
+      "Explain how page docs and edgeless canvas share a BlockSuite doc, then outline adding a custom block via the extension loader."
+    ]
+  }
+}
