@@ -7,17 +7,17 @@ description: Set up, build, lint, test, and run the AFFiNE monorepo (web, server
 
 Follow repo docs before inventing commands:
 
-- [docs/BUILDING.md](../../../../docs/BUILDING.md) — web app
-- [docs/developing-server.md](../../../../docs/developing-server.md) — local server / cloud features
-- [docs/building-desktop-client-app.md](../../../../docs/building-desktop-client-app.md) — Electron
-- [docs/CONTRIBUTING.md](../../../../docs/CONTRIBUTING.md) — CLA, PR flow, Conventional Commits
-- [docs/contributing/tutorial.md](../../../../docs/contributing/tutorial.md) — codebase map
+- [docs/BUILDING.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/BUILDING.md) — web app
+- [docs/developing-server.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/developing-server.md) — local server / cloud features
+- [docs/building-desktop-client-app.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/building-desktop-client-app.md) — Electron
+- [docs/CONTRIBUTING.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/CONTRIBUTING.md) — CLA, PR flow, Conventional Commits
+- [docs/contributing/tutorial.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/contributing/tutorial.md) — codebase map
 
 ## Prerequisites
 
-- **Node.js** version in [`.nvmrc`](../../../../.nvmrc) (`package.json` engines: `>=22.12.0 <23.0.0`)
+- **Node.js** version in [`.nvmrc`](https://github.com/toeverything/AFFiNE/blob/canary/.nvmrc) (`package.json` engines: `>=22.12.0 <23.0.0`)
 - **Yarn 4.x** via Corepack (`corepack enable`); Yarn 1 will not work
-- **Rust** via [rustup](https://rustup.rs/); version pinned in [`rust-toolchain.toml`](../../../../rust-toolchain.toml)
+- **Rust** via [rustup](https://rustup.rs/); version pinned in [`rust-toolchain.toml`](https://github.com/toeverything/AFFiNE/blob/canary/rust-toolchain.toml)
 - Windows: enable Developer Mode / symlinks before `git clone`
 
 ## Setup
@@ -46,7 +46,7 @@ Other targets: `@affine/server`, `@affine/electron`, `@affine/mobile`,
 
 ### Local server (accounts, sync, collaboration, AI)
 
-1. Copy and start [`.docker/dev`](../../../../.docker/dev) compose (Postgres **pgvector**, Redis, Mailhog) — see [developing-server.md](../../../../docs/developing-server.md).
+1. Copy and start [`.docker/dev`](https://github.com/toeverything/AFFiNE/tree/canary/.docker/dev) compose (Postgres **pgvector**, Redis, Mailhog) — see [developing-server.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/developing-server.md).
 2. `cp packages/backend/server/.env.example packages/backend/server/.env` and uncomment needed vars.
 3. `yarn affine server init` (again after new migrations).
 4. `yarn affine server dev`.
@@ -62,7 +62,7 @@ yarn test          # Vitest unit tests
 npx playwright install   # once, before E2E
 ```
 
-E2E suites under [`tests/`](../../../../tests) (e.g. `affine-local`,
+E2E suites under [`tests/`](https://github.com/toeverything/AFFiNE/tree/canary/tests) (e.g. `affine-local`,
 `affine-cloud`, `affine-cloud-copilot`) — cloud / copilot need the local server.
 
 PRs: branch from `canary`, Conventional Commit title (types/scopes enforced by

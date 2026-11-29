@@ -16,13 +16,13 @@ implement extensions through BlockSuite, not a separate undocumented plugin ABI.
 - Preset AFFiNE blocks use the `affine` prefix; the store does **not** privilege them — other namespaces are allowed.
 - Common APIs: `doc.addBlock`, `updateBlock`, `deleteBlock`, `getBlockById`, plus `undo` / `redo` / `captureSync`.
 
-Read: [working-with-block-tree](../../../../blocksuite/docs-site/guide/working-with-block-tree.md),
-[block-spec](../../../../blocksuite/docs-site/guide/block-spec.md),
-[block-widgets](../../../../blocksuite/docs-site/guide/block-widgets.md).
+Read: [working-with-block-tree](https://github.com/toeverything/AFFiNE/blob/canary/blocksuite/docs-site/guide/working-with-block-tree.md),
+[block-spec](https://github.com/toeverything/AFFiNE/blob/canary/blocksuite/docs-site/guide/block-spec.md),
+[block-widgets](https://github.com/toeverything/AFFiNE/blob/canary/blocksuite/docs-site/guide/block-widgets.md).
 
 ## Extension loader (`@blocksuite/affine-ext-loader`)
 
-From [blocksuite/affine/ext-loader/README.md](../../../../blocksuite/affine/ext-loader/README.md):
+From [blocksuite/affine/ext-loader/README.md](https://github.com/toeverything/AFFiNE/blob/canary/blocksuite/affine/ext-loader/README.md):
 
 - **`BaseExtensionProvider`** — scoped provider with Zod options schema and `setup(context, options)`.
 - **Store extensions** — `StoreExtensionProvider` / `StoreExtensionManager`; `context.register([...])` for store-side extensions.
@@ -34,7 +34,7 @@ Use managers to `configure(Provider, options)` then `get('store' | …)` rather 
 
 - Editors are composed from **block specs**; root block + widgets own top-level UI.
 - Edgeless canvas elements and overlay blocks sit on the **surface** block — customize via new block specs / surface services, not by forking the whole editor.
-- BlockSuite UI is web components; AFFiNE shell is React — keep framework boundaries clear ([overview](../../../../blocksuite/docs-site/guide/overview.md)).
+- BlockSuite UI is web components; AFFiNE shell is React — keep framework boundaries clear ([overview](https://github.com/toeverything/AFFiNE/blob/canary/blocksuite/docs-site/guide/overview.md)).
 
 ## Agent guidance
 

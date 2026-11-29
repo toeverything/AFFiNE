@@ -12,16 +12,16 @@ keys.
 
 ## Local development
 
-1. Run the [local server](../../../../docs/developing-server.md) (Docker dev deps + `yarn affine server dev`).
-2. Copy [`packages/backend/server/.env.example`](../../../../packages/backend/server/.env.example) and uncomment keys as needed, for example:
+1. Run the [local server](https://github.com/toeverything/AFFiNE/blob/canary/docs/developing-server.md) (Docker dev deps + `yarn affine server dev`).
+2. Copy [`packages/backend/server/.env.example`](https://github.com/toeverything/AFFiNE/blob/canary/packages/backend/server/.env.example) and uncomment keys as needed, for example:
    - `COPILOT_OPENAI_API_KEY`
    - `COPILOT_FAL_API_KEY`
    - `COPILOT_PERPLEXITY_API_KEY`
-3. Copilot E2E: `yarn workspace @affine-test/affine-cloud-copilot e2e` (needs local server) — see [BUILDING.md](../../../../docs/BUILDING.md).
+3. Copilot E2E: `yarn workspace @affine-test/affine-cloud-copilot e2e` (needs local server) — see [BUILDING.md](https://github.com/toeverything/AFFiNE/blob/canary/docs/BUILDING.md).
 
 ## Self-hosted config
 
-[`.docker/selfhost/config.json.example`](../../../../.docker/selfhost/config.json.example):
+[`.docker/selfhost/config.json.example`](https://github.com/toeverything/AFFiNE/blob/canary/.docker/selfhost/config.json.example):
 
 ```json
 "copilot": {
@@ -34,12 +34,12 @@ keys.
 ```
 
 `DEPLOYMENT_TYPE=selfhosted` is set in compose. Full schema:
-[`.docker/selfhost/schema.json`](../../../../.docker/selfhost/schema.json).
+[`.docker/selfhost/schema.json`](https://github.com/toeverything/AFFiNE/blob/canary/.docker/selfhost/schema.json).
 Operational docs: [docs.affine.pro/self-host-affine](https://docs.affine.pro/self-host-affine).
 
 ## Typed server config (source of truth in code)
 
-[`packages/backend/server/src/plugins/copilot/config.ts`](../../../../packages/backend/server/src/plugins/copilot/config.ts)
+[`packages/backend/server/src/plugins/copilot/config.ts`](https://github.com/toeverything/AFFiNE/blob/canary/packages/backend/server/src/plugins/copilot/config.ts)
 declares `AppConfigSchema.copilot`:
 
 - `enabled`

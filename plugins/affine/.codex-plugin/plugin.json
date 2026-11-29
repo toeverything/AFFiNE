@@ -27,7 +27,7 @@
     "category": "Coding",
     "developerName": "Toeverything",
     "websiteUrl": "https://affine.pro",
-    "logo": "../../packages/frontend/apps/electron/resources/icons/icon.png",
+    "logo": "./assets/icon.png",
     "defaultPrompt": [
       "Self-host AFFiNE with Docker Compose from .docker/selfhost and enable Copilot BYOK.",
       "Set up the AFFiNE monorepo for web development and start yarn dev for @affine/web.",
