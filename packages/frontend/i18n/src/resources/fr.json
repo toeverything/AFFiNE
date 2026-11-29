@@ -2259,5 +2259,5 @@
   "error.CALENDAR_PROVIDER_REQUEST_ERROR": "Erreur de requête du fournisseur de calendrier, statut : {{status}}, message : {{message}}",
   "error.MANAGED_BY_APP_STORE_OR_PLAY": "Cet abonnement est géré par l'App Store ou Google Play. Veuillez le gérer dans la boutique correspondante.",
   "error.RESPONSE_TOO_LARGE_ERROR": "Réponse trop volumineuse ({{receivedBytes}} octets), la limite est de {{limitBytes}} octets",
-  "error.SSRF_BLOCKED_ERROR": "URL invalide"
+  "error.SSRF_BLOCKED_ERROR": "URL bloquée par la protection SSRF : {{reason}}"
 }

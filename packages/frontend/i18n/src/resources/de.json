@@ -2314,7 +2314,7 @@
   "error.BAD_REQUEST": "Fehlerhafte Anfrage.",
   "error.GRAPHQL_BAD_REQUEST": "GraphQL fehlerhafte Anfrage, Code: {{code}}, {{message}}",
   "error.HTTP_REQUEST_ERROR": "HTTP-Anforderungsfehler, Meldung: {{message}}",
-  "error.SSRF_BLOCKED_ERROR": "Ungültige URL",
+  "error.SSRF_BLOCKED_ERROR": "URL durch SSRF-Schutz blockiert: {{reason}}",
   "error.RESPONSE_TOO_LARGE_ERROR": "Antwort zu groß ({{receivedBytes}} Bytes), Limit beträgt {{limitBytes}} Bytes",
   "error.EMAIL_SERVICE_NOT_CONFIGURED": "E-Mail-Dienst ist nicht konfiguriert.",
   "error.IMAGE_FORMAT_NOT_SUPPORTED": "Bildformat nicht unterstützt: {{format}}",

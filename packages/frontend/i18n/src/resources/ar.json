@@ -2228,7 +2228,7 @@
   "error.SPACE_NOT_FOUND": "لم يتم العثور على Space {{spaceId}}.",
   "error.SPACE_OWNER_NOT_FOUND": "لم يتم العثور على مالك Space {{spaceId}}.",
   "error.SPACE_SHOULD_HAVE_ONLY_ONE_OWNER": "يجب أن يحتوي الفضاء على مالك واحد فقط.",
-  "error.SSRF_BLOCKED_ERROR": "عنوان URL غير صالح",
+  "error.SSRF_BLOCKED_ERROR": "تم حظر عنوان URL بواسطة الحماية من SSRF: {{reason}}",
   "error.STORAGE_QUOTA_EXCEEDED": "لقد تجاوزت حصة التخزين الخاصة بك.",
   "error.SUBSCRIPTION_ALREADY_EXISTS": "لقد اشتركت بالفعل في خطة {{plan}}.",
   "error.SUBSCRIPTION_EXPIRED": "انتهت صلاحية اشتراكك.",
