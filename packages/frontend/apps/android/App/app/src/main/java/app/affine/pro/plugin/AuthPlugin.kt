@@ -54,6 +54,7 @@ private data class TokenPair(
     val accessExpiresAt: Long,
     val refreshToken: String,
     val json: String,
+    val refreshAttemptId: String? = null,
 )
 
 private class AuthServerException(
@@ -153,10 +154,23 @@ internal class AuthSessionBroker(
                         }
                         return@async pendingPair
                     }
+                    val attemptId = current!!.refreshAttemptId ?: UUID.randomUUID().toString()
+                    if (current.refreshAttemptId == null) {
+                        val attemptedJson = JSONObject(current.json)
+                            .put("refreshAttemptId", attemptId)
+                            .toString()
+                        val attempted = current.copy(json = attemptedJson, refreshAttemptId = attemptId)
+                        lock(endpoint).withLock {
+                            if ((epochs[canonical] ?: 0) != epoch) throw CancellationException()
+                            write(endpoint, attempted)
+                            if ((epochs[canonical] ?: 0) != epoch) throw CancellationException()
+                        }
+                    }
                     val response = request(
                         endpoint,
                         "/api/auth/session/refresh",
-                        JSONObject().put("refreshToken", current!!.refreshToken),
+                        JSONObject().put("refreshToken", current.refreshToken),
+                        mapOf("x-affine-refresh-attempt" to attemptId),
                     )
                     val pair = parsePair(response)
                     lock(endpoint).withLock {
@@ -171,6 +185,7 @@ internal class AuthSessionBroker(
                     if (error.code in permanentAuthErrors) {
                         lock(endpoint).withLock {
                             if ((epochs[canonical] ?: 0) == epoch) {
+                                pending.remove(canonical)
                                 storage.delete(endpoint)
                             }
                         }
@@ -184,13 +199,21 @@ internal class AuthSessionBroker(
         }.await()
     }
 
-    private suspend fun request(endpoint: String, path: String, body: JSONObject): String {
+    private suspend fun request(
+        endpoint: String,
+        path: String,
+        body: JSONObject,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String {
         var last: Exception? = null
         repeat(3) { attempt ->
             try {
                 val request = Request.Builder()
                     .url("${canonical(endpoint)}$path")
                     .addHeader("x-affine-client-kind", "native")
+                    .apply {
+                        extraHeaders.forEach { (name, value) -> addHeader(name, value) }
+                    }
                     .post(body.toString().toRequestBody(jsonMediaType))
                     .build()
                 AuthHttp.client.newCall(request).executeAsync().use { response ->
@@ -226,6 +249,7 @@ internal class AuthSessionBroker(
             .put("version", 1)
             .put("accessExpiresAt", System.currentTimeMillis() + expiresIn * 1000)
         storedValue.remove("expiresIn")
+        storedValue.remove("refreshAttemptId")
         val stored = storedValue.toString()
         return TokenPair(accessToken, System.currentTimeMillis() + expiresIn * 1000, refreshToken, stored)
     }
@@ -237,11 +261,15 @@ internal class AuthSessionBroker(
             require(value.getInt("version") == 1 && value.getString("tokenType") == "Bearer")
             require(isIso8601(value.getString("refreshExpiresAt")))
             require(isIso8601(value.getJSONObject("session").getString("absoluteExpiresAt")))
+            val refreshAttemptId = value.optString("refreshAttemptId")
+                .takeIf { it.isNotEmpty() }
+                ?.also { UUID.fromString(it) }
             TokenPair(
                 value.getString("accessToken").also { require(it.isNotEmpty()) },
                 value.getLong("accessExpiresAt"),
                 value.getString("refreshToken").also { require(it.isNotEmpty()) },
                 plaintext,
+                refreshAttemptId,
             )
         } catch (_: Exception) {
             loseCredential(endpoint)
