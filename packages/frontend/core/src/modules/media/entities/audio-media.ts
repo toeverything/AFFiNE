@@ -432,20 +432,25 @@ export class AudioMedia extends Entity<AudioSource> {
     // Get the first channel's data
     const channelData = audioBuffer.getChannelData(0);
     const samples = 1000; // Number of points in the waveform
-    const blockSize = Math.floor(channelData.length / samples);
     const waveform = [];
 
     // First pass: calculate raw averages
     for (let i = 0; i < samples; i++) {
-      const start = i * blockSize;
-      const end = start + blockSize;
+      const start = Math.floor((i * channelData.length) / samples);
+      const end = Math.min(
+        channelData.length,
+        Math.max(
+          start + 1,
+          Math.floor(((i + 1) * channelData.length) / samples)
+        )
+      );
       let sum = 0;
 
       for (let j = start; j < end; j++) {
         sum += Math.abs(channelData[j]);
       }
 
-      const average = sum / blockSize;
+      const average = end > start ? sum / (end - start) : 0;
       waveform.push(average);
     }
 
