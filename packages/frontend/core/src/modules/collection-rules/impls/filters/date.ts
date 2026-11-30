@@ -35,23 +35,23 @@ export function basicDateFilter(
       .map(t => parseDate(t))
       .filter(Boolean) ?? []) as [number, number, number][];
 
-    const now = dayjs();
     const method = params.method as WorkspacePropertyFilter<'date'>;
-
-    const relativeRanges: Record<string, Dayjs> = {
-      'last-3-days': now.subtract(3, 'day'),
-      'last-7-days': now.subtract(7, 'day'),
-      'last-15-days': now.subtract(15, 'day'),
-      'last-30-days': now.subtract(30, 'day'),
-      'this-week': now.startOf('week'),
-      'this-month': now.startOf('month'),
-      // @ts-expect-error 'quarter' is not in type, but it's supported by dayjs
-      'this-quarter': now.startOf('quarter'),
-      'this-year': now.startOf('year'),
-    };
 
     return upstream$.pipe(
       map(o => {
+        const now = dayjs();
+        const relativeRanges: Record<string, Dayjs> = {
+          'last-3-days': now.subtract(3, 'day'),
+          'last-7-days': now.subtract(7, 'day'),
+          'last-15-days': now.subtract(15, 'day'),
+          'last-30-days': now.subtract(30, 'day'),
+          'this-week': now.startOf('week'),
+          'this-month': now.startOf('month'),
+          // @ts-expect-error 'quarter' is not in type, but it's supported by dayjs
+          'this-quarter': now.startOf('quarter'),
+          'this-year': now.startOf('year'),
+        };
+
         if (method === 'is-empty' || method === 'is-not-empty') {
           const match = new Set<string>();
           for (const [id, value] of o) {
