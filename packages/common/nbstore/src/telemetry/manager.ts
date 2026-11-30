@@ -179,30 +179,32 @@ export class TelemetryManager {
     const timeoutId = setTimeout(() => {
       abortController.abort();
     }, 10000);
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-affine-version': BUILD_CONFIG.appVersion,
-      },
-      body: JSON.stringify(batch),
-      signal: abortController.signal,
-    });
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-affine-version': BUILD_CONFIG.appVersion,
+        },
+        body: JSON.stringify(batch),
+        signal: abortController.signal,
+      });
 
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(
-        `Telemetry HTTP failed with ${response.status}: ${text || 'unknown error'}`
-      );
-    } else {
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw new Error(
+          `Telemetry HTTP failed with ${response.status}: ${text || 'unknown error'}`
+        );
+      }
+
+      const payload = (await response.json().catch(() => null)) as TelemetryAck;
+      if (!payload || typeof payload.ok !== 'boolean') {
+        throw new Error('Invalid telemetry response');
+      }
+      return payload;
+    } finally {
       clearTimeout(timeoutId);
     }
-
-    const payload = (await response.json().catch(() => null)) as TelemetryAck;
-    if (!payload || typeof payload.ok !== 'boolean') {
-      throw new Error('Invalid telemetry response');
-    }
-    return payload;
   }
 
   private async sendWs(batch: TelemetryBatch): Promise<TelemetryAck> {
