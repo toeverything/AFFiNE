@@ -16,12 +16,12 @@ import type {
 } from '../config';
 import {
   CalendarProvider,
-  CalendarProviderCalendar,
-  CalendarProviderEvent,
-  CalendarProviderEventTime,
-  CalendarProviderListCalendarsParams,
-  CalendarProviderListEventsParams,
-  CalendarProviderListEventsResult,
+  type CalendarProviderCalendar,
+  type CalendarProviderEvent,
+  type CalendarProviderEventTime,
+  type CalendarProviderListCalendarsParams,
+  type CalendarProviderListEventsParams,
+  type CalendarProviderListEventsResult,
 } from './def';
 import { CalendarProviderName } from './factory';
 import { CalendarSyncTokenInvalid } from './google';
@@ -400,7 +400,13 @@ const parseIcalEvents = (params: {
       const start = dtstart
         ? parseIcalTime(dtstart.value, dtstart.params.TZID)
         : null;
-      const end = dtend ? parseIcalTime(dtend.value, dtend.params.TZID) : start;
+      let end = dtend ? parseIcalTime(dtend.value, dtend.params.TZID) : start;
+      // RFC 5545 gives a DATE event without DTEND or DURATION one full day.
+      if (!dtend && !readProp('DURATION') && start && 'date' in start) {
+        const nextDay = new Date(`${start.date}T00:00:00Z`);
+        nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+        end = { ...start, date: nextDay.toISOString().slice(0, 10) };
+      }
       const originalStartTime = recurrenceId
         ? parseIcalTime(recurrenceId.value, recurrenceId.params.TZID)
         : undefined;

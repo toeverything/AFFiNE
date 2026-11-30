@@ -35,7 +35,6 @@ const allDayEvent = buildVCalendar([
   'BEGIN:VEVENT',
   'UID:all-day',
   'DTSTART;VALUE=DATE:20250101',
-  'DTEND;VALUE=DATE:20250102',
   'SUMMARY:All Day Event',
   'END:VEVENT',
 ]);
