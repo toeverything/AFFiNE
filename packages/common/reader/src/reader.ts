@@ -688,8 +688,9 @@ export async function readAllBlocksFromDoc({
       });
 
       if (maxSummaryLength > 0) {
-        summary += text.toString();
-        maxSummaryLength -= text.length;
+        const content = text.toString().slice(0, maxSummaryLength);
+        summary += content;
+        maxSummaryLength -= content.length;
       }
     } else if (
       flavour === 'affine:embed-linked-doc' ||

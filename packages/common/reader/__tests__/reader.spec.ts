@@ -68,6 +68,51 @@ test.each(['missing-child', 'parent-cycle'])(
   }
 );
 
+test.each([
+  { contents: ['a'.repeat(1200)], limit: 1000 },
+  { contents: ['first', 'second'], limit: 8 },
+  { contents: ['ignored'], limit: 0 },
+])(
+  'bounds the reader summary to $limit characters',
+  async ({ contents, limit }) => {
+    const doc = new YDoc();
+    const blocks = doc.getMap('blocks');
+    const ids = contents.map((_, index) => `paragraph-${index}`);
+    blocks.set(
+      'page',
+      new YMap<unknown>([
+        ['sys:id', 'page'],
+        ['sys:flavour', 'affine:page'],
+        ['prop:title', new YText('Title')],
+        ['sys:children', YArray.from(ids)],
+      ])
+    );
+    contents.forEach((content, index) => {
+      blocks.set(
+        ids[index],
+        new YMap<unknown>([
+          ['sys:id', ids[index]],
+          ['sys:flavour', 'affine:paragraph'],
+          ['prop:text', new YText(content)],
+          ['sys:children', YArray.from([])],
+        ])
+      );
+    });
+
+    const result = await readAllBlocksFromDoc({
+      ydoc: doc,
+      spaceId: 'space',
+      maxSummaryLength: limit,
+    });
+
+    expect(result?.summary).toBe(contents.join('').slice(0, limit));
+    expect(result?.blocks.slice(1).map(block => block.content)).toEqual(
+      contents
+    );
+    doc.destroy();
+  }
+);
+
 test('should read doc blocks work', async () => {
   const rootDoc = new YDoc({
     guid: 'test-root-doc',
