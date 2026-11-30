@@ -58,6 +58,11 @@ export function getLocaleDecimalSeparator(locale?: string) {
 export function parseNumber(value: string, decimalSeparator?: string): number {
   decimalSeparator = decimalSeparator ?? getLocaleDecimalSeparator();
 
+  // Dots are grouping separators when the locale uses a different decimal mark.
+  if (decimalSeparator !== '.') {
+    value = value.replace(/\./g, '');
+  }
+
   // Normalize decimal separator to a period for consistency
   const normalizedValue = value.replace(
     new RegExp(`\\${decimalSeparator}`, 'g'),
