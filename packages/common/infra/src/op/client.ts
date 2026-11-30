@@ -25,6 +25,7 @@ export interface CancelablePromise<T> extends Promise<T> {
 
 interface PendingCall extends PromiseWithResolvers<any> {
   id: string;
+  disposeAbort: () => void;
   timeout: number | NodeJS.Timeout;
 }
 
@@ -78,6 +79,7 @@ export class OpClient<Ops extends OpSchema> extends AutoMessageHandler {
       pending.resolve(msg.data);
     }
     clearTimeout(pending.timeout);
+    pending.disposeAbort();
     this.pendingCalls.delete(msg.id);
   };
 
@@ -157,16 +159,23 @@ export class OpClient<Ops extends OpSchema> extends AutoMessageHandler {
       } satisfies CancelMessage);
       promiseWithResolvers.reject(reason);
       clearTimeout(pending.timeout);
+      pending.disposeAbort();
       this.pendingCalls.delete(msg.id);
     };
-
-    abortSignal?.addEventListener('abort', () => {
-      raise(abortSignal.reason);
-    });
 
     promise.cancel = () => {
       raise('canceled');
     };
+
+    const transferables = fetchTransferables(payload);
+
+    if (abortSignal?.aborted) {
+      promiseWithResolvers.reject(abortSignal.reason);
+      return promise;
+    }
+
+    const onAbort = () => raise(abortSignal?.reason);
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
 
     const timeout =
       this.options.timeout === Infinity
@@ -175,11 +184,10 @@ export class OpClient<Ops extends OpSchema> extends AutoMessageHandler {
             raise('timeout');
           }, this.options.timeout);
 
-    const transferables = fetchTransferables(payload);
-
     this.port.postMessage(msg, { transfer: transferables });
     this.pendingCalls.set(msg.id, {
       ...promiseWithResolvers,
+      disposeAbort: () => abortSignal?.removeEventListener('abort', onAbort),
       timeout,
       id: msg.id,
     });
@@ -222,6 +230,8 @@ export class OpClient<Ops extends OpSchema> extends AutoMessageHandler {
   destroy() {
     super.close();
     this.pendingCalls.forEach(call => {
+      clearTimeout(call.timeout);
+      call.disposeAbort();
       call.reject(new Error('client destroyed'));
     });
     this.pendingCalls.clear();
