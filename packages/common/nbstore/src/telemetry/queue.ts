@@ -89,11 +89,12 @@ export class TelemetryQueue {
       .map(item => ({
         id: item.id as number,
         event: item.event,
-        size: item.size,
+        size: estimateSize(item.event),
         addedAt: item.addedAt,
       }))
       .sort((a, b) => a.id - b.id);
     this.totalSize = this.items.reduce((sum, item) => sum + item.size, 0);
+    await this.enforceLimits();
   }
 
   private async enforceLimits() {
@@ -125,7 +126,7 @@ export class TelemetryQueue {
 
 function estimateSize(event: TelemetryEvent) {
   try {
-    return JSON.stringify(event).length;
+    return new TextEncoder().encode(JSON.stringify(event)).byteLength;
   } catch {
     return 0;
   }
