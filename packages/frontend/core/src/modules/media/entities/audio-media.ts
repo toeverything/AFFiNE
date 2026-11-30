@@ -360,7 +360,7 @@ export class AudioMedia extends Entity<AudioSource> {
 
     const duration = this.audioElement.duration;
     // Clamp the time value between 0 and duration
-    const clampedTime = clamp(0, seekTime, duration || 0);
+    const clampedTime = clamp(seekTime, 0, duration || 0);
 
     // Update the audio element's current time
     this.audioElement.currentTime = clampedTime;
