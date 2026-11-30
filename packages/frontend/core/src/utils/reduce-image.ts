@@ -8,14 +8,13 @@ export const validateAndReduceImage = async (file: File): Promise<File> => {
     const url = URL.createObjectURL(file);
     img.src = url;
 
-    await img.decode().catch(() => {
-      URL.revokeObjectURL(url);
+    try {
+      await img.decode();
+    } catch {
       throw new Error('Image could not be decoded');
-    });
-
-    img.onload = img.onerror = () => {
+    } finally {
       URL.revokeObjectURL(url);
-    };
+    }
 
     const sizeInMB = file.size / (1024 * 1024);
     if (sizeInMB > 10 || img.width > 4000 || img.height > 4000) {
