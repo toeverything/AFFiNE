@@ -152,7 +152,19 @@ export class AuthTokenBroker implements AuthTokenBrokerContract {
     await this.initialize();
     if (!this.pair) return null;
     if (Date.parse(this.pair.accessExpiresAt) - this.now() <= minValidity) {
-      await this.refresh('proactive');
+      try {
+        await this.refresh('proactive');
+      } catch (error) {
+        const classified = classifyAuthError(error);
+        const accessTokenStillValid =
+          Date.parse(this.pair?.accessExpiresAt ?? '') > this.now();
+        if (classified.code !== 'NETWORK_ERROR' || !accessTokenStillValid) {
+          throw classified;
+        }
+        // A temporary network failure must not interrupt local editing. Keep
+        // using the current token until it actually expires, then retry the
+        // refresh on the next request.
+      }
     }
     return this.pair?.accessToken ?? null;
   }

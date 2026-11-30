@@ -121,8 +121,17 @@ export class AuthSession extends Entity {
         return null;
       }
     } catch (e) {
-      if (UserFriendlyError.fromAny(e).is('UNSUPPORTED_CLIENT_VERSION')) {
+      const error = UserFriendlyError.fromAny(e);
+      if (error.is('UNSUPPORTED_CLIENT_VERSION')) {
         return null;
+      }
+      // Keep the locally cached account while the server cannot be reached.
+      // Authentication revalidation is also used during application startup
+      // and when the window regains focus. Treating a network outage as an
+      // empty session makes the editor look signed out even though the local
+      // workspace is still available for editing.
+      if (error.is('NETWORK_ERROR') || error.is('REQUEST_ABORTED')) {
+        return this.store.getCachedAuthSession();
       }
       throw e;
     }

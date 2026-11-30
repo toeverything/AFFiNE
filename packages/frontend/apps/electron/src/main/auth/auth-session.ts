@@ -110,20 +110,25 @@ async function refresh(
   refreshToken: string,
   attemptId?: string
 ) {
-  const response = await authFetch(
-    new URL('/api/auth/session/refresh', endpoint).toString(),
-    {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-affine-client-kind': 'native',
-        'x-affine-version': BUILD_CONFIG.appVersion,
-        ...(attemptId ? { 'x-affine-refresh-attempt': attemptId } : {}),
-      },
-      body: JSON.stringify({ refreshToken }),
-      signal: AbortSignal.timeout(AUTH_REQUEST_TIMEOUT),
-    }
-  );
+  let response: Response;
+  try {
+    response = await authFetch(
+      new URL('/api/auth/session/refresh', endpoint).toString(),
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-affine-client-kind': 'native',
+          'x-affine-version': BUILD_CONFIG.appVersion,
+          ...(attemptId ? { 'x-affine-refresh-attempt': attemptId } : {}),
+        },
+        body: JSON.stringify({ refreshToken }),
+        signal: AbortSignal.timeout(AUTH_REQUEST_TIMEOUT),
+      }
+    );
+  } catch (error) {
+    throw { code: 'NETWORK_ERROR', cause: error };
+  }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw classifyAuthError({

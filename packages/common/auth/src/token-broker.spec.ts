@@ -108,11 +108,7 @@ describe('AuthTokenBroker', () => {
     const states: unknown[] = [];
     broker.observeAuthState(state => states.push(state));
 
-    const error = await broker.getValidAccessToken().catch(error => error);
-    expect(error).toMatchObject({
-      transient: true,
-    });
-    expect(JSON.stringify(error)).not.toContain('refresh-1');
+    await expect(broker.getValidAccessToken()).resolves.toBe('access-1');
     expect(JSON.stringify(states)).not.toContain('refresh-1');
     expect(storage.clear).not.toHaveBeenCalled();
     expect(states.at(-1)).toMatchObject({
