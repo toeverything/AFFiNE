@@ -1,3 +1,5 @@
+import { throwIfAborted } from './throw-if-aborted';
+
 export class AsyncQueue<T> {
   private _queue: T[];
 
@@ -16,6 +18,8 @@ export class AsyncQueue<T> {
     abort?: AbortSignal,
     dequeue: (arr: T[]) => T | undefined = a => a.shift()
   ): Promise<T> {
+    throwIfAborted(abort);
+
     const update = dequeue(this._queue);
     if (update) {
       return update;
@@ -26,17 +30,20 @@ export class AsyncQueue<T> {
         });
       }
 
-      await Promise.race([
-        this._waitForUpdate,
-        new Promise((_, reject) => {
-          if (abort?.aborted) {
-            reject(abort?.reason);
-          }
-          abort?.addEventListener('abort', () => {
-            reject(abort.reason);
-          });
-        }),
-      ]);
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          this._waitForUpdate,
+          new Promise((_, reject) => {
+            onAbort = () => reject(abort?.reason);
+            abort?.addEventListener('abort', onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (onAbort) {
+          abort?.removeEventListener('abort', onAbort);
+        }
+      }
 
       return this.next(abort, dequeue);
     }

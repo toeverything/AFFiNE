@@ -3,6 +3,26 @@ import { describe, expect, test, vi } from 'vitest';
 import { AsyncQueue } from '../async-queue';
 
 describe('async-queue', () => {
+  test('does not dequeue work after cancellation', async () => {
+    const queue = new AsyncQueue<string>(['pending']);
+    const abort = new AbortController();
+    abort.abort('stopped');
+
+    await expect(queue.next(abort.signal)).rejects.toThrow('stopped');
+    expect(await queue.next()).toBe('pending');
+  });
+
+  test('removes its abort listener after a wait finishes', async () => {
+    const queue = new AsyncQueue<string>();
+    const abort = new AbortController();
+    const remove = vi.spyOn(abort.signal, 'removeEventListener');
+    const next = queue.next(abort.signal);
+
+    queue.push('pending');
+    expect(await next).toBe('pending');
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
   test('push & pop', async () => {
     const queue = new AsyncQueue();
     queue.push(1, 2, 3);
