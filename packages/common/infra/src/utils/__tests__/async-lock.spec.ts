@@ -3,6 +3,28 @@ import { describe, expect, test } from 'vitest';
 import { AsyncLock } from '../async-lock';
 
 describe('AsyncLock', () => {
+  test('keeps new arrivals behind an already queued holder', async () => {
+    const lock = new AsyncLock();
+    const first = await lock.acquire();
+    const secondPending = lock.acquire();
+    first.release();
+    const second = await secondPending;
+
+    let thirdEntered = false;
+    const thirdPending = lock.acquire().then(handle => {
+      thirdEntered = true;
+      return handle;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(thirdEntered).toBe(false);
+
+    second.release();
+    const third = await thirdPending;
+    expect(thirdEntered).toBe(true);
+    third.release();
+  });
+
   test('should acquire and release lock', async () => {
     const lock = new AsyncLock();
     const lock1 = await lock.acquire();
