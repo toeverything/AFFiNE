@@ -1,38 +1,26 @@
 import { HTMLRewriter } from 'htmlrewriter';
 
-import { LinkPreviewResponse } from '../types';
+import type { LinkPreviewResponse } from '../types';
 
 export async function decodeWithCharset(
   response: Response,
   res: LinkPreviewResponse
 ): Promise<Response> {
-  let charset: string | undefined;
-  const rewriter = new HTMLRewriter()
-    .on('html', {
-      element(element) {
-        charset = element.getAttribute('lang') || undefined;
-      },
-    })
-    .on('meta', {
-      element(element) {
-        const property =
-          element.getAttribute('property') ??
-          element.getAttribute('name') ??
-          element.getAttribute('http-equiv');
-        const content = element.getAttribute('content');
-        if (property && content) {
-          switch (property.toLowerCase()) {
-            case 'content-type':
-              charset = content
-                .split(';')
-                .find(x => x.includes('charset='))
-                ?.trim()
-                ?.split('=')[1];
-              break;
-          }
-        }
-      },
-    });
+  const readCharset = (contentType: string | null) =>
+    contentType?.match(/charset\s*=\s*["']?([^;\s"']+)/i)?.[1];
+  let charset = readCharset(response.headers.get('content-type'));
+  const rewriter = new HTMLRewriter().on('meta', {
+    element(element) {
+      if (charset) return;
+      charset = element.getAttribute('charset') || undefined;
+      if (
+        !charset &&
+        element.getAttribute('http-equiv')?.toLowerCase() === 'content-type'
+      ) {
+        charset = readCharset(element.getAttribute('content'));
+      }
+    },
+  });
   const body = await rewriter.transform(response).arrayBuffer();
 
   try {
