@@ -69,12 +69,18 @@ test.each(['missing-child', 'parent-cycle'])(
 );
 
 test.each([
-  { contents: ['a'.repeat(1200)], limit: 1000 },
-  { contents: ['first', 'second'], limit: 8 },
-  { contents: ['ignored'], limit: 0 },
+  { contents: ['a'.repeat(1200)], limit: 1000, expected: 'a'.repeat(1000) },
+  { contents: ['first', 'second'], limit: 8, expected: 'firstsec' },
+  { contents: ['ignored'], limit: 0, expected: '' },
+  {
+    contents: ['a'.repeat(999) + '😀', 'next'],
+    limit: 1000,
+    expected: 'a'.repeat(999),
+  },
+  { contents: ['😀', 'next'], limit: 1, expected: '' },
 ])(
   'bounds the reader summary to $limit characters',
-  async ({ contents, limit }) => {
+  async ({ contents, limit, expected }) => {
     const doc = new YDoc();
     const blocks = doc.getMap('blocks');
     const ids = contents.map((_, index) => `paragraph-${index}`);
@@ -105,7 +111,7 @@ test.each([
       maxSummaryLength: limit,
     });
 
-    expect(result?.summary).toBe(contents.join('').slice(0, limit));
+    expect(result?.summary).toBe(expected);
     expect(result?.blocks.slice(1).map(block => block.content)).toEqual(
       contents
     );

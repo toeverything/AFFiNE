@@ -688,9 +688,24 @@ export async function readAllBlocksFromDoc({
       });
 
       if (maxSummaryLength > 0) {
-        const content = text.toString().slice(0, maxSummaryLength);
-        summary += content;
-        maxSummaryLength -= content.length;
+        const raw = text.toString();
+        if (raw.length <= maxSummaryLength) {
+          summary += raw;
+          maxSummaryLength -= raw.length;
+        } else {
+          const last = raw.charCodeAt(maxSummaryLength - 1);
+          const next = raw.charCodeAt(maxSummaryLength);
+          const isSurrogateSplit =
+            last >= 0xd800 &&
+            last <= 0xdbff &&
+            next >= 0xdc00 &&
+            next <= 0xdfff;
+          summary += raw.slice(
+            0,
+            maxSummaryLength - (isSurrogateSplit ? 1 : 0)
+          );
+          maxSummaryLength = 0;
+        }
       }
     } else if (
       flavour === 'affine:embed-linked-doc' ||
