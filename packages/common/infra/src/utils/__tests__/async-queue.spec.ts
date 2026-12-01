@@ -12,6 +12,22 @@ describe('async-queue', () => {
     expect(await queue.next()).toBe('pending');
   });
 
+  test('preserves abort reason and handles aborts inside custom dequeue', async () => {
+    const reason = new Error('stopped');
+    const preAborted = new AbortController();
+    preAborted.abort(reason);
+    const queue = new AsyncQueue<string>(['pending']);
+    await expect(queue.next(preAborted.signal)).rejects.toBe(reason);
+    expect(await queue.next()).toBe('pending');
+
+    const abort = new AbortController();
+    const next = queue.next(abort.signal, () => {
+      abort.abort(reason);
+      return undefined;
+    });
+    await expect(next).rejects.toBe(reason);
+  });
+
   test('removes its abort listener after a wait finishes', async () => {
     const queue = new AsyncQueue<string>();
     const abort = new AbortController();

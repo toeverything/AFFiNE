@@ -1,5 +1,3 @@
-import { throwIfAborted } from './throw-if-aborted';
-
 export class AsyncQueue<T> {
   private _queue: T[];
 
@@ -18,12 +16,18 @@ export class AsyncQueue<T> {
     abort?: AbortSignal,
     dequeue: (arr: T[]) => T | undefined = a => a.shift()
   ): Promise<T> {
-    throwIfAborted(abort);
+    if (abort?.aborted) {
+      throw abort.reason;
+    }
 
     const update = dequeue(this._queue);
     if (update) {
       return update;
     } else {
+      if (abort?.aborted) {
+        throw abort.reason;
+      }
+
       if (!this._waitForUpdate) {
         this._waitForUpdate = new Promise(resolve => {
           this._resolveUpdate = resolve;
