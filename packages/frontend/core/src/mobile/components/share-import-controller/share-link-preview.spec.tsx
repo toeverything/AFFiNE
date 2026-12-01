@@ -663,6 +663,7 @@ describe('share preview presentation', () => {
           url: shared.content.url!,
           title: 'Provider title',
           images: ['https://youtube.com/thumbnail.jpg'],
+          favicons: ['https://youtube.com/favicon.ico'],
           durationSeconds: 90,
           transcript: {
             segments: [{ text: '  Hello\n\tworld  ' }, { text: ' again ' }],
@@ -683,9 +684,16 @@ describe('share preview presentation', () => {
     expect(screen.getByText('Hello world again')).toBeTruthy();
     expect(screen.getByText('1:30')).toBeTruthy();
     expect(screen.getByText('Selected passage')).toBeTruthy();
-    expect(container.querySelector('section > img')?.getAttribute('src')).toBe(
+    const previewImg = container.querySelector('section > img');
+    expect(previewImg?.getAttribute('src')).toBe(
       'https://youtube.com/thumbnail.jpg'
     );
+    expect(previewImg?.getAttribute('crossorigin')).toBe('anonymous');
+    const imgs = [...container.querySelectorAll('img')];
+    expect(imgs).toHaveLength(2);
+    for (const img of imgs) {
+      expect(img.getAttribute('crossorigin')).toBe('anonymous');
+    }
   });
 
   test.each([

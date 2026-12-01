@@ -101,7 +101,11 @@ export class EmbedYoutubeBlockComponent extends EmbedBlockComponent<
     const descriptionText = loading ? null : description;
     const bannerImage =
       !loading && image
-        ? html`<img src=${imageProxyService.buildUrl(image)} alt="banner" />`
+        ? html`<img
+            src=${imageProxyService.buildUrl(image)}
+            alt="banner"
+            crossorigin="anonymous"
+          />`
         : EmbedCardBannerIcon;
 
     const creatorImageEl =
@@ -109,6 +113,7 @@ export class EmbedYoutubeBlockComponent extends EmbedBlockComponent<
         ? html`<img
             src=${imageProxyService.buildUrl(creatorImage)}
             alt="creator"
+            crossorigin="anonymous"
           />`
         : nothing;
 

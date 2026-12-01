@@ -249,10 +249,11 @@ export class ToolResultCard extends SignalWatcher(
   @property({ attribute: false })
   accessor width: Signal<number | undefined> | undefined;
 
+  @property({ attribute: false })
+  accessor imageProxyURL: string = BUILD_CONFIG.imageProxyUrl;
+
   @state()
   private accessor isCollapsed = true;
-
-  private readonly imageProxyURL = BUILD_CONFIG.imageProxyUrl;
 
   protected override render() {
     return html`
@@ -344,11 +345,22 @@ export class ToolResultCard extends SignalWatcher(
       return html`<div class="image-icon">
         <img
           src=${this.buildUrl(icon)}
+          crossorigin="anonymous"
+          @load=${(e: Event) => {
+            const img = e.target as HTMLImageElement;
+            img.style.display = '';
+            const iconElement = img.nextElementSibling as HTMLDivElement | null;
+            if (iconElement) {
+              iconElement.style.display = 'none';
+            }
+          }}
           @error=${(e: Event) => {
             const img = e.target as HTMLImageElement;
             img.style.display = 'none';
-            const iconElement = img.nextElementSibling as HTMLDivElement;
-            iconElement.style.display = 'block';
+            const iconElement = img.nextElementSibling as HTMLDivElement | null;
+            if (iconElement) {
+              iconElement.style.display = 'block';
+            }
           }}
         />
         <div style="display: none;">${this.icon}</div>

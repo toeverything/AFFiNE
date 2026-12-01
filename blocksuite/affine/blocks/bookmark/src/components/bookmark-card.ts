@@ -70,7 +70,11 @@ export class BookmarkCard extends SignalWatcher(
     const titleIcon = this.loading
       ? LoadingIcon()
       : icon
-        ? html`<img src=${imageProxyService.buildUrl(icon)} alt="icon" />`
+        ? html`<img
+            src=${imageProxyService.buildUrl(icon)}
+            alt="icon"
+            crossorigin="anonymous"
+          />`
         : WebIcon16;
 
     const descriptionText = this.loading
@@ -83,7 +87,11 @@ export class BookmarkCard extends SignalWatcher(
 
     const bannerImage =
       !this.loading && image
-        ? html`<img src=${imageProxyService.buildUrl(image)} alt="banner" />`
+        ? html`<img
+            src=${imageProxyService.buildUrl(image)}
+            alt="banner"
+            crossorigin="anonymous"
+          />`
         : EmbedCardBannerIcon;
 
     return html`

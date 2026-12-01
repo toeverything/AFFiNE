@@ -1,8 +1,9 @@
 import type { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import type { PeekViewService } from '@affine/core/modules/peek-view';
 import { I18n } from '@affine/i18n';
-import { WithDisposable } from '@blocksuite/affine/global/lit';
+import { SignalWatcher, WithDisposable } from '@blocksuite/affine/global/lit';
 import type { ColorScheme } from '@blocksuite/affine/model';
+import { ImageProxyService } from '@blocksuite/affine/shared/adapters';
 import {
   type BlockStdScope,
   type EditorHost,
@@ -152,8 +153,8 @@ function groupStreamObjects(answer: StreamObject[]): StreamGroup[] {
   return groups;
 }
 
-export class ChatContentStreamObjects extends WithDisposable(
-  ShadowlessElement
+export class ChatContentStreamObjects extends SignalWatcher(
+  WithDisposable(ShadowlessElement)
 ) {
   static override styles = css`
     .reasoning-wrapper {
@@ -296,6 +297,13 @@ export class ChatContentStreamObjects extends WithDisposable(
 
   @state()
   private accessor toolGroupOverrides = new Map<string, boolean>();
+
+  private get imageProxyURL() {
+    return (
+      (this.std ?? this.host?.std)?.getOptional(ImageProxyService)
+        ?.imageProxyURL ?? BUILD_CONFIG.imageProxyUrl
+    );
+  }
 
   private renderFrontendRead(streamObject: StreamObject) {
     if (
@@ -442,6 +450,7 @@ export class ChatContentStreamObjects extends WithDisposable(
           <web-crawl-tool
             .data=${streamObject}
             .width=${this.width}
+            .imageProxyURL=${this.imageProxyURL}
           ></web-crawl-tool>
         `;
       case 'web_search_exa':
@@ -449,6 +458,7 @@ export class ChatContentStreamObjects extends WithDisposable(
           <web-search-tool
             .data=${streamObject}
             .width=${this.width}
+            .imageProxyURL=${this.imageProxyURL}
           ></web-search-tool>
         `;
       case 'doc_compose':
@@ -544,6 +554,7 @@ export class ChatContentStreamObjects extends WithDisposable(
           <web-crawl-tool
             .data=${streamObject}
             .width=${this.width}
+            .imageProxyURL=${this.imageProxyURL}
           ></web-crawl-tool>
         `;
       case 'web_search_exa':
@@ -551,6 +562,7 @@ export class ChatContentStreamObjects extends WithDisposable(
           <web-search-tool
             .data=${streamObject}
             .width=${this.width}
+            .imageProxyURL=${this.imageProxyURL}
           ></web-search-tool>
         `;
       case 'doc_compose':

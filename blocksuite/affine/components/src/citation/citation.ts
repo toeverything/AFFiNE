@@ -109,7 +109,7 @@ export class CitationCard extends SignalWatcher(WithDisposable(LitElement)) {
 
   private readonly _IconTemplate = (icon: TemplateResult | string) => {
     if (typeof icon === 'string') {
-      return html`<img src="${icon}" alt="favicon" />`;
+      return html`<img src="${icon}" alt="favicon" crossorigin="anonymous" />`;
     }
     return icon;
   };

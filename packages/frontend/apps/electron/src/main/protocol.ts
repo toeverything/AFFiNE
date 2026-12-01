@@ -3,7 +3,12 @@ import { pathToFileURL } from 'node:url';
 
 import { app, net, protocol, session } from 'electron';
 
-import { anotherHost, mainHost } from '../shared/internal-origin';
+import {
+  anotherHost,
+  anotherOrigin,
+  mainHost,
+  mainWindowOrigin,
+} from '../shared/internal-origin';
 import {
   isPathInsideBase,
   isWindows,
@@ -154,6 +159,16 @@ const needRefererDomains = [
   /^(?:[a-zA-Z0-9-]+\.)*googlevideo\.com$/,
 ];
 const defaultReferer = 'https://client.affine.local/';
+const workerEndpointPaths = new Set([
+  '/api/worker/image-proxy',
+  '/api/worker/link-preview',
+]);
+const internalOrigins = new Set([mainWindowOrigin, anotherOrigin]);
+
+function hasHeader(headers: Record<string, string>, name: string) {
+  const lower = name.toLowerCase();
+  return Object.keys(headers).some(key => key.toLowerCase() === lower);
+}
 const affineDomains = [
   /^(?:[a-z0-9-]+\.)*usercontent\.affine\.pro$/i,
   /^(?:[a-z0-9-]+\.)*affine\.pro$/i,
@@ -277,8 +292,20 @@ export async function registerProtocol() {
       const needReferer = needRefererDomains.some(regex =>
         regex.test(hostname)
       );
-      if (needReferer && !details.requestHeaders['Referer']) {
+      if (needReferer && !hasHeader(details.requestHeaders, 'Referer')) {
         details.requestHeaders['Referer'] = defaultReferer;
+      }
+
+      const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
+      if (
+        isHttp &&
+        workerEndpointPaths.has(url.pathname) &&
+        details.initiatorOrigin &&
+        internalOrigins.has(details.initiatorOrigin) &&
+        !hasHeader(details.requestHeaders, 'Origin') &&
+        !hasHeader(details.requestHeaders, 'Referer')
+      ) {
+        details.requestHeaders['Referer'] = `${details.initiatorOrigin}/`;
       }
     })()
       .catch(err => {

@@ -1,10 +1,55 @@
 import { IncomingHttpHeaders } from 'node:http';
 
+import { fixUrl } from './url';
+
 export type OriginRule = string | RegExp | ((origin: string) => boolean);
 export type OriginRules = OriginRule | OriginRule[];
 
+const DISALLOWED_ORIGIN_SCHEMES = new Set([
+  'javascript:',
+  'data:',
+  'vbscript:',
+  'blob:',
+  'about:',
+]);
+
 function isString(s: OriginRule): s is string {
   return typeof s === 'string' || s instanceof String;
+}
+
+export function extractOrigin(input: string): string | null {
+  try {
+    const url = new URL(input);
+    // URL.origin is the opaque "null" for non-special schemes such as
+    // assets:// (desktop), capacitor:// (mobile) and file://. Build the origin
+    // the way a browser serializes it in an Origin header.
+    return url.origin === 'null' ? `${url.protocol}//${url.host}` : url.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeAllowedOrigin(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      if (DISALLOWED_ORIGIN_SCHEMES.has(url.protocol)) {
+        return null;
+      }
+      return url.origin === 'null'
+        ? `${url.protocol}//${url.host}`
+        : url.origin;
+    } catch {
+      return null;
+    }
+  }
+
+  return fixUrl(trimmed)?.origin ?? null;
 }
 
 export function isOriginAllowed(origin: string, allowedOrigin: OriginRules) {
@@ -24,17 +69,8 @@ export function isOriginAllowed(origin: string, allowedOrigin: OriginRules) {
 }
 
 export function isRefererAllowed(referer: string, allowedOrigin: OriginRules) {
-  try {
-    const url = new URL(referer);
-    // URL.origin is the opaque "null" for non-special schemes such as
-    // assets:// (desktop), capacitor:// (mobile) and file://. Build the origin
-    // the way a browser serializes it in an Origin header.
-    const origin =
-      url.origin === 'null' ? `${url.protocol}//${url.host}` : url.origin;
-    return isOriginAllowed(origin, allowedOrigin);
-  } catch {
-    return false;
-  }
+  const origin = extractOrigin(referer);
+  return origin ? isOriginAllowed(origin, allowedOrigin) : false;
 }
 
 const headerFilters = [/^Sec-/i, /^Accept/i, /^User-Agent$/i];
