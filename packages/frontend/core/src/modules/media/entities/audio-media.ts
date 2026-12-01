@@ -359,8 +359,9 @@ export class AudioMedia extends Entity<AudioSource> {
     }
 
     const duration = this.audioElement.duration;
-    // Clamp the time value between 0 and duration
-    const clampedTime = clamp(seekTime, 0, duration || 0);
+    // Clamp the time value between 0 and duration when duration is known
+    const upperBound = Number.isFinite(duration) ? duration : Infinity;
+    const clampedTime = clamp(seekTime, 0, upperBound);
 
     // Update the audio element's current time
     this.audioElement.currentTime = clampedTime;
