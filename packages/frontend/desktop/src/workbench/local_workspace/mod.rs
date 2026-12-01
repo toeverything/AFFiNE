@@ -1,0 +1,2431 @@
+//! Local workspaces of the workbench, kept by a host document store such as the IndexedDB
+//! store of Web Desktop.
+//!
+//! The store holds the AFFiNE documents of each workspace by document ID: the workspace root,
+//! the `db$*` tables, the settings and favorite `userdata$*` tables, and one document per page. At startup the shell decodes every workspace
+//! into the [`DesktopDocStore`] and into a [`WorkspaceSession`] of its own. An empty workspace
+//! gets its showcase content first. The session of the active workspace is the single writer
+//! of that workspace. The shell writes the updates and deletions of every session back to the
+//! store on the UI scheduler clock, at once when the document list or the open document
+//! changes, and whenever the host asks with [`LocalWorkspaces::save`].
+
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+
+use affine_client::{HostKind, WorkspaceSession};
+use affine_store::workspace_db::{
+    LOCAL_USER_ID, PendingDocUpdate, UserdataTableName, WorkspaceDb, WorkspaceDbTableName,
+};
+use anyhow::{Context as _, Result, anyhow};
+use blocksuite_playground_doc::{session::PageDocSession, try_random_client_id};
+use ui::{Context, Entity};
+use ui_tokens::ThemeMode;
+
+mod deferred;
+
+use super::{DesktopAppState, DesktopShellView, registry, topbar::SavedTabs};
+use crate::{
+    doc_store::{
+        DesktopDocStore, ExplorerPrefsStore, LOCAL_DESKTOP_USER, LoadedWorkspace, PendingUpdates,
+        SessionWriter, load_workspace, merge_pending_updates,
+    },
+    split_view::DesktopRoute,
+};
+use deferred::{DeferredDoc, defer_writes};
+
+/// Stored update frames of each document of a workspace, in write order.
+pub type StoredDocs = BTreeMap<String, Vec<Vec<u8>>>;
+
+/// Stored documents of each local workspace, by workspace ID.
+pub type StoredWorkspaces = BTreeMap<String, StoredDocs>;
+
+const USERDATA: [UserdataTableName; 2] = [UserdataTableName::Settings, UserdataTableName::Favorite];
+
+const TABLES: [WorkspaceDbTableName; 4] = [
+    WorkspaceDbTableName::Folders,
+    WorkspaceDbTableName::DocProperties,
+    WorkspaceDbTableName::DocCustomPropertyInfo,
+    WorkspaceDbTableName::PinnedCollections,
+];
+
+/// Blob payloads keyed by source ID within one workspace.
+pub type StoredBlobs = BTreeMap<String, Arc<Vec<u8>>>;
+
+/// Host document store of the local workspaces.
+pub trait LocalDocStore {
+    /// Append a CRDT update to document `doc_id` of workspace `workspace_id`. The store keeps
+    /// the updates and deletions in call order until it has written them.
+    fn push_update(&self, workspace_id: &str, doc_id: &str, update: Vec<u8>);
+    /// Remove every update of document `doc_id` of workspace `workspace_id` that came before.
+    fn delete_doc(&self, workspace_id: &str, doc_id: &str);
+    /// Remember the active workspace and the document that its active pane shows.
+    fn set_route(&self, workspace_id: &str, doc_id: Option<&str>);
+
+    /// Remember the active route on hosts that expose group destinations.
+    fn set_view_route(&self, workspace_id: &str, route: &DesktopRoute) {
+        self.set_route(workspace_id, route.doc_id());
+    }
+
+    /// Read the media already stored for this workspace.
+    fn load_blobs(&self, _workspace_id: &str) -> StoredBlobs {
+        StoredBlobs::new()
+    }
+
+    /// Save a blob or queue it in a host that confirms writes asynchronously.
+    /// A host that queues writes keeps them until they commit and saves document
+    /// changes for that workspace only after the blob writes commit.
+    fn put_blob(&self, _workspace_id: &str, _blob_id: &str, _bytes: &[u8]) -> Result<()> {
+        Ok(())
+    }
+
+    /// Ask a host with asynchronous writes to retry its pending blob writes.
+    fn retry_blob_writes(&self) {}
+    /// Remember the app tabs of workspace `workspace_id`, as JSON.
+    fn set_tabs(&self, _workspace_id: &str, _tabs: &str) {}
+    /// The app tabs that [`LocalDocStore::set_tabs`] remembered for workspace `workspace_id`.
+    fn tabs(&self, _workspace_id: &str) -> Option<String> {
+        None
+    }
+    /// Remember the explorer display preferences of workspace `workspace_id`, as JSON.
+    fn set_explorer_prefs(&self, _workspace_id: &str, _prefs: &str) {}
+    /// The explorer display preferences that [`LocalDocStore::set_explorer_prefs`] remembered
+    /// for workspace `workspace_id`.
+    fn explorer_prefs(&self, _workspace_id: &str) -> Option<String> {
+        None
+    }
+    /// Remove stored media blobs and workspace-scoped records kept for `workspace_id`.
+    fn clear_workspace_blobs(&self, _workspace_id: &str) {}
+}
+
+pub(super) struct LocalSession {
+    pub(super) session: Arc<Mutex<WorkspaceSession>>,
+    pub(super) pending: PendingUpdates,
+    pub(super) blobs: RefCell<LocalBlobs>,
+    // Document writes that wait for the media writes of the workspace, one entry per
+    // document in the order of its first write.
+    deferred: RefCell<Vec<DeferredDoc>>,
+}
+
+impl LocalSession {
+    pub(super) fn new(session: WorkspaceSession, submitted: StoredBlobs) -> Self {
+        Self {
+            session: Arc::new(Mutex::new(session)),
+            pending: PendingUpdates::default(),
+            blobs: RefCell::new(LocalBlobs {
+                submitted: submitted
+                    .iter()
+                    .map(|(source, bytes)| (source.clone(), Arc::downgrade(bytes)))
+                    .collect(),
+                pending: StoredBlobs::new(),
+                paused: false,
+            }),
+            deferred: RefCell::default(),
+        }
+    }
+}
+
+pub(super) struct LocalBlobs {
+    // The host may still have this data in its write queue. The editor host keeps the
+    // current bytes of each source, so a replaced or dropped buffer is freed at once.
+    submitted: BTreeMap<String, Weak<Vec<u8>>>,
+    pending: StoredBlobs,
+    paused: bool,
+}
+
+impl LocalBlobs {
+    fn submitted(&self, id: &str, bytes: &Arc<Vec<u8>>) -> bool {
+        self.submitted
+            .get(id)
+            .and_then(Weak::upgrade)
+            .is_some_and(|submitted| submitted == *bytes)
+    }
+}
+
+/// The sessions of the local workspaces and the store that keeps them.
+pub struct LocalWorkspaces {
+    pub(super) store: Rc<dyn LocalDocStore>,
+    pub(super) sessions: RefCell<BTreeMap<String, LocalSession>>,
+    now_ms: Box<dyn Fn() -> i64>,
+}
+
+impl LocalWorkspaces {
+    /// Flush queued changes now, including writes that paused after a failure.
+    pub fn save(&self) {
+        self.save_queued(true);
+        if !self.sessions.borrow().is_empty() {
+            self.store.retry_blob_writes();
+        }
+    }
+
+    fn save_queued(&self, flush: bool) {
+        let now_ms = (self.now_ms)();
+        let sessions = self.sessions.borrow();
+        for (workspace_id, local) in sessions.iter() {
+            let (updates, deleted) = {
+                let mut session = local.session.lock().unwrap_or_else(|e| e.into_inner());
+                if merge_pending_updates(&local.pending, &mut session, now_ms).is_err() {
+                    continue;
+                }
+                (
+                    session.drain_persist_updates(),
+                    session.drain_pending_deleted_docs(),
+                )
+            };
+
+            // A flush or new media can retry a failed media write.
+            let paused = {
+                let mut blobs = local.blobs.borrow_mut();
+                if !blobs.paused || flush {
+                    blobs.paused = !self.submit_blobs(workspace_id, &mut blobs);
+                }
+                blobs.paused
+            };
+            let mut deferred = local.deferred.borrow_mut();
+            if paused {
+                defer_writes(&mut deferred, updates, deleted);
+                continue;
+            }
+            if deferred.is_empty() {
+                for PendingDocUpdate { doc_id, update } in updates {
+                    self.store.push_update(workspace_id, &doc_id, update);
+                }
+                for doc_id in deleted {
+                    self.store.delete_doc(workspace_id, &doc_id);
+                }
+            } else {
+                defer_writes(&mut deferred, updates, deleted);
+                for mut doc in deferred.drain(..) {
+                    if doc.delete {
+                        self.store.delete_doc(workspace_id, &doc.doc_id);
+                    }
+                    for update in DeferredDoc::drain_updates(&mut doc.updates) {
+                        self.store.push_update(workspace_id, &doc.doc_id, update);
+                    }
+                }
+            }
+        }
+    }
+
+    fn submit_blobs(&self, workspace_id: &str, blobs: &mut LocalBlobs) -> bool {
+        let mut failed = StoredBlobs::new();
+        for (id, bytes) in std::mem::take(&mut blobs.pending) {
+            if blobs.submitted(&id, &bytes) {
+                continue;
+            }
+            if self.store.put_blob(workspace_id, &id, &bytes).is_ok() {
+                blobs.submitted.insert(id, Arc::downgrade(&bytes));
+            } else {
+                failed.insert(id, bytes);
+            }
+        }
+        blobs.pending = failed;
+        blobs.pending.is_empty()
+    }
+
+    pub(crate) fn record_blob(&self, workspace_id: &str, blob_id: String, bytes: Arc<Vec<u8>>) {
+        if let Some(local) = self.sessions.borrow().get(workspace_id) {
+            let mut blobs = local.blobs.borrow_mut();
+            let queued = match blobs.pending.get(&blob_id) {
+                Some(pending) => *pending == bytes,
+                None => blobs.submitted(&blob_id, &bytes),
+            };
+            if queued {
+                return;
+            }
+            blobs.pending.insert(blob_id, bytes);
+            blobs.paused = false;
+        }
+    }
+
+    fn writer(&self, workspace_id: &str) -> Option<SessionWriter> {
+        let sessions = self.sessions.borrow();
+        let local = sessions.get(workspace_id)?;
+        Some(SessionWriter::new(
+            workspace_id,
+            local.session.clone(),
+            local.pending.clone(),
+            (self.now_ms)(),
+        ))
+    }
+}
+
+/// The active workspace, its document list revision, and the route at the last save.
+type SavedView = (String, u64, DesktopRoute);
+
+pub(super) struct LocalBinding {
+    pub(super) workspaces: Rc<LocalWorkspaces>,
+    pub(super) bound: Option<String>,
+    saved: Option<SavedView>,
+    /// The workspace and the JSON of its app tabs at the last save.
+    saved_tabs: Option<(String, String)>,
+    saved_registry: Option<Vec<u8>>,
+    _timer: ui::Task<()>,
+}
+
+/// Merge the stored frames of one document into one update.
+fn merge_frames<T: AsRef<[u8]>>(frames: &[T]) -> Result<Vec<u8>> {
+    #[cfg(test)]
+    tests::record_merge(frames);
+    match frames {
+        [single] => Ok(single.as_ref().to_vec()),
+        many => y_octo::merge_updates_v1(many)
+            .and_then(|update| update.encode_v1())
+            .map_err(|err| anyhow!("{err}")),
+    }
+}
+
+/// The documents of one workspace, merged: the root, the `db$*` tables, and the pages.
+struct MergedWorkspace {
+    root: Vec<u8>,
+    tables: Vec<(WorkspaceDbTableName, Vec<u8>)>,
+    userdata: Vec<(UserdataTableName, String, Vec<u8>)>,
+    pages: BTreeMap<String, Vec<u8>>,
+}
+
+impl MergedWorkspace {
+    fn decode(space_id: &str, stored: &StoredDocs) -> Result<Self> {
+        let mut merged = BTreeMap::new();
+        for (doc_id, frames) in stored {
+            let bytes = merge_frames(frames)
+                .with_context(|| format!("failed to merge stored updates of `{doc_id}`"))?;
+            merged.insert(doc_id.clone(), bytes);
+        }
+        let root = merged
+            .remove(space_id)
+            .ok_or_else(|| anyhow!("stored workspace has no root document `{space_id}`"))?;
+        let tables = TABLES
+            .into_iter()
+            .filter_map(|table| merged.remove(&table.local_doc_id()).map(|b| (table, b)))
+            .collect();
+        // User tables of this shell come first, then those of a `0.27.5` local workspace.
+        let mut users: BTreeMap<_, _> = merged
+            .extract_if(.., |id, _| id.starts_with("userdata$"))
+            .collect();
+        let userdata = USERDATA
+            .into_iter()
+            .filter_map(|table| {
+                let ids = [LOCAL_DESKTOP_USER, LOCAL_USER_ID].map(|u| table.local_doc_id(u));
+                let suffix = format!("${}", table.as_str());
+                let key = ids
+                    .into_iter()
+                    .find(|id| users.contains_key(id))
+                    .or_else(|| {
+                        if table == UserdataTableName::Favorite {
+                            return None;
+                        }
+                        users.keys().find(|id| id.ends_with(&suffix)).cloned()
+                    })?;
+                users.remove(&key).map(|bytes| (table, key, bytes))
+            })
+            .collect();
+        Ok(Self {
+            root,
+            tables,
+            userdata,
+            pages: merged,
+        })
+    }
+
+    /// The whole state of the active workspace of `store`: its root, `db$*` tables, and pages.
+    fn encode(store: &DesktopDocStore) -> Result<Self> {
+        let db = store.directory.db();
+        let root = db.root().encode_update_v1()?;
+        let mut tables = Vec::new();
+        for table in TABLES {
+            if let Some(doc) = db.db_table(table) {
+                tables.push((table, doc.encode_update_v1()?));
+            }
+        }
+        let mut userdata = Vec::new();
+        for table in USERDATA {
+            if let Some(doc) = db.userdata_table(table) {
+                userdata.push((
+                    table,
+                    table.local_doc_id(LOCAL_DESKTOP_USER),
+                    doc.encode_update_v1()?,
+                ));
+            }
+        }
+        let mut pages = BTreeMap::new();
+        for (id, entry) in &store.docs {
+            pages.insert(id.clone(), entry.session.encode_update_v1()?);
+        }
+        Ok(Self {
+            root,
+            tables,
+            userdata,
+            pages,
+        })
+    }
+
+    fn workspace_db(&self, space_id: &str, client_id: u64) -> Result<WorkspaceDb> {
+        let tables: Vec<_> = self
+            .tables
+            .iter()
+            .map(|(table, bytes)| (*table, bytes.as_slice()))
+            .collect();
+        let mut db = WorkspaceDb::from_root_update_v1(
+            space_id,
+            LOCAL_DESKTOP_USER,
+            client_id,
+            &self.root,
+            &tables,
+        )
+        .with_context(|| format!("failed to decode workspace root `{space_id}`"))?;
+        for (table, doc_id, bytes) in &self.userdata {
+            if *table == UserdataTableName::Favorite {
+                db.load_favorite_table(doc_id, bytes)?;
+            } else {
+                db.load_userdata_table(*table, bytes)?;
+            }
+        }
+        Ok(db)
+    }
+
+    /// A session that holds the root, the tables, and every page.
+    fn session(&self, space_id: &str, now_ms: i64) -> Result<WorkspaceSession> {
+        let client_id = try_random_client_id()?;
+        let db = self.workspace_db(space_id, client_id)?;
+        let mut session =
+            WorkspaceSession::from_local_workspace_db(db, client_id, HostKind::Web, now_ms)?;
+        for (id, bytes) in &self.pages {
+            let mut page = PageDocSession::new(id, client_id)?;
+            page.apply_remote_update_v1(bytes)?;
+            session.register_loaded_doc(id.clone(), page);
+        }
+        Ok(session)
+    }
+
+    /// Every document as one update, for a store that holds nothing of the workspace yet.
+    fn updates(self, space_id: &str) -> Vec<PendingDocUpdate> {
+        let doc = |doc_id: String, update| PendingDocUpdate { doc_id, update };
+        let mut out = vec![doc(space_id.to_owned(), self.root)];
+        out.extend(
+            self.tables
+                .into_iter()
+                .map(|(t, b)| doc(t.local_doc_id(), b)),
+        );
+        out.extend(
+            self.userdata
+                .into_iter()
+                .map(|(_, id, bytes)| doc(id, bytes)),
+        );
+        out.extend(self.pages.into_iter().map(|(id, b)| doc(id, b)));
+        out
+    }
+}
+
+/// Load the active workspace of `store` from `stored`, or queue its current content for the
+/// store when `stored` holds none. Returns the session that writes the workspace.
+fn open_active_workspace(
+    store: &mut DesktopDocStore,
+    stored: Option<&StoredDocs>,
+    now_ms: i64,
+) -> Result<WorkspaceSession> {
+    let space_id = store.active_workspace().id.clone();
+    let Some(stored) = stored.filter(|docs| !docs.is_empty()) else {
+        let merged = MergedWorkspace::encode(store)?;
+        let mut session = merged.session(&space_id, now_ms)?;
+        session.enqueue_pending_persist_updates(merged.updates(&space_id));
+        for row in &store.folder_rows {
+            session.upsert_folder_row(row, now_ms)?;
+        }
+        for entry in store.docs.values() {
+            if let Some(date) = &entry.meta.journal_date {
+                session.set_doc_journal_date(&entry.meta.id, date.as_str(), now_ms)?;
+            }
+            session.set_document_tags(&entry.meta.id, &entry.meta.tags, now_ms)?;
+        }
+        return Ok(session);
+    };
+    let merged = MergedWorkspace::decode(&space_id, stored)?;
+    let client_id = try_random_client_id()?;
+    let LoadedWorkspace {
+        directory,
+        docs,
+        folder_rows,
+    } = load_workspace(merged.workspace_db(&space_id, client_id)?, client_id)?;
+    store.directory = directory;
+    store.docs = docs;
+    store.folder_rows = folder_rows;
+    for (id, bytes) in &merged.pages {
+        if store.docs.contains_key(id) {
+            store
+                .hydrate_doc(id, Some(bytes.clone()))
+                .map_err(|err| anyhow!(err))?;
+        }
+    }
+    store.reindex_all();
+    merged.session(&space_id, now_ms)
+}
+
+impl DesktopAppState {
+    /// Open every showcase workspace from `stored`. A workspace that `stored` does not hold
+    /// gets its showcase content, which its session queues for the store.
+    ///
+    /// Returns the state on the first workspace with the session of each workspace.
+    pub fn open_local(
+        stored: &StoredWorkspaces,
+        theme: ThemeMode,
+        today_date: &str,
+        now_ms: i64,
+    ) -> Result<(Self, Vec<(String, WorkspaceSession)>)> {
+        let (mut store, seeded) = registry::init_local_store(stored, today_date)?;
+        let mut sessions = Vec::new();
+        for index in 0..store.workspaces.len() {
+            store.switch_workspace(index);
+            let id = store.active_workspace().id.clone();
+            let session = open_active_workspace(&mut store, stored.get(&id), now_ms)
+                .with_context(|| format!("failed to open workspace `{id}`"))?;
+            store.sync_active_workspace_name_from_root();
+            sessions.push((id, session));
+        }
+        store.switch_workspace(0);
+        let mut state = Self::from_doc_store_in_memory(store, theme, today_date);
+        if seeded {
+            state.add_showcase_draft();
+        }
+        Ok((state, sessions))
+    }
+}
+
+impl DesktopShellView {
+    /// How often the shell writes the local workspaces to their store.
+    pub const LOCAL_SAVE_INTERVAL: Duration = Duration::from_millis(250);
+
+    /// Make each session the writer of its workspace and write their updates to `store`.
+    /// `now_ms` is the host time at this call. The host calls [`LocalWorkspaces::save`] on
+    /// the returned workspaces when it cannot wait for the next save, such as when its page
+    /// goes away.
+    pub fn bind_local_workspaces(
+        &mut self,
+        sessions: Vec<(String, WorkspaceSession)>,
+        store: Rc<dyn LocalDocStore>,
+        now_ms: i64,
+        cx: &mut Context<Self>,
+    ) -> Rc<LocalWorkspaces> {
+        let blobs = sessions
+            .iter()
+            .filter(|_| !self.state.store.is_readonly_sqlite())
+            .map(|(id, _)| (id.clone(), store.load_blobs(id)))
+            .collect();
+        self.bind_local_workspaces_with_blobs(sessions, store, blobs, now_ms, cx)
+    }
+
+    pub(crate) fn bind_local_workspaces_with_blobs(
+        &mut self,
+        sessions: Vec<(String, WorkspaceSession)>,
+        store: Rc<dyn LocalDocStore>,
+        mut initial_blobs: BTreeMap<String, StoredBlobs>,
+        now_ms: i64,
+        cx: &mut Context<Self>,
+    ) -> Rc<LocalWorkspaces> {
+        let clock = cx.background_executor().clone();
+        let start = clock.now();
+        let readonly = self.state.store.is_readonly_sqlite();
+        let workspaces = Rc::new(LocalWorkspaces {
+            sessions: RefCell::new(
+                sessions
+                    .into_iter()
+                    .filter(|_| !readonly)
+                    .map(|(id, session)| {
+                        let submitted = initial_blobs.remove(&id).unwrap_or_default();
+                        self.editor_host.seed_workspace_blobs(&id, &submitted);
+                        (id, LocalSession::new(session, submitted))
+                    })
+                    .collect(),
+            ),
+            store,
+            now_ms: {
+                let clock = clock.clone();
+                Box::new(move || {
+                    now_ms.saturating_add(
+                        clock.now().saturating_duration_since(start).as_millis() as i64
+                    )
+                })
+            },
+        });
+        if readonly {
+            return workspaces;
+        }
+        if self.local.is_none()
+            && !self.state.split.local_tabs_loaded
+            && !self
+                .state
+                .parked_layouts
+                .values()
+                .any(|layout| layout.local_tabs_loaded)
+        {
+            self.state
+                .restore_saved_tabs(|id| workspaces.store.tabs(id));
+            self.state.split.local_tabs_loaded = true;
+            cx.notify();
+        }
+        self.editor_host.bind_local_media(&workspaces, cx);
+        self.local = Some(LocalBinding {
+            workspaces: workspaces.clone(),
+            bound: None,
+            saved: None,
+            saved_tabs: None,
+            saved_registry: None,
+            _timer: cx.spawn(async move |view, cx| {
+                loop {
+                    clock.timer(Self::LOCAL_SAVE_INTERVAL).await;
+                    if view
+                        .update(cx, |view, cx| view.save_mounted_local_media(cx, false))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }),
+        });
+        self.save_local_workspaces();
+        self.sync_explorer_prefs(cx);
+        workspaces
+    }
+
+    pub(crate) fn save_mounted_local_media(&mut self, cx: &mut Context<Self>, flush: bool) {
+        self.editor_host.sync_blobs(&self.state.store, cx);
+        self.save_local_workspaces_with(flush);
+    }
+
+    /// Bind the session of the active workspace as its writer, write every queued update
+    /// and deletion to the store, and remember the open document.
+    pub(crate) fn save_local_workspaces(&mut self) {
+        self.save_local_workspaces_with(false);
+    }
+
+    fn save_local_workspaces_with(&mut self, flush: bool) {
+        let Some(local) = &mut self.local else {
+            return;
+        };
+        let store = &mut self.state.store;
+        let active = store.active_workspace().id.clone();
+        if local.bound.as_deref() != Some(active.as_str()) {
+            match local.workspaces.writer(&active) {
+                Some(writer) => store.bind_writer(writer),
+                None => store.unbind_writer(),
+            }
+            local.bound = Some(active.clone());
+        }
+        registry::sync_registry_update(
+            &mut local.saved_registry,
+            local.workspaces.store.as_ref(),
+            &store.workspaces,
+        );
+        if flush {
+            local.workspaces.save();
+        } else {
+            local.workspaces.save_queued(false);
+        }
+        let route = self.state.split.active().active_route();
+        let view = (active.clone(), store.derived.meta_rev, route.clone());
+        if local
+            .saved
+            .as_ref()
+            .is_none_or(|saved| (&saved.0, &saved.2) != (&view.0, &view.2))
+        {
+            local.workspaces.store.set_view_route(&view.0, route);
+        }
+        local.saved = Some(view);
+        if let Some(tabs) = SavedTabs::json(&self.state.split)
+            && local
+                .saved_tabs
+                .as_ref()
+                .is_none_or(|(id, saved)| (id, saved) != (&active, &tabs))
+        {
+            local.workspaces.store.set_tabs(&active, &tabs);
+            local.saved_tabs = Some((active, tabs));
+        }
+    }
+
+    /// Save at once when the active workspace, its document list, or the active route
+    /// changed since the last save.
+    pub(super) fn save_local_workspaces_if_changed(&mut self) {
+        let Some(local) = &mut self.local else {
+            return;
+        };
+        let store = &self.state.store;
+        registry::sync_registry_update(
+            &mut local.saved_registry,
+            local.workspaces.store.as_ref(),
+            &store.workspaces,
+        );
+        let route = self.state.split.active().active_route();
+        let unchanged = local.saved.as_ref().is_some_and(|(id, rev, saved_route)| {
+            *id == store.active_workspace().id
+                && *rev == store.derived.meta_rev
+                && saved_route == route
+        });
+        if !unchanged {
+            self.save_local_workspaces();
+        }
+    }
+
+    pub(super) fn new_explorer_prefs(cx: &mut Context<Self>) -> Entity<ExplorerPrefsStore> {
+        let prefs = ui::AppContext::new(cx, |_| ExplorerPrefsStore::default());
+        cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
+        prefs
+    }
+
+    pub(super) fn sync_explorer_prefs(&self, cx: &mut Context<Self>) {
+        let store = &self.state.store;
+        let workspace_id = &store.active_workspace().id;
+        self.explorer_prefs.update(cx, |prefs, _| {
+            prefs.workspace_prefs_with_local(
+                workspace_id,
+                store,
+                self.explorer_prefs_binding(workspace_id),
+                || self.local_explorer_prefs(workspace_id),
+                &mut |id, json| self.save_local_explorer_prefs(id, json),
+            );
+        });
+    }
+
+    /// Return the identity of the workspace preference binding without reading it.
+    pub(crate) fn explorer_prefs_binding(&self, workspace_id: &str) -> usize {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(connection) = &self.connection
+            && connection.workspace_id == workspace_id
+        {
+            return connection.explorer_prefs_binding();
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = workspace_id;
+        self.local
+            .as_ref()
+            .map_or(0, |local| Rc::as_ptr(&local.workspaces) as usize)
+    }
+
+    pub(crate) fn local_explorer_prefs(&self, workspace_id: &str) -> Option<String> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(connection) = &self.connection
+            && connection.workspace_id == workspace_id
+        {
+            return connection.explorer_prefs();
+        }
+        self.local
+            .as_ref()?
+            .workspaces
+            .store
+            .explorer_prefs(workspace_id)
+    }
+
+    /// Write the explorer preferences to the active workspace binding.
+    pub(crate) fn save_local_explorer_prefs(&self, workspace_id: &str, prefs: &str) -> bool {
+        if self.state.store.is_readonly_sqlite() {
+            return true;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(connection) = &self.connection
+            && connection.workspace_id == workspace_id
+        {
+            return connection.save_explorer_prefs(prefs);
+        }
+        if let Some(local) = &self.local {
+            local
+                .workspaces
+                .store
+                .set_explorer_prefs(workspace_id, prefs);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use affine_store::directory::DocMode;
+    use blocksuite_playground_doc::read::BlockContent;
+    use ui::{AppContext as _, Application, Entity, HeadlessPlatform};
+
+    use super::*;
+    use crate::showcase::{SHOWCASE_WORKSPACE_ID, SHOWCASE_WORKSPACE_IDS};
+
+    thread_local! {
+        static MERGE_WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    pub(super) fn record_merge<T: AsRef<[u8]>>(frames: &[T]) {
+        let bytes: usize = frames.iter().map(|frame| frame.as_ref().len()).sum();
+        let (calls, input_bytes) = MERGE_WORK.get();
+        MERGE_WORK.set((calls + 1, input_bytes + bytes));
+    }
+
+    fn mounted_editors(shell: &DesktopShellView) -> Vec<Entity<playground::PlaygroundView>> {
+        shell
+            .state
+            .split
+            .panes
+            .iter()
+            .filter_map(|pane| shell.editor_host.pane_entity(pane.id))
+            .chain(shell.editor_host.peek_entity())
+            .collect()
+    }
+
+    const NOW_MS: i64 = 1_764_400_000_000;
+    const SCRATCH: &str = SHOWCASE_WORKSPACE_IDS[1];
+
+    #[derive(Default)]
+    struct MemoryStore {
+        workspaces: RefCell<StoredWorkspaces>,
+        route: RefCell<Option<(String, Option<String>)>>,
+        blobs: RefCell<BTreeMap<String, StoredBlobs>>,
+        blob_dir: Option<std::path::PathBuf>,
+        fail_blob: std::cell::Cell<bool>,
+        blob_attempts: std::cell::Cell<usize>,
+        writes: RefCell<Vec<(&'static str, String)>>,
+        tabs: RefCell<BTreeMap<String, String>>,
+        explorer_prefs: RefCell<BTreeMap<String, String>>,
+    }
+
+    impl LocalDocStore for MemoryStore {
+        fn push_update(&self, workspace_id: &str, doc_id: &str, update: Vec<u8>) {
+            self.writes
+                .borrow_mut()
+                .push(("doc", workspace_id.to_owned()));
+            let mut workspaces = self.workspaces.borrow_mut();
+            let docs = workspaces.entry(workspace_id.to_owned()).or_default();
+            docs.entry(doc_id.to_owned()).or_default().push(update);
+        }
+
+        fn delete_doc(&self, workspace_id: &str, doc_id: &str) {
+            if let Some(docs) = self.workspaces.borrow_mut().get_mut(workspace_id) {
+                docs.remove(doc_id);
+            }
+        }
+
+        fn load_blobs(&self, workspace_id: &str) -> StoredBlobs {
+            if let Some(dir) = &self.blob_dir {
+                let dir = dir.join(workspace_id);
+                return match std::fs::read_dir(dir) {
+                    Ok(entries) => entries
+                        .map(|entry| {
+                            let entry = entry.unwrap();
+                            let bytes = std::fs::read(entry.path()).unwrap();
+                            (entry.file_name().into_string().unwrap(), Arc::new(bytes))
+                        })
+                        .collect(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        StoredBlobs::new()
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+            }
+            self.blobs
+                .borrow()
+                .get(workspace_id)
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        fn put_blob(&self, workspace_id: &str, blob_id: &str, bytes: &[u8]) -> Result<()> {
+            self.blob_attempts.set(self.blob_attempts.get() + 1);
+            if self.fail_blob.get() && workspace_id == SHOWCASE_WORKSPACE_ID {
+                anyhow::bail!("blob write failed");
+            }
+            self.writes
+                .borrow_mut()
+                .push(("blob", workspace_id.to_owned()));
+            if let Some(dir) = &self.blob_dir {
+                let dir = dir.join(workspace_id);
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(dir.join(blob_id), bytes)?;
+                return Ok(());
+            }
+            self.blobs
+                .borrow_mut()
+                .entry(workspace_id.to_owned())
+                .or_default()
+                .insert(blob_id.to_owned(), Arc::new(bytes.to_vec()));
+            Ok(())
+        }
+
+        fn clear_workspace_blobs(&self, workspace_id: &str) {
+            self.blobs.borrow_mut().remove(workspace_id);
+            self.workspaces.borrow_mut().remove(workspace_id);
+            self.tabs.borrow_mut().remove(workspace_id);
+            self.explorer_prefs.borrow_mut().remove(workspace_id);
+            if let Some(dir) = &self.blob_dir {
+                let _ = std::fs::remove_dir_all(dir.join(workspace_id));
+            }
+        }
+
+        fn set_route(&self, workspace_id: &str, doc_id: Option<&str>) {
+            *self.route.borrow_mut() = Some((workspace_id.to_owned(), doc_id.map(str::to_owned)));
+        }
+
+        fn set_tabs(&self, workspace_id: &str, tabs: &str) {
+            self.tabs
+                .borrow_mut()
+                .insert(workspace_id.to_owned(), tabs.to_owned());
+        }
+
+        fn tabs(&self, workspace_id: &str) -> Option<String> {
+            self.tabs.borrow().get(workspace_id).cloned()
+        }
+
+        fn set_explorer_prefs(&self, workspace_id: &str, prefs: &str) {
+            self.explorer_prefs
+                .borrow_mut()
+                .insert(workspace_id.to_owned(), prefs.to_owned());
+        }
+
+        fn explorer_prefs(&self, workspace_id: &str) -> Option<String> {
+            self.explorer_prefs.borrow().get(workspace_id).cloned()
+        }
+    }
+
+    impl MemoryStore {
+        fn holds(&self, workspace_id: &str, doc_id: &str) -> bool {
+            self.workspaces
+                .borrow()
+                .get(workspace_id)
+                .is_some_and(|docs| docs.contains_key(doc_id))
+        }
+    }
+
+    fn open(store: &MemoryStore) -> (DesktopAppState, Vec<(String, WorkspaceSession)>) {
+        let stored = store.workspaces.borrow().clone();
+        DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-01", NOW_MS).unwrap()
+    }
+
+    fn doc_ids(docs: Vec<&crate::DesktopDocMeta>) -> Vec<String> {
+        let mut ids: Vec<_> = docs.into_iter().map(|d| d.id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Tag counts and the document count of each collection.
+    fn organized(store: &DesktopDocStore) -> (Vec<(String, u32, usize)>, Vec<(String, usize)>) {
+        let collections = store
+            .collections
+            .iter()
+            .map(|c| (c.id.clone(), store.docs_for_collection(&c.id).len()))
+            .collect();
+        (store.all_tags_with_counts(), collections)
+    }
+
+    fn body_texts(store: &DesktopDocStore, doc_id: &str) -> Vec<String> {
+        let root = store
+            .get_doc(doc_id)
+            .unwrap()
+            .snapshot
+            .root
+            .clone()
+            .unwrap();
+        root.walk()
+            .filter_map(|n| match &n.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn local_store_reopens_the_pinned_tabs_split_views_and_selection_of_each_workspace() {
+        use crate::split_view::{DesktopRoute, DocViewMode};
+
+        let local = Rc::new(MemoryStore::default());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let mount = |local: &Rc<MemoryStore>| {
+            let (state, sessions) = open(local);
+            app.update(|cx| {
+                cx.new(|cx| {
+                    let mut shell = DesktopShellView::new(state, cx);
+                    shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    shell
+                })
+            })
+        };
+        let tabs = |shell: &ui::Entity<DesktopShellView>| {
+            app.update(|cx| {
+                let state = &shell.read(cx).state;
+                let split = &state.split;
+                let tabs: Vec<_> = split.panes[0]
+                    .tabs
+                    .iter()
+                    .map(|tab| {
+                        let views = split.app_tab_split_panes(tab.id).len();
+                        (tab.route.clone(), tab.mode, tab.pinned, views)
+                    })
+                    .collect();
+                let workspace = state.store.active_workspace().id.clone();
+                (
+                    workspace,
+                    tabs,
+                    split.panes[0].active_tab,
+                    split.active_pane,
+                )
+            })
+        };
+        let switch = |shell: &ui::Entity<DesktopShellView>, index: usize| {
+            app.update(|cx| {
+                shell.update(cx, |shell, _| {
+                    shell.state.switch_workspace(index);
+                    shell.save_local_workspaces();
+                })
+            });
+        };
+        let shell = mount(&local);
+        // Pin tabs and split one in the second workspace, then return to the first.
+        switch(&shell, 1);
+        app.update(|cx| {
+            shell.update(cx, |shell, _| {
+                let scope = shell.state.current_scope();
+                let split = &mut shell.state.split;
+                let first = split.panes[0].tabs[0].id;
+                for (route, mode) in [
+                    (DesktopRoute::Tag("rust".into()), DocViewMode::Page),
+                    (DesktopRoute::Trash, DocViewMode::Page),
+                ] {
+                    split.panes[0].push_tab(scope.clone(), route, mode);
+                }
+                split.sync_app_tab();
+                let tag = split.panes[0].tabs[1].id;
+                split.set_app_tab_pinned(first, true);
+                split.set_app_tab_pinned(tag, true);
+                split.open_all_docs_beside_app_tab(scope, split.panes[0].active_tab().id);
+                split.focus_pane(1);
+                shell.save_local_workspaces();
+            });
+        });
+        let second = tabs(&shell);
+        assert_eq!(second.1.iter().filter(|tab| tab.2).count(), 2);
+        assert_eq!((second.2, second.3), (2, 1));
+        assert_eq!(
+            second.1[2],
+            (DesktopRoute::Trash, DocViewMode::Page, false, 1)
+        );
+        let kept = local.tabs(&second.0);
+        switch(&shell, 0);
+        let first = tabs(&shell);
+
+        // A new shell opens each workspace with its tabs and saves them unchanged.
+        let shell = mount(&local);
+        assert_eq!(tabs(&shell), first);
+        switch(&shell, 1);
+        assert_eq!(tabs(&shell), second);
+        assert_eq!(local.tabs(&second.0), kept);
+
+        // A route that this version does not know opens All Docs, a document that is gone
+        // closes its tab, and the selection then starts at the first tab.
+        local.tabs.borrow_mut().insert(
+            first.0.clone(),
+            r#"{"tabs":[{"pinned":true,"views":[{"kind":"favorites"}]},
+                {"views":[{"kind":"doc","id":"doc-missing"}]},
+                {"views":[{"kind":"folder","id":"f"},{"kind":"doc","id":"doc-sync"}]}],
+                "active_tab":2,"active_pane":1}"#
+                .to_owned(),
+        );
+        assert_eq!(
+            tabs(&mount(&local)),
+            (
+                first.0,
+                vec![
+                    (DesktopRoute::AllDocs, DocViewMode::Page, true, 0),
+                    (DesktopRoute::AllDocs, DocViewMode::Page, false, 1),
+                ],
+                0,
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn favorites_of_each_kind_keep_their_order_across_reloads_from_the_user_table() {
+        use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef};
+
+        let local = Rc::new(MemoryStore::default());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let (state, sessions) = open(&local);
+        let shell = app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                shell
+            })
+        });
+        let expected = app.update(|cx| {
+            shell.update(cx, |view, _| {
+                let store = &mut view.state.store;
+                let tag = store.views().tags[0].definition.id.clone();
+                let targets = [
+                    FavoriteRef::new(FavoriteKind::Folder, "f-specs"),
+                    FavoriteRef::new(FavoriteKind::Collection, store.collections[0].id.as_str()),
+                    FavoriteRef::new(FavoriteKind::Tag, tag.as_str()),
+                ];
+                for target in &targets {
+                    assert!(store.toggle_favorite_target(target));
+                }
+                let arch = FavoriteRef::new(FavoriteKind::Doc, "doc-arch");
+                assert!(store.place_favorite(&arch, FavoritePosition::Before(&targets[2])));
+                assert!(!store.toggle_favorite("doc-sync"));
+                view.save_local_workspaces_if_changed();
+                view.state.store.views().favorites.clone()
+            })
+        });
+        assert_eq!(expected.len(), 4);
+        assert!(local.holds(SHOWCASE_WORKSPACE_ID, "userdata$local-user$favorite"));
+
+        let (reopened, _) = open(&local);
+        assert_eq!(reopened.store.views().favorites, expected);
+        assert!(!reopened.store.get_doc("doc-sync").unwrap().meta.is_favorite);
+
+        // A workspace that `0.27.5` saved locally keeps its favorites under `__local__`.
+        let table = local
+            .workspaces
+            .borrow_mut()
+            .get_mut(SHOWCASE_WORKSPACE_ID)
+            .unwrap()
+            .remove("userdata$local-user$favorite")
+            .unwrap();
+        local
+            .workspaces
+            .borrow_mut()
+            .get_mut(SHOWCASE_WORKSPACE_ID)
+            .unwrap()
+            .insert("userdata$__local__$favorite".into(), table);
+        let (legacy, sessions) = open(&local);
+        assert_eq!(legacy.store.views().favorites, expected);
+        assert!(
+            legacy
+                .store
+                .get_doc("userdata$__local__$favorite")
+                .is_none()
+        );
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(legacy, cx);
+                shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                assert!(!shell.state.store.toggle_favorite("doc-arch"));
+                shell.save_local_workspaces_if_changed();
+                shell
+            })
+        });
+        assert!(local.holds(SHOWCASE_WORKSPACE_ID, "userdata$local-user$favorite"));
+        let expected: Vec<_> = expected
+            .into_iter()
+            .filter(|target| target.id != "doc-arch")
+            .collect();
+        let (cold, _) = open(&local);
+        assert_eq!(cold.store.views().favorites, expected);
+    }
+
+    #[test]
+    fn local_store_keeps_other_users_favorites_isolated_across_reopen() {
+        use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef};
+
+        let local = Rc::new(MemoryStore::default());
+        let seed = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let merged = MergedWorkspace::encode(&seed.store).unwrap();
+        let table = UserdataTableName::Favorite;
+        let own_id = table.local_doc_id(LOCAL_DESKTOP_USER);
+        for update in merged.updates(SHOWCASE_WORKSPACE_ID) {
+            if update.doc_id != own_id {
+                local.push_update(SHOWCASE_WORKSPACE_ID, &update.doc_id, update.update);
+            }
+        }
+        let mut alice = WorkspaceDb::new(SHOWCASE_WORKSPACE_ID, "alice", 11);
+        let alice_update = alice
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, "doc-arch"),
+                FavoritePosition::First,
+            )
+            .unwrap()
+            .unwrap();
+        let alice_id = table.local_doc_id("alice");
+        local.push_update(SHOWCASE_WORKSPACE_ID, &alice_id, alice_update.clone());
+
+        let (state, sessions) = open(&local);
+        assert!(state.store.views().favorites.is_empty());
+        assert!(!state.store.get_doc("doc-arch").unwrap().meta.is_favorite);
+        assert!(state.store.get_doc(&alice_id).is_none());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                assert!(shell.state.store.toggle_favorite("doc-sync"));
+                shell.save_local_workspaces_if_changed();
+                shell
+            })
+        });
+
+        assert!(local.holds(SHOWCASE_WORKSPACE_ID, &own_id));
+        let (cold, _) = open(&local);
+        assert_eq!(
+            cold.store.views().favorites,
+            [FavoriteRef::new(FavoriteKind::Doc, "doc-sync")]
+        );
+        assert_eq!(
+            local.workspaces.borrow()[SHOWCASE_WORKSPACE_ID][&alice_id],
+            [alice_update]
+        );
+    }
+
+    #[test]
+    fn local_store_reopens_created_edited_trashed_deleted_and_organized_docs_of_each_workspace() {
+        let local = Rc::new(MemoryStore::default());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let (state, sessions) = open(&local);
+        let shell = app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                shell
+            })
+        });
+        for id in SHOWCASE_WORKSPACE_IDS {
+            assert!(local.holds(id, id), "binding writes the root of `{id}`");
+        }
+
+        let (page, board, folder, scratch, visible, trashed, tags) = app.update(|cx| {
+            shell.update(cx, |view, _| {
+                let state = &mut view.state;
+                let page = state.create_new_doc(DocMode::Page);
+                let now = state.logical_clock_ms;
+                state
+                    .store
+                    .append_paragraph(&page, "Body kept across reloads", now)
+                    .unwrap();
+                assert!(state.store.rename_doc(&page, "Kept Page", now + 1));
+                let board = state.create_new_doc(DocMode::Edgeless);
+                assert!(state.store.toggle_favorite(&board));
+                assert!(state.store.trash_doc("doc-sync", now + 2));
+                assert!(state.store.permanently_delete_doc("doc-legacy-draft"));
+                let folder = state.create_folder("Kept Folder", None);
+                state.store.move_doc_to_folder(&page, Some(&folder));
+                state.open_doc_in_active_pane(&page);
+                let visible = doc_ids(state.store.visible_docs());
+                let trashed = doc_ids(state.store.trashed_docs());
+                let organized = organized(&state.store);
+                view.save_local_workspaces_if_changed();
+                assert!(local.holds(SHOWCASE_WORKSPACE_ID, &board));
+                assert!(!local.holds(SHOWCASE_WORKSPACE_ID, "doc-legacy-draft"));
+
+                view.state.switch_workspace(1);
+                view.save_local_workspaces_if_changed();
+                let state = &mut view.state;
+                let scratch = state.create_new_doc(DocMode::Page);
+                let now = state.logical_clock_ms;
+                assert!(state.store.rename_doc(&scratch, "Scratch Note", now));
+                view.save_local_workspaces_if_changed();
+                (page, board, folder, scratch, visible, trashed, organized)
+            })
+        });
+        assert_eq!(
+            *local.route.borrow(),
+            Some((SCRATCH.to_owned(), Some(scratch.clone())))
+        );
+        assert!(local.holds(SCRATCH, &scratch));
+
+        let (mut reopened, _) = open(&local);
+        let store = &reopened.store;
+        assert_eq!(doc_ids(store.visible_docs()), visible);
+        assert_eq!(doc_ids(store.trashed_docs()), trashed);
+        assert_eq!(organized(store), tags);
+        assert!(store.get_doc("doc-legacy-draft").is_none());
+        assert!(store.get_doc(&scratch).is_none());
+        let meta = |id: &str| &store.get_doc(id).unwrap().meta;
+        assert_eq!(meta(&page).title, "Kept Page");
+        assert!(body_texts(store, &page).contains(&"Body kept across reloads".to_owned()));
+        assert_eq!(meta(&board).default_mode, DocMode::Edgeless);
+        assert_eq!(meta("doc-board").default_mode, DocMode::Edgeless);
+        assert!(meta(&board).is_favorite && meta("doc-arch").is_favorite);
+        assert_eq!(
+            meta("doc-journal-today").journal_date.as_deref(),
+            Some("2026-12-01")
+        );
+        for (id, parent, data) in [
+            (folder.as_str(), None, "Kept Folder"),
+            ("f-desktop", Some("f-eng"), "Desktop Shell"),
+            ("link-arch-1", Some("f-desktop"), "doc-arch"),
+            ("", Some(folder.as_str()), page.as_str()),
+        ] {
+            assert!(
+                store
+                    .folder_rows
+                    .iter()
+                    .any(|r| (id.is_empty() || r.id == id)
+                        && r.parent_id.as_deref() == parent
+                        && r.data == data),
+                "folder row `{id}` -> `{data}`"
+            );
+        }
+        reopened.switch_workspace(1);
+        let store = &reopened.store;
+        assert_eq!(doc_ids(store.visible_docs()), vec![scratch.clone()]);
+        assert_eq!(store.get_doc(&scratch).unwrap().meta.title, "Scratch Note");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    const MEDIA_PNG: &[u8; 196] =
+        b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\
+        \x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\
+        \x89\x00\x00\x00\x72\x74\x45\x58\x74\x43\x6f\x6d\x6d\x65\x6e\x74\
+        \x00\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\
+        \x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\
+        \x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\
+        \x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\
+        \x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\
+        \x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\
+        \x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x78\x9b\x17\x97\xf8\x00\
+        \x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\x90\x9c\x76\xe7\x3f\x00\
+        \x04\xe2\x02\x8b\xdb\xa5\xf9\x31\x00\x00\x00\x00\x49\x45\x4e\x44\
+        \xae\x42\x60\x82";
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn peek_image_waits_for_flush_after_a_failed_write_and_reopens_with_workspace_local_bytes() {
+        use playground::overlays::{SharedNoteBlockItem, SharedNoteBlockKind};
+
+        use crate::editor_host::tests::open_test_shell;
+
+        const DOC: &str = "doc-arch";
+        const IMAGE: &str = "share-image-live";
+        let local = Rc::new(MemoryStore::default());
+        assert_eq!(image::load_from_memory(MEDIA_PNG).unwrap().width(), 1);
+        let (source, scratch) = {
+            let (mut state, sessions) = open(&local);
+            state.open_doc_in_split(DOC);
+            let (platform, app, window, headless) = open_test_shell(state, 1280, 800);
+            let (bound, scratch) = app.update(|cx| {
+                window
+                    .update(cx, |shell, _, cx| {
+                        let bound =
+                            shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                        shell.state.switch_workspace(1);
+                        shell.save_local_workspaces();
+                        let scratch = shell.state.create_new_doc(DocMode::Page);
+                        shell.state.switch_workspace(0);
+                        shell.state.open_peek_view(DOC);
+                        shell.save_local_workspaces();
+                        cx.notify();
+                        (bound, scratch)
+                    })
+                    .unwrap()
+            });
+            headless.request_frame();
+            platform.run_until_parked();
+
+            local.fail_blob.set(true);
+            let source = app.update(|cx| {
+                window
+                    .update(cx, |shell, window, cx| {
+                        let peek = shell.editor_host().peek_entity().unwrap();
+                        let source = peek.update(cx, |view, cx| {
+                            let items = [SharedNoteBlockItem {
+                                queue_id: "image".into(),
+                                share_id: "image".into(),
+                                spec: SharedNoteBlockKind::Image {
+                                    caption: String::new(),
+                                    bytes: MEDIA_PNG.to_vec(),
+                                },
+                            }];
+                            assert_eq!(
+                                view.append_shared_blocks_preserving_selection(
+                                    &items,
+                                    NOW_MS.cast_unsigned(),
+                                    window,
+                                    cx,
+                                ),
+                                ["image"]
+                            );
+                            let snapshot = view.page_snapshot().unwrap();
+                            let BlockContent::Image { source_id, .. } =
+                                &snapshot.block(IMAGE).unwrap().content
+                            else {
+                                panic!("expected an image");
+                            };
+                            source_id.clone()
+                        });
+                        shell.sync_editors(cx);
+                        for pane in &shell.state.split.panes {
+                            let editor = shell.editor_host().pane_entity(pane.id).unwrap();
+                            assert_eq!(
+                                editor.read(cx).document().blobs[&source].as_slice(),
+                                MEDIA_PNG
+                            );
+                        }
+                        source
+                    })
+                    .unwrap()
+            });
+            bound.record_blob(SCRATCH, source.clone(), Arc::new(vec![7]));
+            platform.advance_clock(DesktopShellView::LOCAL_SAVE_INTERVAL);
+            platform.run_until_parked();
+            assert_eq!(
+                local.blob_attempts.get(),
+                2,
+                "one attempt in each workspace"
+            );
+            for _ in 0..4 {
+                platform.advance_clock(DesktopShellView::LOCAL_SAVE_INTERVAL);
+                platform.run_until_parked();
+            }
+            assert_eq!(local.blob_attempts.get(), 2, "no attempts on idle ticks");
+            assert!(local.load_blobs(SHOWCASE_WORKSPACE_ID).is_empty());
+            let (first, _) = open(&local);
+            assert!(
+                first
+                    .store
+                    .get_doc(DOC)
+                    .unwrap()
+                    .snapshot
+                    .block(IMAGE)
+                    .is_none()
+            );
+
+            local.writes.borrow_mut().clear();
+            local.fail_blob.set(false);
+            bound.record_blob(SCRATCH, source.clone(), Arc::new(vec![8]));
+            app.update(|cx| {
+                window
+                    .update(cx, |shell, _, cx| shell.save_mounted_local_media(cx, true))
+                    .unwrap();
+            });
+            let writes = local.writes.borrow();
+            let showcase: Vec<_> = writes
+                .iter()
+                .filter(|(_, workspace)| workspace == SHOWCASE_WORKSPACE_ID)
+                .map(|(kind, _)| *kind)
+                .collect();
+            let Some(("blob", docs)) = showcase.split_first().map(|(first, docs)| (*first, docs))
+            else {
+                panic!("the blob must commit first: {showcase:?}");
+            };
+            assert!(!docs.is_empty());
+            assert!(docs.iter().all(|kind| *kind == "doc"));
+            (source, scratch)
+        };
+
+        let (state, sessions) = open(&local);
+        let (platform, app, window, headless) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                })
+                .unwrap();
+        });
+        let pump = || {
+            headless.request_frame();
+            platform.run_until_parked();
+        };
+        pump();
+        app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let editor = shell
+                        .editor_host()
+                        .pane_entity(shell.state.split.active().id)
+                        .unwrap();
+                    let view = editor.read(cx);
+                    let snapshot = view.page_snapshot().unwrap();
+                    let BlockContent::Image { source_id, .. } =
+                        &snapshot.block(IMAGE).unwrap().content
+                    else {
+                        panic!("expected the saved image");
+                    };
+                    assert_eq!(source_id, &source);
+                    assert_eq!(view.document().blobs[&source].as_slice(), MEDIA_PNG);
+
+                    shell.state.switch_workspace(1);
+                    shell.state.open_doc_in_active_pane(&scratch);
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        pump();
+        app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let editor = shell
+                        .editor_host()
+                        .pane_entity(shell.state.split.active().id)
+                        .unwrap();
+                    assert_eq!(editor.read(cx).document().blobs[&source].as_slice(), [8]);
+                })
+                .unwrap();
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn first_pane_mount_has_all_stored_workspace_media() {
+        use crate::{editor_host::tests::open_test_shell, split_view::DocViewMode};
+
+        let local = Rc::new(MemoryStore::default());
+        local
+            .put_blob(SHOWCASE_WORKSPACE_ID, "first", &[1, 2])
+            .unwrap();
+        local
+            .put_blob(SHOWCASE_WORKSPACE_ID, "second", &[3, 4])
+            .unwrap();
+        let (state, sessions) = open(&local);
+        let (_, app, window, _) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    shell.state.open_doc_in_split("doc-arch");
+                    let editor = shell
+                        .editor_host
+                        .ensure_pane_editor(
+                            shell.state.split.active().id,
+                            "doc-arch",
+                            DocViewMode::Page,
+                            ThemeMode::Light,
+                            0.0,
+                            0.0,
+                            640.0,
+                            800.0,
+                            &mut shell.state.store,
+                            cx,
+                        )
+                        .unwrap();
+                    let blobs = &editor.read(cx).document().blobs;
+                    let stored = local.load_blobs(SHOWCASE_WORKSPACE_ID);
+                    assert_eq!(blobs.len(), stored.len());
+                    for (source, bytes) in stored {
+                        assert!(Arc::ptr_eq(&blobs[&source], &bytes));
+                    }
+                })
+                .unwrap();
+        });
+        assert_eq!(local.blob_attempts.get(), 2);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn closing_new_split_in_same_turn_saves_media_on_timer_and_cold_reopen() {
+        use crate::{editor_host::tests::open_test_shell, split_view::DocViewMode};
+
+        const DOC: &str = "doc-arch";
+        const SOURCE: &str = "same-turn-upload";
+        const BYTES: &[u8] = &[4, 2, 7];
+
+        let local = Rc::new(MemoryStore::default());
+        {
+            let (mut state, sessions) = open(&local);
+            state.navigate_active_pane(crate::split_view::DesktopRoute::AllDocs);
+            let (platform, app, window, _) = open_test_shell(state, 1280, 800);
+            app.update(|cx| {
+                window
+                    .update(cx, |shell, _, cx| {
+                        shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    })
+                    .unwrap();
+            });
+            platform.run_until_parked();
+            app.update(|cx| {
+                window
+                    .update(cx, |shell, window, cx| {
+                        shell.state.open_doc_in_split(DOC);
+                        let pane_index = shell.state.split.active_pane;
+                        let pane_id = shell.state.split.active().id;
+                        let editor = shell
+                            .editor_host
+                            .ensure_pane_editor(
+                                pane_id,
+                                DOC,
+                                DocViewMode::Page,
+                                ThemeMode::Light,
+                                0.0,
+                                0.0,
+                                640.0,
+                                800.0,
+                                &mut shell.state.store,
+                                cx,
+                            )
+                            .unwrap();
+                        editor.update(cx, |editor, cx| {
+                            editor.edit_document(cx, |doc| {
+                                doc.blobs.insert(SOURCE.into(), Arc::new(BYTES.to_vec()));
+                            });
+                        });
+                        assert!(shell.state.split.close_pane(pane_index));
+                        let _ = ui::Render::render(shell, window, cx);
+                        assert!(shell.editor_host.pane_entity(pane_id).is_none());
+                    })
+                    .unwrap();
+            });
+            assert!(local.load_blobs(SHOWCASE_WORKSPACE_ID).is_empty());
+            platform.advance_clock(DesktopShellView::LOCAL_SAVE_INTERVAL);
+            platform.run_until_parked();
+            assert_eq!(
+                local.load_blobs(SHOWCASE_WORKSPACE_ID)[SOURCE].as_slice(),
+                BYTES
+            );
+        }
+
+        let (state, sessions) = open(&local);
+        let (_, app, window, _) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    let editor = shell
+                        .editor_host
+                        .ensure_pane_editor(
+                            shell.state.split.active().id,
+                            DOC,
+                            DocViewMode::Page,
+                            ThemeMode::Light,
+                            0.0,
+                            0.0,
+                            1280.0,
+                            800.0,
+                            &mut shell.state.store,
+                            cx,
+                        )
+                        .unwrap();
+                    assert_eq!(editor.read(cx).document().blobs[SOURCE].as_slice(), BYTES);
+                })
+                .unwrap();
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn same_source_replacement_updates_both_panes_and_survives_cold_reopen() {
+        use crate::editor_host::tests::open_test_shell;
+
+        const DOC: &str = "doc-arch";
+        const SOURCE: &str = "peer-media";
+        const OLD: &[u8] = &[1, 2, 3];
+        const FIRST: &[u8] = &[4, 5, 6];
+        const LAST: &[u8] = &[3, 2, 1];
+        const GAP: Duration = Duration::from_millis(12);
+
+        for (first, second) in [(0, 1), (1, 0)] {
+            let local = Rc::new(MemoryStore::default());
+            local.put_blob(SHOWCASE_WORKSPACE_ID, SOURCE, OLD).unwrap();
+            {
+                let (state, sessions) = open(&local);
+                let (platform, app, window, headless) = open_test_shell(state, 1280, 800);
+                let frame = || {
+                    headless.request_frame();
+                    platform.run_until_parked();
+                };
+                app.update(|cx| {
+                    window
+                        .update(cx, |shell, _, cx| {
+                            shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                        })
+                        .unwrap();
+                });
+                frame();
+                app.update(|cx| {
+                    window
+                        .update(cx, |shell, _, cx| {
+                            shell.state.open_doc_in_split(DOC);
+                            cx.notify();
+                        })
+                        .unwrap();
+                });
+                frame();
+
+                for (index, bytes) in [(first, FIRST), (second, LAST)] {
+                    app.update(|cx| {
+                        window
+                            .update(cx, |shell, _, cx| {
+                                let pane = &shell.state.split.panes[index];
+                                let editor = shell.editor_host.pane_entity(pane.id).unwrap();
+                                editor.update(cx, |editor, cx| {
+                                    editor.edit_document(cx, |doc| {
+                                        doc.blobs.insert(SOURCE.into(), Arc::new(bytes.to_vec()));
+                                    });
+                                });
+                                shell.sync_editors(cx);
+                            })
+                            .unwrap();
+                    });
+                    frame();
+                    assert_eq!(
+                        local.load_blobs(SHOWCASE_WORKSPACE_ID)[SOURCE].as_slice(),
+                        OLD
+                    );
+                    if index == first {
+                        platform.advance_clock(GAP);
+                    }
+                }
+                platform.advance_clock(DesktopShellView::LOCAL_SAVE_INTERVAL - GAP);
+                platform.run_until_parked();
+                assert_eq!(
+                    local.load_blobs(SHOWCASE_WORKSPACE_ID)[SOURCE].as_slice(),
+                    LAST,
+                    "persisted after {first} then {second}"
+                );
+                assert_eq!(local.blob_attempts.get(), 2, "one seed and one timer write");
+                app.update(|cx| {
+                    window
+                        .update(cx, |shell, window, cx| {
+                            for editor in mounted_editors(shell) {
+                                assert_eq!(
+                                    editor.read(cx).document().blobs[SOURCE].as_slice(),
+                                    LAST
+                                );
+                            }
+                            window.remove_window();
+                        })
+                        .unwrap();
+                });
+            }
+
+            let (mut state, sessions) = open(&local);
+            state.open_doc_in_split(DOC);
+            let (platform, app, window, headless) = open_test_shell(state, 1280, 800);
+            app.update(|cx| {
+                window
+                    .update(cx, |shell, _, cx| {
+                        shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    })
+                    .unwrap();
+            });
+            headless.request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                window
+                    .update(cx, |shell, _, cx| {
+                        let editors = mounted_editors(shell);
+                        assert_eq!(editors.len(), 2);
+                        for editor in editors {
+                            assert_eq!(editor.read(cx).document().blobs[SOURCE].as_slice(), LAST);
+                        }
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn same_turn_media_writes_use_the_last_writer_in_panes_peek_and_local_storage() {
+        use crate::editor_host::tests::open_test_shell;
+
+        const DOC: &str = "doc-arch";
+        const SOURCE: &str = "same-turn-peer-media";
+        const FIRST: &[u8] = &[1];
+        const LAST: &[u8] = &[2];
+        const PEEK: usize = 2;
+
+        let root = std::env::temp_dir().join(format!(
+            "affine-desktop-same-turn-blobs-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        for (first, last) in [(PEEK, 0), (0, PEEK), (0, 1), (1, 0)] {
+            let blob_dir = root.join(format!("{first}-{last}"));
+            let open_store = || {
+                Rc::new(MemoryStore {
+                    blob_dir: Some(blob_dir.clone()),
+                    ..MemoryStore::default()
+                })
+            };
+            let open_shell = |local: Rc<MemoryStore>| {
+                let (mut state, sessions) = open(&local);
+                state.open_doc_in_split(DOC);
+                state.open_peek_view(DOC);
+                let (platform, app, window, headless) = open_test_shell(state, 1280, 800);
+                app.update(|cx| {
+                    window
+                        .update(cx, |shell, _, cx| {
+                            shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                        })
+                        .unwrap();
+                });
+                headless.request_frame();
+                platform.run_until_parked();
+                (platform, app, window)
+            };
+            let assert_editors = |shell: &DesktopShellView, cx: &ui::App| {
+                let editors = mounted_editors(shell);
+                assert_eq!(editors.len(), 3);
+                for (index, editor) in editors.iter().enumerate() {
+                    assert_eq!(
+                        editor.read(cx).document().blobs[SOURCE].as_slice(),
+                        LAST,
+                        "editor {index} after writes from {first} then {last}"
+                    );
+                }
+            };
+
+            {
+                let local = open_store();
+                let (platform, app, window) = open_shell(local.clone());
+                app.update(|cx| {
+                    window
+                        .update(cx, |shell, _, cx| {
+                            let editors = mounted_editors(shell);
+                            assert_eq!(editors.len(), 3);
+                            for (index, bytes) in [(first, FIRST), (last, LAST)] {
+                                editors[index].update(cx, |editor, cx| {
+                                    editor.edit_document(cx, |doc| {
+                                        doc.blobs.insert(SOURCE.into(), Arc::new(bytes.to_vec()));
+                                    });
+                                });
+                            }
+                        })
+                        .unwrap();
+                });
+                platform.advance_clock(DesktopShellView::LOCAL_SAVE_INTERVAL);
+                platform.run_until_parked();
+                assert_eq!(
+                    std::fs::read(blob_dir.join(SHOWCASE_WORKSPACE_ID).join(SOURCE)).unwrap(),
+                    LAST,
+                    "stored bytes after writes from {first} then {last}"
+                );
+                assert_eq!(local.blob_attempts.get(), 1);
+                app.update(|cx| {
+                    window
+                        .update(cx, |shell, window, cx| {
+                            assert_editors(shell, cx);
+                            window.remove_window();
+                        })
+                        .unwrap();
+                });
+            }
+
+            let (_, app, window) = open_shell(open_store());
+            app.update(|cx| {
+                window
+                    .update(cx, |shell, _, cx| assert_editors(shell, cx))
+                    .unwrap();
+            });
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn read_only_sqlite_workspace_never_binds_a_local_writer() {
+        let path = std::env::temp_dir().join(format!(
+            "affine-desktop-readonly-blobs-{}.affine",
+            std::process::id()
+        ));
+        {
+            let storage =
+                affine_store::sqlite::SqliteDocStorage::new(path.to_string_lossy().into_owned());
+            storage.connect().await.unwrap();
+            storage.set_space_id(SHOWCASE_WORKSPACE_ID).await.unwrap();
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-01");
+            let root = MergedWorkspace::encode(&state.store).unwrap().root;
+            storage
+                .push_update(SHOWCASE_WORKSPACE_ID, &root, NOW_MS)
+                .await
+                .unwrap();
+        }
+        let original = std::fs::read(&path).unwrap();
+        let (store, _) = DesktopDocStore::open_sqlite_file(&path).unwrap();
+        assert!(store.is_readonly_sqlite());
+        let state =
+            DesktopAppState::from_doc_store_in_memory(store, ThemeMode::Light, "2026-12-01");
+        let local = Rc::new(MemoryStore::default());
+        let (_, sessions) = open(&local);
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                bound.record_blob(
+                    SHOWCASE_WORKSPACE_ID,
+                    "image".into(),
+                    Arc::new(MEDIA_PNG.to_vec()),
+                );
+                bound.save();
+                shell
+            });
+        });
+        drop(app);
+        assert!(local.workspaces.borrow().is_empty());
+        assert!(local.blobs.borrow().is_empty());
+        assert!(local.route.borrow().is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cold_url_restores_live_docs_and_replaces_trashed_or_missing_docs() {
+        use crate::{split_view::DesktopRoute, wasm_entry::WebDesktopMountOptions};
+
+        let local = Rc::new(MemoryStore::default());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let (state, sessions) = open(&local);
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                for id in ["doc-arch", "doc-sync"] {
+                    assert!(shell.state.store.trash_doc(id, NOW_MS + 1));
+                }
+                bound.save();
+                shell
+            });
+        });
+        let stored = local.workspaces.borrow();
+        for (workspace, doc, expected) in [
+            (SHOWCASE_WORKSPACE_ID, "doc-sync", None),
+            (SHOWCASE_WORKSPACE_ID, "doc-arch", None),
+            (SHOWCASE_WORKSPACE_ID, "missing", None),
+            (SHOWCASE_WORKSPACE_ID, "doc-board", Some("doc-board")),
+            (SCRATCH, "doc-board", None),
+        ] {
+            let options = WebDesktopMountOptions {
+                initial_workspace_id: Some(workspace.into()),
+                initial_doc_id: Some(doc.into()),
+                split_view: true,
+                ..Default::default()
+            };
+            let (state, _) = options.build_state(Some(&stored), NOW_MS + 2).unwrap();
+            if workspace == SCRATCH {
+                assert_eq!(state.split.active().active_route(), &DesktopRoute::AllDocs);
+            }
+            for pane in &state.split.panes {
+                let active_doc = pane.active_route().doc_id();
+                if let Some(expected) = expected {
+                    assert_eq!(active_doc, Some(expected));
+                } else if workspace == SHOWCASE_WORKSPACE_ID {
+                    let active_doc = active_doc.unwrap();
+                    assert!(!state.store.get_doc(active_doc).unwrap().meta.trashed);
+                    assert!(!pane.can_go_back());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_first_opens_of_an_empty_store_reopen_with_the_documents_and_counts_of_one_seed() {
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        // Each tab reads the empty store, seeds every workspace, and writes it.
+        let first_open = || {
+            let local = Rc::new(MemoryStore::default());
+            let (state, sessions) = open(&local);
+            app.update(|cx| {
+                cx.new(|cx| {
+                    let mut shell = DesktopShellView::new(state, cx);
+                    shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    shell
+                })
+            });
+            local
+        };
+        let tabs = [first_open(), first_open()];
+        let (single, _) = open(&tabs[0]);
+        let sidebar = |store: &DesktopDocStore| {
+            (
+                doc_ids(store.visible_docs()),
+                doc_ids(store.favorite_docs()),
+                doc_ids(store.journal_docs()),
+                doc_ids(store.trashed_docs()),
+                organized(store),
+                store.folder_rows.len(),
+            )
+        };
+        let seeded = sidebar(&single.store);
+        let (tags, collections) = &seeded.4;
+        let tag = |name: &str| tags.iter().find(|t| t.0 == name).map(|t| t.2);
+        assert_eq!((tag("architecture"), tag("design")), (Some(2), Some(1)));
+        assert_eq!(
+            *collections,
+            [
+                ("col-rust-core".to_owned(), 2),
+                ("col-whiteboards".to_owned(), 1)
+            ]
+        );
+        assert_eq!((seeded.0.len(), seeded.2.len(), seeded.3.len()), (4, 1, 1));
+        for order in [[0, 1], [1, 0]] {
+            let both = MemoryStore::default();
+            for tab in order.map(|i| &tabs[i]) {
+                for (workspace_id, docs) in tab.workspaces.borrow().iter() {
+                    for (doc_id, frames) in docs {
+                        for frame in frames {
+                            both.push_update(workspace_id, doc_id, frame.clone());
+                        }
+                    }
+                }
+            }
+            let (mut reopened, _) = open(&both);
+            assert_eq!(sidebar(&reopened.store), seeded, "{order:?}");
+            reopened.switch_workspace(1);
+            assert!(reopened.store.visible_docs().is_empty(), "{order:?}");
+        }
+    }
+
+    #[test]
+    fn paused_media_write_holds_merged_doc_edits_until_a_flush_while_another_workspace_saves() {
+        const DOC: &str = "doc-arch";
+        const EDITS: usize = 512;
+        const SAMPLE: usize = 64;
+        let local = Rc::new(MemoryStore::default());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let (state, sessions) = open(&local);
+        let frames = |workspace: &str, doc: &str| {
+            local.workspaces.borrow()[workspace]
+                .get(doc)
+                .map_or(0, Vec::len)
+        };
+        let lines: Vec<String> = (0..EDITS).map(|i| format!("Paused line {i}")).collect();
+        let image = Arc::new(vec![9; 8]);
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                let stored_frames = frames(SHOWCASE_WORKSPACE_ID, DOC);
+                local.fail_blob.set(true);
+                bound.record_blob(SHOWCASE_WORKSPACE_ID, "image".into(), image.clone());
+                shell.save_local_workspaces();
+                assert_eq!(local.blob_attempts.get(), 1);
+
+                let mut first = Duration::ZERO;
+                let mut last = Duration::ZERO;
+                let mut first_bytes = 0;
+                let mut last_bytes = 0;
+                for (i, line) in lines.iter().enumerate() {
+                    let now = shell.state.logical_clock_ms + i as i64;
+                    assert!(shell.state.store.append_paragraph(DOC, line, now).is_some());
+                    MERGE_WORK.set((0, 0));
+                    let started = ui::clock_now();
+                    shell.save_local_workspaces();
+                    let elapsed = started.elapsed();
+                    let (_, bytes) = MERGE_WORK.get();
+                    if i < SAMPLE {
+                        first += elapsed;
+                        first_bytes += bytes;
+                    } else if i >= EDITS - SAMPLE {
+                        last += elapsed;
+                        last_bytes += bytes;
+                    }
+                    let sessions = bound.sessions.borrow();
+                    let deferred = sessions[SHOWCASE_WORKSPACE_ID].deferred.borrow();
+                    let doc = deferred.iter().find(|doc| doc.doc_id == DOC).unwrap();
+                    assert!(doc.updates.len() <= 9, "edit {}", i + 1);
+                }
+                eprintln!(
+                    "Paused saves, first and last {SAMPLE}: {} and {} ms, {first_bytes} and {last_bytes} merge input bytes",
+                    first.as_millis(),
+                    last.as_millis()
+                );
+                // The final sample includes the carry through all nine levels.
+                assert!(first_bytes > 0 && last_bytes <= 5 * first_bytes);
+                assert!(shell.state.store.permanently_delete_doc("doc-legacy-draft"));
+                shell.save_local_workspaces();
+                assert_eq!(local.blob_attempts.get(), 1, "doc edits never retry media");
+                assert_eq!(frames(SHOWCASE_WORKSPACE_ID, DOC), stored_frames);
+                assert!(local.holds(SHOWCASE_WORKSPACE_ID, "doc-legacy-draft"));
+                {
+                    let sessions = bound.sessions.borrow();
+                    let deferred = sessions[SHOWCASE_WORKSPACE_ID].deferred.borrow();
+                    let ids: Vec<_> = deferred.iter().map(|doc| doc.doc_id.as_str()).collect();
+                    assert!(ids.contains(&DOC), "{ids:?}");
+                    for doc in deferred.iter() {
+                        assert_eq!(ids.iter().filter(|id| **id == doc.doc_id).count(), 1);
+                        assert!(doc.updates.len() <= 1, "`{}` is merged", doc.doc_id);
+                    }
+                }
+
+                shell.state.switch_workspace(1);
+                shell.save_local_workspaces();
+                let scratch = shell.state.create_new_doc(DocMode::Page);
+                shell.save_local_workspaces();
+                assert!(local.holds(SCRATCH, &scratch), "a healthy workspace saves");
+                assert_eq!(local.blob_attempts.get(), 1);
+
+                local.fail_blob.set(false);
+                bound.save();
+                assert_eq!(local.blob_attempts.get(), 2);
+                assert_eq!(local.load_blobs(SHOWCASE_WORKSPACE_ID)["image"], image);
+                assert_eq!(frames(SHOWCASE_WORKSPACE_ID, DOC), stored_frames + 1);
+                assert!(!local.holds(SHOWCASE_WORKSPACE_ID, "doc-legacy-draft"));
+                assert!(
+                    bound.sessions.borrow()[SHOWCASE_WORKSPACE_ID]
+                        .deferred
+                        .borrow()
+                        .is_empty()
+                );
+                shell
+            })
+        });
+        assert_eq!(Arc::strong_count(&image), 1, "submitted media is not held");
+
+        let (reopened, _) = open(&local);
+        let texts = body_texts(&reopened.store, DOC);
+        assert!(texts.ends_with(&lines));
+        assert!(reopened.store.get_doc("doc-legacy-draft").is_none());
+    }
+
+    #[test]
+    fn healthy_workspace_saves_one_batch_of_256_updates_without_merging() {
+        const DOC: &str = "doc-arch";
+        const EDITS: usize = 256;
+        let local = Rc::new(MemoryStore::default());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let (state, sessions) = open(&local);
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                let stored_frames = local.workspaces.borrow()[SHOWCASE_WORKSPACE_ID][DOC].len();
+                for i in 0..EDITS {
+                    let now = shell.state.logical_clock_ms + i as i64;
+                    assert!(
+                        shell
+                            .state
+                            .store
+                            .append_paragraph(DOC, &format!("Healthy line {i}"), now)
+                            .is_some()
+                    );
+                }
+                MERGE_WORK.set((0, 0));
+                let started = ui::clock_now();
+                shell.save_local_workspaces();
+                eprintln!(
+                    "Healthy save of {EDITS} edits: {} ms",
+                    started.elapsed().as_millis()
+                );
+                assert_eq!(MERGE_WORK.get(), (0, 0));
+                assert_eq!(
+                    local.workspaces.borrow()[SHOWCASE_WORKSPACE_ID][DOC].len(),
+                    stored_frames + EDITS
+                );
+                assert!(
+                    bound.sessions.borrow()[SHOWCASE_WORKSPACE_ID]
+                        .deferred
+                        .borrow()
+                        .is_empty()
+                );
+                shell
+            })
+        });
+    }
+
+    #[test]
+    fn deferred_doc_writes_merge_per_doc_and_keep_deletions_before_later_updates() {
+        use y_octo::{Doc, DocOptions};
+
+        let update = |client: u64, text: &str| {
+            let doc = Doc::with_options(DocOptions::from_identity(client, String::new()));
+            doc.get_or_create_text("content")
+                .unwrap()
+                .insert(0, text)
+                .unwrap();
+            doc.encode_update_v1().unwrap()
+        };
+        let (a1, a2, a3, b1) = (
+            update(1, "a1"),
+            update(2, "a2"),
+            update(3, "a3"),
+            update(4, "b1"),
+        );
+        let a12 = merge_frames(&[a1.clone(), a2.clone()]).unwrap();
+        let a123 = merge_frames(&[&a12, &a3]).unwrap();
+        let bad = vec![0xff, 0xff, 0xff, 0x80];
+        let write = |doc: &str, bytes: &Vec<u8>| PendingDocUpdate {
+            doc_id: doc.to_owned(),
+            update: bytes.clone(),
+        };
+        type Batch = (Vec<PendingDocUpdate>, Vec<&'static str>);
+        type Expected = (&'static str, bool, Vec<Vec<u8>>);
+        let cases: [(&str, Vec<Batch>, Vec<Expected>); 6] = [
+            (
+                "updates of one doc merge",
+                vec![
+                    (vec![write("a", &a1)], vec![]),
+                    (vec![write("a", &a2)], vec![]),
+                ],
+                vec![("a", false, vec![a12.clone()])],
+            ),
+            (
+                "flush merges chunks of different sizes",
+                vec![(
+                    vec![write("a", &a1), write("a", &a2), write("a", &a3)],
+                    vec![],
+                )],
+                vec![("a", false, vec![a123])],
+            ),
+            (
+                "a deletion drops earlier updates and stays before later ones",
+                vec![
+                    (vec![write("a", &a1), write("b", &b1)], vec![]),
+                    (vec![], vec!["a"]),
+                    (vec![write("a", &a2)], vec![]),
+                ],
+                vec![
+                    ("a", true, vec![a2.clone()]),
+                    ("b", false, vec![b1.clone()]),
+                ],
+            ),
+            (
+                "a deletion in the same save follows its updates",
+                vec![(vec![write("a", &a1)], vec!["a"])],
+                vec![("a", true, vec![])],
+            ),
+            (
+                "updates that do not merge stay in order",
+                vec![
+                    (vec![write("a", &bad)], vec![]),
+                    (vec![write("a", &a1)], vec![]),
+                ],
+                vec![("a", false, vec![bad.clone(), a1.clone()])],
+            ),
+            (
+                "a bad frame after a merged chunk stays before a later update",
+                vec![(
+                    vec![
+                        write("a", &a1),
+                        write("a", &a2),
+                        write("a", &bad),
+                        write("a", &a3),
+                    ],
+                    vec![],
+                )],
+                vec![("a", false, vec![a12, bad.clone(), a3.clone()])],
+            ),
+        ];
+        for (name, batches, expected) in cases {
+            let mut deferred = Vec::new();
+            for (updates, deleted) in batches {
+                defer_writes(
+                    &mut deferred,
+                    updates,
+                    deleted.into_iter().map(str::to_owned).collect(),
+                );
+            }
+            let actual: Vec<_> = deferred
+                .into_iter()
+                .map(|mut doc| {
+                    let updates: Vec<_> = DeferredDoc::drain_updates(&mut doc.updates).collect();
+                    (doc.doc_id, doc.delete, updates)
+                })
+                .collect();
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(id, delete, updates)| (id.to_owned(), delete, updates))
+                .collect();
+            assert_eq!(actual, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn local_store_without_workspace_root_fails_to_open() {
+        let stored = StoredWorkspaces::from([(
+            SHOWCASE_WORKSPACE_ID.to_owned(),
+            StoredDocs::from([("doc-arch".to_owned(), vec![vec![0, 0]])]),
+        )]);
+        let err = DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-01", NOW_MS)
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains(SHOWCASE_WORKSPACE_ID));
+    }
+
+    #[test]
+    fn deleting_default_workspace_persists_remaining_scratch_across_cold_reopen() {
+        use crate::editor_host::tests::open_test_shell;
+
+        let local = Rc::new(MemoryStore::default());
+        let (state, sessions) = open(&local);
+        let (platform, app, window, _) = open_test_shell(state, 1280, 800);
+        let bound = app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    assert_eq!(
+                        shell.state.store.active_workspace().id,
+                        SHOWCASE_WORKSPACE_ID
+                    );
+                    assert!(shell.delete_active_workspace(cx));
+                    assert_eq!(
+                        shell.state.store.active_workspace().id,
+                        SHOWCASE_WORKSPACE_IDS[1]
+                    );
+                    bound
+                })
+                .unwrap()
+        });
+        platform.run_until_parked();
+        bound.save();
+
+        let (reopened, _) = open(&local);
+        assert_eq!(reopened.store.workspaces.len(), 1);
+        assert_eq!(
+            reopened.store.active_workspace().id,
+            SHOWCASE_WORKSPACE_IDS[1]
+        );
+    }
+
+    #[test]
+    fn deleting_all_workspaces_persists_fallback_default_with_new_doc_across_cold_reopen() {
+        use crate::editor_host::tests::open_test_shell;
+        use blocksuite_playground_doc::read::BlockContent;
+
+        let local = Rc::new(MemoryStore::default());
+        let (state, sessions) = open(&local);
+        let (platform, app, window, _) = open_test_shell(state, 1280, 800);
+        let (bound, fallback_id, doc_id) = app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    assert!(shell.delete_active_workspace(cx));
+                    assert!(shell.delete_active_workspace(cx));
+                    let fallback_id = shell.state.store.active_workspace().id.clone();
+                    assert!(
+                        fallback_id.starts_with("ws-local-")
+                            && fallback_id != "ws-local-default"
+                            && fallback_id != SHOWCASE_WORKSPACE_IDS[1],
+                        "fallback ID must not reuse fixed ws-local-default: {fallback_id}"
+                    );
+                    let doc_id = shell.state.store.create_doc(
+                        "Fresh Fallback",
+                        affine_store::directory::DocMode::Page,
+                        None,
+                        NOW_MS + 100,
+                    );
+                    assert!(
+                        shell
+                            .state
+                            .store
+                            .append_paragraph(&doc_id, "Survives cold reopen", NOW_MS + 101)
+                            .is_some()
+                    );
+                    shell.flush_persistence();
+                    (bound, fallback_id, doc_id)
+                })
+                .unwrap()
+        });
+        platform.run_until_parked();
+        bound.save();
+
+        let (mut reopened, _) = open(&local);
+        assert_eq!(reopened.store.workspaces.len(), 1);
+        assert_eq!(reopened.store.active_workspace().id, fallback_id);
+        reopened
+            .store
+            .ensure_doc_hydrated(&doc_id)
+            .expect("hydrate fallback doc");
+        let entry = reopened
+            .store
+            .get_doc(&doc_id)
+            .expect("doc exists after reopen");
+        let texts: Vec<String> = entry
+            .snapshot
+            .root
+            .as_ref()
+            .into_iter()
+            .flat_map(|r| r.children.iter())
+            .filter(|n| n.is_page_visible_note())
+            .flat_map(|n| n.walk())
+            .filter_map(|node| match &node.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "Survives cold reopen"),
+            "unexpected reopened texts: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn deleting_workspace_with_blobs_clears_media_and_rebuild_backup_has_zero_stale_blobs() {
+        use crate::editor_host::tests::open_test_shell;
+
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let blob_dir = std::env::temp_dir().join(format!("affine-del-blobs-{nonce:x}"));
+        let local = Rc::new(MemoryStore {
+            blob_dir: Some(blob_dir.clone()),
+            ..MemoryStore::default()
+        });
+        let stale_bytes = Arc::new(vec![0x89, b'P', b'N', b'G', 9, 8, 7, 6]);
+        let seeded_blobs = BTreeMap::from([(
+            SHOWCASE_WORKSPACE_ID.to_owned(),
+            BTreeMap::from([("stale-attachment".to_owned(), stale_bytes.clone())]),
+        )]);
+        local
+            .put_blob(SHOWCASE_WORKSPACE_ID, "stale-attachment", &stale_bytes)
+            .expect("write initial disk blob");
+
+        let (state, sessions) = open(&local);
+        let (platform, app, window, _) = open_test_shell(state, 1280, 800);
+        let (bound, fallback_id, backup) = app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let bound = shell.bind_local_workspaces_with_blobs(
+                        sessions,
+                        local.clone(),
+                        seeded_blobs,
+                        NOW_MS,
+                        cx,
+                    );
+                    assert!(
+                        !shell
+                            .editor_host
+                            .workspace_blobs_snapshot(SHOWCASE_WORKSPACE_ID)
+                            .is_empty()
+                    );
+                    assert!(shell.delete_active_workspace(cx));
+                    assert!(shell.delete_active_workspace(cx));
+
+                    assert!(
+                        shell
+                            .editor_host
+                            .workspace_blobs_snapshot(SHOWCASE_WORKSPACE_ID)
+                            .is_empty(),
+                        "deleted workspace blobs must clear from editor_host memory"
+                    );
+                    assert!(
+                        local.load_blobs(SHOWCASE_WORKSPACE_ID).is_empty(),
+                        "deleted workspace blobs must clear from local store"
+                    );
+
+                    let fallback_id = shell.state.store.active_workspace().id.clone();
+                    assert_ne!(fallback_id, SHOWCASE_WORKSPACE_ID);
+                    assert_ne!(fallback_id, SHOWCASE_WORKSPACE_IDS[1]);
+                    assert_ne!(fallback_id, "ws-local-default");
+
+                    let backup = shell
+                        .export_active_workspace_backup(cx)
+                        .expect("export rebuilt workspace backup");
+                    (bound, fallback_id, backup)
+                })
+                .unwrap()
+        });
+        platform.run_until_parked();
+        bound.save();
+
+        let backup_path = std::env::temp_dir().join(format!("affine-rebuilt-{nonce:x}.affine"));
+        std::fs::write(&backup_path, &backup.bytes).expect("write backup");
+        let (reopened, _) =
+            crate::sqlite_loader::open_sqlite_workspace(backup_path.clone()).expect("open backup");
+        assert_eq!(reopened.active_workspace().id, fallback_id);
+        let reopened_blobs = reopened
+            .sqlite_backing
+            .as_ref()
+            .expect("sqlite backing")
+            .load_all_blobs()
+            .expect("load backup blobs");
+        assert!(
+            reopened_blobs.is_empty(),
+            "rebuilt workspace backup must contain zero stale blobs, got: {reopened_blobs:?}"
+        );
+
+        let _ = std::fs::remove_file(&backup_path);
+        let _ = std::fs::remove_dir_all(&blob_dir);
+    }
+}

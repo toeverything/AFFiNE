@@ -1,0 +1,1489 @@
+//! Desktop settings navigation and its responsive modal.
+
+mod controls;
+mod font_size;
+pub(crate) mod i18n;
+mod language;
+mod pages;
+mod properties_page;
+mod property_row;
+mod storage_page;
+mod template_picker;
+mod text_input;
+mod workspace_pages;
+
+use affine_store::directory::DocMode;
+use ui::{
+    App, ClickEvent, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
+};
+use ui_tokens::FONT_SANS;
+
+pub(crate) use controls::page_width_picker;
+use controls::{FocusStops, ScrollRegion, button, focus_stop, navigation, scroll_area};
+use pages::Page;
+
+use crate::{
+    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette,
+    doc_store::DesktopDocStore,
+    draft_store::{ComposerDraftStore, DesktopDraftBackend},
+    rgba_to_hsla,
+    state::ThemePreference,
+    workbench::{DesktopShellView, backdrop},
+};
+
+const SIDEBAR_WIDTH: f32 = 216.0;
+const MODAL_ID: &str = "desktop.settings.modal";
+
+pub(crate) fn new_doc_default_mode(state: &crate::DesktopAppState) -> DocMode {
+    state.default_doc_mode
+}
+
+pub(super) struct SettingsModal {
+    pub(super) shell: Entity<DesktopShellView>,
+    focus: FocusHandle,
+    pub(super) palette: DesktopPalette,
+    pub(super) pref: ThemePreference,
+}
+
+pub(crate) fn render_settings_modal(
+    pref: ThemePreference,
+    _store: &DesktopDocStore,
+    _draft_store: &ComposerDraftStore<DesktopDraftBackend>,
+    focus: &FocusHandle,
+    _size: (f32, f32),
+    palette: DesktopPalette,
+    cx: &mut Context<DesktopShellView>,
+) -> impl IntoElement + use<> {
+    ui::ViewElement::new(SettingsModal {
+        shell: cx.entity(),
+        focus: focus.clone(),
+        palette,
+        pref,
+    })
+}
+
+fn dismiss(
+    shell: WeakEntity<DesktopShellView>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |_, window, app| {
+        let _ = shell.update(app, |view, cx| view.dismiss_modal(window, cx));
+    }
+}
+
+impl RenderOnce for SettingsModal {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        let compact = vw < 720.0;
+        let width = (vw - if compact { 32.0 } else { 48.0 }).clamp(0.0, 920.0);
+        let height = (vh - if compact { 32.0 } else { 64.0 }).clamp(0.0, 680.0);
+        let selection =
+            window.use_keyed_state("desktop.settings.selection", app, |_, _| Page::Appearance);
+        let page = *selection.read(app);
+        let state = self.shell.read(app).state();
+        let mode = state.theme;
+        let t = i18n::strings_for(&state.display_language);
+        let palette = self.palette;
+        let shell = self.shell.downgrade();
+        let theme = crate::theme_tokens_for(mode);
+        let mut stops = FocusStops::default();
+        let nav_scroll = (!compact)
+            .then(|| ScrollRegion::use_state("desktop.settings.navigation.state", window, app));
+        stops.set_scroll(nav_scroll.clone());
+        let nav = navigation(
+            page,
+            &selection,
+            (palette, mode),
+            t,
+            nav_scroll.as_ref(),
+            &mut stops,
+            window,
+            app,
+        );
+        let page_scroll = ScrollRegion::use_state(page.id(), window, app);
+        stops.set_scroll(Some(page_scroll.clone()));
+        let body = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w_full()
+            .flex_shrink(0.0)
+            .p(px(if compact { 16.0 } else { 24.0 }))
+            .pt(px(if compact { 20.0 } else { 40.0 }))
+            .child(self.render_page(page, width < 800.0, &mut stops, window, app));
+        let pane = scroll_area("desktop.settings.scroll", &page_scroll, body)
+            .flex_1()
+            .min_w_0();
+        stops.set_scroll(None);
+        let close_focus = focus_stop("desktop.settings.close", &mut stops, window, app).handle;
+        let close_down = close_focus.clone();
+        let close_key_shell = shell.clone();
+        let delete_prompt = workspace_pages::DeleteWorkspacePrompt::keyed(window, app);
+        let lang_menu = language::menu_state(window, app);
+        let tpl_menu = template_picker::menu_state(window, app);
+        let tab_delete_prompt = delete_prompt.clone();
+        let key_delete_prompt = delete_prompt.clone();
+        let key_lang_menu = lang_menu.clone();
+        let key_tpl_menu = tpl_menu.clone();
+        let esc_shell = shell.clone();
+        let delete_overlay = workspace_pages::render_delete_confirm_overlay(
+            &delete_prompt,
+            &self.shell,
+            palette,
+            mode,
+            window,
+            app,
+        );
+        let modal = div()
+            .id(MODAL_ID)
+            .snapshot(MODAL_ID, Some("desktop.shell.root"))
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .track_focus(&self.focus)
+            .capture_key_down(move |event, window, app| {
+                let m = &event.keystroke.modifiers;
+                if event.keystroke.key == "tab"
+                    && !m.control
+                    && !m.alt
+                    && !m.platform
+                    && !tab_delete_prompt.read(app).open
+                    && stops.step(m.shift, window, app)
+                {
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
+            .on_key_down(move |event, window, app| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    if key_delete_prompt.read(app).open {
+                        workspace_pages::DeleteWorkspacePrompt::close(
+                            &key_delete_prompt,
+                            window,
+                            app,
+                        );
+                    } else if !template_picker::close_if_open(&key_tpl_menu, app)
+                        && !language::close_if_open(&key_lang_menu, app)
+                    {
+                        let _ = esc_shell.update(app, |view, cx| view.dismiss_modal(window, cx));
+                    }
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
+            .occlude()
+            .overflow_hidden()
+            .rounded(px(12.0))
+            .bg(rgba_to_hsla(theme.background_overlay_panel))
+            .border_1()
+            .border_color(palette.border)
+            .shadow(crate::theme_shadow(mode, "--affine-popover-shadow"))
+            .font_family(FONT_SANS)
+            .text_color(palette.text_primary)
+            .flex();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(backdrop(
+                "desktop.settings.backdrop",
+                DesktopPalette {
+                    scrim: rgba_to_hsla(theme.background_modal),
+                    ..palette
+                },
+                dismiss(shell.clone()),
+            ))
+            .child(
+                (if compact {
+                    modal.flex_col()
+                } else {
+                    modal.flex_row()
+                })
+                .child(nav)
+                .child(pane)
+                .children(delete_overlay)
+                .child(
+                    button("desktop.settings.close")
+                        .track_focus(&close_focus)
+                        .snapshot_focused(close_focus.is_focused(window))
+                        .border_1()
+                        .border_color(ui::transparent_black())
+                        .focus_visible(move |style| style.border_color(palette.accent))
+                        .hover(move |style| style.bg(palette.hover_overlay))
+                        .absolute()
+                        .top(px(12.0))
+                        .right(px(12.0))
+                        .size(px(28.0))
+                        .justify_center()
+                        .on_mouse_down(ui::MouseButton::Left, move |_, window, app| {
+                            window.focus(&close_down, app);
+                        })
+                        .on_click(dismiss(shell))
+                        .on_key_down(move |event, window, app| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                && !event.keystroke.modifiers.modified()
+                            {
+                                let _ = close_key_shell
+                                    .update(app, |view, cx| view.dismiss_modal(window, cx));
+                                window.prevent_default();
+                                app.stop_propagation();
+                            }
+                        })
+                        .child(
+                            svg()
+                                .data(CLOSE_ICON_SVG)
+                                .size(px(20.0))
+                                .text_color(palette.text_primary),
+                        ),
+                ),
+            )
+    }
+}
+
+/// What saves the changes of the active workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceStorage {
+    /// A read-only SQLite backup file. It saves nothing.
+    Backup,
+    /// A connected session that syncs with its server.
+    Server,
+    /// A session writer of a store on this device, such as the IndexedDB store of Web Desktop.
+    Device,
+    /// No session writer. Changes stay in memory.
+    Memory,
+}
+
+impl WorkspaceStorage {
+    pub(crate) fn of(shell: &DesktopShellView) -> Self {
+        let store = &shell.state().store;
+        if store.is_readonly_sqlite() {
+            Self::Backup
+        } else if syncs_active_workspace(shell) {
+            Self::Server
+        } else if store.saves_active_workspace() {
+            Self::Device
+        } else {
+            Self::Memory
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn syncs_active_workspace(shell: &DesktopShellView) -> bool {
+    shell.syncs_active_workspace()
+}
+
+#[cfg(target_family = "wasm")]
+fn syncs_active_workspace(_shell: &DesktopShellView) -> bool {
+    false
+}
+
+pub(crate) struct WorkspaceSummary {
+    pub(crate) name: String,
+    pub(crate) sync: &'static str,
+    /// The storage row of the web `Storage` page: what holds the workspace, and what that means.
+    pub(crate) storage: (String, &'static str),
+}
+
+impl WorkspaceSummary {
+    pub(crate) fn of(shell: &DesktopShellView) -> Self {
+        let state = shell.state();
+        let workspace = state.store.active_workspace();
+        let t = i18n::strings_for(&state.display_language);
+        Self::new_with_strings(&workspace.name, WorkspaceStorage::of(shell), t)
+    }
+
+    #[cfg(test)]
+    fn new(name: &str, storage: WorkspaceStorage) -> Self {
+        Self::new_with_strings(name, storage, i18n::strings_for("en"))
+    }
+
+    fn new_with_strings(name: &str, storage: WorkspaceStorage, t: &i18n::SettingsStrings) -> Self {
+        let (sync, storage, detail) = match storage {
+            WorkspaceStorage::Backup => (
+                t.sync_readonly,
+                "Read-only SQLite backup".to_owned(),
+                "This workspace opens from a backup file. Changes are not saved to it.",
+            ),
+            // The session has a server, but the shell does not know if a sync completed.
+            WorkspaceStorage::Server => (
+                t.sync_server,
+                format!("{name} is configured for server sync"),
+                "Local changes are saved on this device and sync with the configured server when connected.",
+            ),
+            WorkspaceStorage::Device => (
+                t.sync_local,
+                format!("{name} is saved on this device"),
+                "Changes are saved on this device only. They do not sync to AFFiNE Cloud.",
+            ),
+            WorkspaceStorage::Memory => (
+                t.sync_memory,
+                format!("{name} is an in-memory session"),
+                "This session is not connected to storage. When it ends, your changes are lost.",
+            ),
+        };
+        Self {
+            name: name.to_owned(),
+            sync,
+            storage: (storage, detail),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use ui::{
+        AppContext, Application, ApplicationHandle, Bounds, Context, HeadlessPlatform,
+        HeadlessWindow, Pixels, Point, Window, WindowBounds, WindowHandle, WindowOptions, point,
+        px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{DesktopAppState, DesktopModal, DesktopRoute, register_desktop_fonts};
+
+    use super::*;
+
+    struct Session {
+        app: ApplicationHandle,
+        window: HeadlessWindow,
+        handle: WindowHandle<DesktopShellView>,
+    }
+
+    impl Session {
+        fn new(width: u32, height: u32, theme: ThemeMode) -> Self {
+            let platform = HeadlessPlatform::new(width, height, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let handle = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(width as f32), px(height as f32)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| {
+                            let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+                            state.navigate_active_pane(DesktopRoute::Trash);
+                            state.open_settings();
+                            DesktopShellView::new(state, cx)
+                        })
+                    },
+                )
+                .expect("desktop window")
+            });
+            let window = platform
+                .windows()
+                .into_iter()
+                .next()
+                .expect("headless window");
+            window.request_frame();
+            Self {
+                app,
+                window,
+                handle,
+            }
+        }
+
+        fn shell<T>(
+            &self,
+            f: impl FnOnce(&mut DesktopShellView, &mut Window, &mut Context<DesktopShellView>) -> T,
+        ) -> T {
+            self.app
+                .update(|cx| self.handle.update(cx, f).expect("desktop view"))
+        }
+
+        fn bounds(&self, id: &str) -> Bounds<Pixels> {
+            self.shell(|_, window, _| {
+                let bounds = window.frame_snapshot().elements[id].bounds;
+                Bounds::new(
+                    point(px(bounds.x), px(bounds.y)),
+                    size(px(bounds.width), px(bounds.height)),
+                )
+            })
+        }
+
+        fn click(&self, id: &str) {
+            self.click_point(self.bounds(id).center());
+        }
+
+        fn click_point(&self, at: Point<Pixels>) {
+            self.window.simulate_click(at);
+            self.window.request_frame();
+        }
+
+        fn press_key(&self, name: &'static str) -> bool {
+            let consumed = self.app.update(|cx| {
+                ui::AnyWindowHandle::from(self.handle)
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(ui::Keystroke::parse(name).unwrap(), cx)
+                    })
+                    .unwrap()
+            });
+            self.window.request_frame();
+            consumed
+        }
+
+        fn capture(&self, path: &Path) {
+            self.shell(|_, window, _| {
+                window
+                    .render_to_image()
+                    .expect("offscreen render")
+                    .save(path)
+                    .expect("saving frame");
+            });
+        }
+    }
+
+    #[test]
+    fn settings_layout_navigation_theme_and_dismissal() {
+        let evidence = std::env::var_os("AFFINE_SETTINGS_EVIDENCE").map(std::path::PathBuf::from);
+        if let Some(dir) = &evidence {
+            std::fs::create_dir_all(dir).expect("settings evidence folder");
+        }
+        for (width, height, panel_width, panel_height) in [
+            (1280, 800, 920.0, 680.0),
+            (720, 560, 672.0, 496.0),
+            (390, 844, 358.0, 680.0),
+            (320, 640, 288.0, 608.0),
+        ] {
+            for (name, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+                let app = Session::new(width, height, theme);
+                let panel = app.bounds(MODAL_ID);
+                assert_eq!(panel.size, size(px(panel_width), px(panel_height)));
+                assert_eq!(
+                    panel.center(),
+                    point(px(width as f32 / 2.0), px(height as f32 / 2.0))
+                );
+                if width >= 720 {
+                    assert_eq!(
+                        app.bounds("desktop.settings.navigation").size.width,
+                        px(SIDEBAR_WIDTH)
+                    );
+                }
+                for page in Page::ALL {
+                    let tab = app.bounds(page.id());
+                    assert!(tab.left() >= panel.left() && tab.right() <= panel.right());
+                    assert!(tab.top() >= panel.top() && tab.bottom() <= panel.bottom());
+                    app.click(page.id());
+                    if let Some(dir) = &evidence
+                        && width != 720
+                    {
+                        app.capture(&dir.join(format!(
+                            "after-{width}x{height}-{name}-{}.png",
+                            page.labels().0.to_lowercase()
+                        )));
+                    }
+                }
+                app.click(Page::Editor.id());
+                app.shell(|view, _, _| {
+                    assert_eq!(new_doc_default_mode(view.state()), DocMode::Page)
+                });
+                for (id, mode) in [
+                    ("desktop.settings.mode.edgeless", DocMode::Edgeless),
+                    ("desktop.settings.mode.page", DocMode::Page),
+                    ("desktop.settings.mode.edgeless", DocMode::Edgeless),
+                ] {
+                    app.click(id);
+                    app.shell(|view, _, _| assert_eq!(new_doc_default_mode(view.state()), mode));
+                }
+                if let Some(dir) = &evidence
+                    && width != 720
+                {
+                    app.capture(
+                        &dir.join(format!("after-{width}x{height}-{name}-editor-edgeless.png")),
+                    );
+                }
+                app.click(Page::Appearance.id());
+                let picks = [
+                    (
+                        "desktop.settings.theme.dark",
+                        ThemePreference::Dark,
+                        ThemeMode::Dark,
+                    ),
+                    (
+                        "desktop.settings.theme.light",
+                        ThemePreference::Light,
+                        ThemeMode::Light,
+                    ),
+                ];
+                for (id, pref, mode) in picks {
+                    app.click(id);
+                    app.shell(|view, _, _| {
+                        assert_eq!(view.state.theme_preference, pref);
+                        assert_eq!(view.state.theme, mode);
+                        assert_eq!(view.state.modal, Some(DesktopModal::Settings));
+                    });
+                }
+                app.click("desktop.settings.theme.system");
+                app.shell(|view, _, _| {
+                    assert_eq!(view.state.theme_preference, ThemePreference::System);
+                });
+                app.click_point(point(panel.right() - px(4.0), panel.center().y));
+                app.shell(|view, _, _| assert_eq!(view.state.modal, Some(DesktopModal::Settings)));
+                app.click("desktop.settings.close");
+                app.shell(|view, window, cx| {
+                    assert_eq!(view.state.modal, None);
+                    assert_eq!(new_doc_default_mode(view.state()), DocMode::Edgeless);
+                    view.open_settings(window, cx);
+                });
+                app.window.request_frame();
+                app.click_point(point(px(4.0), px(4.0)));
+                app.shell(|view, _, _| assert_eq!(view.state.modal, None));
+            }
+        }
+    }
+
+    #[test]
+    fn editor_page_width_prefers_document_overrides_in_single_and_split_views() {
+        use crate::doc_store::PageWidth;
+
+        let app = Session::new(1280, 800, ThemeMode::Light);
+        const DOC: &str = "doc-arch";
+        app.shell(|shell, _, cx| {
+            shell
+                .state
+                .navigate_active_pane(DesktopRoute::Doc(DOC.into()));
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.click(Page::Editor.id());
+        let widths = |wide| {
+            app.shell(|shell, _, cx| {
+                shell
+                    .state
+                    .split
+                    .panes
+                    .iter()
+                    .map(|pane| {
+                        let editor = shell
+                            .editor_host()
+                            .pane_entity(pane.id)
+                            .expect("pane editor");
+                        let editor = editor.read(cx);
+                        assert_eq!(editor.is_current_page_full_width(), wide);
+                        editor.flow_layout().expect("page layout").width
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let standard = widths(false)[0];
+        app.click("desktop.settings.page_width.full");
+        assert!(widths(true)[0] > standard);
+        app.click("desktop.settings.close");
+
+        app.shell(|shell, window, cx| {
+            shell.run_search_command(
+                crate::QuickCommandId::SetPageWidth(PageWidth::Standard),
+                window,
+                cx,
+            );
+        });
+        app.window.request_frame();
+        assert_eq!(widths(false), [standard]);
+        app.click("desktop.topbar.more");
+        app.click("desktop.header.menu.split");
+        assert_eq!(widths(false).len(), 2);
+
+        app.click("desktop.pane.1.topbar.more");
+        app.click("desktop.header.menu.doc_info");
+        app.click("desktop.header.info.page_width.full");
+        assert_eq!(widths(true).len(), 2);
+        app.click("desktop.header.dialog.close");
+
+        app.shell(|shell, _, cx| {
+            shell.state.inspector_tab = Some(crate::DocInspectorTab::Info);
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.click("desktop.inspector.page_width.standard");
+        assert_eq!(widths(false).len(), 2);
+
+        app.shell(|shell, _, cx| {
+            shell.state.open_settings();
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.click(Page::Editor.id());
+        for (button, default) in [("standard", false), ("full", true)] {
+            app.click(&format!("desktop.settings.page_width.{button}"));
+            app.shell(|shell, _, _| {
+                assert_eq!(shell.state.full_width_layout(), default);
+                assert_eq!(
+                    shell.state.store.get_doc(DOC).unwrap().meta.page_width,
+                    Some(PageWidth::Standard)
+                );
+            });
+            assert_eq!(widths(false).len(), 2);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn changing_theme_in_another_tab_preserves_saved_default_page_width() {
+        use crate::{ThemePreference, quick_search::QuickCommandId, wasm_entry::TEST_PAGE_WIDTH};
+
+        let tab_a = Session::new(1280, 800, ThemeMode::Light);
+        let tab_b = Session::new(1280, 800, ThemeMode::Light);
+        for tab in [&tab_a, &tab_b] {
+            tab.shell(|shell, _, _| assert!(!shell.state.full_width_layout()));
+        }
+        tab_a.click(Page::Editor.id());
+        tab_a.click("desktop.settings.page_width.full");
+        let stored_width = || TEST_PAGE_WIDTH.with_borrow(Clone::clone);
+        assert_eq!(stored_width().as_deref(), Some("true"));
+
+        tab_b.shell(|shell, window, cx| {
+            shell.run_search_command(QuickCommandId::ColorMode(ThemePreference::Dark), window, cx);
+            assert_eq!(shell.state.theme, ThemeMode::Dark);
+            assert!(!shell.state.full_width_layout());
+        });
+        assert_eq!(stored_width().as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn header_menu_actions_and_visibility_follow_document_and_view_mode() {
+        use crate::{DocInspectorTab, split_view::DocViewMode};
+
+        use ui::PlatformWindow as _;
+
+        let app = Session::new(1280, 800, ThemeMode::Dark);
+        let show = |route| {
+            app.shell(|shell, _, cx| {
+                shell.state.close_modal();
+                shell.state.navigate_active_pane(route);
+                cx.notify();
+            });
+            app.window.request_frame();
+            app.click("desktop.topbar.more");
+        };
+        let has = |id: &str| {
+            app.shell(|_, window, _| {
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key(&format!("desktop.header.menu.{id}"))
+            })
+        };
+        let label = |id: &str| {
+            app.shell(|_, window, _| {
+                window.frame_snapshot().elements[&format!("desktop.header.menu.{id}")]
+                    .text
+                    .clone()
+            })
+        };
+        const DOC: &str = "doc-arch";
+        show(DesktopRoute::Doc(DOC.into()));
+        for id in ["rename", "duplicate", "new_tab", "toc"] {
+            assert!(has(id), "{id}");
+        }
+        for id in ["full_width", "peek", "frames"] {
+            assert!(!has(id), "{id}");
+        }
+        app.click("desktop.header.menu.rename");
+        let mut window = app.window.clone();
+        let mut input = window.take_input_handler().expect("focused title editor");
+        input.replace_text_in_range(None, "New title");
+        window.set_input_handler(input);
+        app.app.update(|cx| {
+            ui::AnyWindowHandle::from(app.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(ui::Keystroke::parse("enter").unwrap(), cx);
+                })
+                .expect("desktop window");
+        });
+        app.window.request_frame();
+        app.shell(|shell, _, _| {
+            assert_eq!(
+                shell.state.store.get_doc(DOC).unwrap().meta.title,
+                "New title"
+            );
+        });
+
+        app.click("desktop.topbar.more");
+        assert_eq!(label("switch_mode").as_deref(), Some("Convert to Edgeless"));
+        app.click("desktop.header.menu.switch_mode");
+        app.shell(|shell, _, _| {
+            assert_eq!(
+                shell.state.store.get_doc(DOC).unwrap().meta.default_mode,
+                DocMode::Edgeless
+            );
+            assert_eq!(
+                shell.state.split.active().active_mode(),
+                DocViewMode::Edgeless
+            );
+        });
+        app.click("desktop.topbar.more");
+        app.click("desktop.header.menu.frames");
+        app.shell(|shell, _, _| {
+            assert_eq!(shell.state.inspector_tab, Some(DocInspectorTab::Frame));
+        });
+        app.click("desktop.topbar.more");
+        assert!(!has("full_width"));
+        assert!(!has("toc"));
+        assert_eq!(label("switch_mode").as_deref(), Some("Convert to Page"));
+        app.click("desktop.header.menu.switch_mode");
+        app.click("desktop.topbar.more");
+        app.click("desktop.header.menu.toc");
+        app.shell(|shell, _, _| {
+            assert_eq!(shell.state.inspector_tab, Some(DocInspectorTab::Outline));
+            assert_eq!(shell.state.split.active().active_mode(), DocViewMode::Page);
+        });
+
+        let original_tab = app.shell(|shell, _, _| shell.state.split.active().active_tab().id);
+        app.click("desktop.topbar.more");
+        app.click("desktop.header.menu.new_tab");
+        app.shell(|shell, _, _| {
+            assert_ne!(shell.state.split.active().active_tab().id, original_tab);
+            assert_eq!(
+                shell.state.split.active().active_route().doc_id(),
+                Some(DOC)
+            );
+        });
+
+        let journal = app.shell(|shell, _, _| shell.state.store.journal_docs()[0].id.clone());
+        show(DesktopRoute::Doc(journal));
+        for id in ["rename", "duplicate"] {
+            assert!(!has(id), "{id}");
+        }
+        for id in ["switch_mode", "toc"] {
+            assert!(has(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn settings_scrolls_content_without_moving_navigation() {
+        let app = Session::new(390, 460, ThemeMode::Light);
+        app.click(Page::Shortcuts.id());
+        let tab = app.bounds(Page::Shortcuts.id());
+        let title_id = Page::Shortcuts.title_id();
+        let before = app.bounds(&title_id).top();
+        let position = app.bounds("desktop.settings.scroll").center();
+        app.window
+            .dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: ui::Modifiers::default(),
+            }));
+        app.window
+            .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                position,
+                delta: ui::ScrollDelta::Pixels(point(px(0.0), px(-90.0))),
+                modifiers: ui::Modifiers::default(),
+                touch_phase: ui::TouchPhase::Moved,
+                source: ui::ScrollSource::Pointer,
+            }));
+        app.window.request_frame();
+        app.shell(|_, window, _| {
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .get(&title_id)
+                    .is_none_or(|heading| px(heading.bounds.y) < before)
+            );
+        });
+        assert_eq!(app.bounds(Page::Shortcuts.id()), tab);
+        app.click(Page::Appearance.id());
+        app.click(Page::Shortcuts.id());
+        assert_eq!(app.bounds(&title_id).top(), before);
+    }
+
+    #[test]
+    fn settings_alignment_pages_and_appearance_controls() {
+        assert_eq!(Page::ALL.len(), 7);
+        assert!(
+            Page::ALL
+                .iter()
+                .all(|page| page.labels().0 != "Language"
+                    && page.id() != "desktop.settings.language")
+        );
+        assert_eq!(
+            Page::GENERAL,
+            [Page::Appearance, Page::Editor, Page::Shortcuts]
+        );
+
+        let app = Session::new(1440, 900, ThemeMode::Light);
+        let panel = app.bounds(MODAL_ID);
+        app.shell(|_, window, _| {
+            let snap = window.frame_snapshot();
+            let settings_violations: Vec<_> = ui::audit_frame_snapshot(snap)
+                .into_iter()
+                .filter(|v| v.element_id.starts_with("desktop.settings."))
+                .collect();
+            assert_eq!(settings_violations, Vec::new());
+            for absent in [
+                "desktop.settings.language",
+                "desktop.settings.sidebar.show",
+                "desktop.settings.sidebar.hide",
+            ] {
+                assert!(
+                    !snap.elements.contains_key(absent),
+                    "unexpected settings element: {absent}"
+                );
+            }
+        });
+        let light = app.bounds("desktop.settings.theme.light");
+        let system = app.bounds("desktop.settings.theme.system");
+        let language = app.bounds("desktop.settings.appearance.language");
+        assert!(language.left() >= panel.left() && language.right() <= panel.right());
+        assert!(language.top() > light.bottom());
+        assert_eq!(language.size.width, px(250.0));
+        assert!((language.right() - (system.right() + px(2.0))).abs() <= px(0.5));
+
+        app.click(Page::Storage.id());
+        app.shell(|_, window, _| {
+            let snap = window.frame_snapshot();
+            let settings_violations: Vec<_> = ui::audit_frame_snapshot(snap)
+                .into_iter()
+                .filter(|v| v.element_id.starts_with("desktop.settings."))
+                .collect();
+            assert_eq!(settings_violations, Vec::new());
+            assert!(snap.elements.contains_key(&Page::Storage.title_id()));
+        });
+    }
+
+    #[test]
+    fn about_shows_only_the_app_and_editor_versions() {
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let app = Session::new(1280, 800, theme);
+            app.click(Page::About.id());
+            app.shell(|_, window, _| {
+                let mut rows: Vec<_> = window
+                    .frame_snapshot()
+                    .elements
+                    .iter()
+                    .filter(|(id, _)| id.starts_with("desktop.settings.about.version."))
+                    .map(|(_, row)| (row.bounds.y, row.text.as_deref()))
+                    .collect();
+                rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let texts: Vec<_> = rows.into_iter().map(|(_, text)| text).collect();
+                assert_eq!(
+                    texts,
+                    [Some("AFFiNE\n0.27.5"), Some("Editor version\n0.27.5")]
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn workspace_summary_reports_what_saves_the_workspace() {
+        use WorkspaceStorage::{Backup, Device, Memory, Server};
+        for (storage, sync, row, detail) in [
+            (
+                Backup,
+                "Read-only",
+                "Read-only SQLite backup",
+                "This workspace opens from a backup file. Changes are not saved to it.",
+            ),
+            (
+                Server,
+                "Server sync configured",
+                "Docs is configured for server sync",
+                "Local changes are saved on this device and sync with the configured server when connected.",
+            ),
+            (
+                Device,
+                "Local",
+                "Docs is saved on this device",
+                "Changes are saved on this device only. They do not sync to AFFiNE Cloud.",
+            ),
+            (
+                Memory,
+                "In memory only",
+                "Docs is an in-memory session",
+                "This session is not connected to storage. When it ends, your changes are lost.",
+            ),
+        ] {
+            let summary = WorkspaceSummary::new("Docs", storage);
+            assert_eq!(summary.sync, sync, "{storage:?}");
+            assert_eq!(summary.storage, (row.to_owned(), detail));
+        }
+    }
+
+    #[test]
+    fn template_picker_end_reveals_and_selects_the_last_registered_template() {
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        let last = session.shell(|view, _, cx| {
+            let store = &mut view.state.store;
+            let mut last = String::new();
+            for index in 0..1_000 {
+                last = store.create_doc(
+                    format!("Template {:04}", 999 - index),
+                    affine_store::directory::DocMode::Page,
+                    None,
+                    1_900_000_000_000 + index,
+                );
+                assert!(store.set_doc_is_template(&last, true));
+            }
+            cx.notify();
+            last
+        });
+        session.window.request_frame();
+        session.click(Page::Preference.id());
+        session.click("desktop.settings.preference.journal_template");
+        let assert_last_selected = || {
+            session.shell(|view, _, _| {
+                assert_eq!(
+                    view.state
+                        .store
+                        .template_settings()
+                        .journal_template_id
+                        .as_deref(),
+                    Some(last.as_str())
+                );
+            });
+        };
+        session.press_key("end");
+        session.press_key("enter");
+        assert_last_selected();
+
+        session.click("desktop.settings.preference.journal_template");
+        session.press_key("up");
+        session.press_key("enter");
+        session.shell(|view, _, _| {
+            assert!(
+                view.state
+                    .store
+                    .template_settings()
+                    .journal_template_id
+                    .is_none()
+            );
+        });
+
+        session.click("desktop.settings.preference.journal_template");
+        session.press_key("end");
+        let menu = session.bounds("settings-tpl-journal-scroll");
+        session.click_point(point(
+            menu.center().x,
+            menu.origin.y + menu.size.height - px(14.0),
+        ));
+        assert_last_selected();
+    }
+
+    #[test]
+    fn empty_template_picker_shows_and_selects_none_after_arrow_navigation() {
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        session.click(Page::Preference.id());
+        for arrow in ["up", "down"] {
+            session.shell(|view, _, cx| {
+                let store = &mut view.state.store;
+                let mut settings = store.template_settings();
+                settings.journal_template_id = Some("doc-sync".to_owned());
+                assert!(store.set_template_settings(settings));
+                cx.notify();
+            });
+            session.window.request_frame();
+            session.click("desktop.settings.preference.journal_template");
+
+            let assert_rows_fit = || {
+                let viewport = session.bounds("settings-tpl-journal-scroll");
+                let menu_id = "desktop.settings.preference.journal_template.menu";
+                let menu = session.bounds(menu_id);
+                let hint = session.bounds(&format!("{menu_id}.empty"));
+                let none = session.bounds(&format!("{menu_id}.remove"));
+                assert_eq!(menu.size.width, px(210.0));
+                assert!(hint.size.height > px(28.0));
+                assert!(hint.origin.y >= viewport.origin.y);
+                assert!(
+                    none.origin.y + none.size.height <= viewport.origin.y + viewport.size.height
+                );
+            };
+            assert_rows_fit();
+            assert!(session.press_key(arrow));
+            assert_rows_fit();
+            assert!(session.press_key("enter"));
+            session.shell(|view, _, _| {
+                assert!(
+                    view.state
+                        .store
+                        .template_settings()
+                        .journal_template_id
+                        .is_none()
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn workspace_preference_properties_backup_and_language_ui_roundtrip() {
+        let evidence = std::env::var_os("AFFINE_SETTINGS_EVIDENCE").map(std::path::PathBuf::from);
+        if let Some(dir) = &evidence {
+            std::fs::create_dir_all(dir).expect("evidence folder");
+        }
+
+        for (theme_name, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let app = Session::new(1280, 800, theme);
+
+            app.click(Page::Preference.id());
+            app.shell(|view, window, cx| {
+                if let Some(first_doc) = view.state.store.workspace_doc_ids().into_iter().next() {
+                    view.state.store.set_doc_is_template(&first_doc, true);
+                    view.state
+                        .navigate_active_pane(DesktopRoute::Doc(first_doc));
+                    cx.notify();
+                }
+                let snap = window.frame_snapshot();
+                assert!(
+                    snap.elements
+                        .contains_key("desktop.settings.preference.workspace_name")
+                );
+                assert!(
+                    snap.elements
+                        .contains_key("desktop.settings.preference.journal_template")
+                );
+                assert!(
+                    snap.elements
+                        .contains_key("desktop.settings.preference.page_template_toggle")
+                );
+                assert!(
+                    snap.elements
+                        .contains_key("desktop.settings.preference.delete_workspace")
+                );
+            });
+            app.click("desktop.settings.preference.page_template_toggle");
+            if let Some(dir) = &evidence {
+                app.capture(&dir.join(format!("preference-{theme_name}.png")));
+            }
+
+            app.click(Page::Properties.id());
+            app.shell(|view, _, cx| {
+                view.state
+                    .store
+                    .create_workspace_custom_property("Priority", "text");
+                view.state
+                    .store
+                    .create_workspace_custom_property("Estimate", "number");
+                cx.notify();
+            });
+            app.window.request_frame();
+            app.shell(|_, window, _| {
+                let snap = window.frame_snapshot();
+                assert!(
+                    snap.elements
+                        .contains_key("desktop.settings.properties.add")
+                );
+                let violations: Vec<_> = ui::audit_frame_snapshot(snap)
+                    .into_iter()
+                    .filter(|v| v.element_id.starts_with("desktop.settings."))
+                    .collect();
+                assert_eq!(violations, Vec::new());
+            });
+            if let Some(dir) = &evidence {
+                app.capture(&dir.join(format!("properties-{theme_name}.png")));
+            }
+
+            app.click(Page::Storage.id());
+            app.click("desktop.settings.storage.export");
+            let exported_path = app.shell(|_, window, _| {
+                let status_text =
+                    window.frame_snapshot().elements["desktop.settings.storage.export_status"]
+                        .text
+                        .as_deref()
+                        .unwrap_or("");
+                assert!(status_text.contains(".affine"));
+                let start = status_text.find("Exported ").expect("prefix") + "Exported ".len();
+                let end = status_text.rfind(" (").expect("size suffix");
+                std::path::PathBuf::from(&status_text[start..end])
+            });
+            let meta = std::fs::metadata(&exported_path).expect("exported .affine file on disk");
+            assert!(meta.len() > 0);
+            let _ = std::fs::remove_file(&exported_path);
+
+            app.click(Page::Appearance.id());
+            app.click("desktop.settings.appearance.language");
+            app.shell(|_, window, _| {
+                assert!(
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key("desktop.settings.appearance.language.menu")
+                );
+            });
+            if let Some(dir) = &evidence {
+                app.capture(&dir.join(format!("appearance-language-{theme_name}.png")));
+            }
+            app.click("desktop.settings.appearance.language.menu.zh-Hans");
+            app.shell(|view, _, _| assert_eq!(view.state.display_language, "zh-Hans"));
+            app.click("desktop.settings.appearance.language");
+            app.click("desktop.settings.appearance.language.menu.en");
+            app.shell(|view, _, _| assert_eq!(view.state.display_language, "en"));
+
+            // Wheel-scroll language menu to the bottom and click the final entry.
+            app.click("desktop.settings.appearance.language");
+            let menu_center = app
+                .bounds("desktop.settings.appearance.language.menu")
+                .center();
+            app.window
+                .dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                    position: menu_center,
+                    pressed_button: None,
+                    modifiers: ui::Modifiers::default(),
+                }));
+            app.window
+                .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                    position: menu_center,
+                    delta: ui::ScrollDelta::Pixels(ui::point(px(0.0), px(-800.0))),
+                    modifiers: ui::Modifiers::default(),
+                    touch_phase: ui::TouchPhase::Moved,
+                    source: ui::ScrollSource::Pointer,
+                }));
+            app.window.request_frame();
+            let last_lang = language::supported_languages()
+                .last()
+                .expect("last language")
+                .code;
+            app.click(&format!(
+                "desktop.settings.appearance.language.menu.{last_lang}"
+            ));
+            app.shell(|view, _, _| assert_eq!(view.state.display_language, last_lang));
+            app.click("desktop.settings.appearance.language");
+            let menu = app.bounds("desktop.settings.appearance.language.menu");
+            let selected = app.bounds(&format!(
+                "desktop.settings.appearance.language.menu.{last_lang}"
+            ));
+            assert!(selected.top() >= menu.top() && selected.bottom() <= menu.bottom());
+            assert!(app.press_key("home"));
+            app.click("desktop.settings.appearance.language.menu.en");
+            app.shell(|view, _, _| assert_eq!(view.state.display_language, "en"));
+        }
+    }
+
+    #[test]
+    fn language_switch_refreshes_ui_live_and_web_chrome_hides_backup() {
+        let evidence = std::env::var_os("AFFINE_SETTINGS_EVIDENCE").map(std::path::PathBuf::from);
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let prefs_path = std::env::temp_dir().join(format!("affine-prefs-{nonce:x}.json"));
+        let app = Session::new(1280, 800, ThemeMode::Light);
+        app.shell(|view, _, _| view.state.bind_prefs_path(prefs_path.clone()));
+        app.window.request_frame();
+
+        app.click("desktop.settings.appearance.language");
+        app.click("desktop.settings.appearance.language.menu.zh-Hans");
+        app.shell(|view, window, _| {
+            assert_eq!(view.state.display_language, "zh-Hans");
+            let snap = window.frame_snapshot();
+            assert!(
+                snap.elements[Page::Appearance.id()]
+                    .text
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("外观")
+            );
+            assert!(
+                snap.elements[Page::Preference.id()]
+                    .text
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("偏好设置")
+            );
+            assert!(
+                snap.elements[Page::Storage.id()]
+                    .text
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("存储")
+            );
+            assert!(
+                snap.elements[&Page::Appearance.title_id()]
+                    .text
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("外观设置")
+            );
+        });
+        if let Some(dir) = &evidence {
+            std::fs::create_dir_all(dir).expect("evidence dir");
+            app.capture(&dir.join("appearance-zh-hans-light.png"));
+        }
+        app.click(Page::Preference.id());
+        app.shell(|view, _, _| {
+            assert_eq!(WorkspaceSummary::of(view).sync, "仅内存");
+        });
+        app.click("desktop.settings.preference.delete_workspace");
+        app.shell(|_, window, _| {
+            let desc = window.frame_snapshot().elements["desktop.settings.delete_workspace_confirm.description"]
+                .text
+                .as_deref()
+                .unwrap_or("");
+            assert!(
+                desc.contains("无法撤销"),
+                "delete workspace confirm must localize under zh-Hans, got: {desc}"
+            );
+        });
+        app.click("desktop.settings.delete_workspace_confirm.cancel");
+        if let Some(dir) = &evidence {
+            app.capture(&dir.join("preference-zh-hans-light.png"));
+        }
+
+        // Reloading into a fresh state from the saved JSON retains zh-Hans.
+        let mut reloaded = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        reloaded.bind_prefs_path(prefs_path.clone());
+        assert_eq!(reloaded.display_language, "zh-Hans");
+        let _ = std::fs::remove_file(&prefs_path);
+
+        // Web chrome hides Full Backup on Storage page.
+        app.shell(|view, _, cx| {
+            view.state.web_chrome = true;
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.click(Page::Storage.id());
+        app.shell(|_, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.storage.export"),
+                "web chrome must hide Full Backup export button"
+            );
+        });
+    }
+
+    #[test]
+    fn settings_modal_physical_keyboard_typing_layered_escape_and_workspace_delete() {
+        let storage = std::rc::Rc::new(crate::doc_store::LocalUpdates::default());
+        let now = 1_700_000_000_000i64;
+        let (state, sessions) =
+            DesktopAppState::open_local(&storage.0.borrow(), ThemeMode::Light, "2026-12-02", now)
+                .expect("workspace");
+        let (platform, app_handle, handle, window) =
+            crate::editor_host::tests::open_test_shell(state, 1280, 800);
+        let session = Session {
+            app: app_handle,
+            window,
+            handle,
+        };
+        session.shell(|view, _, cx| {
+            view.bind_local_workspaces(sessions, storage.clone(), now, cx);
+        });
+        let doc_before = session.shell(|view, _, _| {
+            view.state
+                .store
+                .get_doc("doc-sync")
+                .expect("doc-sync")
+                .session
+                .encode_update_v1()
+                .expect("update")
+        });
+
+        session.click("desktop.sidebar.settings");
+        session.click(Page::Preference.id());
+        session.click("desktop.settings.preference.workspace_name");
+        session.app.update(|cx| {
+            ui::AnyWindowHandle::from(session.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(
+                        ui::Keystroke {
+                            key: "a".into(),
+                            key_char: None,
+                            modifiers: ui::Modifiers {
+                                platform: true,
+                                ..ui::Modifiers::default()
+                            },
+                        },
+                        cx,
+                    );
+                    window.dispatch_keystroke(
+                        ui::Keystroke::parse("backspace").expect("backspace"),
+                        cx,
+                    );
+                    for ch in ["S", "t", "u", "d", "i", "o"] {
+                        window.dispatch_keystroke(
+                            ui::Keystroke {
+                                key: ch.to_lowercase(),
+                                key_char: Some(ch.into()),
+                                modifiers: ui::Modifiers::default(),
+                            },
+                            cx,
+                        );
+                    }
+                })
+                .expect("dispatch typing");
+        });
+        session.window.request_frame();
+        session.shell(|view, window, _| {
+            let snap = window.frame_snapshot();
+            assert!(
+                snap.elements
+                    .contains_key("desktop.settings.preference.save_name"),
+                "dirty workspace name should reveal Save button"
+            );
+            assert_eq!(view.state.modal, Some(DesktopModal::Settings));
+        });
+        session.app.update(|cx| {
+            ui::AnyWindowHandle::from(session.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(ui::Keystroke::parse("enter").expect("enter"), cx);
+                })
+                .expect("dispatch enter");
+        });
+        session.window.request_frame();
+        platform.run_until_parked();
+        session.shell(|view, _, _| {
+            assert_eq!(view.state.store.active_workspace().name, "Studio");
+            assert_eq!(
+                view.state
+                    .store
+                    .get_doc("doc-sync")
+                    .expect("doc-sync")
+                    .session
+                    .encode_update_v1()
+                    .expect("update"),
+                doc_before
+            );
+        });
+
+        // Pressing Escape right after Enter rename closes modal and preserves "Studio".
+        session.app.update(|cx| {
+            ui::AnyWindowHandle::from(session.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(ui::Keystroke::parse("escape").expect("escape"), cx);
+                })
+                .expect("dispatch esc after enter rename");
+        });
+        session.window.request_frame();
+        session.shell(|view, _, _| {
+            assert!(view.state.modal.is_none());
+            assert_eq!(view.state.store.active_workspace().name, "Studio");
+        });
+
+        // Reopen Settings, rename via Save button, then press Escape immediately.
+        session.click("desktop.sidebar.settings");
+        session.click(Page::Preference.id());
+        session.click("desktop.settings.preference.workspace_name");
+        session.app.update(|cx| {
+            ui::AnyWindowHandle::from(session.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(
+                        ui::Keystroke {
+                            key: "a".into(),
+                            key_char: None,
+                            modifiers: ui::Modifiers {
+                                platform: true,
+                                ..ui::Modifiers::default()
+                            },
+                        },
+                        cx,
+                    );
+                    window.dispatch_keystroke(
+                        ui::Keystroke::parse("backspace").expect("backspace"),
+                        cx,
+                    );
+                    for ch in ["A", "t", "e", "l", "i", "e", "r"] {
+                        window.dispatch_keystroke(
+                            ui::Keystroke {
+                                key: ch.to_lowercase(),
+                                key_char: Some(ch.into()),
+                                modifiers: ui::Modifiers::default(),
+                            },
+                            cx,
+                        );
+                    }
+                })
+                .expect("dispatch typing save btn");
+        });
+        session.window.request_frame();
+        session.click("desktop.settings.preference.save_name");
+        session.app.update(|cx| {
+            ui::AnyWindowHandle::from(session.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(ui::Keystroke::parse("escape").expect("escape"), cx);
+                })
+                .expect("dispatch esc after save click");
+        });
+        session.window.request_frame();
+        session.shell(|view, _, _| {
+            assert!(view.state.modal.is_none());
+            assert_eq!(view.state.store.active_workspace().name, "Atelier");
+        });
+        session.click("desktop.sidebar.settings");
+        session.click(Page::Preference.id());
+
+        session.click("desktop.settings.preference.delete_workspace");
+        session.shell(|_, window, _| {
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.delete_workspace_confirm")
+            );
+        });
+        session.app.update(|cx| {
+            ui::AnyWindowHandle::from(session.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(ui::Keystroke::parse("escape").expect("escape"), cx);
+                })
+                .expect("dispatch esc 1");
+        });
+        session.window.request_frame();
+        session.shell(|view, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.delete_workspace_confirm")
+            );
+            assert_eq!(view.state.modal, Some(DesktopModal::Settings));
+        });
+        session.app.update(|cx| {
+            ui::AnyWindowHandle::from(session.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(ui::Keystroke::parse("escape").expect("escape"), cx);
+                })
+                .expect("dispatch esc 2");
+        });
+        session.window.request_frame();
+        session.shell(|view, _, _| {
+            assert!(view.state.modal.is_none());
+        });
+
+        let kept_id = session.shell(|view, _, _| view.state.store.active_workspace().id.clone());
+        let extra_bucket = crate::doc_store::WorkspaceBucket::empty_for_workspace("ws-custom-del")
+            .expect("bucket");
+        session.shell(|view, _, cx| {
+            view.state
+                .store
+                .workspaces
+                .push(crate::doc_store::DesktopWorkspace {
+                    id: "ws-custom-del".into(),
+                    name: "Disposable".into(),
+                    kind: crate::doc_store::WorkspaceKind::Local,
+                    synced: true,
+                });
+            let next_idx = view.state.store.workspaces.len() - 1;
+            view.state
+                .store
+                .workspace_buckets
+                .insert(next_idx, extra_bucket);
+            view.state.switch_workspace(next_idx);
+            view.state.open_settings();
+            cx.notify();
+        });
+        session.window.request_frame();
+        session.click(Page::Preference.id());
+        session.click("desktop.settings.preference.delete_workspace");
+        session.click("desktop.settings.delete_workspace_confirm.confirm");
+        platform.run_until_parked();
+        session.shell(|view, _, _| {
+            assert_eq!(view.state.store.active_workspace().id, kept_id);
+            assert!(
+                view.state
+                    .store
+                    .workspaces
+                    .iter()
+                    .all(|ws| ws.id != "ws-custom-del")
+            );
+        });
+        assert!(!storage.0.borrow().contains_key("ws-custom-del"));
+    }
+}

@@ -1,0 +1,1226 @@
+//! Root `DesktopShellView` (`Workbench`, topbar, multi-tab strip, split-view panes,
+//! keyboard shortcuts, and modal layers).
+
+#[cfg(not(target_family = "wasm"))]
+mod connected_workspace;
+mod interaction;
+mod local_workspace;
+pub(crate) mod preferences;
+mod registry;
+mod search_input;
+mod topbar;
+
+#[cfg(test)]
+mod peek_lifecycle_tests;
+
+pub(crate) use local_workspace::StoredBlobs;
+pub use local_workspace::{LocalDocStore, LocalWorkspaces, StoredDocs, StoredWorkspaces};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use registry::LOCAL_REGISTRY_WORKSPACE_ID;
+
+use blocksuite_editor::inline_input::Utf16ImeBuffer;
+pub(crate) use interaction::backdrop;
+use interaction::{ResizeDrag, ResizeTarget, pointer_capture};
+pub(crate) use search_input::search_input_handler;
+use topbar::{
+    APP_TABS_HEIGHT, HEADER_HEIGHT, HeaderOverlay, HeaderPosition, SPLIT_BREAKPOINT, ThreePaneDrag,
+    TitleEdit, render_app_tabs, render_detail_header, render_header_overlay, render_split_dividers,
+};
+use ui::{
+    Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, Window, div, px,
+};
+use ui_tokens::FONT_SANS;
+
+pub use crate::state::{DesktopAppState, DesktopModal, DocInspectorTab};
+
+use crate::{
+    DesktopFlexExt,
+    editor_host::{DesktopEditorHost, reference_modifiers},
+    palette_for,
+    pane_render::render_pane_content,
+    peek_view::{PeekFocus, peek_body_size, render_peek_view_modal},
+    quick_search::{QUICK_SEARCH_HEIGHT, render_quick_search_modal},
+    settings_modal::render_settings_modal,
+    sidebar::render_sidebar,
+    sidebar_tree::SidebarRowIndex,
+    views_extra::{WORKBENCH_SIDEBAR_WIDTH, render_doc_inspector},
+};
+
+struct PendingBlockLink {
+    workspace_id: String,
+    doc_id: String,
+    reveal: BlockReveal,
+}
+
+pub(crate) enum BlockReveal {
+    Outline(String),
+    Page(Vec<String>),
+    Edgeless {
+        block_ids: Vec<String>,
+        element_ids: Vec<String>,
+    },
+}
+
+/// Interactive GPU UI root view for AFFiNE Web Desktop & Electron shell.
+pub struct DesktopShellView {
+    pub state: DesktopAppState,
+    pub(crate) explorer_prefs: ui::Entity<crate::doc_store::ExplorerPrefsStore>,
+    editor_host: DesktopEditorHost,
+    pending_block: Option<PendingBlockLink>,
+    pub(crate) sidebar_rows: SidebarRowIndex,
+    focus_handle: FocusHandle,
+    quick_search_focus: FocusHandle,
+    settings_focus: FocusHandle,
+    collection_editor_focus: FocusHandle,
+    header_focus: FocusHandle,
+    header_overlay: Option<HeaderOverlay>,
+    title_edit: Option<TitleEdit>,
+    three_pane_drag: Option<ThreePaneDrag>,
+    #[cfg(target_arch = "wasm32")]
+    web_host: Option<crate::wasm_entry::WebDesktopHost>,
+    #[cfg(target_arch = "wasm32")]
+    was_split: bool,
+    modal_return_focus: Option<FocusHandle>,
+    peek_focus: PeekFocus,
+    search_input: Utf16ImeBuffer,
+    resize: Option<ResizeDrag>,
+    docked_sidebar_open: Option<bool>,
+    sidebar_prevent_hover: bool,
+    #[cfg(not(target_family = "wasm"))]
+    connection: Option<connected_workspace::ConnectedWorkspace>,
+    local: Option<local_workspace::LocalBinding>,
+}
+
+impl DesktopShellView {
+    pub fn new(state: DesktopAppState, cx: &mut Context<Self>) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let state = {
+            let mut state = state;
+            if let Some(width) = interaction::sidebar_width_preference::load() {
+                state.sidebar.set_width(width);
+            }
+            state
+        };
+        Self {
+            state,
+            explorer_prefs: Self::new_explorer_prefs(cx),
+            editor_host: DesktopEditorHost::new(),
+            pending_block: None,
+            sidebar_rows: SidebarRowIndex::default(),
+            #[cfg(not(target_family = "wasm"))]
+            connection: None,
+            local: None,
+            focus_handle: cx.focus_handle(),
+            quick_search_focus: cx.focus_handle(),
+            settings_focus: cx.focus_handle(),
+            collection_editor_focus: cx.focus_handle(),
+            header_focus: cx.focus_handle(),
+            header_overlay: None,
+            title_edit: None,
+            three_pane_drag: None,
+            #[cfg(target_arch = "wasm32")]
+            web_host: None,
+            #[cfg(target_arch = "wasm32")]
+            was_split: false,
+            modal_return_focus: None,
+            peek_focus: PeekFocus::new(cx),
+            search_input: Utf16ImeBuffer::default(),
+            resize: None,
+            docked_sidebar_open: None,
+            sidebar_prevent_hover: false,
+        }
+    }
+
+    fn capture_header_key(
+        &mut self,
+        event: &ui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if self.header_overlay.is_some() {
+            self.capture_header_overlay_key(event, window, cx);
+        } else if self.title_edit.is_some() {
+            if matches!(key, "escape" | "enter") && !self.title_is_composing(cx) {
+                self.finish_title_edit(key == "enter", cx);
+                window.focus(&self.focus_handle, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        } else {
+            self.capture_modal_key(event, window, cx);
+            if key == "escape" && !window.default_prevented() && self.state.peek_view.is_open() {
+                let editor = self.editor_host.peek_entity().filter(|editor| {
+                    editor.read(cx).active_doc_id() == self.state.peek_view.doc_id.as_deref()
+                });
+                if self.peek_focus.editor_scope.contains_focused(window, cx)
+                    && editor
+                        .as_ref()
+                        .is_some_and(|editor| !editor.read(cx).editor_input_is_focused(window))
+                {
+                    return;
+                }
+                if !editor.is_some_and(|editor| {
+                    editor.update(cx, |view, cx| {
+                        view.dismiss_transient_on_escape(event, window, cx)
+                    })
+                }) {
+                    self.state.peek_view.close();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }
+    }
+
+    fn workbench_key(
+        &mut self,
+        event: &ui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.header_overlay.is_some() {
+            if event.keystroke.key == "escape" {
+                self.close_header_overlay(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        } else if self.title_edit.is_none() {
+            self.handle_key_down(event, window, cx);
+        }
+    }
+
+    fn render_sidebar_panel(
+        &mut self,
+        active_route: &crate::split_view::DesktopRoute,
+        width: f32,
+        height: f32,
+        palette: crate::DesktopPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let scroll = self.state.sidebar.scroll_y;
+        let previous_rows = self.sidebar_rows.row_count();
+        let sidebar = &mut self.state.sidebar;
+        let rows = &mut self.sidebar_rows;
+        let store = &self.state.store;
+        let element = render_sidebar(
+            sidebar,
+            store,
+            rows,
+            active_route,
+            width,
+            height,
+            palette,
+            cx,
+        );
+        if rows.row_count() < previous_rows
+            && scroll > rows.max_scroll()
+            && rows.max_scroll() < rows.viewport_height()
+        {
+            sidebar.scroll_y = 0.0;
+            return render_sidebar(
+                sidebar,
+                store,
+                rows,
+                active_route,
+                width,
+                height,
+                palette,
+                cx,
+            );
+        }
+        element
+    }
+
+    pub fn state(&self) -> &DesktopAppState {
+        &self.state
+    }
+
+    pub fn state_mut(&mut self) -> &mut DesktopAppState {
+        &mut self.state
+    }
+
+    pub fn editor_host(&self) -> &DesktopEditorHost {
+        &self.editor_host
+    }
+
+    /// Flattened sidebar tree rows and the window the last frame mounted.
+    pub fn sidebar_rows(&self) -> &SidebarRowIndex {
+        &self.sidebar_rows
+    }
+
+    /// Synchronize live CRDT edits across all mounted `Entity<PlaygroundView>` panes.
+    pub fn sync_editors(&mut self, cx: &mut Context<Self>) {
+        self.sync_mounted_editors(cx);
+    }
+
+    fn sync_mounted_editors(&mut self, cx: &mut Context<Self>) -> bool {
+        // Collect media before a closed pane or deleted page can lose its editor.
+        let media_changed = self.editor_host.sync_blobs(&self.state.store, cx);
+        self.editor_host.retain_openable_editors(&self.state, cx);
+        self.editor_host.sync_documents(&mut self.state.store, cx) | media_changed
+    }
+
+    /// Flush any mounted `Entity<PlaygroundView>` edits into `DesktopDocStore` and fan out
+    /// to sibling panes/outline/topbar immediately when an observed editor changes.
+    pub(crate) fn sync_editors_from_observer(&mut self, cx: &mut Context<Self>) {
+        if self.sync_mounted_editors(cx) {
+            cx.notify();
+        }
+    }
+}
+
+impl Focusable for DesktopShellView {
+    fn focus_handle(&self, _cx: &ui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DesktopShellView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let capturing_editor = self.editor_host.edgeless_capture_stage(cx);
+        if capturing_editor.is_none() {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(connection) = &self.connection
+                && connection.workspace_id != self.state.store.active_workspace().id
+                && let Some(index) = self
+                    .state
+                    .store
+                    .workspaces
+                    .iter()
+                    .position(|ws| ws.id == connection.workspace_id)
+                && self.disconnect_workspace().is_err()
+            {
+                self.state.switch_workspace(index);
+            }
+            // Sync all mounted editors BEFORE pruning closed panes so closing a split pane
+            // never discards uncommitted Yjs V1 edits.
+            self.sync_editors(cx);
+            if !self.state.web_chrome {
+                self.state.split.sync_app_tab();
+            }
+            self.state.reconcile_doc_routes();
+            self.save_local_workspaces_if_changed();
+            #[cfg(target_arch = "wasm32")]
+            {
+                let split = self.state.split.is_split();
+                if self.was_split
+                    && !split
+                    && let Some(host) = &self.web_host
+                {
+                    host.on_split_closed();
+                }
+                self.was_split = split;
+            }
+            let active_pane_ids = self.state.split.mounted_pane_ids();
+            self.editor_host.retain_panes(&active_pane_ids, cx);
+            self.editor_host.begin_html_embed_frame();
+
+            self.editor_host
+                .sync_editor_font(self.state.editor_font, cx);
+        }
+        let palette = palette_for(self.state.theme);
+        let mut root = div()
+            .id("desktop.shell.root")
+            .snapshot("desktop.shell.root", None)
+            .track_focus(&self.focus_handle)
+            .capture_any_mouse_down(reference_modifiers(
+                self.editor_host.reference_shift.clone(),
+            ))
+            .capture_any_mouse_up(reference_modifiers(
+                self.editor_host.reference_shift.clone(),
+            ))
+            .relative()
+            .w_full()
+            .h_full()
+            .bg(palette.bg_canvas)
+            .font_family(FONT_SANS)
+            .flex()
+            .flex_col()
+            .items_stretch();
+
+        if let Some(editor) = capturing_editor {
+            let (origin, size) = editor.read(cx).canvas_rect(window);
+            return root.child(
+                div()
+                    .absolute()
+                    .left(origin.x)
+                    .top(origin.y)
+                    .w(size.width)
+                    .h(size.height)
+                    .child(editor),
+            );
+        }
+
+        if let Some(editor) = self.editor_host.presentation_stage(&self.state, window, cx) {
+            self.editor_host.sync_html_embeds(false, cx);
+            let stage = editor.clone();
+            return root
+                .capture_key_down(move |event, window, app| {
+                    if event.keystroke.key == "escape"
+                        && stage.update(app, |view, cx| {
+                            view.dismiss_transient_on_escape(event, window, cx)
+                        })
+                    {
+                        window.prevent_default();
+                        app.stop_propagation();
+                    }
+                })
+                .child(editor);
+        }
+
+        root = root
+            .capture_key_down(cx.listener(Self::capture_header_key))
+            .on_key_down(cx.listener(Self::workbench_key));
+        let quick_search_open = self.state.quick_search.open;
+        let settings_open =
+            !quick_search_open && matches!(self.state.modal, Some(DesktopModal::Settings));
+        let peek_open = !quick_search_open && !settings_open && self.state.peek_view.is_open();
+
+        let editor_open = self.state.collection_editor.is_some();
+        if quick_search_open || peek_open || settings_open || editor_open {
+            self.header_overlay = None;
+        }
+        self.drop_stale_header_controls(cx);
+        let modal_focus = if quick_search_open {
+            Some(self.quick_search_focus.clone())
+        } else if settings_open {
+            Some(self.settings_focus.clone())
+        } else if editor_open {
+            Some(self.collection_editor_focus.clone())
+        } else if self.header_overlay.is_some() {
+            Some(self.header_focus.clone())
+        } else {
+            None
+        };
+        if self.header_overlay.is_none() || !self.header_focus.contains_focused(window, cx) {
+            self.update_shell_focus(modal_focus, window, cx);
+        }
+        self.sync_search_input();
+
+        let vp = window.viewport_size();
+        let vp_w: f32 = vp.width.into();
+        let vp_h: f32 = vp.height.into();
+        let compact = vp_w < 700.0;
+        let folded = vp_w < SPLIT_BREAKPOINT;
+        let native_tabs_h = if self.state.web_chrome {
+            0.0
+        } else {
+            APP_TABS_HEIGHT
+        };
+        let body_h = (vp_h - native_tabs_h).max(0.0);
+        if folded || self.state.split.panes.len() != 3 {
+            self.three_pane_drag = None;
+        }
+        match (compact, self.docked_sidebar_open) {
+            (true, None) => {
+                self.docked_sidebar_open = Some(self.state.sidebar.open);
+                self.state.sidebar.open = false;
+            }
+            (false, Some(open)) => {
+                self.state.sidebar.open = open;
+                self.docked_sidebar_open = None;
+            }
+            _ => {}
+        }
+        self.sidebar_rows.drag_rows = Default::default();
+        self.update_sidebar_hover_availability(vp_w);
+        let drawer_open = compact && self.state.sidebar.open;
+        let sidebar_w = if self.state.sidebar.open && !compact {
+            self.state.sidebar.width.min(vp_w - 390.0)
+        } else {
+            0.0
+        };
+        let inspector_w =
+            if self.state.inspector_tab.is_some() && vp_w - sidebar_w >= 640.0 && !compact {
+                WORKBENCH_SIDEBAR_WIDTH
+            } else {
+                0.0
+            };
+        let inspector_floating = inspector_w == 0.0 && self.state.inspector_tab.is_some();
+        let workbench_w = (vp_w - sidebar_w - inspector_w).max(0.0);
+        let panes_shielded = quick_search_open
+            || peek_open
+            || settings_open
+            || editor_open
+            || drawer_open
+            || inspector_floating
+            || self.header_overlay.is_some()
+            || self.title_edit.is_some()
+            || self.resize.is_some()
+            || self.three_pane_drag.is_some();
+        let pane_body_h = (body_h - HEADER_HEIGHT).max(0.0);
+
+        let active_route = self.state.split.active().active_route().clone();
+        let active_doc_id = active_route.doc_id().map(ToOwned::to_owned);
+        let pane_count = self.state.split.panes.len();
+        let visible_panes = if folded {
+            let active = self.state.split.active_pane;
+            active..active + 1
+        } else {
+            0..pane_count
+        };
+        let widths = self.state.split.pane_fractions();
+        let mut panes_row = div().flex().w_full().h_full().items_stretch();
+        let mut pane_origin_x = sidebar_w;
+        let pane_origin_y = native_tabs_h + HEADER_HEIGHT;
+        for idx in visible_panes.clone() {
+            let pane_w = workbench_w * if folded { 1.0 } else { widths[idx] };
+            let first = idx == visible_panes.start;
+            let last = idx + 1 == visible_panes.end;
+            let header = render_detail_header(
+                self,
+                HeaderPosition {
+                    index: idx,
+                    first,
+                    last,
+                    split_visible: pane_count > 1,
+                    width: pane_w,
+                    right: pane_origin_x + pane_w,
+                    bottom: pane_origin_y,
+                },
+                palette,
+                cx,
+            );
+
+            let content = render_pane_content(
+                &mut self.state.split.panes[idx],
+                idx,
+                &mut self.state.store,
+                &mut self.editor_host,
+                self.state.theme,
+                palette,
+                pane_origin_x,
+                pane_origin_y,
+                pane_w,
+                pane_body_h,
+                self.state.inspector_tab.is_none(),
+                cx,
+            );
+            if idx == self.state.split.active_pane
+                && let Some(target) = self.pending_block.take()
+                && target.workspace_id == self.state.store.active_workspace().id
+                && self.state.split.panes[idx].active_route().doc_id()
+                    == Some(target.doc_id.as_str())
+                && let Some(editor) = self.editor_host.pane_entity(self.state.split.panes[idx].id)
+            {
+                editor.update(cx, |view, cx| match target.reveal {
+                    BlockReveal::Outline(id) => view.reveal_outline_heading(Some(id), cx),
+                    BlockReveal::Page(ids) => view.reveal_linked_blocks(ids, cx),
+                    BlockReveal::Edgeless {
+                        block_ids,
+                        element_ids,
+                    } => {
+                        view.reveal_linked_edgeless_selection(block_ids, element_ids, cx);
+                    }
+                });
+            }
+            pane_origin_x += pane_w;
+
+            let mut pane_el = div()
+                .id(ui::SharedString::from(format!("desktop.pane.{idx}")))
+                .snapshot(
+                    format_args!("desktop.pane.{idx}"),
+                    Some("desktop.workbench"),
+                )
+                .w(px(pane_w))
+                .flex_shrink(0.0)
+                .relative()
+                .h_full()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .min_h_0()
+                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                    if this.state.split.active_pane != idx {
+                        this.state.split.focus_pane(idx);
+                        cx.notify();
+                    }
+                }))
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(content),
+                );
+
+            if !last {
+                pane_el = pane_el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom(px(0.0))
+                        .right(px(0.0))
+                        .w(px(1.0))
+                        .bg(palette.border),
+                );
+            }
+            if idx == self.state.split.active_pane {
+                pane_el = pane_el.track_focus(&self.peek_focus.active_pane_focus);
+            }
+            panes_row = panes_row.child(pane_el);
+        }
+
+        let workbench = div()
+            .id("desktop.workbench")
+            .snapshot("desktop.workbench", Some("desktop.shell.root"))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(palette.bg_canvas)
+            .child(panes_row);
+
+        if !self.state.web_chrome {
+            root = root.child(render_app_tabs(self, palette, cx));
+        }
+        let mut body = div().w_full().flex_1().min_h_0().flex().items_stretch();
+        if sidebar_w > 0.0 {
+            let panel = self.render_sidebar_panel(&active_route, sidebar_w, body_h, palette, cx);
+            let sidebar = div()
+                .w(px(sidebar_w))
+                .h_full()
+                .flex_shrink(0.0)
+                .flex()
+                .flex_col()
+                .bg(palette.bg_sidebar)
+                .child(div().flex_1().min_h_0().w_full().child(panel));
+            body = body.child(sidebar);
+        }
+
+        body = body.child(workbench);
+
+        if let Some(tab) = self.state.inspector_tab.filter(|_| inspector_w > 0.0) {
+            body = body.child(div().w(px(inspector_w)).h_full().overflow_hidden().child(
+                render_doc_inspector(
+                    tab,
+                    active_doc_id.as_deref(),
+                    &self.state.store,
+                    palette,
+                    cx,
+                ),
+            ));
+        }
+
+        root = root.child(body);
+        if sidebar_w > 0.0 {
+            let handle =
+                self.resize_handle(ResizeTarget::Sidebar, sidebar_w, native_tabs_h, palette, cx);
+            root = root.child(handle);
+        }
+        if !folded {
+            root = root.children(render_split_dividers(
+                self,
+                sidebar_w,
+                native_tabs_h,
+                workbench_w,
+                palette,
+                cx,
+            ));
+        }
+
+        if inspector_floating && let Some(tab) = self.state.inspector_tab {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h_full()
+                    .child(backdrop(
+                        "desktop.inspector.backdrop",
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.state.inspector_tab = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right(px(0.0))
+                            .w(px(WORKBENCH_SIDEBAR_WIDTH.min(vp_w)))
+                            .h_full()
+                            .occlude()
+                            .child(render_doc_inspector(
+                                tab,
+                                active_doc_id.as_deref(),
+                                &self.state.store,
+                                palette,
+                                cx,
+                            )),
+                    ),
+            );
+        }
+
+        if self.state.sidebar.hover_floating {
+            let top = native_tabs_h + HEADER_HEIGHT;
+            let sidebar = self.render_floating_sidebar(&active_route, top, vp_h, palette, cx);
+            let edge = 4.0 + self.state.sidebar.width;
+            let handle = self.resize_handle(ResizeTarget::FloatingSidebar, edge, top, palette, cx);
+            root = root.child(sidebar).child(handle);
+        }
+        root = root.child(pointer_capture(
+            self.resize.is_some(),
+            native_tabs_h + HEADER_HEIGHT,
+            cx,
+        ));
+
+        if drawer_open {
+            let sidebar = self.render_sidebar_panel(
+                &active_route,
+                (vp_w - 32.0).clamp(0.0, 320.0),
+                vp_h,
+                palette,
+                cx,
+            );
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h_full()
+                    .child(interaction::backdrop(
+                        "desktop.sidebar.backdrop",
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.state.sidebar.open = false;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .h_full()
+                            .occlude()
+                            .child(sidebar),
+                    ),
+            );
+        }
+
+        if quick_search_open {
+            root = root.child(render_quick_search_modal(
+                &self.state.quick_search,
+                &self.state.store,
+                &self.quick_search_focus,
+                &self.search_input,
+                interaction::modal_size(vp_w, vp_h, QUICK_SEARCH_HEIGHT),
+                palette,
+                cx,
+            ));
+        } else if peek_open {
+            let peek_entity = self.peek_focus.mount(
+                &mut self.state,
+                &mut self.editor_host,
+                peek_body_size(vp_w, vp_h),
+                window,
+                cx,
+            );
+            if peek_entity.is_none() {
+                window.focus(&self.focus_handle, cx);
+            }
+            root = root.child(render_peek_view_modal(
+                peek_entity,
+                self.peek_focus.editor_scope.clone(),
+                palette,
+                cx,
+            ));
+        } else if settings_open {
+            root = root.child(render_settings_modal(
+                self.state.theme_preference,
+                &self.state.store,
+                &self.state.draft_store,
+                &self.settings_focus,
+                interaction::modal_size(vp_w, vp_h, if vp_w < 480.0 { 496.0 } else { 448.0 }),
+                palette,
+                cx,
+            ));
+        }
+
+        if let Some(header_overlay) = render_header_overlay(self, (vp_w, vp_h), palette, cx) {
+            root = root.child(header_overlay);
+        }
+        let editor_focus = self.collection_editor_focus.clone();
+        root = root.children(self.render_collection_editor(&editor_focus, window, cx));
+        if quick_search_open || settings_open || editor_open || self.header_overlay.is_some() {
+            self.peek_focus.cover(&self.editor_host, window, cx);
+        } else if !peek_open {
+            self.peek_focus.leave(
+                &mut self.state,
+                &self.editor_host,
+                &self.focus_handle,
+                window,
+                cx,
+            );
+        }
+        self.peek_focus.last_active_pane = Some(self.state.split.active().id);
+        self.editor_host.sync_html_embeds(panes_shielded, cx);
+
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DesktopAppState, DesktopShellView, px};
+    use crate::register_desktop_fonts;
+    use ui::{
+        AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, HeadlessPlatform,
+        HeadlessWindow, Keystroke, Pixels, PlatformInputHandler, PlatformWindow, Point,
+        WindowBounds, WindowHandle, WindowOptions, harness::SnapshotRect, point, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    struct HeaderTest {
+        app: ApplicationHandle,
+        shell: WindowHandle<DesktopShellView>,
+        window: HeadlessWindow,
+    }
+
+    impl HeaderTest {
+        fn web(width: u32, height: u32, split: bool) -> Self {
+            let platform = HeadlessPlatform::new(width, height, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let shell = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(width as f32), px(height as f32)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| {
+                            let mut state =
+                                DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+                            state.web_chrome = true;
+                            if split {
+                                state.open_split_edgeless_for_active_doc();
+                            }
+                            DesktopShellView::new(state, cx)
+                        })
+                    },
+                )
+                .expect("desktop window")
+            });
+            let window = platform.windows().pop().expect("headless window");
+            window.request_frame();
+            Self { app, shell, window }
+        }
+
+        fn center(&self, id: &str) -> Point<Pixels> {
+            self.app.update(|cx| {
+                self.shell
+                    .update(cx, |_, window, _| {
+                        let bounds = window.frame_snapshot().elements[id].bounds;
+                        point(
+                            px(bounds.x + bounds.width * 0.5),
+                            px(bounds.y + bounds.height * 0.5),
+                        )
+                    })
+                    .expect("desktop shell")
+            })
+        }
+
+        fn click(&self, id: &str) {
+            self.window.simulate_click(self.center(id));
+            self.window.request_frame();
+        }
+
+        fn input(&self, f: impl FnOnce(&mut PlatformInputHandler)) {
+            let mut window = self.window.clone();
+            let mut handler = window.take_input_handler().expect("focused title input");
+            f(&mut handler);
+            window.set_input_handler(handler);
+            self.window.request_frame();
+        }
+
+        fn key(&self, key: &'static str) {
+            self.app.update(|cx| {
+                AnyWindowHandle::from(self.shell)
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(Keystroke::parse(key).expect("key"), cx);
+                    })
+                    .expect("desktop window")
+            });
+            self.window.request_frame();
+        }
+    }
+
+    #[test]
+    fn web_header_renames_with_enter_or_blur_and_trashes_only_after_confirmation() {
+        let ui = HeaderTest::web(1280, 800, false);
+        for (text, exit, expected) in [
+            ("Cancelled", "escape", "AFFiNE Desktop Shell Architecture"),
+            ("标题 👋", "enter", "标题 👋"),
+            ("After blur", "blur", "After blur"),
+        ] {
+            ui.click("desktop.topbar.title");
+            ui.input(|input| input.replace_text_in_range(None, text));
+            if exit == "blur" {
+                ui.click("desktop.topbar.more");
+                ui.key("escape");
+            } else {
+                ui.key(exit);
+            }
+            ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |shell, _, _| {
+                        assert_eq!(
+                            shell
+                                .state
+                                .store
+                                .get_doc("doc-arch")
+                                .expect("document")
+                                .meta
+                                .title,
+                            expected
+                        );
+                    })
+                    .expect("desktop shell")
+            });
+        }
+
+        for (action, trashed) in [("cancel", false), ("confirm", true)] {
+            ui.click("desktop.topbar.more");
+            ui.click("desktop.header.menu.trash");
+            ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |shell, _, _| {
+                        assert!(
+                            !shell
+                                .state
+                                .store
+                                .get_doc("doc-arch")
+                                .expect("document")
+                                .meta
+                                .trashed
+                        );
+                    })
+                    .expect("desktop shell")
+            });
+            ui.click(&format!("desktop.header.trash.{action}"));
+            ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |shell, _, _| {
+                        assert_eq!(
+                            shell
+                                .state
+                                .store
+                                .get_doc("doc-arch")
+                                .expect("document")
+                                .meta
+                                .trashed,
+                            trashed
+                        );
+                    })
+                    .expect("desktop shell")
+            });
+        }
+    }
+
+    #[test]
+    fn title_escape_cancels_preedit_before_it_can_cancel_the_rename() {
+        let draft = "First draft";
+        let original = "AFFiNE Desktop Shell Architecture";
+        for (exit, expected) in [("enter", draft), ("escape", original)] {
+            let ui = HeaderTest::web(1280, 800, false);
+            ui.click("desktop.topbar.title");
+            ui.input(|input| {
+                input.replace_text_in_range(None, draft);
+                input.replace_and_mark_text_in_range(None, "候補", Some(2..2));
+                assert_eq!(input.marked_text_range(), Some(11..13));
+            });
+            ui.key("escape");
+            ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |_, window, _| {
+                        assert!(
+                            window.frame_snapshot().elements["desktop.topbar.title_input"].focused
+                        );
+                    })
+                    .expect("desktop shell")
+            });
+            ui.input(|input| {
+                assert!(input.marked_text_range().is_none());
+                assert_eq!(
+                    input.text_for_range(0..13, &mut None).as_deref(),
+                    Some(draft)
+                );
+            });
+            ui.key(exit);
+            ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |shell, _, _| {
+                        assert!(shell.title_edit.is_none());
+                        assert_eq!(
+                            shell.state.store.get_doc("doc-arch").unwrap().meta.title,
+                            expected
+                        );
+                    })
+                    .expect("desktop shell")
+            });
+        }
+    }
+
+    #[test]
+    fn narrow_trash_dialog_contains_a_long_title_and_accepts_confirmation() {
+        let viewport = SnapshotRect::new(0.0, 0.0, 390.0, 460.0);
+        let ui = HeaderTest::web(390, 460, false);
+        let long_title = "Quarterly planning notes ".repeat(60).trim_end().to_owned();
+        ui.click("desktop.topbar.title");
+        ui.input(|input| input.replace_text_in_range(None, &long_title));
+        ui.key("enter");
+        ui.click("desktop.topbar.more");
+        ui.click("desktop.header.menu.trash");
+
+        ui.app.update(|cx| {
+            ui.shell
+                .update(cx, |shell, window, _| {
+                    let doc = &shell.state.store.get_doc("doc-arch").unwrap().meta;
+                    assert_eq!(doc.title, long_title);
+                    assert!(!doc.trashed);
+                    let frame = window.frame_snapshot();
+                    let elements = &frame.elements;
+                    let dialog = elements["desktop.header.dialog"].bounds;
+                    assert_contains(viewport, dialog);
+                    for id in [
+                        "desktop.header.trash.cancel",
+                        "desktop.header.trash.confirm",
+                        "desktop.header.trash.body",
+                    ] {
+                        let element = &elements[id];
+                        assert_contains(dialog, element.bounds);
+                        assert_contains(element.content_mask, element.bounds);
+                    }
+                    assert!(
+                        elements["desktop.header.trash.body"].bounds.bottom()
+                            <= elements["desktop.header.trash.cancel"].bounds.y
+                    );
+                })
+                .expect("desktop shell")
+        });
+
+        ui.click("desktop.header.trash.confirm");
+        ui.app.update(|cx| {
+            ui.shell
+                .update(cx, |shell, _, _| {
+                    assert!(shell.state.store.get_doc("doc-arch").unwrap().meta.trashed);
+                    assert!(shell.header_overlay.is_none());
+                })
+                .expect("desktop shell")
+        });
+    }
+
+    fn assert_contains(outer: SnapshotRect, inner: SnapshotRect) {
+        assert!(!inner.is_empty(), "{inner:?}");
+        assert!(
+            outer.contains_point(inner.x, inner.y)
+                && outer.contains_point(inner.right(), inner.bottom()),
+            "{outer:?} does not contain {inner:?}"
+        );
+    }
+
+    #[test]
+    fn close_split_does_not_overlap_header_buttons() {
+        for (width, visible) in [(1200, 2), (1500, 3), (390, 1)] {
+            let ui = HeaderTest::web(width, 460, true);
+            if visible == 3 {
+                ui.app.update(|cx| {
+                    ui.shell
+                        .update(cx, |shell, _, cx| {
+                            shell.state.open_split_edgeless_for_active_doc();
+                            cx.notify();
+                        })
+                        .expect("desktop shell")
+                });
+                ui.window.request_frame();
+            }
+            ui.app.update(|cx| {
+                ui.shell
+                    .update(cx, |_, window, _| {
+                        let frame = window.frame_snapshot();
+                        let header_ids: Vec<_> = frame
+                            .elements
+                            .keys()
+                            .filter_map(|id| id.strip_suffix(".close_split"))
+                            .collect();
+                        assert_eq!(header_ids.len(), visible);
+                        for prefix in header_ids {
+                            let close = frame.elements[&format!("{prefix}.close_split")].bounds;
+                            for (id, element) in &frame.elements {
+                                if !id.strip_prefix(prefix).is_some_and(|suffix| {
+                                    suffix.starts_with('.') && suffix != ".close_split"
+                                }) || !element.interactive
+                                {
+                                    continue;
+                                }
+                                let b = element.bounds;
+                                assert!(
+                                    close.right() <= b.x
+                                        || b.right() <= close.x
+                                        || close.bottom() <= b.y
+                                        || b.bottom() <= close.y,
+                                    "{width}px: {prefix}.close_split {close:?} overlaps {id} {b:?}"
+                                );
+                            }
+                        }
+                    })
+                    .expect("desktop shell")
+            });
+        }
+    }
+
+    #[test]
+    fn web_split_folds_to_active_pane_and_keeps_the_other_pane() {
+        let ui = HeaderTest::web(390, 844, true);
+        ui.app.update(|cx| {
+            ui.shell
+                .update(cx, |shell, window, _| {
+                    assert_eq!(shell.state.split.panes.len(), 2);
+                    let frame = window.frame_snapshot();
+                    assert!(!frame.elements.contains_key("desktop.pane.0"));
+                    assert!(!frame.elements.contains_key("desktop.app_tabs"));
+                    assert_eq!(frame.elements["desktop.pane.1"].bounds.width, 390.0);
+                    assert_eq!(frame.elements["desktop.pane.1.topbar"].bounds.height, 52.0);
+                })
+                .expect("desktop shell")
+        });
+        ui.click("desktop.pane.1.topbar.more");
+        ui.app.update(|cx| {
+            ui.shell
+                .update(cx, |_, window, _| {
+                    assert!(
+                        !window
+                            .frame_snapshot()
+                            .elements
+                            .contains_key("desktop.header.menu.split")
+                    );
+                })
+                .expect("desktop shell")
+        });
+        ui.key("escape");
+        ui.click("desktop.pane.1.topbar.close_split");
+        ui.app.update(|cx| {
+            ui.shell
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.state.split.panes.len(), 1);
+                    assert_eq!(shell.state.split.active().id, 1);
+                })
+                .expect("desktop shell")
+        });
+    }
+
+    #[test]
+    fn all_docs_stays_visible_when_a_deep_sidebar_scroll_loses_rows() {
+        use super::DesktopShellView;
+        use crate::{DesktopAppState, register_desktop_fonts, sidebar::SidebarSection};
+        use affine_store::directory::DocMode;
+        use ui::{
+            Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point, prelude::*,
+            px, size,
+        };
+        use ui_tokens::ThemeMode;
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-01");
+        let folder = state.create_folder("Scale", None);
+        for i in 0..1_000 {
+            let doc = state.store.create_doc(
+                format!("Scale Doc {i:04}"),
+                DocMode::Page,
+                None,
+                1_764_400_000 + i,
+            );
+            state.store.move_doc_to_folder(&doc, Some(&folder));
+        }
+        let platform = HeadlessPlatform::new(900, 720, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).unwrap();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(900.0), px(720.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .unwrap()
+        });
+        let window = platform.windows().into_iter().next().unwrap();
+
+        for switch_workspace in [false, true] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, _, cx| {
+                        view.state
+                            .sidebar
+                            .expanded_sections
+                            .insert(SidebarSection::Folders);
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, _, cx| {
+                        let max_scroll = view.sidebar_rows.max_scroll();
+                        assert!(max_scroll > 10_000.0);
+                        view.state.sidebar.scroll_y = max_scroll;
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, _, cx| {
+                        assert!(view.state.sidebar.scroll_y > 10_000.0);
+                        if switch_workspace {
+                            view.state.switch_workspace(1);
+                            assert_eq!(view.state.sidebar.scroll_y, 0.0);
+                        } else {
+                            view.state.sidebar.toggle_section(SidebarSection::Folders);
+                        }
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, window, _| {
+                        let row = &window.frame_snapshot().elements["desktop.sidebar.all_docs"];
+                        let bounds = row.bounds;
+                        let clip = row.content_mask;
+                        assert!(
+                            bounds.height > 0.0
+                                && bounds.y >= clip.y - 0.5
+                                && bounds.y + bounds.height <= clip.y + clip.height + 0.5,
+                            "All Docs bounds {bounds:?} must fit the tree viewport {clip:?}"
+                        );
+                        assert!(view.state.sidebar.scroll_y <= view.sidebar_rows.max_scroll());
+                    })
+                    .unwrap();
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests;

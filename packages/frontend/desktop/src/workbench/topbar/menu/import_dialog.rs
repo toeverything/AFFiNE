@@ -1,0 +1,227 @@
+use std::rc::Rc;
+
+use ui::{AnyElement, Context, InteractiveElement, ParentElement, Styled, Window, div, px};
+use ui_tokens::icons;
+
+use crate::{
+    DesktopFlexExt,
+    import_export::{ImportFormat, ImportedDoc, SourceFile, choose_files, show_error},
+    sidebar::close_drawer,
+};
+
+use super::{
+    DesktopPalette, DesktopShellView, DocTarget, HeaderOverlay, OverlayKind, button, center_dialog,
+    glyph, icon_button,
+};
+
+pub(super) struct ImportDialog {
+    ticket: Rc<()>,
+    busy: bool,
+}
+
+impl DesktopShellView {
+    pub(crate) fn show_doc_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.store.is_readonly_sqlite() {
+            return;
+        }
+        let pane = self.state.split.active();
+        let target = DocTarget {
+            workspace: self.state.store.active_workspace().id.clone(),
+            pane: pane.id,
+            tab: pane.active_tab().id,
+            doc: pane.active_route().doc_id().unwrap_or_default().to_owned(),
+        };
+        self.state.sidebar.dismiss_popups();
+        close_drawer(&mut self.state.sidebar, window);
+        self.show_header_overlay(
+            HeaderOverlay {
+                target,
+                kind: OverlayKind::Import(ImportDialog {
+                    ticket: Rc::new(()),
+                    busy: false,
+                }),
+            },
+            window,
+            cx,
+        );
+    }
+}
+
+pub(super) fn render(
+    state: &ImportDialog,
+    shell: &DesktopShellView,
+    (width, height): (f32, f32),
+    palette: DesktopPalette,
+    cx: &mut Context<DesktopShellView>,
+) -> AnyElement {
+    let mut card = div()
+        .id("desktop.header.import")
+        .snapshot("desktop.header.import", Some("desktop.shell.root"))
+        .track_focus(&shell.header_focus)
+        .w(px((width - 32.0).clamp(0.0, 480.0)))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .p(px(20.0))
+        .rounded(px(12.0))
+        .bg(palette.bg_elevated)
+        .shadow(crate::theme_shadow(
+            shell.state.theme,
+            "--affine-popover-shadow",
+        ))
+        .text_color(palette.text_primary)
+        .occlude()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(18.0))
+                .font_weight(ui::FontWeight::SEMIBOLD)
+                .child("Import")
+                .child(icon_button(
+                    "desktop.header.import.close",
+                    icons::CLOSE.svg.as_bytes(),
+                    false,
+                    palette,
+                    cx.listener(|shell, _, window, cx| shell.close_header_overlay(window, cx)),
+                )),
+        )
+        .child(
+            div().flex().flex_col().children(
+                [
+                    (
+                        ImportFormat::Markdown,
+                        "desktop.header.import.markdown",
+                        "Markdown",
+                        icons::PAGE,
+                    ),
+                    (
+                        ImportFormat::Html,
+                        "desktop.header.import.html",
+                        "HTML",
+                        icons::CODE_BLOCK,
+                    ),
+                    (
+                        ImportFormat::Snapshot,
+                        "desktop.header.import.snapshot",
+                        "AFFiNE Snapshot",
+                        icons::PAGE,
+                    ),
+                ]
+                .map(|(format, id, label, icon)| {
+                    button(
+                        id,
+                        state.busy,
+                        palette,
+                        cx.listener(move |shell, _, window, cx| {
+                            pick(shell, format, window, cx);
+                        }),
+                    )
+                    .snapshot_text(label)
+                    .h(px(40.0))
+                    .px(px(8.0))
+                    .text_size(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(glyph(icon.svg.as_bytes(), palette.text_primary))
+                            .child(label),
+                    )
+                }),
+            ),
+        );
+    card.style().max_size.height = Some(px((height - 32.0).max(0.0)).into());
+    card.style().overflow.y = Some(ui::Overflow::Scroll);
+    center_dialog(card, palette, cx)
+}
+
+fn pick(
+    shell: &mut DesktopShellView,
+    format: ImportFormat,
+    window: &mut Window,
+    cx: &mut Context<DesktopShellView>,
+) {
+    let Some(overlay) = &mut shell.header_overlay else {
+        return;
+    };
+    let OverlayKind::Import(state) = &mut overlay.kind else {
+        return;
+    };
+    if state.busy || shell.state.store.is_readonly_sqlite() {
+        return;
+    }
+    state.busy = true;
+    let ticket = state.ticket.clone();
+    let workspace = overlay.target.workspace.clone();
+    let view = cx.weak_entity();
+    cx.notify();
+    choose_files(format, window, cx, move |outcome, window, cx| {
+        let _ = view.update(cx, |shell, cx| {
+            let Some(overlay) = &mut shell.header_overlay else {
+                return;
+            };
+            let OverlayKind::Import(state) = &mut overlay.kind else {
+                return;
+            };
+            if !Rc::ptr_eq(&state.ticket, &ticket)
+                || shell.state.store.active_workspace().id != workspace
+                || shell.state.store.is_readonly_sqlite()
+            {
+                return;
+            }
+            state.busy = false;
+            cx.notify();
+            let files = match outcome {
+                Ok(files) if files.is_empty() => return,
+                Ok(files) => files,
+                Err(error) => {
+                    show_error("Import failed", error, window, cx);
+                    return;
+                }
+            };
+            complete_import(shell, format, files, window, cx);
+        });
+    });
+}
+
+pub(super) fn complete_import(
+    shell: &mut DesktopShellView,
+    format: ImportFormat,
+    files: Vec<SourceFile>,
+    window: &mut Window,
+    cx: &mut Context<DesktopShellView>,
+) {
+    shell.sync_editors(cx);
+    let now_ms = shell.state.logical_clock_ms.saturating_add(10);
+    let mut first = None;
+    let mut errors = Vec::new();
+    for file in files {
+        let name = file.name.clone();
+        match ImportedDoc::read(format, file, now_ms)
+            .and_then(|doc| doc.install(&mut shell.state.store, now_ms))
+        {
+            Ok(id) => {
+                first.get_or_insert(id);
+            }
+            Err(error) => errors.push(format!("{name}: {error:#}")),
+        }
+    }
+    if let Some(first) = first {
+        shell.state.logical_clock_ms = now_ms;
+        shell.state.open_doc_in_active_pane(&first);
+        shell.close_header_overlay(window, cx);
+        shell.flush_persistence();
+    }
+    if !errors.is_empty() {
+        show_error(
+            "Import failed",
+            anyhow::anyhow!(errors.join("\n")),
+            window,
+            cx,
+        );
+    }
+}

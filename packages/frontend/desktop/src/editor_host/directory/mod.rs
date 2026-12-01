@@ -1,0 +1,1889 @@
+//! Workspace catalog and editor-originated creation requests shared by the mounted panes.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    rc::Rc,
+    sync::Arc,
+};
+
+use affine_store::{directory::DocMode, workspace_db::derive_page_id_for_op};
+use blocksuite_editor::directory::{
+    DirectoryError, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode, EditorDocPreview,
+    EditorDocSummary, InMemoryDocDirectory, WorkspaceDocDirectory, surface_ref_owner,
+};
+use blocksuite_playground_doc::{
+    read::{BlockContent, PageSnapshot},
+    try_random_client_id,
+};
+
+use crate::workbench::DesktopShellView;
+
+mod probes;
+use probes::Probes;
+
+use crate::doc_store::{DesktopDocMeta, DesktopDocStore};
+
+struct CreateRequest {
+    intent: String,
+    doc: EditorDocSummary,
+    update_v1: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Catalog {
+    docs: InMemoryDocDirectory,
+    meta_revision: Option<u64>,
+    readonly: bool,
+    now_ms: i64,
+    pending: VecDeque<CreateRequest>,
+    intents: HashMap<String, (EditorDocId, bool)>,
+    /// The snapshot and revision of each visible document that the store loaded.
+    snapshots: HashMap<String, (u64, Arc<PageSnapshot>)>,
+    probes: Probes,
+    scanned: HashMap<String, ShownReferences>,
+    previous_targets: HashMap<String, HashSet<String>>,
+    unreported_targets: HashMap<String, HashSet<String>>,
+    /// Documents whose content changed at a [`DesktopDirectory::refresh_before_mount`], for the
+    /// next [`DesktopDirectory::refresh`] to return.
+    unreported: BTreeSet<String>,
+}
+
+struct ShownReferences {
+    revision: u64,
+    synced: Vec<String>,
+    unresolved_surfaces: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct DesktopDirectory {
+    workspace_id: String,
+    catalog: Rc<RefCell<Catalog>>,
+}
+
+impl DesktopDirectory {
+    pub(super) fn new(workspace_id: String) -> Self {
+        Self {
+            workspace_id,
+            catalog: Rc::default(),
+        }
+    }
+
+    /// Bring the catalog in line with `store`. Returns the IDs of the documents whose content
+    /// changed since the last call, so that the editors that show them lay out again.
+    pub(super) fn refresh(&self, store: &DesktopDocStore) -> BTreeSet<String> {
+        let mut changed = self.read_store(store);
+        let mut catalog = self.catalog.borrow_mut();
+        changed.append(&mut catalog.unreported);
+        catalog.previous_targets = std::mem::take(&mut catalog.unreported_targets);
+        changed
+    }
+
+    /// Bring the catalog in line with `store` before an editor mounts a document, so that the
+    /// first frame shows the documents that it loaded. The next [`Self::refresh`] returns the
+    /// changes.
+    pub(super) fn refresh_before_mount(&self, store: &DesktopDocStore) {
+        let changed = self.read_store(store);
+        self.catalog.borrow_mut().unreported.extend(changed);
+    }
+
+    /// Read the document list on a metadata change, and the snapshot and preview of every loaded
+    /// document whose content changed. Returns the IDs of the documents whose content changed.
+    fn read_store(&self, store: &DesktopDocStore) -> BTreeSet<String> {
+        let mut catalog = self.catalog.borrow_mut();
+        catalog.readonly = store.is_readonly_sqlite();
+        let revision = store.derived.meta_rev;
+        let rebuild = catalog.meta_revision != Some(revision);
+        let mut changed = BTreeSet::new();
+
+        let Catalog {
+            docs,
+            snapshots,
+            scanned,
+            unreported_targets,
+            ..
+        } = &mut *catalog;
+        snapshots.retain(|id, (_, snapshot)| {
+            if store
+                .get_doc(id)
+                .is_some_and(|entry| entry.is_hydrated() && !entry.meta.trashed)
+            {
+                return true;
+            }
+            changed.insert(id.clone());
+            remember_targets(unreported_targets, id, snapshot);
+            docs.clear_doc_snapshot(id);
+            if let Some(entry) = store.get_doc(id).filter(|entry| !entry.meta.trashed) {
+                update_preview(docs, &entry.meta, 0);
+            }
+            false
+        });
+
+        if rebuild {
+            *docs = InMemoryDocDirectory::new();
+            for meta in store.visible_docs() {
+                docs.upsert(EditorDocSummary {
+                    id: EditorDocId::new(&meta.id),
+                    title: meta.title.clone(),
+                    mode: match meta.default_mode {
+                        DocMode::Page => EditorDocMode::Page,
+                        DocMode::Edgeless => EditorDocMode::Edgeless,
+                    },
+                    updated_at_ms: meta.updated_at_ms,
+                });
+                update_preview(docs, meta, 0);
+            }
+            scanned.retain(|id, _| store.get_doc(id).is_some_and(|entry| entry.is_hydrated()));
+        }
+
+        for (id, entry) in store
+            .docs
+            .iter()
+            .filter(|(_, entry)| entry.is_hydrated() && !entry.meta.trashed)
+        {
+            if let Some((read_at, snapshot)) = snapshots.get(id)
+                && *read_at == entry.revision
+            {
+                if rebuild {
+                    update_preview(docs, &entry.meta, entry.revision);
+                    docs.upsert_snapshot(EditorDocId::new(id), Arc::clone(snapshot));
+                }
+                continue;
+            }
+            changed.insert(id.clone());
+            let snapshot = Arc::new(entry.snapshot.clone());
+            update_preview(docs, &entry.meta, entry.revision);
+            docs.upsert_snapshot(EditorDocId::new(id), Arc::clone(&snapshot));
+            if let Some((_, previous)) = snapshots.insert(id.clone(), (entry.revision, snapshot)) {
+                remember_targets(unreported_targets, id, &previous);
+            }
+        }
+
+        if rebuild {
+            let Catalog { docs, pending, .. } = &mut *catalog;
+            for request in pending.iter() {
+                docs.upsert(request.doc.clone());
+                if let Some(seed) = &request.update_v1 {
+                    // Keep the content that the editor supplied before the store added the document.
+                    let _ = docs.seed_created_doc(&request.doc.id, seed.clone());
+                }
+            }
+            catalog.now_ms = catalog.now_ms.max(
+                store
+                    .views()
+                    .visible
+                    .first()
+                    .and_then(|id| store.get_doc(id))
+                    .map_or(0, |entry| entry.meta.updated_at_ms),
+            );
+            catalog.meta_revision = Some(revision);
+        }
+        changed
+    }
+
+    /// Load the known targets of the mounted documents and queue unresolved surface references.
+    pub(super) fn load_shown_docs<'a>(
+        &self,
+        store: &mut DesktopDocStore,
+        roots: impl IntoIterator<Item = &'a str>,
+        cx: &ui::Context<DesktopShellView>,
+    ) -> bool {
+        let missing = self.load_known_docs(store, roots);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let mut missing = missing;
+            self.probe_surfaces(store, &mut missing, cx)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (missing, cx);
+            false
+        }
+    }
+
+    fn load_known_docs<'a>(
+        &self,
+        store: &mut DesktopDocStore,
+        roots: impl IntoIterator<Item = &'a str>,
+    ) -> HashSet<String> {
+        let mut catalog = self.catalog.borrow_mut();
+        let Catalog {
+            scanned, probes, ..
+        } = &mut *catalog;
+        probes.begin_synced_pass();
+        let mut checked_stamp = false;
+        let mut visited = HashSet::new();
+        let mut pending: VecDeque<_> = roots.into_iter().map(|id| (id.to_owned(), 0)).collect();
+        let mut references = HashSet::new();
+        while let Some((id, depth)) = pending.pop_front() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            let Some(shown) = shown_references(scanned, store, &id) else {
+                continue;
+            };
+            references.extend(shown.unresolved_surfaces.iter().cloned());
+            if depth < MAX_SYNCED_DEPTH {
+                for target in &shown.synced {
+                    if probes.load_synced_doc(store, &mut checked_stamp, target) {
+                        pending.push_back((target.clone(), depth + 1));
+                    }
+                }
+            }
+        }
+
+        if !references.is_empty() {
+            references.retain(|reference| {
+                !store.docs.values().any(|entry| {
+                    entry.is_hydrated()
+                        && !entry.meta.trashed
+                        && surface_ref_owner(&entry.snapshot, None, reference).is_some()
+                })
+            });
+        }
+        references
+    }
+
+    /// Whether the document shows content from a changed document.
+    pub(super) fn shows_any(
+        &self,
+        store: &DesktopDocStore,
+        doc_id: &str,
+        changed: &BTreeSet<String>,
+    ) -> bool {
+        if changed.iter().all(|other| other == doc_id) {
+            return false;
+        }
+        let mut catalog = self.catalog.borrow_mut();
+        let Catalog {
+            scanned,
+            previous_targets,
+            ..
+        } = &mut *catalog;
+        let mut visited = HashSet::new();
+        let mut pending = VecDeque::from([(doc_id.to_owned(), 0)]);
+        while let Some((id, depth)) = pending.pop_front() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            let Some(shown) = shown_references(scanned, store, &id) else {
+                continue;
+            };
+            if shown.unresolved_surfaces.iter().any(|reference| {
+                changed.iter().any(|other| {
+                    other != doc_id
+                        && other != &id
+                        && (previous_targets
+                            .get(other)
+                            .is_some_and(|ids| ids.contains(reference))
+                            || store.get_doc(other).is_some_and(|entry| {
+                                entry.is_hydrated()
+                                    && !entry.meta.trashed
+                                    && surface_ref_owner(&entry.snapshot, None, reference).is_some()
+                            }))
+                })
+            }) {
+                return true;
+            }
+            for target in &shown.synced {
+                if target != doc_id && changed.contains(target) {
+                    return true;
+                }
+                if depth + 1 < MAX_SYNCED_DEPTH {
+                    pending.push_back((target.clone(), depth + 1));
+                }
+            }
+        }
+        false
+    }
+
+    /// The directory port runs inside the editor update. Commit its requests when that
+    /// update returns to the shell, before the source reference joins the writer queue.
+    pub(super) fn commit_creates(&self, store: &mut DesktopDocStore) -> bool {
+        let mut catalog = self.catalog.borrow_mut();
+        if catalog.pending.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for _ in 0..catalog.pending.len() {
+            let Some(request) = catalog.pending.pop_front() else {
+                break;
+            };
+            let mode = match request.doc.mode {
+                EditorDocMode::Page => DocMode::Page,
+                EditorDocMode::Edgeless => DocMode::Edgeless,
+            };
+            let now_ms = request.doc.updated_at_ms.max(store.writer_now());
+            let id =
+                store.create_linked_doc(request.doc.title.clone(), mode, now_ms, &request.intent);
+            if id.is_empty() {
+                catalog.pending.push_back(request);
+                continue;
+            }
+            debug_assert_eq!(id, request.doc.id.as_str());
+            changed = true;
+            if let Some(seed) = &request.update_v1 {
+                seed_store_doc(store, &id, seed);
+            }
+        }
+        changed
+    }
+
+    pub(super) fn has_pending_creates(&self) -> bool {
+        !self.catalog.borrow().pending.is_empty()
+    }
+}
+
+impl WorkspaceDocDirectory for DesktopDirectory {
+    fn query_linked_docs(&self, req: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
+        self.catalog.borrow().docs.query_linked_docs(req)
+    }
+
+    fn rename_doc_title(
+        &mut self,
+        id: &EditorDocId,
+        title: &str,
+    ) -> Result<EditorDocSummary, DirectoryError> {
+        // The editor applies this title to Y.Text and the shell projects that edit.
+        self.catalog.borrow_mut().docs.rename_doc_title(id, title)
+    }
+
+    fn create_linked_doc(
+        &mut self,
+        title: &str,
+        mode: EditorDocMode,
+        intent_id: Option<&str>,
+    ) -> Result<EditorDocSummary, DirectoryError> {
+        let mut catalog = self.catalog.borrow_mut();
+        if catalog.readonly {
+            return Err(DirectoryError::Other("Workspace is read-only.".into()));
+        }
+        let intent = match intent_id.filter(|id| !id.is_empty()) {
+            Some(id) => id.to_owned(),
+            None => try_random_client_id()
+                .map(|id| format!("linked-{id}"))
+                .map_err(|err| DirectoryError::Other(err.to_string()))?,
+        };
+        if let Some((id, _)) = catalog.intents.get(&intent) {
+            return catalog
+                .docs
+                .get(id)
+                .cloned()
+                .ok_or_else(|| DirectoryError::NotFound(id.clone()));
+        }
+        let id = EditorDocId::new(derive_page_id_for_op(&self.workspace_id, &intent));
+        if let Some(doc) = catalog.docs.get(&id).cloned() {
+            catalog.intents.insert(intent, (id, false));
+            return Ok(doc);
+        }
+        catalog.now_ms = catalog.now_ms.saturating_add(1);
+        let doc = EditorDocSummary {
+            id: id.clone(),
+            title: title.to_owned(),
+            mode,
+            updated_at_ms: catalog.now_ms.max(1),
+        };
+        catalog.intents.insert(intent.clone(), (id, false));
+        catalog.docs.upsert(doc.clone());
+        catalog.pending.push_back(CreateRequest {
+            intent,
+            doc: doc.clone(),
+            update_v1: None,
+        });
+        Ok(doc)
+    }
+
+    fn seed_created_doc(
+        &mut self,
+        id: &EditorDocId,
+        update_v1: Vec<u8>,
+    ) -> Result<(), DirectoryError> {
+        let mut catalog = self.catalog.borrow_mut();
+        let request = catalog
+            .pending
+            .iter_mut()
+            .find(|request| request.doc.id == *id)
+            .ok_or_else(|| DirectoryError::NotFound(id.clone()))?;
+        request.update_v1 = Some(update_v1.clone());
+        // Cards that embed the new document show its content before the store has it.
+        catalog.docs.seed_created_doc(id, update_v1)
+    }
+
+    fn has_create_intent(&self, intent_id: &str) -> bool {
+        self.catalog.borrow().intents.contains_key(intent_id)
+    }
+
+    fn is_create_intent_linked(&self, intent_id: &str) -> bool {
+        self.catalog
+            .borrow()
+            .intents
+            .get(intent_id)
+            .is_some_and(|(_, linked)| *linked)
+    }
+
+    fn mark_create_intent_linked(&mut self, intent_id: &str) {
+        if let Some((_, linked)) = self.catalog.borrow_mut().intents.get_mut(intent_id) {
+            *linked = true;
+        }
+    }
+
+    fn mark_doc_root_registered(&mut self, _id: &EditorDocId) {}
+
+    fn doc_preview(&self, id: &EditorDocId) -> Option<EditorDocPreview> {
+        self.catalog.borrow().docs.doc_preview(id)
+    }
+
+    fn doc_snapshot(&self, id: &EditorDocId) -> Option<Arc<PageSnapshot>> {
+        self.catalog.borrow().docs.doc_snapshot(id)
+    }
+
+    fn snapshot_doc_ids(&self) -> Vec<EditorDocId> {
+        self.catalog.borrow().docs.snapshot_doc_ids()
+    }
+}
+
+/// The nesting depth to which synced cards show the content of their targets
+/// (`MAX_SYNCED_RECURSION_DEPTH`).
+const MAX_SYNCED_DEPTH: usize = 2;
+
+fn update_preview(docs: &mut InMemoryDocDirectory, meta: &DesktopDocMeta, revision: u64) {
+    docs.upsert_preview(
+        EditorDocId::new(&meta.id),
+        EditorDocPreview {
+            title: meta.title.clone(),
+            snippet: meta.summary.clone(),
+            updated_at_ms: meta.updated_at_ms,
+            revision,
+        },
+    );
+}
+
+fn surface_targets(snapshot: &PageSnapshot) -> impl Iterator<Item = &str> {
+    snapshot
+        .root
+        .iter()
+        .flat_map(|root| root.walk())
+        .flat_map(|node| {
+            let (frame, elements) = match &node.content {
+                BlockContent::Frame { .. } => (Some(node.id.as_str()), [].as_slice()),
+                BlockContent::Surface { elements, .. } => (None, elements.as_slice()),
+                _ => (None, [].as_slice()),
+            };
+            frame.into_iter().chain(
+                elements
+                    .iter()
+                    .filter(|element| !element.hidden)
+                    .map(|element| element.id.as_str()),
+            )
+        })
+}
+
+fn remember_targets(
+    previous: &mut HashMap<String, HashSet<String>>,
+    id: &str,
+    snapshot: &PageSnapshot,
+) {
+    let mut targets = surface_targets(snapshot).peekable();
+    if targets.peek().is_some() {
+        previous
+            .entry(id.to_owned())
+            .or_default()
+            .extend(targets.map(str::to_owned));
+    }
+}
+
+fn shown_references<'a>(
+    scanned: &'a mut HashMap<String, ShownReferences>,
+    store: &DesktopDocStore,
+    id: &str,
+) -> Option<&'a ShownReferences> {
+    let entry = store.get_doc(id).filter(|entry| entry.is_hydrated())?;
+    if scanned
+        .get(id)
+        .is_none_or(|shown| shown.revision != entry.revision)
+    {
+        let snapshot = &entry.snapshot;
+        let mut shown = ShownReferences {
+            revision: entry.revision,
+            synced: Vec::new(),
+            unresolved_surfaces: Vec::new(),
+        };
+        for node in snapshot.root.iter().flat_map(|root| root.walk()) {
+            match &node.content {
+                BlockContent::EmbedSyncedDoc { page_id, .. } => shown.synced.push(page_id.clone()),
+                BlockContent::SurfaceRef { reference, .. }
+                    if surface_ref_owner(snapshot, None, reference).is_none() =>
+                {
+                    shown.unresolved_surfaces.push(reference.clone());
+                }
+                _ => {}
+            }
+        }
+        scanned.insert(id.to_owned(), shown);
+    }
+    scanned.get(id)
+}
+
+/// Replace the initial blocks that the store wrote for the new document `id` with the blocks of
+/// `seed`, and queue the change for the connected session like an editor edit.
+fn seed_store_doc(store: &mut DesktopDocStore, id: &str, seed: &[u8]) {
+    let diff = store.get_doc(id).and_then(|entry| {
+        let client_id = try_random_client_id().ok()?;
+        entry.session.replace_blocks_update_v1(seed, client_id).ok()
+    });
+    if let Some(diff) = diff {
+        store.apply_remote_doc_update(id, &diff);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg(not(target_family = "wasm"))]
+
+    use std::{
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+
+    use affine_client::{HostKind, SqliteWorkspaceStore, WorkspaceSession};
+    use blocksuite_playground_doc::{
+        read::{BlockNode, RichText},
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+    use playground::overlays::OverlayEvent;
+    use ui_tokens::ThemeMode;
+    use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
+
+    use super::{probes::SqliteDiskStamp, *};
+    use crate::{
+        DesktopAppState,
+        doc_store::{PendingUpdates, SessionWriter, merge_pending_updates},
+        editor_host::tests::open_test_shell,
+    };
+
+    const DATE: &str = "2026-12-04";
+
+    fn paragraph(text: &str) -> BlockSpec {
+        BlockSpec::Paragraph {
+            paragraph_type: ParagraphType::Text,
+            text: text.into(),
+        }
+    }
+
+    /// The complete state of a page `doc_id` titled `title` whose note holds `blocks`.
+    fn page_update(doc_id: &str, title: &str, blocks: &[(&str, BlockSpec)]) -> Vec<u8> {
+        let mut page = PageDocSession::new(doc_id, 31).unwrap();
+        let root = BlockSpec::Page {
+            title: title.into(),
+        };
+        page.add_block("seed-root", root, None, None, 0).unwrap();
+        page.add_block(
+            "seed-surface",
+            BlockSpec::Surface,
+            Some("seed-root"),
+            None,
+            1,
+        )
+        .unwrap();
+        let note = BlockSpec::Note { xywh: None };
+        page.add_block("seed-note", note, Some("seed-root"), None, 2)
+            .unwrap();
+        for (id, spec) in blocks {
+            page.add_block(*id, spec.clone(), Some("seed-note"), None, 3)
+                .unwrap();
+        }
+        page.encode_update_v1().unwrap()
+    }
+
+    fn texts(root: &BlockNode) -> Vec<String> {
+        root.walk()
+            .filter_map(|block| match &block.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A SQLite workspace whose session the store writes through, as the native host binds it.
+    struct SqliteWorkspace {
+        dir: PathBuf,
+        sqlite: SqliteWorkspaceStore,
+        session: Arc<Mutex<WorkspaceSession>>,
+        pending: PendingUpdates,
+    }
+
+    impl SqliteWorkspace {
+        async fn open(tag: &str, workspace: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("affine-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", workspace)
+                .await
+                .unwrap();
+            let session = sqlite
+                .load_workspace_session("user", 42, HostKind::Native, "", "", 1_000)
+                .await
+                .unwrap();
+            Self {
+                dir,
+                sqlite,
+                session: Arc::new(Mutex::new(session)),
+                pending: PendingUpdates::default(),
+            }
+        }
+
+        fn writer(&self, workspace: &str) -> SessionWriter {
+            SessionWriter::new(workspace, self.session.clone(), self.pending.clone(), 1_010)
+        }
+
+        /// Write the queued edits to the file after the store dropped its writer, and open the
+        /// file again read-only, as a cold start does.
+        async fn reopen(self) -> (DesktopDocStore, PathBuf) {
+            let mut session = Arc::into_inner(self.session).unwrap().into_inner().unwrap();
+            merge_pending_updates(&self.pending, &mut session, 1_020).unwrap();
+            let written = self
+                .sqlite
+                .flush_session_mutations(&mut session, None, 1_030)
+                .await
+                .unwrap();
+            assert!(written > 0);
+            let file = self.sqlite.storage().path().to_owned();
+            self.sqlite.close().await;
+            let (store, _) = crate::sqlite_loader::open_sqlite_workspace(file).unwrap();
+            (store, self.dir)
+        }
+    }
+
+    thread_local! {
+        static COLD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn record_cold_read() {
+        COLD_READS.with(|count| count.set(count.get() + 1));
+    }
+
+    const SCALE_DOCS: usize = 1_000;
+    const SURFACE_TARGET: &str = "target-frame";
+
+    async fn cold_workspace(
+        tag: &str,
+        root_blocks: &[(&str, BlockSpec)],
+        cold_docs: usize,
+        write_cold_content: bool,
+    ) -> (DesktopDocStore, SqliteWorkspaceStore, PathBuf) {
+        use affine_store::workspace_db::{PageIdSource, PendingDocUpdate, WorkspaceDb};
+
+        let workspace = "directory-workspace";
+        let dir = std::env::temp_dir().join(format!("affine-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", workspace)
+            .await
+            .unwrap();
+        let mut db = WorkspaceDb::new(workspace, "user", 30);
+        db.initialize_meta().unwrap();
+        db.create_page(PageIdSource::Explicit("open"), "Open", 1_000)
+            .unwrap();
+        let mut updates = vec![PendingDocUpdate {
+            doc_id: "open".into(),
+            update: page_update("open", "Open", root_blocks),
+        }];
+        for i in 0..cold_docs {
+            let id = format!("cold-{i:04}");
+            db.create_page(PageIdSource::Explicit(&id), &id, 1_000)
+                .unwrap();
+            if write_cold_content {
+                let update = page_update(&id, &id, &[("line", paragraph("Cold text"))]);
+                updates.push(PendingDocUpdate { doc_id: id, update });
+            }
+        }
+        updates.push(PendingDocUpdate {
+            doc_id: workspace.into(),
+            update: db.root().encode_update_v1().unwrap(),
+        });
+        sqlite
+            .storage()
+            .push_updates_batch(&updates, None, 1_010)
+            .await
+            .unwrap();
+        let (mut store, _) =
+            crate::sqlite_loader::open_sqlite_workspace(sqlite.storage().path()).unwrap();
+        assert!(store.ensure_doc_hydrated("open").unwrap());
+        (store, sqlite, dir)
+    }
+
+    fn surface_reference() -> BlockSpec {
+        BlockSpec::SurfaceRef {
+            reference: SURFACE_TARGET.into(),
+            ref_flavour: "affine:frame".into(),
+            caption: String::new(),
+        }
+    }
+
+    fn add_surface_target(page: &mut PageDocSession) {
+        page.add_block(
+            SURFACE_TARGET,
+            BlockSpec::Frame {
+                title: "Target frame".into(),
+                xywh: Some("[0,0,640,360]".into()),
+                presentation_index: None,
+            },
+            Some("seed-surface"),
+            None,
+            2_000,
+        )
+        .unwrap();
+    }
+
+    fn doc_edit(
+        store: &DesktopDocStore,
+        id: &str,
+        client_id: u64,
+        edit: impl FnOnce(&mut PageDocSession),
+    ) -> Vec<u8> {
+        let mut page = PageDocSession::new(id, client_id).unwrap();
+        let bytes = store
+            .get_doc(id)
+            .unwrap()
+            .session
+            .encode_update_v1()
+            .unwrap();
+        page.apply_remote_update_v1(&bytes).unwrap();
+        let base = page.encode_state_vector_v1().unwrap();
+        edit(&mut page);
+        page.encode_diff_v1(&base).unwrap()
+    }
+
+    fn hydrated_count(store: &DesktopDocStore) -> usize {
+        store
+            .docs
+            .values()
+            .filter(|entry| entry.is_hydrated())
+            .count()
+    }
+
+    #[tokio::test]
+    async fn synced_card_retries_on_metadata_change_and_late_wal_commit() {
+        let blocks = [(
+            "synced",
+            BlockSpec::EmbedSyncedDoc {
+                page_id: "cold-0000".into(),
+                caption: String::new(),
+            },
+        )];
+        let (mut store, sqlite, dir) = cold_workspace("late-sync", &blocks, 1, false).await;
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let target = EditorDocId::new("cold-0000");
+        COLD_READS.take();
+        directory.load_known_docs(&mut store, ["open"]);
+        let changed = directory.refresh(&store);
+        assert!(store.get_doc(target.as_str()).unwrap().is_loading());
+        assert_eq!(COLD_READS.take(), 1);
+        assert!(!directory.shows_any(&store, "open", &changed));
+
+        directory.load_known_docs(&mut store, ["open"]);
+        assert_eq!(COLD_READS.take(), 0);
+        assert!(directory.refresh(&store).is_empty());
+
+        store.touch_meta();
+        directory.load_known_docs(&mut store, ["open"]);
+        assert_eq!(COLD_READS.take(), 1);
+        assert!(directory.refresh(&store).is_empty());
+        assert!(directory.doc_snapshot(&target).is_none());
+
+        let revision = store.derived.meta_rev;
+        let path = std::path::Path::new(sqlite.storage().path());
+        let before = SqliteDiskStamp::read(path);
+        let update = page_update(
+            target.as_str(),
+            "Late",
+            &[("line", paragraph("Synced text"))],
+        );
+        sqlite
+            .persist_doc_update(target.as_str(), &update, 2_000)
+            .await
+            .unwrap();
+        let after = SqliteDiskStamp::read(path);
+        assert!(
+            before.database == after.database,
+            "main database remains unchanged"
+        );
+        assert!(before.wal != after.wal && after.wal.is_some());
+        assert_eq!(store.derived.meta_rev, revision);
+        directory.load_known_docs(&mut store, ["open"]);
+        let changed = directory.refresh(&store);
+        assert!(directory.shows_any(&store, "open", &changed));
+        let snapshot = directory.doc_snapshot(&target).unwrap();
+        assert_eq!(texts(snapshot.root.as_ref().unwrap()), ["Synced text"]);
+        assert!(directory.doc_preview(&target).unwrap().revision > 0);
+        assert_eq!(COLD_READS.take(), 1);
+        drop(store);
+        sqlite.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn dangling_surface_reference_keeps_cold_docs_cold_and_tracks_only_its_owner() {
+        let blocks = [("reference", surface_reference())];
+        let (mut store, sqlite, dir) =
+            cold_workspace("surface-owners", &blocks, SCALE_DOCS, true).await;
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let mut missing = directory.load_known_docs(&mut store, ["open"]);
+        assert_eq!(
+            directory.finish_surface_probes(&mut store, &mut missing),
+            SCALE_DOCS
+        );
+        directory.refresh(&store);
+        assert_eq!(hydrated_count(&store), 1);
+        assert_eq!(directory.snapshot_doc_ids().len(), 1);
+        assert_eq!(
+            directory.catalog.borrow().probes.surface_targets.len(),
+            SCALE_DOCS
+        );
+
+        let mut missing = directory.load_known_docs(&mut store, ["open"]);
+        assert_eq!(directory.finish_surface_probes(&mut store, &mut missing), 0);
+        assert!(directory.refresh(&store).is_empty());
+        assert_eq!(hydrated_count(&store), 1);
+
+        assert!(store.ensure_doc_hydrated("cold-0000").unwrap());
+        let edit = doc_edit(&store, "cold-0000", 32, |page| {
+            page.add_block(
+                "edit",
+                paragraph("Unrelated"),
+                Some("seed-note"),
+                None,
+                2_001,
+            )
+            .unwrap();
+        });
+        assert!(store.apply_remote_doc_update("cold-0000", &edit));
+        let changed = directory.refresh(&store);
+        assert_eq!(changed, BTreeSet::from(["cold-0000".into()]));
+        assert!(!directory.shows_any(&store, "open", &changed));
+
+        let revision = store.derived.meta_rev;
+        const OWNER: &str = "cold-0999";
+        let owner_bytes = store
+            .sqlite_backing
+            .as_ref()
+            .unwrap()
+            .load_doc_update(OWNER)
+            .unwrap()
+            .unwrap();
+        let mut page = PageDocSession::new(OWNER, 32).unwrap();
+        page.apply_remote_update_v1(&owner_bytes).unwrap();
+        let state_vector = page.encode_state_vector_v1().unwrap();
+        add_surface_target(&mut page);
+        let diff = page.encode_diff_v1(&state_vector).unwrap();
+        sqlite
+            .persist_doc_update(OWNER, &diff, 2_000)
+            .await
+            .unwrap();
+
+        assert_eq!(store.derived.meta_rev, revision);
+        let mut missing = directory.load_known_docs(&mut store, ["open"]);
+        directory.finish_surface_probes(&mut store, &mut missing);
+        let changed = directory.refresh(&store);
+        assert_eq!(hydrated_count(&store), 3);
+        assert_eq!(changed, BTreeSet::from([OWNER.into()]));
+        assert!(directory.shows_any(&store, "open", &changed));
+        let owner = directory.doc_snapshot(&EditorDocId::new(OWNER)).unwrap();
+        assert!(surface_ref_owner(&owner, None, SURFACE_TARGET).is_some());
+
+        let removal = doc_edit(&store, OWNER, 33, |page| {
+            page.delete_block_subtree("seed-surface", SURFACE_TARGET, 2_002)
+                .unwrap();
+        });
+        assert!(store.apply_remote_doc_update(OWNER, &removal));
+        directory.refresh_before_mount(&store);
+        let changed = directory.refresh(&store);
+        assert!(directory.shows_any(&store, "open", &changed));
+        let owner = directory.doc_snapshot(&EditorDocId::new(OWNER)).unwrap();
+        assert!(surface_ref_owner(&owner, None, SURFACE_TARGET).is_none());
+        assert!(!directory.shows_any(&store, "open", &directory.refresh(&store)));
+
+        drop(store);
+        sqlite.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn open_reference_window(
+        store: DesktopDocStore,
+    ) -> (
+        Rc<ui::HeadlessPlatform>,
+        ui::ApplicationHandle,
+        ui::WindowHandle<DesktopShellView>,
+        ui::HeadlessWindow,
+        f64,
+    ) {
+        let mut state = DesktopAppState::from_doc_store_in_memory(store, ThemeMode::Light, DATE);
+        state.sidebar.open = false;
+        state.navigate_active_pane(crate::DesktopRoute::AllDocs);
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let start = ui::clock_now();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.state_mut().open_doc_in_active_pane("open");
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        window.request_frame();
+        let first_frame_ms = start.elapsed().as_secs_f64() * 1_000.0;
+        (platform, app, handle, window, first_frame_ms)
+    }
+
+    #[tokio::test]
+    async fn window_paints_before_cold_probes_and_refreshes_when_the_last_owner_arrives() {
+        const OWNER: &str = "cold-0999";
+        let blocks = [("reference", surface_reference())];
+        for has_owner in [false, true] {
+            let tag = if has_owner {
+                "window-last-owner"
+            } else {
+                "window-dangling"
+            };
+            let (store, sqlite, dir) = cold_workspace(tag, &blocks, SCALE_DOCS, true).await;
+            if has_owner {
+                let backing = store.sqlite_backing.as_ref().unwrap();
+                let mut page = PageDocSession::new(OWNER, 32).unwrap();
+                page.apply_remote_update_v1(&backing.load_doc_update(OWNER).unwrap().unwrap())
+                    .unwrap();
+                let base = page.encode_state_vector_v1().unwrap();
+                add_surface_target(&mut page);
+                sqlite
+                    .persist_doc_update(OWNER, &page.encode_diff_v1(&base).unwrap(), 2_000)
+                    .await
+                    .unwrap();
+            }
+            COLD_READS.take();
+            let (platform, app, handle, window, _) = open_reference_window(store);
+            let read_pane = || {
+                app.update(|cx| {
+                    handle
+                        .update(cx, |shell, _, cx| {
+                            let state = shell.state();
+                            let host = shell.editor_host();
+                            let directory = &host.directories[&state.store.active_workspace().id];
+                            let catalog = directory.catalog.borrow();
+                            let editor = host.pane_entity(state.split.active().id).unwrap();
+                            let layout = editor.read(cx).flow_layout().unwrap();
+                            let title = layout.block("reference").unwrap().body.plain.clone();
+                            (
+                                hydrated_count(&state.store),
+                                catalog.probes.surface_targets.len(),
+                                catalog.probes.running,
+                                title,
+                            )
+                        })
+                        .unwrap()
+                })
+            };
+            assert_eq!(read_pane(), (1, 0, true, "Canvas Frame".into()));
+            assert_eq!(COLD_READS.take(), 0);
+
+            // The scheduler runs the same background task and shell callback as a desktop host.
+            platform.run_until_parked();
+            window.request_frame();
+            platform.run_until_parked();
+            let (hydrated, probed, running, title) = read_pane();
+            assert_eq!(probed, SCALE_DOCS);
+            assert_eq!(COLD_READS.take(), SCALE_DOCS);
+            assert!(!running);
+            if has_owner {
+                assert_eq!((hydrated, title.as_str()), (2, "Target frame"));
+            } else {
+                assert_eq!((hydrated, title.as_str()), (1, "Canvas Frame"));
+            }
+
+            drop((platform, app, handle, window));
+            sqlite.close().await;
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "run on a dedicated benchmark machine"]
+    async fn directory_sqlite_benchmark() {
+        for sample in 0..5 {
+            let blocks = [("reference", surface_reference())];
+            let (mut edit_store, sqlite, dir) =
+                cold_workspace("directory-bench", &blocks, SCALE_DOCS, true).await;
+            let directory = DesktopDirectory::new(edit_store.active_workspace().id.clone());
+            directory.refresh(&edit_store);
+            let mut edit_ms = 0.0;
+            for edit in 0..50 {
+                let update = doc_edit(&edit_store, "open", 40 + edit, |page| {
+                    page.add_block(
+                        &format!("edit-{edit}"),
+                        paragraph("Edit text"),
+                        Some("seed-note"),
+                        None,
+                        3_000 + edit,
+                    )
+                    .unwrap();
+                });
+                assert!(edit_store.apply_remote_doc_update("open", &update));
+                let start = ui::clock_now();
+                let changed = directory.read_store(&edit_store);
+                edit_ms += start.elapsed().as_secs_f64() * 1_000.0;
+                assert_eq!(changed, BTreeSet::from(["open".into()]));
+            }
+            drop(edit_store);
+            let (store, _) =
+                crate::sqlite_loader::open_sqlite_workspace(sqlite.storage().path()).unwrap();
+            let (platform, app, handle, window, first_frame_ms) = open_reference_window(store);
+            let (hydrated, snapshots) = app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        let store = &shell.state().store;
+                        let directory =
+                            &shell.editor_host().directories[&store.active_workspace().id];
+                        (hydrated_count(store), directory.snapshot_doc_ids().len())
+                    })
+                    .unwrap()
+            });
+            let start = ui::clock_now();
+            platform.run_until_parked();
+            let async_ms = start.elapsed().as_secs_f64() * 1_000.0;
+            eprintln!(
+                "directory sample {sample}: first_frame_ms={first_frame_ms:.3} async_ms={async_ms:.3} edit_ms={:.3} hydrated={hydrated} snapshots={snapshots}",
+                edit_ms / 50.0
+            );
+            drop((platform, app, handle, window));
+            sqlite.close().await;
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn seeded_linked_doc_keeps_its_blocks_and_card_snapshot_across_refresh_and_sqlite_reopen()
+    {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let workspace = store.active_workspace().id.clone();
+        let sqlite = SqliteWorkspace::open("seeded-doc", &workspace).await;
+        store.bind_writer(sqlite.writer(&workspace));
+
+        let mut directory = DesktopDirectory::new(workspace);
+        directory.refresh(&store);
+        let doc = directory
+            .create_linked_doc("Moved", EditorDocMode::Page, None)
+            .unwrap();
+        let missing = EditorDocId::new("absent");
+        assert_eq!(
+            directory.seed_created_doc(&missing, Vec::new()),
+            Err(DirectoryError::NotFound(missing))
+        );
+        let seed = page_update(
+            doc.id.as_str(),
+            "Moved",
+            &[("seed-p", paragraph("Moved body"))],
+        );
+        directory.seed_created_doc(&doc.id, seed).unwrap();
+        let card_shows_seed = |directory: &DesktopDirectory| {
+            directory
+                .doc_snapshot(&doc.id)
+                .is_some_and(|snapshot| snapshot.block("seed-p").is_some())
+        };
+        let store_texts = |store: &DesktopDocStore| {
+            let entry = store.get_doc(doc.id.as_str()).unwrap();
+            let root = entry.snapshot.root.as_ref().unwrap();
+            assert_eq!(root.id, "seed-root");
+            texts(root)
+        };
+        assert!(card_shows_seed(&directory));
+        directory.catalog.borrow_mut().meta_revision = None;
+        directory.refresh(&store);
+        assert!(card_shows_seed(&directory));
+        assert!(directory.commit_creates(&mut store));
+        assert_eq!(store_texts(&store), ["Moved body"]);
+        directory.refresh(&store);
+        assert!(card_shows_seed(&directory));
+
+        store.unbind_writer();
+        let (mut reopened, dir) = sqlite.reopen().await;
+        reopened.ensure_doc_hydrated(doc.id.as_str()).unwrap();
+        assert_eq!(store_texts(&reopened), ["Moved body"]);
+        let cold = DesktopDirectory::new(reopened.active_workspace().id.clone());
+        cold.refresh(&reopened);
+        assert!(card_shows_seed(&cold));
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refresh_reads_a_loaded_doc_again_when_only_its_content_revision_moves() {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        store.ensure_doc_hydrated("doc-sync").unwrap();
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let id = EditorDocId::new("doc-sync");
+        directory.refresh(&store);
+        assert!(directory.refresh(&store).is_empty(), "nothing changed");
+        let preview = directory.doc_preview(&id).unwrap().revision;
+        let (meta_rev, revision) = (
+            store.derived.meta_rev,
+            store.get_doc("doc-sync").unwrap().revision,
+        );
+
+        let entry = store.get_doc("doc-sync").unwrap();
+        let mut writer = PageDocSession::new("doc-sync", 77).unwrap();
+        writer
+            .apply_remote_update_v1(&entry.session.encode_update_v1().unwrap())
+            .unwrap();
+        let base = writer.encode_state_vector_v1().unwrap();
+        let note = entry.note_id.clone();
+        writer
+            .add_block(
+                "p-appended",
+                paragraph("Appended line"),
+                Some(&note),
+                None,
+                5_000,
+            )
+            .unwrap();
+        let update = writer.encode_diff_v1(&base).unwrap();
+        assert!(store.apply_remote_doc_update("doc-sync", &update));
+        assert_eq!(store.derived.meta_rev, meta_rev, "a content edit only");
+        assert!(store.get_doc("doc-sync").unwrap().revision > revision);
+
+        assert_eq!(
+            directory.refresh(&store),
+            BTreeSet::from(["doc-sync".to_string()])
+        );
+        let snapshot = directory.doc_snapshot(&id).unwrap();
+        assert_eq!(
+            snapshot
+                .block("p-appended")
+                .map(|block| match &block.content {
+                    BlockContent::Paragraph { text, .. } => text.plain.as_str(),
+                    _ => "",
+                }),
+            Some("Appended line")
+        );
+        assert_ne!(directory.doc_preview(&id).unwrap().revision, preview);
+        assert!(directory.refresh(&store).is_empty(), "nothing changed");
+    }
+
+    #[tokio::test]
+    async fn cold_sqlite_parent_loads_and_renders_its_synced_child_without_opening_it() {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let workspace = store.active_workspace().id.clone();
+        let sqlite = SqliteWorkspace::open("synced-cold", &workspace).await;
+        store.bind_writer(sqlite.writer(&workspace));
+        let mut directory = DesktopDirectory::new(workspace.clone());
+        directory.refresh(&store);
+        let lines = ["Child line one", "Child line two", "Child line three"];
+        let child = directory
+            .create_linked_doc("Child", EditorDocMode::Page, None)
+            .unwrap();
+        let blocks: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| (["c-1", "c-2", "c-3"][index], paragraph(line)))
+            .collect();
+        directory
+            .seed_created_doc(&child.id, page_update(child.id.as_str(), "Child", &blocks))
+            .unwrap();
+        let parent = directory
+            .create_linked_doc("Parent", EditorDocMode::Page, None)
+            .unwrap();
+        let card = BlockSpec::EmbedSyncedDoc {
+            page_id: child.id.as_str().into(),
+            caption: String::new(),
+        };
+        let parent_blocks = [("p-intro", paragraph("Parent intro")), ("synced", card)];
+        directory
+            .seed_created_doc(
+                &parent.id,
+                page_update(parent.id.as_str(), "Parent", &parent_blocks),
+            )
+            .unwrap();
+        assert!(directory.commit_creates(&mut store));
+        store.unbind_writer();
+
+        let (reopened, dir) = sqlite.reopen().await;
+        assert!(!reopened.get_doc(child.id.as_str()).unwrap().is_hydrated());
+        let mut state = DesktopAppState::from_doc_store_in_memory(reopened, ThemeMode::Light, DATE);
+        state.sidebar.open = false;
+        state.open_doc_in_active_pane(parent.id.as_str());
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        for _ in 0..3 {
+            window.request_frame();
+            platform.run_until_parked();
+        }
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let store = &shell.state.store;
+                    assert!(store.get_doc(child.id.as_str()).unwrap().is_hydrated());
+                    let host = shell.editor_host();
+                    let snapshot = host.directories[&store.active_workspace().id]
+                        .doc_snapshot(&child.id)
+                        .unwrap();
+                    assert_eq!(texts(snapshot.root.as_ref().unwrap()), lines);
+                    let editor = host.pane_entity(shell.state.split.active().id).unwrap();
+                    let layout = editor.read(cx).flow_layout().unwrap();
+                    let card = layout.block("synced").unwrap();
+                    // The fallback card without the child content is 50 px tall.
+                    assert!(card.body.height > 3.0 * 24.0, "{}", card.body.height);
+                })
+                .unwrap();
+        });
+        if let Some(out) = std::env::var_os("DESKTOP_REFERENCE_EVIDENCE") {
+            let out = PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            let image = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.render_to_image().unwrap())
+                    .unwrap()
+            });
+            image.save(out.join("synced-cold-parent.png")).unwrap();
+        }
+        drop((platform, app, handle, window));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn opening_a_doc_deep_in_a_cold_synced_chain_loads_its_own_synced_child() {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let workspace = store.active_workspace().id.clone();
+        let sqlite = SqliteWorkspace::open("synced-chain", &workspace).await;
+        store.bind_writer(sqlite.writer(&workspace));
+        let mut directory = DesktopDirectory::new(workspace.clone());
+        directory.refresh(&store);
+        // A -> B -> C -> D: each doc shows a synced card of the next doc. D shows three lines.
+        let mut ids: Vec<EditorDocId> = Vec::new();
+        for title in ["D", "C", "B", "A"] {
+            let doc = directory
+                .create_linked_doc(title, EditorDocMode::Page, None)
+                .unwrap();
+            let mut blocks = vec![("line", paragraph(&format!("{title} line")))];
+            if let Some(next) = ids.last() {
+                let card = BlockSpec::EmbedSyncedDoc {
+                    page_id: next.as_str().into(),
+                    caption: String::new(),
+                };
+                blocks.push(("synced", card));
+            } else {
+                blocks.extend([
+                    ("two", paragraph("D line two")),
+                    ("three", paragraph("D line three")),
+                ]);
+            }
+            directory
+                .seed_created_doc(&doc.id, page_update(doc.id.as_str(), title, &blocks))
+                .unwrap();
+            ids.push(doc.id);
+        }
+        assert!(directory.commit_creates(&mut store));
+        store.unbind_writer();
+        let [d, c, _, a] = [&ids[0], &ids[1], &ids[2], &ids[3]];
+
+        let (reopened, dir) = sqlite.reopen().await;
+        let mut state = DesktopAppState::from_doc_store_in_memory(reopened, ThemeMode::Light, DATE);
+        state.sidebar.open = false;
+        state.open_doc_in_active_pane(a.as_str());
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        for _ in 0..3 {
+            window.request_frame();
+            platform.run_until_parked();
+        }
+        let hydrated = |id: &EditorDocId| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        shell
+                            .state
+                            .store
+                            .get_doc(id.as_str())
+                            .unwrap()
+                            .is_hydrated()
+                    })
+                    .unwrap()
+            })
+        };
+        assert!(hydrated(c), "A shows C through B");
+        assert!(!hydrated(d), "D is past the synced card depth of A");
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.state.open_doc_in_active_pane(c.as_str());
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        window.request_frame();
+        platform.run_until_parked();
+        if let Some(out) = std::env::var_os("DESKTOP_REFERENCE_EVIDENCE") {
+            let out = PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            let image = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.render_to_image().unwrap())
+                    .unwrap()
+            });
+            image.save(out.join("synced-chain-open-c.png")).unwrap();
+        }
+        assert!(hydrated(d), "C shows D");
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let host = shell.editor_host();
+                    let editor = host.pane_entity(shell.state.split.active().id).unwrap();
+                    let layout = editor.read(cx).flow_layout().unwrap();
+                    // The fallback card without the content of D is 50 px tall.
+                    let card = layout.block("synced").unwrap();
+                    assert!(card.body.height > 3.0 * 24.0, "{}", card.body.height);
+                })
+                .unwrap();
+        });
+        drop((platform, app, handle, window));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_remote_synced_card_in_a_shown_child_loads_its_cold_target_while_the_parent_stays_open()
+     {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let workspace = store.active_workspace().id.clone();
+        let sqlite = SqliteWorkspace::open("synced-remote", &workspace).await;
+        store.bind_writer(sqlite.writer(&workspace));
+        let mut directory = DesktopDirectory::new(workspace.clone());
+        directory.refresh(&store);
+        // A shows B, B shows only a line, and C is a cold doc of three lines.
+        let lines = ["C line one", "C line two", "C line three"];
+        let mut ids: Vec<EditorDocId> = Vec::new();
+        for title in ["C", "B", "A"] {
+            let doc = directory
+                .create_linked_doc(title, EditorDocMode::Page, None)
+                .unwrap();
+            let blocks = match title {
+                "C" => vec![
+                    ("one", paragraph(lines[0])),
+                    ("two", paragraph(lines[1])),
+                    ("three", paragraph(lines[2])),
+                ],
+                "B" => vec![("line", paragraph("B line"))],
+                _ => vec![(
+                    "synced",
+                    BlockSpec::EmbedSyncedDoc {
+                        page_id: ids[1].as_str().into(),
+                        caption: String::new(),
+                    },
+                )],
+            };
+            directory
+                .seed_created_doc(&doc.id, page_update(doc.id.as_str(), title, &blocks))
+                .unwrap();
+            ids.push(doc.id);
+        }
+        assert!(directory.commit_creates(&mut store));
+        store.unbind_writer();
+        let [c, b, a] = [&ids[0], &ids[1], &ids[2]];
+
+        let (reopened, dir) = sqlite.reopen().await;
+        let mut state = DesktopAppState::from_doc_store_in_memory(reopened, ThemeMode::Light, DATE);
+        state.sidebar.open = false;
+        state.open_doc_in_active_pane(a.as_str());
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let settle = || {
+            for _ in 0..3 {
+                window.request_frame();
+                platform.run_until_parked();
+            }
+        };
+        settle();
+        // (B hydrated, C hydrated, height of the card of B in A)
+        let read = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        let store = &shell.state.store;
+                        let hydrated =
+                            |id: &EditorDocId| store.get_doc(id.as_str()).unwrap().is_hydrated();
+                        let host = shell.editor_host();
+                        let editor = host.pane_entity(shell.state.split.active().id).unwrap();
+                        let layout = editor.read(cx).flow_layout().unwrap();
+                        let height = layout.block("synced").unwrap().body.height;
+                        (hydrated(b), hydrated(c), height)
+                    })
+                    .unwrap()
+            })
+        };
+        let (b_loaded, c_loaded, before) = read();
+        assert!(b_loaded && !c_loaded, "A shows B, and no doc shows C");
+
+        // A remote update adds a synced card of C to B. A does not change.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let store = &mut shell.state.store;
+                    let a_revision = store.get_doc(a.as_str()).unwrap().revision;
+                    let entry = store.get_doc(b.as_str()).unwrap();
+                    let mut writer = PageDocSession::new(b.as_str(), 77).unwrap();
+                    writer
+                        .apply_remote_update_v1(&entry.session.encode_update_v1().unwrap())
+                        .unwrap();
+                    let base = writer.encode_state_vector_v1().unwrap();
+                    let card = BlockSpec::EmbedSyncedDoc {
+                        page_id: c.as_str().into(),
+                        caption: String::new(),
+                    };
+                    let note = entry.note_id.clone();
+                    writer
+                        .add_block("synced-c", card, Some(&note), None, 5_000)
+                        .unwrap();
+                    let update = writer.encode_diff_v1(&base).unwrap();
+                    assert!(store.apply_remote_doc_update(b.as_str(), &update));
+                    assert_eq!(store.get_doc(a.as_str()).unwrap().revision, a_revision);
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        settle();
+        if let Some(out) = std::env::var_os("DESKTOP_REFERENCE_EVIDENCE") {
+            let out = PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            let image = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.render_to_image().unwrap())
+                    .unwrap()
+            });
+            image
+                .save(out.join("synced-remote-grandchild.png"))
+                .unwrap();
+        }
+        let (_, c_loaded, after) = read();
+        assert!(c_loaded, "B shows C");
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let workspace = &shell.state.store.active_workspace().id;
+                    let snapshot = shell.editor_host().directories[workspace]
+                        .doc_snapshot(c)
+                        .unwrap();
+                    assert_eq!(texts(snapshot.root.as_ref().unwrap()), lines);
+                })
+                .unwrap();
+        });
+        // The card of C in the card of B shows three lines of C, not the 50 px fallback card.
+        assert!(after - before > 3.0 * 24.0, "{before} -> {after}");
+        drop((platform, app, handle, window));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn create_linked_doc_keeps_object_and_string_embeds_with_marks_across_sqlite_reopen() {
+        let mark = |key: &str| Some(TextAttributes::from([(key.to_string(), Any::True)]));
+        let object = Any::Object(Box::new(
+            [
+                ("type".to_string(), Any::String("mention".into())),
+                ("id".to_string(), Any::String("u1".into())),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let insert = |insert, format| TextDeltaOp::Insert { insert, format };
+        let delta = vec![
+            insert(TextInsert::Text("A".into()), None),
+            insert(TextInsert::Embed(vec![object]), mark("bold")),
+            insert(TextInsert::Text("B".into()), mark("bold")),
+            insert(
+                TextInsert::Embed(vec![Any::String("inline-object".into())]),
+                mark("italic"),
+            ),
+            insert(TextInsert::Text("Anchor".into()), mark("italic")),
+        ];
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, DATE);
+        state.sidebar.open = false;
+        let workspace = state.store.active_workspace().id.clone();
+        let sqlite = SqliteWorkspace::open("embed-move", &workspace).await;
+        state.store.bind_writer(sqlite.writer(&workspace));
+        state.open_doc_in_active_pane("doc-arch");
+        let (platform, app, handle, window) = open_test_shell(state, 1440, 900);
+        let frame = || {
+            for _ in 0..3 {
+                window.request_frame();
+                platform.run_until_parked();
+            }
+        };
+        frame();
+        let editor = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    shell
+                        .editor_host()
+                        .pane_entity(shell.state.split.active().id)
+                        .unwrap()
+                })
+                .unwrap()
+        });
+        let overlay = |event: OverlayEvent| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        editor.update(cx, |view, cx| view.dispatch_overlay(event, window, cx));
+                    })
+                    .unwrap();
+            });
+            frame();
+        };
+        app.update(|cx| {
+            editor.update(cx, |view, cx| {
+                view.edit_document(cx, |doc| {
+                    let page = doc.workspace.page_mut("doc-arch").unwrap();
+                    page.add_block("embeds", paragraph(""), Some("note-arch"), Some(0), 9_000)
+                        .unwrap();
+                    page.apply_text_delta("embeds", "prop:text", &delta, 9_001)
+                        .unwrap();
+                });
+            });
+        });
+        frame();
+        overlay(OverlayEvent::SelectBlock("embeds".into()));
+        overlay(OverlayEvent::Format(
+            playground::overlays::FormatAction::CreateLinkedDoc,
+        ));
+        overlay(OverlayEvent::BookmarkApply);
+        let moved_to = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let store = &mut shell.state.store;
+                    let arch = &store.get_doc("doc-arch").unwrap().snapshot;
+                    assert!(arch.block("embeds").is_none(), "the paragraph moved");
+                    let page_id = arch
+                        .root
+                        .iter()
+                        .flat_map(|root| root.walk())
+                        .find_map(|block| match &block.content {
+                            BlockContent::EmbedLinkedDoc { page_id, .. } => Some(page_id.clone()),
+                            _ => None,
+                        })
+                        .unwrap();
+                    store.unbind_writer();
+                    page_id
+                })
+                .unwrap()
+        });
+        drop((platform, app, handle, window, editor));
+
+        let (mut reopened, dir) = sqlite.reopen().await;
+        reopened.ensure_doc_hydrated(&moved_to).unwrap();
+        let root = reopened
+            .get_doc(&moved_to)
+            .unwrap()
+            .snapshot
+            .root
+            .clone()
+            .unwrap();
+        let moved: Vec<&RichText> = root
+            .walk()
+            .filter_map(|block| match &block.content {
+                BlockContent::Paragraph { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].delta, delta);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn split_pane_cold_navigation_keeps_cached_cold_probes_with_zero_rescans() {
+        let (store, sqlite, dir) = cold_workspace(
+            "split-cold-nav",
+            &[("reference", surface_reference())],
+            SCALE_DOCS,
+            true,
+        )
+        .await;
+        COLD_READS.take();
+        let (platform, app, handle, window, _) = open_reference_window(store);
+        assert_eq!(COLD_READS.take(), 0);
+        let inspect = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        let st = shell.state();
+                        let directory =
+                            &shell.editor_host().directories[&st.store.active_workspace().id];
+                        (
+                            st.store.derived.meta_rev,
+                            hydrated_count(&st.store),
+                            st.split.is_split(),
+                            directory.catalog.borrow().probes.surface_targets.len(),
+                        )
+                    })
+                    .unwrap()
+            })
+        };
+
+        // Initial background drain probes all 1,000 cold candidates once.
+        window.request_frame();
+        platform.run_until_parked();
+        window.request_frame();
+        platform.run_until_parked();
+        assert_eq!(COLD_READS.take(), SCALE_DOCS);
+        let (rev0, hydrated0, split0, cached0) = inspect();
+        assert_eq!((hydrated0, split0, cached0), (1, false, SCALE_DOCS));
+
+        // Open 3 unrelated cold documents in the right split pane, then revisit 2 warm ones.
+        let steps = [
+            ("cold-0000", true, 2),
+            ("cold-0001", false, 3),
+            ("cold-0002", false, 4),
+            ("cold-0001", false, 4),
+            ("cold-0002", false, 4),
+        ];
+        let mut prev_rev = rev0;
+        for (idx, &(id, split_open, expected_hydrated)) in steps.iter().enumerate() {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        if split_open {
+                            shell.state_mut().open_doc_in_split(id);
+                        } else {
+                            shell.state_mut().open_doc_in_active_pane(id);
+                        }
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            platform.run_until_parked();
+            window.request_frame();
+            platform.run_until_parked();
+            let reads = COLD_READS.take();
+            let (rev, hydrated, is_split, cached) = inspect();
+            assert!(is_split, "step {idx}: split pane remains active");
+            assert_eq!(hydrated, expected_hydrated, "step {idx}: hydrated count");
+            assert!(
+                cached >= SCALE_DOCS - 3,
+                "step {idx}: cached cold targets should not be wiped ({cached})"
+            );
+            if idx < 3 {
+                assert!(
+                    rev > prev_rev,
+                    "step {idx}: summary hydration bumped meta_rev"
+                );
+            }
+            assert_eq!(reads, 0, "step {idx}: zero extra cold probe reads");
+            prev_rev = rev;
+        }
+
+        drop((platform, app, handle, window));
+        sqlite.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sqlite_busy_read_retries_with_backoff_and_recovers_after_unlock() {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+
+        let blocks = [
+            ("reference", surface_reference()),
+            (
+                "synced",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: "cold-0000".into(),
+                    caption: String::new(),
+                },
+            ),
+        ];
+        let (original, sqlite, dir) = cold_workspace("busy-read-retry", &blocks, 2, true).await;
+        const OWNER: &str = "cold-0001";
+        let backing = original.sqlite_backing.as_ref().unwrap();
+        let mut page = PageDocSession::new(OWNER, 32).unwrap();
+        page.apply_remote_update_v1(&backing.load_doc_update(OWNER).unwrap().unwrap())
+            .unwrap();
+        let base = page.encode_state_vector_v1().unwrap();
+        add_surface_target(&mut page);
+        sqlite
+            .persist_doc_update(OWNER, &page.encode_diff_v1(&base).unwrap(), 2_000)
+            .await
+            .unwrap();
+
+        let path = dir.join("backup.affine");
+        let copy = Command::new("python3")
+            .args([
+                "-c",
+                "import sys,sqlite3; a=sqlite3.connect(sys.argv[1]); b=sqlite3.connect(sys.argv[2]); a.backup(b); b.execute('PRAGMA journal_mode=DELETE'); b.close(); a.close()",
+                sqlite.storage().path(),
+                path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(copy.status.success(), "{copy:?}");
+
+        let (mut store, _) = crate::sqlite_loader::open_sqlite_workspace(&path).unwrap();
+        assert!(store.ensure_doc_hydrated("open").unwrap());
+        let backing = store.sqlite_backing.clone().unwrap();
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let stamp = SqliteDiskStamp::read(&path);
+        let generation = store.derived.meta_rev;
+
+        let lock_db = || {
+            let mut lock = Command::new("python3")
+                .args([
+                    "-u",
+                    "-c",
+                    "import sys,sqlite3; db=sqlite3.connect(sys.argv[1]); db.execute('BEGIN EXCLUSIVE'); print('locked'); sys.stdin.readline(); db.rollback(); db.close()",
+                    path.to_str().unwrap(),
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut ready = String::new();
+            BufReader::new(lock.stdout.take().unwrap())
+                .read_line(&mut ready)
+                .unwrap();
+            assert_eq!(ready.trim(), "locked");
+            lock
+        };
+
+        // 1. Transient SQLITE_BUSY during lock must not permanently negative-cache candidates.
+        let mut lock = lock_db();
+        assert!(backing.load_doc_update(OWNER).is_err());
+        COLD_READS.take();
+        let mut miss = directory.load_known_docs(&mut store, ["open"]);
+        assert_eq!(COLD_READS.take(), 1);
+        let reads = directory.finish_surface_probes(&mut store, &mut miss);
+        assert_eq!(reads, 2);
+        assert_eq!(COLD_READS.take(), 2);
+        assert_eq!(hydrated_count(&store), 1);
+        assert_eq!(miss, HashSet::from([SURFACE_TARGET.into()]));
+        drop(lock.stdin.take());
+        assert!(lock.wait().unwrap().success());
+
+        assert!(stamp == SqliteDiskStamp::read(&path));
+        assert_eq!(generation, store.derived.meta_rev);
+
+        // 2. Zero-write unlock recovers both the synced child and surface owner on refresh 0.
+        for refresh in 0..3 {
+            let mut miss = directory.load_known_docs(&mut store, ["open"]);
+            let reads = directory.finish_surface_probes(&mut store, &mut miss);
+            assert_eq!(hydrated_count(&store), 3, "refresh {refresh}");
+            assert!(miss.is_empty(), "refresh {refresh}");
+            if refresh == 0 {
+                assert_eq!(reads, 1);
+                assert_eq!(COLD_READS.take(), 2);
+            } else {
+                assert_eq!(reads, 0);
+                assert_eq!(COLD_READS.take(), 0);
+            }
+        }
+
+        drop((store, original));
+
+        // 3. Long-lived SQLITE_BUSY locks back off across passes and still recover after unlock.
+        let (mut backoff_store, _) = crate::sqlite_loader::open_sqlite_workspace(&path).unwrap();
+        assert!(backoff_store.ensure_doc_hydrated("open").unwrap());
+        let backoff_dir = DesktopDirectory::new(backoff_store.active_workspace().id.clone());
+        let mut lock = lock_db();
+        COLD_READS.take();
+        for round in 1..=6 {
+            let mut miss = backoff_dir.load_known_docs(&mut backoff_store, ["open"]);
+            let reads = backoff_dir.finish_surface_probes(&mut backoff_store, &mut miss);
+            let total_reads = COLD_READS.take();
+            assert_eq!(hydrated_count(&backoff_store), 1);
+            if matches!(round, 1 | 2 | 4) {
+                assert_eq!(reads, 2, "round {round}");
+                assert_eq!(total_reads, 3, "round {round}");
+            } else {
+                assert_eq!(reads, 0, "round {round} should back off");
+                assert_eq!(total_reads, 0, "round {round} should back off");
+            }
+        }
+        drop(lock.stdin.take());
+        assert!(lock.wait().unwrap().success());
+
+        // Round 7 is still in backoff; round 8 retries and recovers all 3 docs; round 9 does 0.
+        for round in 7..=9 {
+            let mut miss = backoff_dir.load_known_docs(&mut backoff_store, ["open"]);
+            let reads = backoff_dir.finish_surface_probes(&mut backoff_store, &mut miss);
+            let total_reads = COLD_READS.take();
+            match round {
+                7 => {
+                    assert_eq!(reads, 0);
+                    assert_eq!(total_reads, 0);
+                    assert_eq!(hydrated_count(&backoff_store), 1);
+                    assert_eq!(miss, HashSet::from([SURFACE_TARGET.into()]));
+                }
+                8 => {
+                    assert_eq!(reads, 1);
+                    assert_eq!(total_reads, 2);
+                    assert_eq!(hydrated_count(&backoff_store), 3);
+                    assert!(miss.is_empty());
+                }
+                _ => {
+                    assert_eq!(reads, 0);
+                    assert_eq!(total_reads, 0);
+                    assert_eq!(hydrated_count(&backoff_store), 3);
+                    assert!(miss.is_empty());
+                }
+            }
+        }
+
+        drop(backoff_store);
+        sqlite.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn in_flight_surface_batch_survives_unrelated_split_hydration() {
+        let (store, sqlite, dir) = cold_workspace(
+            "inflight-split-hydration",
+            &[("reference", surface_reference())],
+            SCALE_DOCS,
+            true,
+        )
+        .await;
+        COLD_READS.take();
+        let (platform, app, handle, window, _) = open_reference_window(store);
+        assert_eq!(COLD_READS.take(), 0);
+
+        // Hydrate the last cold doc in a split pane while the first batch is still in flight.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let directory = &shell.editor_host().directories
+                        [&shell.state().store.active_workspace().id];
+                    assert!(directory.catalog.borrow().probes.running);
+                    shell.state_mut().open_doc_in_split("cold-0999");
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        window.request_frame();
+        platform.run_until_parked();
+        window.request_frame();
+        platform.run_until_parked();
+
+        assert_eq!(COLD_READS.take(), SCALE_DOCS - 1);
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let st = shell.state();
+                    let directory =
+                        &shell.editor_host().directories[&st.store.active_workspace().id];
+                    let probes = &directory.catalog.borrow().probes;
+                    assert!(!probes.running);
+                    assert_eq!(hydrated_count(&st.store), 2);
+                    assert_eq!(probes.surface_targets.len(), SCALE_DOCS - 1);
+                })
+                .unwrap();
+        });
+
+        drop((platform, app, handle, window));
+        sqlite.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

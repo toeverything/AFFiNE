@@ -1,0 +1,424 @@
+use ui::{Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px};
+use ui_tokens::{ThemeMode, icons};
+
+use crate::{
+    DesktopFlexExt,
+    import_export::{ExportFormat, deliver, export, show_error},
+};
+
+use super::{
+    ControlId, DesktopPalette, DesktopShellView, DocTarget, OverlayKind, OverlayScroll, button,
+    glyph,
+};
+
+pub(super) struct ExportSubmenu {
+    top: f32,
+    scroll: OverlayScroll,
+}
+
+const ENABLE_PDFMAKE_EXPORT: bool = false;
+
+const ACTIONS: &[(ExportFormat, &str, &str, icons::IconDef)] = &[
+    (
+        ExportFormat::Html,
+        "html",
+        "Export to HTML",
+        icons::EXPORT_TO_HTML,
+    ),
+    (
+        ExportFormat::Png,
+        "png",
+        "Export to PNG",
+        icons::EXPORT_TO_PNG,
+    ),
+    (
+        ExportFormat::Markdown,
+        "markdown",
+        "Export to Markdown",
+        icons::EXPORT_TO_MARKDOWN,
+    ),
+    (
+        ExportFormat::CopyMarkdown,
+        "copy_markdown",
+        "Copy as Markdown",
+        icons::EXPORT_TO_MARKDOWN,
+    ),
+    (ExportFormat::Pdf, "pdf", "Export to PDF", icons::PRINTER),
+    (
+        ExportFormat::Snapshot,
+        "snapshot",
+        "Export to Snapshot",
+        icons::PAGE,
+    ),
+    (ExportFormat::Print, "print", "Print", icons::PRINTER),
+];
+
+fn available(
+    is_page: bool,
+) -> impl Iterator<Item = (ExportFormat, &'static str, &'static str, icons::IconDef)> {
+    ACTIONS
+        .iter()
+        .copied()
+        .filter(move |(format, ..)| match format {
+            ExportFormat::Png | ExportFormat::Print => is_page,
+            ExportFormat::Pdf => is_page && ENABLE_PDFMAKE_EXPORT,
+            _ => true,
+        })
+}
+
+pub(super) fn trigger(palette: DesktopPalette, cx: &Context<DesktopShellView>) -> impl IntoElement {
+    let mut row = button(
+        "desktop.header.menu.export",
+        false,
+        palette,
+        cx.listener(|shell, event: &ui::ClickEvent, _, cx| {
+            open_submenu(shell, event.position().y, cx);
+        }),
+    )
+    .snapshot_text("Export")
+    .px(px(8.0))
+    .text_size(px(14.0))
+    .text_color(palette.text_primary)
+    .child(
+        div()
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(glyph(icons::EXPORT.svg.as_bytes(), palette.text_primary))
+                    .child("Export"),
+            )
+            .child(glyph(
+                icons::ARROW_RIGHT_SMALL.svg.as_bytes(),
+                palette.text_secondary,
+            )),
+    );
+    row.interactivity()
+        .on_hover(cx.listener(|shell, hovered, window, cx| {
+            if *hovered {
+                open_submenu(shell, window.mouse_position().y, cx);
+            }
+        }));
+    row
+}
+
+fn open_submenu(
+    shell: &mut DesktopShellView,
+    position: ui::Pixels,
+    cx: &mut Context<DesktopShellView>,
+) {
+    if let Some(overlay) = &mut shell.header_overlay
+        && let OverlayKind::Menu { export, .. } = &mut overlay.kind
+        && export.is_none()
+    {
+        *export = Some(ExportSubmenu {
+            top: f32::from(position) - 16.0,
+            scroll: OverlayScroll::default(),
+        });
+        cx.notify();
+    }
+}
+
+pub(super) fn submenu(
+    target: &DocTarget,
+    (parent_left, parent_width, submenu): (f32, f32, &ExportSubmenu),
+    (width, height): (f32, f32),
+    is_page: bool,
+    palette: DesktopPalette,
+    theme: ThemeMode,
+    cx: &mut Context<DesktopShellView>,
+) -> impl IntoElement {
+    let panel_width = (width - 16.0).clamp(0.0, 218.0);
+    let right = parent_left + parent_width + 4.0;
+    let left = if right + panel_width + 8.0 <= width {
+        right
+    } else {
+        (parent_left - panel_width - 4.0).max(8.0)
+    };
+    let rows = available(is_page).count() as f32;
+    let top = submenu
+        .top
+        .clamp(8.0, (height - 19.0 - rows * 32.0).max(8.0));
+    let mut panel = div()
+        .id("desktop.header.export")
+        .snapshot("desktop.header.export", Some("desktop.shell.root"))
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(panel_width))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .p(px(4.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.bg_elevated)
+        .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(scroll_rows(
+            "desktop.header.export.scroll",
+            &submenu.scroll,
+            target,
+            is_page,
+            palette,
+            cx,
+        ));
+    panel.style().max_size.height = Some(px((height - top - 8.0).max(0.0)).into());
+    panel
+}
+
+pub(super) fn share_tabs(
+    export_selected: bool,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .gap(px(4.0))
+        .flex_shrink(0.0)
+        .border_b_1()
+        .border_color(palette.border)
+        .children(
+            [
+                ("desktop.header.share.tab_share", "Share", false),
+                ("desktop.header.share.tab_export", "Export", true),
+            ]
+            .map(|(id, label, export)| {
+                button(
+                    id,
+                    false,
+                    palette,
+                    cx.listener(move |shell, _, _, cx| {
+                        if let Some(overlay) = &mut shell.header_overlay {
+                            overlay.kind = if export {
+                                OverlayKind::ShareExport(OverlayScroll::default())
+                            } else {
+                                OverlayKind::Share {
+                                    choices: false,
+                                    copied: false,
+                                }
+                            };
+                            cx.notify();
+                        }
+                    }),
+                )
+                .snapshot_text(label)
+                .px(px(12.0))
+                .text_size(px(14.0))
+                .text_color(if export == export_selected {
+                    palette.accent
+                } else {
+                    palette.text_secondary
+                })
+                .child(label)
+            }),
+        )
+}
+
+pub(super) fn share_panel(
+    target: &DocTarget,
+    scroll: &OverlayScroll,
+    is_page: bool,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .flex_1()
+        .min_h(px(0.0))
+        .child(
+            div()
+                .flex_shrink(0.0)
+                .text_size(px(14.0))
+                .text_color(palette.text_secondary)
+                .child("Export this document as a file."),
+        )
+        .child(scroll_rows(
+            "desktop.header.share.export_scroll",
+            scroll,
+            target,
+            is_page,
+            palette,
+            cx,
+        ))
+}
+
+fn scroll_rows(
+    id: &'static str,
+    scroll: &OverlayScroll,
+    target: &DocTarget,
+    is_page: bool,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> impl IntoElement {
+    let rows = rows_for(target, is_page, palette, cx);
+    scroll
+        .viewport(rows, cx.entity_id())
+        .id(id)
+        .snapshot(id, None)
+        .flex_1()
+}
+
+fn rows_for(
+    target: &DocTarget,
+    is_page: bool,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink(0.0)
+        .children(available(is_page).flat_map(|(format, id, label, icon)| {
+            let target = target.clone();
+            let separator = (format == ExportFormat::Print).then(|| {
+                div()
+                    .h(px(1.0))
+                    .my(px(4.0))
+                    .flex_shrink(0.0)
+                    .bg(palette.border)
+                    .into_any_element()
+            });
+            let row = button(
+                ControlId::new(id, ui::snap_id!("desktop.header.export.{id}")),
+                format == ExportFormat::Png && !cfg!(target_arch = "wasm32"),
+                palette,
+                cx.listener(move |shell, _, window, cx| {
+                    run(format, &target, shell, window, cx);
+                }),
+            )
+            .snapshot_text(label)
+            .px(px(8.0))
+            .text_size(px(14.0))
+            .text_color(palette.text_primary)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(glyph(icon.svg.as_bytes(), palette.text_primary))
+                    .child(label),
+            )
+            .into_any_element();
+            separator.into_iter().chain([row])
+        }))
+}
+
+fn run(
+    format: ExportFormat,
+    target: &DocTarget,
+    shell: &mut DesktopShellView,
+    window: &mut Window,
+    cx: &mut Context<DesktopShellView>,
+) {
+    if !target.activate(shell) || !shell.state.is_openable_doc(&target.doc) {
+        shell.close_header_overlay(window, cx);
+        return;
+    }
+    shell.sync_editors(cx);
+    if shell.state.store.ensure_doc_hydrated(&target.doc) != Ok(true) {
+        show_error(
+            "Export failed",
+            anyhow::anyhow!("The document is still loading."),
+            window,
+            cx,
+        );
+        return;
+    }
+    if format != ExportFormat::Snapshot {
+        use blocksuite_playground_doc::read::BlockContent;
+        let child_docs: Vec<_> = shell
+            .state
+            .store
+            .get_doc(&target.doc)
+            .and_then(|entry| entry.snapshot.root.as_ref())
+            .into_iter()
+            .flat_map(|root| root.walk())
+            .filter_map(|block| match &block.content {
+                BlockContent::EmbedSyncedDoc { page_id, .. } if page_id != &target.doc => {
+                    Some(page_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for child in child_docs {
+            let _ = shell.state.store.ensure_doc_hydrated(&child);
+        }
+    }
+    let Some(entry) = shell.state.store.get_doc(&target.doc) else {
+        return;
+    };
+    let origin = shell
+        .editor_host
+        .workspace_origins
+        .get(&target.workspace)
+        .cloned()
+        .unwrap_or_else(playground::default_block_link_origin);
+    let editor = shell.editor_host.pane_entity(target.pane);
+    let blobs = editor
+        .as_ref()
+        .map(|entity| &entity.read(cx).document().blobs);
+    let file = export(
+        entry,
+        format,
+        &shell.state.store,
+        &origin,
+        &target.workspace,
+        blobs,
+    );
+    shell.close_header_overlay(window, cx);
+    match file {
+        Ok(file) if format == ExportFormat::CopyMarkdown => match String::from_utf8(file.bytes) {
+            Ok(text) => cx.write_to_clipboard(ui::ClipboardItem::new_string(text)),
+            Err(error) => show_error("Export failed", error.into(), window, cx),
+        },
+        Ok(file) => deliver(format, file, window, cx),
+        Err(error) => show_error("Export failed", error, window, cx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_menu_matches_web_items_icons_and_pdf_flag() {
+        let page: Vec<_> = available(true)
+            .map(|(_, id, label, icon)| (id, label, icon.name))
+            .collect();
+        assert_eq!(
+            page,
+            [
+                ("html", "Export to HTML", "ExportToHtmlIcon"),
+                ("png", "Export to PNG", "ExportToPngIcon"),
+                ("markdown", "Export to Markdown", "ExportToMarkdownIcon"),
+                ("copy_markdown", "Copy as Markdown", "ExportToMarkdownIcon"),
+                ("snapshot", "Export to Snapshot", "PageIcon"),
+                ("print", "Print", "PrinterIcon"),
+            ]
+        );
+
+        let edgeless: Vec<_> = available(false)
+            .map(|(_, id, label, icon)| (id, label, icon.name))
+            .collect();
+        assert_eq!(
+            edgeless,
+            [
+                ("html", "Export to HTML", "ExportToHtmlIcon"),
+                ("markdown", "Export to Markdown", "ExportToMarkdownIcon"),
+                ("copy_markdown", "Copy as Markdown", "ExportToMarkdownIcon"),
+                ("snapshot", "Export to Snapshot", "PageIcon"),
+            ]
+        );
+    }
+}

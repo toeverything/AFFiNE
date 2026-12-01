@@ -1,0 +1,178 @@
+//! The header `Delete doc?` confirmation.
+
+use std::{cell::Cell, rc::Rc};
+
+use ui::{
+    AnyElement, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Stateful,
+    Styled, Window, div,
+};
+
+use super::{DesktopPalette, DesktopShellView, DocTarget, HeaderOverlay, OverlayKind, backdrop};
+pub(super) use crate::confirm_modal::OverlayScroll;
+use crate::{
+    confirm_modal::{
+        ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmKey, ConfirmModal, confirm_key,
+    },
+    split_view::DesktopRoute,
+};
+
+pub(super) struct TrashConfirm {
+    focus: ConfirmFocus,
+    focus_on_open: Cell<bool>,
+    scroll: OverlayScroll,
+}
+
+impl HeaderOverlay {
+    pub(super) fn trash(target: DocTarget, cx: &Context<DesktopShellView>) -> Self {
+        Self {
+            target,
+            kind: OverlayKind::Trash(TrashConfirm {
+                focus: ConfirmFocus::new(cx),
+                focus_on_open: Cell::new(true),
+                scroll: OverlayScroll::default(),
+            }),
+        }
+    }
+}
+
+impl DesktopShellView {
+    fn confirm_header_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(overlay) = self.header_overlay.as_ref().filter(|overlay| {
+            matches!(overlay.kind, OverlayKind::Trash(_)) && overlay.is_current(self)
+        }) else {
+            return;
+        };
+        if self.state.store.is_readonly_sqlite() {
+            return;
+        }
+        let target = overlay.target.clone();
+        self.sync_editors(cx);
+        let pane = target.pane_index(self).or_else(|| {
+            self.state
+                .split
+                .panes
+                .iter()
+                .position(|pane| pane.active_route().doc_id() == Some(target.doc.as_str()))
+        });
+        if let Some(pane) = pane {
+            self.state.split.focus_pane(pane);
+            self.state.trash_header_doc(&target.doc);
+        } else {
+            self.state.trash_doc(&target.doc);
+        }
+        self.close_header_overlay(window, cx);
+    }
+
+    fn capture_header_trash_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(HeaderOverlay {
+            kind: OverlayKind::Trash(prompt),
+            ..
+        }) = &self.header_overlay
+        else {
+            return;
+        };
+        let writable = !self.state.store.is_readonly_sqlite();
+        match confirm_key(&prompt.focus, writable, event, window, cx) {
+            Some(ConfirmKey::Dismiss) => self.close_header_overlay(window, cx),
+            Some(ConfirmKey::Confirm) => self.confirm_header_trash(window, cx),
+            None => {}
+        }
+    }
+}
+
+fn action(listener: impl Fn(&(), &mut Window, &mut ui::App) + 'static) -> ConfirmAction {
+    Rc::new(move |window, app| listener(&(), window, app))
+}
+
+impl TrashConfirm {
+    pub(super) fn render(
+        &self,
+        target: &DocTarget,
+        shell: &DesktopShellView,
+        viewport: (f32, f32),
+        palette: DesktopPalette,
+        cx: &mut Context<DesktopShellView>,
+    ) -> Stateful<ui::Div> {
+        let writable = !shell.state.store.is_readonly_sqlite();
+        let entity = cx.entity_id();
+        let opening = self.focus_on_open.replace(false);
+        if opening || !writable {
+            let focus = self.focus.initial(writable).clone();
+            let confirm = self.focus.confirm.clone();
+            let scope = shell.header_focus.clone();
+            // Focus the button after it mounts under the header focus scope.
+            cx.defer(move |app| {
+                let _ = app.with_window(entity, |window, app| {
+                    if (opening || confirm.is_focused(window)) && scope.contains(&focus, window) {
+                        window.focus(&focus, app);
+                    }
+                });
+            });
+        }
+        let name = shell
+            .state
+            .route_title(&DesktopRoute::Doc(target.doc.clone()));
+        let title = if name.trim().is_empty() {
+            "Untitled"
+        } else {
+            &name
+        };
+        ConfirmModal {
+            ids: ConfirmIds {
+                dialog: "desktop.header.dialog",
+                close: "desktop.header.dialog.close",
+                cancel: "desktop.header.trash.cancel",
+                confirm: "desktop.header.trash.confirm",
+                close_icon: ui::snap_id!("desktop.header.dialog.close.icon"),
+                title: ui::snap_id!("desktop.header.trash.title"),
+                body: ui::snap_id!("desktop.header.trash.body"),
+                description: ui::snap_id!("desktop.header.trash.description"),
+            },
+            title: "Delete doc?".into(),
+            description: format!("{title} will be moved to trash").into(),
+            confirm_label: "Delete",
+            language: &shell.state.display_language,
+            writable,
+            focus: &self.focus,
+            scroll: &self.scroll,
+            entity,
+            viewport,
+            theme: shell.state.theme,
+            palette,
+            dismiss: action(
+                cx.listener(|shell, _: &(), window, cx| shell.close_header_overlay(window, cx)),
+            ),
+            confirm: action(
+                cx.listener(|shell, _: &(), window, cx| shell.confirm_header_trash(window, cx)),
+            ),
+        }
+        .render(None)
+        .track_focus(&shell.header_focus)
+        .capture_key_down(cx.listener(DesktopShellView::capture_header_trash_key))
+    }
+}
+
+pub(super) fn center_dialog(
+    card: impl IntoElement,
+    palette: DesktopPalette,
+    cx: &mut Context<DesktopShellView>,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(backdrop(
+            "desktop.header.dialog.backdrop",
+            palette,
+            cx.listener(|shell, _, window, cx| shell.close_header_overlay(window, cx)),
+        ))
+        .child(card)
+        .into_any_element()
+}

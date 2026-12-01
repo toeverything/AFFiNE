@@ -1,0 +1,962 @@
+use affine_store::directory::DocMode;
+use blocksuite_playground_doc::read::BlockContent;
+use playground::editor_session::{DocPoint, DocumentSelection};
+use ui::{
+    AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, Context, HeadlessPlatform,
+    HeadlessWindow, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, Window, WindowBounds, WindowHandle, WindowOptions,
+    point, px, size,
+};
+use ui_tokens::ThemeMode;
+
+use super::DesktopShellView;
+use crate::{DesktopAppState, DesktopModal, register_desktop_fonts, sidebar::SidebarState};
+
+struct Workbench {
+    app: ApplicationHandle,
+    handle: WindowHandle<DesktopShellView>,
+    window: HeadlessWindow,
+}
+
+impl Workbench {
+    fn new(width: u32, height: u32) -> Self {
+        let platform = HeadlessPlatform::new(width, height, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(width as f32), px(height as f32)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        DesktopShellView::new(
+                            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02"),
+                            cx,
+                        )
+                    })
+                },
+            )
+            .expect("desktop window")
+        });
+        let window = platform
+            .windows()
+            .into_iter()
+            .next()
+            .expect("headless window");
+        window.request_frame();
+        Self {
+            app,
+            handle,
+            window,
+        }
+    }
+
+    fn shell<T>(
+        &self,
+        f: impl FnOnce(&mut DesktopShellView, &mut Window, &mut Context<DesktopShellView>) -> T,
+    ) -> T {
+        self.app
+            .update(|cx| self.handle.update(cx, f).expect("desktop view"))
+    }
+
+    fn bounds(&self, id: &str) -> Bounds<Pixels> {
+        self.shell(|_, window, _| {
+            let bounds = window.frame_snapshot().elements[id].bounds;
+            Bounds::new(
+                point(px(bounds.x), px(bounds.y)),
+                size(px(bounds.width), px(bounds.height)),
+            )
+        })
+    }
+
+    fn click(&self, id: &str) {
+        self.window.simulate_click(self.bounds(id).center());
+        self.window.request_frame();
+    }
+
+    fn key(&self, key: &'static str) {
+        self.app.update(|cx| {
+            AnyWindowHandle::from(self.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(key).expect("key"), cx);
+                })
+                .expect("desktop window");
+        });
+        self.window.request_frame();
+    }
+
+    fn down(&self, position: Point<Pixels>) {
+        self.window
+            .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+    }
+
+    fn up(&self, position: Point<Pixels>) {
+        self.window
+            .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        self.window.request_frame();
+    }
+
+    fn drag(&self, id: &str, x: f32) {
+        let from = self.bounds(id).center();
+        let to = point(px(x), from.y);
+        self.down(from);
+        self.window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+        self.window.request_frame();
+        self.up(to);
+    }
+
+    fn focus_paragraph(&self, selected: bool) {
+        self.shell(|shell, window, cx| {
+            let pane = shell.state.split.active();
+            let editor = shell.editor_host.pane_entity(pane.id).expect("page editor");
+            editor.update(cx, |view, cx| {
+                let block = view.page_snapshot().expect("page snapshot").root.as_ref()
+                    .expect("page root").walk().find(|block| matches!(
+                        &block.content, BlockContent::Paragraph { text, .. } if text.plain.len() >= 5
+                    )).expect("paragraph").id.clone();
+                view.select_document_range(DocumentSelection {
+                    anchor: DocPoint::new(&block, 1),
+                    focus: DocPoint::new(&block, if selected { 5 } else { 1 }),
+                }, window, cx);
+            });
+        });
+        self.window.request_frame();
+    }
+
+    fn doc_update(&self, id: &str) -> Vec<u8> {
+        self.shell(|shell, _, _| {
+            shell
+                .state
+                .store
+                .get_doc(id)
+                .expect("original page")
+                .session
+                .encode_update_v1()
+                .expect("page update")
+        })
+    }
+}
+
+#[test]
+fn quick_search_handles_the_first_key_after_focus_moves() {
+    let app = Workbench::new(1100, 780);
+    let page = app.doc_update("doc-arch");
+    app.key("ctrl-k");
+    let dispatch_after_focus_moves = |key| {
+        app.shell(|view, window, cx| {
+            window.focus(&view.focus_handle, cx);
+            assert!(!view.quick_search_focus.is_focused(window));
+            let event = ui::KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap().with_simulated_ime(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(view.handle_search_key(&event, window, cx));
+        });
+    };
+    // The next rendered frame would restore focus before dispatch.
+    dispatch_after_focus_moves("a");
+    app.shell(|view, window, _| {
+        assert!(view.quick_search_focus.is_focused(window));
+        assert_eq!(view.state.quick_search.query, "a");
+    });
+    app.key("b");
+    app.shell(|view, _, _| assert_eq!(view.state.quick_search.query, "ab"));
+    assert_eq!(app.doc_update("doc-arch"), page);
+
+    dispatch_after_focus_moves("escape");
+    app.shell(|view, _, _| assert!(!view.state.quick_search.open));
+}
+
+#[test]
+fn command_k_searches_with_a_caret_and_opens_the_link_field_with_selected_text() {
+    let app = Workbench::new(1100, 780);
+    for shortcut in ["ctrl-k", "cmd-k"] {
+        app.focus_paragraph(false);
+        app.key(shortcut);
+        app.shell(|view, window, _| {
+            assert!(view.state.quick_search.open);
+            assert!(view.quick_search_focus.is_focused(window));
+        });
+        app.key("escape");
+        app.focus_paragraph(true);
+        app.key(shortcut);
+        app.shell(|view, window, _| {
+            assert!(!view.state.quick_search.open);
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("overlay.format_toolbar.link_input")
+            );
+        });
+        app.key("escape");
+    }
+}
+
+#[test]
+fn search_and_settings_own_keyboard_and_pointer_until_dismissed() {
+    let app = Workbench::new(1100, 780);
+    let original = app.doc_update("doc-arch");
+    app.focus_paragraph(false);
+    app.click("desktop.sidebar.quick_search");
+    app.key("s");
+    app.key("y");
+    app.key("n");
+    app.key("x");
+    app.key("backspace");
+    app.shell(|view, _, _| assert_eq!(view.state.quick_search.query, "syn"));
+    app.key("down");
+    app.key("up");
+    app.key("enter");
+    app.shell(|view, _, _| {
+        assert!(!view.state.quick_search.open);
+        assert_eq!(
+            view.state.split.active().active_route().doc_id(),
+            Some("doc-sync")
+        );
+    });
+
+    app.focus_paragraph(false);
+    let focused = app.shell(|_, window, cx| window.focused(cx).expect("editor focus"));
+    let sync_before = app.doc_update("doc-sync");
+    for (button, card, modal) in [
+        ("desktop.sidebar.quick_search", "desktop.qs.modal", None),
+        (
+            "desktop.sidebar.settings",
+            "desktop.settings.modal",
+            Some(DesktopModal::Settings),
+        ),
+    ] {
+        app.click(button);
+        let bounds = app.bounds(card);
+        app.window
+            .simulate_click(point(bounds.left() + px(28.0), bounds.top() + px(22.0)));
+        app.window.request_frame();
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.modal, modal);
+            assert_eq!(view.state.quick_search.open, modal.is_none());
+        });
+        app.window
+            .simulate_click(point(bounds.center().x, bounds.top() / 2.0));
+        app.window.request_frame();
+        app.shell(|view, window, _| {
+            assert!(focused.is_focused(window));
+            assert!(view.state.modal.is_none());
+            assert!(!view.state.quick_search.open);
+        });
+        app.click(button);
+        app.key("x");
+        app.key("backspace");
+        if modal.is_some() {
+            app.key("enter");
+        }
+        app.key("escape");
+        app.shell(|view, window, _| {
+            assert!(focused.is_focused(window));
+            assert!(view.state.modal.is_none());
+            assert!(!view.state.quick_search.open);
+        });
+    }
+    assert_eq!(app.doc_update("doc-sync"), sync_before);
+    app.key("x");
+    assert_ne!(app.doc_update("doc-sync"), sync_before);
+    assert_eq!(app.doc_update("doc-arch"), original);
+}
+
+#[test]
+fn resizing_clamps_at_limits_and_pointer_down_activates_either_split_pane() {
+    let app = Workbench::new(1440, 900);
+    let original = app.doc_update("doc-arch");
+    for (target, expected) in [(350.0, 350.0), (800.0, SidebarState::MAX_WIDTH)] {
+        app.drag("desktop.sidebar.resize", target);
+        assert_eq!(app.bounds("desktop.sidebar").size.width, px(expected));
+    }
+    app.shell(|view, _, cx| {
+        view.state.open_doc_in_split("doc-sync");
+        cx.notify();
+    });
+    app.window.request_frame();
+    for (target, expected) in [(1000.0, 580.0), (1420.0, 765.0)] {
+        app.drag("desktop.split.resize", target);
+        assert!((f32::from(app.bounds("desktop.pane.0").size.width) - expected).abs() < 0.5);
+    }
+    for idx in [0, 1] {
+        let pane = app.bounds(&format!("desktop.pane.{idx}"));
+        let position = point(pane.center().x, pane.top() + px(200.0));
+        app.down(position);
+        app.shell(|view, _, _| assert_eq!(view.state.split.active_pane, idx));
+        app.up(position);
+    }
+    assert_eq!(app.doc_update("doc-arch"), original);
+}
+
+#[test]
+fn workbench_buttons_close_an_inactive_tab_and_confirm_before_moving_the_page_to_trash() {
+    let app = Workbench::new(1100, 780);
+    app.click("desktop.app_tabs.new");
+    let second_tab_id = app.shell(|view, _, _| {
+        assert_eq!(view.state.split.active().tabs.len(), 2);
+        view.state.split.active().active_tab().id
+    });
+    app.key("ctrl-n");
+    let new_id = app.shell(|view, _, _| {
+        let pane = view.state.split.active();
+        assert_eq!(pane.tabs.len(), 2);
+        assert_eq!(pane.active_tab().id, second_tab_id);
+        assert!(pane.can_go_back());
+        pane.active_route().doc_id().expect("new page").to_string()
+    });
+    app.click("desktop.pane.0.tab.0.close");
+    app.shell(|view, _, _| {
+        assert_eq!(view.state.split.active().tabs.len(), 1);
+        assert_eq!(
+            view.state.split.active().active_route().doc_id(),
+            Some(new_id.as_str())
+        );
+    });
+    for action in ["cancel", "confirm"] {
+        app.click("desktop.topbar.more");
+        app.click("desktop.header.menu.trash");
+        app.shell(|view, _, _| {
+            assert!(
+                view.state
+                    .store
+                    .trashed_docs()
+                    .iter()
+                    .all(|doc| doc.id != new_id)
+            );
+        });
+        app.click(&format!("desktop.header.trash.{action}"));
+    }
+    app.shell(|view, _, _| {
+        assert!(
+            view.state
+                .store
+                .trashed_docs()
+                .iter()
+                .any(|doc| doc.id == new_id)
+        );
+        assert!(matches!(
+            view.state.split.active().active_route(),
+            crate::split_view::DesktopRoute::Trash
+        ));
+    });
+}
+
+#[test]
+fn narrow_workbench_drawer_and_centered_modals_fit_the_viewport() {
+    for (width, height) in [(560, 800), (390, 844)] {
+        let app = Workbench::new(width, height);
+        let workbench = app.bounds("desktop.workbench");
+        assert_eq!(workbench.size.width, px(width as f32));
+        app.click("desktop.topbar.sidebar_toggle");
+        let drawer = app.bounds("desktop.sidebar");
+        assert!(drawer.right() < workbench.right());
+
+        for (button, card) in [
+            ("desktop.sidebar.quick_search", "desktop.qs.modal"),
+            ("desktop.sidebar.settings", "desktop.settings.modal"),
+        ] {
+            app.click(button);
+            let bounds = app.bounds(card);
+            assert_eq!(bounds.size.width, px(width as f32 - 32.0));
+            assert_eq!(bounds.center().x, px(width as f32 / 2.0));
+            assert_eq!(bounds.center().y, px(height as f32 / 2.0));
+            assert!(bounds.top() >= px(16.0));
+            assert!(bounds.bottom() <= px(height as f32 - 16.0));
+            app.key("escape");
+        }
+
+        app.window
+            .simulate_click(point(px(width as f32 - 10.0), px(100.0)));
+        app.window.request_frame();
+        app.shell(|view, _, _| assert!(!view.state.sidebar.open));
+        assert_eq!(app.bounds("desktop.workbench"), workbench);
+    }
+}
+
+#[test]
+fn workbench_shortcuts_and_sidebar_use_the_selected_default_mode() {
+    let app = Workbench::new(1280, 800);
+    let original = app.shell(|view, _, _| {
+        (
+            view.state.theme,
+            view.state.split.active().active_route().clone(),
+            view.state.store.visible_docs().len(),
+        )
+    });
+    for key in ["cmd-shift-l", "cmd-shift-n", "cmd-j", "cmd-\\"] {
+        app.key(key);
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.theme, original.0, "{key}");
+            assert_eq!(
+                view.state.split.active().active_route(),
+                &original.1,
+                "{key}"
+            );
+            assert_eq!(view.state.store.visible_docs().len(), original.2, "{key}");
+            assert!(!view.state.split.is_split(), "{key}");
+        });
+    }
+    app.shell(|view, window, cx| view.open_settings(window, cx));
+    app.window.request_frame();
+    app.click("desktop.settings.editor");
+    app.click("desktop.settings.mode.edgeless");
+    app.click("desktop.settings.close");
+
+    for (key, button, mode) in [
+        (Some("cmd-n"), "", DocMode::Edgeless),
+        (Some("ctrl-n"), "", DocMode::Edgeless),
+        (None, "desktop.sidebar.new_page", DocMode::Edgeless),
+        (None, "desktop.sidebar.menu_new_page", DocMode::Page),
+    ] {
+        let before = app.shell(|view, _, _| view.state.store.visible_docs().len());
+        if let Some(key) = key {
+            app.key(key);
+        } else {
+            if mode == DocMode::Page {
+                app.click("desktop.sidebar.new_doc_options");
+            }
+            app.click(button);
+        }
+        app.shell(|view, _, _| {
+            let doc = view.state.split.active().active_route().doc_id().unwrap();
+            assert_eq!(view.state.store.visible_docs().len(), before + 1);
+            assert_eq!(
+                view.state.store.get_doc(doc).unwrap().meta.default_mode,
+                mode
+            );
+        });
+    }
+}
+
+#[test]
+fn floating_sidebar_resizes_and_recovers_hover_after_vertical_exit() {
+    let app = Workbench::new(1280, 800);
+    app.key("ctrl-/");
+    let top = super::topbar::APP_TABS_HEIGHT + super::topbar::HEADER_HEIGHT;
+    let move_to = |x, y, pressed_button| {
+        app.window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(x), px(y)),
+                pressed_button,
+                modifiers: Modifiers::default(),
+            }));
+        app.window.request_frame();
+    };
+    move_to(2.0, top - 1.0, None);
+    app.shell(|view, _, _| assert!(!view.state.sidebar.hover_floating));
+    move_to(2.0, top + 1.0, None);
+    app.shell(|view, _, _| assert!(view.state.sidebar.hover_floating));
+    let handle = app.bounds("desktop.sidebar.resize").center();
+    app.down(handle);
+    move_to(800.0, handle.y.into(), Some(MouseButton::Left));
+    app.shell(|view, _, _| {
+        assert!(view.state.sidebar.hover_floating);
+        assert_eq!(view.state.sidebar.width, SidebarState::MAX_WIDTH);
+    });
+    move_to(4.0, handle.y.into(), Some(MouseButton::Left));
+    app.up(point(px(4.0), handle.y));
+    app.shell(|view, _, _| {
+        assert!(view.state.sidebar.hover_floating);
+        assert_eq!(view.state.sidebar.width, SidebarState::MIN_WIDTH);
+    });
+    move_to(800.0, handle.y.into(), None);
+    app.shell(|view, _, _| assert!(!view.state.sidebar.hover_floating));
+}
+
+#[test]
+fn organize_drag_resolves_drop_position_and_escape_cancels() {
+    let app = Workbench::new(1280, 800);
+    let (a, b, c) = app.shell(|view, _, cx| {
+        let state = &mut view.state;
+        state.store.folder_rows.clear();
+        state.store.folders_changed();
+        let a = state.store.create_folder("Alpha", None);
+        let b = state.store.create_folder("Beta", None);
+        let c = state.store.create_folder("Gamma", Some(b.clone()));
+        state.sidebar.expanded_folders.insert(a.clone());
+        state.sidebar.expanded_folders.insert(b.clone());
+        state.store.move_doc_to_folder("doc-arch", Some(&a));
+        cx.notify();
+        (a, b, c)
+    });
+    app.window.request_frame();
+    let drag = |from: &str, to: Point<Pixels>, cancel| {
+        app.down(app.bounds(from).center());
+        app.window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+        app.window.request_frame();
+        if cancel {
+            app.key("escape");
+        }
+        app.up(to);
+    };
+    let alpha = format!("desktop.sidebar.folder.{a}");
+    let beta = format!("desktop.sidebar.folder.{b}");
+    let gamma = format!("desktop.sidebar.folder.{c}");
+    let link = format!("desktop.sidebar.fdoc.{a}.doc-arch");
+    drag(&link, app.bounds(&beta).center(), true);
+    app.shell(|view, _, _| assert_eq!(view.state.store.docs_in_folder(&a)[0].id, "doc-arch"));
+    drag(&link, app.bounds(&beta).center(), false);
+    app.shell(|view, _, _| {
+        assert!(view.state.store.docs_in_folder(&a).is_empty());
+        assert_eq!(view.state.store.docs_in_folder(&b)[0].id, "doc-arch");
+    });
+    drag(&beta, app.bounds(&gamma).center(), false);
+    app.shell(|view, _, _| {
+        assert_eq!(
+            view.state
+                .store
+                .folder_rows
+                .iter()
+                .find(|r| r.id == b)
+                .unwrap()
+                .parent_id,
+            None
+        )
+    });
+    for (fraction, before) in [(0.1, true), (0.9, false)] {
+        let bounds = app.bounds(&alpha);
+        drag(
+            &beta,
+            point(
+                bounds.center().x,
+                bounds.top() + bounds.size.height * fraction,
+            ),
+            false,
+        );
+        assert_eq!(app.bounds(&beta).top() < app.bounds(&alpha).top(), before);
+    }
+    let root = app.bounds("desktop.sidebar.sec.folders").center();
+    drag(&format!("desktop.sidebar.fdoc.{b}.doc-arch"), root, false);
+    app.shell(|view, _, _| {
+        assert_eq!(view.state.store.docs_in_folder(&b)[0].id, "doc-arch");
+    });
+    drag(&gamma, root, false);
+    app.shell(|view, _, _| {
+        let moved = view
+            .state
+            .store
+            .folder_rows
+            .iter()
+            .find(|row| row.id == c)
+            .unwrap();
+        assert!(moved.parent_id.is_none());
+    });
+}
+
+#[test]
+fn local_workspace_reopens_organize_after_cross_folder_drop() {
+    use std::rc::Rc;
+
+    use affine_client::organize::FolderDrop;
+
+    use super::peek_lifecycle_tests::MemoryStore;
+
+    let disk = Rc::new(MemoryStore::default());
+    let now = 1_764_400_000_000;
+    let date = "2026-12-02";
+    let open =
+        || DesktopAppState::open_local(&disk.0.borrow(), ThemeMode::Light, date, now).unwrap();
+    let (state, sessions) = open();
+    let (_, app, handle, window) = crate::editor_host::tests::open_test_shell(state, 1280, 800);
+    let app = Workbench {
+        app,
+        handle,
+        window,
+    };
+    let (left, right, link, anchor) = app.shell(|shell, _, cx| {
+        shell.bind_local_workspaces(sessions, disk.clone(), now, cx);
+        let store = &mut shell.state.store;
+        let left = store.create_folder("Left", None);
+        let right = store.create_folder("Right", None);
+        let anchor = store.create_folder("Anchor", Some(right.clone()));
+        store.move_doc_to_folder("doc-sync", Some(&left));
+        let link = store
+            .folder_rows
+            .iter()
+            .find(|row| row.parent_id.as_deref() == Some(&left) && row.data == "doc-sync")
+            .unwrap()
+            .id
+            .clone();
+        assert!(store.drop_folder_row(&link, FolderDrop::Before(&anchor)));
+        shell.flush_persistence();
+        (left, right, link, anchor)
+    });
+
+    let (restored, _) = open();
+    assert!(restored.store.docs_in_folder(&left).is_empty());
+    assert_eq!(restored.store.docs_in_folder(&right)[0].id, "doc-sync");
+    let rows = &restored.store.folder_rows;
+    let moved = rows.iter().find(|row| row.id == link).unwrap();
+    let anchor = rows.iter().find(|row| row.id == anchor).unwrap();
+    assert_eq!(moved.parent_id.as_deref(), Some(right.as_str()));
+    assert!(moved.index < anchor.index);
+}
+
+#[tokio::test]
+async fn tied_organize_drop_shows_insertion_and_reopens_in_local_workspace_and_sqlite() {
+    use std::rc::Rc;
+
+    use affine_client::{SqliteWorkspaceStore, organize::FolderDrop};
+    use affine_store::workspace_db::{FolderRow, WorkspaceDb, WorkspaceDbTableName};
+
+    use super::{LocalDocStore, peek_lifecycle_tests::MemoryStore};
+
+    let now = 1_764_400_000_000;
+    let date = "2026-12-02";
+    let table = WorkspaceDbTableName::Folders;
+    let folders = table.local_doc_id();
+    let assert_order = |store: &crate::DesktopDocStore, ordered: [&str; 3], strict| {
+        let mut rows: Vec<_> = store
+            .folder_rows
+            .iter()
+            .filter(|row| ordered.contains(&row.id.as_str()))
+            .collect();
+        rows.sort_unstable_by(|a, b| (&a.index, &a.id).cmp(&(&b.index, &b.id)));
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ordered
+        );
+        if strict {
+            assert!(rows.windows(2).all(|pair| pair[0].index < pair[1].index));
+        } else {
+            assert_eq!((&*rows[1].index, &*rows[2].index), ("a1", "a1"));
+        }
+    };
+
+    for (anchor, fraction, placement) in [
+        ("A", 0.9, FolderDrop::After("A")),
+        ("B", 0.1, FolderDrop::Before("B")),
+    ] {
+        let disk = Rc::new(MemoryStore::default());
+        let open =
+            || DesktopAppState::open_local(&disk.0.borrow(), ThemeMode::Light, date, now).unwrap();
+        let (state, sessions) = open();
+        let workspace = state.store.active_workspace().id.clone();
+        let (_, app, handle, _) = crate::editor_host::tests::open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.bind_local_workspaces(sessions, disk.clone(), now, cx);
+                    shell.flush_persistence();
+                })
+                .unwrap();
+        });
+        for (client, id, index) in [(98, "C", "a0"), (99, "A", "a1"), (100, "B", "a1")] {
+            let mut offline = WorkspaceDb::new(&workspace, "user", client);
+            let frame = offline
+                .upsert_db_row(
+                    table,
+                    &FolderRow {
+                        id: id.into(),
+                        parent_id: None,
+                        data: id.into(),
+                        folder_type: "folder".into(),
+                        index: index.into(),
+                    },
+                )
+                .unwrap();
+            disk.push_update(&workspace, &folders, frame);
+        }
+
+        let (state, sessions) = open();
+        let (_, app, handle, window) = crate::editor_host::tests::open_test_shell(state, 1280, 800);
+        let app = Workbench {
+            app,
+            handle,
+            window,
+        };
+        app.shell(|shell, _, cx| {
+            shell.bind_local_workspaces(sessions, disk.clone(), now + 1, cx);
+            assert_order(&shell.state.store, ["C", "A", "B"], false);
+        });
+        app.window.request_frame();
+        let a = app.bounds("desktop.sidebar.folder.A");
+        let b = app.bounds("desktop.sidebar.folder.B");
+        assert!(a.top() < b.top());
+        let target = app.bounds(&format!("desktop.sidebar.folder.{anchor}"));
+        let to = point(
+            target.center().x,
+            target.top() + target.size.height * fraction,
+        );
+        app.down(app.bounds("desktop.sidebar.folder.C").center());
+        app.window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+        app.window.request_frame();
+        app.shell(|shell, _, _| {
+            assert_eq!(
+                shell
+                    .sidebar_rows
+                    .drag
+                    .as_ref()
+                    .and_then(|drag| drag.target.as_ref())
+                    .and_then(|target| target.placement()),
+                Some(placement)
+            );
+        });
+        app.up(to);
+        app.shell(|shell, _, _| {
+            assert_order(&shell.state.store, ["A", "C", "B"], true);
+            shell.flush_persistence();
+        });
+
+        let (reopened, _) = open();
+        assert_order(&reopened.store, ["A", "C", "B"], true);
+
+        let dir = std::env::temp_dir().join(format!(
+            "affine-tied-organize-{}-{anchor}",
+            std::process::id()
+        ));
+        let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", &workspace)
+            .await
+            .unwrap();
+        let documents = disk.0.borrow()[&workspace].clone();
+        for doc_id in [&workspace, &folders] {
+            for frame in &documents[doc_id] {
+                sqlite
+                    .storage()
+                    .push_update(doc_id, frame, now + 2)
+                    .await
+                    .unwrap();
+            }
+        }
+        let path = sqlite.storage().path().to_owned();
+        sqlite.close().await;
+        let (reopened, _) = crate::sqlite_loader::open_sqlite_workspace(path).unwrap();
+        assert_order(&reopened, ["A", "C", "B"], true);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod favorite_folder {
+    use super::*;
+
+    #[test]
+    fn settings_and_mode_shortcuts_respect_modal_focus_and_document_history() {
+        use crate::{DesktopRoute, DocViewMode};
+
+        let app = Workbench::new(1280, 800);
+        let doc = app.shell(|view, _, _| view.state.split.active().active_route().clone());
+        let current_mode = || app.shell(|view, _, _| view.state.split.active().active_mode());
+        app.focus_paragraph(false);
+        app.key("alt-s");
+        assert_eq!(current_mode(), DocViewMode::Edgeless);
+        for shortcut in ["cmd-,", "ctrl-,"] {
+            app.key(shortcut);
+            app.shell(|view, _, _| assert_eq!(view.state.modal, Some(DesktopModal::Settings)));
+            app.key("alt-s");
+            assert_eq!(current_mode(), DocViewMode::Edgeless);
+            app.key("escape");
+        }
+        app.shell(|view, window, cx| {
+            view.state.navigate_active_pane(DesktopRoute::AllDocs);
+            window.focus(&view.focus_handle, cx);
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.key("alt-s");
+        app.shell(|view, _, _| {
+            assert_eq!(
+                view.state.split.active().active_route(),
+                &DesktopRoute::AllDocs
+            );
+        });
+        app.click("desktop.topbar.nav_back");
+        app.shell(|view, _, _| assert_eq!(view.state.split.active().active_route(), &doc));
+        assert_eq!(current_mode(), DocViewMode::Edgeless);
+        app.click("edgeless.viewport");
+        app.key("alt-s");
+        assert_eq!(current_mode(), DocViewMode::Page);
+    }
+
+    #[test]
+    fn favorite_folder_clicks_expand_only_the_selected_path() {
+        use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
+
+        let workbench = Workbench::new(1280, 800);
+        workbench.shell(|shell, _, cx| {
+            for id in ["f-eng", "f-desktop"] {
+                assert!(
+                    shell
+                        .state
+                        .store
+                        .toggle_favorite_target(&FavoriteRef::new(FavoriteKind::Folder, id))
+                );
+            }
+            cx.notify();
+        });
+        workbench.window.request_frame();
+
+        let parent = "desktop.sidebar.fav_folder.f-eng";
+        let child = "desktop.sidebar.fav_folder.f-desktop";
+        let nested = "desktop.sidebar.fav_folder.f-eng.f-desktop";
+        let expanded = |path: &[&str]| {
+            use crate::sidebar_tree::FavoriteExpansion;
+            workbench.shell(|shell, _, _| {
+                shell
+                    .state
+                    .sidebar
+                    .expanded_favorites
+                    .contains(&FavoriteExpansion::Folder(
+                        path.iter().map(|id| (*id).to_owned()).collect(),
+                    ))
+            })
+        };
+        let top_gap = || workbench.bounds(parent).top() - workbench.bounds(child).top();
+
+        workbench.click(parent);
+        assert_eq!(top_gap(), px(32.0));
+        workbench.click(nested);
+        assert!(expanded(&["f-eng", "f-desktop"]));
+        assert!(!expanded(&["f-desktop"]));
+        assert_eq!(top_gap(), px(32.0));
+
+        workbench.click(child);
+        assert!(expanded(&["f-desktop"]));
+        assert!(expanded(&["f-eng", "f-desktop"]));
+        assert!(top_gap() > px(32.0));
+        workbench.click(child);
+        assert!(!expanded(&["f-desktop"]));
+        assert!(expanded(&["f-eng", "f-desktop"]));
+        assert_eq!(top_gap(), px(32.0));
+    }
+}
+
+#[cfg(test)]
+mod web_parity {
+    use super::*;
+
+    #[test]
+    fn resize_handles_and_split_indicator_leave_neighbor_controls_clickable() {
+        let app = Workbench::new(1440, 900);
+        app.shell(|view, _, cx| {
+            view.state.open_doc_in_split("doc-sync");
+            cx.notify();
+        });
+        app.window.request_frame();
+        for id in ["desktop.sidebar.resize", "desktop.split.resize"] {
+            let handle = app.bounds(id);
+            for x in [handle.left() - px(1.0), handle.right() + px(1.0)] {
+                let position = point(x, handle.center().y);
+                app.down(position);
+                app.shell(|view, _, _| assert!(view.resize.is_none(), "{id} at {x:?}"));
+                app.up(position);
+            }
+        }
+        let frame = app.shell(|_, window, _| window.frame_snapshot().clone());
+        for prefix in ["desktop.topbar.", "desktop.pane.1.topbar."] {
+            let indicator = &frame.elements[&format!("{prefix}split_indicator")];
+            assert!(!indicator.interactive, "{prefix}");
+        }
+
+        // A press on the center or 4 px above the center of a header control reaches it,
+        // also where the split indicator lies above the control.
+        // At 768 px the inspector floats above the panes, so that case opens no inspector.
+        for width in [768, 980, 1100, 1280, 1440] {
+            for inspector in [false, width >= 980] {
+                for pane in [0, 1] {
+                    for control in ["title", "mode.edgeless", "close_split"] {
+                        for dy in [0.0, -4.0] {
+                            let case = format!("{width} {inspector} {pane} {control} {dy}");
+                            let app = Workbench::new(width, 800);
+                            app.shell(|view, _, cx| {
+                                view.state.open_doc_in_split("doc-sync");
+                                view.state.inspector_tab =
+                                    inspector.then_some(crate::DocInspectorTab::Info);
+                                view.state.split.panes[pane].set_mode(crate::DocViewMode::Page);
+                                cx.notify();
+                            });
+                            app.window.request_frame();
+                            let prefix = if pane == 0 {
+                                "desktop.topbar."
+                            } else {
+                                "desktop.pane.1.topbar."
+                            };
+                            let target = app.bounds(&format!("{prefix}{control}"));
+                            let center = target.center();
+                            if center.x >= px(width as f32) {
+                                continue;
+                            }
+                            app.window
+                                .simulate_click(point(center.x, center.y + px(dy)));
+                            app.window.request_frame();
+                            app.shell(|view, _, _| {
+                                let reached = match control {
+                                    "title" => view.title_edit.is_some(),
+                                    "mode.edgeless" => {
+                                        view.state.split.panes[pane].active_mode()
+                                            == crate::DocViewMode::Edgeless
+                                    }
+                                    _ => view.state.split.panes.len() == 1,
+                                };
+                                assert!(reached, "{case}");
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alt_s_switches_mode_only_when_it_types_no_non_ascii_character() {
+        use crate::DocViewMode;
+
+        let app = Workbench::new(1280, 800);
+        let mode = || app.shell(|view, _, _| view.state.split.active().active_mode());
+        for (keystroke, switches) in [
+            ("alt-s", true),
+            ("alt-s->s", true),
+            ("alt-s->ß", false),
+            ("alt-s->ś", false),
+        ] {
+            app.shell(|view, _, cx| {
+                view.state.split.active_mut().set_mode(DocViewMode::Page);
+                cx.notify();
+            });
+            app.window.request_frame();
+            app.focus_paragraph(false);
+            app.key(keystroke);
+            let expected = if switches {
+                DocViewMode::Edgeless
+            } else {
+                DocViewMode::Page
+            };
+            assert_eq!(mode(), expected, "{keystroke}");
+        }
+    }
+}

@@ -1,0 +1,609 @@
+//! Live workspace multi-document store backed by `affine-store` (`WorkspaceDirectory`)
+//! and `blocksuite-playground-doc` (`PageDocSession`) CRDT document instances.
+//!
+//! Multiple panes (e.g. Left Page + Right Edgeless in Split View, or PeekView)
+//! synchronize incrementally via Yjs V1 state-vector diffs (`encode_diff_v1`) through
+//! `DesktopEditorHost::sync_all`.
+
+use std::{cell::RefCell, collections::BTreeMap};
+
+use affine_client::{
+    FolderForestCache, LinkGraph, WeightedSearchEngine,
+    domain::{CollectionRule, DocFacts, collection_holds},
+};
+
+use affine_store::{
+    directory::{DocMode, WorkspaceDirectory},
+    workspace_db::{
+        FavoriteKind, FolderRow, USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES, WorkspaceDb,
+    },
+};
+use serde::{Deserialize, Serialize};
+
+pub use backup::WorkspaceBackup;
+use blocksuite_playground_doc::{
+    read::PageSnapshot, session::PageDocSession, try_random_client_id,
+};
+pub(crate) use database_backlinks::{DatabaseBacklink, DatabaseCellEdit, select_option_rgb};
+pub(crate) use explorer_prefs::{
+    DisplayPreference, ExplorerGroupBy, ExplorerOrder, ExplorerPrefsStore,
+    ExplorerPropertySnapshot, ExplorerRouteScope, ExplorerViewMode, RouteExplorerState,
+};
+pub(crate) use load::{LoadedWorkspace, load_workspace};
+pub use properties::TemplateDocSettings;
+pub(crate) use skeleton::{build_basic_doc_session, populate_note_and_surface_ids};
+pub use views::DerivedWork;
+pub(crate) use views::{
+    DerivedCache, DocViews, FolderChild, QUICK_SEARCH_DOC_LIMIT, SidebarFolderTree,
+};
+pub use writer::{PendingUpdates, SessionWriter, merge_pending_updates};
+
+/// The user of the `userdata$` tables of workspaces that this shell opens without an account.
+pub(crate) const LOCAL_DESKTOP_USER: &str = "local-user";
+
+/// Local vs Cloud workspace sync flavour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceKind {
+    Local,
+    Cloud,
+}
+
+impl WorkspaceKind {
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Local => "Local",
+            Self::Cloud => "Cloud",
+        }
+    }
+}
+
+/// Workspace selector entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopWorkspace {
+    pub id: String,
+    pub name: String,
+    pub kind: WorkspaceKind,
+    pub synced: bool,
+}
+
+/// Smart collection definition in the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopCollection {
+    pub id: String,
+    pub name: String,
+    pub rules: Vec<CollectionRule>,
+}
+
+impl DesktopCollection {
+    pub fn matches(&self, doc: &DesktopDocMeta) -> bool {
+        collection_holds(
+            &self.rules,
+            &DocFacts {
+                id: &doc.id,
+                title: &doc.title,
+                tags: &doc.tags,
+                mode: doc.default_mode.as_str(),
+                page_width: doc.page_width.map(PageWidth::as_wire),
+                favorite: doc.is_favorite,
+                journal: doc.journal_date.is_some(),
+                trashed: doc.trashed,
+                created: None,
+                updated: stored_ms(doc.updated_at_ms),
+            },
+        )
+    }
+}
+
+/// A stored time in Unix milliseconds. Early desktop workspaces stored ten-digit Unix timestamps
+/// in millisecond fields.
+pub(crate) fn stored_ms(ms: i64) -> Option<i64> {
+    match ms {
+        1_000_000_000..=9_999_999_999 => Some(ms * 1_000),
+        1.. => Some(ms),
+        _ => None,
+    }
+}
+
+/// The width override stored in a document's workspace properties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageWidth {
+    #[serde(rename = "standard")]
+    Standard,
+    #[serde(rename = "fullWidth")]
+    Full,
+}
+
+impl PageWidth {
+    pub fn from_wire(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("standard") => Some(Self::Standard),
+            Some("fullWidth") => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Full => "fullWidth",
+        }
+    }
+}
+
+/// Projected desktop metadata for a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopDocMeta {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub default_mode: DocMode,
+    pub page_width: Option<PageWidth>,
+    pub tags: Vec<String>,
+    pub is_favorite: bool,
+    pub trashed: bool,
+    pub journal_date: Option<String>,
+    pub updated_at_ms: i64,
+    pub outgoing_refs: Vec<String>,
+}
+
+/// Heading item extracted for the DocInfo/Outline panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlineHeading {
+    pub block_id: String,
+    pub level: u8,
+    pub text: String,
+}
+
+/// Hydration status of a [`LiveDocEntry`], distinguishing confirmed local documents from
+/// entries awaiting remote sync (`DocumentLoading`) so unhydrated docs are never rendered as
+/// editable blank pages that overwrite remote content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocHydrationState {
+    Unchecked,
+    Hydrated,
+    DocumentLoading,
+}
+
+/// Live document entry pairing metadata with the shared CRDT `PageDocSession`.
+pub struct LiveDocEntry {
+    pub meta: DesktopDocMeta,
+    pub session: PageDocSession,
+    pub note_id: String,
+    pub surface_id: String,
+    pub snapshot: PageSnapshot,
+    pub revision: u64,
+    pub hydration: DocHydrationState,
+}
+
+impl LiveDocEntry {
+    pub fn is_hydrated(&self) -> bool {
+        self.hydration == DocHydrationState::Hydrated
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.hydration == DocHydrationState::DocumentLoading
+    }
+}
+
+/// Per-workspace physically isolated document and directory state.
+pub struct WorkspaceBucket {
+    pub directory: WorkspaceDirectory,
+    pub docs: BTreeMap<String, LiveDocEntry>,
+    pub folder_rows: Vec<FolderRow>,
+    pub folder_cache: FolderForestCache,
+    pub collections: Vec<DesktopCollection>,
+    pub tag_colors: BTreeMap<String, u32>,
+    pub link_graph: LinkGraph,
+}
+
+impl WorkspaceBucket {
+    pub(crate) fn empty_for_workspace(workspace_id: &str) -> Option<Self> {
+        let client_id = try_random_client_id().ok()?;
+        let mut db = WorkspaceDb::new(workspace_id, LOCAL_DESKTOP_USER, client_id);
+        let _ = db.initialize_meta();
+        let _ = db.drain_pending_updates();
+        Some(Self {
+            directory: WorkspaceDirectory::new(db),
+            docs: BTreeMap::new(),
+            folder_rows: Vec::new(),
+            folder_cache: FolderForestCache::default(),
+            collections: Vec::new(),
+            tag_colors: BTreeMap::new(),
+            link_graph: LinkGraph::default(),
+        })
+    }
+}
+
+/// Shared workspace document store owned by `DesktopAppState`.
+pub struct DesktopDocStore {
+    pub workspaces: Vec<DesktopWorkspace>,
+    pub active_workspace_idx: usize,
+    pub(crate) default_full_width: bool,
+    pub directory: WorkspaceDirectory,
+    pub docs: BTreeMap<String, LiveDocEntry>,
+    pub folder_rows: Vec<FolderRow>,
+    pub folder_cache: RefCell<FolderForestCache>,
+    pub collections: Vec<DesktopCollection>,
+    pub tag_colors: BTreeMap<String, u32>,
+    pub link_graph: LinkGraph,
+    pub search_engine: WeightedSearchEngine,
+    pub next_seq: u64,
+    pub(crate) workspace_buckets: BTreeMap<usize, WorkspaceBucket>,
+    pub(crate) derived: DerivedCache,
+    pub(crate) writer: Option<SessionWriter>,
+    #[cfg(not(target_family = "wasm"))]
+    pub sqlite_backing: Option<crate::sqlite_loader::SqliteLazyBacking>,
+}
+
+impl DesktopDocStore {
+    pub fn active_workspace(&self) -> &DesktopWorkspace {
+        &self.workspaces[self.active_workspace_idx]
+    }
+
+    pub fn switch_workspace(&mut self, index: usize) {
+        if index >= self.workspaces.len() || index == self.active_workspace_idx {
+            return;
+        }
+        let old_idx = self.active_workspace_idx;
+        let next_ws_id = self.workspaces[index].id.clone();
+        let Some(mut incoming) = self
+            .workspace_buckets
+            .remove(&index)
+            .or_else(|| WorkspaceBucket::empty_for_workspace(&next_ws_id))
+        else {
+            return;
+        };
+        std::mem::swap(&mut self.directory, &mut incoming.directory);
+        std::mem::swap(&mut self.docs, &mut incoming.docs);
+        std::mem::swap(&mut self.folder_rows, &mut incoming.folder_rows);
+        std::mem::swap(self.folder_cache.get_mut(), &mut incoming.folder_cache);
+        std::mem::swap(&mut self.collections, &mut incoming.collections);
+        std::mem::swap(&mut self.tag_colors, &mut incoming.tag_colors);
+        std::mem::swap(&mut self.link_graph, &mut incoming.link_graph);
+        self.workspace_buckets.insert(old_idx, incoming);
+        self.active_workspace_idx = index;
+        self.folders_changed();
+        self.sync_active_workspace_name_from_root();
+    }
+
+    pub(crate) fn workspace_doc_ids(&self) -> Vec<String> {
+        let ws = self.active_workspace();
+        let user_id = self.directory.db().user_id();
+        let mut ids = Vec::with_capacity(
+            1 + WORKSPACE_DB_TABLE_NAMES.len() + USERDATA_TABLE_NAMES.len() + self.docs.len(),
+        );
+        ids.push(ws.id.clone());
+        ids.extend(WORKSPACE_DB_TABLE_NAMES.iter().map(|t| t.local_doc_id()));
+        ids.extend(USERDATA_TABLE_NAMES.iter().map(|t| t.local_doc_id(user_id)));
+        ids.extend(self.docs.keys().cloned());
+        ids
+    }
+
+    /// Remove the active non-readonly workspace and switch to a remaining one, or rebuild a clean
+    /// default local workspace when removing the last workspace.
+    pub fn delete_active_workspace(&mut self) -> Option<String> {
+        if self.is_readonly_sqlite() || self.workspaces.is_empty() {
+            return None;
+        }
+        let deleted_idx = self.active_workspace_idx;
+        let deleted_id = self.workspaces[deleted_idx].id.clone();
+        if self.workspaces.len() > 1 {
+            let next_idx = if deleted_idx == 0 { 1 } else { 0 };
+            self.switch_workspace(next_idx);
+            self.workspace_buckets.remove(&deleted_idx);
+            let old_buckets = std::mem::take(&mut self.workspace_buckets);
+            for (idx, bucket) in old_buckets {
+                let new_idx = if idx > deleted_idx { idx - 1 } else { idx };
+                self.workspace_buckets.insert(new_idx, bucket);
+            }
+            self.workspaces.remove(deleted_idx);
+            if self.active_workspace_idx > deleted_idx {
+                self.active_workspace_idx -= 1;
+            }
+            self.touch_meta();
+        } else {
+            let new_id = loop {
+                let candidate = if let Ok(nonce) = blocksuite_playground_doc::try_random_client_id()
+                {
+                    format!("ws-local-{nonce:x}")
+                } else {
+                    self.next_seq += 1;
+                    format!("ws-local-default-{}", self.next_seq)
+                };
+                if candidate != deleted_id {
+                    break candidate;
+                }
+            };
+            let mut bucket = WorkspaceBucket::empty_for_workspace(&new_id)?;
+            if let Some(diff) = mutations::write_root_workspace_name(
+                bucket.directory.db().root(),
+                "Local Workspace",
+            ) {
+                let _ = bucket.directory.db_mut().apply_remote_root_update(&diff);
+            }
+            let _ = bucket.directory.db_mut().drain_pending_updates();
+            self.unbind_writer();
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.sqlite_backing = None;
+            }
+            self.workspace_buckets.clear();
+            self.workspaces = vec![DesktopWorkspace {
+                id: new_id,
+                name: "Local Workspace".into(),
+                kind: WorkspaceKind::Local,
+                synced: true,
+            }];
+            self.active_workspace_idx = 0;
+            self.directory = bucket.directory;
+            self.docs = bucket.docs;
+            self.folder_rows = bucket.folder_rows;
+            *self.folder_cache.get_mut() = bucket.folder_cache;
+            self.collections = bucket.collections;
+            self.tag_colors = bucket.tag_colors;
+            self.link_graph = bucket.link_graph;
+            self.reindex_all();
+            self.touch_meta();
+        }
+        Some(deleted_id)
+    }
+
+    pub fn page_titles(&self) -> BTreeMap<String, String> {
+        self.docs
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.meta.title.clone()))
+            .collect()
+    }
+
+    pub fn get_doc(&self, doc_id: &str) -> Option<&LiveDocEntry> {
+        self.docs.get(doc_id)
+    }
+
+    /// Non-trashed documents, most recently updated first.
+    pub fn visible_docs(&self) -> Vec<&DesktopDocMeta> {
+        self.metas(&self.views().visible)
+    }
+
+    /// Favorite documents that the sidebar shows, in favorite order.
+    pub fn favorite_docs(&self) -> Vec<&DesktopDocMeta> {
+        self.views()
+            .favorites
+            .iter()
+            .filter(|target| target.kind == FavoriteKind::Doc)
+            .filter_map(|target| self.docs.get(&target.id))
+            .map(|entry| &entry.meta)
+            .collect()
+    }
+
+    pub fn trashed_docs(&self) -> Vec<&DesktopDocMeta> {
+        self.metas(&self.views().trashed)
+    }
+
+    pub fn journal_docs(&self) -> Vec<&DesktopDocMeta> {
+        self.metas(&self.views().journals)
+    }
+
+    pub fn docs_for_collection(&self, col_id: &str) -> Vec<&DesktopDocMeta> {
+        let Some(col) = self.collections.iter().find(|c| c.id == col_id) else {
+            return Vec::new();
+        };
+        self.visible_docs()
+            .into_iter()
+            .filter(|d| col.matches(d))
+            .collect()
+    }
+
+    pub fn docs_for_tag(&self, tag: &str) -> Vec<&DesktopDocMeta> {
+        self.views()
+            .tag(tag)
+            .map_or_else(Vec::new, |tag| self.metas(&tag.docs))
+    }
+
+    /// Non-trashed documents placed directly in `folder_id`, in sidebar tree order.
+    pub fn docs_in_folder(&self, folder_id: &str) -> Vec<&DesktopDocMeta> {
+        self.metas(self.views().folders.docs(folder_id))
+    }
+
+    pub fn all_tags_with_counts(&self) -> Vec<(String, u32, usize)> {
+        self.views()
+            .tags
+            .iter()
+            .map(|tag| {
+                (
+                    tag.definition.id.clone(),
+                    tag.color(&ui_tokens::LIGHT_THEME),
+                    tag.docs.len(),
+                )
+            })
+            .collect()
+    }
+
+    fn metas(&self, ids: &[String]) -> Vec<&DesktopDocMeta> {
+        ids.iter()
+            .filter_map(|id| self.docs.get(id))
+            .map(|e| &e.meta)
+            .collect()
+    }
+
+    /// Compute the next fractional-index key after all existing sibling rows under `parent_id`.
+    fn next_folder_index(&self, parent_id: Option<&str>, excluded_doc: Option<&str>) -> String {
+        let max_idx = self
+            .folder_rows
+            .iter()
+            .filter(|r| {
+                r.parent_id.as_deref() == parent_id
+                    && !(r.folder_type == "doc" && excluded_doc == Some(r.data.as_str()))
+            })
+            .map(|r| r.index.as_str())
+            .max();
+        blocksuite_playground_doc::fractional_index::generate_key_between(max_idx, None)
+            .unwrap_or_else(|_| format!("{}V", max_idx.unwrap_or("a0")))
+    }
+
+    fn next_folder_row_id(&mut self, prefix: &str) -> String {
+        loop {
+            self.next_seq += 1;
+            let id = format!("{prefix}-{}", self.next_seq);
+            if !self.folder_rows.iter().any(|row| row.id == id) {
+                return id;
+            }
+        }
+    }
+
+    fn change_folder_rows(
+        &mut self,
+        remove: impl Fn(&FolderRow) -> bool,
+        insert: Option<FolderRow>,
+    ) -> Vec<String> {
+        let removed: Vec<_> = self
+            .folder_rows
+            .iter()
+            .filter(|row| remove(row))
+            .map(|row| row.id.clone())
+            .collect();
+        if removed.is_empty() && insert.is_none() {
+            return removed;
+        }
+
+        let now = self.writer_now();
+        if let Some(Err(_)) = self.with_session(now, |session| {
+            for id in &removed {
+                session.soft_delete_folder_row(id, now)?;
+            }
+            if let Some(row) = &insert {
+                session.upsert_folder_row(row, now)?;
+            }
+            Ok(())
+        }) {
+            return Vec::new();
+        }
+
+        self.folder_rows.retain(|row| !remove(row));
+        self.folder_rows.extend(insert);
+        self.folders_changed();
+        removed
+    }
+
+    /// Create a new folder node in the sidebar tree with a valid fractional index.
+    pub fn create_folder(&mut self, name: impl Into<String>, parent_id: Option<String>) -> String {
+        let row = FolderRow {
+            id: self.next_folder_row_id("f"),
+            index: self.next_folder_index(parent_id.as_deref(), None),
+            parent_id,
+            data: name.into(),
+            folder_type: "folder".into(),
+        };
+        let now = self.writer_now();
+        if let Some(Err(_)) = self.with_session(now, |session| session.upsert_folder_row(&row, now))
+        {
+            return String::new();
+        }
+        let id = row.id.clone();
+        self.folder_rows.push(row);
+        self.folders_changed();
+        id
+    }
+
+    pub(crate) fn rename_folder(&mut self, id: &str, name: &str) {
+        if self.is_readonly_sqlite() {
+            return;
+        }
+        let Some(index) = self
+            .folder_rows
+            .iter()
+            .position(|row| row.id == id && row.folder_type == "folder")
+        else {
+            return;
+        };
+        let current = &self.folder_rows[index];
+        if current.data == name {
+            return;
+        }
+        let mut renamed = current.clone();
+        renamed.data = name.to_owned();
+        let now = self.writer_now();
+        if let Some(Err(_)) =
+            self.with_session(now, |session| session.upsert_folder_row(&renamed, now))
+        {
+            return;
+        }
+        self.folder_rows[index] = renamed;
+        self.folders_changed();
+    }
+
+    /// Move (or add) a document placement into a folder with a valid fractional index.
+    pub fn move_doc_to_folder(&mut self, doc_id: &str, target_folder_id: Option<&str>) {
+        let row = target_folder_id.map(|folder_id| FolderRow {
+            id: self.next_folder_row_id("link"),
+            index: self.next_folder_index(Some(folder_id), Some(doc_id)),
+            parent_id: Some(folder_id.to_string()),
+            data: doc_id.to_string(),
+            folder_type: "doc".into(),
+        });
+        self.change_folder_rows(|row| row.folder_type == "doc" && row.data == doc_id, row);
+    }
+
+    /// Recursively delete a folder and every descendant folder and doc placement under it.
+    pub fn delete_folder_subtree(&mut self, folder_id: &str) -> Vec<String> {
+        let mut folders = std::collections::BTreeSet::new();
+        folders.insert(folder_id.to_string());
+        loop {
+            let mut added = false;
+            for row in &self.folder_rows {
+                if row.folder_type == "folder"
+                    && row
+                        .parent_id
+                        .as_deref()
+                        .is_some_and(|pid| folders.contains(pid))
+                    && folders.insert(row.id.clone())
+                {
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        self.change_folder_rows(
+            |row| {
+                folders.contains(&row.id)
+                    || row
+                        .parent_id
+                        .as_deref()
+                        .is_some_and(|pid| folders.contains(pid))
+            },
+            None,
+        )
+    }
+
+    /// Remove a document from a specific folder without trashing the document.
+    pub fn remove_doc_from_folder(&mut self, doc_id: &str, folder_id: &str) -> bool {
+        !self
+            .change_folder_rows(
+                |row| {
+                    row.folder_type == "doc"
+                        && row.data == doc_id
+                        && row.parent_id.as_deref() == Some(folder_id)
+                },
+                None,
+            )
+            .is_empty()
+    }
+}
+
+mod backup;
+mod database_backlinks;
+mod explorer_prefs;
+mod favorites;
+mod hydration;
+mod load;
+mod mutations;
+mod navigation;
+mod properties;
+mod reorder;
+#[cfg(test)]
+pub(crate) use navigation::tests::LocalUpdates;
+mod skeleton;
+mod template;
+mod views;
+mod writer;

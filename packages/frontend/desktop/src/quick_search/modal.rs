@@ -1,0 +1,1311 @@
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+};
+
+use blocksuite_editor::{
+    database::format_database_created_time,
+    inline_input::{Utf16ImeBuffer, utf16_to_byte},
+    match_exact_substring_utf16,
+};
+use ui::{
+    App, Context, CursorStyle, ElementId, FocusHandle, FontWeight, HighlightStyle,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
+    StatefulInteractiveElement, Styled, StyledText, Window, div, px, svg,
+};
+use ui_tokens::FONT_SANS;
+
+use crate::{
+    COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
+    JOURNAL_ICON_SVG, PLUS_ICON_SVG, SETTINGS_ICON_SVG, SIDEBAR_TOGGLE_SVG, TAG_ICON_SVG,
+    doc_store::DesktopDocStore,
+    rgba_to_hsla,
+    workbench::{DesktopShellView, search_input_handler},
+};
+
+use super::{
+    INPUT_HEIGHT, LIST_PAD, QuickCommandId, QuickSearchItem, QuickSearchState, RESULT_ROW,
+    SECTION_HEADER, list_height, modal_top, row_ends,
+};
+
+/// Render the desktop command palette.
+pub(crate) fn render_quick_search_modal(
+    _qs: &QuickSearchState,
+    _store: &DesktopDocStore,
+    focus: &FocusHandle,
+    input: &Utf16ImeBuffer,
+    (width, height): (f32, f32),
+    palette: DesktopPalette,
+    cx: &mut Context<DesktopShellView>,
+) -> impl IntoElement {
+    ui::ViewElement::new(QuickSearchModal {
+        width,
+        height,
+        focus: focus.clone(),
+        input: input.clone(),
+        palette,
+        shell: cx.entity(),
+    })
+}
+
+struct QuickSearchModal {
+    width: f32,
+    height: f32,
+    focus: FocusHandle,
+    input: Utf16ImeBuffer,
+    palette: DesktopPalette,
+    shell: ui::Entity<DesktopShellView>,
+}
+
+impl RenderOnce for QuickSearchModal {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let state = self.shell.read(app).state();
+        let qs = &state.quick_search;
+        let store = &state.store;
+        let items = qs.items_with_split(store, &state.split);
+        let palette = self.palette;
+        let mode = state.theme;
+        let tokens = crate::theme_tokens_for(mode);
+        let selected_bg = rgba_to_hsla(tokens.background_secondary);
+        let keycap_bg = rgba_to_hsla(tokens.background_tertiary);
+        let selected = qs.selected_index.min(items.len().saturating_sub(1));
+        let is_mac = app.platform_info().is_mac();
+        let command_modifier = if is_mac { "⌘" } else { "Ctrl+" };
+        let viewport = window.viewport_size();
+        let vp_w = f32::from(viewport.width);
+        let vp_h = f32::from(viewport.height);
+        let compact = vp_w < 640.0;
+        let query = qs.query.trim();
+        let needle = if qs.tag_filter_mode {
+            query.strip_prefix('#').unwrap_or(query).trim()
+        } else {
+            query
+        };
+        let ends = row_ends(&items);
+        let content_height = ends.last().copied().unwrap_or(RESULT_ROW);
+        let height = list_height(&ends, content_height, vp_w, vp_h, self.height);
+        let max_scroll = (content_height - height).max(0.0);
+        let scroll_y = qs.scroll_y.clamp(0.0, max_scroll);
+        let viewport_end = scroll_y + height;
+        let first = if height > 0.0 {
+            ends.partition_point(|&end| end <= scroll_y)
+        } else {
+            items.len()
+        };
+
+        let mut rows = Vec::new();
+        for (index, item) in items.into_iter().enumerate().skip(first) {
+            let end = ends[index];
+            let offset = end - RESULT_ROW;
+            let group_top = if index == 0 { 0.0 } else { ends[index - 1] };
+            if group_top >= viewport_end {
+                break;
+            }
+            if group_top < offset && offset > scroll_y {
+                rows.push((
+                    group_top,
+                    offset,
+                    div()
+                        .h(px(SECTION_HEADER))
+                        .flex_shrink(0.0)
+                        .flex()
+                        .items_center()
+                        .px(px(8.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text_muted)
+                        .child(item.group())
+                        .into_any_element(),
+                ));
+            }
+            if offset >= viewport_end {
+                break;
+            }
+            let (id, snapshot, icon, title, subtitle, detail) = match &item {
+                QuickSearchItem::Doc {
+                    doc_id,
+                    title,
+                    summary,
+                    is_edgeless,
+                    ..
+                } => {
+                    let mut hasher = DefaultHasher::new();
+                    doc_id.hash(&mut hasher);
+                    (
+                        ElementId::from(("quick-search-document", hasher.finish())),
+                        ui::snap_id!("desktop.qs.doc.{doc_id}"),
+                        if *is_edgeless {
+                            EDGELESS_ICON_SVG
+                        } else {
+                            DOC_ICON_SVG
+                        },
+                        if title.is_empty() {
+                            "Untitled".into()
+                        } else {
+                            title.clone()
+                        },
+                        if query.is_empty() {
+                            String::new()
+                        } else {
+                            summary.clone()
+                        },
+                        store
+                            .get_doc(doc_id)
+                            .map(|entry| updated_time(entry.meta.updated_at_ms))
+                            .unwrap_or_default(),
+                    )
+                }
+                QuickSearchItem::Collection {
+                    collection_id,
+                    name,
+                    ..
+                } => (
+                    ElementId::from(("quick-search-collection", index)),
+                    ui::snap_id!("desktop.qs.collection.{collection_id}"),
+                    COLLECTION_ICON_SVG,
+                    name.clone(),
+                    String::new(),
+                    String::new(),
+                ),
+                QuickSearchItem::Tag { tag_name, .. } => (
+                    ElementId::from(("quick-search-tag", index)),
+                    ui::snap_id!("desktop.qs.tag.{tag_name}"),
+                    TAG_ICON_SVG,
+                    store.tag_label(tag_name),
+                    String::new(),
+                    String::new(),
+                ),
+                QuickSearchItem::Command(cmd) => {
+                    let mode = match cmd {
+                        QuickCommandId::NewPage => "Page",
+                        QuickCommandId::NewEdgeless => "Edgeless",
+                        _ => "",
+                    };
+                    let title = if !mode.is_empty() && !query.is_empty() {
+                        format!("Create \"{query}\" as {mode}")
+                    } else {
+                        cmd.label().into()
+                    };
+                    (
+                        ElementId::from(("quick-search-command", index)),
+                        ui::snap_id!("desktop.qs.cmd.{index}"),
+                        command_icon(*cmd),
+                        title,
+                        String::new(),
+                        if mode.is_empty() || query.is_empty() {
+                            cmd.shortcut().replace('⌘', command_modifier)
+                        } else {
+                            String::new()
+                        },
+                    )
+                }
+            };
+            let title = highlighted(title, needle, palette);
+            let subtitle = (!subtitle.is_empty()).then(|| highlighted(subtitle, needle, palette));
+            let is_command = matches!(item, QuickSearchItem::Command(_));
+            let shell = self.shell.clone();
+            rows.push((
+                offset,
+                end,
+                div()
+                    .id(id)
+                    .snapshot(snapshot, Some("desktop.qs.modal"))
+                    .w_full()
+                    .h(px(RESULT_ROW))
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .px(px(12.0))
+                    .gap(px(12.0))
+                    .rounded(px(4.0))
+                    .bg(if index == selected {
+                        selected_bg
+                    } else {
+                        ui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(selected_bg))
+                    .on_click(move |event, window, app| {
+                        shell.update(app, |shell, cx| {
+                            shell.submit_search_item(item.clone(), event.modifiers(), window, cx);
+                        });
+                    })
+                    .child(
+                        svg()
+                            .data(icon)
+                            .size(px(20.0))
+                            .mr(px(4.0))
+                            .flex_shrink(0.0)
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .line_height(px(20.0))
+                                    .text_color(palette.text_primary)
+                                    .text_ellipsis()
+                                    .child(title),
+                            )
+                            .children(subtitle.map(|text| {
+                                div()
+                                    .text_size(px(12.0))
+                                    .line_height(px(16.0))
+                                    .text_color(palette.text_secondary)
+                                    .text_ellipsis()
+                                    .child(text)
+                            })),
+                    )
+                    .children((!detail.is_empty()).then(|| {
+                        let detail = div()
+                            .flex_shrink(0.0)
+                            .text_size(px(11.0))
+                            .text_color(palette.text_secondary)
+                            .child(detail);
+                        if is_command {
+                            detail.bg(keycap_bg).px(px(4.0)).rounded(px(4.0))
+                        } else {
+                            detail
+                        }
+                    }))
+                    .into_any_element(),
+            ));
+        }
+
+        if ends.is_empty() && height > 0.0 {
+            rows.push((
+                0.0,
+                RESULT_ROW,
+                div()
+                    .h(px(RESULT_ROW))
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .px(px(12.0))
+                    .text_size(px(14.0))
+                    .text_color(palette.text_secondary)
+                    .child("No matches")
+                    .into_any_element(),
+            ));
+        }
+
+        let input_shell = self.shell.clone();
+        let pill_shell = self.shell.clone();
+        let focus = self.focus;
+        let empty = qs.query.is_empty();
+        let tag_filter_mode = qs.tag_filter_mode;
+        let input = div()
+            .id("desktop.qs.input")
+            .snapshot("desktop.qs.input", Some("desktop.qs.modal"))
+            .snapshot_text(qs.query.clone())
+            .snapshot_focused(true)
+            .track_focus(&focus)
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(MouseButton::Left, move |event, window, app| {
+                input_shell.update(app, |shell, cx| shell.click_search_input(event, window, cx));
+            })
+            .flex()
+            .items_center()
+            .gap(px(if tag_filter_mode { 8.0 } else { 0.0 }))
+            .px(px(16.0))
+            .h(px(INPUT_HEIGHT))
+            .flex_shrink(0.0)
+            .border_b_1()
+            .border_color(palette.border)
+            .children(tag_filter_mode.then(|| {
+                div()
+                    .id("desktop.qs.tag_pill")
+                    .snapshot("desktop.qs.tag_pill", Some("desktop.qs.input"))
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .rounded(px(4.0))
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .bg(palette.bg_pill)
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(px(20.0))
+                    .text_color(palette.text_secondary)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(selected_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, app| {
+                        app.stop_propagation();
+                    })
+                    .on_click(move |_, window, app| {
+                        pill_shell.update(app, |shell, cx| shell.exit_tag_filter_mode(window, cx));
+                        app.stop_propagation();
+                    })
+                    .child(
+                        svg()
+                            .data(TAG_ICON_SVG)
+                            .size(px(14.0))
+                            .flex_shrink(0.0)
+                            .text_color(palette.text_secondary),
+                    )
+                    .child("Tag")
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.0))
+                    .overflow_hidden()
+                    .children(empty.then(|| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .text_color(palette.text_muted)
+                            .text_ellipsis()
+                            .text_size(px(18.0))
+                            .line_height(px(28.0))
+                            .child(if tag_filter_mode {
+                                "Filter docs by tag..."
+                            } else {
+                                "Search docs, tags, or commands…"
+                            })
+                    }))
+                    .child(search_input_handler(
+                        &self.input,
+                        focus,
+                        palette,
+                        self.shell.clone(),
+                    )),
+            )
+            .into_any_element();
+
+        let width = if compact {
+            self.width
+        } else {
+            self.width.min(vp_w - 50.0)
+        };
+        let top = if compact {
+            ((vp_h - INPUT_HEIGHT - height - LIST_PAD - 2.0) * 0.5).max(0.0)
+        } else {
+            modal_top(vp_h)
+        };
+        let panel = rgba_to_hsla(tokens.background_overlay_panel);
+        let before = rows.first().map_or(0.0, |(start, _, _)| *start);
+        let after = content_height - rows.last().map_or(0.0, |(_, end, _)| *end);
+        let scroll_shell = self.shell.clone();
+        let shell = self.shell;
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(top))
+            .child(
+                div()
+                    .id("desktop.qs.backdrop")
+                    .snapshot("desktop.qs.backdrop", Some("desktop.shell.root"))
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(palette.scrim)
+                    .on_click(move |_, window, app| {
+                        shell.update(app, |shell, cx| shell.dismiss_modal(window, cx));
+                    }),
+            )
+            .child(
+                div()
+                    .id("desktop.qs.modal")
+                    .snapshot("desktop.qs.modal", Some("desktop.shell.root"))
+                    .w(px(width))
+                    .flex()
+                    .flex_col()
+                    .occlude()
+                    .rounded(px(12.0))
+                    .bg(panel)
+                    .border_1()
+                    .border_color(palette.border)
+                    .shadow(crate::theme_shadow(mode, "--affine-popover-shadow"))
+                    .font_family(FONT_SANS)
+                    .child(input)
+                    .child(
+                        div()
+                            .id("desktop.qs.results")
+                            .relative()
+                            .mx(px(5.0))
+                            .mb(px(LIST_PAD))
+                            .h(px(height))
+                            .overflow_hidden()
+                            .on_scroll(move |event: &ui::ScrollEvent, _, app| {
+                                let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
+                                let next = (scroll_y - delta).clamp(0.0, max_scroll);
+                                if next != scroll_y {
+                                    scroll_shell.update(app, |shell, cx| {
+                                        shell.state.quick_search.scroll_y = next;
+                                        cx.notify();
+                                    });
+                                }
+                                app.stop_propagation();
+                            })
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(-scroll_y))
+                                    .w_full()
+                                    .pr(px(8.0))
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().h(px(before)).flex_shrink(0.0))
+                                    .children(rows.into_iter().map(|(_, _, row)| row))
+                                    .child(div().h(px(after)).flex_shrink(0.0)),
+                            )
+                            .children((max_scroll > 0.0 && height > 0.0).then(|| {
+                                let thumb = (height * height / content_height)
+                                    .clamp(16.0_f32.min(height), height);
+                                div()
+                                    .absolute()
+                                    .right(px(0.0))
+                                    .top(px((height - thumb) * scroll_y / max_scroll))
+                                    .w(px(4.0))
+                                    .h(px(thumb))
+                                    .rounded(px(2.0))
+                                    .bg(palette.border_strong)
+                            })),
+                    ),
+            )
+    }
+}
+
+fn updated_time(timestamp_ms: i64) -> String {
+    // Some older local documents store Unix seconds in the millisecond field.
+    let timestamp_ms = if (1_000_000_000..=4_102_444_800).contains(&timestamp_ms) {
+        timestamp_ms * 1_000
+    } else {
+        timestamp_ms
+    };
+    format_database_created_time(timestamp_ms, 0)
+}
+
+fn command_icon(command: QuickCommandId) -> &'static [u8] {
+    match command {
+        QuickCommandId::NewPage | QuickCommandId::NewEdgeless => PLUS_ICON_SVG,
+        QuickCommandId::FilterDocsByTag => TAG_ICON_SVG,
+        QuickCommandId::OpenTodayJournal => JOURNAL_ICON_SVG,
+        QuickCommandId::ToggleSidebar => SIDEBAR_TOGGLE_SVG,
+        QuickCommandId::SetPageWidth(_) => DOC_ICON_SVG,
+        QuickCommandId::ColorMode(_) => SETTINGS_ICON_SVG,
+    }
+}
+
+fn highlighted(text: String, query: &str, palette: DesktopPalette) -> StyledText {
+    let spans = if query.is_empty() {
+        Vec::new()
+    } else {
+        match_exact_substring_utf16(&text, query).map_or_else(Vec::new, |(_, spans)| spans)
+    };
+    let highlights: Vec<_> = spans
+        .into_iter()
+        .map(|span| {
+            (
+                utf16_to_byte(&text, span.start)..utf16_to_byte(&text, span.end),
+                HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    color: Some(palette.accent),
+                    ..HighlightStyle::default()
+                },
+            )
+        })
+        .collect();
+    StyledText::new(text).with_highlights(highlights)
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_store::{
+        directory::DocMode,
+        workspace_db::{NavigationEdit, WorkspaceTag},
+    };
+    use ui::{
+        AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, HeadlessPlatform,
+        HeadlessWindow, Keystroke, PlatformInput, PlatformWindow, ScrollDelta, ScrollEvent,
+        WindowBounds, WindowHandle, WindowOptions, point, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{DesktopAppState, DesktopRoute, register_desktop_fonts};
+
+    use super::*;
+
+    #[test]
+    fn color_mode_and_page_width_commands_follow_the_theme_and_the_active_page() {
+        use crate::{ThemePreference, doc_store::PageWidth, split_view::DocViewMode};
+
+        let commands = |state: &DesktopAppState| -> Vec<QuickCommandId> {
+            state
+                .quick_search
+                .items_with_split(&state.store, &state.split)
+                .into_iter()
+                .filter_map(|item| match item {
+                    QuickSearchItem::Command(command) => Some(command),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        state.open_doc_in_active_pane("doc-arch");
+        state.open_quick_search();
+        assert_eq!(
+            commands(&state),
+            [
+                QuickCommandId::NewPage,
+                QuickCommandId::NewEdgeless,
+                QuickCommandId::SetPageWidth(PageWidth::Full),
+                QuickCommandId::ColorMode(ThemePreference::System),
+                QuickCommandId::ColorMode(ThemePreference::Dark),
+                QuickCommandId::FilterDocsByTag,
+                QuickCommandId::OpenTodayJournal,
+                QuickCommandId::ToggleSidebar,
+            ]
+        );
+        assert_eq!(command_icon(QuickCommandId::FilterDocsByTag), TAG_ICON_SVG);
+        state.execute_quick_command(QuickCommandId::SetPageWidth(PageWidth::Full));
+        assert!(state.effective_page_full_width("doc-arch"));
+        state.open_quick_search();
+        assert!(commands(&state).contains(&QuickCommandId::SetPageWidth(PageWidth::Standard)));
+
+        // Edgeless views, routes without a page, and Trash previews have no width command.
+        state.split.active_mut().set_mode(DocViewMode::Edgeless);
+        assert!(
+            !commands(&state)
+                .iter()
+                .any(|c| matches!(c, QuickCommandId::SetPageWidth(_)))
+        );
+        state.navigate_active_pane(DesktopRoute::AllDocs);
+        assert!(
+            !commands(&state)
+                .iter()
+                .any(|c| matches!(c, QuickCommandId::SetPageWidth(_)))
+        );
+
+        state.set_theme_preference(ThemePreference::System);
+        state.open_quick_search();
+        let modes: Vec<_> = commands(&state)
+            .into_iter()
+            .filter(|c| matches!(c, QuickCommandId::ColorMode(_)))
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                QuickCommandId::ColorMode(ThemePreference::Dark),
+                QuickCommandId::ColorMode(ThemePreference::Light),
+            ]
+        );
+        assert_eq!(
+            command_icon(QuickCommandId::ColorMode(ThemePreference::Dark)),
+            crate::SETTINGS_ICON_SVG
+        );
+    }
+
+    #[test]
+    fn quick_search_keeps_hash_literal_in_main_mode_and_filters_tags_in_submode() {
+        let store = DesktopDocStore::seed_showcase("2026-12-02");
+        let mut qs = QuickSearchState::default();
+        for query in ["#architecture", "tags."] {
+            qs.set_query(query);
+            let items = qs.items(&store);
+            assert!(items.ends_with(&[
+                QuickSearchItem::Command(QuickCommandId::NewPage),
+                QuickSearchItem::Command(QuickCommandId::NewEdgeless),
+            ]));
+            assert!(!items.iter().any(|item| matches!(
+                item,
+                QuickSearchItem::Doc { summary, .. } if summary.contains("#architecture")
+            )));
+        }
+
+        qs.enter_tag_filter_mode();
+        for query in ["architecture", "#architecture"] {
+            qs.set_query(query);
+            let items = qs.items(&store);
+            assert!(
+                !items
+                    .iter()
+                    .any(|item| matches!(item, QuickSearchItem::Command(_)))
+            );
+            assert!(items.iter().any(|item| matches!(
+                item,
+                QuickSearchItem::Doc { summary, .. } if summary.contains("#architecture")
+            )));
+        }
+    }
+
+    #[test]
+    fn quick_search_formats_legacy_and_current_update_times_consistently() {
+        assert_eq!(updated_time(1_764_300_950), updated_time(1_764_300_950_000));
+    }
+
+    fn open_test_shell(
+        theme: ThemeMode,
+    ) -> (
+        ApplicationHandle,
+        WindowHandle<DesktopShellView>,
+        HeadlessWindow,
+    ) {
+        open_test_shell_with_state(DesktopAppState::seed_showcase(theme, "2026-12-02"))
+    }
+
+    fn open_test_shell_with_state(
+        state: DesktopAppState,
+    ) -> (
+        ApplicationHandle,
+        WindowHandle<DesktopShellView>,
+        HeadlessWindow,
+    ) {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .expect("desktop window")
+        });
+        let window = platform
+            .windows()
+            .into_iter()
+            .next()
+            .expect("headless window");
+        (app, handle, window)
+    }
+
+    #[test]
+    fn quick_search_desktop_modal_uses_640_pixels_and_13_percent_top_inset() {
+        let (app, handle, window) = open_test_shell(ThemeMode::Light);
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| shell.open_search(window, cx))
+                .expect("desktop view");
+        });
+        window.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let modal = window.frame_snapshot().elements["desktop.qs.modal"].bounds;
+                    assert_eq!(modal.width, 640.0);
+                    assert_eq!(modal.y, 104.0);
+                })
+                .expect("desktop view");
+        });
+    }
+
+    #[test]
+    fn quick_search_selected_row_and_keycaps_use_secondary_and_tertiary_backgrounds() {
+        use ui::Background;
+        use ui_tokens::Rgba;
+
+        for (theme, selected, keycap) in [
+            (
+                ThemeMode::Light,
+                Rgba::new(244, 244, 245, 255),
+                Rgba::new(238, 238, 238, 255),
+            ),
+            (
+                ThemeMode::Dark,
+                Rgba::new(37, 37, 37, 255),
+                Rgba::new(48, 48, 48, 255),
+            ),
+        ] {
+            let (app, handle, window) = open_test_shell(theme);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.open_search(window, cx);
+                        shell.state.quick_search.set_query("Toggle Sidebar");
+                    })
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, _| {
+                        let state = shell.state();
+                        let items = state
+                            .quick_search
+                            .items_with_split(&state.store, &state.split);
+                        let index = state.quick_search.selected_index;
+                        let id = match &items[index] {
+                            QuickSearchItem::Doc { doc_id, .. } => {
+                                format!("desktop.qs.doc.{doc_id}")
+                            }
+                            QuickSearchItem::Command(_) => format!("desktop.qs.cmd.{index}"),
+                            other => panic!("unexpected result for Toggle Sidebar: {other:?}"),
+                        };
+                        let elements = &window.frame_snapshot().elements;
+                        let scaled = |id: &str| {
+                            let b = elements[id].bounds;
+                            Bounds::new(point(px(b.x), px(b.y)), size(px(b.width), px(b.height)))
+                                .scale(1.0)
+                        };
+                        let quads = &window.rendered_scene().quads;
+                        let row = scaled(&id);
+                        let selected = Background::from(rgba_to_hsla(selected));
+                        assert!(
+                            quads
+                                .iter()
+                                .any(|quad| quad.bounds == row && quad.background == selected),
+                            "{theme:?}: the selected row must paint the secondary background"
+                        );
+                        let command_rows: Vec<_> = elements
+                            .keys()
+                            .filter(|id| id.starts_with("desktop.qs.cmd."))
+                            .map(|id| scaled(id))
+                            .collect();
+                        let keycap = Background::from(rgba_to_hsla(keycap));
+                        assert!(
+                            quads.iter().any(|quad| {
+                                quad.background == keycap
+                                    && command_rows
+                                        .iter()
+                                        .any(|row| row.contains(&quad.bounds.center()))
+                            }),
+                            "{theme:?}: command keycaps must paint the tertiary background"
+                        );
+                    })
+                    .expect("desktop view");
+            });
+        }
+    }
+
+    #[test]
+    fn quick_search_submit_and_click_persist_the_query_as_document_title() {
+        let (app, handle, window) = open_test_shell(ThemeMode::Light);
+        for (click, command, mode) in [
+            (false, QuickCommandId::NewPage, DocMode::Page),
+            (true, QuickCommandId::NewEdgeless, DocMode::Edgeless),
+        ] {
+            let row = app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.open_search(window, cx);
+                        shell.state.quick_search.set_query("  tags.  ");
+                        if click {
+                            let items = shell.state.quick_search.items(&shell.state.store);
+                            Some(
+                                items
+                                    .iter()
+                                    .position(|item| *item == QuickSearchItem::Command(command))
+                                    .expect("create action"),
+                            )
+                        } else {
+                            shell.submit_search_command(command, window, cx);
+                            None
+                        }
+                    })
+                    .expect("desktop view")
+            });
+            if let Some(row) = row {
+                window.request_frame();
+                let click_at = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            let id = format!("desktop.qs.cmd.{row}");
+                            let bounds = window.frame_snapshot().elements[id.as_str()].bounds;
+                            point(
+                                px(bounds.x + bounds.width * 0.5),
+                                px(bounds.y + bounds.height * 0.5),
+                            )
+                        })
+                        .expect("desktop view")
+                });
+                window.simulate_click(click_at);
+                window.request_frame();
+            }
+
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        let route = shell.state.split.active().active_route();
+                        let id = route.doc_id().expect("new document route");
+                        let entry = shell.state.store.get_doc(id).expect("new document");
+                        assert_eq!(entry.meta.title, "tags.");
+                        assert_eq!(entry.meta.default_mode, mode);
+                        assert_eq!(
+                            entry
+                                .session
+                                .read_page_snapshot()
+                                .expect("document snapshot")
+                                .title(),
+                            "tags."
+                        );
+                        assert!(!shell.state.quick_search.open);
+                    })
+                    .expect("desktop view");
+            });
+        }
+    }
+
+    const SCALE_TAGS: u32 = 1024;
+
+    fn scale_search_state(theme: ThemeMode) -> DesktopAppState {
+        let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+        let store = &mut state.store;
+        let mut active = String::new();
+        store.docs.clear();
+        for index in 0..SCALE_TAGS {
+            let tag = format!("scale-{index:04}");
+            assert!(
+                store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(
+                        &NavigationEdit::CreateTag(WorkspaceTag {
+                            id: tag.clone(),
+                            name: format!("Scale {index:04}"),
+                            color: String::new(),
+                        }),
+                        1,
+                    )
+                    .expect("create scale tag")
+                    .is_some()
+            );
+            let id = store.create_doc(
+                format!("Scale Doc {index:04}"),
+                DocMode::Page,
+                None,
+                1_764_400_000_000 + i64::from(index),
+            );
+            store.docs.get_mut(&id).expect("scale doc").meta.tags = vec![tag];
+            if index == 0 {
+                active = id;
+            }
+        }
+        store.reindex_all();
+        state.navigate_active_pane(DesktopRoute::Doc(active));
+        state
+    }
+
+    #[test]
+    fn thousand_tag_results_mount_only_viewport_rows_and_click_the_visible_half() {
+        let (app, handle, mut window) =
+            open_test_shell_with_state(scale_search_state(ThemeMode::Light));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.open_search(window, cx);
+                    shell.enter_tag_filter_mode(window, cx);
+                })
+                .expect("desktop view");
+        });
+        window.request_frame();
+        let mut input = window.take_input_handler().expect("search input");
+        input.replace_text_in_range(None, "scale");
+        window.set_input_handler(input);
+        window.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let items = shell.state.quick_search.items(&shell.state.store);
+                    assert_eq!(
+                        items.iter().filter(|item| item.group() == "Tags").count(),
+                        SCALE_TAGS as usize
+                    );
+                })
+                .expect("desktop view");
+        });
+        let bounds = |id: &str| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements[id].bounds
+                    })
+                    .expect("desktop view")
+            })
+        };
+        let modal = bounds("desktop.qs.modal");
+        let list_top = bounds("desktop.qs.input").y + 66.0;
+        let scroll = |delta| {
+            window.dispatch_input(PlatformInput::Scroll(ScrollEvent {
+                position: point(px(modal.x + 24.0), px(list_top + 12.0)),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                touch_phase: ui::TouchPhase::Moved,
+                ..ScrollEvent::default()
+            }));
+            window.request_frame();
+        };
+        let middle = 36.0 + 512.0 * 44.0 + 22.0;
+        for (delta, expected_count, first_tag) in [
+            (0.0, 6, Some(0)),
+            (-middle, 8, Some(512)),
+            (-100_000.0, 7, None),
+            (100_000.0, 6, Some(0)),
+            (-middle, 8, Some(512)),
+        ] {
+            scroll(delta);
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let rows: Vec<_> = window
+                            .frame_snapshot()
+                            .elements
+                            .iter()
+                            .filter(|(id, _)| {
+                                ["desktop.qs.tag.", "desktop.qs.doc.", "desktop.qs.cmd."]
+                                    .iter()
+                                    .any(|prefix| id.starts_with(prefix))
+                            })
+                            .collect();
+                        assert_eq!(rows.len(), expected_count, "{delta}");
+                        assert!(rows.iter().all(|(_, row)| {
+                            row.bounds.x == modal.x + 6.0
+                                && row.bounds.width == 620.0
+                                && row.bounds.height == 44.0
+                        }));
+                        if let Some(first_tag) = first_tag {
+                            for tag in first_tag..first_tag + expected_count {
+                                let id = format!("desktop.qs.tag.scale-{tag:04}");
+                                assert!(rows.iter().any(|(row, _)| row.as_str() == id));
+                            }
+                        } else {
+                            assert!(
+                                rows.iter()
+                                    .all(|(id, _)| !id.starts_with("desktop.qs.tag."))
+                            );
+                            assert!(rows.iter().all(|(id, _)| id.starts_with("desktop.qs.doc.")));
+                        }
+                    })
+                    .expect("desktop view");
+            });
+        }
+
+        let row = bounds("desktop.qs.tag.scale-0512");
+        assert_eq!(row.y, list_top - 22.0);
+        window.simulate_click(point(px(row.x + 24.0), px(list_top - 1.0)));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| assert!(shell.state.quick_search.open))
+                .expect("desktop view");
+        });
+        window.simulate_click(point(px(row.x + 24.0), px(list_top + 1.0)));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert!(!shell.state.quick_search.open);
+                    assert_eq!(
+                        shell.state.split.active().active_route(),
+                        &DesktopRoute::Tag("scale-0512".into())
+                    );
+                })
+                .expect("desktop view");
+        });
+    }
+
+    #[test]
+    fn thousand_tag_results_reveal_documents_for_enter_split_and_peek_after_preedit() {
+        let (app, handle, mut window) =
+            open_test_shell_with_state(scale_search_state(ThemeMode::Light));
+        let key = |window: &HeadlessWindow, key| {
+            app.update(|cx| {
+                AnyWindowHandle::from(handle)
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::KeyDown(ui::KeyDownEvent {
+                                keystroke: Keystroke::parse(key).expect("key"),
+                                is_held: false,
+                                prefer_character_input: false,
+                            }),
+                            cx,
+                        );
+                    })
+                    .expect("desktop window");
+            });
+            window.request_frame();
+        };
+        for (enter, split, peek) in [
+            ("enter", false, false),
+            ("shift-enter", false, true),
+            ("alt-enter", true, false),
+        ] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.open_search(window, cx);
+                        shell.enter_tag_filter_mode(window, cx);
+                    })
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            let mut input = window.take_input_handler().expect("search input");
+            input.replace_and_mark_text_in_range(None, "scale", Some(5..5));
+            window.set_input_handler(input);
+            key(&window, "down");
+            key(&window, "enter");
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        assert_eq!(shell.state.quick_search.selected_index, 0);
+                        assert_eq!(shell.state.quick_search.query, "scale");
+                        assert!(shell.state.quick_search.open);
+                        assert!(shell.state.quick_search.tag_filter_mode);
+                    })
+                    .expect("desktop view");
+            });
+            let mut input = window.take_input_handler().expect("search input");
+            input.unmark_text();
+            window.set_input_handler(input);
+            let target = app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        let qs = &mut shell.state.quick_search;
+                        let items = qs.items(&shell.state.store);
+                        let index = SCALE_TAGS as usize;
+                        let QuickSearchItem::Doc { doc_id, .. } = &items[index] else {
+                            panic!("first document follows the tag group");
+                        };
+                        qs.selected_index = index - 1;
+                        cx.notify();
+                        doc_id.clone()
+                    })
+                    .expect("desktop view")
+            });
+            key(&window, "down");
+            key(&window, "up");
+            key(&window, "down");
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, _| {
+                        assert_eq!(shell.state.quick_search.selected_index, SCALE_TAGS as usize);
+                        assert!(shell.state.quick_search.scroll_y > 40_000.0);
+                        let id = format!("desktop.qs.doc.{target}");
+                        let row = &window.frame_snapshot().elements[id.as_str()];
+                        assert!(row.bounds.y >= row.content_mask.y);
+                        assert!(
+                            row.bounds.y + row.bounds.height
+                                <= row.content_mask.y + row.content_mask.height
+                        );
+                    })
+                    .expect("desktop view");
+            });
+            key(&window, enter);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        assert!(!shell.state.quick_search.open);
+                        assert_eq!(shell.state.split.is_split(), split);
+                        if peek {
+                            assert_eq!(
+                                shell.state.peek_view.doc_id.as_deref(),
+                                Some(target.as_str())
+                            );
+                        } else {
+                            assert_eq!(
+                                shell.state.split.active().active_route().doc_id(),
+                                Some(target.as_str())
+                            );
+                        }
+                    })
+                    .expect("desktop view");
+            });
+            if peek {
+                key(&window, "escape");
+            }
+        }
+    }
+
+    #[test]
+    fn quick_search_backdrop_scrim_popover_shadow_and_scrollbar_clearance() {
+        use ui::Background;
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let (app, handle, window) = open_test_shell(theme);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| shell.open_search(window, cx))
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, _| {
+                        let state = shell.state();
+                        let qs = &state.quick_search;
+                        let items = qs.items_with_split(&state.store, &state.split);
+                        let ends = row_ends(&items);
+                        let content_height = ends.last().copied().unwrap_or(0.0);
+                        let visible_height = list_height(&ends, content_height, 1280.0, 800.0, 422.0);
+                        assert!(content_height > visible_height);
+
+                        let palette = crate::palette_for(theme);
+                        let snapshot = window.frame_snapshot();
+                        let backdrop = snapshot.elements["desktop.qs.backdrop"].bounds;
+                        let modal = snapshot.elements["desktop.qs.modal"].bounds;
+                        let scene = window.rendered_scene();
+
+                        let scrim = Background::from(palette.scrim);
+                        let backdrop_bounds = Bounds::new(
+                            point(px(backdrop.x), px(backdrop.y)),
+                            size(px(backdrop.width), px(backdrop.height)),
+                        )
+                        .scale(1.0);
+                        assert!(
+                            scene
+                                .quads
+                                .iter()
+                                .any(|q| q.bounds == backdrop_bounds && q.background == scrim),
+                            "{theme:?}: desktop.qs.backdrop must paint palette.scrim"
+                        );
+
+                        let expected_shadows: Vec<ui::BoxShadow> =
+                            crate::theme_shadow(theme, "--affine-popover-shadow");
+                        let expected_blur = f32::from(expected_shadows[0].blur_radius);
+                        assert!(
+                            scene
+                                .shadows
+                                .iter()
+                                .any(|s| (s.blur_radius.as_f32() - expected_blur).abs() < 0.01),
+                            "{theme:?}: modal must use --affine-popover-shadow"
+                        );
+                        assert!(
+                            scene.shadows.iter().all(|s| s.blur_radius.as_f32() < 60.0),
+                            "{theme:?}: modal must not use 80px --affine-cmd-shadow halo"
+                        );
+
+                        let scrollbar_color = Background::from(palette.border_strong);
+                        let scrollbar_x = modal.x + modal.width - 10.0;
+                        assert!(
+                            scene.quads.iter().any(|q| {
+                                q.background == scrollbar_color
+                                    && (q.bounds.size.width.as_f32() - 4.0).abs() < 0.01
+                                    && (q.bounds.origin.x.as_f32() - scrollbar_x).abs() < 0.5
+                            }),
+                            "{theme:?}: expected 4px scrollbar at x={scrollbar_x}"
+                        );
+
+                        let doc_rows: Vec<_> = snapshot
+                            .elements
+                            .iter()
+                            .filter(|(id, _)| id.starts_with("desktop.qs.doc."))
+                            .collect();
+                        assert!(!doc_rows.is_empty());
+                        for (id, el) in doc_rows {
+                            let row_right = el.bounds.x + el.bounds.width;
+                            assert!(
+                                row_right <= scrollbar_x - 4.0,
+                                "{theme:?}: row {id} right={row_right} must clear scrollbar_x={scrollbar_x}"
+                            );
+                            // Timestamp sits inside the row's 12px right padding.
+                            assert!(
+                                scrollbar_x - (row_right - 12.0) >= 8.0,
+                                "{theme:?}: timestamp in {id} must keep >= 8px clearance from scrollbar"
+                            );
+                        }
+                    })
+                    .expect("desktop view");
+            });
+        }
+    }
+
+    #[test]
+    fn quick_search_saves_evidence_when_requested() {
+        let Some(dir) = std::env::var_os("AFFINE_34E1_EVIDENCE_DIR") else {
+            return;
+        };
+        let phase = std::env::var("AFFINE_34E1_EVIDENCE_PHASE").unwrap_or_else(|_| "after".into());
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("create evidence dir");
+        for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let (app, handle, window) = open_test_shell(theme);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.open_search(window, cx);
+                    })
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            let image = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.render_to_image().expect("render"))
+                    .expect("desktop view")
+            });
+            image
+                .save(dir.join(format!("{phase}-qs-{tag}.png")))
+                .expect("save quick search evidence");
+        }
+    }
+
+    #[test]
+    fn quick_search_saves_tag_filter_evidence_when_requested() {
+        let Some(dir) = std::env::var_os("AFFINE_QS_TAG_EVIDENCE_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("create evidence dir");
+
+        for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let (app, handle, mut window) = open_test_shell(theme);
+            let set_query = |window: &mut HeadlessWindow, text: &str| {
+                let mut input = window.take_input_handler().expect("search input");
+                input.replace_text_in_range(None, text);
+                window.set_input_handler(input);
+                window.request_frame();
+            };
+            let render = |name: &str| {
+                let image = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| window.render_to_image().expect("render"))
+                        .expect("desktop view")
+                });
+                image
+                    .save(dir.join(format!("{name}-{tag}.png")))
+                    .expect("save evidence image");
+            };
+
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.state.store.create_doc(
+                            "Issue #123",
+                            DocMode::Page,
+                            None,
+                            1_764_320_000_000,
+                        );
+                        shell.open_search(window, cx);
+                    })
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            set_query(&mut window, "#123");
+            render("literal-hash");
+
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| shell.open_search(window, cx))
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            set_query(&mut window, "filter");
+            render("cmd-tag-filter");
+
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.enter_tag_filter_mode(window, cx);
+                    })
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            render("submode-tag-filter");
+            set_query(&mut window, "arch");
+            render("submode-tag-filter-typed");
+        }
+    }
+}

@@ -1,0 +1,423 @@
+use std::{cell::Cell, collections::HashMap, rc::Rc};
+
+use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
+use ui::{
+    App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+};
+use ui_kit::{VirtualList, VirtualWindow};
+
+use super::{ReorderList, section_title};
+use crate::{DesktopPalette, doc_store::OutlineHeading, workbench::DesktopShellView};
+
+const EMPTY_OUTLINE_MESSAGE: &str = "Use headings to create a table of contents.";
+const HEADING_ROW_HEIGHT: f32 = 28.0;
+const HEADING_ROW_GAP: f32 = 10.0;
+const HEADING_ROW_STRIDE: f32 = HEADING_ROW_HEIGHT + HEADING_ROW_GAP;
+const HEADINGS_OVERSCAN: f32 = 360.0;
+
+#[derive(Clone)]
+struct CachedHeading {
+    block_id: SharedString,
+    level: u8,
+    text: SharedString,
+}
+
+#[derive(Default)]
+struct OutlineCache {
+    workspace: String,
+    doc: String,
+    rev: Option<u64>,
+    headings: Rc<[OutlineHeading]>,
+    rows: Rc<[CachedHeading]>,
+}
+
+#[derive(Default)]
+struct OutlineScrollState {
+    offset: f32,
+    viewport_height: Rc<Cell<Option<f32>>>,
+    headings_top: Rc<Cell<Option<f32>>>,
+    non_headings_height: Rc<Cell<Option<f32>>>,
+}
+
+#[derive(Default)]
+struct OutlineScrollMap {
+    entries: HashMap<(String, String), OutlineScrollState>,
+}
+
+fn headings_window(
+    count: usize,
+    scroll_y: f32,
+    viewport_height: f32,
+    headings_top: f32,
+) -> VirtualWindow {
+    let vis_top = (scroll_y - headings_top).max(0.0);
+    let vis_bottom = (scroll_y + viewport_height - headings_top).max(0.0);
+    let vis_height = (vis_bottom - vis_top).max(0.0);
+    VirtualList::fixed(count, HEADING_ROW_STRIDE).window(vis_height, vis_top, HEADINGS_OVERSCAN)
+}
+
+pub(super) struct OutlinePanel {
+    pub(super) shell: Entity<DesktopShellView>,
+    pub(super) doc: String,
+    pub(super) workspace: String,
+    pub(super) scroll_key: ElementId,
+    pub(super) palette: DesktopPalette,
+}
+
+impl RenderOnce for OutlinePanel {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let palette = self.palette;
+        let cache = window.use_keyed_state(
+            ElementId::NamedInteger(
+                SharedString::new_static("inspector-outline-cache"),
+                ui::hash(&(&self.workspace, &self.doc)),
+            ),
+            app,
+            |_, _| OutlineCache::default(),
+        );
+        let scroll_map = window.use_keyed_state(
+            SharedString::new_static("inspector-outline-scroll-map"),
+            app,
+            |_, _| OutlineScrollMap::default(),
+        );
+        let doc_rev = self
+            .shell
+            .read(app)
+            .state
+            .store
+            .get_doc(&self.doc)
+            .map(|entry| entry.revision);
+        let rows = {
+            let cached = cache.read(app);
+            if doc_rev.is_some()
+                && cached.workspace == self.workspace
+                && cached.doc == self.doc
+                && cached.rev == doc_rev
+            {
+                Rc::clone(&cached.rows)
+            } else {
+                let shell = &self.shell;
+                let doc = &self.doc;
+                cache.update(app, |cache, cx| {
+                    let store = &shell.read(cx).state.store;
+                    if store.sync_outline_headings(
+                        doc,
+                        &mut cache.workspace,
+                        &mut cache.doc,
+                        &mut cache.rev,
+                        &mut cache.headings,
+                    ) {
+                        cache.rows = cache
+                            .headings
+                            .iter()
+                            .map(|h| CachedHeading {
+                                block_id: SharedString::new(&h.block_id),
+                                level: h.level,
+                                text: SharedString::new(&h.text),
+                            })
+                            .collect::<Vec<_>>()
+                            .into();
+                    }
+                    Rc::clone(&cache.rows)
+                })
+            }
+        };
+
+        let pane = self.shell.read(app).state.split.active();
+        let pane_id = pane.id;
+        let tab_id = pane.active_tab().id;
+        let editor = self.shell.read(app).editor_host().pane_entity(pane_id);
+        let writable = editor.as_ref().is_some_and(|editor| {
+            let view = editor.read(app);
+            view.active_doc_id() == Some(self.doc.as_str())
+                && view.mode() == playground::PlaygroundMode::Page
+                && !view.page_readonly()
+        }) && !self.shell.read(app).state.store.is_readonly_sqlite();
+        let reorder = window.use_keyed_state(
+            ElementId::NamedInteger(
+                SharedString::new_static("inspector-outline-reorder"),
+                ui::hash(&(&self.workspace, &self.doc, pane_id, tab_id)),
+            ),
+            app,
+            |_, cx| ReorderList::new(cx),
+        );
+        let reorder = reorder.read(app).clone();
+
+        let count = rows.len();
+        let headings_height = if count == 0 {
+            0.0
+        } else {
+            count as f32 * HEADING_ROW_STRIDE - HEADING_ROW_GAP
+        };
+        let has_entry = scroll_map
+            .read(app)
+            .entries
+            .contains_key(&(self.workspace.clone(), self.doc.clone()));
+        if !has_entry {
+            scroll_map.update(app, |map, _| {
+                map.entries
+                    .entry((self.workspace.clone(), self.doc.clone()))
+                    .or_default();
+            });
+        }
+        let (
+            raw_offset,
+            measured_viewport,
+            measured_headings_top,
+            measured_non_headings,
+            viewport_cell,
+            headings_top_cell,
+            non_headings_cell,
+        ) = {
+            let map = scroll_map.read(app);
+            let scroll_read = &map.entries[&(self.workspace.clone(), self.doc.clone())];
+            (
+                scroll_read.offset,
+                scroll_read.viewport_height.get(),
+                scroll_read.headings_top.get(),
+                scroll_read.non_headings_height.get(),
+                Rc::clone(&scroll_read.viewport_height),
+                Rc::clone(&scroll_read.headings_top),
+                Rc::clone(&scroll_read.non_headings_height),
+            )
+        };
+
+        let offset = match (measured_viewport, measured_non_headings) {
+            (Some(vp), Some(non_headings)) => {
+                raw_offset.min((non_headings + headings_height - vp).max(0.0))
+            }
+            _ => raw_offset,
+        };
+        let viewport_height = measured_viewport
+            .unwrap_or_else(|| f32::from(window.viewport_size().height).max(800.0));
+        let headings_top = measured_headings_top.unwrap_or(0.0);
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(HEADING_ROW_GAP))
+            .w_full()
+            .p(px(16.0))
+            .child(section_title("Table of Contents", palette));
+
+        if count == 0 {
+            headings_top_cell.set(None);
+            non_headings_cell.set(None);
+            body = body.child(
+                div()
+                    .id("desktop.inspector.outline.empty")
+                    .snapshot(
+                        ui::snap_id!("desktop.inspector.outline.empty"),
+                        Some("desktop.inspector"),
+                    )
+                    .snapshot_text(EMPTY_OUTLINE_MESSAGE)
+                    .text_color(palette.text_muted)
+                    .child(EMPTY_OUTLINE_MESSAGE),
+            );
+        } else {
+            let slice = headings_window(count, offset, viewport_height, headings_top);
+            let rendered_range = slice.visible_range.clone();
+            let mut items = div().relative().flex().flex_col().w_full();
+            if slice.leading_spacer > 0.0 {
+                items = items.child(div().h(px(slice.leading_spacer)).flex_shrink(0.0));
+            }
+            let doc_id: Rc<str> = Rc::from(self.doc.as_str());
+            let workspace_id: Rc<str> = Rc::from(self.workspace.as_str());
+            for (idx_in_slice, h) in rows[slice.visible_range.clone()].iter().enumerate() {
+                let index = slice.visible_range.start + idx_in_slice;
+                let shell = self.shell.clone();
+                let doc_id = Rc::clone(&doc_id);
+                let workspace_id = Rc::clone(&workspace_id);
+                let block_id = h.block_id.clone();
+                let reorder_target = block_id.clone();
+                let reorder_doc = doc_id.clone();
+                let reorder_workspace = workspace_id.clone();
+                let reorder_shell = shell.clone();
+                let indent = (h.level.saturating_sub(1) as f32) * 12.0;
+                let mut row = div()
+                    .id(ElementId::NamedInteger(
+                        SharedString::new_static("inspector-heading"),
+                        ui::hash(&block_id),
+                    ))
+                    .snapshot(
+                        ui::snap_id!("desktop.inspector.heading.{block_id}"),
+                        Some("desktop.inspector"),
+                    )
+                    .h(px(HEADING_ROW_HEIGHT))
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .pl(px(indent))
+                    .truncate()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover_overlay))
+                    .text_size(px(12.5))
+                    .font_weight(if h.level == 1 {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(palette.text_primary)
+                    .on_click(move |_, _, app| {
+                        shell.update(app, |this, cx| {
+                            let pane = this.state.split.active();
+                            if pane.active_route().doc_id() != Some(doc_id.as_ref())
+                                || this.state.store.active_workspace().id != workspace_id.as_ref()
+                            {
+                                return;
+                            }
+                            let origin = this
+                                .editor_host()
+                                .workspace_origins
+                                .get(workspace_id.as_ref())
+                                .cloned()
+                                .unwrap_or_else(playground::default_block_link_origin);
+                            this.open_block_link(
+                                playground::BlockLink {
+                                    origin,
+                                    workspace_id: workspace_id.as_ref().to_owned(),
+                                    doc_id: doc_id.as_ref().to_owned(),
+                                    block_id: block_id.as_ref().to_owned(),
+                                },
+                                cx,
+                            );
+                        });
+                    })
+                    .child(h.text.clone());
+                if writable {
+                    let id = reorder_target.clone();
+                    row = reorder.row(row, &id, palette.accent, move |source, after, _, app| {
+                        let shell = reorder_shell.read(app);
+                        let pane = shell.state.split.active();
+                        if pane.id != pane_id
+                            || pane.active_tab().id != tab_id
+                            || pane.active_route().doc_id() != Some(reorder_doc.as_ref())
+                            || shell.state.store.active_workspace().id != reorder_workspace.as_ref()
+                            || shell.state.store.is_readonly_sqlite()
+                        {
+                            return;
+                        }
+                        if let Some(editor) = shell.editor_host().pane_entity(pane_id)
+                            && editor.read(app).active_doc_id() == Some(reorder_doc.as_ref())
+                        {
+                            editor.update(app, |view, cx| {
+                                view.move_outline_heading(source, &reorder_target, after, cx);
+                            });
+                        }
+                    });
+                }
+                if index + 1 < count {
+                    row = row.mb(px(HEADING_ROW_GAP));
+                }
+                items = items.child(row);
+            }
+            let trailing_spacer = if slice.visible_range.end < count {
+                ((count - slice.visible_range.end) as f32 * HEADING_ROW_STRIDE - HEADING_ROW_GAP)
+                    .max(0.0)
+            } else {
+                0.0
+            };
+            if trailing_spacer > 0.0 {
+                items = items.child(div().h(px(trailing_spacer)).flex_shrink(0.0));
+            }
+
+            let scroll_for_top = scroll_map.clone();
+            let viewport_cell = Rc::clone(&viewport_cell);
+            let headings_top_cell = Rc::clone(&headings_top_cell);
+            let measure_top = canvas(
+                move |bounds, window, app| {
+                    let mask = window.content_mask().bounds;
+                    let actual_top = f32::from(bounds.origin.y) - f32::from(mask.origin.y) + offset;
+                    let actual_viewport = f32::from(mask.size.height);
+                    headings_top_cell.set(Some(actual_top));
+                    viewport_cell.set(Some(actual_viewport));
+                    let new_range =
+                        headings_window(count, offset, actual_viewport, actual_top).visible_range;
+                    if new_range != rendered_range {
+                        window.defer(app, move |_, app| {
+                            scroll_for_top.update(app, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0();
+            body = body.child(reorder.container(items.child(measure_top)));
+        }
+
+        let measured_limit = Rc::new(Cell::new(0.0_f32));
+        let wheel_scroll = scroll_map.clone();
+        let wheel_limit = Rc::clone(&measured_limit);
+        let scroll_for_limit = scroll_map;
+        let ws_wheel = self.workspace.clone();
+        let doc_wheel = self.doc.clone();
+        let ws_limit = self.workspace;
+        let doc_limit = self.doc;
+        let measure = canvas(
+            move |bounds, window, app| {
+                let visible_height: f32 = window.content_mask().bounds.size.height.into();
+                let content_height: f32 = bounds.size.height.into();
+                if count > 0 {
+                    non_headings_cell.set(Some((content_height - headings_height).max(0.0)));
+                }
+                viewport_cell.set(Some(visible_height));
+                let limit = (content_height - visible_height).max(0.0);
+                measured_limit.set(limit);
+                if raw_offset > limit {
+                    let ws = ws_limit.clone();
+                    let doc = doc_limit.clone();
+                    window.defer(app, move |_, app| {
+                        scroll_for_limit.update(app, |map, cx| {
+                            if let Some(state) = map.entries.get_mut(&(ws, doc))
+                                && state.offset > limit
+                            {
+                                state.offset = limit;
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        div()
+            .id(self.scroll_key)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .relative()
+            .overflow_hidden()
+            .on_scroll(move |event, _, app| {
+                wheel_scroll.update(app, |map, cx| {
+                    let state = map
+                        .entries
+                        .entry((ws_wheel.clone(), doc_wheel.clone()))
+                        .or_default();
+                    let (_, dy) = wheel_delta(event, 0.0);
+                    let mut axis = ScrollAxis::new(state.offset, wheel_limit.get());
+                    if axis.apply(dy) {
+                        state.offset = axis.offset;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                });
+            })
+            .child(
+                div()
+                    .relative()
+                    .top(px(-offset))
+                    .flex_shrink(0.0)
+                    .w_full()
+                    .child(body)
+                    .child(measure),
+            )
+    }
+}
