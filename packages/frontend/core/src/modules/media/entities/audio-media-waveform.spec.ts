@@ -11,7 +11,7 @@ function waveformFor(channel: Float32Array) {
   };
   return media.calculateWaveform({
     getChannelData: () => channel,
-  } as AudioBuffer);
+  } as unknown as AudioBuffer);
 }
 
 describe('audio waveform sampling', () => {
