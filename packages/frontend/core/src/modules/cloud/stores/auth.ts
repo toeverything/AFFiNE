@@ -2,7 +2,6 @@ import {
   deleteAccountMutation,
   getCurrentUserQuery,
   removeAvatarMutation,
-  ServerDeploymentType,
   updateUserProfileMutation,
   uploadAvatarMutation,
 } from '@affine/graphql';
@@ -10,11 +9,12 @@ import type { CurrentUserProfileSnapshot } from '@affine/realtime';
 import { Store } from '@toeverything/infra';
 import { z } from 'zod';
 
-import type { GlobalState, NbstoreService } from '../../storage';
+import type { GlobalState } from '../../storage';
 import type { AuthSessionInfo } from '../entities/session';
 import type { AuthProvider, SignInUserInfo } from '../provider/auth';
 import type { FetchService } from '../services/fetch';
 import type { GraphQLService } from '../services/graphql';
+import type { ServerRealtimeService } from '../services/realtime';
 import type { ServerService } from '../services/server';
 import { createUnsupportedServerVersionError } from './server-config';
 
@@ -49,7 +49,7 @@ export class AuthStore extends Store {
     private readonly globalState: GlobalState,
     private readonly serverService: ServerService,
     private readonly authProvider: AuthProvider,
-    private readonly nbstoreService: NbstoreService
+    private readonly serverRealtimeService: ServerRealtimeService
   ) {
     super();
   }
@@ -171,13 +171,7 @@ export class AuthStore extends Store {
   }
 
   private async deauthenticateRealtime() {
-    await this.nbstoreService.realtime.configure({
-      endpoint: this.serverService.server.baseUrl,
-      authenticated: false,
-      isSelfHosted:
-        this.serverService.server.config$.value.type ===
-        ServerDeploymentType.Selfhosted,
-    });
+    await this.serverRealtimeService.deauthenticate();
   }
 
   async uploadAvatar(file: File) {

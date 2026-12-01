@@ -303,7 +303,6 @@ describe('MobileShellDataProjection', () => {
             ...([
               { workspace: { id: 'space' } },
               { server: { gql } },
-              {},
             ] as unknown as ConstructorParameters<typeof GuardStore>)
           )
       );

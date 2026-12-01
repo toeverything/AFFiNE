@@ -1,10 +1,10 @@
 import { AuthSession } from '@affine/core/modules/cloud/entities/session';
 import { AuthService } from '@affine/core/modules/cloud/services/auth';
 import { FetchService } from '@affine/core/modules/cloud/services/fetch';
+import { ServerRealtimeService } from '@affine/core/modules/cloud/services/realtime';
 import { ServerService } from '@affine/core/modules/cloud/services/server';
 import { AuthStore } from '@affine/core/modules/cloud/stores/auth';
 import { GlobalDialogService } from '@affine/core/modules/dialogs/services/dialog';
-import { NbstoreService } from '@affine/core/modules/storage';
 import { UrlService } from '@affine/core/modules/url/services/url';
 import { ServerDeploymentType } from '@affine/graphql';
 import { Framework } from '@toeverything/infra';
@@ -40,8 +40,8 @@ describe('AuthService oauthPreflight', () => {
     } as any);
     framework.service(UrlService, { getClientScheme: () => null } as any);
     framework.service(GlobalDialogService, { open: vi.fn() } as any);
-    framework.service(NbstoreService, {
-      realtime: { subscribe: () => of() },
+    framework.service(ServerRealtimeService, {
+      subscribe: () => of(),
     } as any);
     framework.service(ServerService, {
       server: {
@@ -58,7 +58,7 @@ describe('AuthService oauthPreflight', () => {
       AuthStore,
       UrlService,
       GlobalDialogService,
-      NbstoreService,
+      ServerRealtimeService,
       ServerService,
     ]);
 

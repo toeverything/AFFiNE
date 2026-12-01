@@ -1,10 +1,11 @@
 import { Store } from '@toeverything/infra';
+import { throwError } from 'rxjs';
 
-import type { NbstoreService } from '../../storage';
+import type { WorkspaceServerService } from '../../cloud';
 import { mapWorkspaceMemberSnapshot } from './realtime-mappers';
 
 export class MemberSearchStore extends Store {
-  constructor(private readonly nbstoreService: NbstoreService) {
+  constructor(private readonly workspaceServerService: WorkspaceServerService) {
     super();
   }
 
@@ -15,7 +16,10 @@ export class MemberSearchStore extends Store {
     take?: number,
     signal?: AbortSignal
   ) {
-    return await this.nbstoreService.realtime
+    if (!this.workspaceServerService.server) {
+      throw new Error('No Server');
+    }
+    return await this.workspaceServerService.server.realtime
       .request(
         'workspace.members.get',
         { workspaceId, skip, take, query },
@@ -28,8 +32,14 @@ export class MemberSearchStore extends Store {
   }
 
   subscribeMembers(workspaceId: string) {
-    return this.nbstoreService.realtime.subscribe('workspace.members.changed', {
-      workspaceId,
-    });
+    if (!this.workspaceServerService.server) {
+      return throwError(() => new Error('No Server'));
+    }
+    return this.workspaceServerService.server.realtime.subscribe(
+      'workspace.members.changed',
+      {
+        workspaceId,
+      }
+    );
   }
 }

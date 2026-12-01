@@ -5,8 +5,8 @@ import {
 import type { UserSettingsSnapshot } from '@affine/realtime';
 import { Store } from '@toeverything/infra';
 
-import type { NbstoreService } from '../../storage';
 import type { GraphQLService } from '../services/graphql';
+import type { ServerRealtimeService } from '../services/realtime';
 
 export type UserSettings = UserSettingsSnapshot;
 
@@ -15,7 +15,7 @@ export type { UpdateUserSettingsInput };
 export class UserSettingsStore extends Store {
   constructor(
     private readonly gqlService: GraphQLService,
-    private readonly nbstoreService: NbstoreService
+    private readonly serverRealtimeService: ServerRealtimeService
   ) {
     super();
   }
@@ -23,7 +23,7 @@ export class UserSettingsStore extends Store {
   async getUserSettings(
     signal?: AbortSignal
   ): Promise<UserSettings | undefined> {
-    const { settings } = await this.nbstoreService.realtime.request(
+    const { settings } = await this.serverRealtimeService.request(
       'user.settings.get',
       {},
       { signal, timeoutMs: 10000 }
@@ -32,7 +32,7 @@ export class UserSettingsStore extends Store {
   }
 
   subscribeUserSettings() {
-    return this.nbstoreService.realtime.subscribe('user.settings.changed', {});
+    return this.serverRealtimeService.subscribe('user.settings.changed', {});
   }
 
   async updateUserSettings(settings: UpdateUserSettingsInput) {

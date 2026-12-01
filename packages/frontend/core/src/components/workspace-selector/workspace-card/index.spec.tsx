@@ -9,10 +9,18 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 import { WorkspaceCard } from './index';
 
+type MockWorkspaceInfo = {
+  name?: string;
+  isOwner?: boolean;
+  isTeam?: boolean;
+  isEmpty?: boolean;
+} | null;
+
 const mocks = vi.hoisted(() => ({
   copy: vi.fn().mockResolvedValue(true),
   navigate: vi.fn(),
   workspace: undefined as unknown,
+  workspaceInfo: { name: 'Test workspace' } as MockWorkspaceInfo,
 }));
 
 vi.mock('@affine/i18n', async importOriginal => ({
@@ -24,7 +32,7 @@ vi.mock('@affine/core/components/hooks/use-workspace', () => ({
   useWorkspace: () => mocks.workspace,
 }));
 vi.mock('@affine/core/components/hooks/use-workspace-info', () => ({
-  useWorkspaceInfo: () => ({ name: 'Test workspace' }),
+  useWorkspaceInfo: () => mocks.workspaceInfo,
 }));
 vi.mock('@affine/core/components/hooks/use-system-online', () => ({
   useSystemOnline: () => true,
@@ -59,6 +67,7 @@ vi.mock('@affine/component', async importOriginal => ({
 afterEach(() => {
   mocks.copy.mockClear();
   mocks.navigate.mockClear();
+  mocks.workspaceInfo = { name: 'Test workspace' };
   vi.unstubAllGlobals();
 });
 
@@ -165,3 +174,44 @@ test('syncing status shows progress tooltip without nested hover button', async 
     view.unmount();
   }
 });
+
+test.each([
+  { label: 'loading profile', info: null, expectJoined: false },
+  {
+    label: 'unknown ownership',
+    info: { name: 'My workspace' },
+    expectJoined: false,
+  },
+  {
+    label: 'owned workspace',
+    info: { name: 'My workspace', isOwner: true },
+    expectJoined: false,
+  },
+  {
+    label: 'joined workspace',
+    info: { name: 'Shared workspace', isOwner: false },
+    expectJoined: true,
+  },
+])(
+  'shows joined workspace icon only when isOwner is false ($label)',
+  ({ info, expectJoined }) => {
+    mocks.workspaceInfo = info;
+    const view = render(
+      <WorkspaceCard
+        workspaceMetadata={{ id: 'workspace-owner', flavour: 'affine-cloud' }}
+      />
+    );
+    try {
+      const joinedTooltip = screen.queryByText(
+        'com.affine.settings.workspace.state.joined'
+      );
+      if (expectJoined) {
+        expect(joinedTooltip).not.toBeNull();
+      } else {
+        expect(joinedTooltip).toBeNull();
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+);

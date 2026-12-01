@@ -492,7 +492,7 @@ export const WorkspaceCard = forwardRef<
         </div>
 
         <div className={styles.suffixIcons}>
-          {hideCollaborationIcon || information?.isOwner ? null : (
+          {hideCollaborationIcon || information?.isOwner !== false ? null : (
             <Tooltip
               content={t['com.affine.settings.workspace.state.joined']()}
             >

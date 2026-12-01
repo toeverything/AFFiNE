@@ -28,7 +28,11 @@ export { InvoicesService } from './services/invoices';
 export { McpCredentialService } from './services/mcp-credential';
 export type { PublicUserInfo } from './services/public-user';
 export { PublicUserService } from './services/public-user';
-export { RealtimeService } from './services/realtime';
+export {
+  type RealtimeConnectionError,
+  RealtimeService,
+  ServerRealtimeService,
+} from './services/realtime';
 export { SelfhostGenerateLicenseService } from './services/selfhost-generate-license';
 export { SelfhostLicenseService } from './services/selfhost-license';
 export { ServerService } from './services/server';
@@ -80,7 +84,7 @@ import { FetchService } from './services/fetch';
 import { GraphQLService } from './services/graphql';
 import { InvoicesService } from './services/invoices';
 import { PublicUserService } from './services/public-user';
-import { RealtimeService } from './services/realtime';
+import { RealtimeService, ServerRealtimeService } from './services/realtime';
 import { SelfhostGenerateLicenseService } from './services/selfhost-generate-license';
 import { SelfhostLicenseService } from './services/selfhost-license';
 import { ServerService } from './services/server';
@@ -123,11 +127,7 @@ export function configureCloudModule(framework: Framework) {
 
   framework
     .service(ServersService, [ServerListStore, ServerConfigStore])
-    .service(RealtimeService, [
-      GlobalContextService,
-      ServersService,
-      NbstoreService,
-    ])
+    .service(RealtimeService, [GlobalContextService, ServersService])
     .service(DefaultServerService, [ServersService])
     .store(ServerListStore, [GlobalStateService])
     .store(ServerConfigStore)
@@ -137,6 +137,11 @@ export function configureCloudModule(framework: Framework) {
     .service(FetchService, [ServerService])
     .service(EventSourceService, [ServerService])
     .service(GraphQLService, [FetchService])
+    .service(ServerRealtimeService, [
+      ServerService,
+      NbstoreService,
+      GlobalState,
+    ])
     .service(CaptchaService, f => {
       return new CaptchaService(
         f.get(ServerService),
@@ -149,7 +154,7 @@ export function configureCloudModule(framework: Framework) {
       AuthStore,
       UrlService,
       GlobalDialogService,
-      NbstoreService,
+      ServerRealtimeService,
       ServerService,
     ])
     .store(AuthStore, [
@@ -158,7 +163,7 @@ export function configureCloudModule(framework: Framework) {
       GlobalState,
       ServerService,
       AuthProvider,
-      NbstoreService,
+      ServerRealtimeService,
     ])
     .entity(AuthSession, [AuthStore])
     .service(SubscriptionService, [SubscriptionStore])
@@ -171,7 +176,7 @@ export function configureCloudModule(framework: Framework) {
     .entity(Subscription, [AuthService, ServerService, SubscriptionStore])
     .entity(SubscriptionPrices, [ServerService, SubscriptionStore])
     .service(UserQuotaService)
-    .store(UserQuotaStore, [NbstoreService])
+    .store(UserQuotaStore, [ServerRealtimeService])
     .entity(UserQuota, [AuthService, UserQuotaStore])
     .service(UserCopilotQuotaService)
     .store(UserCopilotQuotaStore, [GraphQLService])
@@ -193,7 +198,7 @@ export function configureCloudModule(framework: Framework) {
     .service(PublicUserService, [PublicUserStore])
     .store(PublicUserStore, [GraphQLService])
     .service(UserSettingsService, [UserSettingsStore])
-    .store(UserSettingsStore, [GraphQLService, NbstoreService])
+    .store(UserSettingsStore, [GraphQLService, ServerRealtimeService])
     .service(McpCredentialService, [McpCredentialStore])
     .store(McpCredentialStore, [GraphQLService]);
 

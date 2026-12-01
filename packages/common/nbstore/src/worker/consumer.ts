@@ -35,7 +35,47 @@ export class StoreManagerConsumer {
   }
 
   private readonly telemetry = new TelemetryManager();
-  private readonly realtime = new RealtimeManager();
+  private readonly realtimeManagers = new Map<
+    string,
+    {
+      manager: RealtimeManager;
+      owners: Set<OpConsumer<WorkerManagerOps>>;
+    }
+  >();
+  private readonly fallbackRealtime = new RealtimeManager();
+  private defaultRealtimeEndpoint?: string;
+
+  private normalizeRealtimeEndpoint(endpoint?: string) {
+    if (!endpoint) {
+      return undefined;
+    }
+    const trimmed = endpoint.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    return trimmed.replace(/\/+$/, '');
+  }
+
+  private getRealtimeEntry(endpoint?: string) {
+    const key =
+      this.normalizeRealtimeEndpoint(endpoint) ?? this.defaultRealtimeEndpoint;
+    if (!key) {
+      return undefined;
+    }
+    let entry = this.realtimeManagers.get(key);
+    if (!entry) {
+      entry = {
+        manager: new RealtimeManager(),
+        owners: new Set(),
+      };
+      this.realtimeManagers.set(key, entry);
+    }
+    return entry;
+  }
+
+  private getRealtimeManager(endpoint?: string) {
+    return this.getRealtimeEntry(endpoint)?.manager ?? this.fallbackRealtime;
+  }
 
   constructor(
     private readonly availableStorageImplementations: StorageConstructor[],
@@ -105,12 +145,49 @@ export class StoreManagerConsumer {
       'telemetry.pageview': event => this.telemetry.pageview(event),
       'telemetry.flush': () => this.telemetry.flush(),
       'telemetry.getQueueState': () => this.telemetry.getQueueState(),
-      'realtime.configure': context => this.realtime.setContext(context),
-      'realtime.request': ({ op, input, timeoutMs }) =>
-        this.realtime.request(op, input, { timeoutMs }),
-      'realtime.subscribe': ({ topic, input }) =>
-        this.realtime.subscribe(topic, input),
-      'realtime.status': () => this.realtime.getStatus(),
+      'realtime.configure': context => {
+        const key = this.normalizeRealtimeEndpoint(context.endpoint);
+        if (!key) {
+          return;
+        }
+        this.defaultRealtimeEndpoint = key;
+        const entry = this.getRealtimeEntry(key);
+        if (!entry) {
+          return;
+        }
+        entry.owners.add(consumer);
+        entry.manager.setContext({
+          ...context,
+          endpoint: key,
+        });
+      },
+      'realtime.request': ({ endpoint, op, input, timeoutMs }) =>
+        this.getRealtimeManager(endpoint).request(op, input, { timeoutMs }),
+      'realtime.subscribe': ({ endpoint, topic, input }) =>
+        this.getRealtimeManager(endpoint).subscribe(topic, input),
+      'realtime.status': payload =>
+        this.getRealtimeManager(payload?.endpoint).getStatus(),
+      'realtime.dispose': ({ endpoint }) => {
+        const key = this.normalizeRealtimeEndpoint(endpoint);
+        if (!key) {
+          return;
+        }
+        const entry = this.realtimeManagers.get(key);
+        if (!entry) {
+          return;
+        }
+        entry.owners.delete(consumer);
+        if (entry.owners.size > 0) {
+          return;
+        }
+        entry.manager.dispose();
+        this.realtimeManagers.delete(key);
+        if (this.defaultRealtimeEndpoint === key) {
+          this.defaultRealtimeEndpoint = this.realtimeManagers
+            .keys()
+            .next().value;
+        }
+      },
     });
   }
 }

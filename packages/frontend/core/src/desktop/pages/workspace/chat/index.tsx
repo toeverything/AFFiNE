@@ -25,13 +25,13 @@ import {
 import {
   EventSourceService,
   GraphQLService,
+  ServerRealtimeService,
   ServerService,
   SubscriptionService,
 } from '@affine/core/modules/cloud';
 import { WorkspaceDialogService } from '@affine/core/modules/dialogs';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { PeekViewService } from '@affine/core/modules/peek-view';
-import { NbstoreService } from '@affine/core/modules/storage';
 import { AppThemeService } from '@affine/core/modules/theme';
 import {
   ViewBody,
@@ -56,7 +56,7 @@ import * as styles from './index.css';
 function useAIRequestService() {
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);
-  const nbstoreService = useService(NbstoreService);
+  const serverRealtimeService = useService(ServerRealtimeService);
   const workspace = useService(WorkspaceService).workspace;
 
   return useMemo(
@@ -64,7 +64,7 @@ function useAIRequestService() {
       createAIRequestService(
         graphqlService.gql,
         eventSourceService.eventSource,
-        nbstoreService.realtime,
+        serverRealtimeService,
         async docIds => {
           await Promise.all(
             [workspace.id, 'db$docProperties', ...docIds].map(docId =>
@@ -73,7 +73,7 @@ function useAIRequestService() {
           );
         }
       ),
-    [graphqlService, eventSourceService, nbstoreService, workspace]
+    [graphqlService, eventSourceService, serverRealtimeService, workspace]
   );
 }
 

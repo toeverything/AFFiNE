@@ -1,14 +1,14 @@
 import { Store } from '@toeverything/infra';
 
-import type { NbstoreService } from '../../storage';
+import type { ServerRealtimeService } from '../services/realtime';
 
 export class UserQuotaStore extends Store {
-  constructor(private readonly nbstoreService: NbstoreService) {
+  constructor(private readonly serverRealtimeService: ServerRealtimeService) {
     super();
   }
 
   async fetchUserQuotaState(abortSignal?: AbortSignal) {
-    const response = await this.nbstoreService.realtime.request(
+    const response = await this.serverRealtimeService.request(
       'user.quota-state.get',
       {},
       { signal: abortSignal, timeoutMs: 10000 }
@@ -17,9 +17,6 @@ export class UserQuotaStore extends Store {
   }
 
   subscribeUserQuotaState() {
-    return this.nbstoreService.realtime.subscribe(
-      'user.quota-state.changed',
-      {}
-    );
+    return this.serverRealtimeService.subscribe('user.quota-state.changed', {});
   }
 }

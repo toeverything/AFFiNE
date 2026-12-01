@@ -44,7 +44,7 @@ const getConditions = (
   isTeam: boolean | null
 ): labelConditionsProps[] => {
   return [
-    { condition: !isOwner, label: 'joinedWorkspace' },
+    { condition: isOwner === false, label: 'joinedWorkspace' },
     { condition: flavour === 'local', label: 'local' },
     {
       condition: flavour === 'affine-cloud',
