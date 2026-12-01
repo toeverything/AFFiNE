@@ -154,7 +154,12 @@ export const LinkPreview = ({
   return (
     <section className={styles.linkPreview} aria-label="Link preview">
       {preview.images?.[0] ? (
-        <img className={styles.previewMedia} src={preview.images[0]} alt="" />
+        <img
+          className={styles.previewMedia}
+          src={preview.images[0]}
+          alt=""
+          crossOrigin="anonymous"
+        />
       ) : (
         <div className={styles.previewMediaPlaceholder} aria-hidden="true">
           <LinkIcon />
@@ -168,6 +173,7 @@ export const LinkPreview = ({
                 className={styles.previewFavicon}
                 src={preview.favicons[0]}
                 alt=""
+                crossOrigin="anonymous"
               />
             ) : null}
             {preview.siteName || hostname}

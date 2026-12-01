@@ -1,6 +1,6 @@
 import ava from 'ava';
 
-import { isRefererAllowed } from '../utils';
+import { isRefererAllowed, normalizeAllowedOrigin } from '../utils';
 
 const test = ava;
 
@@ -28,4 +28,26 @@ test('rejects a custom-scheme referer that is not in the list', t => {
   t.false(isRefererAllowed('assets://another-host/', allowed));
   t.false(isRefererAllowed('capacitor://evil.example/', allowed));
   t.false(isRefererAllowed('not a url', allowed));
+});
+
+test('normalizes configured allowed origins across http(s), IP, bare host, and custom schemes', t => {
+  t.is(
+    normalizeAllowedOrigin('https://app.affine.local/workspace/1'),
+    'https://app.affine.local'
+  );
+  t.is(
+    normalizeAllowedOrigin('http://192.168.1.50:3010/path'),
+    'http://192.168.1.50:3010'
+  );
+  t.is(normalizeAllowedOrigin('localhost'), 'http://localhost');
+  t.is(normalizeAllowedOrigin('assets://.'), 'assets://.');
+  t.is(normalizeAllowedOrigin('assets://./index.html'), 'assets://.');
+  t.is(
+    normalizeAllowedOrigin('capacitor://localhost/page'),
+    'capacitor://localhost'
+  );
+  t.is(normalizeAllowedOrigin('file:///app/index.html'), 'file://');
+  t.is(normalizeAllowedOrigin('javascript://evil.example'), null);
+  t.is(normalizeAllowedOrigin('data:text/html,hi'), null);
+  t.is(normalizeAllowedOrigin('   '), null);
 });

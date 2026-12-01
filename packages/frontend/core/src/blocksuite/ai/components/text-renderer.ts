@@ -7,7 +7,6 @@ import type { ColorScheme } from '@blocksuite/affine/model';
 import {
   codeBlockWrapMiddleware,
   defaultImageProxyMiddleware,
-  ImageProxyService,
 } from '@blocksuite/affine/shared/adapters';
 import { unsafeCSSVarV2 } from '@blocksuite/affine/shared/theme';
 import {
@@ -284,10 +283,6 @@ export class TextRenderer extends SignalWatcher(
             this.requestUpdate();
             if (this.state !== 'generating') {
               this._doc.load();
-              const imageProxyService = this._host.std.get(ImageProxyService);
-              imageProxyService.setImageProxyURL(
-                imageProxyService.imageProxyURL
-              );
               this._clearTimer();
             }
           })

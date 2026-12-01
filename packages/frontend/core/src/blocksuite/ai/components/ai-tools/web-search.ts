@@ -39,6 +39,9 @@ export class WebSearchTool extends WithDisposable(ShadowlessElement) {
   @property({ attribute: false })
   accessor width: Signal<number | undefined> | undefined;
 
+  @property({ attribute: false })
+  accessor imageProxyURL: string | undefined;
+
   renderToolCall() {
     return html`
       <tool-call-card
@@ -73,6 +76,7 @@ export class WebSearchTool extends WithDisposable(ShadowlessElement) {
           .footerIcons=${footerIcons}
           .results=${results}
           .width=${this.width}
+          .imageProxyURL=${this.imageProxyURL ?? BUILD_CONFIG.imageProxyUrl}
         ></tool-result-card>
       `;
     }

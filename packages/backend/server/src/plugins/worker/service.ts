@@ -6,7 +6,7 @@ import {
   OnEvent,
   URLHelper,
 } from '../../base';
-import { fixUrl, OriginRules } from './utils';
+import { normalizeAllowedOrigin, OriginRules } from './utils';
 
 @Injectable()
 export class WorkerService {
@@ -24,8 +24,8 @@ export class WorkerService {
     this.allowedOrigins = Array.from(
       new Set([
         ...this.config.worker.allowedOrigin
-          .map(u => fixUrl(u)?.origin as string)
-          .filter(v => !!v),
+          .map(u => normalizeAllowedOrigin(u))
+          .filter((v): v is string => !!v),
         ...buildCorsAllowedOrigins(this.url),
       ])
     );

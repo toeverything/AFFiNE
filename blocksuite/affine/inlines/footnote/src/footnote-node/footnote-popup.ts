@@ -83,7 +83,9 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
       const imageSrc = favicon
         ? this.imageProxyService.buildUrl(favicon)
         : undefined;
-      return imageSrc ? html`<img src=${imageSrc} alt="favicon" />` : WebIcon16;
+      return imageSrc
+        ? html`<img src=${imageSrc} alt="favicon" crossorigin="anonymous" />`
+        : WebIcon16;
     }
     return undefined;
   });

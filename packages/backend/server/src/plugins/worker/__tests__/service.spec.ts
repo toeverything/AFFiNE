@@ -18,7 +18,13 @@ test('allows global mobile origins and normalized configured origins only', t =>
       path: '',
     },
     worker: {
-      allowedOrigin: ['http://preview.affine.local/path'],
+      allowedOrigin: [
+        'http://preview.affine.local/path',
+        'assets://.',
+        'custom-client://app/path',
+        'http://192.168.1.50:3010/path',
+        'javascript://evil.example',
+      ],
     },
   });
   const url = new URLHelper(config);
@@ -26,10 +32,14 @@ test('allows global mobile origins and normalized configured origins only', t =>
 
   service.onConfigInit();
 
+  t.true(isOriginAllowed('assets://.', service.allowedOrigins));
   t.true(isOriginAllowed('capacitor://localhost', service.allowedOrigins));
   t.true(isOriginAllowed('https://localhost', service.allowedOrigins));
   t.true(
     isOriginAllowed('http://preview.affine.local', service.allowedOrigins)
   );
+  t.true(isOriginAllowed('custom-client://app', service.allowedOrigins));
+  t.true(isOriginAllowed('http://192.168.1.50:3010', service.allowedOrigins));
+  t.false(isOriginAllowed('javascript://evil.example', service.allowedOrigins));
   t.false(isOriginAllowed('https://unrelated.example', service.allowedOrigins));
 });

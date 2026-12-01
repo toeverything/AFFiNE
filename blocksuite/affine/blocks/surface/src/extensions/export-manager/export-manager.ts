@@ -1,5 +1,8 @@
 import { ImageBlockModel, type RootBlockModel } from '@blocksuite/affine-model';
-import { FetchUtils } from '@blocksuite/affine-shared/adapters';
+import {
+  FetchUtils,
+  ImageProxyService,
+} from '@blocksuite/affine-shared/adapters';
 import {
   CANVAS_EXPORT_IGNORE_TAGS,
   DEFAULT_IMAGE_PROXY_ENDPOINT,
@@ -45,15 +48,18 @@ export class ExportManager {
     imageProxyEndpoint: DEFAULT_IMAGE_PROXY_ENDPOINT,
   };
 
+  private get _imageProxyEndpoint() {
+    return (
+      this.std.getOptional(ImageProxyService)?.imageProxyURL ??
+      this._exportOptions.imageProxyEndpoint
+    );
+  }
+
   replaceImgSrcWithSvg = async (element: HTMLElement) => {
     const imgList = Array.from(element.querySelectorAll('img'));
     // Create an array of promises
     const promises = imgList.map(img => {
-      return FetchUtils.fetchImage(
-        img.src,
-        undefined,
-        this._exportOptions.imageProxyEndpoint
-      )
+      return FetchUtils.fetchImage(img.src, undefined, this._imageProxyEndpoint)
         .then(response => response && response.blob())
         .then(async blob => {
           if (!blob) return;
@@ -225,8 +231,8 @@ export class ExportManager {
       x: pageLeft - viewport.left,
       width: pageWidth,
       height: viewportHeight,
-      useCORS: this._exportOptions.imageProxyEndpoint ? false : true,
-      proxy: this._exportOptions.imageProxyEndpoint,
+      useCORS: this._imageProxyEndpoint ? false : true,
+      proxy: this._imageProxyEndpoint,
     };
 
     let data: HTMLCanvasElement;
@@ -322,8 +328,8 @@ export class ExportManager {
 
         await this.replaceImgSrcWithSvg(element);
       },
-      useCORS: this._exportOptions.imageProxyEndpoint ? false : true,
-      proxy: this._exportOptions.imageProxyEndpoint,
+      useCORS: this._imageProxyEndpoint ? false : true,
+      proxy: this._imageProxyEndpoint,
     };
 
     let data: HTMLCanvasElement;

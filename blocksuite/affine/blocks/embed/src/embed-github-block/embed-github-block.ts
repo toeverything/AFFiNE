@@ -143,7 +143,11 @@ export class EmbedGithubBlockComponent extends EmbedBlockComponent<
     const descriptionText = loading ? '' : description;
     const bannerImage =
       !loading && image
-        ? html`<img src=${imageProxyService.buildUrl(image)} alt="banner" />`
+        ? html`<img
+            src=${imageProxyService.buildUrl(image)}
+            alt="banner"
+            crossorigin="anonymous"
+          />`
         : EmbedCardBannerIcon;
 
     let dateText = '';

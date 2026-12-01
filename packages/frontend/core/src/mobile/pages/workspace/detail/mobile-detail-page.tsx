@@ -9,7 +9,6 @@ import { PageDetailEditor } from '@affine/core/components/page-detail-editor';
 import { DetailPageWrapper } from '@affine/core/desktop/pages/workspace/detail-page/detail-page-wrapper';
 import { PageHeader } from '@affine/core/mobile/components';
 import { AIButtonService } from '@affine/core/modules/ai-button';
-import { ServerService } from '@affine/core/modules/cloud';
 import { DocService } from '@affine/core/modules/doc';
 import { DocDisplayMetaService } from '@affine/core/modules/doc-display-meta';
 import { EditorService } from '@affine/core/modules/editor';
@@ -23,10 +22,6 @@ import { i18nTime, useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
-import {
-  customImageProxyMiddleware,
-  ImageProxyService,
-} from '@blocksuite/affine/shared/adapters';
 import { EditIcon, ViewIcon as ViewIconBlocksuite } from '@blocksuite/icons/rc';
 import {
   FrameworkScope,
@@ -154,23 +149,8 @@ const DetailPageImpl = ({
     };
   }, [globalContext, isInTrash]);
 
-  const server = useService(ServerService).server;
-
   const onLoad = useCallback(
     (editorContainer: AffineEditorContainer) => {
-      // provide image proxy endpoint to blocksuite
-      const imageProxyUrl = new URL(
-        BUILD_CONFIG.imageProxyUrl,
-        server.baseUrl
-      ).toString();
-
-      editorContainer.std.clipboard.use(
-        customImageProxyMiddleware(imageProxyUrl)
-      );
-      editorContainer.doc
-        .get(ImageProxyService)
-        .setImageProxyURL(imageProxyUrl);
-
       // provide page mode and updated date to blocksuite
       const refNodeService =
         editorContainer.std.getOptional(RefNodeSlotsProvider);
@@ -204,7 +184,7 @@ const DetailPageImpl = ({
         disposable.dispose();
       };
     },
-    [docCollection.id, editor, jumpToPageBlock, openPage, server]
+    [docCollection.id, editor, jumpToPageBlock, openPage]
   );
 
   const immersiveZoomToolbarBottom = getImmersiveZoomToolbarBottom({
