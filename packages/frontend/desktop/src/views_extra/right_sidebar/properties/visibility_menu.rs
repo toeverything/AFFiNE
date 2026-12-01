@@ -1,0 +1,708 @@
+use std::rc::Rc;
+
+use affine_i18n::Key;
+use ui::{
+    Anchor, AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    anchored, deferred, div, point, px,
+};
+use ui_tokens::{
+    ThemeMode,
+    icons::{self, IconDef},
+};
+
+use super::{
+    custom_rows::{
+        ControlKey, KINDS, Menu, Panel, Row, activate, close_menu, discard_menu, icon,
+        property_type_icon,
+    },
+    property_input::PropertyInput,
+    row_order::OrderedRow,
+};
+
+const VISIBILITY: [(&str, IconDef); 3] = [
+    ("always-show", icons::VIEW),
+    ("hide-when-empty", icons::INVISIBLE),
+    ("always-hide", icons::INVISIBLE),
+];
+
+impl Panel<'_> {
+    pub(super) fn render_menu<'a>(
+        &mut self,
+        rows: &[OrderedRow<'a>],
+        visible: impl Iterator<Item = OrderedRow<'a>> + Clone,
+        writable: bool,
+    ) -> Option<AnyElement> {
+        let state = self.controls.read(self.app);
+        let (open, anchor) = state.menu.clone()?;
+        let menu_focus = state.menu_focus.clone().expect("sidebar menu focus");
+        let locale = self.shell_state().locale();
+        let first_menu_stop = self.stops.len();
+        let custom = |id: &str| {
+            visible.clone().find_map(|row| match row {
+                OrderedRow::Custom(row) if row.info.id == id => Some(row),
+                OrderedRow::Metadata(row) if row.id == id => Row::new(row.definition?, "", locale),
+                _ => None,
+            })
+        };
+        let content = writable
+            .then(|| match open {
+                Menu::Add => Some(self.add_menu(rows)),
+                Menu::Edit(ref id) => custom(id).map(|row| self.edit_menu(row)),
+                Menu::Delete(ref id) => custom(id).map(|row| self.delete_menu(row)),
+                Menu::Date { ref id, month } => custom(id)
+                    .map(|row| self.custom_date_menu(row.value, self.value_commit(id), month)),
+                Menu::Journal(month) => self
+                    .shell_state()
+                    .store
+                    .get_doc(&self.properties.doc)
+                    .and_then(|entry| entry.meta.journal_date.clone())
+                    .filter(|_| {
+                        visible.clone().any(
+                            |row| matches!(row, OrderedRow::Metadata(row) if row.kind == "journal"),
+                        )
+                    })
+                    .map(|date| self.date_menu(&date, self.metadata_commit("journal"), month)),
+            })
+            .flatten();
+        let Some(content) = content else {
+            discard_menu(&self.controls, self.app);
+            if menu_focus.contains_focused(self.window, self.app)
+                || anchor.handle.is_focused(self.window)
+            {
+                if let Some(stop) = self.stops.last().filter(|_| writable) {
+                    stop.handle.focus(self.window, self.app);
+                } else {
+                    self.window.blur(self.app);
+                }
+            }
+            return None;
+        };
+        let bounds = anchor.bounds.get()?;
+        let content = if open == Menu::Add {
+            super::menu_scroll::scroll_menu(
+                self.properties.custom_key(self.target, "add-scroll"),
+                content,
+                self.stops[first_menu_stop..].to_vec(),
+                (self.menu_width(), px(260.0)),
+                self.window,
+                self.app,
+            )
+        } else {
+            content
+        };
+        for stop in &mut self.stops[first_menu_stop..] {
+            stop.bounds = anchor.bounds.clone();
+        }
+        if let Some(index) = self.stops[..first_menu_stop]
+            .iter()
+            .position(|stop| stop.handle == anchor.handle)
+        {
+            let count = self.stops.len() - first_menu_stop;
+            self.stops[index + 1..].rotate_right(count);
+        }
+        let controls = self.controls.clone();
+        let popup = anchored()
+            .attach(bounds, Anchor::BottomLeft)
+            .offset(point(px(0.0), px(4.0)))
+            .child(content.track_focus(&menu_focus).on_mouse_down_out(
+                move |event, window, app| {
+                    if !anchor
+                        .bounds
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        close_menu(&controls, window, app);
+                    }
+                },
+            ));
+        Some(deferred(popup).priority(2).into_any_element())
+    }
+
+    pub(super) fn editable_name(&mut self, id: &str, label: &str, icon: IconDef) -> Div {
+        // The focus border and padding align the icon with a read-only name.
+        div().text_color(self.properties.palette.text_muted).child(
+            self.menu_trigger(
+                ControlKey::Field(id, "name"),
+                label,
+                icon,
+                Menu::Edit(id.to_owned()),
+            )
+            .w_full()
+            .min_h(px(super::ROW_HEIGHT))
+            .px(px(super::CELL_PADDING - 1.0)),
+        )
+    }
+
+    pub(super) fn add_menu(&mut self, rows: &[OrderedRow<'_>]) -> Div {
+        let locale = self.shell_state().locale();
+        let input = self.input(
+            "create.name",
+            "",
+            Key::DocHistoryUnnamed.t(locale),
+            None,
+            false,
+        );
+        let mut menu = self
+            .menu("create")
+            .child(self.name_field(input.clone()))
+            .child(self.menu_label(Key::SettingsWorkspacePropertyType.t(locale)));
+        for (kind, key, glyph) in KINDS.into_iter().chain([
+            (
+                "updatedBy",
+                Key::SettingsWorkspacePropertyKindsLastEditedBy,
+                icons::MEMBER,
+            ),
+            ("template", Key::DocPageHeaderTemplate, icons::TEMPLATE),
+        ]) {
+            let label = key.t(locale);
+            let (button, stop) = self.control(&format!("create.{kind}"), label, Some(glyph));
+            let controls = self.controls.clone();
+            let input = input.clone();
+            let shell = self.properties.shell.clone();
+            let doc = self.properties.doc.clone();
+            let target = self.target.clone();
+            menu = menu.child(activate(button, stop, move |window, app| {
+                let name = input.read(app).text();
+                let name = if name.trim().is_empty() { label } else { &name };
+                let created = shell.update(app, |shell, cx| {
+                    if target.is_readonly(shell) {
+                        return None;
+                    }
+                    let id = shell.state.store.create_custom_property(&doc, name, kind)?;
+                    shell.flush_persistence();
+                    cx.notify();
+                    Some(id)
+                });
+                if let Some(id) = created {
+                    if matches!(kind, "template" | "updatedBy") {
+                        controls.update(app, |state, cx| {
+                            if let Some((menu, anchor)) = &mut state.menu {
+                                *menu = Menu::Edit(id);
+                                anchor.handle.focus(window, cx);
+                                cx.notify();
+                            }
+                        });
+                    } else {
+                        close_menu(&controls, window, app);
+                    }
+                }
+            }));
+        }
+        for row in rows.iter().copied().filter(|row| row.hidden()) {
+            let (id, label, icon) = match row {
+                OrderedRow::Custom(row) => (row.info.id.as_str(), row.label, row.icon),
+                OrderedRow::Metadata(row) => (row.id, row.label, property_type_icon(row.kind)),
+            };
+            let (button, stop) = self.control(&format!("show.{id}"), label, Some(icon));
+            let controls = self.controls.clone();
+            let edit = self.edit(id);
+            menu = menu.child(activate(button, stop, move |window, app| {
+                edit(None, Some("always-show"), false, app);
+                close_menu(&controls, window, app);
+            }));
+        }
+        menu
+    }
+
+    pub(super) fn edit_menu(&mut self, row: Row<'_>) -> Div {
+        let locale = self.shell_state().locale();
+        let edit = self.edit(&row.info.id);
+        let field = self.input(
+            &format!("{}.edit.name", row.info.id),
+            row.label,
+            Key::DocHistoryUnnamed.t(locale),
+            Some(Rc::new(move |value, app| {
+                edit(Some(&value), None, false, app)
+            })),
+            false,
+        );
+        self.controls.update(self.app, |state, _| {
+            state.rename = Some(field.downgrade());
+        });
+        let mut menu = self
+            .menu("edit")
+            .child(self.name_field(field))
+            .child(self.menu_label(&format!(
+                "{}  {}",
+                Key::SettingsWorkspacePropertyType.t(locale),
+                row.type_label
+            )))
+            .child(self.menu_separator());
+        let palette = self.properties.palette;
+        let theme = if palette.bg_canvas.l < 0.5 {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let tokens = crate::theme_tokens_for(theme);
+        let icon_primary =
+            crate::theme_color(tokens, "--affine-v2-icon-primary", tokens.text_secondary);
+        for (mode, glyph) in VISIBILITY {
+            let label = crate::locale_format::property_visibility_label(locale, Some(mode));
+            let selected = row.info.show.as_deref().unwrap_or("always-show") == mode;
+            let color = if selected {
+                palette.accent
+            } else {
+                icon_primary
+            };
+            let (button, stop) = self.control_row(&format!("visibility.{mode}"));
+            let prefix = self.properties.location.snapshot_prefix();
+            let button = button
+                // The focus border supplies one pixel of the four-pixel inset.
+                .pl(px(3.0))
+                .gap(px(8.0))
+                .child(icon(glyph, color).size(px(20.0)))
+                .child(
+                    div()
+                        .snapshot(
+                            ui::snap_id!("{prefix}.custom.visibility.{mode}.label"),
+                            None,
+                        )
+                        .truncate()
+                        .child(label),
+                );
+            let button = if selected {
+                button
+                    .text_color(palette.accent)
+                    .child(div().flex_1())
+                    .child(icon(icons::DONE, color).size(px(20.0)))
+            } else {
+                button
+            };
+            let controls = self.controls.clone();
+            let edit = self.edit(&row.info.id);
+            let keep_open = matches!(row.kind, "template" | "updatedBy");
+            menu = menu.child(activate(button, stop, move |window, app| {
+                if !keep_open {
+                    close_menu(&controls, window, app);
+                }
+                edit(None, Some(mode), false, app);
+            }));
+        }
+        let (button, stop) = self.danger_control(
+            "delete",
+            Key::SettingsWorkspaceDeleteProperty.t(locale),
+            Some(icons::DELETE),
+        );
+        let controls = self.controls.clone();
+        let id = row.info.id.clone();
+        menu.child(activate(button, stop, move |window, app| {
+            controls.update(app, |state, cx| {
+                if let Some((menu, anchor)) = &mut state.menu {
+                    anchor.handle.focus(window, cx);
+                    *menu = Menu::Delete(id.clone());
+                    cx.notify();
+                }
+            });
+        }))
+    }
+
+    pub(super) fn delete_menu(&mut self, row: Row<'_>) -> Div {
+        let locale = self.shell_state().locale();
+        let (button, stop) = self.danger_control(
+            "delete.confirm",
+            Key::SettingsWorkspaceDeleteProperty.t(locale),
+            Some(icons::DELETE),
+        );
+        let controls = self.controls.clone();
+        let edit = self.edit(&row.info.id);
+        let (cancel, cancel_stop) = self.control(
+            "delete.cancel",
+            Key::SettingsWorkspaceCancel.t(locale),
+            None,
+        );
+        let cancel_controls = controls.clone();
+        self.menu("delete")
+            .child(
+                self.menu_label(&affine_i18n::settings_workspace_delete_property_desc(
+                    locale, &row.label,
+                )),
+            )
+            .child(activate(button, stop, move |window, app| {
+                close_menu(&controls, window, app);
+                edit(None, None, true, app);
+            }))
+            .child(activate(cancel, cancel_stop, move |window, app| {
+                close_menu(&cancel_controls, window, app);
+            }))
+    }
+
+    /// `MenuSeparator`: an 8 px tall row with a line across its middle.
+    fn menu_separator(&self) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .h(px(8.0))
+            .child(div().h(px(1.0)).w_full().bg(self.properties.palette.border))
+    }
+
+    fn name_field(&mut self, input: Entity<PropertyInput>) -> Div {
+        input.update(self.app, |field, _| {
+            field.frame_for_popover(self.properties.palette);
+        });
+        div().mx(px(4.0)).mt(px(4.0)).mb(px(2.0)).child(input)
+    }
+
+    fn edit(
+        &self,
+        id: &str,
+    ) -> impl Fn(Option<&str>, Option<&str>, bool, &mut App) -> bool + use<> {
+        let shell = self.properties.shell.clone();
+        let target = self.target.clone();
+        let doc = self.properties.doc.clone();
+        let property = id.to_owned();
+        move |name, visibility, delete, app| {
+            shell.update(app, |shell, cx| {
+                if !target.is_readonly(shell)
+                    && shell
+                        .state
+                        .store
+                        .edit_custom_property(&doc, &property, name, visibility, delete)
+                {
+                    shell.flush_persistence();
+                    cx.notify();
+                    return true;
+                }
+                false
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{
+        AnyWindowHandle, AppContext, Application, Bounds, HeadlessPlatform, Keystroke,
+        MouseMoveEvent, PlatformInput, WindowBounds, WindowOptions, point, size,
+    };
+
+    use super::*;
+    use crate::{DesktopAppState, DesktopShellView, DocInspectorTab, register_desktop_fonts};
+
+    #[test]
+    fn property_popovers_paint_name_field_focus_border_and_halo() {
+        const DOC: &str = "doc-sync";
+        const PREFIX: &str = "desktop.inspector.custom";
+
+        for (theme, width) in [
+            (ThemeMode::Light, 320),
+            (ThemeMode::Light, 1280),
+            (ThemeMode::Dark, 320),
+            (ThemeMode::Dark, 1280),
+        ] {
+            let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+            state.open_doc_in_active_pane(DOC);
+            state.inspector_tab = Some(DocInspectorTab::Info);
+            let id = state
+                .store
+                .create_custom_property(DOC, "Priority", "text")
+                .expect("create property");
+            let platform = HeadlessPlatform::new(width, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let handle = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(width as f32), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+                )
+                .expect("desktop window")
+            });
+            let platform_window = platform.windows().pop().expect("headless window");
+            platform_window.request_frame();
+
+            let click = |id: &str| {
+                let bounds = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            window.frame_snapshot().elements[id].bounds
+                        })
+                        .expect("desktop view")
+                });
+                platform_window.simulate_click(point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ));
+                platform_window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(0.0), px(0.0)),
+                    ..Default::default()
+                }));
+                platform_window.request_frame();
+            };
+            for (menu, anchor, name) in [
+                ("create", "add".to_owned(), "create.name".to_owned()),
+                ("edit", format!("{id}.name"), format!("{id}.edit.name")),
+            ] {
+                let anchor = format!("{PREFIX}.{anchor}");
+                let input_id = format!("{PREFIX}.{name}");
+                let menu_id = format!("{PREFIX}.menu.{menu}");
+                click(&anchor);
+                let capture = |focused| {
+                    app.update(|cx| {
+                        handle
+                            .update(cx, |_, window, _| {
+                                let frame = window.render_to_image().expect("offscreen frame");
+                                let snapshot = window.frame_snapshot();
+                                let input = &snapshot.elements[&input_id];
+                                assert_eq!(input.focused, focused, "{theme:?} {menu}");
+                                assert_eq!(input.corner_radius, 4.0, "{theme:?} {menu}");
+                                (frame, input.bounds, snapshot.elements[&menu_id].bounds)
+                            })
+                            .expect("desktop view")
+                    })
+                };
+                let (resting, bounds, menu_bounds) = capture(false);
+                click(&input_id);
+                let (focused, focused_bounds, _) = capture(true);
+                let press = |key| {
+                    app.update(|cx| {
+                        AnyWindowHandle::from(handle)
+                            .update(cx, |_, window, cx| {
+                                window.dispatch_keystroke(Keystroke::parse(key).expect("key"), cx);
+                            })
+                            .expect("desktop view");
+                    });
+                    platform_window.request_frame();
+                };
+                press("tab");
+                let (blurred, blurred_bounds, _) = capture(false);
+                press("escape");
+
+                assert_eq!(bounds, focused_bounds);
+                assert_eq!(bounds, blurred_bounds);
+                assert_eq!(bounds.height, 30.0);
+                assert_eq!(bounds.x - menu_bounds.x, 9.0);
+                assert_eq!(menu_bounds.right() - bounds.right(), 9.0);
+                assert_eq!(bounds.y - menu_bounds.y, 9.0);
+
+                let x = bounds.x as u32;
+                let y = bounds.y as u32;
+                let w = bounds.width as u32;
+                let h = bounds.height as u32;
+                let primary = [30, 150, 235];
+                let fill_point = (x + w / 2, y + h / 2);
+                let fill = resting.get_pixel(fill_point.0, fill_point.1);
+                assert_eq!(focused.get_pixel(fill_point.0, fill_point.1), fill);
+                for (x, y, dx, dy) in [
+                    (x + w / 2, y, 0, -1),
+                    (x + w / 2, y + h - 1, 0, 1),
+                    (x, y + h / 2, -1, 0),
+                    (x + w - 1, y + h / 2, 1, 0),
+                ] {
+                    let case = format!("{theme:?} {width}px {menu} at ({x}, {y})");
+                    assert_ne!(resting.get_pixel(x, y), fill, "{case} resting border");
+                    assert_rgb(focused.get_pixel(x, y), primary, &case);
+                    let outside = |distance| {
+                        (
+                            x.checked_add_signed(dx * distance).unwrap(),
+                            y.checked_add_signed(dy * distance).unwrap(),
+                        )
+                    };
+                    let (bg_x, bg_y) = outside(3);
+                    let panel = resting.get_pixel(bg_x, bg_y);
+                    let halo = std::array::from_fn(|i| {
+                        (f32::from(panel.0[i]) * 0.70 + f32::from(primary[i]) * 0.30).round() as u8
+                    });
+                    assert_eq!(focused.get_pixel(bg_x, bg_y), panel, "{case} outside halo");
+                    for distance in [1, 2] {
+                        let (x, y) = outside(distance);
+                        assert_eq!(resting.get_pixel(x, y), panel, "{case} before focus");
+                        assert_eq!(blurred.get_pixel(x, y), panel, "{case} after blur");
+                        assert_ne!(
+                            focused.get_pixel(x, y),
+                            panel,
+                            "{case} halo pixel {distance}"
+                        );
+                        assert_rgb(focused.get_pixel(x, y), halo, &case);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn property_delete_menu_items_color_danger_only_on_hover() {
+        const DOC: &str = "doc-sync";
+        const PREFIX: &str = "desktop.inspector.custom";
+        let hsla_rgb = |color: ui::Hsla| {
+            let rgba: ui::Rgba = color.into();
+            [
+                (rgba.r * 255.0).round() as u8,
+                (rgba.g * 255.0).round() as u8,
+                (rgba.b * 255.0).round() as u8,
+            ]
+        };
+        let is_red_ink = |px: &image::Rgba<u8>| {
+            px[0] > px[1].saturating_add(25) && px[0] > px[2].saturating_add(25)
+        };
+        let near_rgb = |px: &image::Rgba<u8>, target: [u8; 3]| {
+            px[0].abs_diff(target[0]) <= 2
+                && px[1].abs_diff(target[1]) <= 2
+                && px[2].abs_diff(target[2]) <= 2
+        };
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+            state.open_doc_in_active_pane(DOC);
+            state.inspector_tab = Some(DocInspectorTab::Info);
+            let prop_id = state
+                .store
+                .create_custom_property(DOC, "Priority", "text")
+                .expect("create property");
+            let palette = crate::palette_for(theme);
+            let rest_icon_expected = super::super::icon_secondary(palette);
+            let danger_soft_rgb = hsla_rgb(palette.danger_soft);
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let handle = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+                )
+                .expect("desktop window")
+            });
+            let platform_window = platform.windows().pop().expect("headless window");
+            platform_window.request_frame();
+
+            let click = |id: &str| {
+                let bounds = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            window.frame_snapshot().elements[id].bounds
+                        })
+                        .expect("desktop view")
+                });
+                platform_window.simulate_click(point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ));
+                platform_window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(0.0), px(0.0)),
+                    ..Default::default()
+                }));
+                platform_window.request_frame();
+            };
+
+            let inspect = |id: &str| {
+                app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            let bounds = window.frame_snapshot().elements[id].bounds;
+                            let scene = window.rendered_scene();
+                            let inside = |x: f32, y: f32| {
+                                x >= bounds.x
+                                    && x <= bounds.right()
+                                    && y >= bounds.y
+                                    && y <= bounds.bottom()
+                            };
+                            let icon_color = scene
+                                .monochrome_sprites
+                                .iter()
+                                .rev()
+                                .find(|sprite| {
+                                    let c = sprite.bounds.center();
+                                    (sprite.bounds.size.width.0 - 16.0).abs() <= 0.5
+                                        && inside(c.x.0, c.y.0)
+                                })
+                                .expect("delete icon")
+                                .color;
+                            let has_soft_quad = scene.quads.iter().any(|quad| {
+                                let c = quad.bounds.center();
+                                inside(c.x.0, c.y.0)
+                                    && quad.background == palette.danger_soft.into()
+                            });
+                            let image = window.render_to_image().expect("property menu frame");
+                            (bounds, icon_color, has_soft_quad, image)
+                        })
+                        .expect("desktop view")
+                })
+            };
+
+            click(&format!("{PREFIX}.{prop_id}.name"));
+            for (index, item_id) in [
+                format!("{PREFIX}.delete"),
+                format!("{PREFIX}.delete.confirm"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index == 1 {
+                    click(&format!("{PREFIX}.delete"));
+                }
+                let (bounds, rest_icon, rest_soft_quad, rest_img) = inspect(&item_id);
+                assert_eq!(rest_icon, rest_icon_expected, "{theme:?} {item_id} rest");
+                assert!(!rest_soft_quad, "{theme:?} {item_id} rest soft quad");
+                let (x0, y0, x1, y1) = (
+                    bounds.x.ceil() as u32 + 1,
+                    bounds.y.ceil() as u32 + 1,
+                    bounds.right().floor() as u32 - 1,
+                    bounds.bottom().floor() as u32 - 1,
+                );
+                let mut rest_red = 0usize;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        if is_red_ink(rest_img.get_pixel(x, y)) {
+                            rest_red += 1;
+                        }
+                    }
+                }
+                assert_eq!(rest_red, 0, "{theme:?} {item_id} resting must have 0 red");
+
+                platform_window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(
+                        px(bounds.x + bounds.width / 2.0),
+                        px(bounds.y + bounds.height / 2.0),
+                    ),
+                    ..Default::default()
+                }));
+                platform_window.request_frame();
+
+                let (_, hover_icon, hover_soft_quad, hover_img) = inspect(&item_id);
+                assert_eq!(hover_icon, palette.danger, "{theme:?} {item_id} hover icon");
+                assert!(hover_soft_quad, "{theme:?} {item_id} hover soft quad");
+                let icon_split_x = (bounds.x + 26.0).round() as u32;
+                let (mut icon_red, mut label_red, mut soft_bg) = (0usize, 0usize, 0usize);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let pixel = hover_img.get_pixel(x, y);
+                        if near_rgb(pixel, danger_soft_rgb) {
+                            soft_bg += 1;
+                        }
+                        if is_red_ink(pixel) {
+                            if x < icon_split_x {
+                                icon_red += 1;
+                            } else {
+                                label_red += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(soft_bg > 50, "{theme:?} {item_id} hover danger_soft fill");
+                assert!(icon_red > 5, "{theme:?} {item_id} hover red icon");
+                assert!(label_red > 5, "{theme:?} {item_id} hover red label");
+            }
+        }
+    }
+
+    fn assert_rgb(pixel: &image::Rgba<u8>, expected: [u8; 3], case: &str) {
+        assert!(
+            pixel.0[..3]
+                .iter()
+                .zip(expected)
+                .all(|(actual, expected)| actual.abs_diff(expected) <= 2),
+            "{case} expected {expected:?}, got {pixel:?}"
+        );
+    }
+}

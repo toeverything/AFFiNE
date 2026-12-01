@@ -1,0 +1,476 @@
+//! The Web `ConfirmModal` that desktop confirmations render: the card, the close
+//! button, the scrolling body, the `Cancel` and confirm buttons, and their keys.
+
+use std::{cell::Cell, rc::Rc};
+
+use affine_i18n::Key;
+use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
+use ui::{
+    AnyElement, App, BoxShadow, Div, EntityId, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, SharedString, SnapshotId, Stateful,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
+};
+use ui_i18n::Locale;
+use ui_tokens::{FONT_SANS, Rgba, TYPOGRAPHY, ThemeMode, icons};
+
+use crate::{DesktopPalette, theme_color, theme_shadow, theme_tokens_for};
+
+/// A vertical scroll viewport that keeps its offset between frames.
+#[derive(Default)]
+pub(crate) struct OverlayScroll(Rc<Cell<ScrollAxis>>);
+
+impl OverlayScroll {
+    /// Clips `content` and scrolls it with the wheel. `entity` renders the viewport.
+    pub(crate) fn viewport(&self, content: Div, entity: EntityId) -> Div {
+        let offset = self.0.get().offset;
+        let measure = Rc::clone(&self.0);
+        let wheel = Rc::clone(&self.0);
+        let measure_content = canvas(
+            move |bounds, window, app| {
+                let height = window.content_mask().bounds.size.height;
+                let axis = ScrollAxis::new(offset, (bounds.size.height - height).into());
+                measure.set(axis);
+                if axis.offset != offset {
+                    app.notify(entity);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_hidden()
+            .on_scroll(move |event, _, app| {
+                let mut axis = wheel.get();
+                if axis.apply(wheel_delta(event, 0.0).1) {
+                    wheel.set(axis);
+                    app.stop_propagation();
+                    app.notify(entity);
+                }
+            })
+            .child(
+                content
+                    .relative()
+                    .top(px(-offset))
+                    .flex_shrink(0.0)
+                    .child(measure_content),
+            )
+    }
+}
+
+/// The focus stops of a confirmation, in Tab order.
+#[derive(Clone)]
+pub(crate) struct ConfirmFocus {
+    pub(crate) close: FocusHandle,
+    pub(crate) cancel: FocusHandle,
+    pub(crate) confirm: FocusHandle,
+}
+
+impl ConfirmFocus {
+    pub(crate) fn new(app: &App) -> Self {
+        Self {
+            close: app.focus_handle(),
+            cancel: app.focus_handle(),
+            confirm: app.focus_handle(),
+        }
+    }
+
+    /// The button that takes the focus when the confirmation opens.
+    pub(crate) fn initial(&self, writable: bool) -> &FocusHandle {
+        if writable {
+            &self.confirm
+        } else {
+            &self.cancel
+        }
+    }
+
+    /// Moves the focus from the disabled confirm button to `Cancel` in a read-only workspace.
+    pub(crate) fn settle(&self, writable: bool, window: &mut Window, app: &mut App) {
+        if !writable && self.confirm.is_focused(window) {
+            window.focus(&self.cancel, app);
+        }
+    }
+}
+
+/// What a key pressed in an open confirmation asks for.
+pub(crate) enum ConfirmKey {
+    Dismiss,
+    Confirm,
+}
+
+/// Keeps every key inside an open confirmation. `Tab` and `Shift+Tab` cycle through `Close`,
+/// `Cancel` and the confirm button (only `Close` and `Cancel` in a read-only workspace).
+/// `Escape` dismisses, and `Enter` or `Space` presses the focused button once.
+pub(crate) fn confirm_key(
+    focus: &ConfirmFocus,
+    writable: bool,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    app: &mut App,
+) -> Option<ConfirmKey> {
+    window.prevent_default();
+    app.stop_propagation();
+    focus.settle(writable, window, app);
+    let modifiers = &event.keystroke.modifiers;
+    match event.keystroke.key.as_str() {
+        "escape" => Some(ConfirmKey::Dismiss),
+        "tab" if modifiers.number_of_modifiers() == u8::from(modifiers.shift) => {
+            let stops = [&focus.close, &focus.cancel, &focus.confirm];
+            let len = if writable { 3 } else { 2 };
+            let current = stops[..len].iter().position(|stop| stop.is_focused(window));
+            let next = match (current, modifiers.shift) {
+                (Some(index), true) => (index + len - 1) % len,
+                (Some(index), false) => (index + 1) % len,
+                (None, true) => len - 1,
+                (None, false) => 0,
+            };
+            window.focus(stops[next], app);
+            None
+        }
+        "enter" | "space" | " " if !modifiers.modified() && !event.is_held => {
+            if focus.close.is_focused(window) || focus.cancel.is_focused(window) {
+                Some(ConfirmKey::Dismiss)
+            } else if writable && focus.confirm.is_focused(window) {
+                Some(ConfirmKey::Confirm)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The element and snapshot IDs of one confirmation.
+pub(crate) struct ConfirmIds {
+    pub(crate) dialog: &'static str,
+    pub(crate) close: &'static str,
+    pub(crate) cancel: &'static str,
+    pub(crate) confirm: &'static str,
+    pub(crate) close_icon: SnapshotId,
+    pub(crate) title: SnapshotId,
+    pub(crate) body: SnapshotId,
+    pub(crate) description: SnapshotId,
+}
+
+/// Separate harness snapshot IDs for a confirmation whose `ConfirmIds` use short local keys.
+pub(crate) struct ConfirmSnapshots {
+    pub(crate) dialog: SnapshotId,
+    pub(crate) close: SnapshotId,
+    pub(crate) cancel: SnapshotId,
+    pub(crate) confirm: SnapshotId,
+}
+
+pub(crate) type ConfirmAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One confirmation with the Web `ConfirmModal` geometry and `@toeverything/theme` buttons.
+pub(crate) struct ConfirmModal<'a> {
+    pub(crate) ids: ConfirmIds,
+    pub(crate) title: SharedString,
+    pub(crate) description: SharedString,
+    pub(crate) confirm_label: &'static str,
+    pub(crate) language: &'a str,
+    pub(crate) writable: bool,
+    pub(crate) focus: &'a ConfirmFocus,
+    pub(crate) scroll: &'a OverlayScroll,
+    /// The view that renders the confirmation.
+    pub(crate) entity: EntityId,
+    pub(crate) viewport: (f32, f32),
+    pub(crate) theme: ThemeMode,
+    pub(crate) palette: DesktopPalette,
+    pub(crate) dismiss: ConfirmAction,
+    pub(crate) confirm: ConfirmAction,
+}
+
+fn click(action: &ConfirmAction) -> impl Fn(&ui::ClickEvent, &mut Window, &mut App) + 'static {
+    let action = Rc::clone(action);
+    move |_, window, app| {
+        app.stop_propagation();
+        action(window, app);
+    }
+}
+
+impl ConfirmModal<'_> {
+    /// Renders the card. `window` marks the focused button in snapshots when it is given.
+    pub(crate) fn render(self, window: Option<&Window>) -> Stateful<Div> {
+        self.render_with_fill(None, None, window)
+    }
+
+    /// Renders the card with separate harness snapshot IDs for its runtime-keyed controls.
+    pub(crate) fn render_with_snapshots(
+        self,
+        snaps: ConfirmSnapshots,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
+        self.render_with_fill(None, Some(snaps), window)
+    }
+
+    /// Renders the card with the primary button fill.
+    pub(crate) fn render_primary(
+        self,
+        cancel_label: &'static str,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
+        self.render_with_fill(Some(cancel_label), None, window)
+    }
+
+    /// Renders the card with the primary button fill and separate harness snapshot IDs.
+    pub(crate) fn render_primary_with_snapshots(
+        self,
+        cancel_label: &'static str,
+        snaps: ConfirmSnapshots,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
+        self.render_with_fill(Some(cancel_label), Some(snaps), window)
+    }
+
+    fn render_with_fill(
+        self,
+        primary_cancel: Option<&'static str>,
+        snaps: Option<ConfirmSnapshots>,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
+        let Self {
+            ids,
+            palette,
+            focus,
+            writable,
+            ..
+        } = self;
+        let dialog_parent = snaps.is_none().then_some(ids.dialog);
+        let close_parent = snaps.is_none().then_some(ids.close);
+        let (dialog_snap, close_snap, cancel_snap, confirm_snap) = match snaps {
+            Some(snaps) => (snaps.dialog, snaps.close, snaps.cancel, snaps.confirm),
+            None => (
+                ui::snap_id!("{}", ids.dialog),
+                ui::snap_id!("{}", ids.close),
+                ui::snap_id!("{}", ids.cancel),
+                ui::snap_id!("{}", ids.confirm),
+            ),
+        };
+        let focused = |handle: &FocusHandle| window.is_some_and(|window| handle.is_focused(window));
+        let locale = Locale::parse(self.language);
+        let close_label = Key::SettingsGeneralClose.t(locale);
+        let cancel_label = primary_cancel.unwrap_or(Key::SettingsGeneralCancel.t(locale));
+        let tokens = theme_tokens_for(self.theme);
+        let token = |name, fallback| theme_color(tokens, name, fallback);
+        let panel_bg = token(
+            "--affine-background-overlay-panel-color",
+            tokens.background_overlay_panel,
+        );
+        let border = token(
+            "--affine-v2-layer-insideBorder-blackBorder",
+            Rgba::new(0, 0, 0, 26),
+        );
+        let secondary = token(
+            "--affine-v2-button-secondary",
+            Rgba::new(255, 255, 255, 255),
+        );
+        let confirm_fill = if primary_cancel.is_some() {
+            token("--affine-v2-button-primary", Rgba::new(30, 150, 235, 255))
+        } else {
+            token("--affine-v2-button-error", Rgba::new(237, 63, 63, 255))
+        };
+        let primary_border = token(
+            "--affine-v2-layer-insideBorder-primaryBorder",
+            Rgba::new(30, 150, 235, 255),
+        );
+        let ring = move |style: ui::StyleRefinement| {
+            style.shadow(
+                [BoxShadow::new(px(0.0), px(0.0), primary_border).spread_radius(px(1.0))]
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        // An opaque fill covers the part of the shadow inside the button.
+        let surface = panel_bg.blend(secondary);
+        let close = div()
+            .id(ids.close)
+            .snapshot(close_snap, dialog_parent)
+            .snapshot_text(close_label)
+            .snapshot_focused(focused(&focus.close))
+            .track_focus(&focus.close)
+            .tab_index(0)
+            .absolute()
+            .top(px(22.0))
+            .right(px(20.0))
+            .w(px(24.0))
+            .h(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .bg(panel_bg)
+            .hover(move |style| style.bg(panel_bg.blend(palette.hover_overlay)))
+            .focus_visible(ring)
+            .on_click(click(&self.dismiss))
+            .child(
+                svg()
+                    .snapshot(ids.close_icon, close_parent)
+                    .data(icons::CLOSE.svg.as_bytes())
+                    .size(px(20.0))
+                    .flex_shrink(0.0)
+                    .text_color(palette.text_secondary),
+            );
+        let heading = div()
+            .snapshot(ids.title, dialog_parent)
+            .snapshot_text(self.title.clone())
+            .flex_shrink(0.0)
+            .mr(px(24.0))
+            .mb(px(12.0))
+            .text_size(px(18.0))
+            .line_height(px(26.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(self.title.clone());
+        let content = div()
+            .snapshot(ids.description, dialog_parent)
+            .snapshot_text(self.description.clone())
+            .text_size(px(14.0))
+            .line_height(px(22.0))
+            .child(self.description.clone());
+        let body = self
+            .scroll
+            .viewport(content, self.entity)
+            .snapshot(ids.body, dialog_parent)
+            .snapshot_text(self.description);
+
+        let footer_button =
+            |id: &'static str, snap: SnapshotId, label: &'static str, handle: &FocusHandle| {
+                div()
+                    .id(id)
+                    .snapshot(snap, dialog_parent)
+                    .snapshot_text(label)
+                    .snapshot_focused(focused(handle))
+                    .track_focus(handle)
+                    .flex()
+                    .flex_shrink(0.0)
+                    .items_center()
+                    .justify_center()
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(TYPOGRAPHY.font_xs_px))
+                    .line_height(px(20.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label)
+            };
+        let cancel = footer_button(ids.cancel, cancel_snap, cancel_label, &focus.cancel)
+            .tab_index(0)
+            .bg(surface)
+            .text_color(palette.text_primary)
+            .cursor_pointer()
+            .hover(move |style| style.bg(surface.blend(palette.hover_overlay)))
+            .focus(ring)
+            .on_click(click(&self.dismiss));
+        // The confirm button keeps its focus handle in a read-only workspace, so the keys stay
+        // inside a confirmation whose workspace turns read-only while it is open.
+        let confirm = footer_button(
+            ids.confirm,
+            confirm_snap,
+            self.confirm_label,
+            &focus.confirm,
+        )
+        .bg(confirm_fill)
+        .text_color(ui::white());
+        let confirm = if writable {
+            confirm
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |style| style.bg(confirm_fill.blend(palette.hover_overlay)))
+                .focus(ring)
+                .on_click(click(&self.confirm))
+        } else {
+            confirm.opacity(0.5)
+        };
+        let mut footer = div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink(0.0)
+            .pt(px(40.0))
+            .gap(px(20.0))
+            .child(cancel)
+            .child(confirm);
+        footer.style().margin.top = Some(ui::Length::Auto);
+        footer.style().justify_content = Some(ui::JustifyContent::FlexEnd);
+
+        let (width, height) = self.viewport;
+        let max_height = (height - 32.0).max(0.0);
+        let mut card = div()
+            .id(ids.dialog)
+            .snapshot(dialog_snap, Some("desktop.shell.root"))
+            .snapshot_text(self.title)
+            .relative()
+            .w(px((width - 20.0).clamp(0.0, 480.0)))
+            .min_h(px(194.0_f32.min(max_height)))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .px(px(24.0))
+            .py(px(20.0))
+            .rounded(px(12.0))
+            .bg(panel_bg)
+            .shadow(theme_shadow(self.theme, "--affine-popover-shadow"))
+            .text_color(palette.text_primary)
+            .occlude()
+            .child(close)
+            .child(heading)
+            .child(body)
+            .child(footer);
+        card.style().max_size.height = Some(px(max_height).into());
+        card
+    }
+}
+
+/// Floats `card` over the whole window above a backdrop that runs `dismiss`. `layer` is the
+/// element that fills the window, with the keys and focus of its caller.
+pub(crate) fn float_confirm(
+    layer: Stateful<Div>,
+    backdrop: &'static str,
+    card: Stateful<Div>,
+    (palette, viewport): (DesktopPalette, ui::Size<ui::Pixels>),
+    dismiss: &ConfirmAction,
+) -> AnyElement {
+    let dismiss = Rc::clone(dismiss);
+    let modal = crate::motion::modal_enter_layer(
+        (ui::ElementId::from("confirm-modal"), backdrop),
+        ui_kit::motion::MODAL_FADE_SCALE,
+        move |mask_style, card_style, _, _| {
+            let mask = div()
+                .id(backdrop)
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(palette.scrim)
+                .on_click(click(&dismiss))
+                .into_any_element();
+            layer
+                .w(viewport.width)
+                .h(viewport.height)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_SANS)
+                .text_color(palette.text_primary)
+                .child(mask_style.wrap(mask, crate::motion::OverlayTransform::MASK_FADE))
+                .child(card_style.wrap(
+                    card.into_any_element(),
+                    crate::motion::OverlayTransform::MODAL_FADE_SCALE,
+                ))
+                .into_any_element()
+        },
+    );
+    ui::deferred(
+        ui::anchored()
+            .position(ui::point(px(0.0), px(0.0)))
+            .child(modal),
+    )
+    .priority(1)
+    .into_any_element()
+}

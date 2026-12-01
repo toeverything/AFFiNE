@@ -1,0 +1,928 @@
+//! Read-only workspace document directory handle for contributed views.
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+use affine_client::WorkspaceSession;
+
+use affine_store::{AccountScope, directory::DocMode};
+use blocksuite_editor::directory::{
+    DocQueryRequest, EditorDocId, EditorDocMode, EditorDocSummary, InMemoryDocDirectory,
+    WorkspaceDocDirectory,
+};
+use ui::{App, WeakEntity};
+
+use super::{DocScope, LivePanes};
+use crate::{
+    DesktopShellView,
+    doc_store::{DesktopDocStore, DocViews},
+    split_view::DocViewMode,
+};
+
+/// Read-only document summary exposed to contributed views (such as document pickers).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocDirectoryEntry {
+    pub doc_id: String,
+    pub title: String,
+    pub primary_mode: DocViewMode,
+}
+
+/// A workspace tag and the IDs shown in its document list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagDirectoryEntry {
+    pub id: String,
+    pub name: String,
+    pub color: Option<String>,
+    pub doc_ids: Vec<String>,
+}
+
+/// A workspace collection and the IDs shown in its document list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionDirectoryEntry {
+    pub id: String,
+    pub name: String,
+    pub doc_ids: Vec<String>,
+}
+
+/// Read-only synchronization status of a single document in a workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocSyncStatus {
+    /// Local offline workspace document, or cloud document settled on the server with no
+    /// pending local push, reconciliation push, or in-flight reload.
+    Synced,
+    /// Cloud document whose workspace or document sync is not ready, or that still has
+    /// pending local changes or in-flight sync work.
+    Syncing,
+    /// The requested scope does not match the active accessible workspace, or the cloud workspace
+    /// has no live sync binding.
+    Unavailable,
+}
+
+#[derive(Default)]
+pub(super) struct LiveDirectory {
+    pub(super) account: Option<AccountScope>,
+    pub(super) workspace_id: String,
+    pub(super) meta_rev: Option<u64>,
+    pub(super) accessible: bool,
+    pub(super) docs: Vec<DocDirectoryEntry>,
+    group_views: Option<Arc<DocViews>>,
+    tags: Vec<TagDirectoryEntry>,
+    collections: Vec<CollectionDirectoryEntry>,
+    cloud_session: Option<Arc<Mutex<WorkspaceSession>>>,
+}
+
+/// Read-only handle to the documents shown in the active workspace's document picker.
+///
+/// Queries are scoped to [`DocScope`] and return an empty list when the scope names another
+/// workspace or account, or when the account or workspace is sealed or signed out. No write
+/// operations are exposed.
+#[derive(Clone)]
+pub struct ShellDocDirectory {
+    shell: WeakEntity<DesktopShellView>,
+    live: Rc<RefCell<LivePanes>>,
+    directory: Rc<RefCell<LiveDirectory>>,
+}
+
+impl ShellDocDirectory {
+    pub(super) fn new(
+        shell: WeakEntity<DesktopShellView>,
+        live: Rc<RefCell<LivePanes>>,
+        directory: Rc<RefCell<LiveDirectory>>,
+    ) -> Self {
+        Self {
+            shell,
+            live,
+            directory,
+        }
+    }
+
+    /// Return the selectable documents of `scope`'s workspace, most recently updated first.
+    pub fn list_docs(&self, scope: &DocScope, cx: &App) -> Vec<DocDirectoryEntry> {
+        if !self.live.borrow().rendering.get()
+            && let Some(shell) = self.shell.upgrade()
+        {
+            return shell.read(cx).read_workspace_docs(scope);
+        }
+        let cached = self.directory.borrow();
+        if cached.accessible
+            && cached.account == scope.account
+            && cached.workspace_id == scope.workspace_id
+        {
+            cached.docs.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Return the tags and their listed members in the active workspace.
+    pub fn list_tags(&self, scope: &DocScope, cx: &App) -> Vec<TagDirectoryEntry> {
+        self.read_groups(
+            scope,
+            cx,
+            |shell| collect_tags(&shell.state.store.views()),
+            |cached| &cached.tags,
+        )
+    }
+
+    /// Return the collections and their listed members in the active workspace.
+    pub fn list_collections(&self, scope: &DocScope, cx: &App) -> Vec<CollectionDirectoryEntry> {
+        self.read_groups(
+            scope,
+            cx,
+            |shell| {
+                let store = &shell.state.store;
+                collect_collections(store, &store.views())
+            },
+            |cached| &cached.collections,
+        )
+    }
+
+    fn read_groups<T: Clone>(
+        &self,
+        scope: &DocScope,
+        cx: &App,
+        read: impl FnOnce(&DesktopShellView) -> Vec<T>,
+        cached_entries: impl FnOnce(&LiveDirectory) -> &[T],
+    ) -> Vec<T> {
+        let Some(shell) = self.shell.upgrade() else {
+            return Vec::new();
+        };
+        if !self.live.borrow().rendering.get() {
+            let shell = shell.read(cx);
+            return if shell.directory_scope_is_accessible(scope) {
+                read(shell)
+            } else {
+                Vec::new()
+            };
+        }
+        let cached = self.directory.borrow();
+        if cached.accessible
+            && cached.account == scope.account
+            && cached.workspace_id == scope.workspace_id
+        {
+            cached_entries(&cached).to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Query selectable documents of `scope`'s workspace matching `query` via
+    /// [`WorkspaceDocDirectory::query_linked_docs`], returning at most `limit` matches.
+    pub fn query_docs(
+        &self,
+        scope: &DocScope,
+        query: &str,
+        limit: usize,
+        cx: &App,
+    ) -> Vec<DocDirectoryEntry> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let docs = self.list_docs(scope, cx);
+        if docs.is_empty() || query.trim().is_empty() {
+            return docs.into_iter().take(limit).collect();
+        }
+        let mut dir = InMemoryDocDirectory::new();
+        let total = docs.len() as i64;
+        for (idx, doc) in docs.into_iter().enumerate() {
+            let mode = match doc.primary_mode {
+                DocViewMode::Page => EditorDocMode::Page,
+                DocViewMode::Edgeless => EditorDocMode::Edgeless,
+            };
+            dir.upsert(EditorDocSummary {
+                id: EditorDocId::new(doc.doc_id),
+                title: doc.title,
+                mode,
+                // Keep the document picker's order for matches of equal rank.
+                updated_at_ms: total - idx as i64,
+            });
+        }
+        let req = DocQueryRequest::new(query, limit);
+        let Ok(page) = dir.query_linked_docs(&req) else {
+            return Vec::new();
+        };
+        page.items
+            .into_iter()
+            .map(|matched| DocDirectoryEntry {
+                doc_id: matched.doc.id.0,
+                title: matched.doc.title,
+                primary_mode: match matched.doc.mode {
+                    EditorDocMode::Page => DocViewMode::Page,
+                    EditorDocMode::Edgeless => DocViewMode::Edgeless,
+                },
+            })
+            .collect()
+    }
+
+    /// Return the read-only sync readiness status of `doc_id` in `scope`'s workspace.
+    ///
+    /// Local offline workspace documents are always [`DocSyncStatus::Synced`] while the workspace
+    /// is active and accessible. Cloud workspace documents reflect
+    /// [`WorkspaceSession::is_doc_settled_on_server`] on the bound session: unopened remote
+    /// documents report [`DocSyncStatus::Synced`] once the workspace root and `db$docProperties`
+    /// finish initial sync with no pending local changes for `doc_id`, while offline sessions,
+    /// unpushed or in-flight documents, and mutex contention (`try_lock` failure) report
+    /// [`DocSyncStatus::Syncing`] without blocking the UI thread.
+    pub fn doc_sync_status(&self, scope: &DocScope, doc_id: &str, cx: &App) -> DocSyncStatus {
+        if doc_id.is_empty() {
+            return DocSyncStatus::Unavailable;
+        }
+        if !self.live.borrow().rendering.get()
+            && let Some(shell) = self.shell.upgrade()
+        {
+            return shell.read(cx).read_doc_sync_status(scope, doc_id);
+        }
+        let cached = self.directory.borrow();
+        if !cached.accessible
+            || cached.account != scope.account
+            || cached.workspace_id != scope.workspace_id
+        {
+            return DocSyncStatus::Unavailable;
+        }
+        if scope.account.is_none() {
+            return DocSyncStatus::Synced;
+        }
+        cached
+            .cloud_session
+            .as_ref()
+            .map_or(DocSyncStatus::Unavailable, |session| {
+                eval_cloud_doc_sync_status(session, doc_id)
+            })
+    }
+
+    /// Convenience predicate returning `true` when [`Self::doc_sync_status`] is
+    /// [`DocSyncStatus::Synced`].
+    pub fn is_doc_synced(&self, scope: &DocScope, doc_id: &str, cx: &App) -> bool {
+        self.doc_sync_status(scope, doc_id, cx) == DocSyncStatus::Synced
+    }
+}
+
+fn eval_cloud_doc_sync_status(session: &Mutex<WorkspaceSession>, doc_id: &str) -> DocSyncStatus {
+    let Ok(session) = session.try_lock() else {
+        return DocSyncStatus::Syncing;
+    };
+    if session.is_doc_settled_on_server(doc_id) {
+        DocSyncStatus::Synced
+    } else {
+        DocSyncStatus::Syncing
+    }
+}
+
+fn doc_mode_to_view_mode(mode: DocMode) -> DocViewMode {
+    match mode {
+        DocMode::Page => DocViewMode::Page,
+        DocMode::Edgeless => DocViewMode::Edgeless,
+    }
+}
+
+impl DesktopShellView {
+    fn directory_scope_is_accessible(&self, scope: &DocScope) -> bool {
+        let active = self.doc_scope("");
+        scope.account == active.account
+            && scope.workspace_id == active.workspace_id
+            && self.workspace_is_accessible(scope)
+    }
+
+    pub(super) fn read_workspace_docs(&self, scope: &DocScope) -> Vec<DocDirectoryEntry> {
+        if !self.directory_scope_is_accessible(scope) {
+            return Vec::new();
+        }
+        let views = self.state.store.views();
+        selectable_docs(&self.state.store, &views).collect()
+    }
+
+    pub(super) fn read_doc_sync_status(&self, scope: &DocScope, doc_id: &str) -> DocSyncStatus {
+        if !self.directory_scope_is_accessible(scope) {
+            return DocSyncStatus::Unavailable;
+        }
+        let Some(account) = scope.account.as_ref() else {
+            return DocSyncStatus::Synced;
+        };
+        let active_shell_id = &self.state.store.active_workspace().id;
+        let Some(binding) = self.cloud.binding.as_ref().filter(|binding| {
+            binding.shell_id == *active_shell_id
+                && binding.scope == *account
+                && binding.remote_id == scope.workspace_id
+        }) else {
+            return DocSyncStatus::Unavailable;
+        };
+        eval_cloud_doc_sync_status(&binding.session, doc_id)
+    }
+
+    pub(super) fn sync_live_directory(&self) {
+        if !self.contributions.directory_used.get() {
+            return;
+        }
+        let (account, workspace_id) = self.active_workspace_scope_parts();
+        let accessible = self.workspace_is_accessible_parts(account, workspace_id);
+        let meta_rev = self.state.store.derived.meta_rev;
+        let active_session = if accessible && let Some(account) = account {
+            let active_shell_id = &self.state.store.active_workspace().id;
+            self.cloud
+                .binding
+                .as_ref()
+                .filter(|binding| {
+                    binding.shell_id == *active_shell_id
+                        && binding.scope == *account
+                        && binding.remote_id == workspace_id
+                })
+                .map(|binding| &binding.session)
+        } else {
+            None
+        };
+        let mut live = self.contributions.live_directory.borrow_mut();
+        let same_session = match (live.cloud_session.as_ref(), active_session) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_session {
+            live.cloud_session = active_session.cloned();
+        }
+        if accessible {
+            let store = &self.state.store;
+            let views = store.views();
+            if !live
+                .group_views
+                .as_ref()
+                .is_some_and(|cached| Arc::ptr_eq(cached, &views))
+            {
+                live.tags = collect_tags(&views);
+                live.collections = collect_collections(store, &views);
+                live.group_views = Some(views);
+            }
+        } else {
+            live.tags.clear();
+            live.collections.clear();
+            live.group_views = None;
+        }
+        if live.meta_rev == Some(meta_rev)
+            && live.account.as_ref() == account
+            && live.workspace_id == workspace_id
+            && live.accessible == accessible
+        {
+            return;
+        }
+        live.account = account.cloned();
+        live.workspace_id.clear();
+        live.workspace_id.push_str(workspace_id);
+        live.meta_rev = Some(meta_rev);
+        live.accessible = accessible;
+        live.docs.clear();
+        if accessible {
+            let store = &self.state.store;
+            live.docs.extend(selectable_docs(store, &store.views()));
+        }
+    }
+}
+
+fn selectable_docs<'a>(
+    store: &'a DesktopDocStore,
+    views: &'a DocViews,
+) -> impl Iterator<Item = DocDirectoryEntry> + 'a {
+    views
+        .explorer
+        .iter()
+        .filter_map(|id| store.get_doc(id))
+        .map(|doc| DocDirectoryEntry {
+            doc_id: doc.meta.id.clone(),
+            title: doc.meta.title.clone(),
+            primary_mode: doc_mode_to_view_mode(doc.meta.default_mode),
+        })
+}
+
+fn collect_tags(views: &DocViews) -> Vec<TagDirectoryEntry> {
+    views
+        .tags
+        .iter()
+        .map(|tag| TagDirectoryEntry {
+            id: tag.definition.id.clone(),
+            name: tag.definition.name.clone(),
+            color: (!tag.definition.color.is_empty()).then(|| tag.definition.color.clone()),
+            doc_ids: tag.explorer_docs().cloned().collect(),
+        })
+        .collect()
+}
+
+fn collect_collections(store: &DesktopDocStore, views: &DocViews) -> Vec<CollectionDirectoryEntry> {
+    store
+        .collections
+        .iter()
+        .enumerate()
+        .map(|(index, collection)| CollectionDirectoryEntry {
+            id: collection.id.clone(),
+            name: collection.name.clone(),
+            doc_ids: views.collection_ids(store, index).to_vec(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg(not(target_family = "wasm"))]
+
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{
+        AccountAccess, EditorDocMode, HostKind, MemoryHostBridge, WorkspaceSession,
+        remote::{
+            DocumentPeer, PeerInput, PeerTransportAction, PushUpdate, RemoteResult, RemoteWorkspace,
+        },
+    };
+    use affine_store::{
+        AccountScope, CanonicalOrigin, CommitReceipt, DocAddress, DocDiff, PeerSyncEvent,
+        PeerSyncState,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        DesktopAppState, WindowContributions, WorkspaceKind,
+        cloud::{CloudBinding, DesktopCloudAccount},
+        doc_store::PendingUpdates,
+        editor_host::tests::open_test_shell,
+    };
+
+    #[test]
+    fn journal_visibility_in_scoped_document_tag_and_collection_pickers() {
+        use affine_client::organize::{DropSource, FolderDrop};
+        use affine_store::workspace_db::CollectionFilter;
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let (directory, scope, tag_id, collection_id, docs) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let store = &mut shell.state.store;
+                    let tag_id = store
+                        .create_tag_with_color("Custom Tag", "#2574a9")
+                        .unwrap();
+                    let collection_id = store
+                        .create_collection_returning_id("Custom Collection")
+                        .unwrap();
+                    let manual_id = store.create_doc("Manual entry", DocMode::Page, None, 10);
+                    let matched_id = store.create_doc("Directory match", DocMode::Page, None, 11);
+                    let trashed_id =
+                        store.create_doc("Directory match in trash", DocMode::Page, None, 12);
+                    let journal_id =
+                        store.create_doc("Directory match in journal", DocMode::Page, None, 14);
+                    let journal = &mut store.docs.get_mut(&journal_id).unwrap().meta;
+                    journal.journal_date = Some("2026-12-01".into());
+                    journal.updated_date_ms = None;
+                    for id in [&manual_id, &trashed_id, &journal_id] {
+                        assert!(
+                            store.drop_folder_row(DropSource::Doc(id), FolderDrop::Tag(&tag_id))
+                        );
+                    }
+                    let mut collection = store.collection_record(&collection_id).unwrap();
+                    collection.allow_list =
+                        vec![manual_id.clone(), trashed_id.clone(), journal_id.clone()];
+                    collection.filters.push(CollectionFilter {
+                        kind: "system".into(),
+                        key: "title".into(),
+                        method: "match".into(),
+                        value: Some("Directory match".into()),
+                    });
+                    assert!(store.update_collection(collection));
+                    assert!(store.trash_doc(&trashed_id, 13));
+
+                    let scope = shell.doc_scope("");
+                    let directory = WindowContributions { shell }.doc_directory();
+                    cx.notify();
+                    (
+                        directory,
+                        scope,
+                        tag_id,
+                        collection_id,
+                        [manual_id, matched_id, journal_id],
+                    )
+                })
+                .unwrap()
+        });
+        let [manual_id, matched_id, journal_id] = docs;
+        window.request_frame();
+        platform.run_until_parked();
+
+        let read = |scope| {
+            app.update(|cx| {
+                (
+                    directory.list_tags(scope, cx),
+                    directory.list_collections(scope, cx),
+                )
+            })
+        };
+        let mut foreign_scope = scope.clone();
+        foreign_scope.workspace_id = "other-workspace".into();
+        for rendering in [false, true] {
+            directory.live.borrow().rendering.set(rendering);
+            let (tags, collections) = read(&scope);
+            app.update(|cx| {
+                let docs = directory.list_docs(&scope, cx);
+                assert!(docs.iter().any(|doc| doc.doc_id == manual_id));
+                assert!(!docs.iter().any(|doc| doc.doc_id == journal_id));
+                assert!(
+                    directory
+                        .query_docs(&scope, "Directory match in journal", 10, cx)
+                        .iter()
+                        .all(|doc| doc.doc_id != journal_id)
+                );
+            });
+            assert!(tags.contains(&TagDirectoryEntry {
+                id: tag_id.clone(),
+                name: "Custom Tag".into(),
+                color: Some("#2574a9".into()),
+                doc_ids: vec![manual_id.clone()],
+            }));
+            let collection = collections
+                .iter()
+                .find(|entry| entry.id == collection_id)
+                .unwrap();
+            assert_eq!(collection.name, "Custom Collection");
+            let mut doc_ids = collection.doc_ids.clone();
+            doc_ids.sort();
+            let mut expected = [manual_id.clone(), matched_id.clone()];
+            expected.sort();
+            assert_eq!(doc_ids, expected);
+            assert_eq!(read(&foreign_scope), (Vec::new(), Vec::new()));
+        }
+        directory.live.borrow().rendering.set(false);
+    }
+
+    #[derive(Default)]
+    struct MockNet {
+        ready: bool,
+        events: Vec<PeerSyncEvent>,
+        sent: Vec<CommitReceipt>,
+    }
+
+    struct MockPeer(Arc<Mutex<MockNet>>);
+
+    impl DocumentPeer for MockPeer {
+        fn state(&self) -> PeerSyncState {
+            if self.0.lock().unwrap().ready {
+                PeerSyncState::Ready
+            } else {
+                PeerSyncState::Offline
+            }
+        }
+        fn pending_pushes(&self) -> usize {
+            self.0.lock().unwrap().sent.len()
+        }
+        fn load(&mut self, address: DocAddress, _: i64) -> RemoteResult<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .events
+                .push(PeerSyncEvent::Missing { address });
+            Ok(())
+        }
+        fn diff(
+            &mut self,
+            address: DocAddress,
+            state_vector_v1: Vec<u8>,
+            _: i64,
+        ) -> RemoteResult<()> {
+            self.0.lock().unwrap().events.push(PeerSyncEvent::Loaded {
+                address,
+                diff: DocDiff {
+                    state_vector_v1,
+                    update_v1: vec![0, 0],
+                },
+                timestamp_ms: 10,
+            });
+            Ok(())
+        }
+        fn push(&mut self, update: PushUpdate, _: i64) -> RemoteResult<()> {
+            self.0.lock().unwrap().sent.push(CommitReceipt {
+                address: update.address,
+                seq: update.seq,
+            });
+            Ok(())
+        }
+        fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn discard(&mut self, _: &DocAddress) {}
+        fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+            std::mem::take(&mut self.0.lock().unwrap().events)
+        }
+        fn on_input(&mut self, _: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+            None
+        }
+    }
+
+    #[test]
+    fn doc_directory_reports_local_and_cloud_doc_sync_status() {
+        const ORIGIN: &str = "https://sync.example";
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let dir_slot: Rc<RefCell<Option<ShellDocDirectory>>> = Rc::default();
+        let dir_cb = dir_slot.clone();
+
+        let (local_scope, local_doc_id) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let slots = WindowContributions { shell };
+                    *dir_cb.borrow_mut() = Some(slots.doc_directory());
+                    let scope = shell.doc_scope("");
+                    let doc_id = shell.state.store.visible_docs().first().unwrap().id.clone();
+                    (scope, doc_id)
+                })
+                .unwrap()
+        });
+        let dir = dir_slot.borrow().clone().unwrap();
+
+        // Local offline workspace documents are always synced; invalid/other scopes are unavailable.
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&local_scope, &local_doc_id, cx)),
+            DocSyncStatus::Synced
+        );
+        assert!(app.update(|cx| dir.is_doc_synced(&local_scope, &local_doc_id, cx)));
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&local_scope, "", cx)),
+            DocSyncStatus::Unavailable
+        );
+        let wrong_scope = DocScope {
+            account: None,
+            workspace_id: "ws-other".into(),
+            doc_id: String::new(),
+        };
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&wrong_scope, &local_doc_id, cx)),
+            DocSyncStatus::Unavailable
+        );
+
+        // Mount a cloud workspace with a bound `WorkspaceSession` and drive one doc from Syncing -> Synced.
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+            user_id: "user-sync".into(),
+        };
+        let net = Arc::new(Mutex::new(MockNet::default()));
+        let (cloud_scope, session, cloud_doc_id) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let ws_id = shell.state.store.active_workspace().id.clone();
+                    shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+                        WorkspaceKind::Cloud;
+                    let mut sess = WorkspaceSession::new(
+                        "remote-sync",
+                        "user-sync",
+                        1,
+                        HostKind::Native,
+                        "sync-test",
+                        ORIGIN,
+                        1,
+                    )
+                    .unwrap();
+                    sess.bind_document_peer(Box::new(MockPeer(net.clone())))
+                        .unwrap();
+                    let (created, _) = sess
+                        .create_document("Cloud Note", EditorDocMode::Page, Some("cloud-doc-1"), 2)
+                        .unwrap();
+                    let doc_id = created.id.0;
+                    let session = Arc::new(Mutex::new(sess));
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        account.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "remote-sync".into(),
+                                name: "Cloud".into(),
+                                read_only: false,
+                            }],
+                        },
+                    );
+                    shell.cloud.session_epochs.insert(account.clone(), 1);
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: account.clone(),
+                        remote_id: "remote-sync".into(),
+                        shell_id: ws_id,
+                        session: session.clone(),
+                        editor_updates: PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    cx.notify();
+                    (shell.doc_scope(""), session, doc_id)
+                })
+                .unwrap()
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        // Unpushed cloud document reports `Syncing`.
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, &cloud_doc_id, cx)),
+            DocSyncStatus::Syncing
+        );
+        assert!(!app.update(|cx| dir.is_doc_synced(&cloud_scope, &cloud_doc_id, cx)));
+
+        // Bring peer Ready and acknowledge the queued pushes -> transitions to `Synced`.
+        {
+            let mut guard = net.lock().unwrap();
+            guard.ready = true;
+            guard.events.push(PeerSyncEvent::Ready);
+        }
+        let mut host = MemoryHostBridge::new(HostKind::Native, "sync-test");
+        {
+            let mut sess = session.lock().unwrap();
+            sess.on_tick(&mut host, ORIGIN, 3).unwrap();
+            sess.on_tick(&mut host, ORIGIN, 4).unwrap();
+            let sent = std::mem::take(&mut net.lock().unwrap().sent);
+            assert!(!sent.is_empty());
+            net.lock()
+                .unwrap()
+                .events
+                .extend(sent.into_iter().map(|receipt| PeerSyncEvent::Committed {
+                    receipt,
+                    timestamp_ms: 12,
+                }));
+            sess.on_tick(&mut host, ORIGIN, 5).unwrap();
+        }
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, &cloud_doc_id, cx)),
+            DocSyncStatus::Synced
+        );
+        assert!(app.update(|cx| dir.is_doc_synced(&cloud_scope, &cloud_doc_id, cx)));
+
+        // Removing the cloud binding transitions status to `Unavailable`.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.cloud.binding = None;
+                    cx.notify();
+                })
+                .unwrap()
+        });
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, &cloud_doc_id, cx)),
+            DocSyncStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn doc_directory_cloud_sync_status_handles_unopened_dirty_and_render_contention() {
+        const ORIGIN: &str = "https://sync.example";
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let dir_slot: Rc<RefCell<Option<ShellDocDirectory>>> = Rc::default();
+        let dir_cb = dir_slot.clone();
+
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+            user_id: "user-sync".into(),
+        };
+        let net = Arc::new(Mutex::new(MockNet::default()));
+        let (cloud_scope, session) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let slots = WindowContributions { shell };
+                    *dir_cb.borrow_mut() = Some(slots.doc_directory());
+                    let ws_id = shell.state.store.active_workspace().id.clone();
+                    shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+                        WorkspaceKind::Cloud;
+                    let mut sess = WorkspaceSession::new(
+                        "remote-unopened",
+                        "user-sync",
+                        2,
+                        HostKind::Native,
+                        "sync-test",
+                        ORIGIN,
+                        1,
+                    )
+                    .unwrap();
+                    sess.bind_document_peer(Box::new(MockPeer(net.clone())))
+                        .unwrap();
+                    let session = Arc::new(Mutex::new(sess));
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        account.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "remote-unopened".into(),
+                                name: "Cloud".into(),
+                                read_only: false,
+                            }],
+                        },
+                    );
+                    shell.cloud.session_epochs.insert(account.clone(), 1);
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: account.clone(),
+                        remote_id: "remote-unopened".into(),
+                        shell_id: ws_id,
+                        session: session.clone(),
+                        editor_updates: PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    cx.notify();
+                    (shell.doc_scope(""), session)
+                })
+                .unwrap()
+        });
+        let dir = dir_slot.borrow().clone().unwrap();
+        window.request_frame();
+        platform.run_until_parked();
+
+        let unopened_doc = "remote-existing-doc";
+
+        // Offline peer -> Syncing.
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, unopened_doc, cx)),
+            DocSyncStatus::Syncing
+        );
+
+        // Bring peer Ready and complete root + db$docProperties initial sync -> unopened doc is Synced.
+        {
+            let mut guard = net.lock().unwrap();
+            guard.ready = true;
+            guard.events.push(PeerSyncEvent::Ready);
+        }
+        let mut host = MemoryHostBridge::new(HostKind::Native, "sync-test");
+        {
+            let mut sess = session.lock().unwrap();
+            sess.on_tick(&mut host, ORIGIN, 3).unwrap();
+            sess.on_tick(&mut host, ORIGIN, 4).unwrap();
+        }
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, unopened_doc, cx)),
+            DocSyncStatus::Synced
+        );
+        assert!(app.update(|cx| dir.is_doc_synced(&cloud_scope, unopened_doc, cx)));
+
+        // Unhydrated local delta on an unopened doc -> Syncing.
+        let dirty_unopened = "dirty-unopened-doc";
+        {
+            let mut sess = session.lock().unwrap();
+            sess.merge_local_doc_update(dirty_unopened, &[1, 2, 3], 5)
+                .unwrap();
+        }
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, dirty_unopened, cx)),
+            DocSyncStatus::Syncing
+        );
+
+        // Unacked restored push on an unopened doc -> Syncing.
+        let unacked_unopened = "unacked-unopened-doc";
+        {
+            let mut sess = session.lock().unwrap();
+            sess.restore_doc_pushes(unacked_unopened, None, &[1], &[]);
+        }
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, unacked_unopened, cx)),
+            DocSyncStatus::Syncing
+        );
+
+        // Render-path check: reads cached cloud_session in O(1) and returns Syncing on try_lock contention.
+        dir.live.borrow().rendering.set(true);
+        assert_eq!(
+            app.update(|cx| dir.doc_sync_status(&cloud_scope, unopened_doc, cx)),
+            DocSyncStatus::Synced
+        );
+        {
+            let _held = session.lock().unwrap();
+            assert_eq!(
+                app.update(|cx| dir.doc_sync_status(&cloud_scope, unopened_doc, cx)),
+                DocSyncStatus::Syncing
+            );
+        }
+        dir.live.borrow().rendering.set(false);
+    }
+}

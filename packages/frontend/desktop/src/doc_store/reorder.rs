@@ -1,0 +1,543 @@
+//! Sidebar order changes, drops of documents, collections, and tags onto folders and tags, and
+//! the collection and tag links of folders.
+
+use std::collections::{BTreeSet, HashMap};
+
+use affine_client::organize::{
+    DropSource, FolderDrop, LinkKind, plan_create_link, plan_folder_drop, plan_link_drop,
+};
+use affine_store::workspace_db::FolderRow;
+
+use super::DesktopDocStore;
+
+/// The writes of a valid drop.
+enum DropPlan {
+    /// Move a row of the organization tree.
+    Move(Vec<FolderRow>),
+    /// Add or move the link of a document, collection, or tag from outside the organization
+    /// tree.
+    Link(Vec<FolderRow>),
+    /// Add a tag to a document. `None` keeps a document that already has the tag.
+    Tag {
+        doc: String,
+        tags: Option<Vec<String>>,
+    },
+}
+
+impl DesktopDocStore {
+    pub(crate) fn can_drop_folder_row<'a>(
+        &self,
+        source: impl Into<DropSource<'a>>,
+        drop: FolderDrop<'_>,
+    ) -> bool {
+        !self.is_readonly_sqlite() && self.plan_drop(source.into(), "", drop).is_some()
+    }
+
+    pub(crate) fn drop_folder_row<'a>(
+        &mut self,
+        source: impl Into<DropSource<'a>>,
+        drop: FolderDrop<'_>,
+    ) -> bool {
+        if self.is_readonly_sqlite() {
+            return false;
+        }
+        let source = source.into();
+        let link = match source {
+            DropSource::Doc(_) | DropSource::Group(..) => self.next_folder_row_id("link"),
+            DropSource::Row(_) => String::new(),
+        };
+        let Some(plan) = self.plan_drop(source, &link, drop) else {
+            return false;
+        };
+        let now = self.writer_now();
+        let changed = match plan {
+            DropPlan::Move(rows) => {
+                let DropSource::Row(id) = source else {
+                    return false;
+                };
+                match self.with_session(now, |session| session.move_folder_row(id, drop, now)) {
+                    Some(Ok(Some(rows))) => rows,
+                    Some(_) => return false,
+                    None => rows,
+                }
+            }
+            DropPlan::Link(rows) => {
+                if let Some(Err(_)) = self.with_session(now, |session| {
+                    rows.iter()
+                        .try_for_each(|row| session.upsert_folder_row(row, now))
+                }) {
+                    return false;
+                }
+                rows
+            }
+            DropPlan::Tag { doc, tags } => {
+                return tags.is_none_or(|tags| self.write_doc_tags(&doc, tags, now));
+            }
+        };
+        if !changed.is_empty() {
+            let mut by_id: HashMap<_, _> = changed
+                .into_iter()
+                .map(|row| (row.id.clone(), row))
+                .collect();
+            for row in &mut self.folder_rows {
+                if let Some(patch) = by_id.remove(&row.id) {
+                    *row = patch;
+                }
+            }
+            self.folder_rows.extend(by_id.into_values());
+            self.folders_changed();
+        }
+        true
+    }
+
+    /// Plan a drop of `source` at `drop`. A document from outside the organization tree gets
+    /// the new link row `link`.
+    fn plan_drop(
+        &self,
+        source: DropSource<'_>,
+        link: &str,
+        drop: FolderDrop<'_>,
+    ) -> Option<DropPlan> {
+        let FolderDrop::Tag(tag) = drop else {
+            return match source {
+                DropSource::Row(id) => {
+                    plan_folder_drop(&self.folder_rows, id, drop).map(DropPlan::Move)
+                }
+                DropSource::Doc(doc) => {
+                    self.get_doc(doc).filter(|entry| !entry.meta.trashed)?;
+                    plan_link_drop(&self.folder_rows, LinkKind::Doc, doc, link, drop)
+                        .map(DropPlan::Link)
+                }
+                DropSource::Group(kind, target) => {
+                    self.has_link_target(kind, target).then_some(())?;
+                    plan_link_drop(&self.folder_rows, kind, target, link, drop).map(DropPlan::Link)
+                }
+            };
+        };
+        let doc = match source {
+            DropSource::Doc(doc) => doc,
+            DropSource::Group(..) => return None,
+            DropSource::Row(id) => {
+                let row = self.folder_rows.iter().find(|row| row.id == id)?;
+                (row.folder_type == "doc").then_some(row.data.as_str())?
+            }
+        };
+        let meta = &self.get_doc(doc).filter(|entry| !entry.meta.trashed)?.meta;
+        self.views().tag(tag)?;
+        let tags = (!meta.tags.iter().any(|id| id == tag)).then(|| {
+            let mut tags = meta.tags.clone();
+            tags.push(tag.to_owned());
+            tags
+        });
+        Some(DropPlan::Tag {
+            doc: doc.to_owned(),
+            tags,
+        })
+    }
+
+    /// Whether the collection or tag `target` exists.
+    fn has_link_target(&self, kind: LinkKind, target: &str) -> bool {
+        match kind {
+            LinkKind::Collection => self.collections.iter().any(|c| c.id == target),
+            LinkKind::Tag => self.views().tag(target).is_some(),
+            LinkKind::Doc => false,
+        }
+    }
+
+    /// The collections or tags that `folder_id` links.
+    pub(crate) fn folder_link_targets(&self, folder_id: &str, kind: LinkKind) -> BTreeSet<String> {
+        self.folder_rows
+            .iter()
+            .filter(|row| {
+                row.parent_id.as_deref() == Some(folder_id) && row.folder_type == kind.as_str()
+            })
+            .map(|row| row.data.clone())
+            .collect()
+    }
+
+    /// Link the collection or tag `target` from the end of `folder_id`, or remove every link
+    /// of the folder to it. Returns whether the folder rows changed.
+    pub(crate) fn toggle_folder_link(
+        &mut self,
+        folder_id: &str,
+        kind: LinkKind,
+        target: &str,
+    ) -> bool {
+        if self.is_readonly_sqlite() || kind == LinkKind::Doc {
+            return false;
+        }
+        let linked = |row: &FolderRow| {
+            row.parent_id.as_deref() == Some(folder_id)
+                && row.folder_type == kind.as_str()
+                && row.data == target
+        };
+        if self.folder_rows.iter().any(linked) {
+            return !self.change_folder_rows(linked, None).is_empty();
+        }
+        if !self.has_link_target(kind, target) {
+            return false;
+        }
+        let id = self.next_folder_row_id("link");
+        let Some(row) = plan_create_link(&self.folder_rows, folder_id, kind, target, &id) else {
+            return false;
+        };
+        self.change_folder_rows(|_| false, Some(row));
+        self.folder_rows.iter().any(|row| row.id == id)
+    }
+
+    /// Remove the collection or tag link `link_id` from its folder (`Remove from folder`).
+    pub(crate) fn remove_folder_link(&mut self, link_id: &str) -> bool {
+        if self.is_readonly_sqlite() {
+            return false;
+        }
+        let link = |row: &FolderRow| {
+            row.id == link_id
+                && LinkKind::parse(&row.folder_type).is_some_and(|kind| kind != LinkKind::Doc)
+        };
+        !self.change_folder_rows(link, None).is_empty()
+    }
+
+    /// Save the tags of `doc` in the workspace root and project them.
+    fn write_doc_tags(&mut self, doc: &str, tags: Vec<String>, now: i64) -> bool {
+        let saved =
+            match self.with_session(now, |session| session.set_document_tags(doc, &tags, now)) {
+                Some(result) => result.is_ok(),
+                None if self.directory.db().root().is_meta_initialized() => {
+                    self.directory.db_mut().set_page_tags(doc, &tags).is_ok()
+                }
+                None => true,
+            };
+        let Some(entry) = saved.then(|| self.docs.get_mut(doc)).flatten() else {
+            return false;
+        };
+        entry.meta.tags = tags;
+        self.touch_meta();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{HostKind, SqliteWorkspaceStore};
+
+    use super::*;
+    use crate::doc_store::SessionWriter;
+
+    #[tokio::test]
+    async fn organize_reopens_sqlite_with_new_parent_and_order_and_rejects_readonly_drops() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        store.folder_rows.clear();
+        let workspace = store.active_workspace().id.clone();
+        let dir = std::env::temp_dir().join(format!("affine-organize-{}", std::process::id()));
+        let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", &workspace)
+            .await
+            .unwrap();
+        let session = Arc::new(Mutex::new(
+            sqlite
+                .load_workspace_session("user", 42, HostKind::Native, "", "", 1_000)
+                .await
+                .unwrap(),
+        ));
+        store.bind_writer(SessionWriter::new(
+            workspace,
+            session.clone(),
+            Default::default(),
+            1_010,
+        ));
+        let alpha = store.create_folder("Alpha", None);
+        let beta = store.create_folder("Beta", None);
+        let child = store.create_folder("Child", Some(alpha.clone()));
+        let existing = store.create_folder("Existing", Some(beta.clone()));
+        assert!(store.drop_folder_row(&child, FolderDrop::Inside(&beta)));
+        assert!(store.drop_folder_row(&child, FolderDrop::Before(&existing)));
+
+        store.unbind_writer();
+        let mut session = Arc::into_inner(session).unwrap().into_inner().unwrap();
+        assert!(
+            sqlite
+                .flush_session_mutations(&mut session, None, 1_020)
+                .await
+                .unwrap()
+                > 0
+        );
+        let file = sqlite.storage().path().to_owned();
+        sqlite.close().await;
+
+        let (mut reopened, _) = crate::sqlite_loader::open_sqlite_workspace(file).unwrap();
+        let moved = reopened
+            .folder_rows
+            .iter()
+            .find(|row| row.id == child)
+            .unwrap();
+        let anchor = reopened
+            .folder_rows
+            .iter()
+            .find(|row| row.id == existing)
+            .unwrap();
+        assert_eq!(moved.parent_id.as_deref(), Some(beta.as_str()));
+        assert!(moved.index < anchor.index);
+        let before = reopened.folder_rows.clone();
+        assert!(!reopened.can_drop_folder_row(&child, FolderDrop::Root));
+        assert!(!reopened.drop_folder_row(&child, FolderDrop::Root));
+        assert_eq!(reopened.folder_rows, before);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn document_drops_link_folders_once_and_tag_documents_across_sqlite_reopen() {
+        use affine_store::directory::DocMode;
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        store.folder_rows.clear();
+        let workspace = store.active_workspace().id.clone();
+        let dir = std::env::temp_dir().join(format!("affine-doc-drops-{}", std::process::id()));
+        let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", &workspace)
+            .await
+            .unwrap();
+        let session = Arc::new(Mutex::new(
+            sqlite
+                .load_workspace_session("user", 42, HostKind::Native, "", "", 1_000)
+                .await
+                .unwrap(),
+        ));
+        store.bind_writer(SessionWriter::new(
+            workspace,
+            session.clone(),
+            Default::default(),
+            1_010,
+        ));
+        let folder = store.create_folder("Folder", None);
+        let other = store.create_folder("Other", None);
+        let [doc, linked] =
+            ["Dropped", "Linked"].map(|title| store.create_doc(title, DocMode::Page, None, 1_011));
+        assert!(store.create_tag("Review"));
+        assert!(store.create_tag("Later"));
+        let tag = |store: &DesktopDocStore, name: &str| {
+            store
+                .views()
+                .tags
+                .iter()
+                .find(|tag| tag.definition.name == name)
+                .unwrap()
+                .definition
+                .id
+                .clone()
+        };
+        let (review, later) = (tag(&store, "Review"), tag(&store, "Later"));
+        store.move_doc_to_folder(&linked, Some(&other));
+        let link = store
+            .folder_rows
+            .iter()
+            .find(|row| row.data == linked)
+            .unwrap()
+            .id
+            .clone();
+
+        // A second drop of the same document keeps one link and one tag.
+        for _ in 0..2 {
+            assert!(store.drop_folder_row(DropSource::Doc(&doc), FolderDrop::Inside(&folder)));
+            assert!(store.drop_folder_row(DropSource::Doc(&doc), FolderDrop::Tag(&review)));
+        }
+        // A link of the organization tree tags the document that it links.
+        assert!(store.drop_folder_row(&link, FolderDrop::Tag(&later)));
+        for (source, drop) in [
+            (DropSource::Doc(&doc), FolderDrop::Tag("missing")),
+            (DropSource::Doc(&doc), FolderDrop::Root),
+            (DropSource::Doc("missing"), FolderDrop::Inside(&folder)),
+            (DropSource::Row(&folder), FolderDrop::Tag(&review)),
+        ] {
+            assert!(
+                !store.can_drop_folder_row(source, drop),
+                "{source:?} {drop:?}"
+            );
+        }
+
+        store.unbind_writer();
+        let mut session = Arc::into_inner(session).unwrap().into_inner().unwrap();
+        assert!(
+            sqlite
+                .flush_session_mutations(&mut session, None, 1_020)
+                .await
+                .unwrap()
+                > 0
+        );
+        let file = sqlite.storage().path().to_owned();
+        sqlite.close().await;
+
+        let (mut reopened, _) = crate::sqlite_loader::open_sqlite_workspace(file).unwrap();
+        let links: Vec<_> = reopened
+            .folder_rows
+            .iter()
+            .filter(|row| row.folder_type == "doc" && row.data == doc)
+            .collect();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].parent_id.as_deref(), Some(folder.as_str()));
+        assert_eq!(
+            reopened.get_doc(&doc).unwrap().meta.tags,
+            std::slice::from_ref(&review)
+        );
+        assert_eq!(reopened.get_doc(&linked).unwrap().meta.tags, [later]);
+        let before = reopened.folder_rows.clone();
+        assert!(
+            !reopened.can_drop_folder_row(DropSource::Doc(&linked), FolderDrop::Inside(&folder))
+        );
+        assert!(!reopened.drop_folder_row(DropSource::Doc(&linked), FolderDrop::Inside(&folder)));
+        assert!(!reopened.drop_folder_row(DropSource::Doc(&linked), FolderDrop::Tag(&review)));
+        assert_eq!(reopened.folder_rows, before);
+        assert!(
+            reopened
+                .get_doc(&linked)
+                .unwrap()
+                .meta
+                .tags
+                .iter()
+                .all(|t| t != &review)
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A showcase store without folder rows whose writer is a session of a new SQLite
+    /// workspace in a temporary directory.
+    async fn sqlite_store(
+        name: &str,
+    ) -> (
+        DesktopDocStore,
+        SqliteWorkspaceStore,
+        Arc<Mutex<affine_client::WorkspaceSession>>,
+        std::path::PathBuf,
+    ) {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        store.folder_rows.clear();
+        let workspace = store.active_workspace().id.clone();
+        let dir = std::env::temp_dir().join(format!("affine-{name}-{}", std::process::id()));
+        let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", &workspace)
+            .await
+            .unwrap();
+        let session = Arc::new(Mutex::new(
+            sqlite
+                .load_workspace_session("user", 42, HostKind::Native, "", "", 1_000)
+                .await
+                .unwrap(),
+        ));
+        store.bind_writer(SessionWriter::new(
+            workspace,
+            session.clone(),
+            Default::default(),
+            1_010,
+        ));
+        (store, sqlite, session, dir)
+    }
+
+    /// Flush the session of `store` to `sqlite` and open the database again, read-only.
+    async fn reopen(
+        mut store: DesktopDocStore,
+        sqlite: SqliteWorkspaceStore,
+        session: Arc<Mutex<affine_client::WorkspaceSession>>,
+    ) -> DesktopDocStore {
+        store.unbind_writer();
+        let mut session = Arc::into_inner(session).unwrap().into_inner().unwrap();
+        sqlite
+            .flush_session_mutations(&mut session, None, 1_100)
+            .await
+            .unwrap();
+        let file = sqlite.storage().path().to_owned();
+        sqlite.close().await;
+        crate::sqlite_loader::open_sqlite_workspace(file).unwrap().0
+    }
+
+    #[tokio::test]
+    async fn folder_delete_keeps_rows_of_unknown_types_across_sqlite_reopen() {
+        let (mut store, sqlite, session, dir) = sqlite_store("organize-unknown").await;
+        assert!(store.create_collection("Collection"));
+        let collection = store.collections[0].id.clone();
+        let folder = store.create_folder("Folder", None);
+        let child = store.create_folder("Child", Some(folder.clone()));
+        assert!(store.toggle_folder_link(&child, LinkKind::Collection, &collection));
+        let unknown = FolderRow {
+            id: "unknown".into(),
+            parent_id: Some(folder.clone()),
+            data: "doc-arch".into(),
+            folder_type: "link".into(),
+            index: "a5".into(),
+        };
+        let now = store.writer_now();
+        store
+            .with_session(now, |session| session.upsert_folder_row(&unknown, now))
+            .unwrap()
+            .unwrap();
+        store.folder_rows.push(unknown.clone());
+        store.folders_changed();
+
+        let mut removed = store.delete_folder_subtree(&folder);
+        removed.sort();
+        let mut known: Vec<String> = store
+            .folder_rows
+            .iter()
+            .filter(|row| row.id != "unknown")
+            .map(|row| row.id.clone())
+            .collect();
+        known.sort();
+        assert!(known.is_empty(), "{known:?}");
+        assert_eq!(removed.len(), 3, "{removed:?}");
+        assert_eq!(store.folder_rows, std::slice::from_ref(&unknown));
+
+        let reopened = reopen(store, sqlite, session).await;
+        assert_eq!(reopened.folder_rows, [unknown]);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn saved_filters_create_one_pinned_collection_after_a_failed_write() {
+        use affine_store::{directory::DocMode, workspace_db::CollectionFilter};
+
+        let (mut store, sqlite, session, dir) = sqlite_store("organize-save-filters").await;
+        let board = store.create_doc("Board", DocMode::Edgeless, None, 1_011);
+        store.create_doc("Page", DocMode::Page, None, 1_012);
+        let filters = vec![CollectionFilter {
+            kind: "system".into(),
+            key: "docPrimaryMode".into(),
+            method: "is".into(),
+            value: Some("edgeless".into()),
+        }];
+        let before = store.collections.len();
+        // A read-only workspace and a blank name write nothing.
+        let workspace = store.active_workspace().id.clone();
+        store.set_workspace_frozen(Some(workspace));
+        assert_eq!(
+            store.save_filters_as_collection("Boards", filters.clone()),
+            None
+        );
+        store.set_workspace_frozen(None);
+        assert_eq!(
+            store.save_filters_as_collection("  ", filters.clone()),
+            None
+        );
+        assert_eq!(store.collections.len(), before);
+        assert!(store.pinned_collection_ids_from_db().is_empty());
+
+        let id = store
+            .save_filters_as_collection(" Boards ", filters.clone())
+            .unwrap();
+        assert!(store.collection_doc_ids(&id).contains(&board));
+
+        let reopened = reopen(store, sqlite, session).await;
+        assert_eq!(reopened.collections.len(), before + 1);
+        let record = reopened.collection_record(&id).unwrap();
+        assert_eq!(
+            (record.name.as_str(), record.filters.as_slice()),
+            ("Boards", filters.as_slice())
+        );
+        assert_eq!(
+            reopened.pinned_collection_ids_from_db(),
+            std::slice::from_ref(&id)
+        );
+        assert_eq!(*reopened.collection_doc_ids(&id), [board]);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
