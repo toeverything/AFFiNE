@@ -58,8 +58,12 @@ export function getLocaleDecimalSeparator(locale?: string) {
 export function parseNumber(value: string, decimalSeparator?: string): number {
   decimalSeparator = decimalSeparator ?? getLocaleDecimalSeparator();
 
-  // Dots are grouping separators when the locale uses a different decimal mark.
-  if (decimalSeparator !== '.') {
+  // Dots are grouping separators when the locale decimal mark is present or dots repeat.
+  if (
+    decimalSeparator !== '.' &&
+    (value.includes(decimalSeparator) ||
+      value.indexOf('.') !== value.lastIndexOf('.'))
+  ) {
     value = value.replace(/\./g, '');
   }
 

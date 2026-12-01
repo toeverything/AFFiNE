@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { numberPropertyModelConfig } from '../property-presets/number/define.js';
 import { parseNumber } from '../property-presets/number/utils/formatter.js';
 
 describe('localized number input', () => {
@@ -17,7 +18,31 @@ describe('localized number input', () => {
     ['123,45', ',', 123.45],
     ['123.45', '.', 123.45],
     ['1 234,56', ',', 1234.56],
+    ['1.5', ',', 1.5],
+    ['1.234.567', ',', 1234567],
   ])('keeps existing input conventions for %s', (input, decimal, expected) => {
     expect(parseNumber(input, decimal)).toBe(expected);
+  });
+
+  it('round-trips rawValue strings under a decimal-comma locale', () => {
+    const spy = vi.spyOn(navigator, 'language', 'get').mockReturnValue('de-DE');
+    try {
+      const base = {
+        data: { decimal: 0, format: 'number' as const },
+        dataSource: undefined as never,
+      };
+      const str = numberPropertyModelConfig.config.rawValue.toString({
+        ...base,
+        value: 1.5,
+      });
+      expect(
+        numberPropertyModelConfig.config.rawValue.fromString({
+          ...base,
+          value: str,
+        }).value
+      ).toBe(1.5);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
