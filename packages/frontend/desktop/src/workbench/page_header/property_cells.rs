@@ -1,0 +1,463 @@
+//! Value cells, inline editors, checkboxes, radio pills, and tag chips for `WorkspacePropertiesTable`.
+
+use std::rc::Rc;
+
+use affine_store::{directory::DocMode, workspace_db::WorkspaceDbTableName};
+use serde_json::json;
+use ui::{
+    AnyElement, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
+};
+use ui_tokens::icons;
+
+use super::{
+    PageHeaderOverlayKind,
+    properties_table::{CELL_PADDING, ROW_HEIGHT, TOGGLE_CLOSED, Table},
+    property_rows::{PropertyRow, RowValue},
+};
+use crate::{
+    DesktopFlexExt,
+    doc_store::{DesktopDocStore, PageWidth},
+    theme_color, theme_shadow, theme_tokens_for,
+};
+
+const TAG_HEIGHT: f32 = 22.0;
+const TAG_MAX_WIDTH: f32 = 128.0;
+const TAG_REMOVE_SIZE: f32 = 24.0;
+
+pub(super) type Edit = Rc<dyn Fn(&mut DesktopDocStore, &str) -> bool>;
+
+impl<'a, 'b> Table<'a, 'b> {
+    pub(super) fn value(&self, row: &PropertyRow) -> AnyElement {
+        let editable = !self.target.readonly;
+        // As `DesktopTagsInlineEditor`, the whole value of an editable Tags row opens the picker.
+        let cell = if editable && row.value == RowValue::Tags {
+            self.target
+                .picker_trigger(
+                    self.target
+                        .keyed_element_id("page_header.prop_value", row.id.clone()),
+                    self.target.snapshot_prop_value(&row.id),
+                    PageHeaderOverlayKind::Tag,
+                    self.cx,
+                )
+                .flex_shrink(1.0)
+                .cursor_default()
+        } else {
+            div()
+                .id(self
+                    .target
+                    .keyed_element_id("page_header.prop_value", row.id.clone()))
+                .snapshot(
+                    self.target.snapshot_prop_value(&row.id),
+                    Some("desktop.workbench"),
+                )
+        };
+        let cell = cell
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.0))
+            .min_h(px(ROW_HEIGHT))
+            .p(px(CELL_PADDING))
+            .rounded(px(4.0));
+        let hover = self.target.palette.hover_overlay;
+        let hoverable = |cell: Stateful<Div>| cell.hover(move |style| style.bg(hover));
+        match &row.value {
+            RowValue::Tags => {
+                // The picker trigger of an editable row has the hover style already.
+                let cell = if editable { cell } else { hoverable(cell) };
+                cell.flex_wrap().children(self.tags()).into_any_element()
+            }
+            RowValue::Text(text) => hoverable(cell)
+                .child(self.text_or_empty(text))
+                .into_any_element(),
+            RowValue::Custom(text) => {
+                let cell = hoverable(cell).child(self.text_or_empty(text));
+                if editable {
+                    self.open_sidebar_on_click(cell).into_any_element()
+                } else {
+                    cell.into_any_element()
+                }
+            }
+            RowValue::Journal(date) => {
+                let cell = hoverable(cell)
+                    .child(self.checkbox(date.is_some()))
+                    .children(date.clone());
+                if editable {
+                    let next = date.is_none().then(|| self.shell.state.today_date.clone());
+                    let edit: Edit = Rc::new(move |store, doc| {
+                        set_doc_journal_date(store, doc, next.as_deref())
+                    });
+                    self.edit_on_click(cell, edit).into_any_element()
+                } else {
+                    cell.into_any_element()
+                }
+            }
+            RowValue::Template(checked) => {
+                let next = !checked;
+                let cell = hoverable(cell).child(self.checkbox(*checked));
+                let edit: Edit = Rc::new(move |store, doc| store.set_doc_is_template(doc, next));
+                if editable {
+                    self.edit_on_click(cell, edit).into_any_element()
+                } else {
+                    cell.into_any_element()
+                }
+            }
+            RowValue::Checkbox(checked) => {
+                let (next, id) = ((!checked).to_string(), row.id.to_string());
+                let cell = hoverable(cell).child(self.checkbox(*checked));
+                let edit: Edit =
+                    Rc::new(move |store, doc| store.set_custom_property_value(doc, &id, &next));
+                if editable {
+                    self.edit_on_click(cell, edit).into_any_element()
+                } else {
+                    cell.into_any_element()
+                }
+            }
+            RowValue::DocMode => {
+                let current = self
+                    .shell
+                    .state
+                    .store
+                    .get_doc(&self.target.doc_id)
+                    .map(|entry| entry.meta.default_mode);
+                let option = |part, label, mode| {
+                    let edit: Edit =
+                        Rc::new(move |store, doc| store.set_doc_default_mode(doc, mode));
+                    (part, label, current == Some(mode), edit)
+                };
+                cell.p(px(3.0))
+                    .px(px(CELL_PADDING))
+                    .child(self.radio_group([
+                        option("prop.doc_mode.page", self.copy.page, DocMode::Page),
+                        option(
+                            "prop.doc_mode.edgeless",
+                            self.copy.edgeless,
+                            DocMode::Edgeless,
+                        ),
+                    ]))
+                    .into_any_element()
+            }
+            RowValue::PageWidth => {
+                let full = self
+                    .shell
+                    .state
+                    .store
+                    .effective_page_full_width(&self.target.doc_id);
+                let option = |part, label, width| {
+                    let edit: Edit =
+                        Rc::new(move |store, doc| store.set_doc_page_width(doc, width));
+                    (part, label, full == (width == PageWidth::Full), edit)
+                };
+                cell.p(px(3.0))
+                    .px(px(CELL_PADDING))
+                    .child(self.radio_group([
+                        option(
+                            "prop.width.standard",
+                            self.copy.standard_width,
+                            PageWidth::Standard,
+                        ),
+                        option("prop.width.full", self.copy.full_width, PageWidth::Full),
+                    ]))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn text_or_empty(&self, text: &SharedString) -> Div {
+        let value = div().flex_1().min_w_0();
+        if text.is_empty() {
+            value.text_color(self.text_tertiary).child(self.copy.empty)
+        } else {
+            value.child(text.clone())
+        }
+    }
+
+    fn checkbox(&self, checked: bool) -> impl IntoElement + use<> {
+        let (icon, color) = if checked {
+            (icons::CHECKBOX_CHECKED_SOLID, self.target.palette.accent)
+        } else {
+            (icons::CHECKBOX_UNCHECKED, self.icon_primary)
+        };
+        svg()
+            .data(icon.svg.as_bytes())
+            .size(px(22.0))
+            .flex_shrink(0.0)
+            .text_color(color)
+    }
+
+    /// `PropertyRadioGroup`: 20 px options in a 194 px track.
+    fn radio_group(&self, options: [(&'static str, &'static str, bool, Edit); 2]) -> Div {
+        let mode = self.shell.state.theme;
+        let tokens = theme_tokens_for(mode);
+        let color = |name| theme_color(tokens, name, tokens.text_primary);
+        let active = color("--affine-v2-switch-buttonBackground-active");
+        let hover = color("--affine-v2-switch-buttonBackground-hover");
+        let text = color("--affine-v2-switch-fontColor-tertiary");
+        let text_selected = color("--affine-v2-switch-fontColor-primary");
+        let mut track = div()
+            .flex()
+            .w(px(194.0))
+            .h(px(24.0))
+            .px(px(2.0))
+            .gap(px(4.0))
+            .rounded(px(8.0))
+            .bg(color("--affine-v2-switch-switchBackground-background"));
+        track.style().max_size.width = Some(ui::relative(1.0).into());
+        for (part, label, selected, edit) in options {
+            let editable = !self.target.readonly && !selected;
+            let group: SharedString = if self.target.pane_idx == 0 {
+                SharedString::new_static(part)
+            } else {
+                format!("{part}.{}", self.target.pane_idx).into()
+            };
+            let pill = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h(px(20.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .whitespace_nowrap()
+                .text_color(if selected { text_selected } else { text })
+                .when(selected, |pill| {
+                    pill.bg(active)
+                        .shadow(theme_shadow(mode, "--affine-button-shadow"))
+                })
+                .when(editable, |pill| {
+                    pill.group_hover(group.clone(), move |style| style.bg(hover))
+                })
+                .child(label);
+            let option = self
+                .part(part)
+                .snapshot_text(label)
+                .group(group)
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h(px(24.0))
+                .items_center()
+                .child(pill);
+            track = track.child(if editable {
+                self.edit_on_click(option, edit)
+            } else {
+                option
+            });
+        }
+        track
+    }
+
+    fn tags(&self) -> Vec<AnyElement> {
+        let store = &self.shell.state.store;
+        let Some(entry) = store.get_doc(&self.target.doc_id) else {
+            return Vec::new();
+        };
+        let mut tags: Vec<AnyElement> = entry
+            .meta
+            .tags
+            .iter()
+            .map(|tag| self.tag(tag).into_any_element())
+            .collect();
+        if !self.target.readonly {
+            let hover = self.target.palette.hover_overlay;
+            // The click goes on to the value cell, which opens the picker.
+            tags.push(
+                self.part("add_tag")
+                    .snapshot_text(self.copy.add_tag_pill)
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .h(px(24.0))
+                    // The 24 px target keeps the 22 px line of the tags.
+                    .my(px(-1.0))
+                    .px(px(6.0))
+                    .rounded(px(4.0))
+                    .text_color(self.text_tertiary)
+                    .child(self.copy.add_tag_pill)
+                    .into_any_element(),
+            );
+        } else if tags.is_empty() {
+            let empty = SharedString::new_static("");
+            tags.push(self.text_or_empty(&empty).into_any_element());
+        }
+        tags
+    }
+
+    fn tag(&self, tag: &str) -> Stateful<Div> {
+        let palette = self.target.palette;
+        let store = &self.shell.state.store;
+        let views = store.views();
+        let color = views
+            .tag(tag)
+            .map(|tag| tag.color(theme_tokens_for(self.shell.state.theme)))
+            .or_else(|| store.tag_colors.get(tag).copied())
+            .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB);
+        let label: SharedString = views.tag_label(tag).to_owned().into();
+        let mut pill = div()
+            .id(self
+                .target
+                .keyed_element_id("page_header.tag", tag.to_owned()))
+            .snapshot(self.target.snapshot_tag(tag), Some("desktop.workbench"))
+            .snapshot_text(label.clone())
+            .flex()
+            .flex_shrink(0.0)
+            .items_center()
+            .gap(px(4.0))
+            .h(px(TAG_HEIGHT))
+            .pl(px(8.0))
+            .pr(px(if self.target.readonly { 8.0 } else { 0.0 }))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(palette.border)
+            .bg(palette.bg_canvas)
+            .child(
+                div()
+                    .size(px(8.0))
+                    .flex_shrink(0.0)
+                    .rounded(px(4.0))
+                    .bg(ui::rgb(color)),
+            )
+            .child(div().min_w_0().truncate().child(label));
+        let remove_width = if self.target.readonly {
+            0.0
+        } else {
+            TAG_REMOVE_SIZE
+        };
+        pill.style().max_size.width = Some(px(TAG_MAX_WIDTH + remove_width).into());
+        if self.target.readonly {
+            return pill;
+        }
+        let target = self.target.clone();
+        let removed = tag.to_owned();
+        pill.child(
+            div()
+                .id(self
+                    .target
+                    .keyed_element_id("page_header.tag_remove", tag.to_owned()))
+                .snapshot(
+                    self.target.snapshot_tag_remove(tag),
+                    Some("desktop.workbench"),
+                )
+                .size(px(TAG_REMOVE_SIZE))
+                .flex_shrink(0.0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(12.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(palette.hover_color))
+                .child(
+                    svg()
+                        .data(icons::CLOSE.svg.as_bytes())
+                        .size(px(12.0))
+                        .text_color(self.icon_primary),
+                )
+                .on_click(self.cx.listener(move |this, _, _, cx| {
+                    // The value cell around the tag opens the picker on a click.
+                    cx.stop_propagation();
+                    if !this.is_pane_readonly(target.pane_id, target.tab_id, &target.doc_id)
+                        && this.toggle_doc_tag(&target.doc_id, &removed)
+                    {
+                        this.flush_persistence();
+                        cx.notify();
+                    }
+                })),
+        )
+    }
+}
+
+pub(super) fn toggle_icon(open: bool, color: Hsla) -> impl IntoElement {
+    svg()
+        .data(if open {
+            icons::TOGGLE_DOWN.svg.as_bytes()
+        } else {
+            TOGGLE_CLOSED.as_bytes()
+        })
+        .size(px(20.0))
+        .flex_shrink(0.0)
+        .text_color(color)
+}
+
+pub(super) fn row_icon(icon: icons::IconDef, color: Hsla) -> impl IntoElement {
+    svg()
+        .data(icon.svg.as_bytes())
+        .size(px(16.0))
+        .flex_shrink(0.0)
+        .text_color(color)
+}
+
+fn set_doc_journal_date(store: &mut DesktopDocStore, doc_id: &str, date: Option<&str>) -> bool {
+    let Some(entry) = store.get_doc(doc_id) else {
+        return false;
+    };
+    if store.is_readonly_sqlite()
+        || entry.meta.trashed
+        || entry.meta.journal_date.as_deref() == date
+    {
+        return false;
+    }
+    let default_mode = entry.meta.default_mode;
+    let now = store.writer_now();
+    let session_sync = store.with_session(now, |session| {
+        session.set_doc_journal_date(doc_id, date, now)?;
+        Ok(session
+            .directory()
+            .lock_directory()
+            .db()
+            .db_table(WorkspaceDbTableName::DocProperties)
+            .and_then(|table| table.encode_update_v1().ok()))
+    });
+    match session_sync {
+        Some(Ok(Some(bytes))) => {
+            let _ = store
+                .directory
+                .db_mut()
+                .load_db_table(WorkspaceDbTableName::DocProperties, &bytes);
+        }
+        Some(Ok(None)) => {}
+        Some(Err(_)) => return false,
+        None => {
+            let value = date.map(|d| json!(d));
+            let db = store.directory.db_mut();
+            match db.patch_db_row_fields(
+                WorkspaceDbTableName::DocProperties,
+                doc_id,
+                &[("journal", value.clone())],
+            ) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    if let Some(value) = value {
+                        let has_row = db
+                            .has_db_row_entry(WorkspaceDbTableName::DocProperties, doc_id)
+                            .unwrap_or(false);
+                        if !has_row
+                            && db
+                                .upsert_db_row(
+                                    WorkspaceDbTableName::DocProperties,
+                                    &json!({
+                                        "id": doc_id,
+                                        "primaryMode": default_mode.as_str(),
+                                        "journal": value,
+                                    }),
+                                )
+                                .is_err()
+                        {
+                            return false;
+                        }
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+    if let Some(entry) = store.docs.get_mut(doc_id) {
+        entry.meta.journal_date = date.map(str::to_owned);
+    }
+    store.touch_meta();
+    true
+}

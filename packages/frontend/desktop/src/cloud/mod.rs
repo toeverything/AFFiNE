@@ -1,0 +1,500 @@
+//! Desktop account, workspace, and collaboration state.
+
+mod account_ops;
+mod billing_ops;
+pub(crate) mod chrome;
+pub mod collab;
+pub(crate) mod comments;
+pub use comments::CommentContent;
+mod controller;
+mod deployment;
+mod enable_cloud_ops;
+mod history_ops;
+pub(crate) mod input;
+mod invite_ops;
+mod leave_ops;
+mod license_ops;
+#[cfg(not(target_family = "wasm"))]
+mod loopback;
+mod members_ops;
+mod migration;
+pub(crate) mod notifications;
+pub mod public_reader;
+mod replica_clock;
+mod settings_ops;
+mod share_ops;
+mod shell;
+mod sign_in_style;
+mod sign_in_view;
+#[cfg(not(target_family = "wasm"))]
+mod vault;
+pub(crate) mod view;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+pub mod web_replica;
+mod workspace_names;
+mod workspace_settings_ops;
+
+pub use account_ops::AccountSecurityState;
+pub(crate) use account_ops::DeferredAccountAction;
+pub(crate) use billing_ops::{BillingEntry, BillingKey, BillingTarget, next_billing_view};
+pub use billing_ops::{BillingState, INVOICE_PAGE_SIZE};
+pub use collab::{
+    CatalogPorts, DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
+    HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
+    MembersPanelState, SharePublishState, StreamPorts,
+};
+pub use controller::{DesktopCloud, DesktopCloudHost, DesktopSignInAction};
+pub use deployment::DesktopReleaseChannel;
+pub(crate) use license_ops::{LicenseOp, LicenseOutcome};
+#[cfg(not(target_family = "wasm"))]
+pub use loopback::{DesktopOAuthCallback, DesktopOAuthListener};
+pub use migration::{DesktopMigration, DesktopMigrationHost};
+pub use public_reader::{
+    PUBLIC_SECTION_PAGE_SIZE, PublicDocView, PublicParagraph, PublicReaderState, PublicReaderView,
+};
+pub use settings_ops::{
+    AccountSettingsState, CloudSettingsState, DeleteAccountError, NotificationMail,
+    NotificationSettingsState, SettingsError, WorkspaceSettingsState,
+};
+pub use sign_in_style::ExternalUrlObserver;
+#[cfg(not(target_family = "wasm"))]
+pub use vault::{DesktopCredentialCipher, DesktopFileCredentialVault, DesktopInstanceLock};
+pub use workspace_names::WorkspaceNameStore;
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+
+use affine_client::{
+    WorkspaceSession, WorkspaceSyncStatus,
+    auth::{AccountAccess, SignInStep, SignOutChoice},
+    enable_cloud::EnableCloudPhase,
+    remote::{
+        AccountPort, AccountProfile, CatalogPort, LoginMethod, RemoteError, RemoteWorkspace,
+        ServerProbePort, SessionPort, UserSettingsPort, WorkspaceSettingsPort,
+    },
+    server::ServerEntry,
+    space_sync::Collaborator,
+};
+pub use affine_store::{AccountScope, CanonicalOrigin};
+#[cfg(target_arch = "wasm32")]
+pub use affine_store::{
+    DocAddress, IdConverter, PeerSyncEvent, PeerSyncState, SpaceKind, blob::BlobSource,
+};
+use sha2::{Digest, Sha256};
+
+use crate::{DesktopDocStore, DesktopWorkspace, WorkspaceKind};
+
+/// Services supplied by the composition root. These ports carry domain types.
+pub trait DesktopCloudServices:
+    SessionPort + CatalogPort + ServerProbePort + UserSettingsPort + AccountPort + WorkspaceSettingsPort
+{
+}
+impl<T> DesktopCloudServices for T where
+    T: SessionPort
+        + CatalogPort
+        + ServerProbePort
+        + UserSettingsPort
+        + AccountPort
+        + WorkspaceSettingsPort
+{
+}
+
+/// Platform delivery for a flow that the shell already opened.
+pub enum DesktopAuthCallback {
+    OAuth { code: String, state: String },
+    MagicLink { email: String, code: String },
+    Captcha(affine_client::remote::CaptchaProof),
+}
+
+#[derive(Clone, Default)]
+pub struct DesktopCloudAccount {
+    pub profile: Option<AccountProfile>,
+    pub workspaces: Vec<RemoteWorkspace>,
+}
+
+#[derive(Default)]
+pub struct DesktopCloudState {
+    pub(crate) notifications: notifications::Inbox,
+    pub(crate) comments: comments::Comments,
+    pub(crate) workspace_names: workspace_names::WorkspaceNameCache,
+    pub(crate) workspace_error: Option<String>,
+    pub(super) retry_web_catalog: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) web_storage_failed: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) web_sign_out_fence: Option<String>,
+    pub(super) web_closed_workspaces: Vec<(AccountScope, String)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) projected: replica_clock::ProjectedRevisions,
+    pub(super) unbound_web_copies: std::collections::BTreeSet<String>,
+    pub(crate) pending_errors: VecDeque<(AccountScope, Option<String>, RemoteError)>,
+    pub(crate) native: bool,
+    pub(crate) servers: Vec<ServerEntry>,
+    pub(crate) accounts: BTreeMap<AccountScope, DesktopCloudAccount>,
+    pub(crate) account_security: BTreeMap<AccountScope, AccountSecurityState>,
+    pub(crate) settings: CloudSettingsState,
+    pub(crate) billing: BillingState,
+    /// The composition root gave the cloud a billing port.
+    pub(crate) has_billing_port: bool,
+    /// The composition root gave the cloud a license port.
+    pub(crate) has_license_port: bool,
+    pub(crate) session_ids: BTreeMap<AccountScope, String>,
+    pub(crate) access: BTreeMap<AccountScope, AccountAccess>,
+    pub(crate) auth_generations: BTreeMap<AccountScope, u64>,
+    /// The sign-in of each account, the same across refreshes (`AuthCoordinator::session_epoch`).
+    pub(crate) session_epochs: BTreeMap<AccountScope, u64>,
+    pub(crate) workspace_access: BTreeMap<(AccountScope, String), AccountAccess>,
+    pub(crate) write_fenced_workspaces: std::collections::BTreeSet<(AccountScope, String)>,
+    pub(crate) active_scope: Option<AccountScope>,
+    pub(crate) mounted_keys: BTreeMap<(AccountScope, String), String>,
+    pub(crate) binding: Option<CloudBinding>,
+    pub(crate) dialog: Option<CloudDialog>,
+    pub(crate) dialog_revision: u64,
+    pub(crate) move_request: Option<CloudMoveRequest>,
+    pub(crate) busy: bool,
+    /// The runtime runs only a background read, which no user action waits for: the account
+    /// settings facts, the billing of a settings page, or the capabilities of a server.
+    pub(crate) background_read: bool,
+    /// The one account action that waits for a background read to give the runtime back: a
+    /// sign-out of this device or a sign-out of another device.
+    pub(crate) deferred_sign_out: Option<(AccountScope, DeferredAccountAction)>,
+    pub(super) sign_in_pending: bool,
+    /// The timer that asks again for a sign-out that waits for sync. A new timer replaces it.
+    sign_out_retry_task: Option<ui::Task<()>>,
+    /// The timer that drives the next step of the workspace move. A new timer replaces it.
+    enable_cloud_retry_task: Option<ui::Task<()>>,
+    pub(super) cancel_provider_probe: Option<Box<dyn FnOnce()>>,
+    pub(crate) error: Option<String>,
+    pub(crate) wake_sign_in_for_cloud: bool,
+    pub(crate) migration_phase: Option<EnableCloudPhase>,
+    pub(crate) migration_cancel: bool,
+    pub(crate) migration_candidates: Vec<String>,
+}
+
+pub(crate) struct CloudBinding {
+    pub scope: AccountScope,
+    pub remote_id: String,
+    pub shell_id: String,
+    pub session: Arc<Mutex<WorkspaceSession>>,
+    pub editor_updates: crate::doc_store::PendingUpdates,
+    pub doc_id: Option<String>,
+    pub collaborators: Vec<Collaborator>,
+    #[cfg(target_arch = "wasm32")]
+    pub web_root_revision: Option<(u64, Vec<Option<u64>>)>,
+    #[cfg(target_arch = "wasm32")]
+    pub web_doc_revisions: BTreeMap<String, u64>,
+}
+
+/// An account-scoped replica supplied by the host. The shell and the host share the
+/// session and editor queue so the mounted editor uses the same writer as sync.
+pub struct DesktopCloudWorkspace {
+    pub session: Arc<Mutex<WorkspaceSession>>,
+    pub editor_updates: crate::doc_store::PendingUpdates,
+    pub bucket: crate::doc_store::WorkspaceBucket,
+}
+
+#[derive(Clone)]
+pub(crate) struct CloudMoveRequest {
+    pub scope: AccountScope,
+    pub local_id: String,
+    pub name: String,
+}
+
+pub(crate) enum CloudDialog {
+    SignIn {
+        origin: CanonicalOrigin,
+        required_scope: Option<AccountScope>,
+        step: SignInStep,
+        methods: Vec<LoginMethod>,
+        email: String,
+        oauth_error: bool,
+        server_draft: Option<String>,
+    },
+    AddServer,
+    SignOut {
+        scope: AccountScope,
+        pending_count: usize,
+        choice: Option<SignOutChoice>,
+    },
+    EnableCloud,
+}
+
+/// The workspace ID that a shell gives the workspace `id` of account `scope`. Two accounts
+/// never get the same one. A host uses it to find the replica that a shell shows.
+pub fn cloud_shell_workspace_id(scope: &AccountScope, id: &str) -> String {
+    let mut hash = Sha256::new();
+    for value in [scope.origin.as_str(), &scope.user_id, id] {
+        hash.update(value.len().to_le_bytes());
+        hash.update(value);
+    }
+    format!("cloud-{:x}", hash.finalize())
+}
+
+impl DesktopCloudState {
+    fn register_workspace(
+        &mut self,
+        store: &mut DesktopDocStore,
+        scope: &AccountScope,
+        id: &str,
+        name: String,
+    ) -> (usize, String) {
+        // A shell key also scopes parked tabs and editor caches.
+        let shell_id = cloud_shell_workspace_id(scope, id);
+        let resolved_name = self
+            .workspace_names
+            .get(scope, id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| workspace_names::normalize_workspace_name(&name, id));
+        let index = if let Some(index) = store
+            .workspaces
+            .iter()
+            .position(|entry| entry.id == shell_id)
+        {
+            if workspace_names::is_placeholder_workspace_name(&store.workspaces[index].name, id)
+                && !workspace_names::is_placeholder_workspace_name(&resolved_name, id)
+            {
+                store.workspaces[index].name = resolved_name;
+            }
+            index
+        } else {
+            let index = store.workspaces.len();
+            store.workspaces.push(DesktopWorkspace {
+                id: shell_id.clone(),
+                name: resolved_name,
+                kind: WorkspaceKind::Cloud,
+            });
+            index
+        };
+        self.mounted_keys
+            .insert((scope.clone(), id.to_owned()), shell_id.clone());
+        (index, shell_id)
+    }
+
+    pub fn access(&self, scope: &AccountScope) -> AccountAccess {
+        self.access
+            .get(scope)
+            .copied()
+            .unwrap_or(AccountAccess::SignedOut)
+    }
+
+    pub(crate) fn active_access(&self, shell_id: &str) -> Option<AccountAccess> {
+        let binding = self
+            .binding
+            .as_ref()
+            .filter(|binding| binding.shell_id == shell_id)?;
+        let account = self.access(&binding.scope);
+        let sealed = self
+            .workspace_access
+            .get(&(binding.scope.clone(), binding.remote_id.clone()))
+            == Some(&AccountAccess::Sealed);
+        Some(if sealed {
+            AccountAccess::Sealed
+        } else {
+            account
+        })
+    }
+
+    pub fn workspace_status(&self, shell_id: &str) -> Option<WorkspaceSyncStatus> {
+        self.binding
+            .as_ref()
+            .filter(|binding| binding.shell_id == shell_id)
+            .and_then(|binding| {
+                binding
+                    .session
+                    .try_lock()
+                    .ok()
+                    .map(|session| session.sync_status())
+            })
+    }
+
+    pub fn auth_generation(&self, scope: &AccountScope) -> Option<u64> {
+        self.auth_generations.get(scope).copied()
+    }
+
+    pub fn set_workspace_write_fenced(
+        &mut self,
+        scope: AccountScope,
+        workspace_id: String,
+        fenced: bool,
+    ) {
+        if fenced {
+            self.write_fenced_workspaces.insert((scope, workspace_id));
+        } else {
+            self.write_fenced_workspaces.remove(&(scope, workspace_id));
+        }
+    }
+
+    pub fn is_workspace_write_fenced(&self, scope: &AccountScope, workspace_id: &str) -> bool {
+        if self
+            .write_fenced_workspaces
+            .contains(&(scope.clone(), workspace_id.to_owned()))
+        {
+            return true;
+        }
+        if matches!(
+            self.access(scope),
+            AccountAccess::Sealed | AccountAccess::SignedOut
+        ) {
+            return true;
+        }
+        self.workspace_access
+            .get(&(scope.clone(), workspace_id.to_owned()))
+            == Some(&AccountAccess::Sealed)
+    }
+
+    pub(crate) fn active_cloud_binding(&self, active_shell_id: &str) -> Option<&CloudBinding> {
+        self.binding
+            .as_ref()
+            .filter(|binding| binding.shell_id == active_shell_id)
+    }
+}
+
+impl crate::DesktopShellView {
+    pub(crate) fn sync_discussion_views(&mut self, cx: &mut ui::Context<Self>) {
+        self.sync_history_recovery_context();
+        self.sync_notification_inbox(cx);
+        self.sync_cloud_workspace_names(cx);
+        self.sync_comments_context(cx);
+    }
+}
+
+pub(crate) fn workbench_overlays(
+    shell: &crate::DesktopShellView,
+    viewport: (f32, f32),
+    (sidebar_width, tab_height): (f32, f32),
+    hide_popovers: bool,
+    palette: crate::DesktopPalette,
+    cx: &mut ui::Context<crate::DesktopShellView>,
+) -> Vec<ui::AnyElement> {
+    use ui::IntoElement as _;
+
+    let mut overlays = Vec::new();
+    if shell.cloud.dialog.is_some() {
+        overlays.push(view::modal(palette, cx).into_any_element());
+    } else if !hide_popovers {
+        overlays.extend(crate::views_extra::notifications::popup(
+            shell,
+            palette,
+            viewport,
+            sidebar_width,
+            tab_height + 36.0,
+            cx,
+        ));
+    }
+    overlays.extend(render_collab_overlays(shell, viewport, palette, cx));
+    overlays
+}
+
+pub(crate) fn has_collab_overlay(shell: &crate::DesktopShellView) -> bool {
+    shell.collab.invite.is_some()
+        || shell.collab.history.is_some()
+        || shell.public_reader.is_open()
+        || shell.cloud.notifications.visible
+}
+
+pub(crate) fn handle_collab_escape(
+    shell: &mut crate::DesktopShellView,
+    window: &mut ui::Window,
+    cx: &mut ui::Context<crate::DesktopShellView>,
+) -> bool {
+    let handled = if shell.collab.invite.is_some() {
+        shell.close_invite_modal(cx);
+        true
+    } else if shell.collab.history.is_some() {
+        if !shell.collab.history.as_ref().is_some_and(|h| h.restoring) {
+            shell.close_doc_history(cx);
+        }
+        true
+    } else if shell.public_reader.is_open() {
+        shell.close_public_doc(cx);
+        true
+    } else if shell.cloud.notifications.visible {
+        shell.cloud.notifications.visible = false;
+        cx.notify();
+        true
+    } else {
+        false
+    };
+    if handled {
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+    handled
+}
+
+pub(crate) fn render_collab_overlays(
+    shell: &crate::DesktopShellView,
+    size: (f32, f32),
+    palette: crate::DesktopPalette,
+    cx: &mut ui::Context<crate::DesktopShellView>,
+) -> Vec<ui::AnyElement> {
+    let mut layers = Vec::new();
+    if let Some(el) = crate::views_extra::render_history_modal(shell, size, palette, cx) {
+        layers.push(el);
+    }
+    if let Some(el) = crate::views_extra::render_invite_modal(shell, size, palette, cx) {
+        layers.push(el);
+    }
+    if let Some(el) = crate::views_extra::render_public_doc_reader(shell, palette, cx) {
+        layers.push(el);
+    }
+    layers
+}
+
+impl crate::DesktopShellView {
+    fn save_evacuated_workspace(&mut self) {
+        self.bind_evacuated_web_copy();
+        self.save_local_workspaces();
+    }
+
+    fn ensure_cloud_local_workspace_session(&mut self, create: bool) -> anyhow::Result<()> {
+        if create {
+            return self.seed_new_local_workspace();
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.bind_web_local_copy()?;
+        Ok(())
+    }
+}
+
+/// Match the email syntax in the original sign-in form.
+pub(super) fn valid_sign_in_email(email: &str) -> bool {
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return false;
+    };
+    let valid_local =
+        if let Some(quoted) = local.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            !quoted.is_empty() && !quoted.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+        } else {
+            local.split('.').all(|part| {
+                !part.is_empty()
+                    && !part.chars().any(|ch| {
+                        "<>()[]\\,;:@\"".contains(ch)
+                            || (ch != '\u{85}' && ch.is_whitespace())
+                            || ch == '\u{feff}'
+                    })
+            })
+        };
+    if let Some(address) = domain.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return valid_local
+            && address.split('.').count() == 4
+            && address.split('.').all(|part| {
+                (1..=3).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+            });
+    }
+    let Some((host, suffix)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    valid_local
+        && suffix.len() >= 2
+        && suffix.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}

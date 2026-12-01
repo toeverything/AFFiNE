@@ -1,0 +1,849 @@
+//! Bottom-of-page bi-directional links footer rendered via `PlaygroundView::set_page_footer_slot`.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hash::Hasher,
+    rc::Rc,
+};
+
+use affine_store::directory::DocMode;
+use playground::PageSlot;
+use ui::{
+    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+};
+
+use super::{DesktopShellView, search_input};
+use crate::{
+    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
+    doc_store::{DatabaseBacklink, DatabaseBacklinks},
+    i18n::page_header,
+};
+
+const COLLAPSED_HEIGHT: f32 = 46.0;
+const SECTION_HEADER_HEIGHT: f32 = 24.0;
+const LINK_ROW_HEIGHT: f32 = 28.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FooterLinkKind {
+    Doc,
+    Edgeless,
+    Journal,
+}
+
+impl FooterLinkKind {
+    fn from_meta(meta: &crate::doc_store::DesktopDocMeta) -> Self {
+        if meta.journal_date.is_some() {
+            Self::Journal
+        } else if meta.default_mode == DocMode::Edgeless {
+            Self::Edgeless
+        } else {
+            Self::Doc
+        }
+    }
+
+    fn icon_svg(self) -> &'static [u8] {
+        match self {
+            Self::Journal => JOURNAL_ICON_SVG,
+            Self::Edgeless => EDGELESS_ICON_SVG,
+            Self::Doc => DOC_ICON_SVG,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FooterLinkItem {
+    id: String,
+    title: String,
+    kind: FooterLinkKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FooterLinksKey {
+    workspace_idx: usize,
+    meta_rev: u64,
+    link_index_rev: u64,
+}
+
+struct CachedFooterEntry {
+    key: FooterLinksKey,
+    db_rows: Rc<[DatabaseBacklink]>,
+    backlinks: Rc<[FooterLinkItem]>,
+    outgoing: Rc<[FooterLinkItem]>,
+}
+
+#[derive(Default)]
+struct DocFooterCache {
+    db_cache: DatabaseBacklinks,
+    cached: Option<CachedFooterEntry>,
+    builds: u64,
+}
+
+/// Per-document backlink and outgoing-link cache retained across steady-state frames.
+#[derive(Default)]
+pub(crate) struct PageFooterCache {
+    workspace_id: String,
+    last_prune_rev: Option<(usize, u64)>,
+    docs: BTreeMap<String, DocFooterCache>,
+}
+
+impl PageFooterCache {
+    #[cfg(test)]
+    pub(crate) fn builds_for(&self, ws_id: &str, doc_id: &str) -> u64 {
+        if self.workspace_id != ws_id {
+            return 0;
+        }
+        self.docs.get(doc_id).map_or(0, |doc| doc.builds)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_doc_count(&self, ws_id: &str) -> usize {
+        if self.workspace_id != ws_id {
+            return 0;
+        }
+        self.docs.len()
+    }
+}
+
+fn show_localized_toast(
+    cx: &mut Context<DesktopShellView>,
+    pick: fn(&'static crate::i18n::PageHeaderStrings) -> &'static str,
+) {
+    let weak = cx.weak_entity();
+    cx.defer(move |app| {
+        let _ = weak.update(app, |shell, cx| {
+            let message = pick(page_header(&shell.state.display_language));
+            search_input::show_shell_toast(message, cx);
+        });
+    });
+}
+
+pub(crate) fn show_sync_reset_toast(cx: &mut Context<DesktopShellView>) {
+    show_localized_toast(cx, |s| s.sync_reset_toast);
+}
+
+pub(crate) fn show_workspace_move_complete(cx: &mut Context<DesktopShellView>) {
+    show_localized_toast(cx, |s| s.workspace_move_complete_toast);
+}
+
+impl DesktopShellView {
+    pub(crate) fn show_copied_link_toast(cx: &mut Context<Self>) {
+        show_localized_toast(cx, |s| s.copied_link_toast);
+    }
+
+    pub(crate) fn set_modal_focus(
+        &mut self,
+        modal: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_shell_focus(modal, window, cx);
+    }
+
+    pub(crate) fn prepare_page_footer_slot(
+        &self,
+        pane_idx: usize,
+        doc_id: &str,
+        palette: DesktopPalette,
+        cx: &Context<Self>,
+    ) -> (Option<PageSlot>, bool) {
+        slot(pane_idx, doc_id, self, palette, cx)
+    }
+}
+
+fn is_footer_expanded(expanded: &BTreeSet<(String, String)>, ws_id: &str, doc_id: &str) -> bool {
+    !expanded.is_empty()
+        && expanded
+            .iter()
+            .any(|(ws, doc)| ws == ws_id && doc == doc_id)
+}
+
+fn prune_cache(shell: &DesktopShellView, ws_id: &str) {
+    let store = &shell.state.store;
+    let rev = (store.active_workspace_idx, store.derived.meta_rev);
+    let mut cache = shell.page_footer_cache.borrow_mut();
+    if cache.workspace_id != ws_id {
+        cache.docs.clear();
+        cache.workspace_id = ws_id.to_owned();
+        cache.last_prune_rev = Some(rev);
+        return;
+    }
+    if cache.last_prune_rev != Some(rev) {
+        if !cache.docs.is_empty() {
+            cache.docs.retain(|id, _| store.get_doc(id).is_some());
+        }
+        cache.last_prune_rev = Some(rev);
+    }
+}
+
+fn footer_content_key(
+    pane_idx: usize,
+    ws_id: &str,
+    doc_id: &str,
+    expanded: bool,
+    display_language: &str,
+    links: Option<&(Rc<[FooterLinkItem]>, Rc<[FooterLinkItem]>)>,
+    dark: bool,
+) -> u64 {
+    let (backlink_items, outgoing_items) =
+        links.map_or((&[][..], &[][..]), |(bl, out)| (&**bl, &**out));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(
+        &(
+            pane_idx,
+            ws_id,
+            doc_id,
+            expanded,
+            display_language,
+            backlink_items,
+            outgoing_items,
+            dark,
+        ),
+        &mut hasher,
+    );
+    hasher.finish()
+}
+
+pub(crate) fn slot(
+    pane_idx: usize,
+    doc_id: &str,
+    shell: &DesktopShellView,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> (Option<PageSlot>, bool) {
+    if shell.state.store.get_doc(doc_id).is_none() {
+        return (None, true);
+    }
+    let ws_id = shell.state.store.active_workspace().id.as_str();
+    prune_cache(shell, ws_id);
+    let expanded = is_footer_expanded(&shell.page_footer_expanded, ws_id, doc_id);
+    let (links, settled) = if expanded {
+        let Some(entry) = shell.state.store.get_doc(doc_id) else {
+            return (None, true);
+        };
+        let (backlinks, outgoing, settled) =
+            resolve_links(shell, ws_id, doc_id, &entry.meta.outgoing_refs);
+        (Some((backlinks, outgoing)), settled)
+    } else {
+        (None, true)
+    };
+
+    let content_key = footer_content_key(
+        pane_idx,
+        ws_id,
+        doc_id,
+        expanded,
+        shell.state.display_language.as_str(),
+        links.as_ref(),
+        shell.state.theme == ui_tokens::ThemeMode::Dark,
+    );
+
+    let expected_height = match &links {
+        None => COLLAPSED_HEIGHT,
+        Some((backlinks, outgoing)) => {
+            let bl_rows = backlinks.len().max(1);
+            let out_rows = outgoing.len().max(1);
+            COLLAPSED_HEIGHT
+                + 16.0
+                + (SECTION_HEADER_HEIGHT * 2.0)
+                + ((bl_rows + out_rows) as f32 * LINK_ROW_HEIGHT)
+                + 12.0
+        }
+    };
+
+    let doc_id = doc_id.to_owned();
+    let shell = cx.weak_entity();
+    let slot = PageSlot::new(expected_height, content_key, move |_, app| {
+        let Some(entity) = shell.upgrade() else {
+            return div().into_any_element();
+        };
+        render_footer(
+            pane_idx,
+            &doc_id,
+            expanded,
+            links.as_ref().map(|(bl, out)| (&**bl, &**out)),
+            palette,
+            &entity,
+            app,
+        )
+    });
+    (Some(slot), settled)
+}
+
+fn resolve_links(
+    shell: &DesktopShellView,
+    ws_id: &str,
+    doc_id: &str,
+    outgoing_refs: &[String],
+) -> (Rc<[FooterLinkItem]>, Rc<[FooterLinkItem]>, bool) {
+    let store = &shell.state.store;
+    let key = FooterLinksKey {
+        workspace_idx: store.active_workspace_idx,
+        meta_rev: store.derived.meta_rev,
+        link_index_rev: store.derived_work().link_index_updates,
+    };
+    let mut cache = shell.page_footer_cache.borrow_mut();
+    if cache.workspace_id != ws_id {
+        cache.docs.clear();
+        cache.workspace_id = ws_id.to_owned();
+        cache.last_prune_rev = Some((key.workspace_idx, key.meta_rev));
+    }
+    let doc_cache = cache.docs.entry(doc_id.to_owned()).or_default();
+    let (db_rows, settled) = store.database_backlink_rows(doc_id, &mut doc_cache.db_cache);
+    if let Some(cached) = doc_cache
+        .cached
+        .as_ref()
+        .filter(|cached| cached.key == key && Rc::ptr_eq(&cached.db_rows, &db_rows))
+    {
+        return (
+            Rc::clone(&cached.backlinks),
+            Rc::clone(&cached.outgoing),
+            settled,
+        );
+    }
+
+    let backlinks: Rc<[FooterLinkItem]> = collect_backlink_items(shell, doc_id, &db_rows).into();
+    let outgoing: Rc<[FooterLinkItem]> = collect_outgoing_items(shell, outgoing_refs).into();
+    doc_cache.builds += 1;
+    doc_cache.cached = Some(CachedFooterEntry {
+        key,
+        db_rows,
+        backlinks: Rc::clone(&backlinks),
+        outgoing: Rc::clone(&outgoing),
+    });
+    (backlinks, outgoing, settled)
+}
+
+fn collect_backlink_items(
+    shell: &DesktopShellView,
+    doc_id: &str,
+    db_rows: &[DatabaseBacklink],
+) -> Vec<FooterLinkItem> {
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::new();
+    let store = &shell.state.store;
+    for meta in store.backlinks_for(doc_id) {
+        if seen.insert(meta.id.clone()) {
+            rows.push(FooterLinkItem {
+                id: meta.id.clone(),
+                title: meta.title.clone(),
+                kind: FooterLinkKind::from_meta(meta),
+            });
+        }
+    }
+    for db_row in db_rows {
+        if seen.insert(db_row.doc_id.clone())
+            && let Some(entry) = store.get_doc(&db_row.doc_id)
+            && !entry.meta.trashed
+        {
+            rows.push(FooterLinkItem {
+                id: entry.meta.id.clone(),
+                title: entry.meta.title.clone(),
+                kind: FooterLinkKind::from_meta(&entry.meta),
+            });
+        }
+    }
+    rows
+}
+
+fn collect_outgoing_items(shell: &DesktopShellView, refs: &[String]) -> Vec<FooterLinkItem> {
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::new();
+    let store = &shell.state.store;
+    for id in refs {
+        if seen.insert(id.clone())
+            && let Some(entry) = store.get_doc(id)
+            && !entry.meta.trashed
+        {
+            rows.push(FooterLinkItem {
+                id: entry.meta.id.clone(),
+                title: entry.meta.title.clone(),
+                kind: FooterLinkKind::from_meta(&entry.meta),
+            });
+        }
+    }
+    rows
+}
+
+fn footer_root_id(pane_idx: usize) -> ui::ElementId {
+    ("desktop.page_footer", pane_idx).into()
+}
+
+fn footer_toggle_id(pane_idx: usize) -> ui::ElementId {
+    ("desktop.page_footer.toggle", pane_idx).into()
+}
+
+fn link_row_element_id(pane_idx: usize, group_key: &'static str, doc_id: &str) -> ui::ElementId {
+    ui::ElementId::NamedInteger(
+        SharedString::new_static("page-footer-link"),
+        ui::hash(&(pane_idx, group_key, doc_id)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_footer(
+    pane_idx: usize,
+    doc_id: &str,
+    expanded: bool,
+    links: Option<(&[FooterLinkItem], &[FooterLinkItem])>,
+    palette: DesktopPalette,
+    shell_entity: &ui::Entity<DesktopShellView>,
+    app: &App,
+) -> ui::AnyElement {
+    let shell = shell_entity.read(app);
+    let ws_id = shell.state.store.active_workspace().id.as_str();
+    let copy = page_header(&shell.state.display_language);
+
+    let root_snapshot = if pane_idx == 0 {
+        ui::snap_id!("desktop.page_footer")
+    } else {
+        ui::snap_id!("desktop.pane.{pane_idx}.page_footer")
+    };
+    let toggle_snapshot = if pane_idx == 0 {
+        ui::snap_id!("desktop.page_footer.toggle")
+    } else {
+        ui::snap_id!("desktop.pane.{pane_idx}.page_footer.toggle")
+    };
+    let toggle_label = if expanded {
+        copy.footer_hide
+    } else {
+        copy.footer_show
+    };
+    let toggle_shell = shell_entity.downgrade();
+    let toggle_ws = ws_id.to_owned();
+    let toggle_doc = doc_id.to_owned();
+
+    let mut container = div()
+        .id(footer_root_id(pane_idx))
+        .snapshot(root_snapshot, Some("desktop.workbench"))
+        .w_full()
+        .pt(px(12.0))
+        .pb(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0));
+
+    if !expanded {
+        container = container.child(div().w_full().h(px(1.0)).bg(palette.border));
+    }
+
+    container = container.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_secondary)
+                    .child(copy.bi_directional_links),
+            )
+            .child(
+                div()
+                    .id(footer_toggle_id(pane_idx))
+                    .snapshot(toggle_snapshot, Some("desktop.workbench"))
+                    .snapshot_text(toggle_label)
+                    .min_h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_secondary)
+                    .hover(move |s| s.bg(palette.hover_overlay))
+                    .cursor_pointer()
+                    .on_click(move |_, _, app| {
+                        let key = (toggle_ws.clone(), toggle_doc.clone());
+                        let _ = toggle_shell.update(app, |view, cx| {
+                            if !view.page_footer_expanded.remove(&key) {
+                                view.page_footer_expanded.insert(key);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .child(toggle_label),
+            ),
+    );
+
+    if let Some((backlinks, outgoing)) = links {
+        container = container
+            .child(div().w_full().h(px(1.0)).bg(palette.border))
+            .child(render_link_group(
+                pane_idx,
+                copy.backlinks,
+                copy.no_backlinks,
+                copy.untitled,
+                "backlinks",
+                backlinks,
+                ws_id,
+                palette,
+                shell_entity,
+            ))
+            .child(render_link_group(
+                pane_idx,
+                copy.outgoing_links,
+                copy.no_outgoing_links,
+                copy.untitled,
+                "outgoing",
+                outgoing,
+                ws_id,
+                palette,
+                shell_entity,
+            ));
+    }
+
+    container.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_link_group(
+    pane_idx: usize,
+    title: &'static str,
+    empty_label: &'static str,
+    untitled_label: &'static str,
+    group_key: &'static str,
+    links: &[FooterLinkItem],
+    ws_id: &str,
+    palette: DesktopPalette,
+    shell_entity: &ui::Entity<DesktopShellView>,
+) -> ui::Div {
+    let mut section = div().flex().flex_col().gap(px(2.0)).child(
+        div()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.text_muted)
+            .py(px(2.0))
+            .child(format!("{title} · {}", links.len())),
+    );
+    if links.is_empty() {
+        return section.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(palette.text_muted)
+                .px(px(6.0))
+                .py(px(4.0))
+                .child(empty_label),
+        );
+    }
+    for item in links {
+        let id = &item.id;
+        let label: SharedString = if item.title.trim().is_empty() {
+            SharedString::new_static(untitled_label)
+        } else {
+            item.title.clone().into()
+        };
+        let icon = item.kind.icon_svg();
+        let click_shell = shell_entity.downgrade();
+        let target_ws = ws_id.to_owned();
+        let target_id = id.clone();
+        section = section.child(
+            div()
+                .id(link_row_element_id(pane_idx, group_key, id.as_str()))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_h(px(LINK_ROW_HEIGHT))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(13.0))
+                .text_color(palette.text_primary)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover_overlay))
+                .on_click(move |event, _, app| {
+                    let modifiers = event.modifiers();
+                    let _ = click_shell.update(app, |shell, cx| {
+                        if shell.state.store.active_workspace().id != target_ws {
+                            return;
+                        }
+                        if modifiers.shift {
+                            shell.state.open_peek_view_with_mode(&target_id, None);
+                        } else if modifiers.platform || modifiers.control {
+                            shell.state.open_header_doc_in_new_tab(&target_id);
+                        } else {
+                            shell.state.open_doc_in_active_pane(&target_id);
+                        }
+                        cx.notify();
+                    });
+                })
+                .child(
+                    svg()
+                        .data(icon)
+                        .size(px(16.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.text_muted),
+                )
+                .child(div().min_w_0().truncate().child(label)),
+        );
+    }
+    section
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use affine_store::directory::DocMode;
+    use ui::{
+        AppContext, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point, px,
+        size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{DesktopAppState, palette_for, register_desktop_fonts};
+
+    fn with_test_shell(
+        theme: ThemeMode,
+        f: impl FnOnce(
+            &mut DesktopShellView,
+            &mut ui::Context<DesktopShellView>,
+            &mut ui::HeadlessWindow,
+        ),
+    ) {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(theme, "2026-12-08");
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("desktop window")
+        });
+        let mut window = platform
+            .windows()
+            .into_iter()
+            .next()
+            .expect("headless window");
+        window.request_frame();
+        let _ = app.update(|cx| handle.update(cx, |view, _, cx| f(view, cx, &mut window)));
+    }
+
+    #[test]
+    fn language_switch_invalidates_footer_slot_content_key_across_states() {
+        let en_collapsed = footer_content_key(0, "ws-1", "doc-sync", false, "en", None, false);
+        let zh_collapsed = footer_content_key(0, "ws-1", "doc-sync", false, "zh-Hans", None, false);
+        assert_ne!(
+            en_collapsed, zh_collapsed,
+            "collapsed footer content_key must change on display_language switch"
+        );
+        let zh_expanded = footer_content_key(0, "ws-1", "doc-sync", true, "zh-Hans", None, false);
+        let fr_expanded = footer_content_key(0, "ws-1", "doc-sync", true, "fr", None, false);
+        assert_ne!(
+            zh_expanded, fr_expanded,
+            "expanded footer content_key must change on display_language switch"
+        );
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut state =
+                            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+                        state.navigate_active_pane(crate::DesktopRoute::Doc("doc-sync".into()));
+                        state.close_modal();
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("desktop window")
+        });
+        platform.run_until_parked();
+        let window = platform.windows().into_iter().next().expect("window");
+        let label = |lang: &str, expand: bool| -> String {
+            let _ = app.update(|cx| {
+                handle.update(cx, |view, _, cx| {
+                    let ws_id = view.state.store.active_workspace().id.clone();
+                    if expand {
+                        view.page_footer_expanded
+                            .insert((ws_id, "doc-sync".to_owned()));
+                    } else {
+                        view.page_footer_expanded.clear();
+                    }
+                    view.state.display_language = lang.to_owned();
+                    cx.notify();
+                })
+            });
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements["desktop.page_footer.toggle"]
+                            .text
+                            .clone()
+                    })
+                    .expect("snapshot")
+            })
+            .expect("toggle text")
+        };
+
+        assert_eq!(label("en", false), "Show");
+        assert_eq!(label("zh-Hans", false), "展示");
+        assert_eq!(label("zh-Hans", true), "隐藏");
+        assert_eq!(label("fr", true), "Cacher");
+    }
+
+    #[test]
+    fn collapsed_footer_skips_link_scans_and_lookup_helper_matches_without_alloc() {
+        let mut expanded = BTreeSet::new();
+        assert!(!is_footer_expanded(&expanded, "ws-1", "doc-1"));
+        expanded.insert(("ws-1".to_owned(), "doc-2".to_owned()));
+        assert!(!is_footer_expanded(&expanded, "ws-1", "doc-1"));
+        assert!(!is_footer_expanded(&expanded, "ws-2", "doc-2"));
+        assert!(is_footer_expanded(&expanded, "ws-1", "doc-2"));
+
+        with_test_shell(ThemeMode::Light, |view, cx, _| {
+            let palette = palette_for(ThemeMode::Light);
+            let ws_id = view.state.store.active_workspace().id.clone();
+            let before_db = crate::doc_store::DesktopDocStore::database_backlink_work().row_builds;
+            let (slot_opt, settled) = view.prepare_page_footer_slot(0, "doc-sync", palette, cx);
+            assert!(slot_opt.is_some());
+            assert!(settled);
+            assert_eq!(
+                view.page_footer_cache
+                    .borrow()
+                    .builds_for(&ws_id, "doc-sync"),
+                0
+            );
+            assert_eq!(
+                crate::doc_store::DesktopDocStore::database_backlink_work().row_builds,
+                before_db
+            );
+        });
+    }
+
+    #[test]
+    fn page_footer_cache_prunes_deleted_docs_in_same_workspace() {
+        with_test_shell(ThemeMode::Light, |view, cx, _| {
+            let palette = palette_for(ThemeMode::Light);
+            let ws_id = view.state.store.active_workspace().id.clone();
+            let d1 = view.state.create_new_doc(DocMode::Page);
+            let d2 = view.state.create_new_doc(DocMode::Page);
+            view.page_footer_expanded
+                .insert((ws_id.clone(), d1.clone()));
+            view.page_footer_expanded
+                .insert((ws_id.clone(), d2.clone()));
+
+            let _ = view.prepare_page_footer_slot(0, &d1, palette, cx);
+            let _ = view.prepare_page_footer_slot(0, &d2, palette, cx);
+            assert_eq!(view.page_footer_cache.borrow().cached_doc_count(&ws_id), 2);
+            assert_eq!(view.page_footer_cache.borrow().builds_for(&ws_id, &d1), 1);
+            assert_eq!(view.page_footer_cache.borrow().builds_for(&ws_id, &d2), 1);
+
+            assert!(view.state.store.trash_doc(&d2, 100));
+            assert!(view.state.store.permanently_delete_doc(&d2));
+
+            // Even with d1 collapsed, advancing meta_rev prunes deleted d2 from PageFooterCache.
+            view.page_footer_expanded
+                .remove(&(ws_id.clone(), d1.clone()));
+            let _ = view.prepare_page_footer_slot(0, &d1, palette, cx);
+            assert_eq!(view.page_footer_cache.borrow().cached_doc_count(&ws_id), 1);
+            assert_eq!(view.page_footer_cache.borrow().builds_for(&ws_id, &d2), 0);
+            assert_eq!(view.page_footer_cache.borrow().builds_for(&ws_id, &d1), 1);
+        });
+    }
+
+    #[test]
+    fn footer_interactive_element_ids_are_unique_across_panes_groups_and_docs() {
+        let mut seen = HashSet::new();
+        for pane in 0..3 {
+            assert!(seen.insert(footer_root_id(pane)));
+            assert!(seen.insert(footer_toggle_id(pane)));
+            for group in ["backlinks", "outgoing"] {
+                for doc in ["doc-a", "doc-b", "doc-c"] {
+                    assert!(seen.insert(link_row_element_id(pane, group, doc)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn footer_toasts_localize_across_languages() {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("desktop window")
+        });
+        let window = platform.windows().into_iter().next().expect("window");
+        let check_toast =
+            |lang: &str,
+             trigger: fn(&mut DesktopShellView, &mut ui::Context<DesktopShellView>),
+             expected: &str| {
+                let _ = app.update(|cx| {
+                    handle.update(cx, |view, _, cx| {
+                        view.state.display_language = lang.to_owned();
+                        trigger(view, cx);
+                    })
+                });
+                window.request_frame();
+                let text = app
+                    .update(|cx| {
+                        handle.update(cx, |_, window, _| {
+                            window.frame_snapshot().elements["desktop.workbench.toast"]
+                                .text
+                                .clone()
+                        })
+                    })
+                    .expect("toast snapshot");
+                assert_eq!(text.as_deref(), Some(expected), "{lang}");
+            };
+
+        check_toast("en", |_, cx| show_sync_reset_toast(cx), "Sync status reset");
+        check_toast(
+            "zh-Hans",
+            |_, cx| show_sync_reset_toast(cx),
+            "同步状态已重置",
+        );
+        check_toast(
+            "zh-Hans",
+            |_, cx| show_workspace_move_complete(cx),
+            "工作区已迁移至 AFFiNE Cloud",
+        );
+        check_toast(
+            "fr",
+            |_, cx| DesktopShellView::show_copied_link_toast(cx),
+            "Lien copié dans le presse-papier",
+        );
+    }
+}

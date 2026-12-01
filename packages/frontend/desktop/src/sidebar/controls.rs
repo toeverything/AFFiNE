@@ -1,0 +1,698 @@
+//! Workspace selector and document creation controls.
+
+use std::{cell::Cell, rc::Rc};
+
+use affine_store::directory::DocMode;
+use ui::{
+    Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Stateful,
+    StatefulInteractiveElement, Styled, anchored, canvas, deferred, div,
+    prelude::FluentBuilder as _, px, svg,
+};
+use ui_tokens::ThemeMode;
+
+use super::{SidebarState, TreeMenu, close_drawer, user_info};
+use crate::{
+    CHEVRON_DOWN_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
+    PLUS_ICON_SVG, SEARCH_ICON_SVG, SIDEBAR_TOGGLE_SVG,
+    doc_store::DesktopDocStore,
+    i18n::WorkbenchStrings,
+    settings_modal::{WorkspaceAvatar, workspace_avatar_for_id},
+    sidebar_tree::nav_row,
+    workbench::DesktopShellView,
+};
+
+#[derive(Clone, Debug)]
+pub(crate) enum Popup {
+    NewDoc,
+    UserMenu,
+    Tree(TreeMenu),
+    LinkPicker(super::link_picker::LinkPicker),
+}
+
+/// The workspace switcher, `<UserInfo />` account avatar, and optional sidebar collapse button.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn workspace_header(
+    sidebar: &SidebarState,
+    switch: bool,
+    store: &DesktopDocStore,
+    cloud: &crate::cloud::DesktopCloudState,
+    prefs_path: Option<&std::path::Path>,
+    t: &'static WorkbenchStrings,
+    language: &str,
+    palette: DesktopPalette,
+    cx: &mut Context<DesktopShellView>,
+) -> impl IntoElement + use<> {
+    let trigger_bounds = sidebar
+        .workspace_menu_open
+        .then(PopupTriggerBounds::default);
+    let workspace = store.active_workspace();
+    let avatar = workspace_avatar_for_id(&workspace.id, &workspace.name, prefs_path, cx);
+    let trigger = workspace_card(
+        "desktop.sidebar.workspace_switcher".into(),
+        &workspace.name,
+        avatar,
+        palette,
+    )
+    .flex_1()
+    .min_w_0()
+    .snapshot("desktop.sidebar.workspace_switcher", None)
+    .when_some(trigger_bounds.clone(), |el, bounds| {
+        el.relative()
+            .child(trigger_hit_area(bounds))
+            .child(dropdown(user_info::workspace_list(
+                store,
+                cloud,
+                prefs_path,
+                t,
+                language,
+                palette,
+                trigger_bounds,
+                cx,
+            )))
+    })
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.cloud.notifications.visible = false;
+        this.state.sidebar.popup = None;
+        this.state.sidebar.workspace_menu_open ^= true;
+        cx.notify();
+    }));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(38.0))
+        .flex_shrink(0.0)
+        .child(trigger)
+        .child(user_info::user_info_button(
+            sidebar, cloud, t, language, palette, cx,
+        ))
+        .children((switch && !sidebar.hover_floating).then(|| {
+            button("desktop.sidebar.switch", SIDEBAR_TOGGLE_SVG, 28.0, palette)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+        }))
+}
+
+pub(super) fn workspace_card(
+    id: ui::ElementId,
+    name: &str,
+    avatar: WorkspaceAvatar,
+    palette: DesktopPalette,
+) -> Stateful<ui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(6.0))
+        .h(px(32.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.hover_color))
+        .child(avatar.render(22.0, 4.0, palette))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.text_primary)
+                .child(name.to_owned()),
+        )
+}
+
+pub(super) fn quick_actions(
+    sidebar: &SidebarState,
+    readonly: bool,
+    t: &'static WorkbenchStrings,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> impl IntoElement + use<> {
+    let menu_open = matches!(sidebar.popup, Some(Popup::NewDoc)) && !readonly;
+    let trigger_bounds = menu_open.then(PopupTriggerBounds::default);
+    let add = div()
+        .flex()
+        .h(px(30.0))
+        .flex_shrink(0.0)
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.bg_elevated)
+        .when(readonly, |el| el.opacity(0.3))
+        .child(
+            button("desktop.sidebar.new_page", PLUS_ICON_SVG, 30.0, palette).when(
+                !readonly,
+                |el| {
+                    el.on_click(cx.listener(|this, _, window, cx| {
+                        if this.is_workspace_readonly() {
+                            return;
+                        }
+                        this.state
+                            .create_new_doc(crate::settings_modal::new_doc_default_mode(
+                                &this.state,
+                            ));
+                        close_drawer(&mut this.state.sidebar, window);
+                        cx.notify();
+                    }))
+                },
+            ),
+        )
+        .child(
+            button(
+                "desktop.sidebar.new_doc_options",
+                CHEVRON_DOWN_SVG,
+                24.0,
+                palette,
+            )
+            .when_some(trigger_bounds.clone(), |el, bounds| {
+                el.relative().child(trigger_hit_area(bounds))
+            })
+            .when(!readonly, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| {
+                    this.cloud.notifications.visible = false;
+                    let open = !matches!(this.state.sidebar.popup, Some(Popup::NewDoc));
+                    this.state.sidebar.dismiss_popups();
+                    this.state.sidebar.popup = open.then_some(Popup::NewDoc);
+                    cx.notify();
+                }))
+            })
+            .when(menu_open, |el| {
+                el.child(dropdown(new_doc_menu(t, palette, trigger_bounds, cx)))
+            }),
+        );
+    div()
+        .h(px(36.0))
+        .flex_shrink(0.0)
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            nav_row(
+                "desktop.sidebar.quick_search",
+                SEARCH_ICON_SVG,
+                t.search,
+                false,
+                palette,
+            )
+            .snapshot("desktop.sidebar.quick_search", Some("desktop.sidebar"))
+            .snapshot_text(t.search)
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.cloud.notifications.visible = false;
+                this.state.sidebar.dismiss_popups();
+                this.open_search(window, cx);
+            })),
+        )
+        .child(add)
+}
+
+fn new_doc_menu(
+    t: &'static WorkbenchStrings,
+    palette: DesktopPalette,
+    trigger_bounds: Option<PopupTriggerBounds>,
+    cx: &Context<DesktopShellView>,
+) -> Stateful<ui::Div> {
+    let id = "desktop.sidebar.new_doc_menu";
+    let menu_palette = DesktopPalette {
+        hover_overlay: palette.hover_color,
+        ..palette
+    };
+    popup_panel(id, 164.0, palette, trigger_bounds, cx).children(
+        [
+            (
+                "desktop.sidebar.menu_new_page",
+                DOC_ICON_SVG,
+                t.new_page,
+                DocMode::Page,
+            ),
+            (
+                "desktop.sidebar.new_edgeless",
+                EDGELESS_ICON_SVG,
+                t.new_edgeless,
+                DocMode::Edgeless,
+            ),
+        ]
+        .into_iter()
+        .map(|(action, icon, label, mode)| {
+            nav_row(action, icon, label, false, menu_palette)
+                .snapshot(action, Some(id))
+                .snapshot_text(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.state.sidebar.dismiss_popups();
+                    if !this.is_workspace_readonly() {
+                        this.state.create_new_doc(mode);
+                    }
+                    close_drawer(&mut this.state.sidebar, window);
+                    cx.notify();
+                }))
+        }),
+    )
+}
+
+pub(super) fn dropdown(panel: impl IntoElement) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(ui::relative(1.0))
+        .left(px(0.0))
+        .mt(px(4.0))
+        .child(deferred(anchored().child(panel)))
+}
+
+fn button(
+    id: &'static str,
+    icon: &'static [u8],
+    width: f32,
+    palette: DesktopPalette,
+) -> Stateful<ui::Div> {
+    div()
+        .id(id)
+        .snapshot(id, Some("desktop.sidebar"))
+        .w(px(width))
+        .h(px(28.0))
+        .flex_shrink(0.0)
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.hover_color))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .data(icon)
+                .size(px(16.0))
+                .text_color(palette.text_secondary),
+        )
+}
+
+pub(super) type PopupTriggerBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+pub(super) fn trigger_hit_area(bounds: PopupTriggerBounds) -> impl IntoElement {
+    canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
+        .absolute()
+        .inset_0()
+}
+
+pub(super) fn popup_panel(
+    id: &'static str,
+    width: f32,
+    palette: DesktopPalette,
+    trigger: Option<PopupTriggerBounds>,
+    cx: &Context<DesktopShellView>,
+) -> Stateful<ui::Div> {
+    let mode = if palette.bg_canvas.l < 0.5 {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    div()
+        .id(id)
+        .snapshot(id, Some("desktop.sidebar"))
+        .occlude()
+        .on_click(|_, _, app| app.stop_propagation())
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .p(px(4.0))
+        .rounded(px(8.0))
+        .bg(palette.bg_elevated)
+        .border_1()
+        .border_color(palette.border)
+        .shadow(crate::theme_shadow(mode, "--affine-menu-shadow"))
+        .on_mouse_down_out(cx.listener(move |this, event: &ui::MouseDownEvent, _, cx| {
+            if !trigger
+                .as_ref()
+                .and_then(|bounds| bounds.get())
+                .is_some_and(|bounds| bounds.contains(&event.position))
+            {
+                this.state.sidebar.dismiss_popups();
+                cx.notify();
+            }
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        DesktopAppState, WorkspaceKind, register_desktop_fonts, workbench::DesktopShellView,
+    };
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
+        size,
+    };
+
+    fn pixel_rgb(img: &image::RgbaImage, x: f32, y: f32) -> [u8; 3] {
+        let px = img.get_pixel(x.round() as u32, y.round() as u32);
+        [px[0], px[1], px[2]]
+    }
+
+    #[test]
+    fn sidebar_workspace_card_matches_settings_avatar_color_and_syncs_live() {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            register_desktop_fonts(cx).expect("fonts");
+        });
+        let window = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-07");
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("window")
+        });
+        let headless = platform.windows().into_iter().next().expect("headless");
+        headless.request_frame();
+
+        let (ws_id, ws_name, expected_initial) = app.update(|cx| {
+            let ws = window
+                .read(cx)
+                .expect("desktop view")
+                .state()
+                .store
+                .active_workspace()
+                .clone();
+            let palette = crate::palette_for(ThemeMode::Light);
+            let avatar = workspace_avatar_for_id(&ws.id, &ws.name, None, cx);
+            (ws.id, ws.name, avatar.bg_color(palette))
+        });
+
+        let sidebar_snap = app.update(|cx| {
+            window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap()
+        });
+        let switcher = sidebar_snap.elements["desktop.sidebar.workspace_switcher"].bounds;
+        let sidebar_img = app
+            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
+            .expect("render sidebar");
+        // Sidebar avatar is 22x22 at px(6) inside switcher (sample top-left corner away from glyph).
+        let sidebar_rgb = pixel_rgb(&sidebar_img, switcher.x + 8.0, switcher.y + 7.0);
+        let expected_rgba = ui::Rgba::from(expected_initial);
+        assert_eq!(
+            sidebar_rgb,
+            [
+                (expected_rgba.r * 255.0).round() as u8,
+                (expected_rgba.g * 255.0).round() as u8,
+                (expected_rgba.b * 255.0).round() as u8,
+            ],
+            "sidebar workspace card avatar must match workspace_avatar color initially"
+        );
+
+        // Open Settings -> Preference and sample the Settings modal avatar.
+        app.update(|cx| {
+            window
+                .update(cx, |view, window, cx| {
+                    view.open_settings(window, cx);
+                })
+                .unwrap();
+        });
+        headless.request_frame();
+        let pref_pos = app.update(|cx| {
+            let snap = window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap();
+            let b = snap.elements["desktop.settings.preference"].bounds;
+            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+        });
+        headless.simulate_click(pref_pos);
+        headless.request_frame();
+
+        let (avatar_btn_pos, settings_avatar_bounds) = app.update(|cx| {
+            let snap = window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap();
+            let b = snap.elements["desktop.settings.preference.avatar"].bounds;
+            (point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5)), b)
+        });
+        let settings_img = app
+            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
+            .expect("render settings");
+        let settings_rgb = pixel_rgb(
+            &settings_img,
+            settings_avatar_bounds.x + 12.0,
+            settings_avatar_bounds.y + 6.0,
+        );
+        let sidebar_under_backdrop_before =
+            pixel_rgb(&settings_img, switcher.x + 8.0, switcher.y + 7.0);
+        assert_eq!(
+            sidebar_rgb, settings_rgb,
+            "sidebar and settings avatar colors must match identically"
+        );
+
+        // Change avatar preset in Settings and verify both Settings and sidebar update live
+        // while the Settings modal is still open (before dismissing it).
+        let (target_btn, target_name) = if sidebar_rgb == [0x24, 0x69, 0x49] {
+            ("desktop.settings.preference.avatar.blue", "blue")
+        } else {
+            ("desktop.settings.preference.avatar.green", "green")
+        };
+        headless.simulate_click(avatar_btn_pos);
+        headless.request_frame();
+        let target_pos = app.update(|cx| {
+            let snap = window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap();
+            let b = snap.elements[target_btn].bounds;
+            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+        });
+        headless.simulate_click(target_pos);
+        headless.request_frame();
+
+        let expected_after = app.update(|cx| {
+            let palette = crate::palette_for(ThemeMode::Light);
+            workspace_avatar_for_id(&ws_id, &ws_name, None, cx).bg_color(palette)
+        });
+        let settings_after_img = app
+            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
+            .expect("render settings after change");
+        let settings_after_rgb = pixel_rgb(
+            &settings_after_img,
+            settings_avatar_bounds.x + 12.0,
+            settings_avatar_bounds.y + 6.0,
+        );
+        let sidebar_under_backdrop_after =
+            pixel_rgb(&settings_after_img, switcher.x + 8.0, switcher.y + 7.0);
+        assert_ne!(
+            sidebar_under_backdrop_after, sidebar_under_backdrop_before,
+            "sidebar avatar behind the open Settings modal must repaint immediately on {target_name} preset change"
+        );
+        let scrim = crate::rgba_to_hsla(crate::theme_tokens_for(ThemeMode::Light).background_modal);
+        let scrim_rgba = ui::Rgba::from(scrim);
+        let target_rgba = ui::Rgba::from(expected_after);
+        let blend = |bg: f32, fg: f32| {
+            ((bg * (1.0 - scrim_rgba.a) + fg * scrim_rgba.a) * 255.0).round() as u8
+        };
+        let expected_under_backdrop = [
+            blend(target_rgba.r, scrim_rgba.r),
+            blend(target_rgba.g, scrim_rgba.g),
+            blend(target_rgba.b, scrim_rgba.b),
+        ];
+        for (idx, (&got, &want)) in sidebar_under_backdrop_after
+            .iter()
+            .zip(expected_under_backdrop.iter())
+            .enumerate()
+        {
+            assert!(
+                got.abs_diff(want) <= 3,
+                "channel {idx} behind modal backdrop: got {got}, expected ~{want} (before={sidebar_under_backdrop_before:?}, after={sidebar_under_backdrop_after:?})"
+            );
+        }
+        assert_eq!(
+            settings_after_rgb,
+            [
+                (target_rgba.r * 255.0).round() as u8,
+                (target_rgba.g * 255.0).round() as u8,
+                (target_rgba.b * 255.0).round() as u8,
+            ]
+        );
+
+        app.update(|cx| {
+            window
+                .update(cx, |view, window, cx| {
+                    view.dismiss_modal(window, cx);
+                })
+                .unwrap();
+        });
+        headless.request_frame();
+        let sidebar_after_img = app
+            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
+            .expect("render sidebar after change");
+        let sidebar_after_rgb = pixel_rgb(&sidebar_after_img, switcher.x + 8.0, switcher.y + 7.0);
+        assert_eq!(sidebar_after_rgb, settings_after_rgb);
+
+        // Verify cloud workspace dropdown row uses `cloud_shell_workspace_id(&scope, &remote_id)`
+        // so it matches both the top switcher and Settings and updates when changed.
+        let scope = affine_store::AccountScope {
+            origin: "https://example.com".parse().expect("origin"),
+            user_id: "lin".to_owned(),
+        };
+        let remote_id = "remote-ws";
+        let cloud_shell_id = crate::cloud::cloud_shell_workspace_id(&scope, remote_id);
+        let cloud_snap_id = format!(
+            "desktop.sidebar.cloud_workspace.{}",
+            ui::hash(&(&scope, &remote_id.to_owned()))
+        );
+        let (_, mut sessions) = DesktopAppState::open_local(
+            &crate::workbench::StoredWorkspaces::new(),
+            ThemeMode::Light,
+            "2026-12-07",
+            1_796_648_000_000,
+        )
+        .expect("open workspace");
+        let (_, session) = sessions.swap_remove(0);
+        let cloud_session = std::sync::Arc::new(std::sync::Mutex::new(session));
+        app.update(|cx| {
+            window
+                .update(cx, |view, _, cx| {
+                    view.state.store.workspaces[0].id = cloud_shell_id.clone();
+                    view.state.store.workspaces[0].name = "Team Cloud".to_owned();
+                    view.state.store.workspaces[0].kind = WorkspaceKind::Cloud;
+                    view.cloud.active_scope = Some(scope.clone());
+                    view.cloud
+                        .access
+                        .insert(scope.clone(), affine_client::auth::AccountAccess::Active);
+                    view.cloud
+                        .accounts
+                        .entry(scope.clone())
+                        .or_default()
+                        .workspaces
+                        .push(affine_client::remote::RemoteWorkspace {
+                            id: remote_id.to_owned(),
+                            name: "Team Cloud".to_owned(),
+                            read_only: false,
+                        });
+                    view.cloud.binding = Some(crate::cloud::CloudBinding {
+                        scope: scope.clone(),
+                        remote_id: remote_id.to_owned(),
+                        shell_id: cloud_shell_id.clone(),
+                        session: cloud_session,
+                        editor_updates: Default::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                    });
+                    view.collab.members.workspace = Some((scope.clone(), remote_id.to_owned()));
+                    view.collab.members.capabilities =
+                        Some(affine_client::remote::WorkspaceCapabilities {
+                            users_read: true,
+                            users_manage: true,
+                            administrators_manage: true,
+                            transfer_owner: true,
+                            is_owner: true,
+                            is_admin: true,
+                            seat_limit: None,
+                            member_count: 1,
+                            is_selfhosted: false,
+                        });
+                    view.state.sidebar.workspace_menu_open = true;
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        headless.request_frame();
+        let cloud_row_bounds = app.update(|cx| {
+            let snap = window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap();
+            snap.elements[&cloud_snap_id].bounds
+        });
+        let cloud_img = app
+            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
+            .expect("render cloud dropdown");
+        let cloud_top_rgb = pixel_rgb(&cloud_img, switcher.x + 8.0, switcher.y + 7.0);
+        let cloud_row_rgb = pixel_rgb(
+            &cloud_img,
+            cloud_row_bounds.x + 8.0,
+            cloud_row_bounds.y + 7.0,
+        );
+        assert_eq!(
+            cloud_row_rgb, cloud_top_rgb,
+            "cloud dropdown avatar must match top switcher before edit"
+        );
+
+        // Change the cloud workspace avatar preset in Settings -> Preference, then verify
+        // Settings, top switcher, and the cloud dropdown row all reflect the new color.
+        let cloud_target_btn = if cloud_top_rgb == [0x9e, 0x37, 0x67] {
+            "desktop.settings.preference.avatar.slate"
+        } else {
+            "desktop.settings.preference.avatar.pink"
+        };
+        app.update(|cx| {
+            window
+                .update(cx, |view, window, cx| {
+                    view.state.sidebar.workspace_menu_open = false;
+                    view.open_settings(window, cx);
+                })
+                .unwrap();
+        });
+        headless.request_frame();
+        let cloud_pref_pos = app.update(|cx| {
+            let snap = window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap();
+            let b = snap.elements["desktop.settings.preference"].bounds;
+            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+        });
+        headless.simulate_click(cloud_pref_pos);
+        headless.request_frame();
+        let cloud_avatar_btn_pos = app.update(|cx| {
+            let snap = window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap();
+            let b = snap.elements["desktop.settings.preference.avatar"].bounds;
+            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+        });
+        headless.simulate_click(cloud_avatar_btn_pos);
+        headless.request_frame();
+        let cloud_target_pos = app.update(|cx| {
+            let snap = window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap();
+            let b = snap.elements[cloud_target_btn].bounds;
+            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+        });
+        headless.simulate_click(cloud_target_pos);
+        headless.request_frame();
+        let cloud_settings_rgb = pixel_rgb(
+            &app.update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
+                .expect("render cloud settings after change"),
+            settings_avatar_bounds.x + 12.0,
+            settings_avatar_bounds.y + 6.0,
+        );
+        assert_ne!(cloud_settings_rgb, cloud_top_rgb);
+        app.update(|cx| {
+            window
+                .update(cx, |view, window, cx| {
+                    view.dismiss_modal(window, cx);
+                    view.state.sidebar.workspace_menu_open = true;
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        headless.request_frame();
+        let cloud_after_img = app
+            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
+            .expect("render cloud dropdown after change");
+        let cloud_after_top_rgb = pixel_rgb(&cloud_after_img, switcher.x + 8.0, switcher.y + 7.0);
+        let cloud_after_row_rgb = pixel_rgb(
+            &cloud_after_img,
+            cloud_row_bounds.x + 8.0,
+            cloud_row_bounds.y + 7.0,
+        );
+        assert_eq!(cloud_after_top_rgb, cloud_settings_rgb);
+        assert_eq!(cloud_after_row_rgb, cloud_settings_rgb);
+    }
+}

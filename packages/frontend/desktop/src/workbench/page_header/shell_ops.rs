@@ -1,0 +1,801 @@
+//! `DesktopShellView` state and command helpers for `Lock page`, `Use this template`,
+//! Page Header expansion, overlays, and inline document tag toggling.
+
+use ui::{
+    AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    StatefulInteractiveElement, Styled, Window, div, px, svg,
+};
+use ui_tokens::icons;
+
+use super::{
+    HeaderTarget, PageHeaderOverlay, PanePageHeader, PropertiesTableState, doc_icon,
+    icon_picker::PickerSearch, properties_table, render_template_banner,
+};
+use crate::{
+    DesktopPalette,
+    split_view::{DocViewMode, PaneId},
+    workbench::DesktopShellView,
+};
+
+impl DesktopShellView {
+    /// Whether the active cloud workspace is currently write-fenced (e.g. during move/leave).
+    pub fn is_workspace_write_fenced(&self) -> bool {
+        self.active_cloud_workspace()
+            .is_some_and(|(scope, remote_id, _, _)| {
+                self.cloud.is_workspace_write_fenced(&scope, &remote_id)
+            })
+    }
+
+    /// Whether the active cloud workspace is read-only by server role or account access.
+    pub fn is_cloud_workspace_readonly(&self) -> bool {
+        use affine_client::auth::AccountAccess;
+        let Some((scope, remote_id, _, _)) = self.active_cloud_workspace() else {
+            return false;
+        };
+        let catalog_readonly = self
+            .cloud
+            .accounts
+            .get(&scope)
+            .and_then(|acct| acct.workspaces.iter().find(|ws| ws.id == remote_id))
+            .is_some_and(|ws| ws.read_only);
+        let access_blocked = matches!(
+            self.cloud.workspace_access.get(&(scope.clone(), remote_id)),
+            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
+        ) || matches!(
+            self.cloud.access.get(&scope),
+            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
+        );
+        catalog_readonly || access_blocked
+    }
+
+    /// Whether the active workspace blocks all writes (readonly SQLite, write-fenced, or
+    /// cloud read-only role/access).
+    pub fn is_workspace_readonly(&self) -> bool {
+        self.state.store.is_readonly_sqlite()
+            || self.is_workspace_write_fenced()
+            || self.is_cloud_workspace_readonly()
+    }
+
+    /// Whether the user has edit permission on `doc_id` (writable workspace, not write-fenced,
+    /// not cloud read-only, and document is not in Trash).
+    pub fn can_edit_doc(&self, doc_id: &str) -> bool {
+        !self.is_workspace_readonly()
+            && self
+                .state
+                .store
+                .get_doc(doc_id)
+                .is_some_and(|entry| !entry.meta.trashed)
+    }
+
+    fn pane_doc_key(
+        &self,
+        pane_id: PaneId,
+        tab_id: u64,
+        doc_id: &str,
+    ) -> (String, PaneId, u64, String) {
+        (
+            self.state.store.active_workspace().id.clone(),
+            pane_id,
+            tab_id,
+            doc_id.to_owned(),
+        )
+    }
+
+    /// Pure view-session read-only lock state for a single pane/tab/doc instance (never written
+    /// to CRDT).
+    pub fn is_pane_locked(&self, pane_id: PaneId, tab_id: u64, doc_id: &str) -> bool {
+        self.locked_panes
+            .contains(&self.pane_doc_key(pane_id, tab_id, doc_id))
+    }
+
+    /// Effective fail-closed read-only state:
+    /// `readonly = !can_edit || trashed || write_fenced || pane_locked`.
+    pub fn is_pane_readonly(&self, pane_id: PaneId, tab_id: u64, doc_id: &str) -> bool {
+        !self.can_edit_doc(doc_id) || self.is_pane_locked(pane_id, tab_id, doc_id)
+    }
+
+    /// Toggle view-session `Lock page` for one pane instance. Returns the new lock state.
+    /// Fail-closed: never toggles when the document is not editable.
+    pub fn toggle_pane_lock(&mut self, pane_id: PaneId, tab_id: u64, doc_id: &str) -> bool {
+        if !self.can_edit_doc(doc_id) {
+            return false;
+        }
+        let key = self.pane_doc_key(pane_id, tab_id, doc_id);
+        let locked = if self.locked_panes.contains(&key) {
+            self.locked_panes.remove(&key);
+            false
+        } else {
+            self.locked_panes.insert(key);
+            true
+        };
+        if locked
+            && self
+                .page_header_overlay
+                .as_ref()
+                .is_some_and(|ov| ov.pane_id == pane_id && ov.doc_id == doc_id)
+        {
+            self.page_header_overlay = None;
+        }
+        locked
+    }
+
+    /// Create a fresh ordinary document from `template_id` and open it in the active pane.
+    pub fn use_template_doc(
+        &mut self,
+        template_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.is_workspace_readonly() {
+            return None;
+        }
+        self.sync_editors(cx);
+        let now = self.state.next_timestamp_ms();
+        let new_id = self
+            .state
+            .store
+            .create_doc_from_template(template_id, now)?;
+        self.state.open_doc_in_active_pane(&new_id);
+        self.flush_persistence();
+        cx.notify();
+        Some(new_id)
+    }
+
+    /// State of the open properties table of a pane, `None` while it is closed.
+    pub(super) fn properties_table(
+        &self,
+        pane_id: PaneId,
+        tab_id: u64,
+        doc_id: &str,
+    ) -> Option<PropertiesTableState> {
+        self.page_header_expanded
+            .get(&self.pane_doc_key(pane_id, tab_id, doc_id))
+            .map(|entry| entry.state)
+    }
+
+    pub(super) fn set_properties_table(
+        &mut self,
+        pane_id: PaneId,
+        tab_id: u64,
+        doc_id: &str,
+        state: Option<PropertiesTableState>,
+    ) {
+        let key = self.pane_doc_key(pane_id, tab_id, doc_id);
+        match state {
+            Some(state) => {
+                self.page_header_expanded.entry(key).or_default().state = state;
+            }
+            None => {
+                self.page_header_expanded.remove(&key);
+            }
+        }
+    }
+
+    pub(super) fn new_page_header_search(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> ui::Entity<PickerSearch> {
+        let owner = cx.entity_id();
+        cx.new(|_| PickerSearch::new(owner, self.page_header_focus.clone()))
+    }
+
+    pub(crate) fn open_page_header_overlay(
+        &mut self,
+        overlay: PageHeaderOverlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !overlay.is_current(self) {
+            return;
+        }
+        self.header_overlay = None;
+        self.page_header_overlay = Some(overlay);
+        self.update_shell_focus(Some(self.page_header_focus.clone()), window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_page_header_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page_header_overlay.take().is_some() {
+            self.update_shell_focus(None, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_doc_tag(&mut self, doc_id: &str, tag_id: &str) -> bool {
+        if !self.can_edit_doc(doc_id) {
+            return false;
+        }
+        let Some(entry) = self.state.store.docs.get(doc_id) else {
+            return false;
+        };
+        let mut tags = entry.meta.tags.clone();
+        if let Some(pos) = tags.iter().position(|existing| existing == tag_id) {
+            tags.remove(pos);
+        } else {
+            tags.push(tag_id.to_owned());
+        }
+        let now = self.state.next_timestamp_ms();
+        if let Some(Err(_)) = self
+            .state
+            .store
+            .with_session(now, |session| session.set_document_tags(doc_id, &tags, now))
+        {
+            return false;
+        }
+        if self.state.store.directory.db().root().is_meta_initialized()
+            && self
+                .state
+                .store
+                .directory
+                .db_mut()
+                .set_page_tags(doc_id, &tags)
+                .is_err()
+        {
+            return false;
+        }
+        if let Some(entry) = self.state.store.docs.get_mut(doc_id) {
+            entry.meta.tags = tags;
+            self.state.store.touch_meta();
+        }
+        true
+    }
+
+    pub(crate) fn create_and_attach_doc_tag(&mut self, doc_id: &str, name: &str) -> bool {
+        if !self.can_edit_doc(doc_id) {
+            return false;
+        }
+        let folded = name.to_lowercase();
+        let existing = self.state.store.views().tags.iter().find_map(|tag| {
+            (tag.definition.name.to_lowercase() == folded).then(|| tag.definition.id.clone())
+        });
+        if let Some(id) = existing {
+            return self.toggle_doc_tag(doc_id, &id);
+        }
+        if !self.state.store.create_tag(name) {
+            return false;
+        }
+        let created = self
+            .state
+            .store
+            .views()
+            .tags
+            .iter()
+            .find_map(|tag| (tag.definition.name == name).then(|| tag.definition.id.clone()));
+        created.is_some_and(|id| self.toggle_doc_tag(doc_id, &id))
+    }
+
+    /// Prune view-session lock/expansion state for closed panes and closed tabs.
+    pub(in crate::workbench) fn retain_page_header_panes(&mut self, active_pane_ids: &[PaneId]) {
+        let mut live_tabs: std::collections::BTreeSet<(PaneId, u64)> =
+            std::collections::BTreeSet::new();
+        for pane in &self.state.split.panes {
+            if active_pane_ids.contains(&pane.id) {
+                for tab in &pane.tabs {
+                    live_tabs.insert((pane.id, tab.id));
+                }
+            }
+        }
+        self.locked_panes
+            .retain(|(_, pane_id, tab_id, _)| live_tabs.contains(&(*pane_id, *tab_id)));
+        self.page_header_expanded
+            .retain(|(_, pane_id, tab_id, _), _| live_tabs.contains(&(*pane_id, *tab_id)));
+        let live_docs: std::collections::BTreeSet<&str> = self
+            .page_header_expanded
+            .keys()
+            .map(|(_, _, _, doc_id)| doc_id.as_str())
+            .collect();
+        self.page_header_property_rows
+            .retain(|doc_id, _| live_docs.contains(doc_id.as_str()));
+    }
+
+    pub(in crate::workbench) fn drop_stale_page_header_overlay(&mut self, force_close: bool) {
+        if force_close
+            || self.header_overlay.is_some()
+            || self
+                .page_header_overlay
+                .as_ref()
+                .is_some_and(|overlay| !overlay.is_current(self))
+        {
+            self.page_header_overlay = None;
+        }
+    }
+
+    /// Build the header elements of pane `idx`. Only a Page-mode document has some.
+    pub(in crate::workbench) fn prepare_pane_page_header(
+        &mut self,
+        idx: usize,
+        pane_width: f32,
+        palette: DesktopPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PanePageHeader {
+        let pane = &self.state.split.panes[idx];
+        let Some(doc_id) = pane.active_route().doc_id().map(str::to_owned) else {
+            return PanePageHeader::default();
+        };
+        let (pane_id, tab_id, mode) = (pane.id, pane.active_tab().id, pane.active_mode());
+        let target = HeaderTarget {
+            pane_idx: idx,
+            pane_id,
+            tab_id,
+            readonly: self.is_pane_readonly(pane_id, tab_id, &doc_id),
+            doc_id,
+            palette,
+        };
+        let mut header = PanePageHeader {
+            readonly: target.readonly,
+            ..PanePageHeader::default()
+        };
+        let Some(trashed) = self
+            .state
+            .store
+            .get_doc(&target.doc_id)
+            .filter(|_| mode == DocViewMode::Page)
+            .map(|entry| entry.meta.trashed)
+        else {
+            return header;
+        };
+        if !trashed && self.state.store.doc_is_template(&target.doc_id) {
+            let column = playground::block_flow::page_geometry_with_full_width(
+                pane_width,
+                self.state.store.effective_page_full_width(&target.doc_id),
+            );
+            header.template_banner = Some(render_template_banner(&target, self, column, cx));
+        }
+        header.above_title = doc_icon::slot(&target, self, cx);
+        let mut settled = true;
+        if self.state.editor_settings.display_doc_info {
+            let (below_title, header_settled) = properties_table::slot(&target, self, cx);
+            settled &= header_settled;
+            header.below_title = Some(below_title);
+        }
+        if !trashed && self.state.editor_settings.display_bi_directional_link {
+            let (footer, footer_settled) =
+                self.prepare_page_footer_slot(target.pane_idx, &target.doc_id, target.palette, cx);
+            settled &= footer_settled;
+            header.page_footer = footer;
+        }
+        if !settled {
+            window.request_animation_frame();
+        }
+        header
+    }
+}
+
+/// Topbar `Lock page` pill (when locked) or icon button (when unlocked).
+pub(in crate::workbench) fn render_topbar_lock_control(
+    index: usize,
+    pane_locked: bool,
+    icon_width: f32,
+    palette: DesktopPalette,
+    on_click: impl Fn(&ui::ClickEvent, &mut Window, &mut ui::App) + 'static,
+) -> ui::AnyElement {
+    let snapshot = if index == 0 {
+        ui::snap_id!("desktop.topbar.lock_toggle")
+    } else {
+        ui::snap_id!("desktop.pane.{index}.topbar.lock_toggle")
+    };
+    if pane_locked {
+        ui::ViewElement::new(TopbarLockPill {
+            index,
+            snapshot,
+            palette,
+            on_click: Box::new(on_click),
+        })
+        .into_any_element()
+    } else {
+        div()
+            .id(("lock_toggle", index))
+            .snapshot(snapshot, Some("desktop.workbench.topbar"))
+            .w(px(icon_width))
+            .h(px(32.0))
+            .rounded(px(4.0))
+            .flex_shrink(0.0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover_overlay))
+            .on_click(on_click)
+            .child(
+                svg()
+                    .data(icons::UNLOCK.svg.as_bytes())
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .text_color(palette.text_secondary),
+            )
+            .into_any_element()
+    }
+}
+
+struct TopbarLockPill {
+    index: usize,
+    snapshot: ui::SnapshotId,
+    palette: DesktopPalette,
+    on_click: Box<dyn Fn(&ui::ClickEvent, &mut Window, &mut ui::App)>,
+}
+
+impl RenderOnce for TopbarLockPill {
+    fn render(self, window: &mut Window, cx: &mut ui::App) -> impl IntoElement {
+        let lang = window
+            .root::<DesktopShellView>()
+            .flatten()
+            .map(|view| view.read(cx).state.display_language.as_str())
+            .unwrap_or("en");
+        let label = crate::i18n::page_header(lang).locked;
+        let palette = self.palette;
+        let on_click = self.on_click;
+        div()
+            .id(("lock_toggle", self.index))
+            .snapshot(self.snapshot, Some("desktop.workbench.topbar"))
+            .snapshot_text(label)
+            .h(px(26.0))
+            .px(px(8.0))
+            .gap(px(4.0))
+            .rounded(px(6.0))
+            .flex_shrink(0.0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(palette.bg_pill)
+            .border_1()
+            .border_color(palette.accent)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.accent)
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.bg_hover))
+            .on_click(move |event, window, cx| on_click(event, window, cx))
+            .child(
+                svg()
+                    .data(icons::LOCK.svg.as_bytes())
+                    .size(px(14.0))
+                    .text_color(palette.accent),
+            )
+            .child(label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{auth::AccountAccess, remote::RemoteWorkspace};
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui::{AppContext as _, Application, HeadlessPlatform};
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        DesktopAppState, DesktopShellView, StoredWorkspaces, WorkspaceKind,
+        doc_store::{PendingUpdates, SessionWriter},
+    };
+
+    const TODAY: &str = "2026-12-06";
+    const TIME: i64 = 1_765_000_000_000;
+
+    fn open_bound_cloud_shell(
+        read_only: bool,
+        write_fenced: bool,
+        access: AccountAccess,
+    ) -> (
+        ui::ApplicationHandle,
+        ui::Entity<DesktopShellView>,
+        Arc<Mutex<affine_client::WorkspaceSession>>,
+        AccountScope,
+        String,
+        String,
+    ) {
+        let (mut state, mut sessions) =
+            DesktopAppState::open_local(&StoredWorkspaces::new(), ThemeMode::Light, TODAY, TIME)
+                .expect("open local state");
+        let workspace = state.store.active_workspace().id.clone();
+        let doc_id = state
+            .split
+            .active()
+            .active_route()
+            .doc_id()
+            .expect("active doc")
+            .to_owned();
+        let index = sessions
+            .iter()
+            .position(|(id, _)| id == &workspace)
+            .expect("workspace session");
+        let (_, mut session) = sessions.swap_remove(index);
+        let _ = session.drain_persist_updates();
+        let session = Arc::new(Mutex::new(session));
+        let editor_updates = PendingUpdates::default();
+        state.store.bind_writer(SessionWriter::new(
+            &workspace,
+            session.clone(),
+            editor_updates.clone(),
+            TIME,
+        ));
+        state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://example.com").expect("origin"),
+            user_id: "reader-user".into(),
+        };
+        let remote_id = "remote-ws-1".to_owned();
+
+        let app = Application::with_platform(HeadlessPlatform::new(1, 1, 1.0)).run_embedded(|_| {});
+        let view = app.update(|cx| {
+            let view = cx.new(|cx| DesktopShellView::new(state, cx));
+            view.update(cx, |shell, _| {
+                shell.cloud.active_scope = Some(scope.clone());
+                shell.cloud.access.insert(scope.clone(), access);
+                shell
+                    .cloud
+                    .accounts
+                    .entry(scope.clone())
+                    .or_default()
+                    .workspaces
+                    .push(RemoteWorkspace {
+                        id: remote_id.clone(),
+                        name: "Team Cloud".into(),
+                        read_only,
+                    });
+                shell
+                    .cloud
+                    .mounted_keys
+                    .insert((scope.clone(), remote_id.clone()), workspace.clone());
+                shell.cloud.binding = Some(crate::cloud::CloudBinding {
+                    scope: scope.clone(),
+                    remote_id: remote_id.clone(),
+                    shell_id: workspace,
+                    session: session.clone(),
+                    editor_updates,
+                    doc_id: Some(doc_id.clone()),
+                    collaborators: Vec::new(),
+                    #[cfg(target_arch = "wasm32")]
+                    web_root_revision: None,
+                    #[cfg(target_arch = "wasm32")]
+                    web_doc_revisions: Default::default(),
+                });
+                if write_fenced {
+                    shell
+                        .cloud
+                        .set_workspace_write_fenced(scope.clone(), remote_id.clone(), true);
+                }
+            });
+            view
+        });
+        let _ = session.lock().expect("lock").drain_persist_updates();
+        (app, view, session, scope, remote_id, doc_id)
+    }
+
+    #[test]
+    fn cloud_readonly_role_and_sealed_access_fail_closed_with_zero_writes() {
+        let (app, view, session, scope, remote_id, doc_id) =
+            open_bound_cloud_shell(true, false, AccountAccess::Active);
+        app.update(|cx| {
+            view.update(cx, |shell, cx| {
+                let pane = shell.state.split.active().id;
+                let tab = shell.state.split.active().active_tab().id;
+                assert!(shell.is_cloud_workspace_readonly());
+                assert!(!shell.can_edit_doc(&doc_id));
+                assert!(shell.is_pane_readonly(pane, tab, &doc_id));
+                assert!(!shell.toggle_pane_lock(pane, tab, &doc_id));
+                assert!(!shell.toggle_doc_tag(&doc_id, "tag-ro"));
+                assert!(!shell.create_and_attach_doc_tag(&doc_id, "ReadonlyTag"));
+                assert!(shell.use_template_doc(&doc_id, cx).is_none());
+                assert!(
+                    session
+                        .lock()
+                        .expect("lock")
+                        .drain_persist_updates()
+                        .is_empty(),
+                    "cloud read-only workspace must emit zero CRDT updates"
+                );
+
+                // Clearing read_only while workspace_access is Sealed still fails closed.
+                if let Some(acct) = shell.cloud.accounts.get_mut(&scope) {
+                    acct.workspaces[0].read_only = false;
+                }
+                shell
+                    .cloud
+                    .workspace_access
+                    .insert((scope.clone(), remote_id.clone()), AccountAccess::Sealed);
+                assert!(shell.is_cloud_workspace_readonly());
+                assert!(!shell.can_edit_doc(&doc_id));
+
+                // Restoring Active access + writable role re-enables editing and Lock page.
+                shell
+                    .cloud
+                    .workspace_access
+                    .insert((scope, remote_id), AccountAccess::Active);
+                assert!(!shell.is_cloud_workspace_readonly());
+                assert!(shell.can_edit_doc(&doc_id));
+                assert!(!shell.is_pane_readonly(pane, tab, &doc_id));
+                assert!(shell.toggle_pane_lock(pane, tab, &doc_id));
+                assert!(shell.is_pane_readonly(pane, tab, &doc_id));
+            });
+        });
+    }
+
+    #[test]
+    fn write_fenced_cloud_workspace_blocks_page_header_and_template_mutations() {
+        let (app, view, session, _scope, _remote_id, doc_id) =
+            open_bound_cloud_shell(false, true, AccountAccess::Active);
+        app.update(|cx| {
+            view.update(cx, |shell, cx| {
+                let pane = shell.state.split.active().id;
+                let tab = shell.state.split.active().active_tab().id;
+                let before_docs = shell.state.store.visible_docs().len();
+                assert!(shell.is_workspace_write_fenced());
+                assert!(!shell.can_edit_doc(&doc_id));
+                assert!(shell.is_pane_readonly(pane, tab, &doc_id));
+                assert!(!shell.toggle_pane_lock(pane, tab, &doc_id));
+                assert!(!shell.create_and_attach_doc_tag(&doc_id, "FenceTag"));
+                assert!(shell.use_template_doc(&doc_id, cx).is_none());
+                assert_eq!(shell.state.store.visible_docs().len(), before_docs);
+                assert!(shell.state.store.doc_icon(&doc_id).is_none());
+                assert!(
+                    session
+                        .lock()
+                        .expect("lock")
+                        .drain_persist_updates()
+                        .is_empty(),
+                    "write-fenced workspace must emit zero CRDT updates"
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn journal_create_disabled_with_zero_writes_under_cloud_readonly_and_write_fence() {
+        use ui::{Bounds, WindowBounds, WindowOptions, point, px, size};
+
+        for (read_only, write_fenced, label) in [
+            (true, false, "cloud-readonly"),
+            (false, true, "write-fenced"),
+        ] {
+            let (mut state, mut sessions) = DesktopAppState::open_local(
+                &StoredWorkspaces::new(),
+                ThemeMode::Light,
+                TODAY,
+                TIME,
+            )
+            .expect("open local state");
+            let workspace = state.store.active_workspace().id.clone();
+            let index = sessions
+                .iter()
+                .position(|(id, _)| id == &workspace)
+                .expect("workspace session");
+            let (_, mut session) = sessions.swap_remove(index);
+            let _ = session.drain_persist_updates();
+            let session = Arc::new(Mutex::new(session));
+            let editor_updates = PendingUpdates::default();
+            state.store.bind_writer(SessionWriter::new(
+                &workspace,
+                session.clone(),
+                editor_updates.clone(),
+                TIME,
+            ));
+            state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+            state.today_date = "2026-12-08".into();
+            state.navigate_active_pane(crate::DesktopRoute::Journals);
+
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse("https://example.com").expect("origin"),
+                user_id: "reader-user".into(),
+            };
+            let remote_id = "remote-journal-ws".to_owned();
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let handle_cell = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let handle_out = handle_cell.clone();
+            let state_cell = std::cell::RefCell::new(Some(state));
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                crate::register_desktop_fonts(cx).expect("fonts");
+                let initial = state_cell.borrow_mut().take().expect("state");
+                let handle = cx
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(0.0), px(0.0)),
+                                size(px(1280.0), px(800.0)),
+                            ))),
+                            ..WindowOptions::default()
+                        },
+                        |_, cx| cx.new(|cx| DesktopShellView::new(initial, cx)),
+                    )
+                    .expect("window");
+                *handle_out.borrow_mut() = Some(handle);
+            });
+            let handle = handle_cell.borrow_mut().take().expect("handle");
+            let window = platform.windows().into_iter().next().expect("window");
+
+            let before_docs = app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        shell.cloud.active_scope = Some(scope.clone());
+                        shell
+                            .cloud
+                            .access
+                            .insert(scope.clone(), AccountAccess::Active);
+                        shell
+                            .cloud
+                            .accounts
+                            .entry(scope.clone())
+                            .or_default()
+                            .workspaces
+                            .push(RemoteWorkspace {
+                                id: remote_id.clone(),
+                                name: "Team Cloud".into(),
+                                read_only,
+                            });
+                        shell
+                            .cloud
+                            .mounted_keys
+                            .insert((scope.clone(), remote_id.clone()), workspace.clone());
+                        shell.cloud.binding = Some(crate::cloud::CloudBinding {
+                            scope: scope.clone(),
+                            remote_id: remote_id.clone(),
+                            shell_id: workspace,
+                            session: session.clone(),
+                            editor_updates,
+                            doc_id: None,
+                            collaborators: Vec::new(),
+                            #[cfg(target_arch = "wasm32")]
+                            web_root_revision: None,
+                            #[cfg(target_arch = "wasm32")]
+                            web_doc_revisions: Default::default(),
+                        });
+                        if write_fenced {
+                            shell.cloud.set_workspace_write_fenced(
+                                scope.clone(),
+                                remote_id.clone(),
+                                true,
+                            );
+                        }
+                        cx.notify();
+                        shell.state.store.visible_docs().len()
+                    })
+                    .expect("setup")
+            });
+            let _ = session.lock().expect("lock").drain_persist_updates();
+
+            platform.run_until_parked();
+            window.request_frame();
+            let snap = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.frame_snapshot().clone())
+                    .expect("snap")
+            });
+            let bounds = snap
+                .elements
+                .get("desktop.journals.create")
+                .unwrap_or_else(|| panic!("{label}: missing desktop.journals.create"))
+                .bounds;
+            window.simulate_click(point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            ));
+            platform.run_until_parked();
+            window.request_frame();
+
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        assert_eq!(
+                            shell.state.store.visible_docs().len(),
+                            before_docs,
+                            "{label}: clicking Create today's journal must not create any doc"
+                        );
+                        assert!(
+                            session
+                                .lock()
+                                .expect("lock")
+                                .drain_persist_updates()
+                                .is_empty(),
+                            "{label}: clicking Create today's journal must emit zero CRDT updates"
+                        );
+                    })
+                    .expect("assert");
+            });
+        }
+    }
+}

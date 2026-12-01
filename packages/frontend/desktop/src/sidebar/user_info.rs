@@ -1,0 +1,725 @@
+//! Top-row user account avatar control and compact `0.27.5` workspace switcher menu.
+
+use affine_client::auth::AccountAccess;
+use affine_store::AccountScope;
+use ui::{
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
+};
+
+use super::{
+    Popup, SidebarState, close_drawer,
+    controls::{PopupTriggerBounds, dropdown, popup_panel, trigger_hit_area, workspace_card},
+};
+use crate::{
+    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG, SETTINGS_ICON_SVG,
+    cloud::{DesktopCloudAccount, DesktopCloudState},
+    doc_store::{DesktopDocStore, WorkspaceKind},
+    i18n::{Locale, WorkbenchStrings},
+    settings_modal::workspace_avatar_for_id,
+    workbench::DesktopShellView,
+};
+
+fn unknown_user_avatar(palette: DesktopPalette) -> ui::Div {
+    let fg = palette.text_muted;
+    div()
+        .size(px(20.0))
+        .flex_shrink(0.0)
+        .rounded(px(10.0))
+        .bg(palette.bg_pill)
+        .overflow_hidden()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .left(px(6.5))
+                .top(px(3.5))
+                .size(px(7.0))
+                .rounded(px(4.0))
+                .bg(fg),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(3.0))
+                .top(px(12.5))
+                .w(px(14.0))
+                .h(px(10.0))
+                .rounded(px(7.0))
+                .bg(fg),
+        )
+}
+
+fn active_cloud_account(
+    cloud: &DesktopCloudState,
+) -> Option<(&AccountScope, &DesktopCloudAccount)> {
+    let scope = cloud.active_scope.as_ref()?;
+    if cloud.access(scope) != AccountAccess::Active {
+        return None;
+    }
+    let account = cloud.accounts.get(scope)?;
+    Some((scope, account))
+}
+
+fn account_display_name<'a>(scope: &'a AccountScope, account: &'a DesktopCloudAccount) -> &'a str {
+    account
+        .profile
+        .as_ref()
+        .and_then(|profile| {
+            profile
+                .name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| {
+                    profile
+                        .email
+                        .as_deref()
+                        .filter(|email| !email.trim().is_empty())
+                })
+        })
+        .unwrap_or(&scope.user_id)
+}
+
+fn account_email(account: &DesktopCloudAccount) -> Option<&str> {
+    account
+        .profile
+        .as_ref()
+        .and_then(|profile| profile.email.as_deref())
+        .filter(|email| !email.trim().is_empty())
+}
+
+fn avatar_initial(label: &str) -> String {
+    label
+        .trim()
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_else(|| "U".to_owned())
+}
+
+fn localized_sign_out(language: &str) -> &'static str {
+    match Locale::parse(language) {
+        Locale::ZhHans => "退出登录",
+        Locale::ZhHant => "登出",
+        Locale::Ja => "サインアウト",
+        Locale::Ko => "로그아웃",
+        Locale::De => "Abmelden",
+        Locale::Fr => "Se déconnecter",
+        Locale::Es => "Cerrar sesión",
+        Locale::PtBr => "Sair",
+        _ => "Sign out",
+    }
+}
+
+fn localized_not_signed_in(language: &str) -> &'static str {
+    match Locale::parse(language) {
+        Locale::ZhHans => "未登录",
+        Locale::ZhHant => "尚未登入",
+        Locale::Ja => "未ログイン",
+        Locale::Ko => "로그인되지 않음",
+        Locale::De => "Nicht angemeldet",
+        Locale::Fr => "Non connecté",
+        Locale::Es => "Sin iniciar sesión",
+        Locale::PtBr => "Não conectado",
+        _ => "Not signed in",
+    }
+}
+
+fn user_avatar_circle(initial: String, size: f32, palette: DesktopPalette) -> ui::Div {
+    div()
+        .size(px(size))
+        .flex_shrink(0.0)
+        .rounded(px(size / 2.0))
+        .bg(palette.accent)
+        .text_color(ui::white())
+        .text_size(px((size * 0.5).clamp(10.0, 14.0)))
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(initial)
+}
+
+/// Top-row `<UserInfo />` avatar button beside the workspace switcher (`0.27.5`).
+pub(super) fn user_info_button(
+    sidebar: &SidebarState,
+    cloud: &DesktopCloudState,
+    t: &'static WorkbenchStrings,
+    language: &str,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> impl IntoElement + use<> {
+    let menu_open = matches!(sidebar.popup, Some(Popup::UserMenu));
+    let trigger_bounds = menu_open.then(PopupTriggerBounds::default);
+    let active = active_cloud_account(cloud);
+    let avatar = match active {
+        Some((scope, account)) => {
+            let name = account_display_name(scope, account);
+            user_avatar_circle(avatar_initial(name), 20.0, palette).into_any_element()
+        }
+        None => unknown_user_avatar(palette).into_any_element(),
+    };
+    let signed_in_menu = active.filter(|_| menu_open).map(|(scope, account)| {
+        let name = account_display_name(scope, account).to_owned();
+        let email = account_email(account).map(ToOwned::to_owned);
+        let scope = scope.clone();
+        user_info_menu(
+            scope,
+            name,
+            email,
+            t,
+            language,
+            palette,
+            trigger_bounds.clone(),
+            cx,
+        )
+    });
+    let signed_in = active.is_some();
+
+    div()
+        .id("sidebar-user-info")
+        .snapshot(ui::snap_id!("sidebar-user-info"), Some("desktop.sidebar"))
+        .w(px(28.0))
+        .h(px(28.0))
+        .flex_shrink(0.0)
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.hover_color))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when_some(trigger_bounds, |el, bounds| {
+            el.relative().child(trigger_hit_area(bounds))
+        })
+        .child(avatar)
+        .when_some(signed_in_menu, |el, menu| el.child(dropdown(menu)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.cloud.notifications.visible = false;
+            if signed_in {
+                let open = !matches!(this.state.sidebar.popup, Some(Popup::UserMenu));
+                this.state.sidebar.dismiss_popups();
+                this.state.sidebar.popup = open.then_some(Popup::UserMenu);
+                cx.notify();
+            } else {
+                close_drawer(&mut this.state.sidebar, window);
+                this.open_cloud_sign_in(None, None, String::new(), cx);
+            }
+        }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn user_info_menu(
+    scope: AccountScope,
+    name: String,
+    email: Option<String>,
+    t: &'static WorkbenchStrings,
+    language: &str,
+    palette: DesktopPalette,
+    trigger_bounds: Option<PopupTriggerBounds>,
+    cx: &Context<DesktopShellView>,
+) -> Stateful<ui::Div> {
+    let sign_out_label = localized_sign_out(language);
+    let initial = avatar_initial(&name);
+    let header = div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .child(user_avatar_circle(initial, 28.0, palette))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
+                        .child(name),
+                )
+                .when_some(email, |el, email| {
+                    el.child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(palette.text_secondary)
+                            .child(email),
+                    )
+                }),
+        );
+
+    popup_panel("sidebar-user-menu", 240.0, palette, trigger_bounds, cx)
+        .p(px(6.0))
+        .gap(px(2.0))
+        .child(header)
+        .child(div().h(px(1.0)).w_full().my(px(4.0)).bg(palette.border))
+        .child(
+            menu_action_row(
+                "sidebar-user-settings",
+                SETTINGS_ICON_SVG,
+                t.settings,
+                palette.text_secondary,
+                palette.text_primary,
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.state.sidebar.dismiss_popups();
+                this.open_settings(window, cx);
+            })),
+        )
+        .child(
+            menu_action_row(
+                "sidebar-user-sign-out",
+                CLOSE_ICON_SVG,
+                sign_out_label,
+                palette.danger,
+                palette.danger,
+                false,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                close_drawer(&mut this.state.sidebar, window);
+                this.sign_out_cloud(scope.clone(), None, cx);
+            })),
+        )
+}
+
+fn server_header(
+    icon: &'static [u8],
+    title: impl Into<ui::SharedString>,
+    subtitle: Option<ui::SharedString>,
+    palette: DesktopPalette,
+) -> ui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(6.0))
+        .py(px(4.0))
+        .flex_shrink(0.0)
+        .child(
+            div()
+                .size(px(26.0))
+                .flex_shrink(0.0)
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .data(icon)
+                        .size(px(15.0))
+                        .text_color(palette.text_primary),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
+                        .child(title.into()),
+                )
+                .when_some(subtitle, |el, sub| {
+                    el.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .text_color(palette.text_secondary)
+                            .child(sub),
+                    )
+                }),
+        )
+}
+
+fn menu_action_row(
+    id: &'static str,
+    icon: &'static [u8],
+    label: &'static str,
+    icon_color: ui::Hsla,
+    label_color: ui::Hsla,
+    disabled: bool,
+    palette: DesktopPalette,
+) -> Stateful<ui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .w_full()
+        .h(px(32.0))
+        .flex_shrink(0.0)
+        .px(px(8.0))
+        .rounded(px(4.0))
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(palette.hover_color))
+        })
+        .when(disabled, |el| el.opacity(0.5))
+        .child(
+            svg()
+                .data(icon)
+                .size(px(16.0))
+                .flex_shrink(0.0)
+                .text_color(icon_color),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(label_color)
+                .child(label),
+        )
+}
+
+fn workspace_row_controls(
+    settings_id: ui::ElementId,
+    selected: bool,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> ui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .flex_shrink(0.0)
+        .when(selected, |el| {
+            el.child(
+                div()
+                    .id(settings_id)
+                    .size(px(24.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover_overlay))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .data(SETTINGS_ICON_SVG)
+                            .size(px(14.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.state.sidebar.dismiss_popups();
+                        this.open_settings(window, cx);
+                    })),
+            )
+            .child(
+                svg()
+                    .data(ui_tokens::icons::DONE.svg.as_bytes())
+                    .size(px(16.0))
+                    .text_color(palette.accent),
+            )
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn workspace_list(
+    store: &DesktopDocStore,
+    cloud: &DesktopCloudState,
+    prefs_path: Option<&std::path::Path>,
+    t: &'static WorkbenchStrings,
+    language: &str,
+    palette: DesktopPalette,
+    trigger_bounds: Option<PopupTriggerBounds>,
+    cx: &mut Context<DesktopShellView>,
+) -> impl IntoElement + use<> {
+    let mut list = popup_panel(
+        "desktop.sidebar.workspace_menu",
+        300.0,
+        palette,
+        trigger_bounds,
+        cx,
+    )
+    .p(px(8.0))
+    .gap(px(2.0));
+    list.style().max_size.height = Some(px(420.0).into());
+    list.style().overflow.y = Some(ui::Overflow::Scroll);
+
+    let mut has_cloud_section = false;
+    let mut previous_server = None;
+    for (scope, account) in &cloud.accounts {
+        if !matches!(
+            cloud.access(scope),
+            AccountAccess::Active | AccountAccess::ReauthRequired
+        ) {
+            continue;
+        }
+        let mut workspaces = account
+            .workspaces
+            .iter()
+            .filter(|workspace| {
+                cloud
+                    .workspace_access
+                    .get(&(scope.clone(), workspace.id.clone()))
+                    != Some(&AccountAccess::Sealed)
+            })
+            .peekable();
+        if workspaces.peek().is_none() {
+            continue;
+        }
+        has_cloud_section = true;
+        if previous_server != Some(&scope.origin) {
+            let heading = cloud
+                .servers
+                .iter()
+                .find(|entry| entry.base_url == scope.origin.as_str())
+                .filter(|entry| !entry.is_self_hosted)
+                .map_or_else(|| scope.origin.to_string(), |_| "AFFiNE Cloud".to_owned());
+            let subtitle = account_email(account).map(|email| email.to_owned().into());
+            list = list.child(server_header(
+                ui_tokens::icons::LOGO_1.svg.as_bytes(),
+                heading,
+                subtitle,
+                palette,
+            ));
+            previous_server = Some(&scope.origin);
+        } else if cloud
+            .accounts
+            .keys()
+            .filter(|candidate| candidate.origin == scope.origin)
+            .count()
+            > 1
+        {
+            let label = account_email(account).unwrap_or(&scope.user_id);
+            list = list.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .text_size(px(11.0))
+                    .text_color(palette.text_secondary)
+                    .child(label.to_owned()),
+            );
+        }
+        for workspace in workspaces {
+            let scope = scope.clone();
+            let id = workspace.id.clone();
+            let name = workspace.name.clone();
+            let selected = cloud
+                .binding
+                .as_ref()
+                .is_some_and(|binding| binding.scope == scope && binding.remote_id == id);
+            let shell_id = crate::cloud::cloud_shell_workspace_id(&scope, &id);
+            let avatar = workspace_avatar_for_id(&shell_id, &name, prefs_path, cx);
+            let key = ui::hash(&(&scope, &id));
+            list = list.child(
+                workspace_card(
+                    ui::ElementId::NamedInteger("cloud-workspace".into(), key),
+                    &name,
+                    avatar,
+                    palette,
+                )
+                .snapshot(
+                    ui::snap_id!("desktop.sidebar.cloud_workspace.{}", key),
+                    Some("desktop.sidebar.workspace_menu"),
+                )
+                .flex_shrink(0.0)
+                .child(workspace_row_controls(
+                    ("ws-cloud-settings", key).into(),
+                    selected,
+                    palette,
+                    cx,
+                ))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !selected {
+                        this.select_cloud_workspace(scope.clone(), id.clone(), name.clone(), cx);
+                    }
+                    close_drawer(&mut this.state.sidebar, window);
+                    cx.notify();
+                })),
+            );
+        }
+    }
+
+    if !has_cloud_section && cloud.active_scope.is_none() {
+        list = list
+            .child(server_header(
+                ui_tokens::icons::LOGO_1.svg.as_bytes(),
+                "AFFiNE Cloud",
+                Some(localized_not_signed_in(language).into()),
+                palette,
+            ))
+            .child(
+                menu_action_row(
+                    "desktop.sidebar.cloud_sign_in",
+                    ui_tokens::icons::LOGO_1.svg.as_bytes(),
+                    t.sign_in,
+                    palette.text_primary,
+                    palette.text_primary,
+                    cloud.busy,
+                    palette,
+                )
+                .snapshot(
+                    "desktop.sidebar.cloud_sign_in",
+                    Some("desktop.sidebar.workspace_menu"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    close_drawer(&mut this.state.sidebar, window);
+                    this.open_cloud_sign_in(None, None, String::new(), cx);
+                })),
+            );
+    }
+
+    if has_cloud_section || cloud.active_scope.is_none() {
+        list = list.child(div().h(px(1.0)).w_full().my(px(4.0)).bg(palette.border));
+    }
+    list = list.child(server_header(
+        ui_tokens::icons::LOCAL_WORKSPACE.svg.as_bytes(),
+        t.local_workspaces,
+        None,
+        palette,
+    ));
+
+    for (index, workspace) in store
+        .workspaces
+        .iter()
+        .enumerate()
+        .filter(|(_, workspace)| workspace.kind == WorkspaceKind::Local)
+    {
+        let selected = store.active_workspace_idx == index;
+        let avatar = workspace_avatar_for_id(&workspace.id, &workspace.name, prefs_path, cx);
+        let key = ui::hash(&workspace.id);
+        list = list.child(
+            workspace_card(
+                (ui::SharedString::from(workspace.id.clone()), 0usize).into(),
+                &workspace.name,
+                avatar,
+                palette,
+            )
+            .snapshot(
+                ui::snap_id!("desktop.sidebar.workspace.{}", workspace.id),
+                Some("desktop.sidebar.workspace_menu"),
+            )
+            .flex_shrink(0.0)
+            .child(workspace_row_controls(
+                ("ws-local-settings", key).into(),
+                selected,
+                palette,
+                cx,
+            ))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !selected {
+                    this.select_local_workspace(index, false, cx);
+                }
+                close_drawer(&mut this.state.sidebar, window);
+                cx.notify();
+            })),
+        );
+    }
+
+    let show_enable_cloud =
+        store.active_workspace().kind == WorkspaceKind::Local && !store.is_readonly_sqlite();
+    let show_add_account = has_cloud_section || cloud.active_scope.is_some();
+
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .pt(px(4.0))
+        .mt(px(4.0))
+        .border_t_1()
+        .border_color(palette.border)
+        .children(show_enable_cloud.then(|| {
+            menu_action_row(
+                "desktop.sidebar.enable_cloud",
+                ui_tokens::icons::PUBLISH.svg.as_bytes(),
+                t.enable_cloud,
+                palette.accent,
+                palette.accent,
+                cloud.busy,
+                palette,
+            )
+            .snapshot(
+                "desktop.sidebar.enable_cloud",
+                Some("desktop.sidebar.workspace_menu"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                close_drawer(&mut this.state.sidebar, window);
+                this.open_enable_cloud(cx);
+            }))
+        }))
+        .children(show_add_account.then(|| {
+            menu_action_row(
+                "desktop.sidebar.cloud_sign_in",
+                ui_tokens::icons::LOGO_1.svg.as_bytes(),
+                t.add_account,
+                palette.text_secondary,
+                palette.text_primary,
+                cloud.busy,
+                palette,
+            )
+            .snapshot(
+                "desktop.sidebar.cloud_sign_in",
+                Some("desktop.sidebar.workspace_menu"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                close_drawer(&mut this.state.sidebar, window);
+                this.open_cloud_sign_in(None, None, String::new(), cx);
+            }))
+        }))
+        .child(
+            menu_action_row(
+                "desktop.sidebar.create_workspace",
+                PLUS_ICON_SVG,
+                t.new_workspace,
+                palette.text_secondary,
+                palette.text_primary,
+                false,
+                palette,
+            )
+            .snapshot(
+                "desktop.sidebar.create_workspace",
+                Some("desktop.sidebar.workspace_menu"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                let index = this
+                    .state
+                    .store
+                    .append_local_workspace("Local Workspace".to_owned());
+                this.select_local_workspace(index, true, cx);
+                close_drawer(&mut this.state.sidebar, window);
+                cx.notify();
+            })),
+        )
+        .children(cloud.native.then(|| {
+            menu_action_row(
+                "desktop.sidebar.add_server",
+                PLUS_ICON_SVG,
+                t.add_server,
+                palette.text_secondary,
+                palette.text_primary,
+                cloud.busy,
+                palette,
+            )
+            .snapshot(
+                "desktop.sidebar.add_server",
+                Some("desktop.sidebar.workspace_menu"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                close_drawer(&mut this.state.sidebar, window);
+                this.cloud.dialog = Some(crate::cloud::CloudDialog::AddServer);
+                this.cloud.error = None;
+                cx.notify();
+            }))
+        }));
+    list.child(footer)
+}

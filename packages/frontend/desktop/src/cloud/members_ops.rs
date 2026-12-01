@@ -1,0 +1,625 @@
+//! Workspace members, leave-workspace guard, and invite-accept async orchestration.
+
+use affine_client::remote::{
+    InviteLinkTtl, MemberQuery, MemberRowAction, MemberUserId, RemoteError, RemoteWorkspace,
+    WorkspaceRole, member_action_permissions,
+};
+use affine_store::AccountScope;
+use ui::Context;
+
+use super::{
+    DesktopCollabPorts, DesktopCollabState,
+    collab::{MEMBERS_PAGE_SIZE, MemberConfirm},
+    public_reader::PublicReaderState,
+};
+use crate::DesktopShellView;
+
+impl DesktopShellView {
+    /// Attach optional collaboration ports supplied by the composition root.
+    /// `PublicDocReader` is stored in its own physically isolated runtime.
+    pub fn attach_collab_ports(&mut self, ports: DesktopCollabPorts, cx: &mut Context<Self>) {
+        self.collab_runtime.comments = ports.comments;
+        self.collab_runtime.notifications = ports.notifications;
+        self.collab.has_members_port = ports.members.is_some();
+        self.collab.has_publication_port = ports.publication.is_some();
+        self.collab.has_history_port = ports.history.is_some();
+        self.collab_runtime.members = ports.members;
+        self.collab_runtime.publication = ports.publication;
+        self.collab_runtime.history = ports.history;
+        self.collab_runtime.local_copy_host = ports.local_copy_host;
+        self.collab_runtime.blob_management = ports.blob_management;
+        self.collab_runtime.catalog_ports = ports.catalog_ports;
+        self.collab_runtime.workspace_name_store = ports.workspace_name_store;
+        self.collab_runtime.stream_ports = ports.stream_ports;
+        self.collab_runtime.opaque_events = ports.opaque_events;
+        self.public_reader_runtime.set_reader(ports.public_reader);
+        self.apply_cached_workspace_names();
+        self.collab_runtime.catalog_observer = Some(cx.observe(&cx.entity(), |shell, _, cx| {
+            if shell.apply_collab_catalog_changes() {
+                cx.notify();
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Keep a server receipt until the cloud controller is available to update its catalog.
+    pub(crate) fn record_collab_catalog_change(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: &str,
+        workspace: Option<RemoteWorkspace>,
+    ) {
+        self.collab_runtime
+            .catalog_changes
+            .insert((scope.clone(), workspace_id.to_owned()), workspace);
+        self.apply_collab_catalog_changes();
+    }
+
+    fn apply_collab_catalog_changes(&mut self) -> bool {
+        let Some(runtime) = &mut self.cloud_runtime else {
+            return false;
+        };
+        let changes = std::mem::take(&mut self.collab_runtime.catalog_changes);
+        let mut changed = false;
+        for ((scope, workspace_id), workspace) in changes {
+            if self.cloud.access(&scope) != affine_client::AccountAccess::Active {
+                continue;
+            }
+            let Some(account) = self.cloud.accounts.get_mut(&scope) else {
+                continue;
+            };
+            if let Some(workspace) = workspace {
+                if !account.workspaces.iter().any(|ws| ws.id == workspace_id) {
+                    account.workspaces.push(workspace.clone());
+                    runtime.add_workspace_for_scope(&scope, workspace);
+                    changed = true;
+                }
+            } else {
+                account.workspaces.retain(|ws| ws.id != workspace_id);
+                runtime.remove_workspace_for_scope(&scope, &workspace_id);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn collab_state(&self) -> &DesktopCollabState {
+        &self.collab
+    }
+
+    pub fn public_reader_state(&self) -> &PublicReaderState {
+        &self.public_reader
+    }
+
+    pub(crate) fn active_cloud_workspace(&self) -> Option<(AccountScope, String, String, String)> {
+        let ws = self.state.store.active_workspace();
+        let binding = self.cloud.active_cloud_binding(&ws.id)?;
+        Some((
+            binding.scope.clone(),
+            binding.remote_id.clone(),
+            binding.shell_id.clone(),
+            ws.name.clone(),
+        ))
+    }
+
+    /// Whether the signed-in account may run `action` on the listed member `user_id`, by the
+    /// shared member permission matrix. The panel must show the active cloud workspace.
+    pub(crate) fn member_action_allowed(&self, user_id: &str, action: MemberRowAction) -> bool {
+        let panel = &self.collab.members;
+        let Some((scope, workspace_id)) = panel.workspace.as_ref() else {
+            return false;
+        };
+        let active = self.active_cloud_workspace();
+        if scope.user_id.trim().is_empty()
+            || self.cloud.access(scope) != affine_client::AccountAccess::Active
+            || active.as_ref().map(|(s, w, _, _)| (s, w)) != Some((scope, workspace_id))
+        {
+            return false;
+        }
+        let member = panel
+            .members
+            .iter()
+            .find(|member| member.user_id.as_deref() == Some(user_id));
+        match (panel.capabilities.as_ref(), member) {
+            (Some(caps), Some(member)) => {
+                member_action_permissions(caps, member, &scope.user_id).contains(action)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn load_workspace_members(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.load_workspace_members_inner(reset, false, cx);
+    }
+
+    pub(super) fn reload_workspace_members_preserving_feedback(&mut self, cx: &mut Context<Self>) {
+        self.load_workspace_members_inner(true, true, cx);
+    }
+
+    fn load_workspace_members_inner(
+        &mut self,
+        reset: bool,
+        preserve_feedback: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.collab.members.is_busy() {
+            return;
+        }
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.members.take() else {
+            return;
+        };
+        let same_ws =
+            self.collab.members.workspace.as_ref() == Some(&(scope.clone(), workspace_id.clone()));
+        let reset = reset || !same_ws;
+        if reset {
+            if same_ws && preserve_feedback {
+                self.collab.members.generation = self.collab.members.generation.wrapping_add(1);
+                self.collab.members.error = None;
+                self.collab.members.confirm = None;
+            } else {
+                self.collab
+                    .members
+                    .reset_for(scope.clone(), workspace_id.clone());
+            }
+        } else {
+            self.collab.members.error = None;
+            self.collab.members.notice = None;
+        }
+        let generation = self.collab.members.generation;
+        let skip = if reset {
+            0
+        } else {
+            self.collab.members.members.len() as u32
+        };
+        let query_text = self.collab.members.query.trim().to_owned();
+        let query = MemberQuery {
+            skip,
+            take: MEMBERS_PAGE_SIZE,
+            query: (!query_text.is_empty()).then_some(query_text),
+        };
+        self.collab.members.loading = true;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let result = async {
+                let caps = if reset {
+                    Some(port.workspace_capabilities(&scope, &workspace_id).await?)
+                } else {
+                    None
+                };
+                let page = port.list_members(&scope, &workspace_id, query).await?;
+                let invite_link = if caps.as_ref().is_some_and(|c| c.users_manage) {
+                    port.get_invite_link(&scope, &workspace_id)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                Ok::<_, RemoteError>((caps, page, invite_link))
+            }
+            .await;
+
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.members = Some(port);
+                this.collab.members.loading = false;
+                if this.collab.members.generation != generation {
+                    this.drain_pending_invite_preview(cx);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok((caps, page, invite_link)) => {
+                        if let Some(caps) = caps {
+                            this.collab.members.capabilities = Some(caps);
+                            this.collab.members.invite_link = invite_link;
+                        }
+                        if reset {
+                            this.collab.members.members = page.members;
+                        } else {
+                            this.collab.members.members.extend(page.members);
+                        }
+                        this.collab.members.total_count = page.total_count;
+                        this.collab.members.has_more = page.has_more;
+                    }
+                    Err(error) => {
+                        this.collab.members.error = Some(error.to_string());
+                    }
+                }
+                this.drain_pending_invite_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_members_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.collab.members.is_busy() {
+            return;
+        }
+        self.collab.members.query = query;
+        self.load_workspace_members(true, cx);
+    }
+
+    pub fn set_invite_link_ttl(&mut self, ttl: InviteLinkTtl, cx: &mut Context<Self>) {
+        if self.collab.members.is_busy() {
+            return;
+        }
+        self.collab.members.invite_ttl = Some(ttl);
+        cx.notify();
+    }
+
+    pub fn invite_members_by_emails(&mut self, raw: String, cx: &mut Context<Self>) {
+        if self.collab.members.is_busy() {
+            return;
+        }
+        let can_manage = self
+            .collab
+            .members
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.users_manage);
+        if !can_manage {
+            return;
+        }
+        let emails: Vec<String> = raw
+            .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if emails.is_empty() {
+            return;
+        }
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.members.take() else {
+            return;
+        };
+        let generation = self.collab.members.generation;
+        self.collab.members.busy = true;
+        self.collab.members.error = None;
+        self.collab.members.notice = None;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let result = port.invite_by_emails(&scope, &workspace_id, &emails).await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.members = Some(port);
+                this.collab.members.busy = false;
+                if this.collab.members.generation != generation {
+                    this.drain_pending_invite_preview(cx);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(outcomes) => {
+                        let invited = outcomes
+                            .iter()
+                            .filter(|item| {
+                                matches!(
+                                    item.status,
+                                    affine_client::remote::InviteEntryStatus::Invited
+                                )
+                            })
+                            .count();
+                        this.collab.members.invite_outcomes = outcomes;
+                        this.collab.members.notice = Some(if invited == 1 {
+                            "Sent 1 invitation.".to_owned()
+                        } else {
+                            format!("Sent {invited} invitations.")
+                        });
+                        if invited > 0 {
+                            this.reload_workspace_members_preserving_feedback(cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.collab.members.error = Some(error.to_string());
+                    }
+                }
+                this.drain_pending_invite_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_workspace_invite_link(&mut self, cx: &mut Context<Self>) {
+        if self.collab.members.is_busy() {
+            return;
+        }
+        let can_manage = self
+            .collab
+            .members
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.users_manage);
+        if !can_manage {
+            return;
+        }
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.members.take() else {
+            return;
+        };
+        let ttl = self.collab.members.invite_ttl();
+        let generation = self.collab.members.generation;
+        self.collab.members.busy = true;
+        self.collab.members.error = None;
+        self.collab.members.copied_link = false;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let result = port.create_invite_link(&scope, &workspace_id, ttl).await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.members = Some(port);
+                this.collab.members.busy = false;
+                if this.collab.members.generation != generation {
+                    this.drain_pending_invite_preview(cx);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(info) => {
+                        this.collab.members.invite_link = Some(info);
+                        this.collab.members.notice = Some("Invite link created.".to_owned());
+                    }
+                    Err(error) => this.collab.members.error = Some(error.to_string()),
+                }
+                this.drain_pending_invite_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn revoke_workspace_invite_link(&mut self, cx: &mut Context<Self>) {
+        if self.collab.members.is_busy() {
+            return;
+        }
+        let can_manage = self
+            .collab
+            .members
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.users_manage);
+        if !can_manage {
+            return;
+        }
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.members.take() else {
+            return;
+        };
+        let generation = self.collab.members.generation;
+        self.collab.members.busy = true;
+        self.collab.members.error = None;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let result = port.revoke_invite_link(&scope, &workspace_id).await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.members = Some(port);
+                this.collab.members.busy = false;
+                if this.collab.members.generation != generation {
+                    this.drain_pending_invite_preview(cx);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.collab.members.invite_link = None;
+                        this.collab.members.copied_link = false;
+                        this.collab.members.notice = Some("Invite link revoked.".to_owned());
+                    }
+                    Err(error) => this.collab.members.error = Some(error.to_string()),
+                }
+                this.drain_pending_invite_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn approve_workspace_member(&mut self, user_id: String, cx: &mut Context<Self>) {
+        if self.collab.members.is_busy()
+            || !self.member_action_allowed(&user_id, MemberRowAction::Approve)
+        {
+            return;
+        }
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.members.take() else {
+            return;
+        };
+        let generation = self.collab.members.generation;
+        self.collab.members.busy = true;
+        self.collab.members.error = None;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let id = MemberUserId(user_id);
+            let result = port.approve_member(&scope, &workspace_id, &id).await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.members = Some(port);
+                this.collab.members.busy = false;
+                if this.collab.members.generation != generation {
+                    this.drain_pending_invite_preview(cx);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.collab.members.notice = Some("Member approved.".to_owned());
+                        this.reload_workspace_members_preserving_feedback(cx);
+                    }
+                    Err(error) => this.collab.members.error = Some(error.to_string()),
+                }
+                this.drain_pending_invite_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn update_workspace_member_role(
+        &mut self,
+        user_id: String,
+        role: WorkspaceRole,
+        cx: &mut Context<Self>,
+    ) {
+        let action = match role {
+            WorkspaceRole::Admin => MemberRowAction::MakeAdmin,
+            WorkspaceRole::Collaborator => MemberRowAction::MakeCollaborator,
+            WorkspaceRole::Owner | WorkspaceRole::External => return,
+        };
+        if self.collab.members.is_busy() || !self.member_action_allowed(&user_id, action) {
+            return;
+        }
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.members.take() else {
+            return;
+        };
+        let generation = self.collab.members.generation;
+        self.collab.members.busy = true;
+        self.collab.members.error = None;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let id = MemberUserId(user_id);
+            let result = port
+                .update_member_role(&scope, &workspace_id, &id, role)
+                .await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.members = Some(port);
+                this.collab.members.busy = false;
+                if this.collab.members.generation != generation {
+                    this.drain_pending_invite_preview(cx);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.collab.members.notice = Some("Member role updated.".to_owned());
+                        this.reload_workspace_members_preserving_feedback(cx);
+                    }
+                    Err(error) => this.collab.members.error = Some(error.to_string()),
+                }
+                this.drain_pending_invite_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_transfer_ownership(
+        &mut self,
+        user_id: String,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.collab.members.is_busy()
+            || !self.member_action_allowed(&user_id, MemberRowAction::TransferOwner)
+        {
+            return;
+        }
+        self.collab.members.confirm = Some(MemberConfirm::TransferOwnership { user_id, label });
+        cx.notify();
+    }
+
+    pub fn request_revoke_member(
+        &mut self,
+        user_id: String,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.collab.members.is_busy()
+            || !self.member_action_allowed(&user_id, MemberRowAction::Remove)
+        {
+            return;
+        }
+        self.collab.members.confirm = Some(MemberConfirm::RevokeMember { user_id, label });
+        cx.notify();
+    }
+
+    pub fn cancel_member_confirm(&mut self, cx: &mut Context<Self>) {
+        if self.collab.members.is_busy() {
+            return;
+        }
+        self.collab.members.confirm = None;
+        cx.notify();
+    }
+
+    pub fn confirm_member_action(&mut self, cx: &mut Context<Self>) {
+        if self.collab.members.is_busy() {
+            return;
+        }
+        let Some(confirm) = self.collab.members.confirm.take() else {
+            return;
+        };
+        let (user_id, action) = match confirm {
+            MemberConfirm::TransferOwnership { user_id, .. } => {
+                (user_id, MemberRowAction::TransferOwner)
+            }
+            MemberConfirm::RevokeMember { user_id, .. } => (user_id, MemberRowAction::Remove),
+            MemberConfirm::LeaveGuard { .. } => return,
+        };
+        if !self.member_action_allowed(&user_id, action) {
+            cx.notify();
+            return;
+        }
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.members.take() else {
+            return;
+        };
+        let generation = self.collab.members.generation;
+        self.collab.members.busy = true;
+        self.collab.members.error = None;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let id = MemberUserId(user_id);
+            let (result, notice) = if action == MemberRowAction::TransferOwner {
+                (
+                    port.transfer_ownership(&scope, &workspace_id, &id).await,
+                    "Ownership transferred.",
+                )
+            } else {
+                (
+                    port.revoke_member(&scope, &workspace_id, &id).await,
+                    "Member removed.",
+                )
+            };
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.members = Some(port);
+                this.collab.members.busy = false;
+                if this.collab.members.generation != generation {
+                    this.drain_pending_invite_preview(cx);
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.collab.members.notice = Some(notice.to_owned());
+                        this.reload_workspace_members_preserving_feedback(cx);
+                    }
+                    Err(error) => this.collab.members.error = Some(error.to_string()),
+                }
+                this.drain_pending_invite_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

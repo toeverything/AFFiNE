@@ -1,0 +1,1104 @@
+//! Cloud account quota, active device sessions, and workspace sync-reset actions.
+
+use std::{cell::RefCell, rc::Rc};
+
+use affine_client::{
+    auth::AccountAccess,
+    remote::{AccountSecurity as AccountSignInMeta, Quota, RemoteError, SessionInfo},
+};
+use affine_store::AccountScope;
+use ui::Context;
+
+use super::{DesktopCloudServices, controller::DesktopCloud};
+use crate::{DesktopShellView, doc_store::WorkspaceKind};
+
+pub(super) fn services_mut(
+    services: &mut Rc<RefCell<Box<dyn DesktopCloudServices>>>,
+) -> Result<&mut (dyn DesktopCloudServices + 'static), RemoteError> {
+    Rc::get_mut(services)
+        .map(|services| services.get_mut().as_mut())
+        .ok_or(RemoteError::TransientNetwork)
+}
+
+/// Cached quota and active-session state for one signed-in cloud account.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountSecurityState {
+    pub quota: Option<Quota>,
+    pub quota_loading: bool,
+    pub quota_error: Option<String>,
+    pub sessions: Vec<SessionInfo>,
+    pub sessions_loaded: bool,
+    pub sessions_loading: bool,
+    pub sessions_error: Option<String>,
+    pub revoking_session_id: Option<String>,
+}
+
+/// An account action that waits for a background read: the account settings facts, the billing of
+/// a settings page, or the capabilities of a server. Each action keeps the account sign-in
+/// generation from the time that the user asked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DeferredAccountAction {
+    SignOut {
+        generation: Option<u64>,
+    },
+    RevokeSession {
+        session_id: String,
+        generation: Option<u64>,
+    },
+}
+
+impl DeferredAccountAction {
+    fn generation(&self) -> Option<u64> {
+        match self {
+            Self::SignOut { generation } | Self::RevokeSession { generation, .. } => *generation,
+        }
+    }
+}
+
+/// The error of a read that ends the session of the account.
+fn session_end<T>(result: &Option<Result<T, RemoteError>>) -> Option<RemoteError> {
+    match result {
+        Some(Err(error @ (RemoteError::SessionExpired | RemoteError::AccountDeleted))) => {
+            Some(error.clone())
+        }
+        _ => None,
+    }
+}
+
+impl DesktopCloud {
+    pub(super) fn publish_account_security(&self, state: &mut super::DesktopCloudState) {
+        state.session_ids = state
+            .access
+            .keys()
+            .filter_map(|scope| {
+                self.coordinator
+                    .session_id(scope)
+                    .map(|id| (scope.clone(), id.to_owned()))
+            })
+            .collect();
+        state
+            .account_security
+            .retain(|scope, _| self.coordinator.access(scope) != AccountAccess::SignedOut);
+        state
+            .settings
+            .retain_active(|scope| self.coordinator.access(scope) == AccountAccess::Active);
+    }
+
+    pub(super) async fn fetch_quota(&mut self, scope: &AccountScope) -> Result<Quota, RemoteError> {
+        if self.coordinator.access(scope) == AccountAccess::SignedOut {
+            return Err(RemoteError::SessionExpired);
+        }
+        services_mut(&mut self.services)?.quota(scope).await
+    }
+
+    pub(super) async fn fetch_sessions(
+        &mut self,
+        scope: &AccountScope,
+    ) -> Result<Vec<SessionInfo>, RemoteError> {
+        if self.coordinator.access(scope) == AccountAccess::SignedOut {
+            return Err(RemoteError::SessionExpired);
+        }
+        services_mut(&mut self.services)?.sessions(scope).await
+    }
+
+    pub(super) async fn revoke_session(
+        &mut self,
+        scope: &AccountScope,
+        session_id: &str,
+    ) -> Result<(), RemoteError> {
+        if self.coordinator.access(scope) == AccountAccess::SignedOut {
+            return Err(RemoteError::SessionExpired);
+        }
+        services_mut(&mut self.services)?
+            .sign_out(scope, session_id)
+            .await
+    }
+}
+
+impl super::DesktopCloudState {
+    pub(crate) fn current_session_id(&self, scope: &AccountScope) -> Option<&str> {
+        self.session_ids.get(scope).map(String::as_str)
+    }
+}
+
+fn format_account_security_error(error: &RemoteError) -> String {
+    match error {
+        RemoteError::Protocol(_) => {
+            "The server returned an unexpected response. Please try again.".to_owned()
+        }
+        RemoteError::TransientNetwork => {
+            "Network temporarily unavailable. Please try again.".to_owned()
+        }
+        RemoteError::RateLimited { .. } => {
+            "Too many requests. Please wait a moment and try again.".to_owned()
+        }
+        RemoteError::SessionExpired => "Your session has expired. Please sign in again.".to_owned(),
+        RemoteError::PermissionRevoked => {
+            "You no longer have permission to perform this action.".to_owned()
+        }
+        RemoteError::ReadOnly => "This account resource is read-only.".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+impl DesktopShellView {
+    pub(crate) fn apply_account_security_result(
+        &mut self,
+        scope: AccountScope,
+        expected_generation: Option<u64>,
+        quota: Option<Result<Quota, RemoteError>>,
+        sessions: Option<Result<Vec<SessionInfo>, RemoteError>>,
+        sign_in: Option<Result<AccountSignInMeta, RemoteError>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud.access(&scope) != AccountAccess::Active
+            || self.cloud.auth_generation(&scope) != expected_generation
+        {
+            self.cloud.account_security.remove(&scope);
+            self.cloud.settings.forget(&scope);
+            cx.notify();
+            return;
+        }
+        if let Some(result) = sign_in {
+            self.cloud.settings.apply_sign_in(&scope, result);
+        }
+        let entry = self.cloud.account_security.entry(scope).or_default();
+        if let Some(res) = quota {
+            entry.quota_loading = false;
+            match res {
+                Ok(q) => {
+                    entry.quota = Some(q);
+                    entry.quota_error = None;
+                }
+                Err(error) => entry.quota_error = Some(format_account_security_error(&error)),
+            }
+        }
+        if let Some(res) = sessions {
+            entry.sessions_loading = false;
+            match res {
+                Ok(list) => {
+                    entry.sessions = list;
+                    entry.sessions_loaded = true;
+                    entry.sessions_error = None;
+                }
+                Err(error) => {
+                    entry.sessions_error = Some(format_account_security_error(&error));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_revoke_session_result(
+        &mut self,
+        scope: AccountScope,
+        session_id: &str,
+        expected_generation: Option<u64>,
+        result: Result<(), RemoteError>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud.access(&scope) != AccountAccess::Active
+            || self.cloud.auth_generation(&scope) != expected_generation
+        {
+            self.cloud.account_security.remove(&scope);
+            cx.notify();
+            return;
+        }
+        let entry = self.cloud.account_security.entry(scope).or_default();
+        entry.revoking_session_id = None;
+        match result {
+            Ok(()) => {
+                entry.sessions.retain(|s| s.id != session_id);
+                entry.sessions_error = None;
+            }
+            Err(error) => {
+                entry.sessions_error = Some(format_account_security_error(&error));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Load missing quota, active-device sessions, and sign-in facts (email and password state)
+    /// for `scope` inside one `run_cloud` pass so concurrent initial requests never contend on
+    /// `cloud_runtime`.
+    pub fn fetch_account_security(
+        &mut self,
+        scope: AccountScope,
+        want_quota: bool,
+        want_sessions: bool,
+        want_sign_in: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.cloud_available() || self.cloud.access(&scope) != AccountAccess::Active {
+            return;
+        }
+        if self.cloud_runtime.is_none() {
+            // Another account action holds the runtime. Clearing the asked errors lets the page
+            // load them again once the runtime is back, so a Retry is never lost.
+            let state = self
+                .cloud
+                .account_security
+                .entry(scope.clone())
+                .or_default();
+            let mut cleared = want_quota && state.quota_error.take().is_some();
+            cleared |= want_sessions && state.sessions_error.take().is_some();
+            cleared |= want_sign_in && self.cloud.settings.clear_sign_in_error(&scope);
+            if cleared {
+                cx.notify();
+            }
+            return;
+        }
+        let state = self
+            .cloud
+            .account_security
+            .entry(scope.clone())
+            .or_default();
+        let need_quota = want_quota && !state.quota_loading;
+        let need_sessions = want_sessions && !state.sessions_loading;
+        let need_sign_in = want_sign_in && self.cloud.settings.begin_sign_in(&scope);
+        let state = self
+            .cloud
+            .account_security
+            .entry(scope.clone())
+            .or_default();
+        if !need_quota && !need_sessions && !need_sign_in {
+            return;
+        }
+        if need_quota {
+            state.quota_loading = true;
+            state.quota_error = None;
+        }
+        if need_sessions {
+            state.sessions_loading = true;
+            state.sessions_error = None;
+        }
+        let expected_generation = self.cloud.auth_generation(&scope);
+        cx.notify();
+        let task_scope = scope.clone();
+        self.cloud.background_read = true;
+        self.run_cloud(
+            async move |cloud| {
+                let quota = if need_quota {
+                    Some(cloud.fetch_quota(&task_scope).await)
+                } else {
+                    None
+                };
+                let sessions = if need_sessions {
+                    Some(cloud.fetch_sessions(&task_scope).await)
+                } else {
+                    None
+                };
+                let sign_in = if need_sign_in {
+                    Some(cloud.sign_in_meta(&task_scope).await)
+                } else {
+                    None
+                };
+                Ok((quota, sessions, sign_in))
+            },
+            move |this, (quota, sessions, sign_in), cx| {
+                this.cloud.background_read = false;
+                // A read that the server refuses for the session ends the session. The actions
+                // that wait for the read do not run then.
+                let ended = (session_end(&quota).or_else(|| session_end(&sessions)))
+                    .or_else(|| session_end(&sign_in))
+                    .filter(|_| {
+                        this.cloud.access(&scope) == AccountAccess::Active
+                            && this.cloud.auth_generation(&scope) == expected_generation
+                    });
+                this.apply_account_security_result(
+                    scope.clone(),
+                    expected_generation,
+                    quota,
+                    sessions,
+                    sign_in,
+                    cx,
+                );
+                if ended.is_some() {
+                    this.drop_deferred_account_action(&scope);
+                }
+                this.run_deferred_account_action(cx);
+                if let Some(error) = ended {
+                    this.cloud_remote_error(scope, None, error, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Whether an account action that the user starts has to wait for another one. A background
+    /// read makes no action wait.
+    pub(crate) fn cloud_action_busy(&self) -> bool {
+        (self.cloud.busy && !self.cloud.background_read) || self.deferred_account_action()
+    }
+
+    /// Whether an account action waits for the runtime while its account stays signed in with
+    /// the same sign-in. An expired session or a new sign-in drops the action.
+    fn deferred_account_action(&self) -> bool {
+        self.cloud
+            .deferred_sign_out
+            .as_ref()
+            .is_some_and(|(scope, action)| {
+                self.cloud.access(scope) == AccountAccess::Active
+                    && self.cloud.auth_generation(scope) == action.generation()
+            })
+    }
+
+    /// Keep `action` until a background read gives the runtime back. An action that still waits
+    /// keeps its place, and the new action does not wait.
+    fn defer_account_action(&mut self, scope: AccountScope, action: DeferredAccountAction) -> bool {
+        if self.deferred_account_action() {
+            return false;
+        }
+        if let Some((stale, _)) = self.cloud.deferred_sign_out.clone() {
+            self.drop_deferred_account_action(&stale);
+        }
+        self.cloud.deferred_sign_out = Some((scope, action));
+        true
+    }
+
+    /// Drop the action that waits for `scope`, and the busy state of its device row.
+    pub(super) fn drop_deferred_account_action(
+        &mut self,
+        scope: &AccountScope,
+    ) -> Option<DeferredAccountAction> {
+        let (scope, action) = self
+            .cloud
+            .deferred_sign_out
+            .take_if(|(queued, _)| queued == scope)?;
+        if matches!(action, DeferredAccountAction::RevokeSession { .. })
+            && let Some(state) = self.cloud.account_security.get_mut(&scope)
+        {
+            state.revoking_session_id = None;
+        }
+        Some(action)
+    }
+
+    /// Start the action that waited for the runtime, if its account keeps the same sign-in.
+    pub(super) fn run_deferred_account_action(&mut self, cx: &mut Context<Self>) {
+        let live = self.deferred_account_action();
+        let Some((scope, _)) = self.cloud.deferred_sign_out.clone() else {
+            return;
+        };
+        match self.drop_deferred_account_action(&scope) {
+            Some(DeferredAccountAction::SignOut { .. }) if live => {
+                self.sign_out_cloud(scope, None, cx);
+            }
+            Some(DeferredAccountAction::RevokeSession { session_id, .. }) if live => {
+                self.start_revoke_session(scope, session_id, cx);
+            }
+            _ => cx.notify(),
+        }
+    }
+
+    /// Sign `scope` out now, or as soon as a background read gives the runtime back.
+    pub(crate) fn request_sign_out(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
+        if self.cloud_runtime.is_none() && self.cloud.background_read {
+            let generation = self.cloud.auth_generation(&scope);
+            self.defer_account_action(scope, DeferredAccountAction::SignOut { generation });
+            cx.notify();
+        } else {
+            self.sign_out_cloud(scope, None, cx);
+        }
+    }
+
+    /// Load storage quota for `scope` unless it is already loading.
+    pub fn fetch_account_quota(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
+        self.fetch_account_security(scope, true, false, false, cx);
+    }
+
+    /// Load signed-in sessions / devices for `scope` unless already loading.
+    pub fn fetch_account_sessions(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
+        self.fetch_account_security(scope, false, true, false, cx);
+    }
+
+    /// Revoke one device session. If `session_id` matches the active local session, route through
+    /// the standard `sign_out_cloud` flow so unsynced changes and local credentials clear cleanly.
+    pub fn revoke_account_session(
+        &mut self,
+        scope: AccountScope,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud.current_session_id(&scope) == Some(session_id.as_str()) {
+            self.request_sign_out(scope, cx);
+            return;
+        }
+        if !self.cloud_available()
+            || self.cloud.access(&scope) != AccountAccess::Active
+            || (self.cloud.account_security.get(&scope))
+                .is_some_and(|state| state.revoking_session_id.is_some())
+        {
+            return;
+        }
+        if self.cloud_runtime.is_some() {
+            self.start_revoke_session(scope, session_id, cx);
+            return;
+        }
+        let state = self
+            .cloud
+            .account_security
+            .entry(scope.clone())
+            .or_default();
+        if !self.cloud.background_read {
+            state.sessions_error =
+                Some("Another account operation is in progress. Please try again.".to_owned());
+            cx.notify();
+            return;
+        }
+        // A background read holds the runtime. The sign-out starts when the read ends, and the
+        // device row shows it as busy until then.
+        let generation = self.cloud.auth_generation(&scope);
+        let action = DeferredAccountAction::RevokeSession {
+            session_id: session_id.clone(),
+            generation,
+        };
+        if self.defer_account_action(scope.clone(), action) {
+            let state = self.cloud.account_security.entry(scope).or_default();
+            state.revoking_session_id = Some(session_id);
+            state.sessions_error = None;
+        }
+        cx.notify();
+    }
+
+    fn start_revoke_session(
+        &mut self,
+        scope: AccountScope,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self
+            .cloud
+            .account_security
+            .entry(scope.clone())
+            .or_default();
+        state.revoking_session_id = Some(session_id.clone());
+        state.sessions_error = None;
+        let expected_generation = self.cloud.auth_generation(&scope);
+        cx.notify();
+        let task_scope = scope.clone();
+        let task_id = session_id.clone();
+        self.run_cloud(
+            async move |cloud| Ok(cloud.revoke_session(&task_scope, &task_id).await),
+            move |this, result, cx| {
+                this.apply_revoke_session_result(
+                    scope,
+                    &session_id,
+                    expected_generation,
+                    result,
+                    cx,
+                );
+            },
+            cx,
+        );
+    }
+
+    /// Whether the active workspace is a cloud workspace whose host sync session can be reset.
+    pub(crate) fn can_reset_active_workspace_sync(&self) -> bool {
+        if self.state.store.is_readonly_sqlite()
+            || self.state.store.active_workspace().kind != WorkspaceKind::Cloud
+        {
+            return false;
+        }
+        let ws_id = &self.state.store.active_workspace().id;
+        self.cloud.active_cloud_binding(ws_id).is_some()
+    }
+
+    /// Reset per-document sync tracking on the active cloud workspace session and trigger a fresh
+    /// remote inventory & document sync pull without dropping unsynced local writes.
+    pub fn reset_active_workspace_sync(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.can_reset_active_workspace_sync() {
+            return false;
+        }
+        self.sync_editors(cx);
+        let now_ms = self.cloud_now_ms();
+        let active_ws_id = self.state.store.active_workspace().id.clone();
+        let mut visible_docs: Vec<String> = self
+            .state
+            .split
+            .panes
+            .iter()
+            .filter_map(|pane| pane.active_route().doc_id().map(str::to_owned))
+            .collect();
+        if let Some(peek_doc) = &self.state.peek_view.doc_id {
+            visible_docs.push(peek_doc.clone());
+        }
+        let Some(binding) = self
+            .cloud
+            .binding
+            .as_mut()
+            .filter(|b| b.shell_id == active_ws_id)
+        else {
+            return false;
+        };
+        let Ok(mut session) = binding.session.lock() else {
+            return false;
+        };
+        if session.reset_sync(&visible_docs, now_ms).is_err() {
+            return false;
+        }
+        drop(session);
+        #[cfg(target_arch = "wasm32")]
+        {
+            binding.web_root_revision = None;
+            binding.web_doc_revisions.clear();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.cloud.projected = Default::default();
+        }
+        self.state.modal = None;
+        crate::workbench::show_sync_reset_toast(cx);
+        cx.notify();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg(not(target_family = "wasm"))]
+    use std::{
+        cell::{Cell, RefCell},
+        future::poll_fn,
+        task::{Poll, Waker},
+    };
+
+    use affine_client::{
+        ClientError,
+        auth::{
+            AccountCredentials, AuthEffect, CredentialVault, StoredCredential, VaultError,
+            VaultFuture,
+        },
+        enable_cloud::SourceFuture,
+        host::PlatformKind,
+        remote::{
+            AccountMail, AccountPort, AccountProfile, CaptchaProof, CatalogPort, LoginExchange,
+            LoginPreflight, OAuthStart, RefreshAttempt, RemoteFuture, RemoteWorkspace, ServerProbe,
+            ServerProbePort, SessionGrant, SessionPort, UserSettings, UserSettingsPatch,
+            UserSettingsPort, WorkspaceQuota, WorkspaceSettingsPort, WorkspaceSharing,
+            WorkspaceSharingPatch,
+        },
+    };
+    use affine_store::CanonicalOrigin;
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        DesktopAppState,
+        cloud::{
+            CloudDialog, DesktopCloud, DesktopCloudHost, DesktopCloudWorkspace, DesktopMigration,
+        },
+        editor_host::tests::open_test_shell,
+    };
+
+    fn origin() -> CanonicalOrigin {
+        CanonicalOrigin::parse("https://app.affine.pro").expect("origin")
+    }
+
+    fn scope() -> AccountScope {
+        AccountScope {
+            origin: origin(),
+            user_id: "lin".into(),
+        }
+    }
+
+    fn session(id: &str) -> SessionInfo {
+        SessionInfo {
+            id: id.into(),
+            device_name: None,
+            expires_at_ms: None,
+        }
+    }
+
+    /// One signed-in account whose quota answer waits while `quota_held` is `true`.
+    #[derive(Default)]
+    struct Fake {
+        credentials: RefCell<Option<AccountCredentials>>,
+        quota_held: RefCell<(bool, Option<Waker>)>,
+        quota_error: RefCell<Option<RemoteError>>,
+        sign_outs: RefCell<Vec<String>>,
+        probes: Cell<usize>,
+    }
+
+    #[derive(Clone)]
+    struct Ports(Rc<Fake>);
+
+    fn read_only<'a, T: 'a>() -> RemoteFuture<'a, T> {
+        Box::pin(async { Err(RemoteError::ReadOnly) })
+    }
+
+    impl SessionPort for Ports {
+        fn preflight<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: &'a str,
+            _: Option<CaptchaProof>,
+        ) -> RemoteFuture<'a, LoginPreflight> {
+            read_only()
+        }
+        fn send_verification_code<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: &'a str,
+            _: Option<CaptchaProof>,
+        ) -> RemoteFuture<'a, String> {
+            read_only()
+        }
+        fn send_magic_link<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: &'a str,
+            _: Option<&'a str>,
+            _: Option<CaptchaProof>,
+        ) -> RemoteFuture<'a, ()> {
+            read_only()
+        }
+        fn start_oauth<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: &'a str,
+            _: &'a str,
+        ) -> RemoteFuture<'a, OAuthStart> {
+            read_only()
+        }
+        fn exchange<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: LoginExchange,
+        ) -> RemoteFuture<'a, SessionGrant> {
+            read_only()
+        }
+        fn refresh<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: RefreshAttempt,
+        ) -> RemoteFuture<'a, SessionGrant> {
+            read_only()
+        }
+        fn sign_out<'a>(&'a mut self, _: &'a AccountScope, id: &'a str) -> RemoteFuture<'a, ()> {
+            self.0.sign_outs.borrow_mut().push(id.to_owned());
+            Box::pin(async { Ok(()) })
+        }
+        fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
+            Box::pin(async { Ok(vec![session("sess-1"), session("sess-2")]) })
+        }
+    }
+
+    impl CatalogPort for Ports {
+        fn list_workspaces<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+        ) -> RemoteFuture<'a, Vec<RemoteWorkspace>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn create_workspace<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: Option<Vec<u8>>,
+        ) -> RemoteFuture<'a, RemoteWorkspace> {
+            read_only()
+        }
+        fn delete_workspace<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> RemoteFuture<'a, ()> {
+            read_only()
+        }
+        fn account_profile<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+        ) -> RemoteFuture<'a, AccountProfile> {
+            Box::pin(async {
+                Ok(AccountProfile {
+                    id: "lin".into(),
+                    email: Some("lin@example.com".into()),
+                    name: None,
+                    avatar_url: None,
+                })
+            })
+        }
+        fn quota<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Quota> {
+            let fake = self.0.clone();
+            Box::pin(poll_fn(move |cx| {
+                let mut held = fake.quota_held.borrow_mut();
+                if held.0 {
+                    held.1 = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
+                Poll::Ready(match fake.quota_error.borrow().clone() {
+                    Some(error) => Err(error),
+                    None => Ok(Quota {
+                        storage_used_bytes: 1,
+                        storage_limit_bytes: Some(10),
+                    }),
+                })
+            }))
+        }
+    }
+
+    impl ServerProbePort for Ports {
+        fn probe<'a>(&'a mut self, _: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
+            self.0.probes.set(self.0.probes.get() + 1);
+            Box::pin(async {
+                Ok(ServerProbe {
+                    name: "AFFiNE Cloud".into(),
+                    version: "0.27.5".into(),
+                    captcha_required: false,
+                    capabilities: None,
+                    oauth_providers: None,
+                    config: None,
+                })
+            })
+        }
+    }
+
+    impl UserSettingsPort for Ports {
+        fn user_settings<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, UserSettings> {
+            read_only()
+        }
+        fn update_user_settings<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: UserSettingsPatch,
+        ) -> RemoteFuture<'a, ()> {
+            read_only()
+        }
+    }
+
+    impl AccountPort for Ports {
+        fn account_security<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+        ) -> RemoteFuture<'a, AccountSignInMeta> {
+            read_only()
+        }
+        fn rename_account<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> RemoteFuture<'a, AccountProfile> {
+            read_only()
+        }
+        fn upload_avatar<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: Vec<u8>,
+        ) -> RemoteFuture<'a, AccountProfile> {
+            read_only()
+        }
+        fn remove_avatar<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, ()> {
+            read_only()
+        }
+        fn send_account_mail<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: AccountMail,
+        ) -> RemoteFuture<'a, ()> {
+            read_only()
+        }
+        fn delete_account<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, ()> {
+            read_only()
+        }
+    }
+
+    impl WorkspaceSettingsPort for Ports {
+        fn workspace_quota<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> RemoteFuture<'a, WorkspaceQuota> {
+            read_only()
+        }
+        fn workspace_sharing<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> RemoteFuture<'a, WorkspaceSharing> {
+            read_only()
+        }
+        fn update_workspace_sharing<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: WorkspaceSharingPatch,
+        ) -> RemoteFuture<'a, WorkspaceSharing> {
+            read_only()
+        }
+    }
+
+    impl CredentialVault for Ports {
+        fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
+            let accounts = self
+                .0
+                .credentials
+                .borrow()
+                .iter()
+                .map(|c| c.scope.clone())
+                .collect();
+            Box::pin(async move { Ok(accounts) })
+        }
+        fn load<'a>(&'a mut self, _: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
+            let record = self.0.credentials.borrow().clone();
+            Box::pin(async move { record.ok_or(VaultError::NotFound) })
+        }
+        fn compare_and_swap(
+            &mut self,
+            _: Option<u64>,
+            record: AccountCredentials,
+        ) -> VaultFuture<'_, ()> {
+            *self.0.credentials.borrow_mut() = Some(record);
+            Box::pin(async { Ok(()) })
+        }
+        fn remove<'a>(&'a mut self, _: &'a AccountScope, _: u64) -> VaultFuture<'a, ()> {
+            *self.0.credentials.borrow_mut() = None;
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl DesktopCloudHost for Ports {
+        fn apply_account_effect<'a>(&'a mut self, _: AuthEffect, _: i64) -> SourceFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn pending_changes<'a>(&'a mut self, _: &'a AccountScope) -> SourceFuture<'a, usize> {
+            Box::pin(async { Ok(0) })
+        }
+        fn open_workspace<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> SourceFuture<'a, DesktopCloudWorkspace> {
+            Box::pin(async { Err(ClientError::Host("no replica".into())) })
+        }
+        fn prepare_migration<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a str,
+        ) -> SourceFuture<'a, DesktopMigration> {
+            Box::pin(async { Err(ClientError::Host("no move".into())) })
+        }
+        fn oauth_redirect_uri(&mut self) -> SourceFuture<'_, String> {
+            Box::pin(async { Ok("http://127.0.0.1/oauth".into()) })
+        }
+        fn open_authorization_url<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a str,
+        ) -> SourceFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct Harness {
+        fake: Rc<Fake>,
+        platform: Rc<ui::HeadlessPlatform>,
+        app: ui::ApplicationHandle,
+        handle: ui::WindowHandle<DesktopShellView>,
+        _window: ui::HeadlessWindow,
+    }
+
+    impl Harness {
+        /// A shell with one signed-in account whose quota read holds the runtime.
+        fn reading(quota_error: Option<RemoteError>) -> Self {
+            let fake = Rc::new(Fake::default());
+            *fake.quota_error.borrow_mut() = quota_error;
+            *fake.credentials.borrow_mut() = Some(AccountCredentials {
+                scope: scope(),
+                generation: 1,
+                session_epoch: 1,
+                session: session("sess-1"),
+                credential: StoredCredential::Tokens {
+                    access_token: "a".into(),
+                    refresh_token: "r".into(),
+                    access_expires_at_ms: None,
+                },
+                session_expired: false,
+                pending_refresh: None,
+            });
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+            let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+            let harness = Self {
+                fake: fake.clone(),
+                platform,
+                app,
+                handle,
+                _window: window,
+            };
+            harness.shell(|view, cx| {
+                let ports = Ports(fake);
+                view.attach_cloud(
+                    DesktopCloud::new(
+                        PlatformKind::Desktop,
+                        origin(),
+                        Box::new(ports.clone()),
+                        Box::new(ports.clone()),
+                        Box::new(ports),
+                    ),
+                    cx,
+                );
+            });
+            harness.platform.run_until_parked();
+            harness.fake.quota_held.borrow_mut().0 = true;
+            harness.shell(|view, cx| view.fetch_account_security(scope(), true, true, false, cx));
+            harness.platform.run_until_parked();
+            harness.shell(|view, _| {
+                assert_eq!(view.cloud.access(&scope()), AccountAccess::Active);
+                assert!(view.cloud.background_read && view.cloud_runtime.is_none());
+            });
+            harness
+        }
+
+        fn shell<T>(
+            &self,
+            f: impl FnOnce(&mut DesktopShellView, &mut Context<DesktopShellView>) -> T,
+        ) -> T {
+            self.app.update(|cx| {
+                self.handle
+                    .update(cx, |view, _, cx| f(view, cx))
+                    .expect("desktop view")
+            })
+        }
+
+        /// Let the held quota answer go and run until the read gives the runtime back.
+        fn end_read(&self) {
+            let waker = {
+                let mut held = self.fake.quota_held.borrow_mut();
+                held.0 = false;
+                held.1.take()
+            };
+            waker.expect("held quota answer").wake();
+            self.platform.run_until_parked();
+            self.shell(|view, _| assert!(!view.cloud.background_read));
+        }
+
+        fn revoking(&self) -> Option<String> {
+            self.shell(|view, _| {
+                (view.cloud.account_security.get(&scope()))
+                    .and_then(|state| state.revoking_session_id.clone())
+            })
+        }
+    }
+
+    #[test]
+    fn account_session_end_during_the_read_drops_the_waiting_sign_out() {
+        use RemoteError::{AccountDeleted, SessionExpired};
+        // (case, error that the shell gets, error of the quota read, account access at the end)
+        let cases = [
+            (
+                "expired session",
+                Some(SessionExpired),
+                None,
+                AccountAccess::ReauthRequired,
+            ),
+            (
+                "deleted account",
+                Some(AccountDeleted),
+                None,
+                AccountAccess::Sealed,
+            ),
+            (
+                "read gets expired session",
+                None,
+                Some(SessionExpired),
+                AccountAccess::ReauthRequired,
+            ),
+            (
+                "read gets deleted account",
+                None,
+                Some(AccountDeleted),
+                AccountAccess::Sealed,
+            ),
+        ];
+        for (case, remote, read, access) in cases {
+            let harness = Harness::reading(read);
+            harness.shell(|view, cx| {
+                view.request_sign_out(scope(), cx);
+                assert!(view.cloud_action_busy(), "{case}");
+                if let Some(error) = remote {
+                    view.cloud_remote_error(scope(), None, error, cx);
+                    assert_eq!(view.cloud.deferred_sign_out, None, "{case}");
+                    assert!(!view.cloud_action_busy(), "{case}");
+                }
+            });
+            harness.end_read();
+            harness.shell(|view, _| {
+                assert_eq!(view.cloud.deferred_sign_out, None, "{case}");
+                assert!(
+                    !matches!(view.cloud.dialog, Some(CloudDialog::SignOut { .. })),
+                    "{case}"
+                );
+                assert_eq!(view.cloud.access(&scope()), access, "{case}");
+            });
+            assert!(harness.fake.sign_outs.borrow().is_empty(), "{case}");
+        }
+    }
+
+    #[test]
+    fn sign_in_during_the_read_opens_now_and_starts_its_flow_after_the_read() {
+        let harness = Harness::reading(None);
+        let probes = harness.fake.probes.get();
+        harness.shell(|view, cx| {
+            view.open_cloud_sign_in(None, None, String::new(), cx);
+            assert!(matches!(
+                view.cloud.dialog,
+                Some(CloudDialog::SignIn { .. })
+            ));
+        });
+        assert_eq!(harness.fake.probes.get(), probes, "the read holds the port");
+        harness.end_read();
+        harness.shell(|view, _| {
+            let cloud = view.cloud_runtime.as_ref().expect("cloud runtime");
+            assert!(cloud.sign_in_step().is_some(), "the sign-in flow starts");
+            assert!(matches!(
+                view.cloud.dialog,
+                Some(CloudDialog::SignIn { .. })
+            ));
+            assert_eq!(view.cloud.error, None);
+        });
+        assert_eq!(harness.fake.probes.get(), probes + 1);
+    }
+
+    #[test]
+    fn device_sign_out_during_the_read_waits_for_the_runtime() {
+        // (case, error that the shell gets while the sign-out waits)
+        let cases = [
+            ("runtime back", None),
+            ("expired session", Some(RemoteError::SessionExpired)),
+            ("deleted account", Some(RemoteError::AccountDeleted)),
+        ];
+        for (case, remote) in cases {
+            let harness = Harness::reading(None);
+            harness.shell(|view, cx| {
+                view.revoke_account_session(scope(), "sess-2".into(), cx);
+                let state = &view.cloud.account_security[&scope()];
+                assert_eq!(state.sessions_error, None, "{case}");
+                assert!(
+                    matches!(
+                        &view.cloud.deferred_sign_out,
+                        Some((_, DeferredAccountAction::RevokeSession { session_id, .. }))
+                            if session_id == "sess-2"
+                    ),
+                    "{case}"
+                );
+            });
+            assert_eq!(harness.revoking().as_deref(), Some("sess-2"), "{case}");
+            if let Some(error) = remote.clone() {
+                harness.shell(|view, cx| view.cloud_remote_error(scope(), None, error, cx));
+                assert_eq!(harness.revoking(), None, "{case}");
+            }
+            harness.end_read();
+            harness.shell(|view, _| assert_eq!(view.cloud.deferred_sign_out, None, "{case}"));
+            assert_eq!(harness.revoking(), None, "{case}");
+            let expected: &[&str] = if remote.is_none() { &["sess-2"] } else { &[] };
+            assert_eq!(*harness.fake.sign_outs.borrow(), expected, "{case}");
+            if remote.is_none() {
+                harness.shell(|view, _| {
+                    let sessions = &view.cloud.account_security[&scope()].sessions;
+                    assert_eq!(sessions, &[session("sess-1")], "{case}");
+                });
+            }
+        }
+    }
+}

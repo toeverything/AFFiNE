@@ -1,0 +1,289 @@
+//! Desktop explorer routes and document side panels.
+
+mod doc_order;
+mod docs_explorer;
+mod history_modal;
+mod invite_modal;
+mod journals;
+pub(crate) mod notifications;
+mod outline_rail;
+mod public_reader;
+mod right_sidebar;
+mod scroll;
+mod trash;
+
+pub(crate) use docs_explorer::render_doc_list_view;
+pub(crate) use history_modal::render_history_modal;
+pub(crate) use invite_modal::render_invite_modal;
+pub(crate) use journals::{LocalZone, render_journals};
+pub(crate) use outline_rail::render_outline_rail;
+pub(crate) use public_reader::render_public_doc_reader;
+pub use right_sidebar::WORKBENCH_SIDEBAR_WIDTH;
+pub(crate) use right_sidebar::{render_doc_info_body, render_doc_inspector};
+use scroll::vertical_scroll;
+pub(crate) use trash::{
+    TRASH_FOOTER_HEIGHT, capture_trash_confirm_key, has_active_trash_confirm, render_trash_footer,
+    render_trash_view,
+};
+
+use std::collections::HashMap;
+
+use ui::{
+    App, Context, Div, ElementId, Entity, EntityId, Global, InteractiveElement, ParentElement,
+    Stateful, Styled, WeakEntity, div, px, svg,
+};
+
+use crate::{DesktopPalette, split_view::DesktopRoute, workbench::DesktopShellView};
+
+/// Tells if one explorer modal over the whole window shows. `None` means that the modal closed or
+/// that its state is gone, and the registry then forgets the probe.
+type ModalProbe = Box<dyn Fn(&DesktopShellView, &App) -> Option<bool>>;
+
+/// The open explorer modals of each shell, by the entity of the modal state. The workbench keys
+/// and the new document commands stop while one of them shows.
+#[derive(Default)]
+struct ExplorerModals(
+    HashMap<EntityId, (WeakEntity<DesktopShellView>, HashMap<EntityId, ModalProbe>)>,
+);
+
+impl Global for ExplorerModals {}
+
+/// Records the open modal `modal` over the window of `shell`. It also forgets the modals of the
+/// shells that are gone.
+fn register_explorer_modal(
+    shell: &Entity<DesktopShellView>,
+    modal: EntityId,
+    probe: impl Fn(&DesktopShellView, &App) -> Option<bool> + 'static,
+    app: &mut App,
+) {
+    let modals = &mut app.default_global::<ExplorerModals>().0;
+    modals.retain(|_, (owner, _)| owner.upgrade().is_some());
+    modals
+        .entry(shell.entity_id())
+        .or_insert_with(|| (shell.downgrade(), HashMap::new()))
+        .1
+        .insert(modal, Box::new(probe));
+}
+
+/// Whether an explorer modal over the whole window (`Save as New Collection`, the collection
+/// `New doc` confirmation, or `Delete doc?`) shows in a visible pane of `shell`.
+pub(crate) fn has_active_explorer_modal(
+    shell: &DesktopShellView,
+    cx: &mut Context<DesktopShellView>,
+) -> bool {
+    if !cx.has_global::<ExplorerModals>() {
+        return false;
+    }
+    let shell_id = cx.entity_id();
+    let Some((owner, mut probes)) = cx.global_mut::<ExplorerModals>().0.remove(&shell_id) else {
+        return false;
+    };
+    let mut shows = false;
+    probes.retain(|_, probe| {
+        probe(shell, cx)
+            .inspect(|visible| shows |= visible)
+            .is_some()
+    });
+    if !probes.is_empty() {
+        cx.global_mut::<ExplorerModals>()
+            .0
+            .insert(shell_id, (owner, probes));
+    }
+    shows
+}
+
+#[derive(Clone)]
+struct PaneLocation {
+    workspace: String,
+    pane: u64,
+    tab: u64,
+    route: DesktopRoute,
+}
+
+impl PaneLocation {
+    fn read(shell: &DesktopShellView, pane_idx: usize) -> Option<Self> {
+        let pane = shell.state.split.panes.get(pane_idx)?;
+        Some(Self {
+            workspace: shell.state.store.active_workspace().id.clone(),
+            pane: pane.id,
+            tab: pane.active_tab().id,
+            route: pane.active_route().clone(),
+        })
+    }
+
+    fn tab_key(&self, name: &str) -> ui::SharedString {
+        format!("{name}.{}/{}/{}", self.workspace, self.pane, self.tab).into()
+    }
+
+    fn key(&self, name: &str) -> ui::SharedString {
+        format!("{}.{:?}", self.tab_key(name), self.route).into()
+    }
+
+    fn pane_index(&self, shell: &DesktopShellView) -> Option<usize> {
+        if self.workspace != shell.state.store.active_workspace().id {
+            return None;
+        }
+        shell.state.split.panes.iter().position(|pane| {
+            pane.id == self.pane
+                && pane.active_tab().id == self.tab
+                && pane.active_route() == &self.route
+        })
+    }
+}
+
+fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<ui::SharedString>,
+    palette: DesktopPalette,
+    enabled: bool,
+) -> Stateful<Div> {
+    button_with_fill(id, label, palette, enabled, None)
+}
+
+fn button_with_fill(
+    id: impl Into<ElementId>,
+    label: impl Into<ui::SharedString>,
+    palette: DesktopPalette,
+    enabled: bool,
+    fill: Option<ui::Hsla>,
+) -> Stateful<Div> {
+    let mut element = div()
+        .id(id)
+        .flex()
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .min_h(px(28.0))
+        .px(px(8.0))
+        .rounded(px(6.0))
+        .text_size(px(13.0))
+        .text_color(if enabled {
+            palette.text_primary
+        } else {
+            palette.text_muted
+        })
+        .child(label.into());
+    if let Some(fill) = fill {
+        element = element.bg(fill).text_color(ui::white());
+    }
+    if enabled {
+        element
+            .tab_stop(true)
+            .cursor_pointer()
+            .hover(move |style| match fill {
+                Some(fill) => style.bg(fill).opacity(0.9),
+                None => style.bg(palette.hover_color),
+            })
+    } else {
+        element.opacity(0.55)
+    }
+}
+
+fn menu_button(
+    id: &'static str,
+    label: impl Into<ui::SharedString>,
+    palette: DesktopPalette,
+    enabled: bool,
+) -> Stateful<Div> {
+    button(id, label, palette, enabled).gap(px(3.0)).child(
+        svg()
+            .data(ui_tokens::icons::ARROW_DOWN_SMALL.svg.as_bytes())
+            .size(px(12.0))
+            .text_color(palette.text_muted),
+    )
+}
+
+fn selection_icon(selected: bool, palette: DesktopPalette) -> ui::Svg {
+    let icon = if selected {
+        ui_tokens::icons::CHECKBOX_CHECKED_LINEAR
+    } else {
+        ui_tokens::icons::CHECKBOX_UNCHECKED
+    };
+    svg()
+        .data(icon.svg.as_bytes())
+        .size(px(16.0))
+        .flex_shrink(0.0)
+        .text_color(if selected {
+            palette.accent
+        } else {
+            palette.text_muted
+        })
+}
+
+fn max_width<S: Styled>(mut element: S, width: impl Into<ui::Length>) -> S {
+    element.style().max_size.width = Some(width.into());
+    element
+}
+
+fn created_at(store: &crate::doc_store::DesktopDocStore, id: &str) -> Option<i64> {
+    let id = affine_store::directory::DocId::new(id).ok()?;
+    let entry = store.directory.get_doc(&id).ok()??;
+    normalize_timestamp(entry.create_date_ms)
+}
+
+pub(crate) fn normalize_timestamp(timestamp: i64) -> Option<i64> {
+    match timestamp {
+        // Early desktop workspaces stored ten-digit Unix timestamps in millisecond fields.
+        1_000_000_000..=9_999_999_999 => Some(timestamp * 1_000),
+        1.. => Some(timestamp),
+        _ => None,
+    }
+}
+
+fn display_time(ms: Option<i64>) -> String {
+    ms.and_then(normalize_timestamp).map_or_else(
+        || "—".into(),
+        |value| blocksuite_editor::database::format_database_created_time(value, 0),
+    )
+}
+
+fn resolve_tag_color(
+    tag: &str,
+    store: &crate::doc_store::DesktopDocStore,
+    theme: ui_tokens::ThemeMode,
+) -> u32 {
+    let tokens = crate::theme_tokens_for(theme);
+    store
+        .views()
+        .tag(tag)
+        .map(|tag| tag.color(tokens))
+        .or_else(|| store.tag_colors.get(tag).copied())
+        .unwrap_or(crate::doc_store::DesktopDocStore::FALLBACK_TAG_RGB)
+}
+
+fn update_tag(state: &mut crate::state::DesktopAppState, id: &str, tag: &str, add: bool) -> bool {
+    if state.store.is_readonly_sqlite() {
+        return false;
+    }
+    let Some(entry) = state.store.docs.get(id).filter(|entry| !entry.meta.trashed) else {
+        return false;
+    };
+    let mut tags = entry.meta.tags.clone();
+    match (add, tags.iter().position(|existing| existing == tag)) {
+        (true, None) => tags.push(tag.to_owned()),
+        (false, Some(index)) => {
+            tags.remove(index);
+        }
+        _ => return true,
+    }
+    let now = state.next_timestamp_ms();
+    let store = &mut state.store;
+    if let Some(Err(_)) =
+        store.with_session(now, |session| session.set_document_tags(id, &tags, now))
+    {
+        return false;
+    }
+    if store.directory.db().root().is_meta_initialized()
+        && store.directory.db_mut().set_page_tags(id, &tags).is_err()
+    {
+        return false;
+    }
+    if let Some(entry) = store.docs.get_mut(id) {
+        entry.meta.tags = tags;
+        store.touch_meta();
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests;

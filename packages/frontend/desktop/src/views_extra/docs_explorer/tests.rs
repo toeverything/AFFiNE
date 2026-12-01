@@ -1,0 +1,1567 @@
+use std::path::PathBuf;
+
+use ui::{
+    AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, Context, HeadlessPlatform,
+    HeadlessWindow, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window,
+    WindowBounds, WindowHandle, WindowOptions, point, px, size,
+};
+use ui_tokens::ThemeMode;
+
+use crate::{DesktopAppState, DesktopRoute, DesktopShellView, register_desktop_fonts};
+
+#[cfg(test)]
+mod cloud_reader {
+    use super::*;
+    #[test]
+    fn cloud_reader_cannot_save_all_docs_filters() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{AccountAccess, remote::RemoteWorkspace};
+        use affine_store::AccountScope;
+
+        use crate::{
+            WorkspaceKind,
+            cloud::CloudBinding,
+            doc_store::{PendingUpdates, SessionWriter},
+            workbench::StoredWorkspaces,
+        };
+
+        const SAVE: &str = "desktop.explorer.filters.save";
+        const TIME: i64 = 1_796_385_600_000;
+        let (mut state, mut sessions) = DesktopAppState::open_local(
+            &StoredWorkspaces::new(),
+            ThemeMode::Light,
+            "2026-12-03",
+            TIME,
+        )
+        .expect("open workspace");
+        let workspace = state.store.active_workspace().id.clone();
+        let index = sessions
+            .iter()
+            .position(|(id, _)| id == &workspace)
+            .expect("active session");
+        let (_, mut session) = sessions.swap_remove(index);
+        let _ = session.drain_persist_updates();
+        let session = Arc::new(Mutex::new(session));
+        let editor_updates = PendingUpdates::default();
+        state.store.bind_writer(SessionWriter::new(
+            &workspace,
+            session.clone(),
+            editor_updates.clone(),
+            TIME,
+        ));
+        state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+        let scope = AccountScope {
+            origin: "https://example.com".parse().expect("origin"),
+            user_id: "reader".into(),
+        };
+        let shell = ExplorerShell::open(1280, 800, state);
+        shell.update(|view, _, cx| {
+            view.cloud.active_scope = Some(scope.clone());
+            view.cloud
+                .access
+                .insert(scope.clone(), AccountAccess::Active);
+            view.cloud
+                .accounts
+                .entry(scope.clone())
+                .or_default()
+                .workspaces
+                .push(RemoteWorkspace {
+                    id: "remote-ws".into(),
+                    name: "Team Cloud".into(),
+                    read_only: true,
+                });
+            view.cloud.binding = Some(CloudBinding {
+                scope,
+                remote_id: "remote-ws".into(),
+                shell_id: workspace,
+                session: session.clone(),
+                editor_updates,
+                doc_id: None,
+                collaborators: Vec::new(),
+                #[cfg(target_arch = "wasm32")]
+                web_root_revision: None,
+                #[cfg(target_arch = "wasm32")]
+                web_doc_revisions: Default::default(),
+            });
+            assert!(view.is_cloud_workspace_readonly());
+            assert!(!view.state.store.is_readonly_sqlite());
+            cx.notify();
+        });
+        shell.window.request_frame();
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.filter");
+        shell.key("escape");
+        assert!(shell.contains(SAVE));
+        shell.click(SAVE);
+        assert!(!shell.contains("desktop.explorer.save_filters.confirm"));
+        assert!(
+            session
+                .lock()
+                .expect("lock session")
+                .drain_persist_updates()
+                .is_empty()
+        );
+    }
+}
+
+pub(super) struct ExplorerShell {
+    app: ApplicationHandle,
+    handle: WindowHandle<DesktopShellView>,
+    pub(super) window: HeadlessWindow,
+    platform: std::rc::Rc<HeadlessPlatform>,
+}
+
+impl ExplorerShell {
+    pub(super) fn open(width: u32, height: u32, mut state: DesktopAppState) -> Self {
+        state.navigate_active_pane(DesktopRoute::AllDocs);
+        let platform = HeadlessPlatform::new(width, height, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(width as f32), px(height as f32)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .expect("desktop window")
+        });
+        let window = platform.windows().into_iter().next().expect("window");
+        window.request_frame();
+        Self {
+            app,
+            handle,
+            window,
+            platform,
+        }
+    }
+
+    pub(super) fn update<T>(
+        &self,
+        f: impl FnOnce(&mut DesktopShellView, &mut Window, &mut Context<DesktopShellView>) -> T,
+    ) -> T {
+        self.app
+            .update(|cx| self.handle.update(cx, f).expect("desktop view"))
+    }
+
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.update(|_, window, _| window.frame_snapshot().elements.contains_key(id))
+    }
+
+    fn bounds(&self, id: &str) -> ui::SnapshotRect {
+        self.update(|_, window, _| {
+            let snap = window.frame_snapshot();
+            snap.elements
+                .get(id)
+                .map(|entry| entry.bounds)
+                .unwrap_or_else(|| {
+                    let keys: Vec<&str> = snap
+                        .elements
+                        .keys()
+                        .filter(|k| k.contains("explorer"))
+                        .map(String::as_str)
+                        .collect();
+                    panic!("missing snapshot element `{id}`; explorer keys={keys:?}")
+                })
+        })
+    }
+
+    pub(super) fn click(&self, id: &str) {
+        let b = self.bounds(id);
+        self.click_at(point(px(b.x + b.width / 2.0), px(b.y + b.height / 2.0)));
+    }
+
+    fn click_at(&self, pos: Point<ui::Pixels>) {
+        self.window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: pos,
+                ..Default::default()
+            }));
+        self.window
+            .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                ..Default::default()
+            }));
+        self.window
+            .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        self.window.request_frame();
+    }
+
+    pub(super) fn key(&self, key: &'static str) {
+        self.app.update(|cx| {
+            AnyWindowHandle::from(self.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(key).expect("valid key"), cx);
+                })
+                .expect("desktop window");
+        });
+        self.window.request_frame();
+    }
+
+    fn scroll(&self, pos: Point<ui::Pixels>, delta_y: f32) {
+        self.window
+            .dispatch_input(PlatformInput::Scroll(ScrollEvent {
+                position: pos,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(delta_y))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            }));
+        self.window.request_frame();
+    }
+}
+
+fn save_pinned_frame(shell: &ExplorerShell, file: &str, dimensions: (u32, u32)) {
+    let Some(dir) = std::env::var_os("AFFINE_EXPLORER_PINNED_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("create shot dir");
+    let image = shell.update(|_, window, _| window.render_to_image().expect("render explorer"));
+    assert_eq!(image.dimensions(), dimensions);
+    image
+        .save(dir.join(file))
+        .expect("save explorer screenshot");
+}
+
+#[test]
+fn removing_active_pinned_collection_selects_previous_collection() {
+    let shell = ExplorerShell::open(
+        1280,
+        800,
+        DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03"),
+    );
+    for id in ["col-rust-core", "col-whiteboards"] {
+        shell.click("desktop.explorer.pinned.add");
+        shell.click(&format!("desktop.explorer.pinned.add_option.{id}"));
+    }
+
+    shell.click("desktop.explorer.pinned.item.col-whiteboards");
+    assert!(shell.contains("desktop.list.doc.doc-board"));
+    assert!(!shell.contains("desktop.list.doc.doc-sync"));
+    shell.click("desktop.explorer.pinned.remove.col-whiteboards");
+    save_pinned_frame(&shell, "pinned-unpin.png", (1280, 800));
+
+    assert!(!shell.contains("desktop.explorer.pinned.item.col-whiteboards"));
+    assert!(shell.contains("desktop.explorer.pinned.remove.col-rust-core"));
+    assert!(shell.contains("desktop.list.doc.doc-sync"));
+    assert!(!shell.contains("desktop.list.doc.doc-board"));
+}
+
+#[test]
+fn compact_all_docs_tab_clears_hidden_collection_filter() {
+    let mut results = Vec::new();
+    for (theme, file) in [
+        (ThemeMode::Light, "compact-all-docs-light.png"),
+        (ThemeMode::Dark, "compact-all-docs-dark.png"),
+    ] {
+        let mut state = DesktopAppState::seed_showcase(theme, "2026-12-03");
+        assert!(
+            state
+                .store
+                .rename_doc("doc-sync", "Offline Sync Protocol", 1_796_385_600_000,)
+        );
+        let shell = ExplorerShell::open(1280, 800, state);
+        shell.click("desktop.explorer.display");
+        shell.click("desktop.explorer.display.grouping");
+        shell.click("desktop.explorer.display.group.remove");
+        shell.key("escape");
+
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.add_option.col-whiteboards");
+        shell.click("desktop.explorer.pinned.item.col-whiteboards");
+        assert!(shell.contains("desktop.list.doc.doc-board"));
+        assert!(!shell.contains("desktop.list.doc.doc-sync"));
+
+        ui::PlatformWindow::resize(&mut shell.window.clone(), size(px(640.0), px(204.0)));
+        shell.window.request_frame();
+        assert!(!shell.contains("desktop.explorer.pinned.item.col-whiteboards"));
+        assert!(!shell.contains("desktop.list.doc.doc-sync"));
+
+        shell.click("desktop.explorer.nav.docs");
+        save_pinned_frame(&shell, file, (640, 204));
+        let visible = shell.update(|_, window, _| {
+            window
+                .frame_snapshot()
+                .elements
+                .get("desktop.list.doc.doc-sync")
+                .is_some_and(|row| {
+                    row.content_mask.contains_point(
+                        row.bounds.x + row.bounds.width / 2.0,
+                        row.bounds.center_y(),
+                    )
+                })
+        });
+        results.push((theme, visible));
+    }
+    for (theme, visible) in results {
+        assert!(
+            visible,
+            "All Docs must show Offline Sync Protocol in {theme:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod route_lifetime {
+    use super::*;
+
+    pub(super) fn open_sync_document(shell: &ExplorerShell) {
+        shell.click("desktop.list.doc.doc-sync");
+        shell.update(|view, _, _| {
+            assert_eq!(
+                view.state.split.active().active_route().doc_id(),
+                Some("doc-sync")
+            );
+        });
+        assert!(!shell.contains("desktop.explorer.grid"));
+    }
+
+    #[test]
+    fn in_memory_grid_preference_survives_opening_a_document() {
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03"),
+        );
+        shell.click("desktop.explorer.grid");
+        open_sync_document(&shell);
+        shell.click("desktop.sidebar.all_docs");
+        assert!(shell.bounds("desktop.list.doc.doc-sync").height >= 148.0);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+const PREFS_SPACE_ID: &str = "ws-affine-desktop";
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn display_preferences_survive_connected_sqlite_reopen_and_skip_read_only() {
+    use std::process::Command;
+
+    let dir = std::env::temp_dir().join(format!("desktop-explorer-prefs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let executable = std::env::current_exe().expect("desktop test executable");
+    for save_phase in [
+        "save-before-binding",
+        "save-after-binding",
+        "save-from-document",
+    ] {
+        let workspace_dir = dir.join(save_phase);
+        for phase in [save_phase, "reopen"] {
+            let output = Command::new(&executable)
+                .args([
+                    "--exact",
+                    "views_extra::docs_explorer::tests::sqlite_explorer_prefs_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("AFFINE_EXPLORER_PREFS_TEST_DIR", &workspace_dir)
+                .env("AFFINE_EXPLORER_PREFS_TEST_PHASE", phase)
+                .output()
+                .expect("run workspace shell process");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "{save_phase}, {phase}: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    let db_path = affine_store::sqlite::resolve_workspace_db_path(
+        &dir.join("save-after-binding"),
+        "workspace",
+        "local",
+        PREFS_SPACE_ID,
+    )
+    .expect("resolve workspace database path");
+    let prefs_path = db_path.with_extension("db.explorer-prefs.json");
+    let database = std::fs::read(&db_path).expect("read workspace bytes");
+    let saved_prefs = std::fs::read(&prefs_path).expect("read saved preferences");
+    {
+        let (read_only, _) =
+            crate::DesktopDocStore::open_sqlite_file(&db_path).expect("open read-only workspace");
+        assert!(read_only.is_readonly_sqlite());
+        let state =
+            DesktopAppState::from_doc_store_in_memory(read_only, ThemeMode::Light, "2026-12-04");
+        let shell = ExplorerShell::open(1280, 800, state);
+        shell.click("desktop.explorer.display");
+        shell.click("desktop.explorer.display.body");
+    }
+    assert_eq!(
+        std::fs::read(&db_path).expect("read workspace bytes"),
+        database
+    );
+    assert_eq!(
+        std::fs::read(&prefs_path).expect("read saved preferences"),
+        saved_prefs
+    );
+    std::fs::remove_dir_all(&dir).expect("remove explorer test databases");
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by the connected Explorer preference test"]
+async fn sqlite_explorer_prefs_child() {
+    use affine_client::{HostKind, MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore};
+    use std::sync::{Arc, Mutex};
+
+    const NOW_MS: i64 = 1_796_385_600_000;
+    let dir =
+        PathBuf::from(std::env::var_os("AFFINE_EXPLORER_PREFS_TEST_DIR").expect("test directory"));
+    let phase = std::env::var("AFFINE_EXPLORER_PREFS_TEST_PHASE").expect("test phase");
+    let store = Arc::new(
+        SqliteWorkspaceStore::open(&dir, "workspace", "local", PREFS_SPACE_ID)
+            .await
+            .expect("open workspace database"),
+    );
+    let checkpointed_database = async || {
+        store
+            .storage()
+            .checkpoint()
+            .await
+            .expect("checkpoint workspace");
+        std::fs::read(store.storage().path()).expect("read workspace bytes")
+    };
+    let session = store
+        .load_workspace_session(
+            "desktop",
+            41,
+            HostKind::Native,
+            "local",
+            "https://example.com",
+            NOW_MS,
+        )
+        .await
+        .expect("load workspace session");
+    let bridge = MemoryHostBridge::new(HostKind::Native, "desktop");
+    let host = SqliteSyncHost::new(
+        store.clone(),
+        Arc::new(Mutex::new(bridge)),
+        "wss://example.com/socket.io/?EIO=4&transport=websocket".into(),
+        tokio::runtime::Handle::current(),
+    );
+    let shell = ExplorerShell::open(
+        1280,
+        800,
+        DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-04"),
+    );
+    let configure_display = || {
+        shell.click("desktop.explorer.display");
+        shell.click("desktop.explorer.display.view_grid");
+        shell.click("desktop.explorer.display.grouping");
+        shell.click("desktop.explorer.display.group.docPrimaryMode");
+        shell.click("desktop.explorer.display.grouping");
+        shell.click("desktop.explorer.display.body");
+        shell.key("escape");
+    };
+    let prefs_path = PathBuf::from(store.storage().path()).with_extension("db.explorer-prefs.json");
+    let database = checkpointed_database().await;
+    let from_document = phase == "save-from-document";
+    if phase == "save-before-binding" || from_document {
+        configure_display();
+        assert!(!prefs_path.exists());
+    }
+    if from_document {
+        route_lifetime::open_sync_document(&shell);
+    }
+    shell.update(|view, _, cx| {
+        view.connect_workspace(Arc::new(Mutex::new(session)), host, NOW_MS, |_| {}, cx)
+            .expect("connect workspace");
+    });
+    if !from_document {
+        shell.window.request_frame();
+    }
+    if phase == "save-after-binding" {
+        configure_display();
+    }
+    let saved = std::fs::read_to_string(&prefs_path).expect("preferences saved on binding");
+    let saved: serde_json::Value = serde_json::from_str(&saved).expect("saved preference JSON");
+    let all_docs = &saved["scopes"]["allDocs"];
+    assert_eq!(all_docs["view"], "grid");
+    assert_eq!(all_docs["grid"]["groupBy"]["type"], "docPrimaryMode");
+    assert_eq!(all_docs["grid"]["showDocPreview"], false);
+    if from_document {
+        shell.click("desktop.sidebar.all_docs");
+    }
+    assert!(shell.contains("desktop.explorer.group_header.page"));
+    assert!(shell.bounds("desktop.list.doc.doc-sync").height >= 148.0);
+    if phase == "reopen" {
+        let toggle_body = || {
+            shell.click("desktop.explorer.display");
+            shell.click("desktop.explorer.display.body");
+            shell.key("escape");
+            shell.update(|_, window, _| window.rendered_scene().monochrome_sprites.len())
+        };
+        let shown = toggle_body();
+        let hidden = toggle_body();
+        assert!(shown > hidden);
+    }
+    assert_eq!(checkpointed_database().await, database);
+    shell.update(|view, window, _| {
+        view.disconnect_workspace().expect("disconnect workspace");
+        window.remove_window();
+    });
+    shell.platform.run_until_parked();
+    drop(shell);
+    store.close().await;
+}
+
+fn seed_with_custom_properties(theme: ThemeMode) -> (DesktopAppState, String, String) {
+    let mut state = DesktopAppState::seed_showcase(theme, "2026-12-03");
+    let status_id = state
+        .store
+        .create_custom_property("doc-sync", "Status", "text")
+        .expect("create text property");
+    let reviewed_id = state
+        .store
+        .create_custom_property("doc-sync", "Reviewed", "checkbox")
+        .expect("create checkbox property");
+    assert!(
+        state
+            .store
+            .set_custom_property_value("doc-sync", &status_id, "In Review")
+    );
+    assert!(
+        state
+            .store
+            .set_custom_property_value("doc-sync", &reviewed_id, "true")
+    );
+    assert!(
+        state
+            .store
+            .set_custom_property_value("doc-arch", &status_id, "Approved")
+    );
+    (state, status_id, reviewed_id)
+}
+
+#[test]
+fn display_menu_grouping_properties_quick_actions_and_route_persistence() {
+    let (state, status_id, reviewed_id) = seed_with_custom_properties(ThemeMode::Light);
+    let shell = ExplorerShell::open(1280, 800, state);
+
+    // Open Display menu and expand Grouping + Quick actions.
+    shell.click("desktop.explorer.display");
+    assert!(shell.contains("desktop.explorer.menu"));
+    shell.click("desktop.explorer.display.grouping");
+    assert!(shell.contains("desktop.explorer.display.group.tags"));
+    assert!(shell.contains("desktop.explorer.display.group.favourites"));
+    assert!(shell.contains("desktop.explorer.display.group.createdAt"));
+    assert!(shell.contains("desktop.explorer.display.group.updatedAt"));
+    assert!(shell.contains(&format!("desktop.explorer.display.group.prop.{status_id}")));
+
+    // Group by Tags -> close Display popover, then test group collapse and group Select all.
+    shell.click("desktop.explorer.display.group.tags");
+    shell.key("escape");
+    assert!(!shell.contains("desktop.explorer.menu"));
+    assert!(shell.contains("desktop.explorer.group_header.rust"));
+    assert!(shell.contains("desktop.list.doc.doc-sync"));
+
+    // Toggle collapse on `rust` group hides docs inside it and restores on second click.
+    shell.click("desktop.explorer.group_header.rust");
+    assert!(shell.contains("desktop.explorer.group_header.rust"));
+    shell.click("desktop.explorer.group_header.rust");
+    assert!(shell.contains("desktop.list.doc.doc-sync"));
+
+    // Group Select all selects documents in that group.
+    shell.click("desktop.explorer.group_select.rust");
+    assert!(shell.contains("desktop.explorer.selected"));
+    shell.key("escape");
+    assert!(!shell.contains("desktop.explorer.selected"));
+
+    // Test remaining built-in + 27C custom property GroupBy modes.
+    shell.click("desktop.explorer.display");
+    for group_id in [
+        "desktop.explorer.display.group.createdAt",
+        "desktop.explorer.display.group.updatedAt",
+        "desktop.explorer.display.group.favourites",
+        "desktop.explorer.display.group.docPrimaryMode",
+        "desktop.explorer.display.group.pageWidth",
+        "desktop.explorer.display.group.journal",
+    ] {
+        shell.click(group_id);
+        assert!(shell.contains("desktop.list.doc.doc-sync"), "{group_id}");
+    }
+    shell.click(&format!(
+        "desktop.explorer.display.group.prop.{reviewed_id}"
+    ));
+    assert!(shell.contains("desktop.explorer.group_header.true"));
+    shell.click(&format!("desktop.explorer.display.group.prop.{status_id}"));
+    assert!(shell.contains("desktop.explorer.group_header.In Review"));
+    shell.click("desktop.explorer.display.group.remove");
+    // Collapse Grouping so Display Properties / Body / Quick actions sit comfortably above the fold.
+    shell.click("desktop.explorer.display.grouping");
+
+    // Toggle 27C custom property + List Body + Quick Split action.
+    shell.click(&format!(
+        "desktop.explorer.display.prop.property:{status_id}"
+    ));
+    shell.click("desktop.explorer.display.body");
+    shell.click("desktop.explorer.display.quick_actions");
+    shell.click("desktop.explorer.display.qa.split");
+    shell.key("escape");
+    assert!(!shell.contains("desktop.explorer.menu"));
+    assert!(shell.contains("desktop.explorer.quick_split.doc-sync"));
+
+    // Route-level preference isolation: switching to Tag route keeps List mode without AllDocs's quick_split.
+    shell.update(|s, _, cx| {
+        s.state
+            .navigate_active_pane(DesktopRoute::Tag("rust".into()));
+        cx.notify();
+    });
+    shell.window.request_frame();
+    assert!(!shell.contains("desktop.explorer.quick_split.doc-sync"));
+
+    // Switching back to AllDocs restores quick_split preference.
+    shell.update(|s, _, cx| {
+        s.state.navigate_active_pane(DesktopRoute::AllDocs);
+        cx.notify();
+    });
+    shell.window.request_frame();
+    assert!(shell.contains("desktop.explorer.quick_split.doc-sync"));
+}
+
+#[test]
+fn display_menu_clamps_to_640x400_and_supports_wheel_and_keyboard() {
+    let (state, _, _) = seed_with_custom_properties(ThemeMode::Light);
+    let shell = ExplorerShell::open(640, 400, state);
+
+    shell.click("desktop.explorer.display");
+    assert!(shell.contains("desktop.explorer.menu"));
+    shell.click("desktop.explorer.display.grouping");
+
+    let menu = shell.bounds("desktop.explorer.menu");
+    assert!(
+        menu.x >= 0.0
+            && menu.y >= 0.0
+            && menu.x + menu.width <= 640.5
+            && menu.y + menu.height <= 400.5,
+        "display menu exceeded 640x400 viewport: {menu:?}"
+    );
+
+    // Mouse wheel scrolls inside the clamped Display menu, revealing bottom sections for click.
+    shell.scroll(
+        point(
+            px(menu.x + menu.width / 2.0),
+            px(menu.y + menu.height / 2.0),
+        ),
+        -600.0,
+    );
+    shell.click("desktop.explorer.display.quick_actions");
+    assert!(shell.contains("desktop.explorer.display.qa.favorite"));
+
+    // Keyboard Tab / Down / Up / Enter / Escape operate the Display menu cleanly.
+    shell.key("down");
+    shell.key("tab");
+    shell.key("up");
+    shell.key("enter");
+    assert!(shell.contains("desktop.explorer.menu"));
+    shell.key("escape");
+    assert!(!shell.contains("desktop.explorer.menu"));
+
+    // Reverse navigation (`Shift+Tab` and `Up`) from the first stop lands on a live handle
+    // (Quick actions toggle at the bottom) rather than an unmounted phantom handle.
+    shell.click("desktop.explorer.display");
+    shell.key("shift-tab");
+    shell.key("enter");
+    assert!(shell.contains("desktop.explorer.display.qa.favorite"));
+    shell.click("desktop.explorer.display.quick_actions");
+    shell.key("escape");
+    assert!(!shell.contains("desktop.explorer.menu"));
+
+    shell.click("desktop.explorer.display");
+    shell.key("up");
+    shell.key("enter");
+    assert!(shell.contains("desktop.explorer.display.qa.favorite"));
+    shell.key("escape");
+    assert!(!shell.contains("desktop.explorer.menu"));
+}
+
+#[test]
+fn render_explorer_display_and_pinned_light_and_dark_frames() {
+    let out_dir = std::env::var_os("AFFINE_EXPLORER_DISPLAY_SHOT_DIR").map(PathBuf::from);
+    if let Some(ref dir) = out_dir {
+        std::fs::create_dir_all(dir).expect("create shot dir");
+    }
+    for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let (state, status_id, reviewed_id) = seed_with_custom_properties(theme);
+        let shell = ExplorerShell::open(1280, 800, state);
+
+        // Pin both showcase collections at the top capsule bar.
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.add_option.col-rust-core");
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.add_option.col-whiteboards");
+
+        // Configure Display: toggle 27C custom properties + Quick Split (`Body` defaults on),
+        // Group by Tags, collapse `design` group, keep Display menu open with Grouping expanded.
+        shell.click("desktop.explorer.display");
+        shell.click(&format!(
+            "desktop.explorer.display.prop.property:{status_id}"
+        ));
+        shell.click(&format!(
+            "desktop.explorer.display.prop.property:{reviewed_id}"
+        ));
+        shell.click("desktop.explorer.display.quick_actions");
+        shell.click("desktop.explorer.display.qa.split");
+        shell.click("desktop.explorer.display.quick_actions");
+        shell.click("desktop.explorer.display.grouping");
+        shell.click("desktop.explorer.display.group.tags");
+        shell.key("escape");
+        if shell.contains("desktop.explorer.group_header.design") {
+            shell.click("desktop.explorer.group_header.design");
+        }
+        shell.click("desktop.explorer.display");
+        if !shell.contains("desktop.explorer.display.group.tags") {
+            shell.click("desktop.explorer.display.grouping");
+        }
+        assert!(shell.contains("desktop.explorer.display.group.tags"));
+        // Verify Display menu anchors strictly below the Display button (`side: bottom, align: end, sideOffset: 8`)
+        // without occluding header buttons and without chopping bottom Display Properties in 1280x800.
+        let trigger = shell.bounds("desktop.explorer.display");
+        let menu = shell.bounds("desktop.explorer.menu");
+        let qa = shell.bounds("desktop.explorer.display.quick_actions");
+        assert!(
+            menu.y >= trigger.y + trigger.height + 7.5,
+            "{tag}: Display popover overlapped trigger row: trigger={trigger:?} menu={menu:?}"
+        );
+        assert!(
+            (menu.x + menu.width - (trigger.x + trigger.width)).abs() <= 2.0,
+            "{tag}: Display popover right edge not aligned to Display trigger: trigger={trigger:?} menu={menu:?}"
+        );
+        assert!(
+            qa.y + qa.height <= menu.y + menu.height + 1.0,
+            "{tag}: bottom section clipped in 1280x800 Display menu: qa={qa:?} menu={menu:?}"
+        );
+
+        let (image, glyphs) = shell.update(|_, window, _| {
+            let glyphs = window.rendered_scene().monochrome_sprites.len();
+            let image = window
+                .render_to_image()
+                .expect("render explorer display PNG");
+            (image, glyphs)
+        });
+        assert!(glyphs > 0, "{tag}: rendered 0 glyphs");
+        assert_eq!((image.width(), image.height()), (1280, 800));
+        if let Some(ref dir) = out_dir {
+            image
+                .save(dir.join(format!("explorer-display-{tag}.png")))
+                .expect("save screenshot");
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ExplorerTestLocalStore {
+    pub(super) docs: std::cell::RefCell<crate::StoredWorkspaces>,
+    explorer_prefs: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+    explorer_reads: std::cell::Cell<usize>,
+}
+
+impl crate::LocalDocStore for ExplorerTestLocalStore {
+    fn push_update(&self, workspace_id: &str, doc_id: &str, update: Vec<u8>) {
+        self.docs
+            .borrow_mut()
+            .entry(workspace_id.to_owned())
+            .or_default()
+            .entry(doc_id.to_owned())
+            .or_default()
+            .push(update);
+    }
+
+    fn delete_doc(&self, workspace_id: &str, doc_id: &str) {
+        if let Some(docs) = self.docs.borrow_mut().get_mut(workspace_id) {
+            docs.remove(doc_id);
+        }
+    }
+
+    fn set_route(&self, _workspace_id: &str, _doc_id: Option<&str>) {}
+
+    fn set_explorer_prefs(&self, workspace_id: &str, prefs: &str) {
+        self.explorer_prefs
+            .borrow_mut()
+            .insert(workspace_id.to_owned(), prefs.to_owned());
+    }
+
+    fn explorer_prefs(&self, workspace_id: &str) -> Option<String> {
+        self.explorer_reads.set(self.explorer_reads.get() + 1);
+        self.explorer_prefs.borrow().get(workspace_id).cloned()
+    }
+}
+
+#[test]
+fn pinned_collections_and_display_prefs_load_once_per_local_workspace_open() {
+    use std::rc::Rc;
+
+    const NOW_MS: i64 = 1_796_385_600_000;
+    let local = Rc::new(ExplorerTestLocalStore::default());
+
+    let (doc_id, col_id) = {
+        let stored = local.docs.borrow().clone();
+        let (state, sessions) =
+            DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-04", NOW_MS)
+                .expect("open local 1");
+        let shell = ExplorerShell::open(1280, 800, state);
+        let (doc_id, col_id) = shell.update(|s, _, cx| {
+            s.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+            let doc_id = s.state.store.create_doc(
+                "Cold Reopen Note",
+                affine_store::directory::DocMode::Page,
+                None,
+                NOW_MS,
+            );
+            assert!(s.state.store.create_collection("Pinned Suite"));
+            let col_id = s
+                .state
+                .store
+                .collections
+                .last()
+                .expect("created collection")
+                .id
+                .clone();
+            s.state.navigate_active_pane(DesktopRoute::AllDocs);
+            s.flush_persistence();
+            cx.notify();
+            (doc_id, col_id)
+        });
+        shell.window.request_frame();
+
+        // Default List preference groups by UpdatedAt.
+        assert!(shell.contains("desktop.explorer.group_header.2026-12-04"));
+        assert!(shell.contains(&format!("desktop.list.doc.{doc_id}")));
+
+        // Pin collection via UI + enable quick_split + explicitly turn off Grouping and Body.
+        shell.click("desktop.explorer.pinned.add");
+        shell.click(&format!("desktop.explorer.pinned.add_option.{col_id}"));
+        assert!(shell.contains(&format!("desktop.explorer.pinned.item.{col_id}")));
+
+        shell.click("desktop.explorer.display");
+        shell.click("desktop.explorer.display.grouping");
+        shell.click("desktop.explorer.display.group.remove");
+        shell.click("desktop.explorer.display.grouping");
+        shell.click("desktop.explorer.display.body");
+        shell.click("desktop.explorer.display.quick_actions");
+        shell.click("desktop.explorer.display.qa.split");
+        shell.key("escape");
+        assert!(shell.contains(&format!("desktop.explorer.quick_split.{doc_id}")));
+        assert!(!shell.contains("desktop.explorer.group_header.2026-12-04"));
+        shell.update(|s, _, _| s.flush_persistence());
+        (doc_id, col_id)
+    };
+    assert_eq!(local.explorer_reads.get(), 1);
+
+    // Cold reopen #1: pinned collection, quick_split, and explicit Remove-group/Body-off survive.
+    {
+        let stored = local.docs.borrow().clone();
+        let (state, sessions) =
+            DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-04", NOW_MS)
+                .expect("open local 2");
+        let shell = ExplorerShell::open(1280, 800, state);
+        shell.update(|s, _, cx| {
+            s.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+            s.state.navigate_active_pane(DesktopRoute::AllDocs);
+            cx.notify();
+        });
+        shell.window.request_frame();
+
+        assert!(shell.contains(&format!("desktop.explorer.pinned.item.{col_id}")));
+        assert!(shell.contains(&format!("desktop.explorer.quick_split.{doc_id}")));
+        assert!(!shell.contains("desktop.explorer.group_header.2026-12-04"));
+        let ws = shell.update(|s, _, _| s.state.store.active_workspace().id.clone());
+        let raw_prefs = local
+            .explorer_prefs
+            .borrow()
+            .get(&ws)
+            .cloned()
+            .expect("saved explorer prefs");
+        assert!(raw_prefs.contains("\"showDocPreview\":false"));
+
+        // Unpin collection via UI and flush.
+        shell.click(&format!("desktop.explorer.pinned.item.{col_id}"));
+        shell.click(&format!("desktop.explorer.pinned.remove.{col_id}"));
+        assert!(!shell.contains(&format!("desktop.explorer.pinned.item.{col_id}")));
+        shell.update(|s, _, _| s.flush_persistence());
+    }
+
+    // Cold reopen #2: unpinned stays gone while display prefs still survive.
+    {
+        let stored = local.docs.borrow().clone();
+        let (state, sessions) =
+            DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-04", NOW_MS)
+                .expect("open local 3");
+        let shell = ExplorerShell::open(1280, 800, state);
+        shell.update(|s, _, cx| {
+            s.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+            s.state.navigate_active_pane(DesktopRoute::AllDocs);
+            cx.notify();
+        });
+        shell.window.request_frame();
+
+        assert!(!shell.contains(&format!("desktop.explorer.pinned.item.{col_id}")));
+        assert!(shell.contains(&format!("desktop.explorer.quick_split.{doc_id}")));
+    }
+    assert_eq!(local.explorer_reads.get(), 3);
+}
+
+#[cfg(test)]
+mod tags_overview {
+    use super::*;
+
+    #[test]
+    fn all_docs_tags_overview_uses_theme_tag_colors_and_navigates() {
+        use affine_store::workspace_db::{NavigationEdit, WorkspaceTag};
+        use ui::Background;
+
+        let assert_row_tag_dot =
+            |shell: &ExplorerShell, index: usize, expected_rgb: u32, ctx: &str| {
+                let id = format!("desktop.explorer.group.{index}");
+                let row = shell.bounds(&id);
+                let color = Background::from(ui::rgb(expected_rgb));
+                shell.update(|_, window, _| {
+                    let scene = window.rendered_scene();
+                    let has_dot = scene.quads.iter().any(|quad| {
+                        let b = quad.bounds;
+                        (b.size.width.0 - 8.0).abs() < 0.1
+                            && (b.size.height.0 - 8.0).abs() < 0.1
+                            && (quad.corner_radii.top_left.0 - 4.0).abs() < 0.1
+                            && (b.origin.x.0 - (row.x + 16.0)).abs() < 0.5
+                            && ((b.origin.y.0 + 4.0) - (row.y + row.height / 2.0)).abs() < 0.5
+                            && quad.background == color
+                    });
+                    assert!(
+                        has_dot,
+                        "{ctx}: missing centered 8x8 circular tag dot #{expected_rgb:06x} in {id}"
+                    );
+                    let has_leading_svg = scene.monochrome_sprites.iter().any(|sprite| {
+                        let b = sprite.bounds;
+                        b.origin.x.0 >= row.x
+                            && b.origin.x.0 < row.x + 34.0
+                            && b.origin.y.0 >= row.y
+                            && b.origin.y.0 < row.y + row.height
+                    });
+                    assert!(
+                        !has_leading_svg,
+                        "{ctx}: unexpected monochrome SVG icon inside tag row {id}"
+                    );
+                });
+            };
+
+        let shot_dir = std::env::var_os("AFFINE_EXPLORER_TAGS_SHOT_DIR").map(PathBuf::from);
+        if let Some(ref dir) = shot_dir {
+            std::fs::create_dir_all(dir).expect("create tag shot dir");
+        }
+
+        for (theme, label) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let shell = ExplorerShell::open(
+                1280,
+                800,
+                DesktopAppState::seed_showcase(theme, "2026-12-05"),
+            );
+            shell.click("desktop.explorer.nav.tags");
+
+            for (index, expected_rgb) in [
+                (0, 0x7c5cfa), // architecture
+                (1, 0xe11d48), // design
+                (2, 0xd97706), // journal
+                (3, 0x16a34a), // release
+                (4, 0x1e96eb), // rust
+            ] {
+                assert_row_tag_dot(&shell, index, expected_rgb, label);
+            }
+
+            if let Some(ref dir) = shot_dir {
+                let image = shell.update(|_, window, _| {
+                    assert!(!window.rendered_scene().monochrome_sprites.is_empty());
+                    window.render_to_image().expect("render tags overview PNG")
+                });
+                assert_eq!((image.width(), image.height()), (1280, 800));
+                image
+                    .save(dir.join(format!("tags-{label}.png")))
+                    .expect("save tag overview screenshot");
+            }
+
+            shell.click("desktop.explorer.group.0");
+            shell.update(|s, _, _| {
+                assert_eq!(
+                    s.state.split.active().active_route(),
+                    &DesktopRoute::Tag("architecture".into())
+                );
+            });
+            assert!(shell.contains("desktop.explorer.breadcrumb.tag"));
+            assert!(shell.contains("desktop.list.doc.doc-arch"));
+
+            // Verify Web databaseTagColorToAffineLabel foreground palette mapping for legacy, V2,
+            // bare, palette-line, literal hex, and unknown colors without mutating stored colors.
+            let cases = [
+                ("00-tag-red", "var(--affine-tag-red)", 0xed3f3f),
+                ("01-chip-red", "var(--affine-v2-chip-label-red)", 0xed3f3f),
+                ("02-tag-teal", "var(--affine-tag-teal)", 0x7ae2d5),
+                ("03-chip-teal", "var(--affine-v2-chip-label-teal)", 0x7ae2d5),
+                ("04-tag-blue", "var(--affine-tag-blue)", 0x4f90ff),
+                ("05-chip-blue", "var(--affine-v2-chip-label-blue)", 0x4f90ff),
+                ("06-bare-blue", "--affine-tag-blue", 0x4f90ff),
+                ("07-line-blue", "var(--affine-palette-line-blue)", 0x4f90ff),
+                ("08-tag-yellow", "var(--affine-tag-yellow)", 0xffd338),
+                (
+                    "09-chip-yellow",
+                    "var(--affine-v2-chip-label-yellow)",
+                    0xffd338,
+                ),
+                ("10-tag-pink", "var(--affine-tag-pink)", 0xe660a4),
+                (
+                    "11-chip-magenta",
+                    "var(--affine-v2-chip-label-magenta)",
+                    0xe660a4,
+                ),
+                ("12-tag-white", "var(--affine-tag-white)", 0xffffff),
+                (
+                    "13-chip-white",
+                    "var(--affine-v2-chip-label-white)",
+                    0xffffff,
+                ),
+                ("14-tag-gray", "var(--affine-tag-gray)", 0xbfc0bf),
+                ("15-chip-grey", "var(--affine-v2-chip-label-grey)", 0xbfc0bf),
+                ("16-bare-grey", "--affine-v2-chip-label-grey", 0xbfc0bf),
+                ("17-tag-orange", "var(--affine-tag-orange)", 0xffaf38),
+                (
+                    "18-chip-orange",
+                    "var(--affine-v2-chip-label-orange)",
+                    0xffaf38,
+                ),
+                ("19-tag-purple", "var(--affine-tag-purple)", 0x6e52df),
+                (
+                    "20-chip-purple",
+                    "var(--affine-v2-chip-label-purple)",
+                    0x6e52df,
+                ),
+                ("21-tag-green", "var(--affine-tag-green)", 0x7cc270),
+                (
+                    "22-chip-green",
+                    "var(--affine-v2-chip-label-green)",
+                    0x7cc270,
+                ),
+                ("23-custom-pink", "#D04796", 0xd04796),
+                ("24-unknown", "var(--unknown-tag-color)", 0x1e96eb),
+            ];
+            let mut themed_state = DesktopAppState::seed_showcase(theme, "2026-12-05");
+            for (id, color, _) in cases {
+                themed_state
+                    .store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(
+                        &NavigationEdit::CreateTag(WorkspaceTag {
+                            id: id.into(),
+                            name: id.into(),
+                            color: color.into(),
+                        }),
+                        1_764_300_950,
+                    )
+                    .expect("edit navigation")
+                    .expect("create tag");
+            }
+            themed_state.store.load_navigation();
+            themed_state.store.touch_meta();
+            let themed_shell = ExplorerShell::open(1280, 1400, themed_state);
+            themed_shell.click("desktop.explorer.nav.tags");
+            themed_shell.update(|s, _, _| {
+                for (id, raw_color, _) in cases {
+                    assert_eq!(
+                        s.state
+                            .store
+                            .views()
+                            .tag(id)
+                            .expect("tag definition")
+                            .definition
+                            .color,
+                        raw_color
+                    );
+                }
+            });
+            for (index, (_, _, expected_rgb)) in cases.iter().enumerate() {
+                assert_row_tag_dot(&themed_shell, index, *expected_rgb, label);
+            }
+            themed_shell.click("desktop.explorer.group.0");
+            themed_shell.update(|s, _, _| {
+                assert_eq!(
+                    s.state.split.active().active_route(),
+                    &DesktopRoute::Tag("00-tag-red".into())
+                );
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod menu_popups {
+    use super::*;
+
+    #[test]
+    fn explorer_popups_open_below_their_buttons_inside_the_viewport() {
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
+        );
+        for (trigger_id, align_end) in [
+            ("desktop.explorer.sort", false),
+            ("desktop.explorer.filter", false),
+            ("desktop.explorer.new_doc.menu", true),
+            ("desktop.explorer.pinned.add", false),
+        ] {
+            let trigger = shell.bounds(trigger_id);
+            shell.click(trigger_id);
+            let menu = shell.bounds("desktop.explorer.menu");
+            assert!(
+                menu.y >= trigger.y + trigger.height + 7.0,
+                "{trigger_id}: menu {menu:?} overlaps trigger {trigger:?}"
+            );
+            let aligned_x = if align_end {
+                trigger.x + trigger.width - menu.width
+            } else {
+                trigger.x
+            }
+            .clamp(8.0, 1280.0 - 8.0 - menu.width);
+            assert!(
+                (menu.x - aligned_x).abs() <= 1.0
+                    && menu.x >= 8.0
+                    && menu.x + menu.width <= 1272.0
+                    && menu.y + menu.height <= 792.0,
+                "{trigger_id}: menu {menu:?} is misaligned or outside the viewport"
+            );
+            shell.key("escape");
+            assert!(!shell.contains("desktop.explorer.menu"));
+        }
+    }
+
+    #[test]
+    fn explorer_sort_and_filter_mark_only_the_active_option() {
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
+        );
+        for (trigger, options, initial, next) in [
+            (
+                "desktop.explorer.sort",
+                &[
+                    "Updated ascending",
+                    "Updated descending",
+                    "Created ascending",
+                    "Created descending",
+                    "Title ascending",
+                    "Title descending",
+                ][..],
+                "Updated descending",
+                "Title ascending",
+            ),
+            (
+                "desktop.explorer.filter",
+                &["All", "Page", "Edgeless"][..],
+                "All",
+                "Edgeless",
+            ),
+        ] {
+            shell.click(trigger);
+            for selected in [initial, next] {
+                for label in options {
+                    let row = format!("desktop.explorer.menu.option.{label}");
+                    assert!(shell.contains(&row), "{label} is missing");
+                    assert_eq!(
+                        shell.contains(&format!("{row}.check")),
+                        *label == selected,
+                        "{label} when {selected} is active"
+                    );
+                }
+                if selected == initial {
+                    shell.click(&format!("desktop.explorer.menu.option.{next}"));
+                    assert!(!shell.contains("desktop.explorer.menu"));
+                    shell.click(trigger);
+                }
+            }
+            shell.key("escape");
+        }
+    }
+
+    #[test]
+    fn explorer_row_button_flips_its_popup_above_near_the_bottom_edge() {
+        use affine_store::directory::DocMode;
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+        for index in 0..24 {
+            state.store.create_doc(
+                &format!("Project note {index}"),
+                DocMode::Page,
+                None,
+                1_796_385_600_000,
+            );
+        }
+        let shell = ExplorerShell::open(1280, 800, state);
+        let (trigger_id, trigger) = shell.update(|_, window, _| {
+            window
+                .frame_snapshot()
+                .elements
+                .iter()
+                .filter(|(id, item)| {
+                    id.starts_with("desktop.explorer.doc_menu.")
+                        && item.bounds.y > 640.0
+                        && item.bounds.y + item.bounds.height <= 792.0
+                })
+                .map(|(id, item)| (id.clone(), item.bounds))
+                .max_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
+                .expect("row button near the bottom edge")
+        });
+        shell
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(trigger.x + trigger.width / 2.0), px(trigger.center_y())),
+                ..Default::default()
+            }));
+        shell.window.request_frame();
+        shell.click(&trigger_id);
+        let menu = shell.bounds("desktop.explorer.menu");
+        assert!(
+            (trigger.y - menu.y - menu.height - 8.0).abs() <= 1.0
+                && (menu.x + menu.width - trigger.x - trigger.width).abs() <= 1.0
+                && menu.y >= 8.0,
+            "menu {menu:?} must open above the row button {trigger:?}"
+        );
+    }
+
+    #[test]
+    fn explorer_tag_popups_leave_their_triggers_visible() {
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
+        );
+        shell.click("desktop.explorer.select");
+        shell.click("desktop.explorer.select_all");
+        let tag_action = "desktop.explorer.add_tag";
+        shell.click(tag_action);
+        let menu = shell.bounds("desktop.explorer.menu");
+        let trigger = shell.bounds(tag_action);
+        assert!(menu.y >= trigger.y + trigger.height + 7.0);
+        shell.key("escape");
+        shell.update(|s, _, cx| {
+            s.state
+                .navigate_active_pane(DesktopRoute::Tag("rust".into()));
+            cx.notify();
+        });
+        shell.window.request_frame();
+        let tag_chip = "desktop.explorer.breadcrumb.tag";
+        shell.click(tag_chip);
+        let menu = shell.bounds("desktop.explorer.menu");
+        let trigger = shell.bounds(tag_chip);
+        assert!(menu.y >= trigger.y + trigger.height + 7.0);
+    }
+}
+
+#[cfg(test)]
+mod explorer_interactions {
+    use super::*;
+
+    #[test]
+    fn explorer_menus_follow_their_triggers_on_the_first_resized_frame() {
+        for trigger in ["desktop.explorer.add_tag", "desktop.explorer.new_doc.menu"] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+            state.sidebar.open = true;
+            state.sidebar.width = 440.0;
+            let shell = ExplorerShell::open(1280, 800, state);
+            if trigger == "desktop.explorer.add_tag" {
+                shell.click("desktop.explorer.select");
+                shell.click("desktop.explorer.select_all");
+            }
+            shell.click(trigger);
+            let before = shell.bounds(trigger);
+            ui::PlatformWindow::resize(&mut shell.window.clone(), size(px(860.0), px(600.0)));
+            shell.window.request_frame();
+            let (button, menu) = shell.update(|_, window, _| {
+                let snap = window.frame_snapshot();
+                (
+                    snap.elements[trigger].bounds,
+                    snap.elements["desktop.explorer.menu"].bounds,
+                )
+            });
+            assert_ne!(button, before, "{trigger} moved when the window resized");
+            assert!(
+                menu.y >= button.bottom() + 7.0,
+                "{trigger}: {button:?}, {menu:?}"
+            );
+            if trigger == "desktop.explorer.new_doc.menu" {
+                let right = |bounds: ui::SnapshotRect| bounds.x + bounds.width;
+                assert!(
+                    (right(menu) - right(button)).abs() <= 1.0,
+                    "{button:?}, {menu:?}"
+                );
+            } else {
+                assert!((menu.x - button.x).abs() <= 1.0, "{button:?}, {menu:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn explorer_row_menu_tracks_visible_rows_and_closes_on_scroll_out() {
+        use affine_store::directory::DocMode;
+
+        const MENU: &str = "desktop.explorer.menu";
+        for delta in [40.0_f32, 350.0, 650.0, 1400.0] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+            for index in 0..48 {
+                state.store.create_doc(
+                    format!("Project note {index}"),
+                    DocMode::Page,
+                    None,
+                    1_796_385_600_000 + index,
+                );
+            }
+            let shell = ExplorerShell::open(1280, 800, state);
+            let (trigger_id, trigger) = shell.update(|_, window, _| {
+                window
+                    .frame_snapshot()
+                    .elements
+                    .iter()
+                    .find_map(|(id, item)| {
+                        let offset = item.bounds.y - item.content_mask.y;
+                        (id.starts_with("desktop.explorer.doc_menu.")
+                            && (245.0..305.0).contains(&offset))
+                        .then(|| (id.clone(), item.bounds))
+                    })
+                    .expect("row trigger a few rows below the scroll viewport top")
+            });
+            let cursor = point(px(trigger.x + trigger.width / 2.0), px(trigger.center_y()));
+            shell
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: cursor,
+                    ..Default::default()
+                }));
+            shell.window.request_frame();
+            shell.click(&trigger_id);
+            let old_menu = shell.bounds(MENU);
+            let info = shell.bounds("desktop.explorer.menu.info");
+            let stale_click = point(px(info.x + info.width / 2.0), px(info.center_y()));
+
+            let wheel = point(px(560.0), px(350.0));
+            if delta == 350.0 {
+                save_pinned_frame(&shell, "row-menu-open.png", (1280, 800));
+            }
+            shell.scroll(wheel, -delta);
+            if delta == 350.0 {
+                save_pinned_frame(&shell, "row-menu-after-scroll.png", (1280, 800));
+            }
+            if delta == 40.0 {
+                let moved_menu = shell.bounds(MENU);
+                let moved_trigger = shell.bounds(&trigger_id);
+                assert!((old_menu.y - moved_menu.y - delta).abs() <= 1.0);
+                assert!((moved_menu.y - moved_trigger.bottom() - 8.0).abs() <= 1.0);
+                shell.click("desktop.explorer.menu.info");
+                assert!(shell.contains("desktop.header.dialog"));
+                assert!(!shell.contains(MENU));
+            } else {
+                assert!(
+                    !shell.contains(MENU),
+                    "orphaned menu after scrolling {delta} px"
+                );
+                shell.click_at(stale_click);
+                assert!(
+                    !shell.contains("desktop.header.dialog"),
+                    "stale menu hit after {delta} px"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn journal_icon_takes_precedence_over_document_mode() {
+        use affine_store::directory::DocMode;
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+        let mut doc = state
+            .store
+            .get_doc("doc-board")
+            .expect("showcase doc")
+            .meta
+            .clone();
+        for (mode, icon) in [
+            (DocMode::Page, crate::DOC_ICON_SVG),
+            (DocMode::Edgeless, crate::EDGELESS_ICON_SVG),
+        ] {
+            doc.default_mode = mode;
+            doc.journal_date = None;
+            assert_eq!(super::super::rows::doc_icon(&doc), icon);
+            doc.journal_date = Some("2026-12-05".into());
+            assert_eq!(super::super::rows::doc_icon(&doc), crate::JOURNAL_ICON_SVG);
+        }
+    }
+
+    #[test]
+    fn collection_breadcrumb_and_row_info_follow_the_display_language() {
+        for (locale, collection, info) in [
+            ("en", "Collections", "View info"),
+            ("zh-Hans", "精选", "查看信息"),
+            ("ja", "コレクション", "情報を見る"),
+        ] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+            state.display_language = locale.into();
+            let shell = ExplorerShell::open(1280, 800, state);
+            let row_menu = shell.update(|_, window, _| {
+                window
+                    .frame_snapshot()
+                    .elements
+                    .keys()
+                    .find(|id| id.starts_with("desktop.explorer.doc_menu."))
+                    .expect("visible row menu button")
+                    .clone()
+            });
+            let trigger = shell.bounds(&row_menu);
+            shell
+                .window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(trigger.x + trigger.width / 2.0), px(trigger.center_y())),
+                    ..Default::default()
+                }));
+            shell.window.request_frame();
+            shell.click(&row_menu);
+            let label = |id: &str| {
+                shell.update(|_, window, _| window.frame_snapshot().elements[id].text.clone())
+            };
+            assert_eq!(label("desktop.explorer.menu.info").as_deref(), Some(info));
+
+            shell.key("escape");
+            shell.update(|view, _, cx| {
+                view.state
+                    .navigate_active_pane(DesktopRoute::Collection("col-rust-core".into()));
+                cx.notify();
+            });
+            shell.window.request_frame();
+            assert_eq!(
+                label("desktop.explorer.breadcrumb.collections").as_deref(),
+                Some(collection)
+            );
+        }
+    }
+
+    #[test]
+    fn collection_header_places_actions_after_the_breadcrumb_and_returns_to_the_overview() {
+        for (theme, label) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let shell = ExplorerShell::open(
+                1280,
+                800,
+                DesktopAppState::seed_showcase(theme, "2026-12-05"),
+            );
+            let collection = DesktopRoute::Collection("col-rust-core".into());
+            shell.update(|view, _, cx| {
+                view.state.navigate_active_pane(collection);
+                cx.notify();
+            });
+            shell.window.request_frame();
+
+            let breadcrumb = "desktop.explorer.breadcrumb.collections";
+            let edit = "desktop.explorer.collection.edit";
+            assert!(shell.bounds(breadcrumb).x < shell.bounds(edit).x);
+            let new_doc = shell.bounds("desktop.explorer.new_doc");
+            let modes = shell.bounds("desktop.explorer.new_doc.menu");
+            assert!(shell.bounds(edit).x < new_doc.x && new_doc.x < modes.x);
+            save_pinned_frame(
+                &shell,
+                &format!("after-collection-breadcrumb-{label}.png"),
+                (1280, 800),
+            );
+
+            shell.click(breadcrumb);
+            assert!(shell.contains("desktop.explorer.group.0"));
+            shell.update(|view, _, _| {
+                assert_eq!(
+                    view.state.split.active().active_route(),
+                    &DesktopRoute::AllDocs
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn tag_search_accepts_word_navigation_and_deletion_shortcuts() {
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
+        );
+        shell.click("desktop.explorer.nav.tags");
+        shell.click("desktop.explorer.group.0");
+        shell.click("desktop.explorer.breadcrumb.tag");
+        let search_text = || {
+            shell.update(|_, window, _| {
+                window.frame_snapshot().elements["desktop.explorer.tag_search"]
+                    .text
+                    .clone()
+            })
+        };
+        for (keys, expected) in [
+            (&["alt-backspace"][..], "alpha "),
+            (&["ctrl-backspace"][..], "alpha "),
+            (&["alt-left", "alt-delete"][..], "alpha "),
+            (&["ctrl-left", "ctrl-delete"][..], "alpha "),
+            (&["cmd-left", "alt-delete"][..], " beta"),
+            (&["home", "cmd-right", "alt-backspace"][..], "alpha "),
+        ] {
+            shell.key("ctrl-a");
+            for key in ["a", "l", "p", "h", "a", "space-> ", "b", "e", "t", "a"] {
+                shell.key(key);
+            }
+            assert_eq!(search_text().as_deref(), Some("alpha beta"));
+            for key in keys {
+                shell.key(key);
+            }
+            assert_eq!(search_text().as_deref(), Some(expected), "{keys:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod pinned_bar {
+    use super::*;
+
+    #[test]
+    fn pinned_bar_keeps_pin_order_lists_unpinned_options_and_skips_deleted_collections() {
+        let shell = ExplorerShell::open(
+            1280,
+            800,
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03"),
+        );
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.add_option.col-whiteboards");
+        shell.click("desktop.explorer.pinned.add");
+        assert!(!shell.contains("desktop.explorer.pinned.add_option.col-whiteboards"));
+        shell.click("desktop.explorer.pinned.add_option.col-rust-core");
+
+        let x = |id: &str| {
+            shell
+                .bounds(&format!("desktop.explorer.pinned.item.{id}"))
+                .x
+        };
+        assert!(x("col-whiteboards") < x("col-rust-core"));
+
+        shell.update(|view, _, cx| {
+            assert!(view.state.store.delete_collection("col-whiteboards"));
+            cx.notify();
+        });
+        shell.window.request_frame();
+        assert!(!shell.contains("desktop.explorer.pinned.item.col-whiteboards"));
+        assert!(shell.contains("desktop.explorer.pinned.item.col-rust-core"));
+    }
+}

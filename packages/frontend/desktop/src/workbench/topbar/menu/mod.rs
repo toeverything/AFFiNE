@@ -1,0 +1,980 @@
+mod export_menu;
+mod import_dialog;
+mod share_copy_link;
+mod share_menu;
+mod share_publish;
+mod trash_confirm;
+
+use std::{cell::Cell, rc::Rc};
+
+use affine_store::directory::DocMode;
+use ui::{
+    AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+
+use crate::{
+    DesktopFlexExt, WorkspaceKind, split_view::DocViewMode, state::DocInspectorTab,
+    views_extra::render_doc_info_body,
+};
+
+use ui_tokens::icons;
+
+use super::{
+    APP_TABS_HEIGHT, ControlId, DesktopPalette, DesktopShellView, DocTarget, HEADER_HEIGHT,
+    SPLIT_BREAKPOINT, backdrop, button, doc_link, glyph, icon_button,
+};
+
+use trash_confirm::{OverlayScroll, TrashConfirm, center_dialog};
+
+pub(in crate::workbench) struct HeaderOverlay {
+    target: DocTarget,
+    kind: OverlayKind,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ShareOverlayBounds {
+    pub(super) card: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) copy_group: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) modes: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) dropdown: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+enum OverlayKind {
+    Menu {
+        right: f32,
+        top: f32,
+        show_share: bool,
+        scroll: OverlayScroll,
+        export: Option<export_menu::ExportSubmenu>,
+    },
+    Trash(TrashConfirm),
+    Info,
+    Import(import_dialog::ImportDialog),
+    ShareExport(OverlayScroll),
+    Share {
+        choices: bool,
+        copied: bool,
+        picking_server: bool,
+        bounds: ShareOverlayBounds,
+    },
+}
+
+impl HeaderOverlay {
+    pub(super) fn menu(target: DocTarget, right: f32, top: f32, show_share: bool) -> Self {
+        Self {
+            target,
+            kind: OverlayKind::Menu {
+                right,
+                top,
+                show_share,
+                scroll: OverlayScroll::default(),
+                export: None,
+            },
+        }
+    }
+
+    pub(super) fn info(target: DocTarget) -> Self {
+        Self {
+            target,
+            kind: OverlayKind::Info,
+        }
+    }
+
+    fn is_current(&self, shell: &DesktopShellView) -> bool {
+        match self.kind {
+            OverlayKind::Info | OverlayKind::Trash(_) => {
+                shell.state.store.active_workspace().id == self.target.workspace
+                    && shell.state.is_openable_doc(&self.target.doc)
+            }
+            OverlayKind::Import(_) => {
+                shell.state.store.active_workspace().id == self.target.workspace
+            }
+            OverlayKind::Menu { .. } | OverlayKind::Share { .. } | OverlayKind::ShareExport(_) => {
+                self.target.pane_index(shell).is_some()
+            }
+        }
+    }
+
+    pub(super) fn share(target: DocTarget) -> Self {
+        Self {
+            target,
+            kind: OverlayKind::Share {
+                choices: false,
+                copied: false,
+                picking_server: false,
+                bounds: ShareOverlayBounds::default(),
+            },
+        }
+    }
+}
+
+impl DesktopShellView {
+    pub(crate) fn show_sidebar_doc_dialog(
+        &mut self,
+        doc: &str,
+        trash: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.is_openable_doc(doc) || (trash && self.is_workspace_readonly()) {
+            return;
+        }
+        let pane = self.state.split.active();
+        let target = DocTarget {
+            workspace: self.state.store.active_workspace().id.clone(),
+            pane: pane.id,
+            tab: pane.active_tab().id,
+            doc: doc.to_owned(),
+        };
+        let overlay = if trash {
+            HeaderOverlay::trash(target, cx)
+        } else {
+            HeaderOverlay::info(target)
+        };
+        self.show_header_overlay(overlay, window, cx);
+    }
+
+    pub(in crate::workbench) fn drop_stale_header_controls(&mut self, cx: &mut Context<Self>) {
+        if self
+            .header_overlay
+            .as_ref()
+            .is_some_and(|overlay| !overlay.is_current(self))
+        {
+            self.header_overlay = None;
+        }
+        if self
+            .title_edit
+            .as_ref()
+            .is_some_and(|edit| edit.target.pane_index(self).is_none())
+        {
+            self.finish_title_edit(true, cx);
+        }
+    }
+
+    pub(super) fn show_header_overlay(
+        &mut self,
+        overlay: HeaderOverlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(overlay.kind, OverlayKind::Menu { .. })
+            && !self.state.is_openable_doc(&overlay.target.doc)
+        {
+            return;
+        }
+        self.finish_title_edit(true, cx);
+        let is_cloud = self.state.store.active_workspace().kind == WorkspaceKind::Cloud;
+        let share_doc = (is_cloud && matches!(overlay.kind, OverlayKind::Share { .. }))
+            .then(|| overlay.target.doc.clone());
+        self.header_overlay = Some(overlay);
+        self.update_shell_focus(Some(self.header_focus.clone()), window, cx);
+        if let Some(doc_id) = share_doc {
+            self.load_doc_share_state(&doc_id, cx);
+        }
+        cx.notify();
+    }
+
+    pub(in crate::workbench) fn dismiss_header_overlay_sublayer(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(overlay) = &mut self.header_overlay else {
+            return false;
+        };
+        let dismissed = match &mut overlay.kind {
+            OverlayKind::Share {
+                choices,
+                picking_server,
+                bounds,
+                ..
+            } => {
+                if *choices {
+                    *choices = false;
+                    bounds.dropdown.set(None);
+                    true
+                } else if *picking_server {
+                    *picking_server = false;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if dismissed {
+            cx.notify();
+        }
+        dismissed
+    }
+
+    pub fn close_header_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.header_overlay.take().is_some() {
+            self.update_shell_focus(None, window, cx);
+            cx.notify();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MenuAction {
+    Rename,
+    SwitchMode(DocMode, DocViewMode),
+    NewTab,
+    Outline,
+    Frames,
+    Favorite,
+    ToggleLock,
+    ToggleTemplate,
+    Info,
+    Split,
+    Duplicate,
+    Import,
+    Export,
+    History,
+    Trash,
+    Share,
+}
+
+impl MenuAction {
+    fn edits_doc(self) -> bool {
+        matches!(
+            self,
+            Self::Rename
+                | Self::SwitchMode(..)
+                | Self::Favorite
+                | Self::ToggleTemplate
+                | Self::Duplicate
+                | Self::Import
+                | Self::Trash
+        )
+    }
+
+    fn edits_locked_pane(self) -> bool {
+        matches!(
+            self,
+            Self::Rename | Self::SwitchMode(..) | Self::ToggleTemplate | Self::Trash
+        )
+    }
+}
+
+fn run_menu_action(
+    action: MenuAction,
+    target: &DocTarget,
+    shell: &mut DesktopShellView,
+    palette: DesktopPalette,
+    window: &mut Window,
+    cx: &mut Context<DesktopShellView>,
+) {
+    if !target.activate(shell) || !shell.state.is_openable_doc(&target.doc) {
+        shell.close_header_overlay(window, cx);
+        return;
+    }
+    if (!shell.can_edit_doc(&target.doc) && action.edits_doc())
+        || (action.edits_locked_pane()
+            && shell.is_pane_readonly(target.pane, target.tab, &target.doc))
+    {
+        return;
+    }
+    match action {
+        MenuAction::Rename => {
+            if let Some(entry) = shell.state.store.get_doc(&target.doc) {
+                shell.begin_title_edit(
+                    target.clone(),
+                    entry.meta.title.clone(),
+                    palette,
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        MenuAction::SwitchMode(mode, view_mode) => {
+            shell.sync_editors(cx);
+            if shell.state.store.set_doc_default_mode(&target.doc, mode) {
+                shell.state.split.active_mut().set_mode(view_mode);
+                shell.flush_persistence();
+            }
+        }
+        MenuAction::NewTab => {
+            shell.sync_editors(cx);
+            #[cfg(target_arch = "wasm32")]
+            if shell.state.web_chrome {
+                shell.save_local_workspaces();
+                crate::wasm_entry::open_document_tab(
+                    &doc_link::build_share_doc_url(
+                        doc_link::ShareUrlBase::Web(""),
+                        target,
+                        None,
+                        None,
+                    ),
+                    "_blank",
+                    "noopener",
+                );
+                shell.close_header_overlay(window, cx);
+                return;
+            }
+            shell.state.open_header_doc_in_new_tab(&target.doc);
+        }
+        MenuAction::Import => {
+            shell.show_doc_import(window, cx);
+            return;
+        }
+        MenuAction::Export => return,
+        MenuAction::Outline => {
+            shell.state.inspector_tab = Some(DocInspectorTab::Outline);
+        }
+        MenuAction::Frames => {
+            shell.state.inspector_tab = Some(DocInspectorTab::Frame);
+        }
+        MenuAction::Trash => {
+            shell.show_header_overlay(HeaderOverlay::trash(target.clone(), cx), window, cx);
+            return;
+        }
+        MenuAction::Info => {
+            shell.show_header_overlay(HeaderOverlay::info(target.clone()), window, cx);
+            return;
+        }
+        MenuAction::Share => {
+            shell.show_header_overlay(HeaderOverlay::share(target.clone()), window, cx);
+            return;
+        }
+        MenuAction::History => {
+            shell.close_header_overlay(window, cx);
+            shell.open_doc_history(&target.doc, cx);
+            return;
+        }
+        MenuAction::Favorite => {
+            shell.state.store.toggle_favorite(&target.doc);
+        }
+        MenuAction::ToggleLock => {
+            shell.toggle_pane_lock(target.pane, target.tab, &target.doc);
+        }
+        MenuAction::ToggleTemplate => {
+            if shell.can_edit_doc(&target.doc) {
+                let next = !shell.state.store.doc_is_template(&target.doc);
+                if shell.state.store.set_doc_is_template(&target.doc, next) {
+                    shell.flush_persistence();
+                }
+            }
+        }
+        MenuAction::Split if f32::from(window.viewport_size().width) >= SPLIT_BREAKPOINT => {
+            shell.sync_editors(cx);
+            let mode = shell.state.split.active().active_mode();
+            shell
+                .state
+                .open_doc_in_split_with_mode(target.doc.clone(), mode);
+        }
+        MenuAction::Duplicate => {
+            shell.sync_editors(cx);
+            if let Some(copy) = shell.state.duplicate_header_doc(&target.doc) {
+                shell.state.open_doc_in_active_pane(&copy);
+            }
+        }
+        MenuAction::Split => {}
+    }
+    shell.close_header_overlay(window, cx);
+}
+
+pub(in crate::workbench) fn render_header_overlay(
+    shell: &DesktopShellView,
+    size: (f32, f32),
+    palette: DesktopPalette,
+    cx: &mut Context<DesktopShellView>,
+) -> Option<AnyElement> {
+    let overlay = shell.header_overlay.as_ref()?;
+    if !overlay.is_current(shell) {
+        return None;
+    }
+    if let OverlayKind::Import(ref state) = overlay.kind {
+        return Some(import_dialog::render(state, shell, size, palette, cx));
+    }
+    let target = &overlay.target;
+    let entry = shell.state.store.get_doc(&target.doc)?;
+    let locked = !shell.can_edit_doc(&entry.meta.id);
+    let (width, height) = size;
+    if let OverlayKind::Menu {
+        right,
+        top,
+        show_share,
+        ref scroll,
+        ref export,
+    } = overlay.kind
+    {
+        if entry.meta.trashed {
+            return None;
+        }
+        let is_page =
+            shell.state.split.panes[target.pane_index(shell)?].active_mode() == DocViewMode::Page;
+        let is_journal = entry.meta.journal_date.is_some();
+        let t = crate::i18n::workbench(&shell.state.display_language);
+        let hm = crate::i18n::header_menu(&shell.state.display_language);
+        // The row sets the default mode of the document, so it reads the
+        // stored default mode and not the mode that the pane shows.
+        let (mode, view_mode, default_label, default_icon) = match entry.meta.default_mode {
+            DocMode::Page => (
+                DocMode::Edgeless,
+                DocViewMode::Edgeless,
+                hm.default_to_edgeless,
+                icons::EDGELESS,
+            ),
+            DocMode::Edgeless => (
+                DocMode::Page,
+                DocViewMode::Page,
+                hm.default_to_page,
+                icons::PAGE,
+            ),
+        };
+        let (favorite_label, favorite_icon) = if entry.meta.is_favorite {
+            (t.remove_from_favorites, icons::FAVORITED)
+        } else {
+            (t.favorite_action, icons::FAVORITE)
+        };
+        let is_template = shell.state.store.doc_is_template(&entry.meta.id);
+        let (template_label, template_icon) = if is_template {
+            (hm.remove_from_templates, icons::PAGE)
+        } else {
+            (hm.save_as_template, icons::PAGE)
+        };
+        let can_toggle_lock = shell.can_edit_doc(&entry.meta.id);
+        let pane_locked = shell.is_pane_locked(target.pane, target.tab, &entry.meta.id);
+        let (lock_label, lock_icon) = if pane_locked {
+            (hm.unlock_page, icons::UNLOCK)
+        } else {
+            (hm.lock_page, icons::LOCK)
+        };
+        use MenuAction::*;
+        let row = |action, id, label, icon| Some((action, id, label, icon));
+        let default_mode = SwitchMode(mode, view_mode);
+        let groups: &[&[_]] = &[
+            &[show_share.then_some((Share, "share", t.share, icons::SHARE))],
+            &[
+                (!is_journal).then_some((Rename, "rename", t.rename, icons::EDIT)),
+                row(default_mode, "switch_mode", default_label, default_icon),
+                row(Favorite, "favorite", favorite_label, favorite_icon),
+                can_toggle_lock.then_some((ToggleLock, "lock_page", lock_label, lock_icon)),
+                row(ToggleTemplate, "template", template_label, template_icon),
+            ],
+            &[
+                row(NewTab, "new_tab", t.open_in_new_tab, icons::OPEN_IN_NEW),
+                (width >= SPLIT_BREAKPOINT).then_some((
+                    Split,
+                    "split",
+                    t.open_in_split_view,
+                    icons::SPLIT_VIEW,
+                )),
+            ],
+            &[
+                row(Info, "doc_info", t.view_info, icons::INFORMATION),
+                (shell.active_cloud_workspace().is_some() && shell.collab.has_history_port)
+                    .then_some((History, "history", hm.history, icons::HISTORY)),
+                if is_page {
+                    row(Outline, "toc", hm.view_toc, icons::TOC)
+                } else {
+                    row(Frames, "frames", hm.view_all_frames, icons::FRAME)
+                },
+            ],
+            &[
+                (!is_journal).then_some((Duplicate, "duplicate", t.duplicate, icons::DUPLICATE)),
+                row(Import, "import", t.import, icons::ARROW_DOWN_BIG_BOTTOM),
+                row(
+                    Export,
+                    "export",
+                    crate::i18n::export_menu(&shell.state.display_language).export,
+                    icons::ARROW_UP_BIG_TOP,
+                ),
+            ],
+            &[row(Trash, "trash", t.move_to_trash, icons::DELETE)],
+        ];
+        let groups = groups
+            .iter()
+            .filter(|group| group.iter().any(Option::is_some));
+
+        let menu_width = (width - 16.0).clamp(0.0, 228.0);
+        let row_height = if height < 520.0 { 26.0 } else { 32.0 };
+        let menu_height = 1.0
+            + groups
+                .clone()
+                .map(|group| 9.0 + row_height * group.iter().flatten().count() as f32)
+                .sum::<f32>();
+        let top = top.min((height - menu_height - 8.0).max(8.0));
+        let left = (right - menu_width).clamp(8.0, (width - menu_width - 8.0).max(8.0));
+        let mut menu = div()
+            .id("desktop.header.menu")
+            .snapshot(
+                ui::snap_id!("desktop.header.menu"),
+                Some("desktop.shell.root"),
+            )
+            .track_focus(&shell.header_focus)
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(menu_width))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(palette.border)
+            .bg(palette.bg_elevated)
+            .shadow(crate::theme_shadow(
+                shell.state.theme,
+                "--affine-menu-shadow",
+            ))
+            .occlude();
+        menu.style().max_size.height = Some(px((height - top - 8.0).max(0.0)).into());
+        let mut rows = div().flex().flex_col();
+        for (index, group) in groups.enumerate() {
+            if index != 0 {
+                rows = rows.child(
+                    div()
+                        .h(px(1.0))
+                        .my(px(4.0))
+                        .flex_shrink(0.0)
+                        .bg(palette.border),
+                );
+            }
+            for &(action, id, label, icon) in group.iter().flatten() {
+                let disabled = (locked && action.edits_doc())
+                    || (pane_locked && action.edits_locked_pane())
+                    || (matches!(action, Duplicate) && !entry.is_hydrated());
+                let color = if matches!(action, Trash) {
+                    palette.danger
+                } else {
+                    palette.text_primary
+                };
+                if matches!(action, Export) {
+                    rows = rows.child(export_menu::trigger(palette, cx));
+                    continue;
+                }
+                let target = target.clone();
+                let mut row = button(
+                    ControlId::new(id, ui::snap_id!("desktop.header.menu.{id}")),
+                    disabled,
+                    palette,
+                    cx.listener(move |shell, _, window, cx| {
+                        run_menu_action(action, &target, shell, palette, window, cx);
+                    }),
+                )
+                .h(px(row_height))
+                .snapshot_text(label)
+                .px(px(8.0))
+                .text_size(px(14.0))
+                .text_color(color)
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(glyph(icon.svg.as_bytes(), color))
+                        .child(label),
+                );
+                row.interactivity()
+                    .on_hover(cx.listener(|shell, hovered, _, cx| {
+                        if *hovered
+                            && let Some(overlay) = &mut shell.header_overlay
+                            && let OverlayKind::Menu { export, .. } = &mut overlay.kind
+                            && export.take().is_some()
+                        {
+                            cx.notify();
+                        }
+                    }));
+                rows = rows.child(row);
+            }
+        }
+        return Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("desktop.header.menu.dismiss")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.close_header_overlay(window, cx)
+                        })),
+                )
+                .child(menu.child(scroll.viewport(rows, cx.entity_id())))
+                .children(export.as_ref().map(|anchor| {
+                    export_menu::submenu(
+                        target,
+                        (left, menu_width, anchor),
+                        size,
+                        is_page,
+                        palette,
+                        shell.state.theme,
+                        cx,
+                    )
+                }))
+                .into_any_element(),
+        );
+    }
+
+    if let OverlayKind::Trash(ref prompt) = overlay.kind {
+        let card = prompt.render(target, shell, size, palette, cx);
+        return Some(center_dialog(card, palette, cx));
+    }
+    if matches!(
+        overlay.kind,
+        OverlayKind::Share { .. } | OverlayKind::ShareExport(_)
+    ) {
+        return share_menu::render(shell, target, size, palette, cx);
+    }
+    if !matches!(overlay.kind, OverlayKind::Info) {
+        return None;
+    }
+    let page_info_title = crate::i18n::header_menu(&shell.state.display_language).page_information;
+    let heading = div()
+        .flex()
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_between()
+        .text_size(px(18.0))
+        .font_weight(ui::FontWeight::SEMIBOLD)
+        .child(page_info_title)
+        .child(icon_button(
+            "desktop.header.dialog.close",
+            icons::CLOSE.svg.as_bytes(),
+            false,
+            palette,
+            cx.listener(|shell, _, window, cx| shell.close_header_overlay(window, cx)),
+        ));
+    let mut card = div()
+        .id("desktop.header.dialog")
+        .snapshot(
+            ui::snap_id!("desktop.header.dialog"),
+            Some("desktop.shell.root"),
+        )
+        .snapshot_text(page_info_title)
+        .track_focus(&shell.header_focus)
+        .w(px((width - 32.0).clamp(0.0, 504.0)))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .p(px(20.0))
+        .rounded(px(12.0))
+        .bg(palette.bg_elevated)
+        .shadow(crate::theme_shadow(
+            shell.state.theme,
+            "--affine-popover-shadow",
+        ))
+        .text_color(palette.text_primary)
+        .occlude()
+        .child(heading)
+        .child(render_doc_info_body(
+            cx.entity(),
+            target.doc.clone(),
+            target.workspace.clone(),
+            shell.header_focus.clone(),
+            palette,
+        ));
+    card.style().max_size.height = Some(px((height - 32.0).max(0.0)).into());
+    Some(center_dialog(card, palette, cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{DesktopAppState, editor_host::tests::open_test_shell, palette_for};
+
+    #[test]
+    fn share_dialog_copies_default_and_explicit_modes_on_both_hosts() {
+        for web in [false, true] {
+            for current in [DocViewMode::Page, DocViewMode::Edgeless] {
+                let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+                state.web_chrome = web;
+                state.split.active_mut().set_mode(current);
+                let (_, app, handle, window) = open_test_shell(state, 1280, 800);
+                let base = app.update(|app| {
+                    handle
+                        .update(app, |shell, window, cx| {
+                            let pane = shell.state.split.active();
+                            let target = DocTarget {
+                                doc: pane.active_route().doc_id().unwrap().to_owned(),
+                                workspace: shell.state.store.active_workspace().id.clone(),
+                                pane: pane.id,
+                                tab: pane.active_tab().id,
+                            };
+                            let base = if web {
+                                format!(
+                                    "https://app.affine.pro/desktop/?workspace={}&doc={}",
+                                    target.workspace, target.doc
+                                )
+                            } else {
+                                format!(
+                                    "https://app.affine.pro/workspace/{}/{}",
+                                    target.workspace, target.doc
+                                )
+                            };
+                            shell.show_header_overlay(HeaderOverlay::share(target), window, cx);
+                            base
+                        })
+                        .unwrap()
+                });
+                window.request_frame();
+                let click = |id: &str| {
+                    let position = app.update(|app| {
+                        handle
+                            .update(app, |_, window, _| {
+                                let bounds = window.frame_snapshot().elements[id].bounds;
+                                ui::point(
+                                    px(bounds.x + bounds.width / 2.0),
+                                    px(bounds.y + bounds.height / 2.0),
+                                )
+                            })
+                            .unwrap()
+                    });
+                    window.simulate_click(position);
+                    window.request_frame();
+                };
+                let default = (current == DocViewMode::Edgeless).then_some("edgeless");
+                for (action, mode) in [
+                    ("copy", default),
+                    ("page", Some("page")),
+                    ("edgeless", Some("edgeless")),
+                ] {
+                    if action != "copy" {
+                        click("desktop.header.share.modes");
+                    }
+                    click(&format!("desktop.header.share.{action}"));
+                    let query = mode.map_or(String::new(), |mode| {
+                        let separator = if web { '&' } else { '?' };
+                        format!("{separator}mode={mode}")
+                    });
+                    app.update(|app| {
+                        assert_eq!(
+                            app.read_from_clipboard().and_then(|item| item.text()),
+                            Some(format!("{base}{query}"))
+                        );
+                        handle
+                            .update(app, |shell, _, _| {
+                                assert!(matches!(
+                                    shell.header_overlay.as_ref().unwrap().kind,
+                                    OverlayKind::Share {
+                                        choices: false,
+                                        copied: true,
+                                        picking_server: false,
+                                        ..
+                                    }
+                                ));
+                            })
+                            .unwrap();
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn share_export_scrolls_print_into_view_in_a_short_window() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        state.split.active_mut().set_mode(DocViewMode::Page);
+        let (_, app, handle, window) = open_test_shell(state, 1280, 300);
+        app.update(|app| {
+            handle
+                .update(app, |shell, window, cx| {
+                    let pane = shell.state.split.active();
+                    let target = DocTarget {
+                        doc: pane.active_route().doc_id().unwrap().to_owned(),
+                        workspace: shell.state.store.active_workspace().id.clone(),
+                        pane: pane.id,
+                        tab: pane.active_tab().id,
+                    };
+                    shell.show_header_overlay(HeaderOverlay::share(target), window, cx);
+                })
+                .unwrap();
+        });
+        window.request_frame();
+        let bounds = |id: &str| {
+            app.update(|app| {
+                handle
+                    .update(app, |_, window, _| {
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .get(id)
+                            .map(|element| element.bounds)
+                    })
+                    .unwrap()
+            })
+        };
+        let center = |bounds: ui::SnapshotRect| {
+            ui::point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            )
+        };
+        window.simulate_click(center(bounds("desktop.header.share.tab_export").unwrap()));
+        window.request_frame();
+
+        let viewport = bounds("desktop.header.share.export_scroll").unwrap();
+        let print_id = "desktop.header.export.print";
+        let bottom = viewport.y + viewport.height;
+        assert!(bounds(print_id).is_none_or(|row| row.y + row.height > bottom));
+        let position = center(viewport);
+        window.dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: ui::Modifiers::default(),
+        }));
+        window.dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+            position,
+            delta: ui::ScrollDelta::Pixels(ui::point(px(0.0), px(-240.0))),
+            modifiers: ui::Modifiers::default(),
+            touch_phase: ui::TouchPhase::Moved,
+            source: ui::ScrollSource::Pointer,
+        }));
+        window.request_frame();
+
+        let print = bounds(print_id).expect("Print row after scrolling");
+        assert!(
+            print.y >= viewport.y && print.bottom() <= bottom + 1.0,
+            "Print {print:?} must fit inside {viewport:?} after scrolling"
+        );
+        window.simulate_click(center(print));
+        app.update(|app| {
+            handle
+                .update(app, |shell, _, _| {
+                    assert!(shell.header_overlay.is_none());
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn default_mode_row_follows_the_stored_default_mode_in_both_view_modes() {
+        const ROW: &str = "desktop.header.menu.switch_mode";
+        let hm = crate::i18n::header_menu("en");
+        for (stored, shown, label, next) in [
+            (
+                DocMode::Page,
+                DocViewMode::Page,
+                hm.default_to_edgeless,
+                DocMode::Edgeless,
+            ),
+            (
+                DocMode::Page,
+                DocViewMode::Edgeless,
+                hm.default_to_edgeless,
+                DocMode::Edgeless,
+            ),
+            (
+                DocMode::Edgeless,
+                DocViewMode::Page,
+                hm.default_to_page,
+                DocMode::Page,
+            ),
+            (
+                DocMode::Edgeless,
+                DocViewMode::Edgeless,
+                hm.default_to_page,
+                DocMode::Page,
+            ),
+        ] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            state.display_language = "en".into();
+            state.split.active_mut().set_mode(shown);
+            let (_, app, handle, window) = open_test_shell(state, 1280, 800);
+            let doc = app.update(|app| {
+                handle
+                    .update(app, |shell, window, cx| {
+                        let pane = shell.state.split.active();
+                        let doc = pane.active_route().doc_id().unwrap().to_owned();
+                        let target = DocTarget {
+                            doc: doc.clone(),
+                            workspace: shell.state.store.active_workspace().id.clone(),
+                            pane: pane.id,
+                            tab: pane.active_tab().id,
+                        };
+                        shell
+                            .state
+                            .store
+                            .docs
+                            .get_mut(&doc)
+                            .unwrap()
+                            .meta
+                            .default_mode = stored;
+                        shell.show_header_overlay(
+                            HeaderOverlay::menu(target, 1200.0, 80.0, false),
+                            window,
+                            cx,
+                        );
+                        doc
+                    })
+                    .unwrap()
+            });
+            window.request_frame();
+            let bounds = app.update(|app| {
+                handle
+                    .update(app, |_, window, _| {
+                        let row = &window.frame_snapshot().elements[ROW];
+                        assert_eq!(row.text.as_deref(), Some(label), "{stored:?} {shown:?}");
+                        row.bounds
+                    })
+                    .unwrap()
+            });
+            window.simulate_click(ui::point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            ));
+            app.update(|app| {
+                handle
+                    .update(app, |shell, _, _| {
+                        let meta = &shell.state.store.get_doc(&doc).unwrap().meta;
+                        assert_eq!(meta.default_mode, next, "{stored:?} {shown:?}");
+                        assert_eq!(
+                            shell.state.split.active().active_mode(),
+                            match next {
+                                DocMode::Page => DocViewMode::Page,
+                                DocMode::Edgeless => DocViewMode::Edgeless,
+                            },
+                        );
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn trashed_documents_cannot_open_an_existing_header_menu() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        app.update(|app| {
+            handle
+                .update(app, |shell, window, cx| {
+                    let pane = shell.state.split.active();
+                    let doc = pane.active_route().doc_id().unwrap().to_owned();
+                    let target = DocTarget {
+                        doc: doc.clone(),
+                        workspace: shell.state.store.active_workspace().id.clone(),
+                        pane: pane.id,
+                        tab: pane.active_tab().id,
+                    };
+                    shell.state.store.docs.get_mut(&doc).unwrap().meta.trashed = true;
+                    shell.show_header_overlay(
+                        HeaderOverlay::menu(target.clone(), 1200.0, 80.0, false),
+                        window,
+                        cx,
+                    );
+                    assert!(shell.header_overlay.is_none());
+                    shell.header_overlay = Some(HeaderOverlay::menu(target, 1200.0, 80.0, false));
+                    assert!(
+                        render_header_overlay(
+                            shell,
+                            (1280.0, 800.0),
+                            palette_for(ThemeMode::Light),
+                            cx
+                        )
+                        .is_none()
+                    );
+                })
+                .unwrap();
+        });
+    }
+}

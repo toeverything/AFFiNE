@@ -1,0 +1,348 @@
+//! The menus of the filters: `Add Filter Rule`, and the method and value menus of each
+//! condition. A menu taller than the window scrolls, and the arrow keys, `Enter`, and `Space`
+//! choose a row as a click does.
+
+use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
+use ui::{
+    App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+};
+use ui_tokens::icons;
+
+use affine_store::workspace_db::CollectionFilter;
+
+use super::{
+    FILTERS, FilterCx, FilterEdits as _, FilterMenu, ValueKind, choice_label, definition, has_value,
+};
+use crate::{DesktopFlexExt as _, doc_store::DesktopDocStore};
+
+/// The height of one menu row.
+const ROW_HEIGHT: f32 = 32.0;
+/// The height of the title and its divider: `2px` padding around a 22 px line, and the 1 px
+/// divider with 4 px margins.
+const TITLE_HEIGHT: f32 = 35.0;
+/// The padding and the border of the panel.
+const CHROME_HEIGHT: f32 = 10.0;
+/// The space that the menu keeps from the top and the bottom of the window.
+const WINDOW_MARGIN: f32 = 8.0;
+
+/// What a row does to the conditions. It returns the menu to show next.
+type Action = Box<dyn Fn(&mut Vec<CollectionFilter>) -> Option<FilterMenu>>;
+
+struct MenuRow {
+    label: SharedString,
+    icon: Option<&'static [u8]>,
+    checked: bool,
+    action: Action,
+}
+
+/// The title and the rows of `menu`, or `None` for a menu that has no rows to choose.
+fn menu_rows(
+    menu: FilterMenu,
+    filters: &[CollectionFilter],
+    store: &DesktopDocStore,
+    fcx: &FilterCx,
+) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
+    let row = |label: SharedString, icon, checked, action: Action| MenuRow {
+        label,
+        icon,
+        checked,
+        action,
+    };
+    let mut rows = Vec::new();
+    match menu {
+        FilterMenu::AddFilter => {
+            for def in FILTERS.iter().filter(|def| def.default.is_some()) {
+                let key = def.key;
+                rows.push(row(
+                    def.name(fcx.locale, fcx.t).into(),
+                    Some(def.icon),
+                    false,
+                    Box::new(move |filters| {
+                        let index = filters.add_filter(key)?;
+                        let filter = &filters[index];
+                        let opens_value = definition(filter).is_some_and(|def| {
+                            has_value(def, &filter.method)
+                                && !matches!(def.value, ValueKind::Date | ValueKind::Text)
+                        });
+                        opens_value.then_some(FilterMenu::Value(index))
+                    }),
+                ));
+            }
+            return Some((Some(fcx.t.filter), rows));
+        }
+        FilterMenu::Method(index) => {
+            let filter = filters.get(index)?;
+            for &method in definition(filter)?.methods {
+                rows.push(row(
+                    crate::i18n::filter_method_label(fcx.locale, method).into(),
+                    None,
+                    filter.method == method,
+                    Box::new(move |filters| {
+                        filters.set_method(index, method);
+                        None
+                    }),
+                ));
+            }
+        }
+        FilterMenu::Value(index) => {
+            let filter = filters.get(index)?;
+            let value = filter.value.as_deref().unwrap_or_default();
+            match definition(filter)?.value {
+                ValueKind::Tags => {
+                    let selected: Vec<&str> = value.split(',').collect();
+                    for (tag, _, _) in store.all_tags_with_counts() {
+                        let checked = selected.contains(&tag.as_str());
+                        rows.push(row(
+                            store.tag_label(&tag).into(),
+                            Some(icons::TAG.svg.as_bytes()),
+                            checked,
+                            Box::new(move |filters| {
+                                filters.toggle_tag(index, &tag);
+                                Some(FilterMenu::Value(index))
+                            }),
+                        ));
+                    }
+                }
+                ValueKind::Flag => {
+                    for (stored, label) in [
+                        ("true", crate::i18n::bool_label(fcx.locale, true)),
+                        ("false", crate::i18n::bool_label(fcx.locale, false)),
+                    ] {
+                        rows.push(row(
+                            label.into(),
+                            None,
+                            value == stored,
+                            Box::new(move |filters| {
+                                filters.set_value(index, Some(stored.into()));
+                                None
+                            }),
+                        ));
+                    }
+                }
+                ValueKind::Choice(choices) => {
+                    for &stored in choices {
+                        rows.push(row(
+                            choice_label(stored, fcx.t).into(),
+                            None,
+                            value == stored,
+                            Box::new(move |filters| {
+                                filters.set_value(index, Some(stored.into()));
+                                None
+                            }),
+                        ));
+                    }
+                }
+                ValueKind::Date | ValueKind::Text => return None,
+            }
+        }
+    }
+    Some((None, rows))
+}
+
+/// The height of the rows area in a window `viewport` pixels high, and the height of all rows.
+fn rows_height(count: usize, title: bool, viewport: f32) -> (f32, f32) {
+    let total = count.max(1) as f32 * ROW_HEIGHT;
+    let room =
+        viewport - 2.0 * WINDOW_MARGIN - CHROME_HEIGHT - if title { TITLE_HEIGHT } else { 0.0 };
+    (total.min(room.max(ROW_HEIGHT)), total)
+}
+
+/// The rows of the open menu with the conditions of the owner and the store of the shell.
+fn open_rows(fcx: &FilterCx, app: &App) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
+    let menu = fcx.menu.read(app).menu?.0;
+    menu_rows(
+        menu,
+        fcx.filters(app)?,
+        &fcx.shell.read(app).state.store,
+        fcx,
+    )
+}
+
+/// Do what a click on row `row` of the open menu does.
+pub(crate) fn choose(fcx: &FilterCx, row: usize, app: &mut App) {
+    let method_index = match fcx.menu.read(app).menu.map(|(menu, _)| menu) {
+        Some(FilterMenu::Method(index)) => Some(index),
+        _ => None,
+    };
+    let Some(action) = open_rows(fcx, app)
+        .and_then(|(_, rows)| rows.into_iter().nth(row))
+        .map(|row| row.action)
+    else {
+        return;
+    };
+    let mut next = None;
+    fcx.edit(app, |filters| next = action(filters));
+    let focus_field = method_index.filter(|&index| {
+        fcx.filters(app)
+            .and_then(|filters| filters.get(index))
+            .is_some_and(|filter| {
+                definition(filter).is_some_and(|def| {
+                    matches!(def.value, ValueKind::Date | ValueKind::Text)
+                        && has_value(def, &filter.method)
+                })
+            })
+    });
+    fcx.menu
+        .update(app, |state, _| state.focus_field = focus_field);
+    let anchor = fcx.menu.read(app).menu.map(|(_, point)| point);
+    fcx.set_menu(app, next.zip(anchor));
+}
+
+/// Move the highlight of the open menu `step` rows down, and scroll the row into view.
+pub(crate) fn move_highlight(fcx: &FilterCx, step: isize, window: &Window, app: &mut App) {
+    let Some((title, rows)) = open_rows(fcx, app) else {
+        return;
+    };
+    let count = rows.len();
+    if count == 0 {
+        return;
+    }
+    let (height, _) = rows_height(
+        count,
+        title.is_some(),
+        f32::from(window.viewport_size().height),
+    );
+    fcx.menu.update(app, |state, cx| {
+        let row = match state.highlight {
+            None if step > 0 => 0,
+            None => count - 1,
+            Some(row) => (row as isize + step).rem_euclid(count as isize) as usize,
+        };
+        state.highlight = Some(row);
+        let top = row as f32 * ROW_HEIGHT;
+        state.scroll = state.scroll.min(top).max(top + ROW_HEIGHT - height);
+        cx.notify();
+    });
+    fcx.shell.update(app, |_, cx| cx.notify());
+}
+
+/// The panel of the open menu in a window `viewport` pixels high, at the menu's position.
+pub(crate) fn render(
+    filters: &[CollectionFilter],
+    store: &DesktopDocStore,
+    fcx: &FilterCx,
+    viewport: f32,
+    app: &App,
+) -> Option<ui::AnyElement> {
+    let (palette, root) = (fcx.palette, fcx.root);
+    let state = fcx.menu.read(app);
+    let (menu, position) = state.menu?;
+    let (title, rows) = menu_rows(menu, filters, store, fcx)?;
+    let (height, total) = rows_height(rows.len(), title.is_some(), viewport);
+    let max_scroll = total - height;
+    let offset = ScrollAxis::new(state.scroll, max_scroll).offset;
+    let highlight = state.highlight;
+    let close = fcx.clone();
+    let mut panel = div()
+        .id("filters.menu")
+        .snapshot(ui::snap_id!("{root}.menu"), Some(root))
+        .occlude()
+        .flex()
+        .flex_col()
+        .w(px(230.0))
+        .overflow_hidden()
+        .p(px(4.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.bg_elevated)
+        .text_color(palette.text_primary)
+        .shadow(crate::theme_shadow(fcx.theme, "--affine-menu-shadow"))
+        .on_click(|_, _, app| app.stop_propagation())
+        .on_mouse_down_out(move |_, _, app| close.set_menu(app, None));
+    if let Some(title) = title {
+        panel = panel
+            .child(
+                div()
+                    .px(px(12.0))
+                    .py(px(2.0))
+                    .text_size(px(14.0))
+                    .font_weight(ui::FontWeight::MEDIUM)
+                    .line_height(px(22.0))
+                    .child(title),
+            )
+            .child(div().h(px(1.0)).my(px(4.0)).bg(palette.border));
+    }
+    let mut list = div().relative().top(px(-offset)).flex().flex_col();
+    if rows.is_empty() {
+        list = list.child(
+            div()
+                .h(px(ROW_HEIGHT))
+                .px(px(8.0))
+                .py(px(6.0))
+                .text_size(px(14.0))
+                .text_color(palette.text_muted)
+                .child(fcx.t.no_tags),
+        );
+    }
+    let menu_parent = fcx.menu_root();
+    for (row, item) in rows.into_iter().enumerate() {
+        let fcx = fcx.clone();
+        list = list.child(
+            div()
+                .id(("filters.menu.item", row))
+                .snapshot(fcx.menu_item_id(row), Some(menu_parent))
+                .snapshot_text(item.label.clone())
+                .snapshot_focused(item.checked)
+                .flex()
+                .flex_shrink(0.0)
+                .items_center()
+                .gap(px(8.0))
+                .h(px(ROW_HEIGHT))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .text_size(px(14.0))
+                .cursor_pointer()
+                .when(highlight == Some(row), |row| row.bg(palette.hover_color))
+                .hover(move |style| style.bg(palette.hover_color))
+                .children(item.icon.map(|icon| {
+                    svg()
+                        .data(icon)
+                        .size(px(20.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.text_secondary)
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(item.label))
+                .when(item.checked, |row| {
+                    row.child(
+                        svg()
+                            .data(icons::DONE.svg.as_bytes())
+                            .size(px(20.0))
+                            .flex_shrink(0.0)
+                            .text_color(palette.accent),
+                    )
+                })
+                .on_click(move |_, _, app| {
+                    app.stop_propagation();
+                    choose(&fcx, row, app);
+                }),
+        );
+    }
+    let scroll = fcx.menu.clone();
+    let panel = panel.child(
+        div()
+            .id("filters.menu.rows")
+            .snapshot(ui::snap_id!("{root}.menu.rows"), Some(menu_parent))
+            .flex_shrink(0.0)
+            .h(px(height))
+            .overflow_hidden()
+            .on_scroll(move |event, _, app| {
+                scroll.update(app, |state, cx| {
+                    let (_, dy) = wheel_delta(event, 0.0);
+                    let mut axis = ScrollAxis::new(state.scroll, max_scroll);
+                    if axis.apply(dy) {
+                        state.scroll = axis.offset;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                });
+            })
+            .child(list),
+    );
+    Some(
+        ui::deferred(ui::anchored().position(position).child(panel))
+            .priority(2)
+            .into_any_element(),
+    )
+}

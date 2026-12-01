@@ -1,0 +1,155 @@
+//! Single writer of a connected workspace.
+//!
+//! While the workbench drives a writable [`WorkspaceSession`], that session is the only
+//! durable writer of the workspace. Shell commands write to it first and project the result
+//! into [`DesktopDocStore`]. Document edits that start in the store or in a mounted editor
+//! join one ordered queue, and every session write drains that queue first, so session
+//! operations always see the edits made before them.
+
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::{Arc, Mutex},
+};
+
+use affine_client::{ClientResult, WorkspaceSession};
+use blocksuite_playground_doc::session::PageDocSession;
+
+use super::DesktopDocStore;
+
+/// Document updates waiting to be merged into the connected session, in edit order.
+pub type PendingUpdates = Arc<Mutex<VecDeque<(String, Vec<u8>)>>>;
+
+/// Merge every queued document update into `session` in edit order.
+pub fn merge_pending_updates(
+    pending: &PendingUpdates,
+    session: &mut WorkspaceSession,
+    time: i64,
+) -> ClientResult<()> {
+    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+    while let Some((doc_id, bytes)) = pending.front() {
+        session.merge_local_doc_update(doc_id, bytes, time)?;
+        pending.pop_front();
+    }
+    Ok(())
+}
+
+/// The connected session bound to one workspace of the store.
+pub struct SessionWriter {
+    workspace_id: String,
+    session: Arc<Mutex<WorkspaceSession>>,
+    pending: PendingUpdates,
+    /// Documents whose complete state the session already holds, so a delta is enough.
+    started: HashSet<String>,
+    /// Latest shell timestamp written through this writer, for commands that carry none.
+    last_ms: i64,
+}
+
+impl SessionWriter {
+    pub fn new(
+        workspace_id: impl Into<String>,
+        session: Arc<Mutex<WorkspaceSession>>,
+        pending: PendingUpdates,
+        now_ms: i64,
+    ) -> Self {
+        Self {
+            workspace_id: workspace_id.into(),
+            session,
+            pending,
+            started: HashSet::new(),
+            last_ms: now_ms.max(1),
+        }
+    }
+
+    /// Lock the session after merging every queued edit into it.
+    fn lock(&mut self, now_ms: i64) -> ClientResult<std::sync::MutexGuard<'_, WorkspaceSession>> {
+        self.last_ms = self.last_ms.max(now_ms);
+        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        merge_pending_updates(&self.pending, &mut session, now_ms)?;
+        Ok(session)
+    }
+
+    fn enqueue(&mut self, doc_id: &str, page: &PageDocSession, delta: Vec<u8>) {
+        // A newly bound SQLite store may not have the base of a document edited before binding.
+        let bytes = if self.started.contains(doc_id) {
+            delta
+        } else if let Ok(base) = page.encode_update_v1() {
+            self.started.insert(doc_id.to_owned());
+            base
+        } else {
+            delta
+        };
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back((doc_id.to_owned(), bytes));
+    }
+}
+
+impl DesktopDocStore {
+    /// Make `writer` the single durable writer of its workspace.
+    pub fn bind_writer(&mut self, writer: SessionWriter) {
+        self.writer = Some(writer);
+        self.load_connected_navigation();
+        self.load_connected_favorites();
+    }
+
+    /// Detach the connected session. Later edits stay in memory only.
+    pub fn unbind_writer(&mut self) {
+        self.writer = None;
+    }
+
+    /// Whether a session writer saves the active workspace.
+    pub(crate) fn saves_active_workspace(&self) -> bool {
+        let active = &self.workspaces[self.active_workspace_idx].id;
+        self.writer
+            .as_ref()
+            .is_some_and(|w| &w.workspace_id == active)
+    }
+
+    /// The connected session writer when it belongs to the active workspace.
+    pub(crate) fn active_writer(&mut self) -> Option<&mut SessionWriter> {
+        let active = &self.workspaces[self.active_workspace_idx].id;
+        self.writer.as_mut().filter(|w| &w.workspace_id == active)
+    }
+
+    /// Run `op` on the connected session of the active workspace after it merged every
+    /// queued edit. Returns `None` when the active workspace has no connected session.
+    pub(crate) fn with_session<T>(
+        &mut self,
+        now_ms: i64,
+        op: impl FnOnce(&mut WorkspaceSession) -> ClientResult<T>,
+    ) -> Option<ClientResult<T>> {
+        let writer = self.active_writer()?;
+        Some(writer.lock(now_ms).and_then(|mut session| op(&mut session)))
+    }
+
+    /// Queue a document edit for the connected session of the active workspace.
+    pub(crate) fn enqueue_doc_update(&mut self, doc_id: &str, delta: Vec<u8>) {
+        let Some(entry) = self.docs.get(doc_id) else {
+            return;
+        };
+        let active = &self.workspaces[self.active_workspace_idx].id;
+        if let Some(writer) = self.writer.as_mut().filter(|w| &w.workspace_id == active) {
+            writer.enqueue(doc_id, &entry.session, delta);
+        }
+    }
+
+    /// Make the next write of `doc_id` carry its complete state to the connected session.
+    pub(crate) fn forget_writer_started(&mut self, doc_id: &str) {
+        if let Some(writer) = self.active_writer() {
+            writer.started.remove(doc_id);
+        }
+    }
+
+    /// Mark `doc_id` as fully known by the connected session.
+    pub(crate) fn mark_writer_started(&mut self, doc_id: &str) {
+        if let Some(writer) = self.active_writer() {
+            writer.started.insert(doc_id.to_owned());
+        }
+    }
+
+    /// Latest shell timestamp of the connected session, for commands that carry none.
+    pub(crate) fn writer_now(&mut self) -> i64 {
+        self.active_writer().map_or(0, |w| w.last_ms)
+    }
+}
