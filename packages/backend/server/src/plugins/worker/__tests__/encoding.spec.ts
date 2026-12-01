@@ -21,6 +21,16 @@ for (const [name, prefix, headers] of [
     '<html><meta http-equiv="Content-Type" content="text/html; Charset=windows-1252"><body>',
     {},
   ],
+  [
+    'meta charset when HTTP charset is unsupported',
+    '<html><meta charset="windows-1252"><body>',
+    { 'Content-Type': 'text/html; charset=unknown' },
+  ],
+  [
+    'later meta charset when earlier charset declarations are unsupported',
+    '<html><meta charset="unknown"><meta http-equiv="Content-Type" content="text/html; charset=windows-1252"><body>',
+    { 'Content-Type': 'text/html; charset=unknown' },
+  ],
 ] as const) {
   test(`link preview decodes ${name}`, async t => {
     const body = Buffer.concat([
