@@ -12,6 +12,17 @@ import { MobileSignInPanel } from '../../components/sign-in';
 declare global {
   interface Window {
     showNativeSignIn?: () => Promise<string | null>;
+    getCurrentServerBaseUrl?: () => string;
+  }
+}
+
+function normalizeServerBaseUrl(url?: string) {
+  if (!url) return undefined;
+  try {
+    const normalized = new URL(url).toString();
+    return normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
+  } catch {
+    return url.endsWith('/') ? url.slice(0, -1) : url;
   }
 }
 
@@ -20,7 +31,16 @@ export const SignInDialog = ({
   server: initialServerBaseUrl,
   step,
 }: DialogComponentProps<GLOBAL_DIALOG_SCHEMA['sign-in']>) => {
-  const shouldUseNativeSignIn = step !== 'addSelfhosted';
+  const nativeServerBaseUrl =
+    typeof window.getCurrentServerBaseUrl === 'function'
+      ? window.getCurrentServerBaseUrl()
+      : undefined;
+  const targetsDifferentServer =
+    Boolean(initialServerBaseUrl && nativeServerBaseUrl) &&
+    normalizeServerBaseUrl(initialServerBaseUrl) !==
+      normalizeServerBaseUrl(nativeServerBaseUrl);
+  const shouldUseNativeSignIn =
+    step !== 'addSelfhosted' && !targetsDifferentServer;
   const [useWebFallback, setUseWebFallback] = useState(!shouldUseNativeSignIn);
   const didRequestNativeSignIn = useRef(false);
   const closeRef = useRef(close);

@@ -1,9 +1,10 @@
 import { AuthProvider } from '@affine/core/modules/cloud/provider/auth';
 import { FetchService } from '@affine/core/modules/cloud/services/fetch';
 import { GraphQLService } from '@affine/core/modules/cloud/services/graphql';
+import { ServerRealtimeService } from '@affine/core/modules/cloud/services/realtime';
 import { ServerService } from '@affine/core/modules/cloud/services/server';
 import { AuthStore } from '@affine/core/modules/cloud/stores/auth';
-import { GlobalState, NbstoreService } from '@affine/core/modules/storage';
+import { GlobalState } from '@affine/core/modules/storage';
 import { Framework } from '@toeverything/infra';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -25,8 +26,8 @@ function createStore({
     },
   } as any);
   framework.impl(AuthProvider, {} as any);
-  framework.service(NbstoreService, {
-    realtime: {},
+  framework.service(ServerRealtimeService, {
+    deauthenticate: vi.fn(),
   } as any);
   framework.store(AuthStore, [
     FetchService,
@@ -34,7 +35,7 @@ function createStore({
     GlobalState,
     ServerService,
     AuthProvider,
-    NbstoreService,
+    ServerRealtimeService,
   ]);
   return framework.provider().get(AuthStore);
 }

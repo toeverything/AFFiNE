@@ -414,6 +414,15 @@ export class RealtimeManager {
     }
   }
 
+  dispose() {
+    this.resetConnection();
+    for (const subject$ of Array.from(this.subscriptions.keys())) {
+      subject$.complete();
+    }
+    this.subscriptions.clear();
+    this.context = undefined;
+  }
+
   private resetConnection() {
     this.handleDisconnect();
     if (this.socketConnection) {

@@ -14,6 +14,7 @@ import { ServerScope } from '../scopes/server';
 import { AuthService } from '../services/auth';
 import { FetchService } from '../services/fetch';
 import { GraphQLService } from '../services/graphql';
+import { ServerRealtimeService } from '../services/realtime';
 import { ServerConfigStore } from '../stores/server-config';
 import type { ServerListStore } from '../stores/server-list';
 import type { ServerConfig, ServerMetadata } from '../types';
@@ -35,6 +36,7 @@ export class Server extends Entity<{
   readonly serverConfigStore = this.scope.framework.get(ServerConfigStore);
   readonly fetch = this.scope.framework.get(FetchService).fetch;
   readonly gql = this.scope.framework.get(GraphQLService).gql;
+  readonly realtime = this.scope.framework.get(ServerRealtimeService);
   get account$() {
     return this.scope.framework.get(AuthService).session.account$;
   }

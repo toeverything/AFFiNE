@@ -4,10 +4,11 @@ import {
   type TranscriptionResultType,
 } from '@affine/graphql';
 import { Entity } from '@toeverything/infra';
+import { throwError } from 'rxjs';
 
 import type { DefaultServerService, WorkspaceServerService } from '../../cloud';
 import { GraphQLService } from '../../cloud/services/graphql';
-import type { NbstoreService } from '../../storage';
+import { ServerRealtimeService } from '../../cloud/services/realtime';
 import type { WorkspaceService } from '../../workspace';
 
 export class AudioTranscriptionJobStore extends Entity<{
@@ -20,8 +21,7 @@ export class AudioTranscriptionJobStore extends Entity<{
   constructor(
     private readonly workspaceService: WorkspaceService,
     private readonly workspaceServerService: WorkspaceServerService,
-    private readonly defaultServerService: DefaultServerService,
-    private readonly nbstoreService: NbstoreService
+    private readonly defaultServerService: DefaultServerService
   ) {
     super();
   }
@@ -34,6 +34,10 @@ export class AudioTranscriptionJobStore extends Entity<{
 
   private get graphqlService() {
     return this.serverService?.scope.get(GraphQLService);
+  }
+
+  private get realtimeService() {
+    return this.serverService?.scope.get(ServerRealtimeService);
   }
 
   private get currentWorkspaceId() {
@@ -63,7 +67,11 @@ export class AudioTranscriptionJobStore extends Entity<{
   };
 
   retryTranscriptTask = async (taskId: string) => {
-    const response = await this.nbstoreService.realtime.request(
+    const realtimeService = this.realtimeService;
+    if (!realtimeService) {
+      throw new Error('No realtime service available');
+    }
+    const response = await realtimeService.request(
       'copilot.transcript.task.retry',
       { taskId, workspaceId: this.currentWorkspaceId }
     );
@@ -81,7 +89,11 @@ export class AudioTranscriptionJobStore extends Entity<{
     if (!currentWorkspaceId) {
       throw new Error('No current workspace id');
     }
-    const response = await this.nbstoreService.realtime.request(
+    const realtimeService = this.realtimeService;
+    if (!realtimeService) {
+      throw new Error('No realtime service available');
+    }
+    const response = await realtimeService.request(
       'copilot.transcript.task.get',
       { workspaceId: currentWorkspaceId, taskId, blobId },
       { timeoutMs: 10000 }
@@ -90,10 +102,14 @@ export class AudioTranscriptionJobStore extends Entity<{
   };
 
   subscribeTranscriptTask = (taskId: string) => {
-    return this.nbstoreService.realtime.subscribe(
-      'copilot.transcript.task.changed',
-      { workspaceId: this.currentWorkspaceId, taskId }
-    );
+    const realtimeService = this.realtimeService;
+    if (!realtimeService) {
+      return throwError(() => new Error('No realtime service available'));
+    }
+    return realtimeService.subscribe('copilot.transcript.task.changed', {
+      workspaceId: this.currentWorkspaceId,
+      taskId,
+    });
   };
   settleTranscriptTask = async (taskId: string) => {
     const graphqlService = this.graphqlService;

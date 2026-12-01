@@ -3,7 +3,7 @@ export { QuotaCheck } from './views/quota-check';
 
 import { type Framework } from '@toeverything/infra';
 
-import { NbstoreService } from '../storage';
+import { WorkspaceServerService } from '../cloud';
 import { WorkspaceScope, WorkspaceService } from '../workspace';
 import { WorkspaceQuota } from './entities/quota';
 import { WorkspaceQuotaService } from './services/quota';
@@ -13,6 +13,6 @@ export function configureQuotaModule(framework: Framework) {
   framework
     .scope(WorkspaceScope)
     .service(WorkspaceQuotaService)
-    .store(WorkspaceQuotaStore, [NbstoreService])
+    .store(WorkspaceQuotaStore, [WorkspaceServerService])
     .entity(WorkspaceQuota, [WorkspaceService, WorkspaceQuotaStore]);
 }

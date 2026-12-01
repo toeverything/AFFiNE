@@ -56,7 +56,7 @@ const WorkspaceItem = ({
           colorfulFallback
         />
         <div className={styles.wsName}>{name}</div>
-        {!isOwner ? <CollaborationIcon fontSize={24} /> : null}
+        {isOwner === false ? <CollaborationIcon fontSize={24} /> : null}
       </button>
     </li>
   );

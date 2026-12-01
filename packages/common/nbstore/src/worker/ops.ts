@@ -220,6 +220,7 @@ export type WorkerManagerOps = {
   'realtime.request': [
     {
       [Op in RealtimeRequestName]: {
+        endpoint?: string;
         op: Op;
         input: RealtimeRequestInputOf<Op>;
         timeoutMs?: number;
@@ -230,11 +231,13 @@ export type WorkerManagerOps = {
   'realtime.subscribe': [
     {
       [Topic in RealtimeTopicName]: {
+        endpoint?: string;
         topic: Topic;
         input: RealtimeTopicInputOf<Topic>;
       };
     }[RealtimeTopicName],
     RealtimeTopicEventOf<RealtimeTopicName> | RealtimeSubscriptionReady,
   ];
-  'realtime.status': [void, RealtimeStatus];
+  'realtime.status': [{ endpoint?: string } | void, RealtimeStatus];
+  'realtime.dispose': [{ endpoint: string }, void];
 };

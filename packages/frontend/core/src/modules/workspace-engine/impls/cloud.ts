@@ -72,7 +72,7 @@ import {
   AFFiNE_WORKSPACE_DB_SCHEMA,
   AFFiNE_WORKSPACE_USERDATA_DB_SCHEMA,
 } from '../../db/schema';
-import { type GlobalState, NbstoreService } from '../../storage';
+import type { GlobalState } from '../../storage';
 import type {
   Workspace,
   WorkspaceFlavourProvider,
@@ -96,7 +96,6 @@ const logger = new DebugLogger('affine:cloud-workspace-flavour-provider');
 class CloudWorkspaceFlavourProvider implements WorkspaceFlavourProvider {
   private readonly authService: AuthService;
   private readonly graphqlService: GraphQLService;
-  private readonly nbstoreService: NbstoreService;
   private readonly unsubscribeAccountChanged: () => void;
 
   constructor(
@@ -105,7 +104,6 @@ class CloudWorkspaceFlavourProvider implements WorkspaceFlavourProvider {
   ) {
     this.authService = server.scope.get(AuthService);
     this.graphqlService = server.scope.get(GraphQLService);
-    this.nbstoreService = server.scope.get(NbstoreService);
     this.unsubscribeAccountChanged = this.server.scope.eventBus.on(
       AccountChanged,
       () => {
@@ -515,7 +513,7 @@ class CloudWorkspaceFlavourProvider implements WorkspaceFlavourProvider {
   }
 
   private async getWorkspaceInfo(workspaceId: string, signal?: AbortSignal) {
-    const { access } = await this.nbstoreService.realtime.request(
+    const { access } = await this.server.realtime.request(
       'workspace.access.get',
       { workspaceId },
       { signal, timeoutMs: 10000 }

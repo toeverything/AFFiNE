@@ -16,7 +16,6 @@ import { type Framework } from '@toeverything/infra';
 
 import { WorkspaceServerService } from '../cloud/services/workspace-server';
 import { DocScope, DocService } from '../doc';
-import { NbstoreService } from '../storage';
 import {
   WorkspaceLocalState,
   WorkspaceScope,
@@ -47,24 +46,19 @@ export function configurePermissionsModule(framework: Framework) {
     .store(WorkspacePermissionStore, [
       WorkspaceServerService,
       WorkspaceLocalState,
-      NbstoreService,
     ])
     .entity(WorkspacePermission, [WorkspaceService, WorkspacePermissionStore])
     .service(WorkspaceMembersService, [WorkspaceMembersStore, WorkspaceService])
-    .store(WorkspaceMembersStore, [WorkspaceServerService, NbstoreService])
+    .store(WorkspaceMembersStore, [WorkspaceServerService])
     .entity(WorkspaceMembers, [WorkspaceMembersStore, WorkspaceService])
     .service(MemberSearchService, [MemberSearchStore, WorkspaceService])
-    .store(MemberSearchStore, [NbstoreService])
+    .store(MemberSearchStore, [WorkspaceServerService])
     .service(GuardService, [
       GuardStore,
       WorkspaceService,
       WorkspacePermissionService,
     ])
-    .store(GuardStore, [
-      WorkspaceService,
-      WorkspaceServerService,
-      NbstoreService,
-    ]);
+    .store(GuardStore, [WorkspaceService, WorkspaceServerService]);
 
   framework
     .scope(WorkspaceScope)
@@ -74,5 +68,5 @@ export function configurePermissionsModule(framework: Framework) {
       WorkspaceService,
       DocService,
     ])
-    .store(DocGrantedUsersStore, [WorkspaceServerService, NbstoreService]);
+    .store(DocGrantedUsersStore, [WorkspaceServerService]);
 }

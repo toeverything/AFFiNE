@@ -3,6 +3,7 @@ import { map } from 'rxjs';
 
 import type { GlobalStateService } from '../../storage';
 import { BUILD_IN_SERVERS } from '../constant';
+import { normalizeServerBaseUrl } from '../server-url';
 import type { ServerConfig, ServerMetadata } from '../types';
 
 export class ServerListStore extends Store {
@@ -34,17 +35,26 @@ export class ServerListStore extends Store {
     const oldServers =
       this.globalStateService.globalState.get<ServerMetadata[]>('serverList') ??
       [];
+    const normalizedBaseUrl = normalizeServerBaseUrl(server.baseUrl);
+    const normalizedServer = {
+      ...server,
+      baseUrl: normalizedBaseUrl,
+    };
 
-    if (oldServers.some(s => s.baseUrl === server.baseUrl)) {
+    if (
+      oldServers.some(
+        s => normalizeServerBaseUrl(s.baseUrl) === normalizedBaseUrl
+      )
+    ) {
       throw new Error(
-        'Server with same base url already exists, ' + server.baseUrl
+        'Server with same base url already exists, ' + normalizedBaseUrl
       );
     }
 
-    this.updateServerConfig(server.id, serverConfig);
+    this.updateServerConfig(normalizedServer.id, serverConfig);
     this.globalStateService.globalState.set<ServerMetadata[]>('serverList', [
       ...oldServers,
-      server,
+      normalizedServer,
     ]);
   }
 

@@ -1,5 +1,4 @@
 import type { WorkspaceServerService } from '@affine/core/modules/cloud';
-import type { NbstoreService } from '@affine/core/modules/storage';
 import {
   addWorkspaceArtifactMutation,
   addWorkspaceEmbeddingIgnoredDocsMutation,
@@ -11,21 +10,23 @@ import {
   setEnableDocEmbeddingMutation,
 } from '@affine/graphql';
 import { Store } from '@toeverything/infra';
+import { throwError } from 'rxjs';
 
 export class EmbeddingStore extends Store {
-  constructor(
-    private readonly workspaceServerService: WorkspaceServerService,
-    private readonly nbstoreService: NbstoreService
-  ) {
+  constructor(private readonly workspaceServerService: WorkspaceServerService) {
     super();
   }
 
   async getEnabled(workspaceId: string, signal?: AbortSignal) {
-    const { config } = await this.nbstoreService.realtime.request(
-      'workspace.config.get',
-      { workspaceId },
-      { signal, timeoutMs: 10000 }
-    );
+    if (!this.workspaceServerService.server) {
+      throw new Error('No Server');
+    }
+    const { config } =
+      await this.workspaceServerService.server.realtime.request(
+        'workspace.config.get',
+        { workspaceId },
+        { signal, timeoutMs: 10000 }
+      );
     return config.enableDocEmbedding;
   }
 
@@ -173,7 +174,10 @@ export class EmbeddingStore extends Store {
   }
 
   async getEmbeddingProgress(workspaceId: string, signal?: AbortSignal) {
-    return await this.nbstoreService.realtime.request(
+    if (!this.workspaceServerService.server) {
+      throw new Error('No Server');
+    }
+    return await this.workspaceServerService.server.realtime.request(
       'workspace.embedding.progress.get',
       { workspaceId },
       { signal, timeoutMs: 10000 }
@@ -181,7 +185,10 @@ export class EmbeddingStore extends Store {
   }
 
   subscribeEmbeddingProgress(workspaceId: string) {
-    return this.nbstoreService.realtime.subscribe(
+    if (!this.workspaceServerService.server) {
+      return throwError(() => new Error('No Server'));
+    }
+    return this.workspaceServerService.server.realtime.subscribe(
       'workspace.embedding.progress.changed',
       { workspaceId }
     );

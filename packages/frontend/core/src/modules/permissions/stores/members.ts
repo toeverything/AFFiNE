@@ -9,16 +9,13 @@ import {
   type WorkspaceInviteLinkExpireTime,
 } from '@affine/graphql';
 import { Store } from '@toeverything/infra';
+import { throwError } from 'rxjs';
 
 import type { WorkspaceServerService } from '../../cloud';
-import type { NbstoreService } from '../../storage';
 import { mapWorkspaceMemberSnapshot } from './realtime-mappers';
 
 export class WorkspaceMembersStore extends Store {
-  constructor(
-    private readonly workspaceServerService: WorkspaceServerService,
-    private readonly nbstoreService: NbstoreService
-  ) {
+  constructor(private readonly workspaceServerService: WorkspaceServerService) {
     super();
   }
 
@@ -28,7 +25,10 @@ export class WorkspaceMembersStore extends Store {
     take: number,
     signal?: AbortSignal
   ) {
-    return await this.nbstoreService.realtime
+    if (!this.workspaceServerService.server) {
+      throw new Error('No Server');
+    }
+    return await this.workspaceServerService.server.realtime
       .request(
         'workspace.members.get',
         { workspaceId, skip, take },
@@ -41,9 +41,15 @@ export class WorkspaceMembersStore extends Store {
   }
 
   subscribeMembers(workspaceId: string) {
-    return this.nbstoreService.realtime.subscribe('workspace.members.changed', {
-      workspaceId,
-    });
+    if (!this.workspaceServerService.server) {
+      return throwError(() => new Error('No Server'));
+    }
+    return this.workspaceServerService.server.realtime.subscribe(
+      'workspace.members.changed',
+      {
+        workspaceId,
+      }
+    );
   }
 
   async inviteBatch(workspaceId: string, emails: string[]) {

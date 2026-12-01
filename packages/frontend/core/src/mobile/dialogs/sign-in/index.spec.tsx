@@ -51,6 +51,8 @@ describe('SignInDialog', () => {
   afterEach(() => {
     cleanup();
     delete window.showNativeSignIn;
+    delete (window as { getCurrentServerBaseUrl?: () => string })
+      .getCurrentServerBaseUrl;
     vi.unstubAllGlobals();
   });
 
@@ -105,5 +107,31 @@ describe('SignInDialog', () => {
       expect(close).toHaveBeenCalledTimes(1);
     });
     expect(screen.queryByText('mobile-sign-in-panel')).toBeNull();
+  });
+
+  test('uses the web sign-in panel when signing in to a different self-hosted server', async () => {
+    const close = vi.fn();
+    const nativeSignIn = vi.fn().mockResolvedValue('user-id');
+    setNativeSignIn(nativeSignIn);
+    Object.defineProperty(window, 'getCurrentServerBaseUrl', {
+      configurable: true,
+      writable: true,
+      value: () => 'https://apple.getaffineapp.com',
+    });
+
+    render(
+      <SignInDialog
+        close={close}
+        server="https://selfhosted.example.com"
+        step="signIn"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('mobile-sign-in-panel')).not.toBeNull();
+    });
+    expect(screen.getByText('https://selfhosted.example.com')).not.toBeNull();
+    expect(nativeSignIn).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
   });
 });

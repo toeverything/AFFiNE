@@ -7,8 +7,8 @@ import { describe, expect, test, vi } from 'vitest';
 
 import { AuthService } from '../../cloud/services/auth';
 import { DefaultServerService } from '../../cloud/services/default-server';
+import { ServerRealtimeService } from '../../cloud/services/realtime';
 import { WorkspaceServerService } from '../../cloud/services/workspace-server';
-import { NbstoreService } from '../../storage';
 import { WorkspaceService } from '../../workspace';
 import { AudioTranscriptionJob } from './audio-transcription-job';
 import { AudioTranscriptionJobStore } from './audio-transcription-job-store';
@@ -28,7 +28,8 @@ describe('AudioTranscriptionJob', () => {
       });
     const server = {
       scope: {
-        get: () => null,
+        get: (key: unknown) =>
+          key === ServerRealtimeService ? { request } : null,
         getOptional: (key: unknown) =>
           key === AuthService
             ? { session: { account$: { value: { id: 'user-1' } } } }
@@ -46,14 +47,10 @@ describe('AudioTranscriptionJob', () => {
       .service(DefaultServerService, {
         server: null,
       } as unknown as DefaultServerService)
-      .service(NbstoreService, {
-        realtime: { request },
-      } as unknown as NbstoreService)
       .entity(AudioTranscriptionJobStore, [
         WorkspaceService,
         WorkspaceServerService,
         DefaultServerService,
-        NbstoreService,
       ])
       .entity(AudioTranscriptionJob, [
         WorkspaceServerService,

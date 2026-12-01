@@ -56,6 +56,7 @@ type RealtimeWorkerClient = {
   call<Op extends RealtimeRequestName>(
     name: 'realtime.request',
     payload: {
+      endpoint?: string;
       op: Op;
       input: RealtimeRequestInputOf<Op>;
       timeoutMs?: number;
@@ -64,6 +65,7 @@ type RealtimeWorkerClient = {
   ob$<Topic extends RealtimeTopicName>(
     name: 'realtime.subscribe',
     payload: {
+      endpoint?: string;
       topic: Topic;
       input: RealtimeTopicInputOf<Topic>;
     }
@@ -195,11 +197,12 @@ export class RealtimeClient {
   request<Op extends RealtimeRequestName>(
     op: Op,
     input: RealtimeRequestInputOf<Op>,
-    options?: { timeoutMs?: number; signal?: AbortSignal }
+    options?: { endpoint?: string; timeoutMs?: number; signal?: AbortSignal }
   ): Promise<RealtimeRequestOutputOf<Op>> {
     const request = (this.client as unknown as RealtimeWorkerClient).call(
       'realtime.request',
       {
+        endpoint: options?.endpoint,
         op,
         input,
         timeoutMs: options?.timeoutMs,
@@ -225,19 +228,30 @@ export class RealtimeClient {
 
   subscribe<Topic extends RealtimeTopicName>(
     topic: Topic,
-    input: RealtimeTopicInputOf<Topic>
+    input: RealtimeTopicInputOf<Topic>,
+    options?: { endpoint?: string }
   ): Observable<RealtimeTopicEventOf<Topic> | RealtimeSubscriptionReady> {
     return (this.client as unknown as RealtimeWorkerClient).ob$(
       'realtime.subscribe',
       {
+        endpoint: options?.endpoint,
         topic,
         input,
       }
     );
   }
 
-  status(): Promise<RealtimeStatus> {
-    return this.client.call('realtime.status');
+  status(options?: { endpoint?: string }): Promise<RealtimeStatus> {
+    return this.client.call(
+      'realtime.status',
+      options?.endpoint ? { endpoint: options.endpoint } : undefined
+    );
+  }
+
+  dispose(options: { endpoint: string }): Promise<void> {
+    return this.client.call('realtime.dispose', {
+      endpoint: options.endpoint,
+    });
   }
 }
 

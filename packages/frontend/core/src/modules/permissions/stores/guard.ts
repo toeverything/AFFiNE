@@ -6,7 +6,6 @@ import {
 import { Store } from '@toeverything/infra';
 
 import type { WorkspaceServerService } from '../../cloud';
-import type { NbstoreService } from '../../storage';
 import type { WorkspaceService } from '../../workspace';
 
 export type WorkspacePermissionActions = string;
@@ -19,8 +18,7 @@ export type DocPermissionActions = keyof Omit<
 export class GuardStore extends Store {
   constructor(
     private readonly workspaceService: WorkspaceService,
-    private readonly workspaceServerService: WorkspaceServerService,
-    private readonly nbstoreService: NbstoreService
+    private readonly workspaceServerService: WorkspaceServerService
   ) {
     super();
   }
@@ -28,11 +26,15 @@ export class GuardStore extends Store {
   async getWorkspacePermissions(): Promise<
     Record<WorkspacePermissionActions, boolean>
   > {
-    const { access } = await this.nbstoreService.realtime.request(
-      'workspace.access.get',
-      { workspaceId: this.workspaceService.workspace.id },
-      { timeoutMs: 10000 }
-    );
+    if (!this.workspaceServerService.server) {
+      throw new Error('No server');
+    }
+    const { access } =
+      await this.workspaceServerService.server.realtime.request(
+        'workspace.access.get',
+        { workspaceId: this.workspaceService.workspace.id },
+        { timeoutMs: 10000 }
+      );
     return access.permissions as Record<WorkspacePermissionActions, boolean>;
   }
 

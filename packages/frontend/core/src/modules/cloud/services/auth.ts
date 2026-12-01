@@ -7,7 +7,6 @@ import { distinctUntilChanged, map, skip, type Subscription } from 'rxjs';
 
 import type { GlobalDialogService } from '../../dialogs';
 import { ApplicationFocused } from '../../lifecycle';
-import type { NbstoreService } from '../../storage';
 import type { UrlService } from '../../url';
 import { AuthSession } from '../entities/session';
 import { AccountChanged } from '../events/account-changed';
@@ -17,6 +16,7 @@ import { ServerStarted } from '../events/server-started';
 import type { AuthStore } from '../stores/auth';
 import { assertSupportedServerVersion } from '../stores/server-config';
 import type { FetchService } from './fetch';
+import type { ServerRealtimeService } from './realtime';
 import type { ServerService } from './server';
 
 export interface DeviceAuthSession {
@@ -52,7 +52,7 @@ export class AuthService extends Service {
     private readonly store: AuthStore,
     private readonly urlService: UrlService,
     private readonly dialogService: GlobalDialogService,
-    private readonly nbstoreService: NbstoreService,
+    private readonly serverRealtimeService: ServerRealtimeService,
     private readonly serverService: ServerService
   ) {
     super();
@@ -94,15 +94,14 @@ export class AuthService extends Service {
     this.profileSubscription?.unsubscribe();
     this.profileSubscription = undefined;
     if (!this.session.account$.value) return;
-    this.profileSubscription = this.nbstoreService.realtime
+    this.profileSubscription = this.serverRealtimeService
       .subscribe('user.profile.changed', {})
       .subscribe({
-        next: () => {
-          void (async () => {
-            this.session.revalidate();
-            await this.session.waitForRevalidation();
-            this.eventBus.emit(AccountChanged, this.session.account$.value);
-          })().catch(() => {});
+        next: event => {
+          if ('type' in event && event.type === 'ready') {
+            return;
+          }
+          this.session.revalidate();
         },
         error: () => {
           this.profileSubscription = undefined;

@@ -3,7 +3,7 @@ import { Subject } from 'rxjs';
 import { describe, expect, test, vi } from 'vitest';
 
 import { AuthService } from '../../cloud/services/auth';
-import { NbstoreService } from '../../storage/services/nbstore';
+import { ServerRealtimeService } from '../../cloud/services/realtime';
 import { NotificationStore } from '../stores/notification';
 import { NotificationCountService } from './count';
 
@@ -25,21 +25,19 @@ function createCountService() {
       ),
     },
   } as unknown as AuthService;
-  const nbstore = {
-    realtime: {
-      request,
-      subscribe: () => events$,
-    },
-  } as unknown as NbstoreService;
+  const serverRealtime = {
+    request,
+    subscribe: () => events$,
+  } as unknown as ServerRealtimeService;
 
   const framework = new Framework();
   framework.service(AuthService, auth);
   framework.store(NotificationStore, store);
-  framework.service(NbstoreService, nbstore);
+  framework.service(ServerRealtimeService, serverRealtime);
   framework.service(NotificationCountService, [
     NotificationStore,
     AuthService,
-    NbstoreService,
+    ServerRealtimeService,
   ]);
 
   return {

@@ -16,6 +16,7 @@ import {
   EventSourceService,
   GraphQLService,
   RealtimeService,
+  ServerRealtimeService,
 } from '@affine/core/modules/cloud';
 import {
   GlobalDialogService,
@@ -25,7 +26,6 @@ import { DocsService } from '@affine/core/modules/doc';
 import { EditorSettingService } from '@affine/core/modules/editor-setting';
 import { useRegisterNavigationCommands } from '@affine/core/modules/navigation/view/use-register-navigation-commands';
 import { QuickSearchContainer } from '@affine/core/modules/quicksearch';
-import { NbstoreService } from '@affine/core/modules/storage';
 import { WorkbenchService } from '@affine/core/modules/workbench';
 import {
   getAFFiNEWorkspaceSchema,
@@ -143,7 +143,7 @@ export const WorkspaceSideEffects = () => {
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);
   const authService = useService(AuthService);
-  const nbstoreService = useService(NbstoreService);
+  const serverRealtimeService = useService(ServerRealtimeService);
   const realtimeConnectionError = useLiveData(
     useService(RealtimeService).connectionError$
   );
@@ -174,7 +174,7 @@ export const WorkspaceSideEffects = () => {
       createAIRequestService(
         graphqlService.gql,
         eventSourceService.eventSource,
-        nbstoreService.realtime,
+        serverRealtimeService,
         async docIds => {
           await Promise.all(
             [currentWorkspace.id, 'db$docProperties', ...docIds].map(docId =>
@@ -193,7 +193,7 @@ export const WorkspaceSideEffects = () => {
     currentWorkspace.engine.doc,
     currentWorkspace.id,
     eventSourceService,
-    nbstoreService,
+    serverRealtimeService,
     graphqlService,
     globalDialogService,
     authService,

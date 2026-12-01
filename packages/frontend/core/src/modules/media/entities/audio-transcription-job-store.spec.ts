@@ -7,8 +7,8 @@ import { describe, expect, test, vi } from 'vitest';
 
 import { DefaultServerService } from '../../cloud/services/default-server';
 import { GraphQLService } from '../../cloud/services/graphql';
+import { ServerRealtimeService } from '../../cloud/services/realtime';
 import { WorkspaceServerService } from '../../cloud/services/workspace-server';
-import { NbstoreService } from '../../storage';
 import { WorkspaceService } from '../../workspace';
 import { AudioTranscriptionJobStore } from './audio-transcription-job-store';
 
@@ -27,14 +27,18 @@ function createStore(
     .mockResolvedValue({ task: { id: 'task-2' } })
 ) {
   const framework = new Framework();
-  const server = {
-    scope: {
-      get: (key: unknown) => (key === GraphQLService ? { gql } : null),
-    },
-  };
   const realtime = {
     request: realtimeRequest,
     subscribe: vi.fn(),
+  };
+  const server = {
+    scope: {
+      get: (key: unknown) => {
+        if (key === GraphQLService) return { gql };
+        if (key === ServerRealtimeService) return realtime;
+        return null;
+      },
+    },
   };
   framework
     .service(WorkspaceService, {
@@ -48,14 +52,10 @@ function createStore(
     .service(DefaultServerService, {
       server: null,
     } as unknown as DefaultServerService)
-    .service(NbstoreService, {
-      realtime,
-    } as unknown as NbstoreService)
     .entity(AudioTranscriptionJobStore, [
       WorkspaceService,
       WorkspaceServerService,
       DefaultServerService,
-      NbstoreService,
     ]);
   return framework.provider().createEntity(AudioTranscriptionJobStore, {
     blobId: 'blob-1',
