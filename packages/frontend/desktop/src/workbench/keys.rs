@@ -1,0 +1,395 @@
+//! Header and workbench key-down routing for `DesktopShellView`.
+
+use ui::{Context, Window};
+
+use super::DesktopShellView;
+
+impl DesktopShellView {
+    pub(super) fn capture_header_key(
+        &mut self,
+        event: &ui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if self.cloud.dialog.is_some() {
+            return;
+        }
+        if key == "escape" && crate::cloud::handle_collab_escape(self, window, cx) {
+            return;
+        }
+        if self.header_overlay.is_some() {
+            self.capture_header_overlay_key(event, window, cx);
+        } else if self.title_edit.is_some() {
+            if matches!(key, "escape" | "enter") && !self.title_is_composing(cx) {
+                self.finish_title_edit(key == "enter", cx);
+                window.focus(&self.focus_handle, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        } else if self.state.peek_view.is_open() && self.state.peek_view.info_open {
+            self.capture_peek_info_key(event, window, cx);
+        } else {
+            if key == "escape"
+                && self.cloud.notifications.visible
+                && !self.has_foreground_modal()
+                && !crate::views_extra::has_active_explorer_modal(self, cx)
+                && !crate::views_extra::has_active_trash_confirm(self, cx)
+                && self.page_header_overlay.is_none()
+            {
+                let inbox = &mut self.cloud.notifications;
+                if !std::mem::take(&mut inbox.menu_open) {
+                    inbox.close();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            self.capture_modal_key(event, window, cx);
+            if key == "escape" && !window.default_prevented() && self.state.peek_view.is_open() {
+                let editor = self.editor_host.peek_entity().filter(|editor| {
+                    editor.read(cx).active_doc_id() == self.state.peek_view.doc_id.as_deref()
+                });
+                if self.peek_focus.editor_scope.contains_focused(window, cx)
+                    && editor
+                        .as_ref()
+                        .is_some_and(|editor| !editor.read(cx).editor_input_is_focused(window))
+                {
+                    return;
+                }
+                if !editor.is_some_and(|editor| {
+                    editor.update(cx, |view, cx| {
+                        view.dismiss_transient_on_escape(event, window, cx)
+                    })
+                }) {
+                    self.state.peek_view.close();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn workbench_key(
+        &mut self,
+        event: &ui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud.dialog.is_some()
+            || crate::cloud::has_collab_overlay(self)
+            || crate::views_extra::has_active_explorer_modal(self, cx)
+        {
+            return;
+        }
+        if self.header_overlay.is_some() {
+            if event.keystroke.key == "escape" {
+                self.close_header_overlay(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        } else if self.state.peek_view.is_open() && self.state.peek_view.info_open {
+            if event.keystroke.key == "escape" {
+                self.close_peek_info(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        } else if self.title_edit.is_none() {
+            self.handle_key_down(event, window, cx);
+        }
+    }
+
+    /// Synchronize mounted editors and create a document in `mode`, respecting active overlays.
+    pub fn create_new_doc_in_mode(
+        &mut self,
+        mode: affine_store::directory::DocMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_workspace_readonly()
+            || self.has_blocking_modal()
+            || crate::views_extra::has_active_trash_confirm(self, cx)
+            || crate::views_extra::has_active_explorer_modal(self, cx)
+            || self.title_edit.is_some()
+            || self.page_header_overlay.is_some()
+            || self.editor_host.edgeless_capture_stage(cx).is_some()
+            || self
+                .editor_host
+                .presentation_stage(&self.state, window, cx)
+                .is_some()
+        {
+            return;
+        }
+        self.sync_editors(cx);
+        if !self.state.create_new_doc(mode).is_empty() {
+            cx.notify();
+        }
+    }
+
+    /// Synchronize mounted editors and create a document in the workspace default mode.
+    pub fn create_new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_new_doc_in_mode(
+            crate::settings_modal::new_doc_default_mode(&self.state),
+            window,
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{point, px};
+
+    use crate::workbench::interaction_tests::Workbench;
+
+    #[test]
+    fn cloud_readonly_and_write_fenced_workspaces_create_no_doc_from_any_entry() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{AccountAccess, remote::RemoteWorkspace};
+        use affine_store::{AccountScope, directory::DocMode};
+        use ui_tokens::ThemeMode;
+
+        use crate::{
+            DesktopAppState, WorkspaceKind,
+            cloud::CloudBinding,
+            doc_store::{PendingUpdates, SessionWriter},
+            quick_search::QuickCommandId,
+            workbench::StoredWorkspaces,
+        };
+
+        const TIME: i64 = 1_796_385_600_000;
+        const REMOTE: &str = "remote-ws";
+        // (read-only server role, write fence)
+        for (read_only, fenced) in [(true, false), (false, true)] {
+            let label = format!("read_only={read_only} fenced={fenced}");
+            let (mut state, mut sessions) = DesktopAppState::open_local(
+                &StoredWorkspaces::new(),
+                ThemeMode::Light,
+                "2026-12-08",
+                TIME,
+            )
+            .expect("open workspace");
+            // The new workspace has a journal of its first day: move today one day on.
+            state.today_date = "2026-12-09".into();
+            let workspace = state.store.active_workspace().id.clone();
+            let index = sessions
+                .iter()
+                .position(|(id, _)| id == &workspace)
+                .expect("active session");
+            let session = Arc::new(Mutex::new(sessions.swap_remove(index).1));
+            let editor_updates = PendingUpdates::default();
+            state.store.bind_writer(SessionWriter::new(
+                &workspace,
+                session.clone(),
+                editor_updates.clone(),
+                TIME,
+            ));
+            state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+            let scope = AccountScope {
+                origin: "https://example.com".parse().expect("origin"),
+                user_id: "reader".into(),
+            };
+            let app = Workbench::with_state(state, 1280, 800);
+            let set_readonly = |readonly: bool| {
+                app.shell(|view, _, _| {
+                    if let Some(account) = view.cloud.accounts.get_mut(&scope) {
+                        account.workspaces[0].read_only = readonly && read_only;
+                    }
+                    view.cloud.set_workspace_write_fenced(
+                        scope.clone(),
+                        REMOTE.into(),
+                        readonly && fenced,
+                    );
+                    assert_eq!(view.is_workspace_readonly(), readonly);
+                    assert!(!view.state.store.is_readonly_sqlite());
+                })
+            };
+            let primary = app.shell(|view, _, cx| {
+                view.cloud.active_scope = Some(scope.clone());
+                view.cloud
+                    .access
+                    .insert(scope.clone(), AccountAccess::Active);
+                view.cloud
+                    .accounts
+                    .entry(scope.clone())
+                    .or_default()
+                    .workspaces
+                    .push(RemoteWorkspace {
+                        id: REMOTE.into(),
+                        name: "Team Cloud".into(),
+                        read_only,
+                    });
+                view.cloud.binding = Some(CloudBinding {
+                    scope: scope.clone(),
+                    remote_id: REMOTE.into(),
+                    shell_id: workspace.clone(),
+                    session: session.clone(),
+                    editor_updates: editor_updates.clone(),
+                    doc_id: None,
+                    collaborators: Vec::new(),
+                    #[cfg(target_arch = "wasm32")]
+                    web_root_revision: None,
+                    #[cfg(target_arch = "wasm32")]
+                    web_doc_revisions: Default::default(),
+                });
+                cx.notify();
+                if cx.platform_info().is_mac() {
+                    "cmd-n"
+                } else {
+                    "ctrl-n"
+                }
+            });
+            set_readonly(true);
+            let _ = session.lock().expect("lock").drain_persist_updates();
+            let snapshot = || {
+                app.shell(|view, _, _| {
+                    (
+                        view.state.store.visible_docs().len(),
+                        view.state.split.active().active_route().clone(),
+                        view.state
+                            .journal_doc_id(&view.state.today_date)
+                            .map(str::to_owned),
+                    )
+                })
+            };
+            let before = snapshot();
+            assert_eq!(before.2, None, "{label}: no journal of today yet");
+            app.key(primary);
+            app.shell(|view, window, cx| {
+                for mode in [DocMode::Page, DocMode::Edgeless] {
+                    view.create_new_doc_in_mode(mode, window, cx);
+                }
+                for command in [
+                    QuickCommandId::NewPage,
+                    QuickCommandId::NewEdgeless,
+                    QuickCommandId::OpenTodayJournal,
+                ] {
+                    view.run_search_command(command, window, cx);
+                }
+            });
+            assert_eq!(snapshot(), before, "{label}");
+            assert!(
+                session
+                    .lock()
+                    .expect("lock")
+                    .drain_persist_updates()
+                    .is_empty(),
+                "{label}: zero writes"
+            );
+
+            // The journal of today that a writable workspace made still opens read-only.
+            set_readonly(false);
+            let journal = app.shell(|view, window, cx| {
+                view.run_search_command(QuickCommandId::OpenTodayJournal, window, cx);
+                view.state.navigate_active_pane(before.1.clone());
+                view.state
+                    .journal_doc_id(&view.state.today_date)
+                    .expect("journal of today")
+                    .to_owned()
+            });
+            set_readonly(true);
+            let docs = snapshot().0;
+            app.shell(|view, window, cx| {
+                view.run_search_command(QuickCommandId::OpenTodayJournal, window, cx);
+                assert_eq!(
+                    view.state.split.active().active_route().doc_id(),
+                    Some(journal.as_str()),
+                    "{label}"
+                );
+                assert_eq!(view.state.store.visible_docs().len(), docs, "{label}");
+            });
+        }
+    }
+
+    #[test]
+    fn escape_closes_settings_before_the_notifications_menu_and_inbox() {
+        let app = Workbench::new(1100, 780);
+        app.shell(|view, window, cx| {
+            view.cloud.notifications.visible = true;
+            view.cloud.notifications.menu_open = true;
+            view.open_settings(window, cx);
+            assert!(view.state.modal.is_some());
+        });
+        app.window.request_frame();
+
+        for (settings, visible, menu) in [
+            (false, true, true),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            app.key("escape");
+            app.shell(|view, _, _| {
+                assert_eq!(view.state.modal.is_some(), settings);
+                assert_eq!(view.cloud.notifications.visible, visible);
+                assert_eq!(view.cloud.notifications.menu_open, menu);
+            });
+        }
+    }
+
+    #[test]
+    fn escape_closes_sidebar_menus_after_higher_dialogs_and_keeps_the_editor_selection() {
+        use crate::sidebar::{Popup, TreeMenu, TreeTarget};
+
+        let app = Workbench::new(1100, 780);
+        let selection = |app: &Workbench| {
+            app.shell(|view, _, cx| {
+                let pane = view.state.split.active().id;
+                let editor = view.editor_host.pane_entity(pane).expect("page editor");
+                editor.read(cx).document_selection().cloned()
+            })
+        };
+        for (menu, dialog) in [
+            ("tree", None),
+            ("workspace", None),
+            ("tree", Some("settings")),
+            ("tree", Some("search")),
+        ] {
+            app.focus_paragraph(true);
+            let selected = selection(&app).filter(|s| !s.empty());
+            assert!(selected.is_some(), "{menu} {dialog:?}");
+            app.shell(|view, window, cx| {
+                if menu == "tree" {
+                    let id = view.state.store.visible_docs()[0].id.clone();
+                    let target = TreeTarget::Doc {
+                        id,
+                        folder_id: None,
+                        path: None,
+                    };
+                    let menu = TreeMenu::new(target, point(px(120.0), px(200.0)), &view.state);
+                    view.state.sidebar.popup = Some(Popup::Tree(menu));
+                } else {
+                    view.state.sidebar.workspace_menu_open = true;
+                }
+                match dialog {
+                    Some("settings") => view.open_settings(window, cx),
+                    Some(_) => view.open_search(window, cx),
+                    None => {}
+                }
+                cx.notify();
+            });
+            app.window.request_frame();
+            let menu_open = |app: &Workbench| {
+                app.shell(|view, _, _| {
+                    view.state.sidebar.popup.is_some() || view.state.sidebar.workspace_menu_open
+                })
+            };
+            if dialog.is_some() {
+                app.key("escape");
+                app.shell(|view, _, _| {
+                    assert!(!view.state.quick_search.open && view.state.modal.is_none());
+                });
+                assert!(
+                    menu_open(&app),
+                    "{menu} {dialog:?}: the dialog closes first"
+                );
+            }
+            app.key("escape");
+            assert!(!menu_open(&app), "{menu} {dialog:?}");
+            assert_eq!(selection(&app), selected, "{menu} {dialog:?}");
+            app.shell(|view, _, _| assert!(view.state.sidebar.open));
+        }
+    }
+}
