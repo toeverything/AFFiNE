@@ -4,13 +4,27 @@ import { isNil, pick, pickBy } from 'lodash-es';
 import type { ParsedQuery, ParseOptions } from 'query-string';
 import queryString from 'query-string';
 
+const AFFINE_DOMAINS = [
+  'affine.pro', // stable/beta
+  'apple.getaffineapp.com', // stable/beta
+  'affine.fail', // canary
+] as const;
+
 function maybeAffineOrigin(origin: string, baseUrl: string) {
-  return (
+  if (
     origin.startsWith('assets://') ||
-    origin.endsWith('affine.pro') || // stable/beta
-    origin.endsWith('apple.getaffineapp.com') || // stable/beta
-    origin.endsWith('affine.fail') || // canary
     origin === baseUrl // localhost or self-hosted
+  ) {
+    return true;
+  }
+
+  if (!URL.canParse(origin)) {
+    return false;
+  }
+
+  const { hostname } = new URL(origin);
+  return AFFINE_DOMAINS.some(
+    domain => hostname === domain || hostname.endsWith(`.${domain}`)
   );
 }
 
