@@ -229,6 +229,17 @@ const parseIcalDate = (value: string) => {
   if (!match) {
     return null;
   }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
   return `${match[1]}-${match[2]}-${match[3]}`;
 };
 
@@ -298,7 +309,10 @@ const zonedTimeToUtc = (value: string, timeZone: string) => {
   return new Date(utcGuess.getTime() - offsetMinutes * 60 * 1000);
 };
 
-const parseIcalTime = (value: string, tzid?: string) => {
+const parseIcalTime = (
+  value: string,
+  tzid?: string
+): CalendarProviderEventTime | null => {
   if (value.length === 8 && /^\d{8}$/.test(value)) {
     const date = parseIcalDate(value);
     return date
@@ -402,7 +416,7 @@ const parseIcalEvents = (params: {
         : null;
       let end = dtend ? parseIcalTime(dtend.value, dtend.params.TZID) : start;
       // RFC 5545 gives a DATE event without DTEND or DURATION one full day.
-      if (!dtend && !readProp('DURATION') && start && 'date' in start) {
+      if (!dtend && !readProp('DURATION') && start?.date) {
         const nextDay = new Date(`${start.date}T00:00:00Z`);
         nextDay.setUTCDate(nextDay.getUTCDate() + 1);
         end = { ...start, date: nextDay.toISOString().slice(0, 10) };

@@ -645,3 +645,89 @@ for (const status of [401, 403]) {
     );
   });
 }
+
+test('listEvents skips malformed all-day DTSTART without aborting sibling events', async t => {
+  const malformedEvent = buildVCalendar([
+    'BEGIN:VEVENT',
+    'UID:bad-all-day',
+    'DTSTART;VALUE=DATE:20251301',
+    'SUMMARY:Malformed All Day Event',
+    'END:VEVENT',
+  ]);
+  const rolloverEvent = buildVCalendar([
+    'BEGIN:VEVENT',
+    'UID:rollover-all-day',
+    'DTSTART;VALUE=DATE:20250230',
+    'SUMMARY:Rollover All Day Event',
+    'END:VEVENT',
+  ]);
+  const response = `<?xml version="1.0" encoding="UTF-8"?>
+<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <response>
+    <href>/calendars/user/home/bad-all-day.ics</href>
+    <propstat>
+      <prop>
+        <getetag>"bad-1"</getetag>
+        <calendar-data>${malformedEvent}</calendar-data>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>
+  <response>
+    <href>/calendars/user/home/rollover-all-day.ics</href>
+    <propstat>
+      <prop>
+        <getetag>"bad-2"</getetag>
+        <calendar-data>${rolloverEvent}</calendar-data>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>
+  <response>
+    <href>/calendars/user/home/all-day.ics</href>
+    <propstat>
+      <prop>
+        <getetag>"good-1"</getetag>
+        <calendar-data>${allDayEvent}</calendar-data>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>
+</multistatus>`;
+
+  const server = createServer((_req, res) => {
+    res.writeHead(207, { 'Content-Type': 'application/xml' });
+    res.end(response);
+  });
+  await new Promise<void>(resolve => server.listen(0, resolve));
+  const port = (server.address() as AddressInfo).port;
+  t.teardown(() => server.close());
+
+  const module = await createCalendarModule({
+    enabled: true,
+    allowInsecureHttp: true,
+    blockPrivateNetwork: false,
+    providers: [],
+  });
+  t.teardown(() => module.close());
+
+  const result = await module.get(CalDAVProvider).listEvents({
+    account: {
+      serverUrl: `http://127.0.0.1:${port}/`,
+      username: USERNAME,
+      authType: 'basic',
+    } as never,
+    accessToken: PASSWORD,
+    calendarId: `http://127.0.0.1:${port}/calendars/user/home/`,
+  });
+
+  t.is(result.events.length, 1);
+  t.deepEqual(result.events[0].start, {
+    date: '2025-01-01',
+    timeZone: undefined,
+  });
+  t.deepEqual(result.events[0].end, {
+    date: '2025-01-02',
+    timeZone: undefined,
+  });
+});
