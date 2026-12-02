@@ -367,6 +367,7 @@
   "com.affine.auth.sign.add-selfhosted.title": "自託管 AFFiNE",
   "com.affine.auth.sign.add-selfhosted": "連接到你的 AFFiNE 伺服器",
   "com.affine.auth.sign.add-selfhosted.baseurl": "AFFiNE 伺服器地址",
+  "com.affine.auth.sign.add-selfhosted.saved-servers": "選擇已儲存的伺服器",
   "com.affine.auth.sign.add-selfhosted.connect-button": "連接",
   "com.affine.auth.sign.add-selfhosted.error": "無法連接到伺服器。",
   "com.affine.auth.sign.add-selfhosted.description": "這是你或團隊部署的 AFFiNE。登入後，工作區資料會儲存到你填寫的 AFFiNE 伺服器，而不是 AFFiNE 官方雲。<1>了解更多自託管資訊。</1>",

@@ -1604,6 +1604,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.auth.sign.add-selfhosted.baseurl"](): string;
     /**
+      * `Choose a saved server`
+      */
+    ["com.affine.auth.sign.add-selfhosted.saved-servers"](): string;
+    /**
       * `Connect`
       */
     ["com.affine.auth.sign.add-selfhosted.connect-button"](): string;
