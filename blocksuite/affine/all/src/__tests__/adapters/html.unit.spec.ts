@@ -5,6 +5,7 @@ import {
 } from '@blocksuite/affine-shared/adapters';
 import type {
   BlockSnapshot,
+  DeltaInsert,
   DocSnapshot,
   TransformerMiddleware,
 } from '@blocksuite/store';
@@ -2707,6 +2708,88 @@ describe('html to snapshot', () => {
       file: html,
     });
     expect(nanoidReplacement(rawBlockSnapshot)).toEqual(blockSnapshot);
+  });
+
+  describe('whitespace between inline elements', () => {
+    const toBlocks = async (html: string) => {
+      const htmlAdapter = new HtmlAdapter(createJob(), provider);
+      const snapshot = await htmlAdapter.toBlockSnapshot({
+        file: template(html),
+      });
+      return snapshot.children.map(
+        child => (child.props.text as { delta: DeltaInsert[] }).delta
+      );
+    };
+    const link = { insert: 'link', attributes: { link: 'https://a.com' } };
+    const anchor = '<a href="https://a.com">link</a>';
+
+    test.each([
+      [
+        'span around a space',
+        `<span>a</span><span> </span>${anchor}<span> </span><span>b</span>`,
+        [[{ insert: 'a ' }, link, { insert: ' b' }]],
+      ],
+      [
+        'span around a non-breaking space',
+        `<p>a<span>&nbsp;</span>${anchor} b</p>`,
+        [[{ insert: 'a ' }, link, { insert: ' b' }]],
+      ],
+      [
+        'space between two formatted elements',
+        `<p><b>a</b> ${anchor}</p>`,
+        [[{ insert: 'a', attributes: { bold: true } }, { insert: ' ' }, link]],
+      ],
+      [
+        'several spaces in a row',
+        '<p>a<span> </span><span> </span>b</p>',
+        [[{ insert: 'a b' }]],
+      ],
+    ])('should keep %s', async (_, html, deltas) => {
+      expect(await toBlocks(html)).toEqual(deltas);
+    });
+
+    test('should keep space around a linked doc', async () => {
+      const job = createJob([
+        ({ adapterConfigs }) => {
+          adapterConfigs.set('docLinkBaseUrl', 'https://a.com/workspace/w');
+        },
+      ]);
+      const snapshot = await new HtmlAdapter(job, provider).toBlockSnapshot({
+        file: template(
+          '<p><b>a</b> <a href="https://a.com/workspace/w/doc">doc</a> <b>b</b></p>'
+        ),
+      });
+      const { delta } = snapshot.children[0].props.text as {
+        delta: DeltaInsert[];
+      };
+      expect(delta.map(({ insert }) => insert)).toEqual([
+        'a',
+        ' ',
+        ' ',
+        ' ',
+        'b',
+      ]);
+    });
+
+    test.each([
+      [
+        'between blocks',
+        '<div>\n  <p>a</p> <p>b</p>\n</div>',
+        [[{ insert: 'a' }], [{ insert: 'b' }]],
+      ],
+      ['at the edges of a block', `<p>\n  ${anchor}\n</p>`, [[link]]],
+      [
+        'around a line break',
+        '<p><i>a</i> <br> <i>b</i></p>',
+        [
+          [{ insert: 'a', attributes: { italic: true } }],
+          [{ insert: 'b', attributes: { italic: true } }],
+        ],
+      ],
+      ['in an empty paragraph', '<p>&nbsp;</p>', [[]]],
+    ])('should drop it %s', async (_, html, deltas) => {
+      expect(await toBlocks(html)).toEqual(deltas);
+    });
   });
 
   test('span nested in p', async () => {
