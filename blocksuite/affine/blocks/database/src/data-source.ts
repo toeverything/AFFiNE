@@ -375,8 +375,8 @@ export class DatabaseBlockDataSource extends DataSourceBase {
       } else {
         const result = updater(prevColumn);
         this._model.props.columns = [
-          ...this._model.props.columns,
           { ...prevColumn, ...result },
+          ...this._model.props.columns,
         ];
       }
     });

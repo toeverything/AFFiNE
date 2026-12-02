@@ -1,6 +1,7 @@
 import {
   addProperty,
   copyCellsByProperty,
+  DatabaseBlockDataSource,
   databaseBlockProperties,
   deleteColumn,
   getCell,
@@ -232,5 +233,48 @@ describe('DatabaseManager', () => {
       columnId: newColId,
       value: [selection[1]],
     });
+  });
+
+  test('renaming the title keeps it first in new views', () => {
+    const databaseId = doc.addBlock('affine:database', {}, noteBlockId);
+    const model = doc.getModelById(databaseId) as DatabaseBlockModel;
+    const dataSource = new DatabaseBlockDataSource(model);
+    dataSource.viewManager.viewAdd('table');
+    const status = dataSource.propertyAdd('end', { type: 'select' })!;
+    const note = dataSource.propertyAdd('end', { type: 'rich-text' })!;
+    const order = ['title', status, note];
+    expect(dataSource.properties$.value).toEqual(order);
+
+    dataSource.propertyNameSet('title', 'Name');
+    expect(dataSource.propertyNameGet('title')).toBe('Name');
+    expect(dataSource.properties$.value).toEqual(order);
+
+    const getOrder = (viewId: string) =>
+      dataSource.viewManager
+        .viewGet(viewId)!
+        .propertiesRaw$.value.map(property => property.id);
+    expect(getOrder(dataSource.viewManager.viewAdd('table'))).toEqual(order);
+    expect(getOrder(dataSource.viewManager.viewAdd('kanban'))).toEqual(order);
+
+    dataSource.propertyNameSet('title', 'Task');
+    expect(dataSource.propertyNameGet('title')).toBe('Task');
+    expect(dataSource.properties$.value).toEqual(order);
+  });
+
+  test('renaming an already stored title does not move it', () => {
+    const databaseId = doc.addBlock('affine:database', {}, noteBlockId);
+    const model = doc.getModelById(databaseId) as DatabaseBlockModel;
+    const dataSource = new DatabaseBlockDataSource(model);
+    const note = dataSource.propertyAdd('end', { type: 'rich-text' })!;
+    addProperty(model, 'end', {
+      id: 'title',
+      type: 'title',
+      name: 'Name',
+      data: {},
+    });
+
+    dataSource.propertyNameSet('title', 'Task');
+    expect(dataSource.propertyNameGet('title')).toBe('Task');
+    expect(dataSource.properties$.value).toEqual([note, 'title']);
   });
 });
