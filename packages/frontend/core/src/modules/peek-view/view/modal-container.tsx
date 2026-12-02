@@ -26,6 +26,8 @@ const contentOptions: Dialog.DialogContentProps = {
     const el = e.target as HTMLElement;
     if (
       el.closest('[data-peek-view-wrapper]') ||
+      // popups such as the date picker are rendered outside the modal
+      el.closest('.blocksuite-portal') ||
       // workaround for slash menu click outside issue
       el.closest('affine-slash-menu')
     ) {
