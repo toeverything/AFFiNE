@@ -153,3 +153,38 @@ test('should support the enter key of image caption', async ({ page }) => {
   await assertRichTexts(page, ['123']);
   await assertRichTextInlineRange(page, 0, 0, 0);
 });
+
+test('should not scroll to the cursor when the image caption is edited elsewhere', async ({
+  page,
+}) => {
+  await enterPlaygroundRoom(page);
+  await initImageState(page);
+  await page.evaluate(() => {
+    const { doc } = window;
+    const [image] = doc.getModelsByFlavour('affine:image');
+    const noteId = doc.getParent(image)!.id;
+    doc.updateBlock(image, { caption: 'caption' });
+    for (let i = 0; i < 60; i++) {
+      doc.addBlock('affine:paragraph', {}, noteId);
+    }
+  });
+  await page.locator('affine-paragraph').first().click();
+  await waitNextFrame(page, 300);
+
+  const viewport = page.locator('.affine-page-viewport');
+  const getScrollTop = () => viewport.evaluate(el => el.scrollTop);
+  await viewport.evaluate(el => (el.scrollTop = el.scrollHeight));
+  await waitNextFrame(page, 300);
+  const scrollTop = await getScrollTop();
+
+  await page.evaluate(() => {
+    const { doc } = window;
+    const [image] = doc.getModelsByFlavour('affine:image');
+    doc.updateBlock(image, { caption: 'remote caption' });
+  });
+  await expect(
+    page.locator('affine-image block-caption-editor textarea')
+  ).toHaveValue('remote caption');
+  await waitNextFrame(page, 300);
+  expect(await getScrollTop()).toBe(scrollTop);
+});
