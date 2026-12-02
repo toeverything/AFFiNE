@@ -4,6 +4,7 @@ import {
   EdgelessCRUDIdentifier,
   SurfaceGroupLikeModel,
 } from '@blocksuite/affine-block-surface';
+import type { FrameBlockModel } from '@blocksuite/affine-model';
 import { Bound, type IVec, type SerializedXYWH } from '@blocksuite/global/gfx';
 import { assertType } from '@blocksuite/global/utils';
 import type { BlockStdScope, Command } from '@blocksuite/std';
@@ -13,6 +14,7 @@ import {
   GfxControllerIdentifier,
   type GfxModel,
   type GfxPrimitiveElementModel,
+  isGfxGroupCompatibleModel,
   type SerializedElement,
   SortOrder,
 } from '@blocksuite/std/gfx';
@@ -156,6 +158,7 @@ export const createElementsFromClipboardDataCommand: Command<Input, Output> = (
       }
     });
 
+    detachPastedChildrenFromOtherFrames(std, allElements);
     updatePastedElementsIndex(std, allElements, context.originalIndexes);
 
     return {
@@ -168,6 +171,27 @@ export const createElementsFromClipboardDataCommand: Command<Input, Output> = (
     createdElementsPromise: runner(),
   });
 };
+
+/**
+ * A pasted child is created before its container, so the frame under it may
+ * have already taken it as a child.
+ */
+function detachPastedChildrenFromOtherFrames(
+  std: BlockStdScope,
+  elements: GfxModel[]
+) {
+  const frames = std.store.getModelsByFlavour(
+    'affine:frame'
+  ) as FrameBlockModel[];
+
+  elements.filter(isGfxGroupCompatibleModel).forEach(container => {
+    const children = container.childElements;
+    frames.forEach(frame => {
+      if (frame === container) return;
+      frame.removeChildren(children.filter(child => frame.hasChild(child)));
+    });
+  });
+}
 
 function updatePastedElementsIndex(
   std: BlockStdScope,
