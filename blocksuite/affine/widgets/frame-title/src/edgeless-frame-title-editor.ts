@@ -142,7 +142,9 @@ export class EdgelessFrameTitleEditor extends WithDisposable(
     if (!frameTitleWidget) return nothing;
 
     const frameTitle =
-      frameTitleWidget.querySelector<AffineFrameTitle>('affine-frame-title');
+      frameTitleWidget.renderRoot.querySelector<AffineFrameTitle>(
+        'affine-frame-title'
+      );
 
     const colors = frameTitle?.colors ?? {
       background: cssVarV2('edgeless/frame/background/white'),

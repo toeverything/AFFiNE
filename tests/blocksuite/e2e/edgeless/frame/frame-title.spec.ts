@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 
+import { toggleDarkMode } from '../../utils/actions/click.js';
 import {
   addNote,
   autoFit,
@@ -161,6 +162,42 @@ test.describe('frame title editing', () => {
     await pressEnter(page);
     await expect(frameTitleEditor).toHaveCount(0);
   });
+
+  for (const theme of ['light', 'dark']) {
+    for (const background of ['transparent', '#fbe9a0', '#1e3a5f']) {
+      test(`keep the title colors while editing a ${background} frame in ${theme} mode`, async ({
+        page,
+      }) => {
+        const frame = await createFrame(page, [50, 50], [150, 150]);
+        if (theme === 'dark') await toggleDarkMode(page);
+        await page.evaluate(
+          ([id, background]) => {
+            window.doc.updateBlock(id, { background });
+          },
+          [frame, background]
+        );
+        await waitNextFrame(page);
+
+        const { color, backgroundColor } = await getFrameTitle(
+          page,
+          frame
+        ).evaluate(title => {
+          const { color, backgroundColor } = getComputedStyle(title);
+          return { color, backgroundColor };
+        });
+
+        const frameTitleEditor = await enterFrameTitleEditor(page);
+        await expect(frameTitleEditor.locator('.frame-title-editor')).toHaveCSS(
+          'background-color',
+          backgroundColor
+        );
+        await expect(frameTitleEditor.locator('v-text')).toHaveCSS(
+          'color',
+          color
+        );
+      });
+    }
+  }
 });
 
 test('frame title should be draggable', async ({ page }) => {
