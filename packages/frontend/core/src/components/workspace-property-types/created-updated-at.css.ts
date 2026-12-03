@@ -15,7 +15,8 @@ export const tooltip = style({
 });
 
 export const dateDocListInlineProperty = style({
-  width: 60,
+  minWidth: 60,
+  maxWidth: 96,
   textAlign: 'center',
   fontSize: 12,
   lineHeight: '20px',

@@ -109,10 +109,15 @@ export function i18nTime(
   if (relativeOption) {
     // show relative
 
-    const formatter = new Intl.RelativeTimeFormat(i18n.language, {
-      style: 'narrow',
-      numeric: relativeOption.yesterdayAndTomorrow ? 'auto' : 'always',
-    });
+    const createFormatter = (style: Intl.RelativeTimeFormatStyle) =>
+      new Intl.RelativeTimeFormat(i18n.language, {
+        style,
+        numeric: relativeOption.yesterdayAndTomorrow ? 'auto' : 'always',
+      });
+    const narrowFormatter = createFormatter('narrow');
+    // some languages render narrow time as a signed number, e.g. '-2 min' in French
+    const isSigned = /^[-\u2212]/.test(narrowFormatter.format(-1, 'minute'));
+    const formatter = isSigned ? createFormatter('short') : narrowFormatter;
 
     const timeUnitProcessor = {
       second: () => {

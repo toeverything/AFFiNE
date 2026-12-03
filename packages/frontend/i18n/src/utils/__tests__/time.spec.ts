@@ -397,6 +397,24 @@ describe('humanTime', () => {
     ).toBe('本月');
   });
 
+  test.each([
+    ['en', '2m ago', 'in 2m'],
+    ['fr', 'il y a 2 min', 'dans 2 min'],
+    ['nb-NO', 'for 2 min siden', 'om 2 min'],
+    ['ru', '2 мин. назад', 'через 2 мин.'],
+    ['sv-SE', 'för 2 min sen', 'om 2 min'],
+  ])('relative time has no sign in %s', async (language, past, future) => {
+    getOrCreateI18n();
+    await I18n.changeLanguage(language);
+    const relative = (time: string) =>
+      i18nTime(time, { now: '2024-10-10 13:30:30', relative: true }).replace(
+        /\s/g,
+        ' '
+      );
+    expect(relative('2024-10-10 13:28:30')).toBe(past);
+    expect(relative('2024-10-10 13:32:30')).toBe(future);
+  });
+
   test('invalid time', () => {
     getOrCreateI18n();
     expect(i18nTime('foobar')).toBe('');
