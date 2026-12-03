@@ -3,6 +3,8 @@ services:
   affine:
     image: ghcr.io/toeverything/affine:stable
     container_name: affine_server
+    mem_limit: 2g
+    memswap_limit: 2g
     ports:
       - '3010:3010'
     depends_on:
@@ -41,6 +43,10 @@ services:
   redis:
     image: redis
     container_name: affine_redis
+    # noeviction: queued jobs must not be dropped; stay below mem_limit
+    command: ['redis-server', '--maxmemory', '300mb', '--maxmemory-policy', 'noeviction']
+    mem_limit: 450m
+    memswap_limit: 450m
     healthcheck:
       test: ['CMD', 'redis-cli', '--raw', 'incr', 'ping']
       interval: 10s
@@ -51,6 +57,8 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: affine_postgres
+    mem_limit: 950m
+    memswap_limit: 950m
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
     environment:
