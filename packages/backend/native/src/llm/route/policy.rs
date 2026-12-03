@@ -107,16 +107,15 @@ pub(crate) fn decide(input: RoutePolicyInput<'_>) -> RouteDecision {
   if !byok.is_empty() {
     return RouteDecision::Ready(AuthorizedRouteTargets::Byok(byok));
   }
+  if input.deployment != Deployment::Cloud {
+    return RouteDecision::NoRoute(RouteDecisionReason::NoCompatibleTarget);
+  }
   if !input.access_available {
     return RouteDecision::Denied(RouteDecisionReason::AccessUnavailable);
   }
-  if input.deployment == Deployment::Cloud {
-    match input.managed_target.filter(|target| target.supports(input.slot)) {
-      Some(target) => RouteDecision::Ready(AuthorizedRouteTargets::Managed(target.clone())),
-      None => RouteDecision::NoRoute(RouteDecisionReason::ManagedPresetUnavailable),
-    }
-  } else {
-    RouteDecision::NoRoute(RouteDecisionReason::NoCompatibleTarget)
+  match input.managed_target.filter(|target| target.supports(input.slot)) {
+    Some(target) => RouteDecision::Ready(AuthorizedRouteTargets::Managed(target.clone())),
+    None => RouteDecision::NoRoute(RouteDecisionReason::ManagedPresetUnavailable),
   }
 }
 
@@ -220,10 +219,15 @@ mod tests {
       assert_eq!(matches!(decision, RouteDecision::Ready(_)), ready);
     }
     let profiles = [profile("vendor/opaque", ModelOutput::Text)];
-    for (profiles, expected_byok) in [(&profiles[..], true), (&[][..], false)] {
+    for (deployment, profiles, expected_byok) in [
+      (Deployment::Cloud, &profiles[..], true),
+      (Deployment::Cloud, &[][..], false),
+      (Deployment::SelfHosted, &profiles[..], true),
+      (Deployment::SelfHosted, &[][..], false),
+    ] {
       let decision = decide(RoutePolicyInput {
         slot: &slot,
-        deployment: Deployment::Cloud,
+        deployment,
         byok_enabled: true,
         access_available: false,
         profiles,
@@ -236,13 +240,31 @@ mod tests {
           decision,
           RouteDecision::Ready(AuthorizedRouteTargets::Byok(_))
         ));
-      } else {
+      } else if deployment == Deployment::Cloud {
         assert!(matches!(
           decision,
           RouteDecision::Denied(RouteDecisionReason::AccessUnavailable)
         ));
+      } else {
+        assert!(matches!(
+          decision,
+          RouteDecision::NoRoute(RouteDecisionReason::NoCompatibleTarget)
+        ));
       }
     }
+    assert!(matches!(
+      decide(RoutePolicyInput {
+        slot: &slot,
+        deployment: Deployment::SelfHosted,
+        byok_enabled: true,
+        access_available: true,
+        profiles: &profiles,
+        managed_target: Some(&managed),
+        target_override: None,
+        target_override_managed: true,
+      }),
+      RouteDecision::Denied(RouteDecisionReason::ExplicitTargetUnavailable)
+    ));
   }
 
   #[test]

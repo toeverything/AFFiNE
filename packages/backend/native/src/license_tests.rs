@@ -93,6 +93,19 @@ fn signed_protocol_serializes_requests_and_classifies_responses() {
   })
   .unwrap();
   assert_eq!(response.license.unwrap().envelope.as_ref(), envelope.as_slice());
+
+  let v2_envelope =
+    br#"{"claims":{"formatVersion":2,"alg":"es256+mldsa87"},"signatures":{"es256":"sig-es","mldsa87":"sig-ml"}}"#
+      .to_vec();
+  server.push(200, v2_envelope.clone(), &generation);
+  let v2_response = check_license_health_request(&LicenseHealthRequest {
+    license_key: key.into(),
+    workspace_id: "workspace".into(),
+    validate_key: generation.clone(),
+  })
+  .unwrap();
+  assert_eq!(v2_response.license.unwrap().envelope.as_ref(), v2_envelope.as_slice());
+
   let request = &server.requests()[0];
   assert_eq!(
     request.url,
@@ -152,6 +165,11 @@ fn signed_protocol_serializes_requests_and_classifies_responses() {
   }
   for (status, body, expected) in [
     (200, br#"{"plan":"selfhostedteam","quantity":10}"#.as_slice(), 500),
+    (
+      200,
+      br#"{"claims":{"formatVersion":2},"signature":"single-signature"}"#.as_slice(),
+      500,
+    ),
     (200, b"invalid JSON".as_slice(), 500),
     (429, br#"{"name":"rate_limited"}"#.as_slice(), 429),
     (503, b"unavailable".as_slice(), 500),

@@ -885,11 +885,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      AFFINE_PRO_PUBLIC_KEY: |
-        -----BEGIN PUBLIC KEY-----
-        MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEObwJiTmbui7rkWfPJ7Lozvuy2Rcl
-        otcrb0V6dlS2ijKEShm7ZttTwQn08xzesdjX/AxpoR5X9yfoHkauIBuuMQ==
-        -----END PUBLIC KEY-----
+      AFFINE_PRO_PUBLIC_KEY: afpk2:pro-v1:MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEObwJiTmbui7rkWfPJ7Lozvuy2Rclotcrb0V6dlS2ijKEShm7ZttTwQn08xzesdjX_AxpoR5X9yfoHkauIBuuMQ:f0EDogCmBZgkG0gyh-q6sTPh8bw3z25BwxHNqXdnbmUes-TZWu1s10uLVz6tqdgwJyVap0Zn-_0nOB3Wzq2A6ylDEJshaFGGjibiOVTy8FhZHd_X-kmaW8LaKPnww8ixK-Pf-sjOXdd2nKux4NKESfenEAlNhhqcI9O9noVlyu1G5mU3mLs7ITJu2Dgz4-ma99ac5nLB0X0pGeWzJAMj-H5uQmn4de492ushlM5JXJKAyZjopcxwySDpw9eTkUDaX_UGqXi9OE8djYqd2NOAouKlF3qN4JAEZQlfKo5Ciqo9IDaXQ1RLG42CwI7hVkrtQpUdLG6S1-1zXxLqZLIMCYDHvGYp3uCZWRKKLoVsgkmXyF2-fPon3JIsrCFK8yLQ9aV_JcWaoUm8Xm71tJutKFrpsw-MkYXCZw-OnEZx7HcQyRYwJWV6rj1Izvlgg7BPKerxb4e2ILoi6DJ-w5d1lmCpqvxBIFGQ7LPGM9JUQhmE6rST47RQIn9Kip-6HAc6ZOPupEPp4UTD6QhQlj30sFKTZT370DLSsCV-3jvnCPYldQzy9rbG0cFlwQsqCZkvgSTq7kCZUaQpWmLeTfWAPIFJgOYnZ4PRGF1utDQ7kxR5wvgtyWklc14QQbrKu4BGUAlJ2n5MeQ9Zzeo_reJ-aFntrryMU2wlETdMWRN2NKvjrxtkTw0w_elOA_mv9kyunh6i36T4yr1uRWZQYfTbhS8olbp4UNEWZQv2pciaf0nNxD_J1YBuRSo_Nx6hcxs2Z4SqEYPlLwedxjJDimHAly_9EMnyLN9coh6tyNdT1d-589fLs9gBLdI2umQ7j4tXhbH4SdQvni6ZchHLFZ2BIl47V0Hg5PHs9ZFq-CY4w98PBMOzpSKmj3Ya1MpDeDwug60rV070YZbd9SVQvwTnrd7aluGQWMmb5gSSyhlCbTlu7OwiiTKOHtP2HXkKXtI2NlfjPE2PXq73RlMQbwoAtl8VmXsFkzzldjPdjDS-pCgZr-vXfwTQLC2Vqu4mme4MOKGUAaeZzr20gVWcdNmd05TYgTSvkYXv4U8EUCJ4udZW23SQ4mGQXUpxvByhG4rAkhRLJyK56DcbD9wnLY7QcT2dtp1T7O8TjtIwEtSnhrXltbTTvtBNl2eyfAGBBRWDeAnjFszXwencZW2rZEYLaE_vlqyfByoQ508KEGTO4BmYTv0BWlzcX2ZDJyo_m945GHzEYrUYWu5BKr1d8xeZ852nW4O5KKz8EL0I5xhXKOBIPkjPj9bSyu-ci4LaLeAmS-pQPcSDWQXGXfq6GALx29jOO6SUeeNi3XDxcZtuH3hYlcX5YqOuE-7h3tOSbRCGadzVWXu9zgE1h5kQPESSjIFyRTxdysT1Ni9YXtpUe90-V38b4n9p_92j7b_H3LhiUv95PIF3ot9xzvQFGhi6rymlnRTM5Yif70OdbwBltxfVYSgIMkEO_HIMyah67hdPpr5101G5iYIvdX_-Pb8zC_VLHuR7rmfxa7Uo29LVfE42WMc_iRlrA9oZx09SAZeVkubLwjVKlUEN1kcm2uvwMgV6gIG7uoCohfM0x-oqii8tD306U2sDdsE5o5Cpn-Oy7TE1uCRMBK8mgJIrmnWkdIAZrrz3qPhpB_pGE3AufCD_pP85h-z8YRXbqrOFx7e6q5NaoEHMbL2ef2LKKX1DMUM9C5UKkSA5sXjd30DgOBxTie-YP9KJ9UiiFZcXXzeNxS3lBlGf8FK3E1E-yvnfGaulyRw8v2QTLFj9s9tNk52r1nheNw13Ib-QyaHZtpan4ZKtsraD88lMtyKCzSOK9MmsehgtVXK02NkMWxPOFNAFvuy7bsj4DndbxXna6zdpL5PuXKmLQjehZbC7oXgCDeqgHk7uMuPMenI7txmLnFrpA-Nns0fFQlX1xGpqYhkcAZI8hzzGfEE_uvF0eJPTRG8ROeWy6n--ATS9cEMpCfgag-fzOdcRKHrJ4TDG1FRMQDgewnQjZFtXjG7eZJkuicf14lTw1YgVZ7xQQQ57HCuofEoB6IXpX9WjmZXv36af9fjAdTQs3YoZcBie2aZYEptuCdkzCM2NgkcDyuYXEGM_kZ_DEMd3AykQc9eFKr95BovaLuLj94j8M5SplC8mqEHp-lZ8tpfwVVKlohqIHfFaiEcMZ-BU8HQeGP08_BhwrCNL9i0yBYzrALUB5UTFbmjYKGK37H1sSdxAB6uLonUwSpM65wk5uWWHOOdYVxLhN0SzkHbn3CPrxPqQZCGMsKbs2q_wm_42vBPhHwBMu_wu_KQIJoTJpDFFedjrsU9cu0R4Yt2650OZ_bI4v59KfydazaWnqGQ0jqWEdf2_jd9xCdheV4cHbCBD72FSfbdD-iJ3EbQ0cXFcbI_WiUCZjZpTk3w2YU3f8yeL-2JSyrPCqc6aWkhz4rzP1SAc31mXYkRgiz2QblzRtkNhU8wzeBjSsKGvjTD-qvq3XJK1P-yO2oJc7iw-ywHG-4Ms-HKC0TiHCKY1AnJ41D8Idw0Y37Roq4WHMtu-Wy07blTIbMPOAkWBwaPHcITSCpOspcdJZXaD4qKnxnn53d8k172kAvKGunKxmsqHteG3tdtjLSQnG1k5hfmkhq0CU6PBUyAl_2p8PBNKmhsLL7vY7BrhELHq35wK63aG7c7eTlX0yz_X6dREiPLr90Nk0lfZPXG-MKo1Gy08l0LDQLlygnruZTUHt4WJQLNETquld2XVdpARWRH5FWLXrYD6xlVFzH6PyUITBMmtg-p50cvwWaO8gjuM2Qfqe6kN3rtNQBw8kkfOrPZUEHWTvJYD8Rp3zZM7yLvVTNAY2_zwj_dM9_JbrTknjBLzQLMLiWcjsS8hPKEFbgs9ek9S5C9NP7OtkBHhRRCo-IRb59-aFk0-2qobQo3u0-YWY-RFWt8nHC673urP9886Yk8PykOmadBP_HF3Mfx0kbQsjGRgUQrljUK_u4gva3FH1BkDajG0ZYaKakoTUQV3QG22Acck0fZj4eCRnXsxw-Mi60QI17hAwCqOifsAh1_jRRoaNphs7IqsJCT885faVA3NoDhqOFtvusBcJaft6zmAWZgT7EiJ_FAJfQ2rnoX0z9JT9YY3vLHdmMM3ZUKY8A11ZzHAkS7KCUV-9BVHKQ2jVWmdj4mI885C493_peU9gO_Pm2LhgrfWWCd9E1h2Fm8iqKfT684QKjf6zIQzN6N9_TGjuktMoYwZkSQdrnDTlHrl0VRo9tlnVss3gBerV9uLqPJMY0UaYf--3k92hUCC415fSmdvsLlqv3aT_KNXjlqBHMXi0h9w9tm40orkdRLnlO5lq4_NcTbAHF2yibSsOob42TwwilT4wiRaSqWwrrSwGvdPUbYnrMFyKCDEbr94qZpmvk-zT7nYA79Y5VrqoO_GS3e_MWnv3MOowGu1wJ6LIxmfeaw6o4NHo1qb3bGkP1Nfd5MpUpx7
+      AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY: ${{ secrets.AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY_V2 }}
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_DEBUG: '1'
       CARGO_PROFILE_RELEASE_LTO: 'thin'
@@ -1386,6 +1383,8 @@ jobs:
         run: cargo nextest run --workspace --exclude affine_server_native --features use-as-lib --no-fail-fast
 
       - name: Run server-native Rust tests with PostgreSQL and Redis
+        env:
+          AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY: ${{ secrets.AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY_V2 }}
         run: cargo nextest run -p affine_server_native --no-fail-fast --test-threads=1
 
       - name: Run native storage cleanup integration tests
@@ -1394,6 +1393,7 @@ jobs:
       - name: Run entitlement invalidation and receipt fencing integration tests
         env:
           AFFINE_W0A_REQUIRE_SERVICES: '1'
+          AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY: ${{ secrets.AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY_V2 }}
         run: >-
           cargo test -p affine_server_native --
           runtime::backend_runtime::invalidation::tests

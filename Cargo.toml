@@ -57,6 +57,10 @@ resolver = "3"
   matroska = "0.30"
   memory-indexer = "0.4.1"
   mimalloc = "0.1"
+  ml-dsa = { version = "=0.1.2", default-features = false, features = [
+    "alloc",
+    "zeroize",
+  ] }
   mp4parse = "0.17"
   napi = { version = "3.7.0", features = [
     "async",

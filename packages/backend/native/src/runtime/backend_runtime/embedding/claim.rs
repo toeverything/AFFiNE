@@ -25,6 +25,12 @@ pub(super) async fn claim_projection(pool: &PgPool, owner: &str) -> RuntimeResul
         AND state.active_index_id=projection.index_id
       JOIN embedding_indexes index_fact ON index_fact.id=projection.index_id AND index_fact.health_status='ready'
       WHERE state.runtime_state='active' AND source.deleted_at IS NULL
+      AND NOT (
+        source.source_kind='document' AND EXISTS(
+          SELECT 1 FROM ai_workspace_ignored_docs ignored
+          WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
+        )
+      )
       AND projection.status IN ('pending','retry_wait','running') AND(
         projection.status='pending'
         OR projection.status='retry_wait' AND projection.next_attempt_at<=statement_timestamp()
@@ -46,7 +52,8 @@ pub(super) async fn claim_projection(pool: &PgPool, owner: &str) -> RuntimeResul
       source.source_kind,source.source_key,source.content_revision,source.descriptor_revision,source.recipe_revision,
       source.storage_scope,source.storage_key,source.file_name,source.mime_type,
       source.document_projection::text AS document_projection,
-      claimed.lease_token,claimed.lease_until,index_fact.fingerprint AS index_fingerprint
+      claimed.lease_token,claimed.lease_until,index_fact.fingerprint AS index_fingerprint,
+      index_fact.provider AS index_provider,index_fact.model_id AS index_model_id
     FROM claimed JOIN embedding_sources source ON source.id=claimed.source_id
     JOIN embedding_workspace_states state ON state.workspace_id=source.workspace_id
     JOIN embedding_indexes index_fact ON index_fact.id=claimed.index_id"#,

@@ -86,8 +86,17 @@ pub(super) async fn sync_workspace(
     if let Some(active_index) = active_index {
       sqlx::query(
         r#"
-        INSERT INTO embedding_projections (source_id, index_id, status, priority)
-        SELECT id, $2, 'pending', CASE source_kind WHEN 'artifact' THEN 200 ELSE 100 END
+        INSERT INTO embedding_projections (source_id, index_id, status, priority, last_error_code)
+        SELECT id, $2,
+          CASE
+            WHEN source_kind = 'document' AND document_projection->>'skipReason' IS NOT NULL THEN 'failed'
+            ELSE 'pending'
+          END,
+          CASE source_kind WHEN 'artifact' THEN 200 ELSE 100 END,
+          CASE
+            WHEN source_kind = 'document' THEN document_projection->>'skipReason'
+            ELSE NULL
+          END
         FROM embedding_sources
         WHERE workspace_id = $1 AND deleted_at IS NULL
         ON CONFLICT (source_id, index_id) DO NOTHING

@@ -14,13 +14,17 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
-use super::{BackendRuntime, RuntimeError, RuntimeResult, to_napi_error};
+use super::{
+  BackendRuntime, RuntimeError, RuntimeResult,
+  entitlement::{ByokEntitlementLookup, load_byok_entitlement},
+  to_napi_error,
+};
 use crate::{
   llm::{
-    CopilotExecuteInput, CopilotRouteCheckInput,
+    CopilotAccessProjection, CopilotExecuteInput, CopilotRouteCheckInput,
     route::{self, AuthorizedRouteTargets, ResolvedManagedTarget},
   },
-  runtime::BackendRuntimeConfig,
+  runtime::{BackendRuntimeConfig, Deployment},
 };
 
 pub(super) type ManagedTokenProviderCache = RwLock<HashMap<String, Arc<OnceCell<Arc<dyn TokenProvider>>>>>;
@@ -39,6 +43,52 @@ pub(super) struct EmbeddingTarget {
   pub(super) provider: String,
   pub(super) model_id: String,
   pub(super) endpoint_fingerprint: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum EmbeddingProviderError {
+  InvalidInput(String),
+  Unauthorized(String),
+  RateLimited(String),
+  Unavailable(String),
+}
+
+impl EmbeddingProviderError {
+  pub(super) fn code(&self) -> &'static str {
+    match self {
+      Self::InvalidInput(_) => "provider_invalid_input",
+      Self::Unauthorized(_) => "provider_unauthorized",
+      Self::RateLimited(_) => "provider_rate_limited",
+      Self::Unavailable(_) => "provider_unavailable",
+    }
+  }
+
+  pub(super) fn detail(&self) -> Option<String> {
+    let raw = match self {
+      Self::InvalidInput(message)
+      | Self::Unauthorized(message)
+      | Self::RateLimited(message)
+      | Self::Unavailable(message) => message.trim(),
+    };
+    if raw.is_empty() {
+      return None;
+    }
+    const MAX_DETAIL_CHARS: usize = 512;
+    let mut detail = String::new();
+    for ch in raw.chars().take(MAX_DETAIL_CHARS) {
+      detail.push(ch);
+    }
+    Some(detail)
+  }
+
+  pub(super) fn into_runtime_error(self) -> RuntimeError {
+    match self {
+      Self::InvalidInput(message) => RuntimeError::invalid_input(message),
+      Self::Unauthorized(message) | Self::RateLimited(message) | Self::Unavailable(message) => {
+        RuntimeError::invalid_state(message)
+      }
+    }
+  }
 }
 
 #[derive(Clone)]
@@ -75,12 +125,14 @@ impl BackgroundEmbeddingProvider {
       return Err(RuntimeError::invalid_state("copilot_disabled"));
     }
     let slot = route::slot("index.embedding").expect("embedding route slot must exist");
-    let access = crate::llm::CopilotAccessProjection {
+    let raw_access = CopilotAccessProjection {
       route_allowed: true,
       managed_tier: route::CopilotManagedTier::Standard,
       server_byok: true,
       local_byok: false,
     };
+    let access =
+      verify_copilot_access_projection(&self.pool, config.deployment, Some(workspace_id), None, &raw_access).await?;
     let profiles = context::load_profiles(
       &self.pool,
       &config,
@@ -92,12 +144,16 @@ impl BackgroundEmbeddingProvider {
       },
     )
     .await?;
-    let managed_target = context::load_managed_target(&config.copilot, &slot, None, access.managed_tier, None)?;
+    let managed_target = if config.deployment == Deployment::SelfHosted {
+      None
+    } else {
+      context::load_managed_target(&config.copilot, &slot, None, access.managed_tier, None)?
+    };
     let targets = match route::decide(route::RoutePolicyInput {
       slot: &slot,
       deployment: config.deployment,
       byok_enabled: config.copilot.byok.enabled,
-      access_available: true,
+      access_available: access.route_allowed,
       profiles: &profiles,
       managed_target: managed_target.as_ref(),
       target_override: None,
@@ -129,13 +185,21 @@ impl BackgroundEmbeddingProvider {
     expected_fingerprint: &str,
     inputs: Vec<String>,
     task_type: &str,
-  ) -> RuntimeResult<Vec<Vec<f32>>> {
-    let authorized = self.route(workspace_id).await?;
-    let target = target_from_route(&authorized)?;
+  ) -> Result<Vec<Vec<f32>>, EmbeddingProviderError> {
+    let authorized = self
+      .route(workspace_id)
+      .await
+      .map_err(|error| EmbeddingProviderError::Unavailable(error.to_string()))?;
+    let target =
+      target_from_route(&authorized).map_err(|error| EmbeddingProviderError::Unavailable(error.to_string()))?;
     if target.fingerprint != expected_fingerprint {
-      return Err(RuntimeError::invalid_state("embedding_space_changed"));
+      return Err(EmbeddingProviderError::Unavailable(
+        "embedding_space_changed".to_string(),
+      ));
     }
-    let managed_credential = resolve_managed_credential(&authorized.targets, &self.managed_token_providers).await?;
+    let managed_credential = resolve_managed_credential(&authorized.targets, &self.managed_token_providers)
+      .await
+      .map_err(|error| EmbeddingProviderError::Unavailable(error.to_string()))?;
     let request = llm_adapter::router::ExecutableRequest::Embedding(llm_adapter::core::EmbeddingRequest {
       model: target.model_id,
       inputs,
@@ -150,7 +214,7 @@ impl BackgroundEmbeddingProvider {
       dispatch::execute_embeddings(config, slot, request, profiles, targets, managed_credential)
     })
     .await
-    .map_err(|error| RuntimeError::invalid_state(format!("embedding execution task failed: {error}")))?
+    .map_err(|error| EmbeddingProviderError::Unavailable(format!("embedding execution task failed: {error}")))?
   }
 }
 
@@ -294,27 +358,45 @@ impl BackendRuntime {
     if !config.copilot.enabled {
       return Err(RuntimeError::invalid_state("copilot_disabled"));
     }
+    let pool = self.pool().await?;
+    let verified_access = verify_copilot_access_projection(
+      &pool,
+      config.deployment,
+      input.workspace_id.as_deref(),
+      input.user_id.as_deref(),
+      &input.access,
+    )
+    .await?;
     let profiles = context::load_profiles(
-      &self.pool().await?,
+      &pool,
       &config,
       context::ProfileLoadInput {
         workspace_id: input.workspace_id.as_deref(),
         user_id: input.user_id.as_deref(),
         local_lease_id: input.local_lease_id.as_deref(),
-        access: &input.access,
+        access: &verified_access,
       },
     )
     .await?;
     if input.managed_target_id.is_some() && input.target_override.is_some() {
       return Err(RuntimeError::invalid_input("multiple_target_selections"));
     }
-    let managed_target = context::load_managed_target(
-      &config.copilot,
-      &slot,
-      input.built_in_route_id.as_deref(),
-      input.access.managed_tier,
-      input.managed_target_id.as_deref(),
-    )?;
+    let managed_target = if config.deployment == Deployment::SelfHosted {
+      if input.managed_target_id.is_some() {
+        return Err(RuntimeError::invalid_input(reason_name(
+          route::RouteDecisionReason::ExplicitTargetUnavailable,
+        )));
+      }
+      None
+    } else {
+      context::load_managed_target(
+        &config.copilot,
+        &slot,
+        input.built_in_route_id.as_deref(),
+        verified_access.managed_tier,
+        input.managed_target_id.as_deref(),
+      )?
+    };
     let target_override = input.target_override.map(|target| route::TargetOverride {
       profile_id: target.profile_id,
       model_id: target.model_id,
@@ -323,8 +405,9 @@ impl BackendRuntime {
       slot: &slot,
       deployment: config.deployment,
       byok_enabled: config.copilot.byok.enabled,
-      access_available: input.access.route_allowed
-        || route::quota_policy(&slot, input.built_in_route_id.as_deref()) != route::QuotaPolicy::Metered,
+      access_available: verified_access.route_allowed
+        || (config.deployment == Deployment::Cloud
+          && route::quota_policy(&slot, input.built_in_route_id.as_deref()) != route::QuotaPolicy::Metered),
       profiles: &profiles,
       managed_target: managed_target.as_ref(),
       target_override: target_override.as_ref(),
@@ -398,4 +481,31 @@ fn reason_name(reason: route::RouteDecisionReason) -> &'static str {
     route::RouteDecisionReason::NoCompatibleTarget => "no_compatible_target",
     route::RouteDecisionReason::ManagedPresetUnavailable => "managed_preset_unavailable",
   }
+}
+
+async fn verify_copilot_access_projection(
+  pool: &sqlx::PgPool,
+  deployment: Deployment,
+  workspace_id: Option<&str>,
+  user_id: Option<&str>,
+  claimed: &CopilotAccessProjection,
+) -> RuntimeResult<CopilotAccessProjection> {
+  if deployment == Deployment::Cloud {
+    return Ok(claimed.clone());
+  }
+
+  let mut access = CopilotAccessProjection {
+    route_allowed: false,
+    managed_tier: route::CopilotManagedTier::Standard,
+    server_byok: false,
+    local_byok: false,
+  };
+  if let Some(workspace_id) = workspace_id.map(str::trim).filter(|id| !id.is_empty())
+    && let ByokEntitlementLookup::Found(entitlement) =
+      load_byok_entitlement(pool, deployment, workspace_id, user_id).await?
+  {
+    access.server_byok = claimed.server_byok && entitlement.server;
+    access.local_byok = claimed.local_byok && entitlement.local;
+  }
+  Ok(access)
 }

@@ -3,9 +3,10 @@ use uuid::Uuid;
 
 use super::{
   super::{BackendRuntime, RuntimeError, RuntimeResult, permission::PermissionAuthorizer},
-  StorageOperation, invalidate_storage_usage, lock_subject,
+  StorageOperation, chargeable_invitation_statuses, invalidate_storage_usage, lock_subject,
   promotion::{final_storage_locator, promote_storage_object, temporary_storage_locator},
   storage::storage_resource,
+  storage_usage,
 };
 use crate::runtime::types::RuntimeStorageReservationMutation;
 
@@ -67,27 +68,63 @@ pub(in crate::runtime::backend_runtime) async fn finalize_reservation(
     if !authorization.allows_upload(resource) {
       return Err(RuntimeError::invalid_input("workspace_upload_forbidden"));
     }
+    let effective_grant = crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone());
+    let actual_size = metadata.0.content_length;
+    let Ok(actual_size_i32) = i32::try_from(actual_size) else {
+      return Ok((false, subject.owner_id, metadata.1));
+    };
+    let chargeable_statuses = chargeable_invitation_statuses();
+    let charged_seats: i64 = sqlx::query_scalar(
+      r#"SELECT
+        (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
+        + (SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1
+          AND status::text = ANY($2))"#,
+    )
+    .bind(&input.workspace_id)
+    .bind(chargeable_statuses.as_slice())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| RuntimeError::database("load storage finalization seat usage", error))?;
+    let used = storage_usage(&mut tx, &input.workspace_id, &subject, deployment, now).await?;
+    if effective_grant.limits.seat_limit <= 0
+      || effective_grant.limits.storage_quota <= 0
+      || effective_grant.limits.blob_limit <= 0
+      || actual_size < 0
+      || actual_size > effective_grant.limits.blob_limit
+      || charged_seats > i64::from(effective_grant.limits.seat_limit)
+      || used > effective_grant.limits.storage_quota
+    {
+      tx.commit()
+        .await
+        .map_err(|error| RuntimeError::database("commit storage finalization quota check", error))?;
+      return Ok((false, subject.owner_id, metadata.1));
+    }
     let result = if input.kind == "blob" {
       sqlx::query(
-        "UPDATE blobs SET status='completed'::\"BlobStatus\",reservation_expires_at=NULL WHERE workspace_id=$1 AND \
-         key=$2 AND reservation_id=$3 AND status='pending' AND deleted_at IS NULL AND reservation_expires_at>$4",
+        "UPDATE blobs SET \
+         status='completed'::\"BlobStatus\",reservation_id=gen_random_uuid(),reservation_expires_at=NULL WHERE \
+         workspace_id=$1 AND key=$2 AND reservation_id=$3 AND status='pending' AND deleted_at IS NULL AND size=$4 AND \
+         reservation_expires_at>$5",
       )
       .bind(&input.workspace_id)
       .bind(&input.key)
       .bind(reservation_id)
+      .bind(actual_size_i32)
       .bind(now)
       .execute(&mut *tx)
       .await
     } else {
       sqlx::query(
-        "UPDATE comment_attachments SET status='completed'::\"BlobStatus\",reservation_expires_at=NULL WHERE \
+        "UPDATE comment_attachments SET \
+         status='completed'::\"BlobStatus\",reservation_id=gen_random_uuid(),reservation_expires_at=NULL WHERE \
          workspace_id=$1 AND doc_id=$2 AND key=$3 AND reservation_id=$4 AND status='pending' AND deleted_at IS NULL \
-         AND reservation_expires_at>$5",
+         AND size=$5 AND reservation_expires_at>$6",
       )
       .bind(&input.workspace_id)
       .bind(input.doc_id.as_deref())
       .bind(&input.key)
       .bind(reservation_id)
+      .bind(actual_size_i32)
       .bind(now)
       .execute(&mut *tx)
       .await

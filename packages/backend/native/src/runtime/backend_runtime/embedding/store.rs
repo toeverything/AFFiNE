@@ -10,14 +10,28 @@ use super::{
 pub(super) async fn queue_counts(pool: &PgPool) -> RuntimeResult<EmbeddingQueueCounts> {
   sqlx::query_as(
     r#"SELECT
-      count(*) FILTER (WHERE status='pending')::bigint AS pending,
-      count(*) FILTER (WHERE status='running')::bigint AS running,
-      count(*) FILTER (WHERE status='retry_wait')::bigint AS retry_wait,
-      count(*) FILTER (WHERE status='ready')::bigint AS ready,
-      count(*) FILTER (WHERE status='failed')::bigint AS failed,
-      count(*) FILTER (WHERE status='running' AND lease_until<=clock_timestamp())::bigint AS expired_leases,
-      coalesce(extract(epoch FROM clock_timestamp()-min(updated_at) FILTER(
-        WHERE status IN('pending','retry_wait','running'))),0)::bigint AS oldest_pending_seconds,
+      count(*) FILTER (
+        WHERE projection.status='pending' AND source.deleted_at IS NULL AND NOT (
+          source.source_kind='document' AND EXISTS(
+            SELECT 1 FROM ai_workspace_ignored_docs ignored
+            WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
+          )))::bigint AS pending,
+      count(*) FILTER (WHERE projection.status='running')::bigint AS running,
+      count(*) FILTER (
+        WHERE projection.status='retry_wait' AND source.deleted_at IS NULL AND NOT (
+          source.source_kind='document' AND EXISTS(
+            SELECT 1 FROM ai_workspace_ignored_docs ignored
+            WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
+          )))::bigint AS retry_wait,
+      count(*) FILTER (WHERE projection.status='ready' AND source.deleted_at IS NULL)::bigint AS ready,
+      count(*) FILTER (WHERE projection.status='failed' AND source.deleted_at IS NULL)::bigint AS failed,
+      count(*) FILTER (WHERE projection.status='running' AND projection.lease_until<=clock_timestamp())::bigint AS expired_leases,
+      coalesce(extract(epoch FROM clock_timestamp()-min(projection.updated_at) FILTER(
+        WHERE projection.status IN('pending','retry_wait','running') AND source.deleted_at IS NULL AND NOT (
+          source.source_kind='document' AND EXISTS(
+            SELECT 1 FROM ai_workspace_ignored_docs ignored
+            WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
+          )))),0)::bigint AS oldest_pending_seconds,
       (SELECT count(*)::bigint FROM embedding_chunks chunk
         JOIN embedding_workspace_states state ON state.workspace_id=chunk.workspace_id
           AND state.active_index_id=chunk.index_id AND state.runtime_state='active'
@@ -32,11 +46,43 @@ pub(super) async fn queue_counts(pool: &PgPool) -> RuntimeResult<EmbeddingQueueC
       (SELECT count(*)::bigint FROM embedding_indexes WHERE health_status='retry_wait') AS retrying_indexes,
       (SELECT coalesce(max(extract(epoch FROM next_probe_at-clock_timestamp())),0)::bigint
         FROM embedding_indexes WHERE health_status='retry_wait') AS max_index_retry_seconds
-    FROM embedding_projections"#,
+    FROM embedding_projections projection
+    JOIN embedding_sources source ON source.id=projection.source_id"#,
   )
   .fetch_one(pool)
   .await
   .map_err(|error| RuntimeError::database("load embedding queue counts failed", error))
+}
+
+pub(super) async fn workspace_progress(pool: &PgPool, workspace_id: &str) -> RuntimeResult<(i64, i64)> {
+  sqlx::query_as(
+    r#"SELECT
+      count(*)::bigint AS total,
+      count(*) FILTER (WHERE projection.status='ready')::bigint AS embedded
+    FROM embedding_sources source
+    JOIN embedding_workspace_states state ON state.workspace_id=source.workspace_id
+    LEFT JOIN embedding_projections projection
+      ON projection.source_id=source.id AND projection.index_id=state.active_index_id
+    WHERE source.workspace_id=$1
+      AND source.deleted_at IS NULL
+      AND state.runtime_state='active'
+      AND state.active_index_id IS NOT NULL
+      AND (
+        source.source_kind<>'document'
+        OR (
+          source.document_projection->>'skipReason' IS NULL
+          AND NOT EXISTS(
+            SELECT 1 FROM ai_workspace_ignored_docs ignored
+            WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
+          )
+        )
+      )
+      AND (projection.status IS NULL OR projection.status<>'failed')"#,
+  )
+  .bind(workspace_id)
+  .fetch_one(pool)
+  .await
+  .map_err(|error| RuntimeError::database("load embedding workspace progress failed", error))
 }
 
 pub(super) async fn complete_index_probe(pool: &PgPool, claim: &IndexProbeClaim) -> RuntimeResult<()> {
@@ -219,33 +265,41 @@ pub(super) async fn fail_projection(
       .begin()
       .await
       .map_err(|error| RuntimeError::database("begin embedding index failure transaction failed", error))?;
-    let released = sqlx::query(
-      r#"UPDATE embedding_projections SET status='pending',lease_owner=NULL,lease_until=NULL,
-      last_error_code=$4,last_error_detail=$5,updated_at=now()
-      WHERE source_id=$1 AND index_id=$2 AND lease_token=$3 AND status='running'"#,
+    let count_attempt = failure.code == "provider_unavailable";
+    let updated: Option<String> = sqlx::query_scalar(
+      r#"UPDATE embedding_projections SET
+        status=CASE WHEN $4 AND attempt_count+1>=10 THEN 'failed' ELSE 'pending' END,
+        attempt_count=CASE WHEN $4 THEN attempt_count+1 ELSE attempt_count END,
+        next_attempt_at=NULL,
+        lease_owner=NULL,lease_until=NULL,
+        last_error_code=$5,last_error_detail=$6,updated_at=now()
+      WHERE source_id=$1 AND index_id=$2 AND lease_token=$3 AND status='running'
+      RETURNING status"#,
     )
     .bind(claim.source_id)
     .bind(claim.index_id)
     .bind(claim.lease_token)
+    .bind(count_attempt)
     .bind(failure.code)
     .bind(failure.detail)
-    .execute(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await
-    .map_err(|error| RuntimeError::database("release embedding projection after index failure failed", error))?
-    .rows_affected();
-    if released == 0 {
+    .map_err(|error| RuntimeError::database("release embedding projection after index failure failed", error))?;
+    let Some(next_status) = updated else {
       return Ok(());
+    };
+    if next_status != "failed" {
+      sqlx::query(
+        r#"UPDATE embedding_indexes SET health_status='retry_wait',failure_count=failure_count+1,
+        next_probe_at=clock_timestamp()+least(interval '6 hours',interval '5 seconds'*
+          power(2,least(failure_count,12))),last_error_code=$2,updated_at=now() WHERE id=$1"#,
+      )
+      .bind(claim.index_id)
+      .bind(failure.code)
+      .execute(&mut *transaction)
+      .await
+      .map_err(|error| RuntimeError::database("update embedding index retry gate failed", error))?;
     }
-    sqlx::query(
-      r#"UPDATE embedding_indexes SET health_status='retry_wait',failure_count=failure_count+1,
-      next_probe_at=clock_timestamp()+least(interval '6 hours',interval '5 seconds'*
-        power(2,least(failure_count,12))),last_error_code=$2,updated_at=now() WHERE id=$1"#,
-    )
-    .bind(claim.index_id)
-    .bind(failure.code)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| RuntimeError::database("update embedding index retry gate failed", error))?;
     transaction
       .commit()
       .await

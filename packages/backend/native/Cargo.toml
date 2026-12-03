@@ -40,6 +40,7 @@ llm_adapter = { workspace = true, features = ["schema", "ureq-client"] }
 llm_runtime = { workspace = true, features = ["schema", "ureq-client"] }
 matroska = { workspace = true }
 memory-indexer = { workspace = true }
+ml-dsa = { workspace = true }
 mp4parse = { workspace = true }
 napi = { workspace = true, features = ["async", "serde-json"] }
 napi-derive = { workspace = true }
@@ -105,4 +106,10 @@ tempfile = "3.27.0"
 tokio    = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
+base64     = { workspace = true }
+ml-dsa     = { workspace = true }
 napi-build = { workspace = true }
+p256       = { workspace = true }
+serde      = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2       = { workspace = true }

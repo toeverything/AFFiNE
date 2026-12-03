@@ -101,6 +101,7 @@ impl BackendRuntime {
     .map_err(|error| RuntimeError::database("check strict review seat collision", error))?;
     let now = load_decision_time(&mut tx, "load strict review seat decision clock").await?;
     let subject = resolve_quota_charge(&mut tx, deployment, &input.workspace_id, owner_id, now).await?;
+    let effective_grant = crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone());
     let charged: i64 = sqlx::query_scalar(
       r#"SELECT
         (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
@@ -120,7 +121,7 @@ impl BackendRuntime {
         authority_allowed: true,
       },
       SeatReviewFacts {
-        grant: subject.grant.clone(),
+        grant: effective_grant,
         usage: QuotaUsage {
           storage_bytes: 0,
           charged_seats: charged,
@@ -230,6 +231,7 @@ impl BackendRuntime {
     let status: String = sqlx::Row::get(&invitation, "status");
     let now = load_decision_time(&mut tx, "load strict seat activation decision clock").await?;
     let subject = resolve_quota_charge(&mut tx, deployment, &input.workspace_id, owner_id, now).await?;
+    let effective_grant = crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone());
     let chargeable_statuses = chargeable_invitation_statuses();
     let charged: i64 = sqlx::query_scalar(
       r#"SELECT
@@ -265,7 +267,7 @@ impl BackendRuntime {
         actor_is_target: input.actor_user_id == input.target_user_id,
       },
       SeatActivationFacts {
-        grant: subject.grant.clone(),
+        grant: effective_grant,
         usage: QuotaUsage {
           storage_bytes: 0,
           charged_seats: charged,
@@ -406,6 +408,8 @@ impl BackendRuntime {
       .allowed;
     let now = load_decision_time(&mut tx, "load strict seat decision clock").await?;
     let subject = resolve_quota_charge(&mut tx, deployment, &input.workspace_id, owner_id, now).await?;
+    let effective_grant = crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone());
+    let effective_seat_limit = effective_grant.limits.seat_limit;
     let chargeable_statuses = chargeable_invitation_statuses();
     let current: i64 = sqlx::query_scalar(
       r#"SELECT
@@ -448,7 +452,7 @@ impl BackendRuntime {
         authority_allowed: manage_allowed,
       },
       SeatReviewFacts {
-        grant: subject.grant.clone(),
+        grant: effective_grant,
         usage: QuotaUsage {
           storage_bytes: 0,
           charged_seats: current,
@@ -468,7 +472,7 @@ impl BackendRuntime {
         return Ok(RuntimeSeatReservationDecision {
           allowed: false,
           reason: Some("seat_limit".to_string()),
-          limit: subject.grant.limits.seat_limit,
+          limit: effective_seat_limit,
           current: i32::try_from(current).unwrap_or(i32::MAX),
           reservations: Vec::new(),
         });
@@ -513,7 +517,7 @@ impl BackendRuntime {
     Ok(RuntimeSeatReservationDecision {
       allowed: true,
       reason: None,
-      limit: subject.grant.limits.seat_limit,
+      limit: effective_seat_limit,
       current: i32::try_from(current).unwrap_or(i32::MAX),
       reservations,
     })

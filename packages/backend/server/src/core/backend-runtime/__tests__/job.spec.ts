@@ -572,3 +572,60 @@ test('backend-runtime jobs ingest documents and clean runtime state', async t =>
     await db.$executeRaw`DELETE FROM workspaces WHERE id=${workspaceId}`;
   }
 });
+
+test('embedding document sync skips ignored documents until unignored', async t => {
+  const { module } = t.context;
+  const runtime = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const db = module.get(PrismaClient);
+  const workspaceId = `embedding-ignored-${randomUUID()}`;
+  const body = await t.context.getCurrentWorkspaceDocV1('workspace-1', 'doc-1');
+  await runtime.start();
+  try {
+    await runtime.runMigrations();
+    await runtime.activateWorkspaceLifecycleV1();
+    await db.$executeRaw`INSERT INTO workspaces(id,enable_doc_embedding) VALUES(${workspaceId},true)`;
+    await db.$executeRaw`INSERT INTO storage_reconciliation_checkpoints(kind,scope,status)
+      VALUES('workspace_doc_lifecycle',${workspaceId},'completed')`;
+    await db.$executeRaw`INSERT INTO snapshots(workspace_id,guid,blob,updated_at)
+      VALUES(${workspaceId},'doc-included',${body.bin},to_timestamp(1)),
+            (${workspaceId},'doc-ignored',${body.bin},to_timestamp(1))`;
+    await db.$executeRaw`INSERT INTO ai_workspace_ignored_docs(workspace_id,doc_id)
+      VALUES(${workspaceId},'doc-ignored')`;
+
+    const { runner } = createDocRunner(module, runtime);
+    t.deepEqual(await runner.syncEmbeddingDocuments(), {
+      scannedDocuments: 1,
+      syncedDocuments: 1,
+    });
+    const before = await db.$queryRaw<{ source_key: string }[]>`
+      SELECT source_key FROM embedding_sources
+      WHERE workspace_id=${workspaceId} ORDER BY source_key`;
+    t.deepEqual(
+      before.map(row => row.source_key),
+      ['doc-included']
+    );
+
+    await db.$executeRaw`DELETE FROM ai_workspace_ignored_docs
+      WHERE workspace_id=${workspaceId} AND doc_id='doc-ignored'`;
+    t.deepEqual(await runner.syncEmbeddingDocuments(), {
+      scannedDocuments: 1,
+      syncedDocuments: 1,
+    });
+    const after = await db.$queryRaw<{ source_key: string }[]>`
+      SELECT source_key FROM embedding_sources
+      WHERE workspace_id=${workspaceId} ORDER BY source_key`;
+    t.deepEqual(
+      after.map(row => row.source_key),
+      ['doc-ignored', 'doc-included']
+    );
+  } finally {
+    await runtime.stop();
+    await db.$executeRaw`DELETE FROM ai_workspace_ignored_docs WHERE workspace_id=${workspaceId}`;
+    await db.$executeRaw`DELETE FROM embedding_sources WHERE workspace_id=${workspaceId}`;
+    await db.$executeRaw`DELETE FROM embedding_workspace_states WHERE workspace_id=${workspaceId}`;
+    await db.$executeRaw`DELETE FROM snapshots WHERE workspace_id=${workspaceId}`;
+    await db.$executeRaw`DELETE FROM storage_reconciliation_checkpoints WHERE scope=${workspaceId}`;
+    await db.$executeRaw`DELETE FROM search_projection.workspace_states WHERE workspace_id=${workspaceId}`;
+    await db.$executeRaw`DELETE FROM workspaces WHERE id=${workspaceId}`;
+  }
+});

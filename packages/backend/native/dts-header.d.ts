@@ -4,3 +4,4 @@
 declare const _default: typeof import('./index')
 export default _default
 
+export const AFFINE_PRO_PUBLIC_KEY: string | undefined | null

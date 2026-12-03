@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use affine_core::access_control::{
-  AccessGrant, Deployment, EntitlementInput, EntitlementInputError, LicenseIssuance, LicenseIssuanceError,
-  LicenseIssuer, Limits, Plan, Rights, TargetType, ValidatedEntitlement, describe_plan, validate_entitlement_input,
+  AccessDiagnostic, AccessGrant, Deployment, EntitlementInput, EntitlementInputError, LicenseIssuance,
+  LicenseIssuanceError, LicenseIssuer, Limits, Plan, Rights, TargetType, ValidatedEntitlement, describe_plan,
+  validate_entitlement_input,
 };
 use chrono::{DateTime, Utc};
 use napi::{Error as NapiError, Result, Status, bindgen_prelude::Buffer};
@@ -132,6 +133,23 @@ pub fn resolve_entitlement_v1(input: ResolveEntitlementInput) -> Result<Resolved
   let ValidatedEntitlement::Catalog(access) = validated else {
     unreachable!();
   };
+  if deployment == Deployment::SelfHosted {
+    let grant = crate::license_v2::default_selfhost_access_grant();
+    if let Some(error) = grant.diagnostics.iter().find_map(|diag| match diag {
+      AccessDiagnostic::InvalidLicense(err) => Some(*err),
+      _ => None,
+    }) {
+      let v2_error = crate::license_v2::LicenseV2Error::from(error);
+      return Ok(invalid_license(v2_error.code(), &v2_error.to_string()));
+    }
+    return Ok(active_with_grant(
+      grant.plan,
+      grant.quantity,
+      grant.limits,
+      grant.rights,
+      None,
+    ));
+  }
   let grant: AccessGrant = access.into();
   Ok(active_with_grant(
     grant.plan,
@@ -257,10 +275,9 @@ fn active_with_grant(
 }
 
 fn invalid_license(code: &str, message: &str) -> ResolvedEntitlement {
-  let plan = Plan::SelfHostedFree;
-  let access = describe_plan(plan, None).expect("self-hosted free plan is valid");
+  let grant = crate::license_v2::default_selfhost_access_grant();
   ResolvedEntitlement {
-    plan: plan.as_str().to_string(),
+    plan: grant.plan.as_str().to_string(),
     valid: false,
     status: "needs_reupload".to_string(),
     quantity: None,
@@ -271,8 +288,8 @@ fn invalid_license(code: &str, message: &str) -> ResolvedEntitlement {
     issued_at: None,
     entity: None,
     issuer: None,
-    quota: quota(access.limits),
-    flags: flags(access.rights),
+    quota: quota(grant.limits),
+    flags: flags(grant.rights),
     error_code: Some(code.to_string()),
     error_message: Some(message.to_string()),
   }
@@ -446,14 +463,61 @@ pub(crate) mod tests {
   #[test]
   fn community_v2_entitlement_does_not_require_commercial_public_key() {
     let mut input = license_input(
-      crate::license_v2::DEFAULT_SELFHOST_LICENSE_BYTES.to_vec(),
+      crate::license_v2::default_selfhost_license_bytes().to_vec(),
       TEST_WORKSPACE_ID,
     );
     input.public_key = None;
     let resolved = resolve_entitlement_v1(input).unwrap();
-    assert!(resolved.valid);
-    assert_eq!(resolved.plan, "selfhost_free");
-    assert_eq!(resolved.quota.seat_limit, Some(10));
+    let catalog_default = resolve_entitlement_v1(ResolveEntitlementInput {
+      deployment_type: "selfhosted".to_string(),
+      target_type: "workspace".to_string(),
+      target_id: Some(TEST_WORKSPACE_ID.to_string()),
+      plan: None,
+      quantity: None,
+      signed_payload: None,
+      public_key: None,
+      now: "2026-05-14T00:00:00Z".to_string(),
+    })
+    .unwrap();
+
+    if crate::license_v2::community_default_public_key().is_some() {
+      assert!(resolved.valid);
+      assert_eq!(resolved.status, "active");
+      assert_eq!(resolved.plan, "selfhost_free");
+      assert_eq!(resolved.quota.seat_limit, Some(10));
+      assert_eq!(resolved.quota.storage_quota, 107_374_182_400);
+      assert_eq!(resolved.quota.copilot_action_limit, None);
+      assert_eq!(resolved.flags.get("copilotByok"), Some(&true));
+      assert_eq!(resolved.flags.get("commercial"), Some(&false));
+      assert_eq!(resolved.flags.get("unlimitedCopilot"), Some(&false));
+
+      assert!(catalog_default.valid);
+      assert_eq!(catalog_default.status, "active");
+      assert_eq!(catalog_default.quota.seat_limit, Some(10));
+      assert_eq!(catalog_default.quota.storage_quota, 107_374_182_400);
+      assert_eq!(catalog_default.quota.copilot_action_limit, None);
+      assert_eq!(catalog_default.flags.get("copilotByok"), Some(&true));
+    } else {
+      assert!(!resolved.valid);
+      assert_eq!(resolved.status, "needs_reupload");
+      assert_eq!(resolved.error_code.as_deref(), Some("public_key_missing"));
+      assert_eq!(resolved.quota.seat_limit, Some(0));
+      assert_eq!(resolved.quota.storage_quota, 0);
+      assert_eq!(resolved.quota.copilot_action_limit, Some(0));
+      assert_eq!(resolved.flags.get("copilotByok"), Some(&false));
+      assert_eq!(resolved.flags.get("commercial"), Some(&false));
+      assert_eq!(resolved.flags.get("unlimitedCopilot"), Some(&false));
+
+      assert!(!catalog_default.valid);
+      assert_eq!(catalog_default.status, "needs_reupload");
+      assert_eq!(catalog_default.error_code.as_deref(), Some("invalid_public_key"));
+      assert_eq!(catalog_default.quota.seat_limit, Some(0));
+      assert_eq!(catalog_default.quota.storage_quota, 0);
+      assert_eq!(catalog_default.quota.copilot_action_limit, Some(0));
+      assert_eq!(catalog_default.flags.get("copilotByok"), Some(&false));
+      assert_eq!(catalog_default.flags.get("commercial"), Some(&false));
+      assert_eq!(catalog_default.flags.get("unlimitedCopilot"), Some(&false));
+    }
   }
 
   #[test]
