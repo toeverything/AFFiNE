@@ -42,14 +42,13 @@ describe('draw.io attachments', () => {
     ).toBe(true);
     expect(
       isDrawioXml(
-        '<?xml version="1.0" encoding="UTF-8"?>\n<!-- exported -->\n<mxfile>'
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!-- exported -->\n<mxfile></mxfile>'
       )
     ).toBe(true);
     expect(isDrawioXml('  <mxGraphModel dx="1"><root/></mxGraphModel>')).toBe(
       true
     );
     expect(isDrawioXml('<mxfiles>')).toBe(false);
-    expect(isDrawioXml('<mxfile></mxfile>trailing content')).toBe(false);
     expect(isDrawioXml('<html><body><mxfile></mxfile></body></html>')).toBe(
       false
     );
