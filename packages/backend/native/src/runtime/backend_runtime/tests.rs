@@ -426,6 +426,102 @@ pub(super) async fn runtime_from_database_url() -> AnyResult<Option<BackendRunti
   }))
 }
 
+#[tokio::test]
+async fn byok_profile_keyring_writes_v2_and_reads_legacy_with_pem() -> AnyResult<()> {
+  use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+  use crate::llm::byok::server_aad;
+
+  let _guard = pg_test_lock().lock().await;
+  let Some(runtime) = runtime_from_database_url().await? else {
+    return Ok(());
+  };
+  let pool = runtime.pool().await?;
+  let provider = copilot::BackgroundEmbeddingProvider::new(
+    pool.clone(),
+    Arc::clone(&runtime.config),
+    Arc::clone(&runtime.managed_token_providers),
+  );
+  *runtime.embedding.lock().await = Some(embedding::EmbeddingService::new(
+    pool.clone(),
+    runtime.object_storage()?,
+    provider,
+  ));
+  let pem = crate::entitlement::tests::TEST_PRIVATE_KEY;
+  let directory = tempfile::tempdir()?;
+  let config_path = directory.path().join("config.json");
+  let configure = |keyring: Option<String>| -> AnyResult<()> {
+    let mut config = serde_json::json!({
+      "deployment": { "type": "cloud" },
+      "crypto": { "privateKey": pem },
+    });
+    if let Some(keyring) = keyring {
+      config["copilot"] = serde_json::json!({ "byok": { "keyring": keyring } });
+    }
+    std::fs::write(&config_path, config.to_string())?;
+    let file = ServerConfig::open(&config_path, None)?;
+    let config = BackendRuntimeConfig::from_server_config(None, &file)?;
+    ensure!(config.private_key.as_str() == pem);
+    *runtime.config.write().unwrap() = Arc::new(config);
+    Ok(())
+  };
+
+  let (actor_id, workspace_id) = insert_invite_quota_fixture(&runtime, "byok-keyring", false).await?;
+  let definition: crate::llm::ByokProfileDefinitionInput = serde_json::from_value(serde_json::json!({
+    "endpoint": { "kind": "provider_default" },
+    "models": [{
+      "modelId": "gpt-4o-mini", "enabled": true,
+      "capabilities": [{
+        "input": ["text"], "output": ["text"], "features": [], "attachmentKinds": [], "attachmentSources": [],
+      }],
+    }],
+  }))?;
+  let profile_input = |name: &str, credential: &str| CreateByokProfileInput {
+    workspace_id: workspace_id.clone(),
+    provider: "openai".into(),
+    name: name.into(),
+    description: None,
+    credential: credential.into(),
+    definition: definition.clone(),
+    enabled: true,
+    actor_user_id: actor_id.clone(),
+  };
+  configure(None)?;
+  let legacy = runtime
+    .create_byok_profile(profile_input("Legacy", "fixture-legacy"))
+    .await?;
+  configure(Some(format!(
+    "byokring:v2:active=k2;k2={}",
+    URL_SAFE_NO_PAD.encode([2_u8; 32])
+  )))?;
+  let active = runtime
+    .create_byok_profile(profile_input("Active", "fixture-active"))
+    .await?;
+  let key = runtime.config()?.byok_envelope_key()?;
+  for (profile, prefix, credential) in [
+    (legacy, "byok:v1:", b"fixture-legacy".as_slice()),
+    (active, "byok:v2:k2:", b"fixture-active".as_slice()),
+  ] {
+    let ciphertext: String = sqlx::query_scalar("SELECT encrypted_api_key FROM ai_workspace_byok_configs WHERE id=$1")
+      .bind(&profile.profile_id)
+      .fetch_one(&pool)
+      .await?;
+    ensure!(ciphertext.starts_with(prefix));
+    let aad = server_aad(&workspace_id, &profile.profile_id, "openai", "default");
+    ensure!(key.decrypt(&ciphertext, &aad)?.expose() == credential);
+  }
+
+  sqlx::query("DELETE FROM workspaces WHERE id=$1")
+    .bind(&workspace_id)
+    .execute(&pool)
+    .await?;
+  sqlx::query("DELETE FROM users WHERE id=$1")
+    .bind(&actor_id)
+    .execute(&pool)
+    .await?;
+  Ok(())
+}
+
 async fn insert_invite_quota_fixture(
   runtime: &BackendRuntime,
   suffix: &str,
@@ -2110,6 +2206,18 @@ async fn strict_comment_reservation_rejects_hijack_and_cleans_expired_generation
   probe.rollback().await.unwrap();
   hold.release().await.unwrap();
   assert!(finalize.await.unwrap());
+  let finalized_reservation_id: uuid::Uuid = sqlx::query_scalar(
+    "SELECT reservation_id FROM comment_attachments WHERE workspace_id=$1 AND doc_id=$2 AND key='promotion-key'",
+  )
+  .bind(workspace_id)
+  .bind(doc_id)
+  .fetch_one(&pool)
+  .await
+  .unwrap();
+  assert_ne!(
+    finalized_reservation_id,
+    uuid::Uuid::parse_str(&promotion_reservation).unwrap()
+  );
   assert!(!runtime.finalize_storage_reservation_v1(mutation()).await.unwrap());
   let final_locator = crate::runtime::object_storage::types::ObjectLocator::new(
     crate::runtime::object_storage::types::StorageScope::Blob,

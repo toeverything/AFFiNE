@@ -11,12 +11,14 @@ use llm_adapter::{
   router::{ExecutableRequest, ExecutableResponse},
   target::{BackendCredential, prepare_backend_target},
 };
-use llm_runtime::{CompiledPlan, CompiledRoute, RuntimeRouteEvent, RuntimeUsage, dispatch_compiled_plan};
+use llm_runtime::{
+  CompiledPlan, CompiledPlanError, CompiledRoute, RuntimeRouteEvent, RuntimeUsage, dispatch_compiled_plan,
+};
 use serde::Serialize;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{COPILOT_REQUEST_TIMEOUT, RuntimeError, RuntimeResult};
+use super::{COPILOT_REQUEST_TIMEOUT, EmbeddingProviderError, RuntimeError, RuntimeResult};
 use crate::{
   llm::{
     LlmImageRequestContract,
@@ -129,20 +131,58 @@ pub(super) fn execute_embeddings(
   profiles: Vec<AuthorizedProviderProfile>,
   targets: AuthorizedRouteTargets,
   managed_credential: Option<Zeroizing<String>>,
-) -> RuntimeResult<Vec<Vec<f32>>> {
-  let output = execute(config, slot, request, profiles, targets, managed_credential)?;
-  let response: llm_adapter::core::EmbeddingResponse = serde_json::from_value(output.result)
-    .map_err(|error| RuntimeError::json("decode embedding response failed", error))?;
+) -> Result<Vec<Vec<f32>>, EmbeddingProviderError> {
+  let execution =
+    compile_execution(&config, slot, request, &profiles, &targets, managed_credential.as_ref()).map_err(|error| {
+      match error {
+        RuntimeError::InvalidInput(message) => EmbeddingProviderError::InvalidInput(message),
+        other => EmbeddingProviderError::Unavailable(other.to_string()),
+      }
+    })?;
+  let response = dispatch_compiled_plan(&DefaultHttpClient::default(), &execution.plan, |_| {})
+    .map_err(classify_embedding_plan_error)?;
+  let ExecutableResponse::Embedding(response) = response else {
+    return Err(EmbeddingProviderError::Unavailable(
+      "unexpected non-embedding response".to_string(),
+    ));
+  };
   response
     .embeddings
     .into_iter()
     .map(|vector| {
       if vector.len() != 1024 || vector.iter().any(|value| !value.is_finite()) {
-        return Err(RuntimeError::invalid_state("invalid_embedding_vector"));
+        return Err(EmbeddingProviderError::Unavailable(
+          "invalid_embedding_vector".to_string(),
+        ));
       }
       Ok(vector.into_iter().map(|value| value as f32).collect())
     })
     .collect()
+}
+
+fn classify_embedding_plan_error(error: CompiledPlanError) -> EmbeddingProviderError {
+  match error {
+    CompiledPlanError::NoCandidates => EmbeddingProviderError::Unavailable(error.to_string()),
+    CompiledPlanError::Backend(backend) | CompiledPlanError::Dispatch { source: backend, .. } => {
+      classify_embedding_backend_error(backend)
+    }
+  }
+}
+
+fn classify_embedding_backend_error(error: BackendError) -> EmbeddingProviderError {
+  match error {
+    BackendError::InvalidRequest { .. } => EmbeddingProviderError::InvalidInput(error.to_string()),
+    BackendError::UpstreamStatus { status, .. } => {
+      let detail = format!("upstream returned status {status}");
+      match status {
+        400 | 413 | 422 => EmbeddingProviderError::InvalidInput(detail),
+        401 | 403 => EmbeddingProviderError::Unauthorized(detail),
+        429 => EmbeddingProviderError::RateLimited(detail),
+        _ => EmbeddingProviderError::Unavailable(detail),
+      }
+    }
+    other => EmbeddingProviderError::Unavailable(other.to_string()),
+  }
 }
 
 pub(super) fn compile_execution(
@@ -172,8 +212,7 @@ pub(super) fn compile_execution(
       )]
     }
     AuthorizedRouteTargets::Byok(candidates) => {
-      let key = CredentialEnvelopeKey::derive(config.private_key.as_bytes())
-        .map_err(|_| RuntimeError::invalid_state("credential_unavailable"))?;
+      let key = config.byok_envelope_key()?;
       candidates
         .iter()
         .map(|candidate| {
@@ -599,7 +638,7 @@ mod tests {
       route::{self, ProfileSource},
     };
     config.private_key = Arc::new(Zeroizing::new("fixture-root-key".into()));
-    let key = CredentialEnvelopeKey::derive(config.private_key.as_bytes()).unwrap();
+    let key = config.byok_envelope_key().unwrap();
     let credential_ref = CredentialRef {
       encrypted: key
         .encrypt(&SensitiveCredential::new("byok-key".as_bytes()), b"fixture")
@@ -675,6 +714,111 @@ mod tests {
       assert!(dispatch_compiled_plan(&client, &execution.plan, |_| {}).is_err());
       assert_eq!(client.attempts.get(), 1);
       assert_eq!(execution.identities.values().next().unwrap().model, "opaque-model");
+    }
+  }
+
+  #[test]
+  fn classify_embedding_errors_separates_terminal_input_from_index_outages() {
+    let cases = [
+      (
+        BackendError::InvalidRequest {
+          field: "inputs",
+          message: "empty".into(),
+        },
+        "provider_invalid_input",
+        None,
+      ),
+      (
+        BackendError::UpstreamStatus {
+          status: 400,
+          body: "maximum context length is 8192 tokens; api key sk-secret-400".into(),
+        },
+        "provider_invalid_input",
+        Some("upstream returned status 400"),
+      ),
+      (
+        BackendError::UpstreamStatus {
+          status: 413,
+          body: "payload too large".into(),
+        },
+        "provider_invalid_input",
+        Some("upstream returned status 413"),
+      ),
+      (
+        BackendError::UpstreamStatus {
+          status: 422,
+          body: "unprocessable entity".into(),
+        },
+        "provider_invalid_input",
+        Some("upstream returned status 422"),
+      ),
+      (
+        BackendError::UpstreamStatus {
+          status: 401,
+          body: "invalid api key sk-secret-401".into(),
+        },
+        "provider_unauthorized",
+        Some("upstream returned status 401"),
+      ),
+      (
+        BackendError::UpstreamStatus {
+          status: 403,
+          body: "forbidden bearer sk-secret-403".into(),
+        },
+        "provider_unauthorized",
+        Some("upstream returned status 403"),
+      ),
+      (
+        BackendError::UpstreamStatus {
+          status: 429,
+          body: "rate limit exceeded".into(),
+        },
+        "provider_rate_limited",
+        Some("upstream returned status 429"),
+      ),
+      (
+        BackendError::UpstreamStatus {
+          status: 500,
+          body: "internal error".into(),
+        },
+        "provider_unavailable",
+        Some("upstream returned status 500"),
+      ),
+      (
+        BackendError::UpstreamStatus {
+          status: 503,
+          body: "overloaded".into(),
+        },
+        "provider_unavailable",
+        Some("upstream returned status 503"),
+      ),
+      (
+        BackendError::Timeout {
+          message: "timed out".into(),
+          context: None,
+        },
+        "provider_unavailable",
+        None,
+      ),
+      (
+        BackendError::Transport {
+          message: "connection reset".into(),
+          context: None,
+        },
+        "provider_unavailable",
+        None,
+      ),
+    ];
+    for (error, expected_code, expected_detail) in cases {
+      let classified = classify_embedding_plan_error(CompiledPlanError::Backend(error));
+      assert_eq!(classified.code(), expected_code);
+      if let Some(expected_detail) = expected_detail {
+        assert_eq!(classified.detail().as_deref(), Some(expected_detail));
+      }
+      assert!(
+        !classified.detail().unwrap_or_default().contains("sk-secret"),
+        "upstream response body must not be persisted in error detail"
+      );
     }
   }
 }

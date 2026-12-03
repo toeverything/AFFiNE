@@ -120,32 +120,10 @@ impl BackendRuntime {
 
   #[napi]
   pub async fn embedding_workspace_progress(&self, workspace_id: String) -> Result<types::RuntimeEmbeddingProgress> {
-    let row = sqlx::query(
-      r#"SELECT count(*)::bigint total,
-        count(*) FILTER (WHERE projection.status='ready')::bigint embedded
-      FROM embedding_sources source
-      JOIN embedding_workspace_states state ON state.workspace_id=source.workspace_id
-      LEFT JOIN embedding_projections projection
-        ON projection.source_id=source.id AND projection.index_id=state.active_index_id
-      WHERE source.workspace_id=$1 AND source.deleted_at IS NULL"#,
-    )
-    .bind(workspace_id)
-    .fetch_one(&self.pool().await?)
-    .await
-    .map_err(|error| {
-      to_napi_error(RuntimeError::database(
-        "load embedding workspace progress failed",
-        error,
-      ))
-    })?;
-    Ok(types::RuntimeEmbeddingProgress {
-      total: row
-        .try_get("total")
-        .map_err(|error| to_napi_error(RuntimeError::database("decode embedding source total failed", error)))?,
-      embedded: row
-        .try_get("embedded")
-        .map_err(|error| to_napi_error(RuntimeError::database("decode embedded source total failed", error)))?,
-    })
+    let (total, embedded) = embedding::workspace_progress(&self.pool().await?, &workspace_id)
+      .await
+      .map_err(to_napi_error)?;
+    Ok(types::RuntimeEmbeddingProgress { total, embedded })
   }
 
   #[napi]

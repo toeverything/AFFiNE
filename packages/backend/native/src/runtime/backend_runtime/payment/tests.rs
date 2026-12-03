@@ -3218,7 +3218,7 @@ async fn payment_and_account_security_arrivals_follow_payment_then_user_order() 
     security_tx.commit().await.unwrap();
     payment_apply.await.unwrap();
   }
-  drop(payment);
+  payment.release().await.unwrap();
 
   let mut payment = PaymentConnection::try_acquire(&pool, scopes()).await.unwrap().unwrap();
   let mut payment_tx = payment.begin().await.unwrap();
@@ -3243,7 +3243,7 @@ async fn payment_and_account_security_arrivals_follow_payment_then_user_order() 
   }
   payment_tx.commit().await.unwrap();
   security.await;
-  drop(payment);
+  payment.release().await.unwrap();
   cleanup(&pool, &namespace, &marker).await;
 }
 

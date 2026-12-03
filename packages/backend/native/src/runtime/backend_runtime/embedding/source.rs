@@ -131,9 +131,21 @@ pub(super) async fn document_readiness(
       SELECT * FROM unnest($2::text[],$3::text[]) AS item(doc_id,revision)
     ) SELECT
       count(*) FILTER(WHERE projection.status='ready'
-        AND projection.applied_content_revision=requested.revision)::bigint AS ready,
-      count(*) FILTER(WHERE projection.status='failed')::bigint AS failed,
-      count(*) FILTER(WHERE source.id IS NULL)::bigint AS missing
+        AND projection.applied_content_revision=requested.revision
+        AND NOT EXISTS(
+          SELECT 1 FROM ai_workspace_ignored_docs ignored
+          WHERE ignored.workspace_id=$1 AND ignored.doc_id=requested.doc_id
+        ))::bigint AS ready,
+      count(*) FILTER(WHERE projection.status='failed'
+        OR EXISTS(
+          SELECT 1 FROM ai_workspace_ignored_docs ignored
+          WHERE ignored.workspace_id=$1 AND ignored.doc_id=requested.doc_id
+        ))::bigint AS failed,
+      count(*) FILTER(WHERE source.id IS NULL
+        AND NOT EXISTS(
+          SELECT 1 FROM ai_workspace_ignored_docs ignored
+          WHERE ignored.workspace_id=$1 AND ignored.doc_id=requested.doc_id
+        ))::bigint AS missing
     FROM requested
     LEFT JOIN embedding_sources source ON source.workspace_id=$1
       AND source.source_kind='document' AND source.source_key=requested.doc_id
@@ -217,6 +229,8 @@ async fn queue_active_projection(
     WHERE workspace_id=$1 AND active_index_id IS NOT NULL
     ON CONFLICT(source_id,index_id) DO UPDATE SET
       status=CASE WHEN embedding_projections.status='running' THEN 'running' ELSE 'pending' END,
+      attempt_count=CASE WHEN embedding_projections.status='failed' THEN 0 ELSE embedding_projections.attempt_count END,
+      next_attempt_at=CASE WHEN embedding_projections.status='failed' THEN NULL ELSE embedding_projections.next_attempt_at END,
       priority=excluded.priority,
       updated_at=now()
     WHERE embedding_projections.status<>'ready'"#,

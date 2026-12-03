@@ -1,26 +1,268 @@
-use std::sync::OnceLock;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use affine_core::access_control::{
   AccessContext, AccessDiagnostic, AccessGrant, Deployment as CoreDeployment, EntitlementFact, LicenseError,
   LicenseVerifier, Limits, Plan, Rights, VerifiedLicenseClaims, resolve_entitlements,
 };
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeZone, Utc};
+use ml_dsa::{
+  EncodedSignature, EncodedVerifyingKey, MlDsa87, Signature as MlSignature, VerifyingKey as MlVerifyingKey,
+};
 use p256::{
-  ecdsa::{Signature, VerifyingKey, signature::Verifier},
-  pkcs8::DecodePublicKey,
+  ecdsa::{Signature as EsSignature, VerifyingKey as EsVerifyingKey, signature::Verifier},
+  pkcs8::{DecodePublicKey, EncodePublicKey, LineEnding},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-pub const COMMUNITY_DEFAULT_PUBLIC_KEY: &str = "\
------BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEq3h5nA0kv+Jw1YQmQP+/G0r51oAV
-y7eHpKl0eg1/KbtBUZMmOtyo3/dKGl7mPAl/3BdLTcepmArQdirXALJ5Iw==
------END PUBLIC KEY-----";
+mod bundled {
+  include!(concat!(env!("OUT_DIR"), "/bundled_community.rs"));
+}
 
-pub const DEFAULT_SELFHOST_LICENSE_BYTES: &[u8] = include_bytes!("default-selfhost-10s-100g.license.json");
+pub const LICENSE_V2_ALG: &str = "es256+mldsa87";
+pub const LICENSE_V2_DOMAIN_CTX: &[u8] = b"affine-license-v2";
+pub const COMMUNITY_DEFAULT_KID: &str = "community-default-v1";
+pub const PRO_V1_KID: &str = "pro-v1";
+pub const COPILOT_PROMPT_KID: &str = "copilot-prompt-v1";
 
+pub const COMMUNITY_MAX_SEATS: i32 = 10;
+pub const COMMUNITY_MAX_STORAGE_BYTES: i64 = 100 * 1024 * 1024 * 1024;
+pub const COMMUNITY_MAX_BLOB_BYTES: i64 = 100 * 1024 * 1024;
+
+static UNMASKED_PRO_PUBLIC_KEY: OnceLock<Option<String>> = OnceLock::new();
+static UNMASKED_COMMUNITY_PUBLIC_KEY: OnceLock<Option<String>> = OnceLock::new();
+static UNMASKED_DEFAULT_SELFHOST_LICENSE: OnceLock<Vec<u8>> = OnceLock::new();
+const MAX_SAFE_INT: i64 = (1_i64 << 53) - 1;
+
+static DEFAULT_PRO_KEYRING: OnceLock<Result<HybridKeyring, LicenseV2Error>> = OnceLock::new();
 static DEFAULT_SELFHOST_GRANT: OnceLock<AccessGrant> = OnceLock::new();
+
+fn unmask_bytes(seed: &[u8; 32], domain: &[u8], masked: &[u8]) -> Vec<u8> {
+  let mut out = Vec::with_capacity(masked.len());
+  for (counter, chunk) in masked.chunks(32).enumerate() {
+    let mut hasher = Sha256::new();
+    hasher.update(b"affine-bundled-mask-v2:");
+    hasher.update(domain);
+    hasher.update(b":");
+    hasher.update(seed);
+    hasher.update((counter as u64).to_le_bytes());
+    let stream = hasher.finalize();
+    for (byte, mask) in chunk.iter().zip(stream.iter()) {
+      out.push(byte ^ mask);
+    }
+  }
+  out
+}
+
+pub fn affine_pro_public_key() -> Option<&'static str> {
+  if bundled::BUNDLED_PRO_PRESENT {
+    return UNMASKED_PRO_PUBLIC_KEY
+      .get_or_init(|| {
+        String::from_utf8(unmask_bytes(
+          &bundled::BUNDLED_MASK_SEED,
+          b"pro_pk",
+          &bundled::MASKED_PRO_PUBLIC_KEY,
+        ))
+        .ok()
+      })
+      .as_deref();
+  }
+  #[cfg(any(test, debug_assertions))]
+  return crate::DEBUG_AFFINE_PRO_PUBLIC_KEY;
+  #[cfg(not(any(test, debug_assertions)))]
+  None
+}
+
+pub(crate) fn community_default_public_key() -> Option<&'static str> {
+  UNMASKED_COMMUNITY_PUBLIC_KEY
+    .get_or_init(|| {
+      if !bundled::BUNDLED_COMMUNITY_PRESENT || bundled::MASKED_COMMUNITY_PUBLIC_KEY.is_empty() {
+        return None;
+      }
+      let bytes = unmask_bytes(
+        &bundled::BUNDLED_MASK_SEED,
+        b"pk",
+        &bundled::MASKED_COMMUNITY_PUBLIC_KEY,
+      );
+      String::from_utf8(bytes)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    })
+    .as_deref()
+}
+
+pub(crate) fn default_selfhost_license_bytes() -> &'static [u8] {
+  UNMASKED_DEFAULT_SELFHOST_LICENSE
+    .get_or_init(|| {
+      unmask_bytes(
+        &bundled::BUNDLED_MASK_SEED,
+        b"lic",
+        &bundled::MASKED_DEFAULT_SELFHOST_LICENSE,
+      )
+    })
+    .as_slice()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyPurpose {
+  CommunityDefault,
+  CommercialLicense,
+  CopilotPrompt,
+}
+
+pub struct HybridVerifyingKey {
+  pub kid: String,
+  pub purpose: KeyPurpose,
+  pub alg: &'static str,
+  pub es256: EsVerifyingKey,
+  pub mldsa87: Box<MlVerifyingKey<MlDsa87>>,
+}
+
+#[derive(Default)]
+pub struct HybridKeyring {
+  keys: BTreeMap<String, HybridVerifyingKey>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PublicKeyJson {
+  v: u32,
+  alg: String,
+  kid: String,
+  es256: String,
+  mldsa87: String,
+}
+
+pub fn parse_hybrid_verifying_key(raw: &str, purpose: KeyPurpose) -> Result<HybridVerifyingKey, LicenseV2Error> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return Err(LicenseV2Error::PublicKeyMissing);
+  }
+  let (kid, es_b64, ml_b64) = if let Some(rest) = trimmed.strip_prefix("afpk2:") {
+    let mut parts = rest.split(':');
+    let kid = parts.next().ok_or(LicenseV2Error::InvalidPublicKey)?.to_string();
+    let es = parts.next().ok_or(LicenseV2Error::InvalidPublicKey)?.to_string();
+    let ml = parts.next().ok_or(LicenseV2Error::InvalidPublicKey)?.to_string();
+    if parts.next().is_some() || kid.is_empty() {
+      return Err(LicenseV2Error::InvalidPublicKey);
+    }
+    (kid, es, ml)
+  } else if trimmed.starts_with('{') {
+    let parsed: PublicKeyJson = serde_json::from_str(trimmed).map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+    if parsed.v != 2 || parsed.alg != LICENSE_V2_ALG || parsed.kid.trim().is_empty() {
+      return Err(LicenseV2Error::InvalidPublicKey);
+    }
+    (parsed.kid, parsed.es256, parsed.mldsa87)
+  } else {
+    return Err(LicenseV2Error::InvalidPublicKey);
+  };
+
+  let purpose_matches_kid = match purpose {
+    KeyPurpose::CommunityDefault => kid == COMMUNITY_DEFAULT_KID,
+    KeyPurpose::CommercialLicense => kid == PRO_V1_KID,
+    KeyPurpose::CopilotPrompt => kid == COPILOT_PROMPT_KID,
+  };
+  if !purpose_matches_kid {
+    return Err(LicenseV2Error::InvalidPublicKey);
+  }
+
+  let es_der = URL_SAFE_NO_PAD
+    .decode(&es_b64)
+    .map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+  let es256 = EsVerifyingKey::from_public_key_der(&es_der).map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+  let ml_raw = URL_SAFE_NO_PAD
+    .decode(&ml_b64)
+    .map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+  let ml_enc =
+    EncodedVerifyingKey::<MlDsa87>::try_from(ml_raw.as_slice()).map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+  let mldsa87 = Box::new(MlVerifyingKey::<MlDsa87>::decode(&ml_enc));
+
+  Ok(HybridVerifyingKey {
+    kid,
+    purpose,
+    alg: LICENSE_V2_ALG,
+    es256,
+    mldsa87,
+  })
+}
+
+impl HybridKeyring {
+  pub fn register(&mut self, purpose: KeyPurpose, raw_key: &str) -> Result<(), LicenseV2Error> {
+    let key = parse_hybrid_verifying_key(raw_key, purpose)?;
+    if self.keys.contains_key(&key.kid) {
+      return Err(LicenseV2Error::InvalidPublicKey);
+    }
+    self.keys.insert(key.kid.clone(), key);
+    Ok(())
+  }
+
+  pub fn verify(
+    &self,
+    expected_purpose: KeyPurpose,
+    kid: &str,
+    canonical_message: &[u8],
+    domain_ctx: &[u8],
+    signatures: &LicenseSignaturesV2,
+  ) -> Result<(), LicenseV2Error> {
+    let entry = self.keys.get(kid).ok_or(LicenseV2Error::InvalidPublicKey)?;
+    if entry.purpose != expected_purpose || entry.alg != LICENSE_V2_ALG {
+      return Err(LicenseV2Error::InvalidPublicKey);
+    }
+    let es_bytes = URL_SAFE_NO_PAD
+      .decode(signatures.es256.trim())
+      .map_err(|_| LicenseV2Error::InvalidSignature)?;
+    let es_sig = EsSignature::from_der(&es_bytes).map_err(|_| LicenseV2Error::InvalidSignature)?;
+    entry
+      .es256
+      .verify(canonical_message, &es_sig)
+      .map_err(|_| LicenseV2Error::InvalidSignature)?;
+
+    let ml_bytes = URL_SAFE_NO_PAD
+      .decode(signatures.mldsa87.trim())
+      .map_err(|_| LicenseV2Error::InvalidSignature)?;
+    let ml_enc =
+      EncodedSignature::<MlDsa87>::try_from(ml_bytes.as_slice()).map_err(|_| LicenseV2Error::InvalidSignature)?;
+    let ml_sig = MlSignature::<MlDsa87>::decode(&ml_enc).ok_or(LicenseV2Error::InvalidSignature)?;
+    if !entry
+      .mldsa87
+      .verify_with_context(canonical_message, domain_ctx, &ml_sig)
+    {
+      return Err(LicenseV2Error::InvalidSignature);
+    }
+    Ok(())
+  }
+}
+
+pub(crate) fn pro_key_to_legacy_pem(pro_public_key: Option<&str>) -> Result<Option<String>, LicenseV2Error> {
+  let Some(trimmed) = pro_public_key.map(str::trim).filter(|s| !s.is_empty()) else {
+    return Ok(None);
+  };
+  let es_b64 = if let Some(rest) = trimmed.strip_prefix("afpk2:") {
+    let mut parts = rest.split(':');
+    let (Some(PRO_V1_KID), Some(es), Some(_), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+      return Err(LicenseV2Error::InvalidPublicKey);
+    };
+    es.to_string()
+  } else if trimmed.starts_with('{') {
+    let parsed: PublicKeyJson = serde_json::from_str(trimmed).map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+    if parsed.v != 2 || parsed.alg != LICENSE_V2_ALG || parsed.kid != PRO_V1_KID {
+      return Err(LicenseV2Error::InvalidPublicKey);
+    }
+    parsed.es256
+  } else {
+    return Ok(Some(trimmed.to_string()));
+  };
+  let es_der = URL_SAFE_NO_PAD
+    .decode(es_b64)
+    .map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+  let es_vk = EsVerifyingKey::from_public_key_der(&es_der).map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+  let pem = es_vk
+    .to_public_key_pem(LineEnding::LF)
+    .map_err(|_| LicenseV2Error::InvalidPublicKey)?;
+  Ok(Some(pem))
+}
 
 #[derive(Deserialize)]
 struct EnvelopeProbe {
@@ -65,6 +307,7 @@ pub struct LicenseRightsV2 {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LicenseClaimsV2 {
   pub format_version: u32,
+  pub alg: String,
   pub kid: String,
   pub license_id: String,
   pub audience: String,
@@ -79,10 +322,17 @@ pub struct LicenseClaimsV2 {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LicenseSignaturesV2 {
+  pub es256: String,
+  pub mldsa87: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LicenseEnvelopeV2 {
   pub claims: LicenseClaimsV2,
-  pub signature: String,
+  pub signatures: LicenseSignaturesV2,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -161,7 +411,7 @@ pub struct VerifiedLicenseV2 {
 
 impl VerifiedLicenseV2 {
   fn ensure_commercial(&self) -> Result<(), LicenseV2Error> {
-    if self.claims.kid == "community-default-v1" || !self.claims.rights.commercial {
+    if self.claims.kid == COMMUNITY_DEFAULT_KID || !self.claims.rights.commercial {
       return Err(LicenseV2Error::InvalidClaims);
     }
     Ok(())
@@ -176,36 +426,70 @@ impl VerifiedLicenseV2 {
   }
 
   pub fn to_access_grant(&self) -> AccessGrant {
+    let is_community = self.claims.kid == COMMUNITY_DEFAULT_KID || !self.claims.rights.commercial;
     let plan = match self.claims.tier.as_str() {
       "selfhost_default" => Plan::SelfHostedFree,
-      "selfhost_team" | "selfhost_enterprise" => Plan::SelfHostedTeam,
+      "selfhost_team" | "selfhost_enterprise" if !is_community => Plan::SelfHostedTeam,
       _ => Plan::SelfHostedFree,
     };
-    let quantity = (plan == Plan::SelfHostedTeam).then_some(self.claims.limits.seat_limit);
+    let seat_limit = if is_community {
+      self.claims.limits.seat_limit.min(COMMUNITY_MAX_SEATS)
+    } else {
+      self.claims.limits.seat_limit
+    };
+    let storage_quota = if is_community {
+      self.claims.limits.storage_quota_bytes.min(COMMUNITY_MAX_STORAGE_BYTES)
+    } else {
+      self.claims.limits.storage_quota_bytes
+    };
+    let blob_limit = if is_community {
+      self.claims.limits.blob_limit_bytes.min(COMMUNITY_MAX_BLOB_BYTES)
+    } else {
+      self.claims.limits.blob_limit_bytes
+    };
+    let quantity = (plan == Plan::SelfHostedTeam).then_some(seat_limit);
     AccessGrant {
       plan,
       quantity,
       expires_at: self.expires_at,
       limits: Limits {
-        blob_limit: self.claims.limits.blob_limit_bytes,
-        storage_quota: self.claims.limits.storage_quota_bytes,
-        seat_limit: self.claims.limits.seat_limit,
-        seat_quota: self.claims.limits.seat_quota_bytes,
+        blob_limit,
+        storage_quota,
+        seat_limit,
+        seat_quota: if is_community {
+          None
+        } else {
+          self.claims.limits.seat_quota_bytes
+        },
         history_period: self.claims.limits.history_period_seconds,
-        copilot_action_limit: if self.claims.rights.unlimited_copilot {
+        copilot_action_limit: if is_community || self.claims.rights.unlimited_copilot {
           None
         } else {
           self.claims.limits.copilot_action_limit
         },
       },
       rights: Rights {
-        commercial: self.claims.rights.commercial,
+        commercial: !is_community && self.claims.rights.commercial,
         copilot_byok: self.claims.rights.copilot_byok,
-        unlimited_copilot: self.claims.rights.unlimited_copilot,
+        unlimited_copilot: !is_community && self.claims.rights.unlimited_copilot,
       },
       diagnostics: Vec::new(),
     }
   }
+}
+
+pub(crate) fn clamp_selfhost_community_grant(
+  deployment: crate::runtime::Deployment,
+  mut grant: AccessGrant,
+) -> AccessGrant {
+  if deployment == crate::runtime::Deployment::SelfHosted && !grant.rights.commercial {
+    grant.limits.seat_limit = grant.limits.seat_limit.min(COMMUNITY_MAX_SEATS);
+    grant.limits.storage_quota = grant.limits.storage_quota.min(COMMUNITY_MAX_STORAGE_BYTES);
+    grant.limits.blob_limit = grant.limits.blob_limit.min(COMMUNITY_MAX_BLOB_BYTES);
+    grant.limits.seat_quota = None;
+    grant.rights.unlimited_copilot = false;
+  }
+  grant
 }
 
 #[derive(Clone, Debug)]
@@ -229,8 +513,6 @@ impl VerifiedAnyLicense {
     }
   }
 
-  // Keep the database plan vocabulary readable by 0.27.4 nodes during rollout.
-  // Enterprise arbitration uses the signed tier, not this compatibility label.
   pub fn plan_name(&self) -> &str {
     match self {
       Self::V2(verified) if verified.claims.tier == "selfhost_default" => "selfhost_free",
@@ -294,69 +576,102 @@ pub fn verify_license_v2(
   expected_workspace_id: Option<&str>,
   now: DateTime<Utc>,
 ) -> Result<VerifiedLicenseV2, LicenseV2Error> {
+  verify_license_v2_with_keys(
+    payload,
+    community_default_public_key(),
+    pro_public_key,
+    expected_workspace_id,
+    now,
+  )
+}
+
+pub(crate) fn verify_license_v2_with_keys(
+  payload: &[u8],
+  community_public_key: Option<&str>,
+  pro_public_key: Option<&str>,
+  expected_workspace_id: Option<&str>,
+  now: DateTime<Utc>,
+) -> Result<VerifiedLicenseV2, LicenseV2Error> {
   let envelope: LicenseEnvelopeV2 = serde_json::from_slice(payload).map_err(|_| LicenseV2Error::InvalidEnvelope)?;
   let claims = &envelope.claims;
 
-  if claims.format_version != 2 || claims.license_id.trim().is_empty() || claims.audience != "affine-selfhost" {
+  if claims.format_version != 2
+    || claims.alg != LICENSE_V2_ALG
+    || claims.license_id.trim().is_empty()
+    || claims.audience != "affine-selfhost"
+  {
     return Err(LicenseV2Error::InvalidClaims);
   }
 
-  let public_key_pem = match claims.kid.as_str() {
-    "community-default-v1" => {
+  let (expected_purpose, raw_key) = match claims.kid.as_str() {
+    COMMUNITY_DEFAULT_KID => {
       if claims.scope.kind != "instance_default"
         || claims.scope.workspace_id.is_some()
         || claims.tier != "selfhost_default"
         || claims.rights.commercial
-        || claims.rights.copilot_byok
         || claims.rights.unlimited_copilot
       {
         return Err(LicenseV2Error::InvalidClaims);
       }
-      COMMUNITY_DEFAULT_PUBLIC_KEY
+      (KeyPurpose::CommunityDefault, community_public_key)
     }
-    "pro-v1" => {
-      let valid_scope_and_tier = match claims.scope.kind.as_str() {
-        "workspace" => {
-          claims
-            .scope
-            .workspace_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
-            && matches!(claims.tier.as_str(), "selfhost_team" | "selfhost_enterprise")
-        }
-        "instance_default" => {
-          claims.scope.workspace_id.is_none()
-            && matches!(
-              claims.tier.as_str(),
-              "selfhost_default" | "selfhost_team" | "selfhost_enterprise"
-            )
-        }
+    PRO_V1_KID => {
+      let valid_scope = match claims.scope.kind.as_str() {
+        "workspace" => claims
+          .scope
+          .workspace_id
+          .as_deref()
+          .is_some_and(|id| !id.trim().is_empty()),
+        "instance_default" => claims.scope.workspace_id.is_none(),
         _ => false,
       };
-      if !valid_scope_and_tier {
+      if !valid_scope
+        || !claims.rights.commercial
+        || !matches!(claims.tier.as_str(), "selfhost_team" | "selfhost_enterprise")
+      {
         return Err(LicenseV2Error::InvalidClaims);
       }
-      pro_public_key.ok_or(LicenseV2Error::PublicKeyMissing)?
+      (KeyPurpose::CommercialLicense, pro_public_key)
     }
     _ => return Err(LicenseV2Error::InvalidClaims),
   };
+  let raw_key = raw_key
+    .map(str::trim)
+    .filter(|key| !key.is_empty())
+    .ok_or(LicenseV2Error::PublicKeyMissing)?;
+  let parse_keyring = || {
+    let mut keyring = HybridKeyring::default();
+    keyring.register(expected_purpose, raw_key)?;
+    Ok(keyring)
+  };
+  let parsed;
+  let keyring = if expected_purpose == KeyPurpose::CommercialLicense && affine_pro_public_key() == Some(raw_key) {
+    DEFAULT_PRO_KEYRING
+      .get_or_init(parse_keyring)
+      .as_ref()
+      .map_err(|error| *error)?
+  } else {
+    parsed = parse_keyring()?;
+    &parsed
+  };
 
-  let verifying_key =
-    VerifyingKey::from_public_key_pem(public_key_pem).map_err(|_| LicenseV2Error::InvalidPublicKey)?;
-  let signature_bytes = BASE64
-    .decode(&envelope.signature)
-    .map_err(|_| LicenseV2Error::InvalidSignature)?;
-  let signature = Signature::from_der(&signature_bytes).map_err(|_| LicenseV2Error::InvalidSignature)?;
   let canonical = serde_json::to_vec(claims).map_err(|_| LicenseV2Error::InvalidEnvelope)?;
-  verifying_key
-    .verify(&canonical, &signature)
-    .map_err(|_| LicenseV2Error::InvalidSignature)?;
+  keyring.verify(
+    expected_purpose,
+    &claims.kid,
+    &canonical,
+    LICENSE_V2_DOMAIN_CTX,
+    &envelope.signatures,
+  )?;
 
   if !(1..=100_000).contains(&claims.limits.seat_limit)
-    || claims.limits.blob_limit_bytes <= 0
-    || claims.limits.storage_quota_bytes <= 0
-    || claims.limits.seat_quota_bytes.is_some_and(|quota| quota < 0)
-    || claims.limits.history_period_seconds < 0
+    || !(1..=MAX_SAFE_INT).contains(&claims.limits.blob_limit_bytes)
+    || !(1..=MAX_SAFE_INT).contains(&claims.limits.storage_quota_bytes)
+    || claims
+      .limits
+      .seat_quota_bytes
+      .is_some_and(|quota| !(0..=MAX_SAFE_INT).contains(&quota))
+    || !(0..=MAX_SAFE_INT).contains(&claims.limits.history_period_seconds)
     || claims.limits.copilot_action_limit.is_some_and(|limit| limit < 0)
   {
     return Err(LicenseV2Error::InvalidClaims);
@@ -430,24 +745,49 @@ pub fn verify_any_license(
     return verify_license_v2(payload, pro_public_key, expected_workspace_id, now)
       .map(|verified| VerifiedAnyLicense::V2(Box::new(verified)));
   }
-  let key = pro_public_key.ok_or(LicenseV2Error::PublicKeyMissing)?;
-  LicenseVerifier::verify(payload, key, expected_workspace_id, now)
+  let legacy_pem = pro_key_to_legacy_pem(pro_public_key)?.ok_or(LicenseV2Error::PublicKeyMissing)?;
+  LicenseVerifier::verify(payload, &legacy_pem, expected_workspace_id, now)
     .map(VerifiedAnyLicense::LegacyOrV1)
     .map_err(LicenseV2Error::from)
 }
 
+pub(crate) fn verify_workspace_commercial_license(
+  payload: &[u8],
+  pro_public_key: Option<&str>,
+  workspace_id: &str,
+  now: DateTime<Utc>,
+) -> Result<VerifiedAnyLicense, LicenseV2Error> {
+  let probe: EnvelopeProbe = serde_json::from_slice(payload).map_err(|_| LicenseV2Error::InvalidEnvelope)?;
+  if probe.signature_version.is_none() && probe.claims.and_then(|claims| claims.format_version) == Some(2) {
+    let envelope: LicenseEnvelopeV2 = serde_json::from_slice(payload).map_err(|_| LicenseV2Error::InvalidEnvelope)?;
+    if envelope.claims.kid != PRO_V1_KID || !envelope.claims.rights.commercial {
+      return Err(LicenseV2Error::InvalidClaims);
+    }
+    let verified = verify_license_v2_with_keys(payload, None, pro_public_key, Some(workspace_id), now)?;
+    verified.ensure_workspace_commercial()?;
+    return Ok(VerifiedAnyLicense::V2(Box::new(verified)));
+  }
+  let verified = verify_any_license(payload, pro_public_key, Some(workspace_id), now)?;
+  verified.ensure_workspace_commercial()?;
+  Ok(verified)
+}
+
 pub fn default_selfhost_access_grant() -> AccessGrant {
   DEFAULT_SELFHOST_GRANT
-    .get_or_init(|| bundled_default_grant(DEFAULT_SELFHOST_LICENSE_BYTES))
+    .get_or_init(|| bundled_default_grant(default_selfhost_license_bytes()))
     .clone()
 }
 
 fn bundled_default_grant(payload: &[u8]) -> AccessGrant {
+  bundled_default_grant_with_key(payload, community_default_public_key())
+}
+
+pub(crate) fn bundled_default_grant_with_key(payload: &[u8], community_public_key: Option<&str>) -> AccessGrant {
   let baseline_time = Utc
     .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
     .single()
     .unwrap_or(DateTime::UNIX_EPOCH);
-  match verify_license_v2(payload, None, None, baseline_time) {
+  match verify_license_v2_with_keys(payload, community_public_key, None, None, baseline_time) {
     Ok(verified) => verified.to_access_grant(),
     Err(error) => AccessGrant {
       plan: Plan::SelfHostedFree,
@@ -488,8 +828,25 @@ enum ScopePriority {
 
 pub fn resolve_entitlements_with_v2(context: &AccessContext<'_>, facts: &[EntitlementFact<'_>]) -> AccessGrant {
   if context.deployment != CoreDeployment::SelfHosted {
-    return resolve_entitlements(context, facts);
+    let legacy_pem = pro_key_to_legacy_pem(context.license_public_key).ok().flatten();
+    let legacy_ctx = AccessContext {
+      deployment: context.deployment,
+      target_type: context.target_type,
+      workspace_id: context.workspace_id,
+      now: context.now,
+      license_public_key: legacy_pem.as_deref().or(context.license_public_key),
+    };
+    return resolve_entitlements(&legacy_ctx, facts);
   }
+
+  let legacy_pem = pro_key_to_legacy_pem(context.license_public_key).ok().flatten();
+  let legacy_ctx = AccessContext {
+    deployment: context.deployment,
+    target_type: context.target_type,
+    workspace_id: context.workspace_id,
+    now: context.now,
+    license_public_key: legacy_pem.as_deref().or(context.license_public_key),
+  };
 
   let mut diagnostics = Vec::new();
   let fallback = default_selfhost_access_grant();
@@ -531,15 +888,19 @@ pub fn resolve_entitlements_with_v2(context: &AccessContext<'_>, facts: &[Entitl
         diagnostics.push(AccessDiagnostic::Inactive);
         continue;
       }
-      match verify_license_v2(payload, context.license_public_key, context.workspace_id, context.now) {
+      match verify_license_v2_with_keys(
+        payload,
+        None,
+        context.license_public_key,
+        context.workspace_id,
+        context.now,
+      ) {
         Ok(verified) => {
           if let Err(error) = verified.ensure_commercial() {
             diagnostics.push(AccessDiagnostic::InvalidLicense(error.to_core_license_error()));
             continue;
           }
           let grant = verified.to_access_grant();
-          // affine_core 0.0.14 maps enterprise to SelfHostedTeam; retain the
-          // signed tier for deterministic enterprise-over-team arbitration.
           let rank = if verified.claims.tier == "selfhost_enterprise" {
             4
           } else {
@@ -558,9 +919,7 @@ pub fn resolve_entitlements_with_v2(context: &AccessContext<'_>, facts: &[Entitl
         }
       }
     } else {
-      // Keep the core V0/V1 verifier and eligibility rules intact, ranking a
-      // verified legacy commercial license alongside workspace-scoped V2.
-      let mut grant = resolve_entitlements(context, std::slice::from_ref(fact));
+      let mut grant = resolve_entitlements(&legacy_ctx, std::slice::from_ref(fact));
       diagnostics.append(&mut grant.diagnostics);
       if !grant.rights.commercial {
         continue;
@@ -575,9 +934,6 @@ pub fn resolve_entitlements_with_v2(context: &AccessContext<'_>, facts: &[Entitl
       grant.limits.seat_limit,
       grant.limits.storage_quota,
     );
-    // Equal quota tuples still need a stable winner if other signed limits
-    // differ. The signed envelope bytes provide a final deterministic
-    // tie-break.
     let payload = fact.signed_payload.unwrap_or_default();
     if (priority, payload) > (best_priority, best_payload) {
       best_priority = priority;
@@ -597,31 +953,53 @@ fn parse_rfc3339(value: &str) -> Option<DateTime<Utc>> {
 }
 
 #[cfg(test)]
-mod tests {
-  use affine_core::access_control::{TargetType, describe_plan};
+pub(crate) mod tests {
+  use affine_core::access_control::TargetType;
+  use ml_dsa::{B32, SigningKey as MlSigningKey};
   use p256::{
-    ecdsa::{SigningKey, signature::Signer},
+    ecdsa::{SigningKey as EsSigningKey, signature::Signer},
     pkcs8::DecodePrivateKey,
   };
 
   use super::*;
-  use crate::entitlement::tests::{TEST_PRIVATE_KEY, TEST_PUBLIC_KEY};
+  use crate::entitlement::tests::TEST_PRIVATE_KEY;
 
-  fn sign_v2(claims: LicenseClaimsV2) -> Vec<u8> {
-    let key = SigningKey::from_pkcs8_pem(TEST_PRIVATE_KEY).unwrap();
+  pub(crate) fn test_hybrid_public_key(kid: &str) -> String {
+    let es_sk = EsSigningKey::from_pkcs8_pem(TEST_PRIVATE_KEY).unwrap();
+    let ml_sk = MlSigningKey::<MlDsa87>::from_seed(&B32::from([0x44; 32]));
+    let spki_der = es_sk.verifying_key().to_public_key_der().unwrap();
+    let ml_vk = ml_sk.as_ref().encode();
+    format!(
+      "afpk2:{kid}:{}:{}",
+      URL_SAFE_NO_PAD.encode(spki_der.as_bytes()),
+      URL_SAFE_NO_PAD.encode(ml_vk.as_slice()),
+    )
+  }
+
+  pub(crate) fn sign_v2(claims: LicenseClaimsV2) -> Vec<u8> {
+    let es_sk = EsSigningKey::from_pkcs8_pem(TEST_PRIVATE_KEY).unwrap();
+    let ml_sk = MlSigningKey::<MlDsa87>::from_seed(&B32::from([0x44; 32]));
     let canonical = serde_json::to_vec(&claims).unwrap();
-    let signature: Signature = key.sign(&canonical);
+    let es_sig: EsSignature = es_sk.sign(&canonical);
+    let ml_sig = ml_sk
+      .expanded_key()
+      .sign_deterministic(&canonical, LICENSE_V2_DOMAIN_CTX)
+      .unwrap();
     serde_json::to_vec(&LicenseEnvelopeV2 {
       claims,
-      signature: BASE64.encode(signature.to_der()),
+      signatures: LicenseSignaturesV2 {
+        es256: URL_SAFE_NO_PAD.encode(es_sig.to_der().as_bytes()),
+        mldsa87: URL_SAFE_NO_PAD.encode(ml_sig.encode().as_slice()),
+      },
     })
     .unwrap()
   }
 
-  fn sample_pro_v2_claims(workspace_id: &str) -> LicenseClaimsV2 {
+  pub(crate) fn sample_pro_v2_claims(workspace_id: &str) -> LicenseClaimsV2 {
     LicenseClaimsV2 {
       format_version: 2,
-      kid: "pro-v1".to_string(),
+      alg: LICENSE_V2_ALG.to_string(),
+      kid: PRO_V1_KID.to_string(),
       license_id: "lic-v2-pro-001".to_string(),
       audience: "affine-selfhost".to_string(),
       scope: LicenseScopeV2 {
@@ -650,8 +1028,115 @@ mod tests {
   }
 
   #[test]
+  fn dual_signature_rejects_single_side_1bit_tamper_and_cross_purpose_keys() {
+    let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
+    let pro_pk = test_hybrid_public_key(PRO_V1_KID);
+    let community_pk = test_hybrid_public_key(COMMUNITY_DEFAULT_KID);
+    let prompt_pk = test_hybrid_public_key(COPILOT_PROMPT_KID);
+
+    let payload = sign_v2(sample_pro_v2_claims("ws-123"));
+    assert!(verify_license_v2(&payload, Some(&pro_pk), Some("ws-123"), now).is_ok());
+
+    // 1-bit flip in ES256 signature alone must fail
+    let mut env_bad_es: LicenseEnvelopeV2 = serde_json::from_slice(&payload).unwrap();
+    let mut es_raw = URL_SAFE_NO_PAD.decode(&env_bad_es.signatures.es256).unwrap();
+    let last_es = es_raw.len() - 1;
+    es_raw[last_es] ^= 0x01;
+    env_bad_es.signatures.es256 = URL_SAFE_NO_PAD.encode(&es_raw);
+    assert_eq!(
+      verify_license_v2(
+        &serde_json::to_vec(&env_bad_es).unwrap(),
+        Some(&pro_pk),
+        Some("ws-123"),
+        now
+      ),
+      Err(LicenseV2Error::InvalidSignature)
+    );
+
+    // 1-bit flip in ML-DSA-87 signature alone must fail
+    let mut env_bad_ml: LicenseEnvelopeV2 = serde_json::from_slice(&payload).unwrap();
+    let mut ml_raw = URL_SAFE_NO_PAD.decode(&env_bad_ml.signatures.mldsa87).unwrap();
+    let mid_ml = ml_raw.len() / 2;
+    ml_raw[mid_ml] ^= 0x01;
+    env_bad_ml.signatures.mldsa87 = URL_SAFE_NO_PAD.encode(&ml_raw);
+    assert_eq!(
+      verify_license_v2(
+        &serde_json::to_vec(&env_bad_ml).unwrap(),
+        Some(&pro_pk),
+        Some("ws-123"),
+        now
+      ),
+      Err(LicenseV2Error::InvalidSignature)
+    );
+
+    // Cross-purpose keys (community-default-v1 or copilot-prompt-v1 passed as
+    // pro_public_key) must fail
+    assert_eq!(
+      verify_license_v2(&payload, Some(&community_pk), Some("ws-123"), now),
+      Err(LicenseV2Error::InvalidPublicKey)
+    );
+    assert_eq!(
+      verify_license_v2(&payload, Some(&prompt_pk), Some("ws-123"), now),
+      Err(LicenseV2Error::InvalidPublicKey)
+    );
+    // Single-sig P-256 PEM passed as pro_public_key must never downgrade v2
+    assert_eq!(
+      verify_license_v2(
+        &payload,
+        Some(crate::entitlement::tests::TEST_PUBLIC_KEY),
+        Some("ws-123"),
+        now
+      ),
+      Err(LicenseV2Error::InvalidPublicKey)
+    );
+  }
+
+  #[test]
+  fn custom_community_default_license_is_clamped_to_10_seats_and_100_gib() {
+    let community_pk = test_hybrid_public_key(COMMUNITY_DEFAULT_KID);
+    let over_claimed = sign_v2(LicenseClaimsV2 {
+      format_version: 2,
+      alg: LICENSE_V2_ALG.to_string(),
+      kid: COMMUNITY_DEFAULT_KID.to_string(),
+      license_id: "custom-rebuilt-community".to_string(),
+      audience: "affine-selfhost".to_string(),
+      scope: LicenseScopeV2 {
+        kind: "instance_default".to_string(),
+        workspace_id: None,
+      },
+      tier: "selfhost_default".to_string(),
+      limits: LicenseLimitsV2 {
+        blob_limit_bytes: 5 * 1024 * 1024 * 1024,
+        storage_quota_bytes: 500 * 1024 * 1024 * 1024,
+        seat_limit: 50,
+        seat_quota_bytes: Some(50 * 1024 * 1024 * 1024),
+        history_period_seconds: 2_592_000,
+        copilot_action_limit: Some(9999),
+      },
+      rights: LicenseRightsV2 {
+        commercial: false,
+        copilot_byok: true,
+        unlimited_copilot: false,
+      },
+      recurring: None,
+      issued_at: "2026-01-01T00:00:00Z".to_string(),
+      not_before: "2026-01-01T00:00:00Z".to_string(),
+      expires_at: None,
+    });
+    let grant = bundled_default_grant_with_key(&over_claimed, Some(&community_pk));
+    assert_eq!(grant.limits.seat_limit, 10);
+    assert_eq!(grant.limits.storage_quota, 107_374_182_400);
+    assert_eq!(grant.limits.blob_limit, 104_857_600);
+    assert_eq!(grant.limits.seat_quota, None);
+    assert_eq!(grant.limits.copilot_action_limit, None);
+    assert!(!grant.rights.commercial);
+    assert!(!grant.rights.unlimited_copilot);
+  }
+
+  #[test]
   fn v2_dispatch_rejects_duplicate_json_fields() {
     let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
+    let pro_pk = test_hybrid_public_key(PRO_V1_KID);
     let payload = String::from_utf8(sign_v2(sample_pro_v2_claims("ws-123"))).unwrap();
     for (field, replacement) in [
       ("\"formatVersion\":2", "\"formatVersion\":1,\"formatVersion\":2"),
@@ -660,7 +1145,7 @@ mod tests {
     ] {
       let duplicate = payload.replacen(field, replacement, 1);
       assert!(matches!(
-        verify_any_license(duplicate.as_bytes(), Some(TEST_PUBLIC_KEY), Some("ws-123"), now),
+        verify_any_license(duplicate.as_bytes(), Some(&pro_pk), Some("ws-123"), now),
         Err(LicenseV2Error::InvalidEnvelope)
       ));
     }
@@ -682,12 +1167,13 @@ mod tests {
   #[test]
   fn commercial_v2_arbitration_is_deterministic_and_supports_instance_defaults() {
     let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
+    let pro_pk = test_hybrid_public_key(PRO_V1_KID);
     let context = AccessContext {
       deployment: CoreDeployment::SelfHosted,
       target_type: TargetType::Workspace,
       workspace_id: Some("ws-123"),
       now,
-      license_public_key: Some(TEST_PUBLIC_KEY),
+      license_public_key: Some(&pro_pk),
     };
     let claims = sample_pro_v2_claims("ws-123");
     let small = sign_v2(claims.clone());
@@ -722,7 +1208,7 @@ mod tests {
       50
     );
 
-    let resolved = resolve_entitlements_with_v2(&context, &[fact(DEFAULT_SELFHOST_LICENSE_BYTES)]);
+    let resolved = resolve_entitlements_with_v2(&context, &[fact(default_selfhost_license_bytes())]);
     assert_eq!(resolved.plan, Plan::SelfHostedFree);
     assert!(!resolved.diagnostics.is_empty());
     let mut instance = claims.clone();
@@ -732,7 +1218,7 @@ mod tests {
     };
     instance.limits.seat_limit = 100;
     let payload = sign_v2(instance);
-    let verified = verify_any_license(&payload, Some(TEST_PUBLIC_KEY), Some("ws-123"), now).unwrap();
+    let verified = verify_any_license(&payload, Some(&pro_pk), Some("ws-123"), now).unwrap();
     assert!(verified.ensure_workspace_commercial().is_err());
     let resolved = resolve_entitlements_with_v2(&context, &[fact(&payload)]);
     assert_eq!(resolved.plan, Plan::SelfHostedTeam);
@@ -749,11 +1235,10 @@ mod tests {
     let mut noncommercial = claims;
     noncommercial.rights.commercial = false;
     let payload = sign_v2(noncommercial);
-    let verified = verify_any_license(&payload, Some(TEST_PUBLIC_KEY), Some("ws-123"), now).unwrap();
-    assert_eq!(
-      verified.ensure_workspace_commercial(),
+    assert!(matches!(
+      verify_any_license(&payload, Some(&pro_pk), Some("ws-123"), now),
       Err(LicenseV2Error::InvalidClaims)
-    );
+    ));
     assert_eq!(
       resolve_entitlements_with_v2(&context, &[fact(&payload)]).plan,
       Plan::SelfHostedFree
@@ -762,7 +1247,9 @@ mod tests {
 
   #[test]
   fn corrupt_embedded_license_fails_closed_and_negative_seat_quota_is_rejected() {
-    let grant = bundled_default_grant(b"{}");
+    let community_pk = test_hybrid_public_key(COMMUNITY_DEFAULT_KID);
+    let pro_pk = test_hybrid_public_key(PRO_V1_KID);
+    let grant = bundled_default_grant_with_key(b"{}", Some(&community_pk));
     assert_eq!(grant.limits.seat_limit, 0);
     assert_eq!(grant.limits.blob_limit, 0);
     assert_eq!(grant.limits.storage_quota, 0);
@@ -780,59 +1267,124 @@ mod tests {
       grant.diagnostics,
       vec![AccessDiagnostic::InvalidLicense(LicenseError::InvalidEnvelope)]
     );
+    for missing_key in [None, Some(""), Some("   ")] {
+      let missing = bundled_default_grant_with_key(default_selfhost_license_bytes(), missing_key);
+      assert_eq!(missing.limits.seat_limit, 0);
+      assert_eq!(missing.limits.blob_limit, 0);
+      assert_eq!(missing.limits.storage_quota, 0);
+      assert_eq!(missing.limits.history_period, 0);
+      assert_eq!(missing.limits.copilot_action_limit, Some(0));
+      assert!(!missing.rights.commercial);
+      assert!(!missing.rights.copilot_byok);
+      assert!(!missing.rights.unlimited_copilot);
+      assert_eq!(
+        missing.diagnostics,
+        vec![AccessDiagnostic::InvalidLicense(LicenseError::InvalidPublicKey)]
+      );
+    }
     let mut claims = sample_pro_v2_claims("ws-123");
     claims.limits.seat_quota_bytes = Some(-1);
     let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
     assert_eq!(
-      verify_license_v2(&sign_v2(claims), Some(TEST_PUBLIC_KEY), Some("ws-123"), now),
+      verify_license_v2(&sign_v2(claims), Some(&pro_pk), Some("ws-123"), now),
       Err(LicenseV2Error::InvalidClaims)
     );
     let mut claims = sample_pro_v2_claims("ws-123");
     claims.tier = "selfhost_enterprise".into();
-    let verified = verify_any_license(&sign_v2(claims), Some(TEST_PUBLIC_KEY), Some("ws-123"), now).unwrap();
+    let verified = verify_any_license(&sign_v2(claims), Some(&pro_pk), Some("ws-123"), now).unwrap();
     assert_eq!(verified.plan_name(), "selfhost_team");
   }
 
   #[test]
-  fn embedded_default_v2_license_matches_selfhosted_free_grant_exactly() {
+  fn embedded_default_v2_license_grants_expected_selfhost_defaults() {
     let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
-    let verified = verify_license_v2(DEFAULT_SELFHOST_LICENSE_BYTES, None, None, now)
-      .expect("embedded default selfhost license must verify without pro key");
-    let v2_grant = verified.to_access_grant();
-    let expected: AccessGrant = describe_plan(Plan::SelfHostedFree, None)
-      .expect("SelfHostedFree catalog plan must exist")
-      .into();
+    let community_pk = test_hybrid_public_key(COMMUNITY_DEFAULT_KID);
+    let expected = AccessGrant {
+      plan: Plan::SelfHostedFree,
+      quantity: None,
+      expires_at: None,
+      limits: Limits {
+        blob_limit: 104_857_600,
+        storage_quota: 107_374_182_400,
+        seat_limit: 10,
+        seat_quota: None,
+        history_period: 2_592_000,
+        copilot_action_limit: None,
+      },
+      rights: Rights {
+        commercial: false,
+        copilot_byok: true,
+        unlimited_copilot: false,
+      },
+      diagnostics: Vec::new(),
+    };
 
-    assert_eq!(v2_grant, expected);
-    assert_eq!(default_selfhost_access_grant(), expected);
-    assert_eq!(default_selfhost_access_grant(), expected);
-    assert_eq!(v2_grant.plan, expected.plan);
-    assert_eq!(v2_grant.quantity, expected.quantity);
-    assert_eq!(v2_grant.limits.blob_limit, expected.limits.blob_limit);
-    assert_eq!(v2_grant.limits.storage_quota, expected.limits.storage_quota);
-    assert_eq!(v2_grant.limits.seat_limit, expected.limits.seat_limit);
-    assert_eq!(v2_grant.limits.seat_quota, expected.limits.seat_quota);
-    assert_eq!(v2_grant.limits.history_period, expected.limits.history_period);
+    let signed_community = sign_v2(LicenseClaimsV2 {
+      format_version: 2,
+      alg: LICENSE_V2_ALG.to_string(),
+      kid: COMMUNITY_DEFAULT_KID.to_string(),
+      license_id: "affine-community-default-10s-100g-v1".to_string(),
+      audience: "affine-selfhost".to_string(),
+      scope: LicenseScopeV2 {
+        kind: "instance_default".to_string(),
+        workspace_id: None,
+      },
+      tier: "selfhost_default".to_string(),
+      limits: LicenseLimitsV2 {
+        blob_limit_bytes: 104_857_600,
+        storage_quota_bytes: 107_374_182_400,
+        seat_limit: 10,
+        seat_quota_bytes: None,
+        history_period_seconds: 2_592_000,
+        copilot_action_limit: None,
+      },
+      rights: LicenseRightsV2 {
+        commercial: false,
+        copilot_byok: true,
+        unlimited_copilot: false,
+      },
+      recurring: None,
+      issued_at: "2026-01-01T00:00:00Z".to_string(),
+      not_before: "2026-01-01T00:00:00Z".to_string(),
+      expires_at: None,
+    });
     assert_eq!(
-      v2_grant.limits.copilot_action_limit,
-      expected.limits.copilot_action_limit
+      bundled_default_grant_with_key(&signed_community, Some(&community_pk)),
+      expected
     );
-    assert_eq!(v2_grant.rights.commercial, expected.rights.commercial);
-    assert_eq!(v2_grant.rights.copilot_byok, expected.rights.copilot_byok);
-    assert_eq!(v2_grant.rights.unlimited_copilot, expected.rights.unlimited_copilot);
-    assert_eq!(v2_grant.limits.blob_limit, 104_857_600);
-    assert_eq!(v2_grant.limits.storage_quota, 107_374_182_400);
-    assert_eq!(v2_grant.limits.seat_limit, 10);
-    assert_eq!(v2_grant.limits.history_period, 2_592_000);
-    assert_eq!(v2_grant.limits.copilot_action_limit, Some(10));
+
+    if community_default_public_key().is_some() {
+      let verified = verify_license_v2(default_selfhost_license_bytes(), None, None, now)
+        .expect("embedded default selfhost license must verify when community key is present");
+      assert_eq!(verified.to_access_grant(), expected);
+      assert_eq!(default_selfhost_access_grant(), expected);
+    } else {
+      assert_eq!(
+        verify_license_v2(default_selfhost_license_bytes(), None, None, now),
+        Err(LicenseV2Error::PublicKeyMissing)
+      );
+      let fail_closed = default_selfhost_access_grant();
+      assert_eq!(fail_closed.plan, Plan::SelfHostedFree);
+      assert_eq!(fail_closed.limits.seat_limit, 0);
+      assert_eq!(fail_closed.limits.storage_quota, 0);
+      assert_eq!(fail_closed.limits.copilot_action_limit, Some(0));
+      assert!(!fail_closed.rights.copilot_byok);
+      assert_eq!(
+        fail_closed.diagnostics,
+        vec![AccessDiagnostic::InvalidLicense(LicenseError::InvalidPublicKey)]
+      );
+    }
   }
 
   #[test]
   fn community_default_kid_rejects_privilege_escalation() {
     let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
+    let community_pk = test_hybrid_public_key(COMMUNITY_DEFAULT_KID);
+    let pro_pk = test_hybrid_public_key(PRO_V1_KID);
     let base = LicenseClaimsV2 {
       format_version: 2,
-      kid: "community-default-v1".to_string(),
+      alg: LICENSE_V2_ALG.to_string(),
+      kid: COMMUNITY_DEFAULT_KID.to_string(),
       license_id: "forged".to_string(),
       audience: "affine-selfhost".to_string(),
       scope: LicenseScopeV2 {
@@ -846,11 +1398,11 @@ mod tests {
         seat_limit: 10,
         seat_quota_bytes: None,
         history_period_seconds: 2_592_000,
-        copilot_action_limit: Some(10),
+        copilot_action_limit: None,
       },
       rights: LicenseRightsV2 {
         commercial: false,
-        copilot_byok: false,
+        copilot_byok: true,
         unlimited_copilot: false,
       },
       recurring: None,
@@ -861,63 +1413,185 @@ mod tests {
 
     let mut commercial = base.clone();
     commercial.rights.commercial = true;
-    assert_eq!(
-      verify_license_v2(&sign_v2(commercial), Some(TEST_PUBLIC_KEY), None, now),
-      Err(LicenseV2Error::InvalidClaims)
-    );
-
+    let mut unlimited = base.clone();
+    unlimited.rights.unlimited_copilot = true;
     let mut workspace_scoped = base.clone();
     workspace_scoped.scope = LicenseScopeV2 {
       kind: "workspace".to_string(),
       workspace_id: Some("ws-1".to_string()),
     };
-    assert_eq!(
-      verify_license_v2(&sign_v2(workspace_scoped), Some(TEST_PUBLIC_KEY), Some("ws-1"), now),
-      Err(LicenseV2Error::InvalidClaims)
-    );
-
-    let mut team_tier = base.clone();
+    let mut team_tier = base;
     team_tier.tier = "selfhost_team".to_string();
-    assert_eq!(
-      verify_license_v2(&sign_v2(team_tier), Some(TEST_PUBLIC_KEY), None, now),
-      Err(LicenseV2Error::InvalidClaims)
-    );
+
+    for (forged, expected_ws) in [
+      (commercial, None),
+      (unlimited, None),
+      (workspace_scoped, Some("ws-1")),
+      (team_tier, None),
+    ] {
+      assert_eq!(
+        verify_license_v2_with_keys(&sign_v2(forged), Some(&community_pk), Some(&pro_pk), expected_ws, now),
+        Err(LicenseV2Error::InvalidClaims)
+      );
+    }
+  }
+
+  #[test]
+  fn commercial_key_requires_commercial_tier_and_rights() {
+    let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
+    let pro_pk = test_hybrid_public_key(PRO_V1_KID);
+    for (tier, commercial) in [("selfhost_default", true), ("selfhost_team", false)] {
+      let mut claims = sample_pro_v2_claims("ws-123");
+      claims.scope.kind = "instance_default".into();
+      claims.scope.workspace_id = None;
+      claims.tier = tier.into();
+      claims.rights.commercial = commercial;
+      assert_eq!(
+        verify_license_v2(&sign_v2(claims), Some(&pro_pk), None, now),
+        Err(LicenseV2Error::InvalidClaims)
+      );
+    }
+  }
+
+  #[test]
+  fn accepts_safe_integer_limits_and_rejects_each_overflow() {
+    let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
+    let pro_pk = test_hybrid_public_key(PRO_V1_KID);
+    let verify = |claims| verify_license_v2(&sign_v2(claims), Some(&pro_pk), Some("ws-123"), now);
+    let mut claims = sample_pro_v2_claims("ws-123");
+    claims.limits.blob_limit_bytes = MAX_SAFE_INT;
+    claims.limits.storage_quota_bytes = MAX_SAFE_INT;
+    claims.limits.seat_quota_bytes = Some(MAX_SAFE_INT);
+    claims.limits.history_period_seconds = MAX_SAFE_INT;
+    assert!(verify(claims.clone()).is_ok());
+
+    for limits in [
+      LicenseLimitsV2 {
+        blob_limit_bytes: MAX_SAFE_INT + 1,
+        ..claims.limits
+      },
+      LicenseLimitsV2 {
+        storage_quota_bytes: MAX_SAFE_INT + 1,
+        ..claims.limits
+      },
+      LicenseLimitsV2 {
+        seat_quota_bytes: Some(MAX_SAFE_INT + 1),
+        ..claims.limits
+      },
+      LicenseLimitsV2 {
+        history_period_seconds: MAX_SAFE_INT + 1,
+        ..claims.limits
+      },
+    ] {
+      assert_eq!(
+        verify(LicenseClaimsV2 {
+          limits,
+          ..claims.clone()
+        }),
+        Err(LicenseV2Error::InvalidClaims)
+      );
+    }
+  }
+
+  #[test]
+  fn commercial_public_key_formats_verify_compatible_license_versions() {
+    let legacy_now = Utc::now();
+    let v2_now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
+    let workspace_id = "ws-formats";
+    let (v1, pem) = crate::entitlement::signed_test_license(workspace_id);
+    let v2 = sign_v2(sample_pro_v2_claims(workspace_id));
+    let hybrid = test_hybrid_public_key(PRO_V1_KID);
+    let parts = hybrid.split(':').collect::<Vec<_>>();
+    let key_json = |kid, version, alg| {
+      serde_json::json!({
+        "v": version, "alg": alg, "kid": kid, "es256": parts[2], "mldsa87": parts[3],
+      })
+      .to_string()
+    };
+    let json = key_json(PRO_V1_KID, 2, LICENSE_V2_ALG);
+
+    let iv = [0_u8; 12];
+    let end = (legacy_now + chrono::Duration::minutes(10)).to_rfc3339();
+    let payload = serde_json::json!({
+      "issuedAt": (legacy_now - chrono::Duration::minutes(1)).to_rfc3339(),
+      "expiresAt": end,
+      "entity": "workspace", "issuer": "affine",
+      "data": {
+        "id": "legacy-license", "workspaceId": workspace_id, "plan": "selfhostedteam",
+        "quantity": 10, "recurring": "monthly", "endAt": end,
+      },
+    })
+    .to_string();
+    let key = EsSigningKey::from_pkcs8_pem(TEST_PRIVATE_KEY).unwrap();
+    let signature: EsSignature = key.sign(&[iv.as_slice(), payload.as_bytes()].concat());
+    let v0 = serde_json::to_vec(&serde_json::json!({
+      "signatureVersion": "legacy-v0",
+      "iv": base64::engine::general_purpose::STANDARD.encode(iv),
+      "payload": payload,
+      "signature": hex::encode(signature.to_der().as_bytes()),
+    }))
+    .unwrap();
+
+    for public_key in [&pem, &hybrid, &json] {
+      assert_eq!(
+        pro_key_to_legacy_pem(Some(public_key)).unwrap().unwrap().trim(),
+        pem.trim()
+      );
+      for license in [&v0, &v1] {
+        assert!(verify_workspace_commercial_license(license, Some(public_key), workspace_id, legacy_now).is_ok());
+      }
+    }
+    for public_key in [&hybrid, &json] {
+      assert!(verify_workspace_commercial_license(&v2, Some(public_key), workspace_id, v2_now).is_ok());
+    }
+    assert!(matches!(
+      verify_workspace_commercial_license(&v2, Some(&pem), workspace_id, v2_now),
+      Err(LicenseV2Error::InvalidPublicKey)
+    ));
+
+    for public_key in [
+      test_hybrid_public_key(COMMUNITY_DEFAULT_KID),
+      key_json(COMMUNITY_DEFAULT_KID, 2, LICENSE_V2_ALG),
+      key_json(PRO_V1_KID, 1, LICENSE_V2_ALG),
+      key_json(PRO_V1_KID, 2, "es256"),
+    ] {
+      assert_eq!(
+        pro_key_to_legacy_pem(Some(&public_key)),
+        Err(LicenseV2Error::InvalidPublicKey)
+      );
+    }
   }
 
   #[test]
   fn pro_v1_v2_license_verifies_and_falls_back_to_embedded_default() {
     let now = parse_rfc3339("2026-11-22T00:00:00Z").unwrap();
+    let pro_pk = test_hybrid_public_key(PRO_V1_KID);
     let payload = sign_v2(sample_pro_v2_claims("ws-123"));
 
-    // Missing pro public key yields PublicKeyMissing
     assert_eq!(
       verify_license_v2(&payload, None, Some("ws-123"), now),
       Err(LicenseV2Error::PublicKeyMissing)
     );
 
-    // Valid verification
-    let verified = verify_license_v2(&payload, Some(TEST_PUBLIC_KEY), Some("ws-123"), now).unwrap();
+    let verified = verify_license_v2(&payload, Some(&pro_pk), Some("ws-123"), now).unwrap();
     let grant = verified.to_access_grant();
     assert_eq!(grant.plan, Plan::SelfHostedTeam);
     assert_eq!(grant.quantity, Some(25));
     assert_eq!(grant.limits.seat_limit, 25);
-    assert_eq!(grant.limits.copilot_action_limit, None); // unlimited_copilot => None
+    assert_eq!(grant.limits.copilot_action_limit, None);
     assert!(grant.rights.commercial);
     assert!(grant.rights.copilot_byok);
     assert!(grant.rights.unlimited_copilot);
 
-    // Workspace mismatch (including expected_workspace_id == None)
     assert_eq!(
-      verify_license_v2(&payload, Some(TEST_PUBLIC_KEY), Some("ws-other"), now),
+      verify_license_v2(&payload, Some(&pro_pk), Some("ws-other"), now),
       Err(LicenseV2Error::WorkspaceMismatch)
     );
     assert_eq!(
-      verify_license_v2(&payload, Some(TEST_PUBLIC_KEY), None, now),
+      verify_license_v2(&payload, Some(&pro_pk), None, now),
       Err(LicenseV2Error::WorkspaceMismatch)
     );
 
-    // Grace workspace V2 license takes priority over Active instance_default V2
-    // license
     let mut instance_claims = sample_pro_v2_claims("ws-123");
     instance_claims.scope = LicenseScopeV2 {
       kind: "instance_default".to_string(),
@@ -931,7 +1605,7 @@ mod tests {
         target_type: TargetType::Workspace,
         workspace_id: Some("ws-123"),
         now,
-        license_public_key: Some(TEST_PUBLIC_KEY),
+        license_public_key: Some(&pro_pk),
       },
       &[
         EntitlementFact {
@@ -959,14 +1633,12 @@ mod tests {
     assert_eq!(priority_resolved.plan, Plan::SelfHostedTeam);
     assert_eq!(priority_resolved.limits.seat_limit, 25);
 
-    // Expired
     let expired_now = parse_rfc3339("2027-06-01T00:00:00Z").unwrap();
     assert_eq!(
-      verify_license_v2(&payload, Some(TEST_PUBLIC_KEY), Some("ws-123"), expired_now),
+      verify_license_v2(&payload, Some(&pro_pk), Some("ws-123"), expired_now),
       Err(LicenseV2Error::Expired)
     );
 
-    // resolve_entitlements_with_v2: valid V2 fact grants SelfHostedTeam
     let fact = EntitlementFact {
       source: "selfhost_license",
       status: "active",
@@ -983,22 +1655,20 @@ mod tests {
         target_type: TargetType::Workspace,
         workspace_id: Some("ws-123"),
         now,
-        license_public_key: Some(TEST_PUBLIC_KEY),
+        license_public_key: Some(&pro_pk),
       },
       &[fact],
     );
     assert_eq!(resolved.plan, Plan::SelfHostedTeam);
     assert_eq!(resolved.limits.seat_limit, 25);
 
-    // resolve_entitlements_with_v2: expired V2 fact falls back to embedded
-    // default with diagnostic
     let expired_resolved = resolve_entitlements_with_v2(
       &AccessContext {
         deployment: CoreDeployment::SelfHosted,
         target_type: TargetType::Workspace,
         workspace_id: Some("ws-123"),
         now: expired_now,
-        license_public_key: Some(TEST_PUBLIC_KEY),
+        license_public_key: Some(&pro_pk),
       },
       &[EntitlementFact {
         source: "selfhost_license",
@@ -1012,7 +1682,10 @@ mod tests {
       }],
     );
     assert_eq!(expired_resolved.plan, Plan::SelfHostedFree);
-    assert_eq!(expired_resolved.limits.seat_limit, 10);
+    assert_eq!(
+      expired_resolved.limits.seat_limit,
+      default_selfhost_access_grant().limits.seat_limit
+    );
     assert!(
       expired_resolved
         .diagnostics

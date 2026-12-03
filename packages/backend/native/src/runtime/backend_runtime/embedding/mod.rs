@@ -20,7 +20,7 @@ use types::*;
 
 use super::{
   RuntimeError, RuntimeResult,
-  copilot::BackgroundEmbeddingProvider,
+  copilot::{BackgroundEmbeddingProvider, EmbeddingProviderError},
   domain_command::{lock_workspace_doc_update, lock_workspace_storage_shared},
   is_ordinary_workspace_doc, load_doc_states_in, load_legacy_workspace_in, workspace_lifecycle_active_in,
 };
@@ -247,6 +247,13 @@ impl EmbeddingService {
     let result = store::gc(&self.pool).await?;
     Ok(result)
   }
+}
+
+pub(in crate::runtime::backend_runtime) async fn workspace_progress(
+  pool: &PgPool,
+  workspace_id: &str,
+) -> RuntimeResult<(i64, i64)> {
+  store::workspace_progress(pool, workspace_id).await
 }
 
 pub(in crate::runtime::backend_runtime) async fn register_artifact_source(

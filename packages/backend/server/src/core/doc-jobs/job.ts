@@ -100,6 +100,11 @@ export class DocJobRunner {
         AND snapshot.guid <> snapshot.workspace_id
         AND snapshot.guid NOT LIKE 'db$%'
         AND snapshot.guid NOT LIKE 'userdata$%'
+        AND NOT EXISTS (
+          SELECT 1 FROM ai_workspace_ignored_docs ignored
+          WHERE ignored.workspace_id = snapshot.workspace_id
+            AND ignored.doc_id = snapshot.guid
+        )
         AND (
           source.id IS NULL
           OR source.deleted_at IS NOT NULL

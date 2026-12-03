@@ -52,7 +52,7 @@ pub(in super::super) async fn list(pool: &PgPool, workspace_id: &str) -> Runtime
 
 pub(in super::super) async fn create(
   pool: &PgPool,
-  root_secret: &[u8],
+  key: &CredentialEnvelopeKey,
   policy: &ByokPolicy,
   input: CreateByokProfileInput,
 ) -> RuntimeResult<ByokProfileOutput> {
@@ -63,7 +63,6 @@ pub(in super::super) async fn create(
   let definition = validate_definition(&input.provider, input.definition)
     .map_err(|error| RuntimeError::invalid_input(error.to_string()))?;
   policy.admit(&input.provider, &definition.endpoint).await?;
-  let key = envelope_key(root_secret)?;
   let profile_id = Uuid::new_v4().to_string();
   let aad = server_aad(
     &input.workspace_id,
@@ -127,7 +126,7 @@ pub(in super::super) async fn create(
 
 pub(in super::super) async fn replace(
   pool: &PgPool,
-  root_secret: &[u8],
+  key: &CredentialEnvelopeKey,
   policy: &ByokPolicy,
   input: ReplaceByokProfileInput,
 ) -> RuntimeResult<ByokProfileOutput> {
@@ -157,7 +156,6 @@ pub(in super::super) async fn replace(
     return Err(RuntimeError::invalid_input("byok_revision_conflict"));
   }
   let old_definition = parse_definition(old.definition.clone())?;
-  let key = envelope_key(root_secret)?;
   let credential_changed = input.credential.is_some();
   let credential = if let Some(credential) = input.credential {
     SensitiveCredential::new(credential.into_bytes())
@@ -248,7 +246,7 @@ async fn select_profile_for_admission(
 
 pub(in super::super) async fn rotate(
   pool: &PgPool,
-  root_secret: &[u8],
+  key: &CredentialEnvelopeKey,
   input: RotateByokCredentialInput,
 ) -> RuntimeResult<ByokProfileOutput> {
   require_text(&input.credential, "credential")?;
@@ -265,7 +263,7 @@ pub(in super::super) async fn rotate(
     return Err(RuntimeError::invalid_input("byok_revision_conflict"));
   }
   let definition = parse_definition(profile.definition.clone())?;
-  let encrypted = envelope_key(root_secret)?
+  let encrypted = key
     .encrypt(
       &SensitiveCredential::new(input.credential.into_bytes()),
       &server_aad(
@@ -399,7 +397,7 @@ pub(in super::super) async fn reorder(
 
 pub(in super::super) async fn probe_profile(
   pool: &PgPool,
-  root_secret: &[u8],
+  key: &CredentialEnvelopeKey,
   policy: &ByokPolicy,
   input: ProbeByokProfileInput,
 ) -> RuntimeResult<crate::llm::ByokProbeResultOutput> {
@@ -419,7 +417,7 @@ pub(in super::super) async fn probe_profile(
   .ok_or_else(|| RuntimeError::invalid_input("BYOK profile not found"))?;
   let definition = parse_definition(profile.definition.clone())?;
   policy.admit(&profile.provider, &definition.endpoint).await?;
-  let credential = envelope_key(root_secret)?
+  let credential = key
     .decrypt(
       &profile.encrypted_api_key,
       &server_aad(
@@ -459,7 +457,7 @@ pub(in super::super) async fn probe_profile(
 
 pub(in super::super) async fn probe_draft(
   pool: &PgPool,
-  root_secret: &[u8],
+  config: &crate::runtime::BackendRuntimeConfig,
   policy: &ByokPolicy,
   input: ProbeByokDraftInput,
 ) -> RuntimeResult<crate::llm::ByokProbeResultOutput> {
@@ -490,7 +488,8 @@ pub(in super::super) async fn probe_draft(
         return Err(RuntimeError::invalid_input("byok_revision_conflict"));
       }
       let stored_definition = parse_definition(profile.definition)?;
-      envelope_key(root_secret)?
+      config
+        .byok_envelope_key()?
         .decrypt(
           &profile.encrypted_api_key,
           &server_aad(
@@ -531,11 +530,6 @@ async fn select_profile_for_update(
   .await
   .map_err(|error| RuntimeError::database("read BYOK profile failed", error))?
   .ok_or_else(|| RuntimeError::invalid_input("BYOK profile not found"))
-}
-
-pub(super) fn envelope_key(root_secret: &[u8]) -> RuntimeResult<CredentialEnvelopeKey> {
-  CredentialEnvelopeKey::derive(root_secret)
-    .map_err(|_| RuntimeError::invalid_state("stable crypto.privateKey is required for persistent BYOK"))
 }
 
 fn parse_definition(value: serde_json::Value) -> RuntimeResult<ByokProfileDefinition> {
@@ -639,10 +633,11 @@ mod tests {
       .to_pkcs8_pem(Default::default())
       .unwrap();
     let policy = ByokPolicy::from(Deployment::Cloud, &CopilotByokRuntimeConfig::default());
+    let key = CredentialEnvelopeKey::derive(secret.as_bytes()).unwrap();
 
     let first = create(
       &pool,
-      secret.as_bytes(),
+      &key,
       &policy,
       CreateByokProfileInput {
         workspace_id: workspace_id.clone(),
@@ -666,7 +661,7 @@ mod tests {
 
     let replaced = replace(
       &pool,
-      secret.as_bytes(),
+      &key,
       &policy,
       ReplaceByokProfileInput {
         workspace_id: workspace_id.clone(),
@@ -686,7 +681,7 @@ mod tests {
     assert_eq!(replaced.definition.models.len(), 2);
     let stale = replace(
       &pool,
-      secret.as_bytes(),
+      &key,
       &policy,
       ReplaceByokProfileInput {
         workspace_id: workspace_id.clone(),
@@ -707,7 +702,7 @@ mod tests {
 
     let rotated = rotate(
       &pool,
-      secret.as_bytes(),
+      &key,
       RotateByokCredentialInput {
         workspace_id: workspace_id.clone(),
         profile_id: first.profile_id.clone(),
@@ -720,7 +715,7 @@ mod tests {
     .unwrap();
     let second = create(
       &pool,
-      secret.as_bytes(),
+      &key,
       &policy,
       CreateByokProfileInput {
         workspace_id: workspace_id.clone(),

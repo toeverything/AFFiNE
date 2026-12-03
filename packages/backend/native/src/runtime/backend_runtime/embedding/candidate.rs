@@ -2,7 +2,7 @@ use sqlx::{FromRow, PgPool};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::{BackgroundEmbeddingProvider, RuntimeError, RuntimeResult, legacy_document_ids};
+use super::{BackgroundEmbeddingProvider, EmbeddingProviderError, RuntimeError, RuntimeResult, legacy_document_ids};
 use crate::runtime::types::{MatchEmbeddingCandidatesInput, RuntimeEmbeddingCandidate};
 
 const EXACT_SCOPE_LIMIT: usize = 64;
@@ -59,7 +59,8 @@ pub(super) async fn match_candidates(
       vec![input.query.clone()],
       "RETRIEVAL_QUERY",
     )
-    .await?;
+    .await
+    .map_err(EmbeddingProviderError::into_runtime_error)?;
   if aborted(abort.as_deref()) {
     return Err(RuntimeError::invalid_state("embedding_search_aborted"));
   }
@@ -208,6 +209,10 @@ async fn workspace_candidates(
       AND projection.status='ready'
     WHERE chunk.workspace_id=$1 AND chunk.index_id=$2 AND chunk.source_kind=$3 AND source.deleted_at IS NULL
       AND ($7::text[] IS NULL OR source.source_key=ANY($7::text[]))
+      AND ($3<>'document' OR NOT EXISTS(
+        SELECT 1 FROM ai_workspace_ignored_docs ignored
+        WHERE ignored.workspace_id=chunk.workspace_id AND ignored.doc_id=source.source_key
+      ))
       AND ($3<>'artifact' OR EXISTS(
         SELECT 1 FROM workspace_artifacts artifact
         WHERE artifact.workspace_id=chunk.workspace_id AND artifact.id=chunk.artifact_id

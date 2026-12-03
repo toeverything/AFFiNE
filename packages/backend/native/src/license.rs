@@ -275,7 +275,20 @@ fn affine_pro_request(
 
 fn parse_license_info(response: &safefetch::SafeFetchResponse) -> AnyResult<LicenseInfo> {
   let envelope: LicenseEnvelope = parse_body(response)?;
-  if !envelope.claims.is_object() || envelope.signature.is_empty() {
+  if !envelope.claims.is_object() {
+    bail!("invalid license envelope");
+  }
+  let is_v2 = envelope.claims.get("formatVersion").and_then(|v| v.as_u64()) == Some(2);
+  let valid_signatures = if is_v2 {
+    envelope.signature.is_none()
+      && envelope
+        .signatures
+        .as_ref()
+        .is_some_and(|sigs| !sigs.es256.trim().is_empty() && !sigs.mldsa87.trim().is_empty())
+  } else {
+    envelope.signatures.is_none() && envelope.signature.as_ref().is_some_and(|sig| !sig.trim().is_empty())
+  };
+  if !valid_signatures {
     bail!("invalid license envelope");
   }
   Ok(LicenseInfo {
@@ -347,9 +360,18 @@ fn affine_pro_ech_config() -> AnyResult<Vec<u8>> {
 }
 
 #[derive(serde::Deserialize)]
+struct LicenseSignaturesProbe {
+  es256: String,
+  mldsa87: String,
+}
+
+#[derive(serde::Deserialize)]
 struct LicenseEnvelope {
   claims: serde_json::Value,
-  signature: String,
+  #[serde(default)]
+  signature: Option<String>,
+  #[serde(default)]
+  signatures: Option<LicenseSignaturesProbe>,
 }
 
 #[derive(serde::Deserialize)]

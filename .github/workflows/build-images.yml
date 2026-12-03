@@ -136,6 +136,7 @@ jobs:
         uses: ./.github/actions/build-rust
         env:
           AFFINE_PRO_PUBLIC_KEY: ${{ secrets.AFFINE_PRO_PUBLIC_KEY }}
+          AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY: ${{ secrets.AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY_V2 }}
           AFFINE_PRO_LICENSE_AES_KEY: ${{ secrets.AFFINE_PRO_LICENSE_AES_KEY }}
         with:
           target: ${{ matrix.targets.name }}
@@ -148,7 +149,7 @@ jobs:
         run: |
           docker run --rm --platform '${{ matrix.targets.platform }}' \
             -v "$PWD/packages/backend/native:/native:ro" node:22-bookworm-slim \
-            node -e 'const native = require("/native/server-native.node"); if (!native.AFFINE_PRO_PUBLIC_KEY?.trim()) throw new Error("Commercial public key missing from native artifact");'
+            node -e 'const native = require("/native/server-native.node"); if (!native.AFFINE_PRO_PUBLIC_KEY?.trim()) throw new Error("Commercial public key missing from native artifact"); if (native.resolveEntitlementV1({ deploymentType: "selfhosted", targetType: "workspace", now: "2026-01-01T00:00:00Z" }).valid !== true) throw new Error("Bundled default self-hosted license verification failed");'
       - name: Rename ${{ matrix.targets.file }}
         run: mv ./packages/backend/native/server-native.node ./packages/backend/native/${{ matrix.targets.file }}
       - name: Upload ${{ matrix.targets.file }}

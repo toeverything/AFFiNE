@@ -27,6 +27,9 @@ pub(crate) struct CopilotByokRuntimeConfig {
   pub(crate) allowed_providers: Vec<String>,
   pub(crate) allow_custom_endpoint: bool,
   pub(crate) allow_private_endpoint: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[schemars(skip)]
+  pub(crate) keyring: Option<String>,
 }
 
 impl Default for CopilotByokRuntimeConfig {
@@ -36,6 +39,7 @@ impl Default for CopilotByokRuntimeConfig {
       allowed_providers: default_allowed_providers(),
       allow_custom_endpoint: false,
       allow_private_endpoint: false,
+      keyring: None,
     }
   }
 }

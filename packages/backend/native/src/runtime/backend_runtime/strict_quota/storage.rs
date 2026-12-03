@@ -141,24 +141,31 @@ impl BackendRuntime {
         } else {
           StorageLedgerFacts::Missing
         };
-        let plan = plan_storage_reservation(
-          StorageReservationRequest {
-            resource,
-            size: input.size,
-            has_key: !input.key.is_empty(),
-            has_doc_id: input.doc_id.is_some(),
-            has_name: input.name.is_some(),
-          },
-          StorageReservationFacts {
-            authorization,
-            grant: subject.grant.clone(),
-            usage: QuotaUsage {
-              storage_bytes: used,
-              charged_seats,
+        let plan = {
+          let effective_grant = crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone());
+          plan_storage_reservation(
+            StorageReservationRequest {
+              resource,
+              size: input.size,
+              has_key: !input.key.is_empty(),
+              has_doc_id: input.doc_id.is_some(),
+              has_name: input.name.is_some(),
             },
-            ledger,
-          },
-        );
+            StorageReservationFacts {
+              authorization,
+              grant: effective_grant,
+              usage: QuotaUsage {
+                storage_bytes: used,
+                charged_seats,
+              },
+              ledger,
+            },
+          )
+        };
+        let clamped_storage_limit =
+          crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone())
+            .limits
+            .storage_quota;
         let intent = match plan {
           Ok(StorageReservationPlan::Mutate {
             intent: StorageMutationIntent::InspectCompletedObject,
@@ -186,7 +193,7 @@ impl BackendRuntime {
               reservation_id: None,
               already_uploaded: true,
               reason: None,
-              limit: Some(subject.grant.limits.storage_quota),
+              limit: Some(clamped_storage_limit),
               current: None,
               requested: input.size,
             });
@@ -206,7 +213,7 @@ impl BackendRuntime {
               reservation_id: resume_id.map(|value| value.to_string()),
               already_uploaded: false,
               reason: None,
-              limit: Some(subject.grant.limits.storage_quota),
+              limit: Some(clamped_storage_limit),
               current: None,
               requested: input.size,
             });
@@ -217,7 +224,7 @@ impl BackendRuntime {
               StorageReservationDenial::Forbidden => return Err(napi_error("workspace_upload_forbidden")),
               StorageReservationDenial::WorkspaceReadonly => (
                 "storage_limit",
-                Some(subject.grant.limits.storage_quota),
+                Some(clamped_storage_limit),
                 Some(used),
                 "workspace_readonly",
               ),
@@ -227,7 +234,7 @@ impl BackendRuntime {
               }
               StorageReservationDenial::ArithmeticOverflow => (
                 "storage_limit",
-                Some(subject.grant.limits.storage_quota),
+                Some(clamped_storage_limit),
                 Some(used),
                 "arithmetic_overflow",
               ),

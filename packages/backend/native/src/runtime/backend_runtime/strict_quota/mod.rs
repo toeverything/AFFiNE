@@ -76,6 +76,14 @@ pub(super) async fn storage_usage(
     }
     charged
   };
+  storage_usage_for_workspaces(tx, &workspaces, now).await
+}
+
+pub(in crate::runtime) async fn storage_usage_for_workspaces(
+  tx: &mut Transaction<'_, Postgres>,
+  workspaces: &[String],
+  now: chrono::DateTime<chrono::Utc>,
+) -> RuntimeResult<i64> {
   sqlx::query_scalar(
     r#"SELECT
       COALESCE((SELECT SUM(size)::bigint FROM blobs WHERE workspace_id=ANY($1) AND deleted_at IS NULL

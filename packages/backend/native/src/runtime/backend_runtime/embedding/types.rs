@@ -38,6 +38,8 @@ pub(super) struct ProjectionClaim {
   pub(super) lease_token: i64,
   pub(super) lease_until: DateTime<Utc>,
   pub(super) index_fingerprint: String,
+  pub(super) index_provider: String,
+  pub(super) index_model_id: String,
 }
 
 #[derive(Clone, Debug, FromRow)]
@@ -146,8 +148,15 @@ mod tests {
 
   #[test]
   fn errors_have_one_retry_owner() {
-    assert_eq!(failure_class("provider_unavailable"), FailureClass::RetryableIndex);
-    assert_eq!(failure_class("object_changed"), FailureClass::RetryableProjection);
-    assert_eq!(failure_class("unsupported_format"), FailureClass::Terminal);
+    for (code, expected) in [
+      ("provider_unavailable", FailureClass::RetryableIndex),
+      ("provider_unauthorized", FailureClass::RetryableIndex),
+      ("provider_rate_limited", FailureClass::RetryableIndex),
+      ("object_changed", FailureClass::RetryableProjection),
+      ("unsupported_format", FailureClass::Terminal),
+      ("provider_invalid_input", FailureClass::Terminal),
+    ] {
+      assert_eq!(failure_class(code), expected, "{code}");
+    }
   }
 }

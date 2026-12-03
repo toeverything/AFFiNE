@@ -193,6 +193,7 @@ mod tests {
       allowed_providers: vec!["openai".to_string()],
       allow_custom_endpoint: custom,
       allow_private_endpoint: private,
+      keyring: None,
     }
   }
 

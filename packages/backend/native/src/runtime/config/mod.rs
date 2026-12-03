@@ -36,11 +36,32 @@ pub(crate) use types::{
   StripeRuntimeConfig,
 };
 
-use crate::llm::byok::ByokPolicy;
+use crate::llm::byok::{ByokPolicy, CredentialEnvelopeKey};
 
 impl BackendRuntimeConfig {
   pub(crate) fn byok_policy(&self) -> ByokPolicy {
     ByokPolicy::from(self.deployment, &self.copilot.byok)
+  }
+
+  pub(crate) fn byok_envelope_key(&self) -> RuntimeResult<CredentialEnvelopeKey> {
+    let env_keyring = self
+      .copilot
+      .byok
+      .keyring
+      .is_none()
+      .then(|| env::var("AFFINE_COPILOT_BYOK_KEYRING").ok())
+      .flatten()
+      .map(Zeroizing::new);
+    CredentialEnvelopeKey::derive_with_keyring(
+      self.private_key.as_bytes(),
+      self
+        .copilot
+        .byok
+        .keyring
+        .as_deref()
+        .or(env_keyring.as_ref().map(|key| key.as_str())),
+    )
+    .map_err(|_| RuntimeError::invalid_state("credential_unavailable"))
   }
 
   pub(crate) fn from_server_config(private_key: Option<String>, config: &ServerConfig) -> RuntimeResult<Self> {
