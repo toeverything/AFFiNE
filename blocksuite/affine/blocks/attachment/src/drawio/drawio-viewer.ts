@@ -5,12 +5,7 @@ import { signal } from '@preact/signals-core';
 import { css, html, type PropertyValues } from 'lit';
 import { property, query } from 'lit/decorators.js';
 
-import {
-  buildDrawioViewerUrl,
-  DEFAULT_DRAWIO_EMBED_URL,
-  isDrawioXml,
-  parseDrawioMessage,
-} from './utils';
+import { buildDrawioViewerUrl, isDrawioXml, parseDrawioMessage } from './utils';
 
 type ViewerState =
   | { kind: 'loading' }
@@ -249,7 +244,7 @@ export class DrawioViewer extends SignalWatcher(
   accessor blobUrl = '';
 
   @property({ attribute: false })
-  accessor embedUrl = DEFAULT_DRAWIO_EMBED_URL;
+  accessor embedUrl = '';
 
   @query('iframe')
   accessor iframe!: HTMLIFrameElement | null;

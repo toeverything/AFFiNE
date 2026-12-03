@@ -23,7 +23,7 @@ import type { TemplateResult } from 'lit';
 import { html } from 'lit';
 import { styleMap } from 'lit/directives/style-map.js';
 
-import { DEFAULT_DRAWIO_EMBED_URL, isDrawioAttachment } from './drawio/utils';
+import { isDrawioAttachment } from './drawio/utils';
 import { getAttachmentBlob, readVideoSize } from './utils';
 
 export type AttachmentEmbedConfig = {
@@ -80,9 +80,7 @@ export function AttachmentEmbedConfigExtension(
  * Embed config for draw.io attachments. `embedUrl` is the draw.io server
  * that renders the diagram.
  */
-export function createDrawioEmbedConfig(
-  embedUrl = DEFAULT_DRAWIO_EMBED_URL
-): AttachmentEmbedConfig {
+function createDrawioEmbedConfig(embedUrl: string): AttachmentEmbedConfig {
   return {
     name: 'drawio',
     shouldShowStatus: true,
@@ -109,19 +107,18 @@ export function createDrawioEmbedConfig(
 }
 
 /**
- * Points the draw.io embed at another draw.io server, e.g. a self-hosted one.
- * Register it after `AttachmentEmbedConfigExtension`, since it replaces the
- * built-in `drawio` config.
+ * Enables the embed view for draw.io attachments, rendered by the draw.io
+ * server at `embedUrl` (see https://www.drawio.com/doc/faq/embed-mode).
+ * The diagram is sent to that server, so draw.io attachments have no embed
+ * view unless this extension is registered.
  */
-export function AttachmentDrawioEmbedUrlExtension(
+export function AttachmentDrawioEmbedExtension(
   embedUrl: string
 ): ExtensionType {
+  const config = createDrawioEmbedConfig(embedUrl);
   return {
     setup: di => {
-      di.override(
-        AttachmentEmbedConfigIdentifier('drawio'),
-        createDrawioEmbedConfig(embedUrl)
-      );
+      di.addImpl(AttachmentEmbedConfigIdentifier(config.name), () => config);
     },
   };
 }
@@ -304,7 +301,6 @@ const embedConfig: AttachmentEmbedConfig[] = [
         controls
       ></audio>`,
   },
-  createDrawioEmbedConfig(),
 ];
 
 /**

@@ -1,12 +1,5 @@
 import type { AttachmentBlockModel } from '@blocksuite/affine-model';
 
-/**
- * draw.io in embed mode, see https://www.drawio.com/doc/faq/embed-mode.
- * Self-hosted deployments can point the embed at their own draw.io server
- * with `AttachmentDrawioEmbedUrlExtension`.
- */
-export const DEFAULT_DRAWIO_EMBED_URL = 'https://embed.diagrams.net/';
-
 export const DRAWIO_MIME_TYPE = 'application/vnd.jgraph.mxfile';
 
 // `.drawio.svg` and `.drawio.png` exports are regular images and are handled

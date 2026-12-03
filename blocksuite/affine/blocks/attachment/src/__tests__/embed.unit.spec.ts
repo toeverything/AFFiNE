@@ -2,9 +2,8 @@ import type { AttachmentBlockModel } from '@blocksuite/affine-model';
 import { Container } from '@blocksuite/global/di';
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_DRAWIO_EMBED_URL } from '../drawio/utils';
 import {
-  AttachmentDrawioEmbedUrlExtension,
+  AttachmentDrawioEmbedExtension,
   AttachmentEmbedConfigExtension,
   AttachmentEmbedConfigIdentifier,
 } from '../embed';
@@ -21,16 +20,16 @@ const renderedEmbedUrl = (container: Container) => {
 };
 
 describe('draw.io embed config', () => {
-  it('uses the default draw.io server', () => {
+  it('is not registered by default', () => {
     const container = new Container();
     AttachmentEmbedConfigExtension().setup(container);
-    expect(renderedEmbedUrl(container)).toBe(DEFAULT_DRAWIO_EMBED_URL);
+    expect(drawioConfig(container)).toBeUndefined();
   });
 
-  it('can point at another draw.io server', () => {
+  it('renders with the configured draw.io server', () => {
     const container = new Container();
     AttachmentEmbedConfigExtension().setup(container);
-    AttachmentDrawioEmbedUrlExtension('https://drawio.example.com/').setup(
+    AttachmentDrawioEmbedExtension('https://drawio.example.com/').setup(
       container
     );
     expect(renderedEmbedUrl(container)).toBe('https://drawio.example.com/');
