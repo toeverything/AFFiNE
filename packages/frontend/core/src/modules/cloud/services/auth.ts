@@ -323,9 +323,15 @@ export class AuthService extends Service {
 
   async deleteAccount() {
     const res = await this.store.deleteAccount();
-    this.store.setCachedAuthSession(null);
-    this.session.revalidate();
-    this.dialogService.open('deleted-account', {});
+    try {
+      await this.store.clearSession();
+    } catch (error) {
+      console.error('Failed to clear session after account deletion', error);
+    } finally {
+      this.store.setCachedAuthSession(null);
+      this.session.revalidate();
+      this.dialogService.open('deleted-account', {});
+    }
     return res;
   }
 

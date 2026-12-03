@@ -69,19 +69,45 @@ enum PaywallAuthGuard {
     return status == "active" || status == "trialing"
   }
 
+  static func readableJavaScriptError(from error: Error, fallback: String) -> Error {
+    let nsError = error as NSError
+    guard nsError.domain == WKError.errorDomain,
+      nsError.code == WKError.javaScriptExceptionOccurred.rawValue
+    else {
+      return error
+    }
+
+    let rawMessage = nsError.userInfo["WKJavaScriptExceptionMessage"] as? String
+    let trimmed = rawMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let message = trimmed.isEmpty ? fallback : trimmed
+    return NSError(
+      domain: "PaywallAuthGuard",
+      code: -1,
+      userInfo: [NSLocalizedDescriptionKey: message]
+    )
+  }
+
   private static func fetchSubscriptionState(in webView: WKWebView) async throws -> [String: Any] {
     try await waitForBridgeFunctions(["getSubscriptionState"], in: webView)
 
-    let result = try await webView.callAsyncJavaScript(
-      "return await window.getSubscriptionState();",
-      contentWorld: .page
-    )
+    let result: Any?
+    do {
+      result = try await webView.callAsyncJavaScript(
+        "return await window.getSubscriptionState();",
+        contentWorld: .page
+      )
+    } catch {
+      throw readableJavaScriptError(
+        from: error,
+        fallback: String(localized: "Unable to determine subscription status.")
+      )
+    }
 
     guard let subscriptionState = result as? [String: Any] else {
       throw NSError(
         domain: "PaywallAuthGuard",
         code: -1,
-      userInfo: [NSLocalizedDescriptionKey: String(localized: "Unable to determine subscription status.")]
+        userInfo: [NSLocalizedDescriptionKey: String(localized: "Unable to determine subscription status.")]
       )
     }
 

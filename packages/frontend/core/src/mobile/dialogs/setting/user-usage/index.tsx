@@ -5,6 +5,7 @@ import {
   UserCopilotQuotaService,
   UserQuotaService,
 } from '@affine/core/modules/cloud';
+import { useI18n } from '@affine/i18n';
 import { useLiveData, useService } from '@toeverything/infra';
 import { cssVar } from '@toeverything/theme';
 import { cssVarV2 } from '@toeverything/theme/v2';
@@ -70,6 +71,30 @@ const Loading = () => {
   );
 };
 
+const UsageError = ({
+  name,
+  onRetry,
+}: {
+  name: ReactNode;
+  onRetry: () => void;
+}) => {
+  const t = useI18n();
+  return (
+    <Progress
+      name={name}
+      desc={
+        <button type="button" className={styles.retryButton} onClick={onRetry}>
+          {t['Retry']()}
+        </button>
+      }
+    >
+      <div className={styles.errorText}>
+        {t['com.affine.mobile.setting.storage.load-failed']()}
+      </div>
+    </Progress>
+  );
+};
+
 const UsagePanel = () => {
   const serverService = useService(ServerService);
   const serverFeatures = useLiveData(serverService.server.features$);
@@ -89,15 +114,20 @@ const CloudUsage = () => {
   const usedFormatted = useLiveData(quota.usedFormatted$);
   const maxFormatted = useLiveData(quota.maxFormatted$);
   const percent = useLiveData(quota.percent$);
+  const loadError = useLiveData(quota.error$);
+  const isRevalidating = useLiveData(quota.isRevalidating$);
 
   useEffect(() => {
     // revalidate quota to get the latest status
     quota.revalidate();
   }, [quota]);
 
-  const loading = percent === null;
-
-  if (loading) return <Loading />;
+  if (percent === null) {
+    if (loadError && !isRevalidating) {
+      return <UsageError name="Cloud" onRetry={() => quota.revalidate()} />;
+    }
+    return <Loading />;
+  }
 
   return (
     <Progress
@@ -119,12 +149,23 @@ const AiUsage = () => {
   );
   const loading = copilotActionLimit === null || copilotActionUsed === null;
   const loadError = useLiveData(copilotQuotaService.copilotQuota.error$);
+  const isRevalidating = useLiveData(
+    copilotQuotaService.copilotQuota.isRevalidating$
+  );
 
   useEffect(() => {
     copilotQuotaService.copilotQuota.revalidate();
   }, [copilotQuotaService]);
 
-  if (loading || loadError) {
+  if (loading) {
+    if (loadError && !isRevalidating) {
+      return (
+        <UsageError
+          name="AI"
+          onRetry={() => copilotQuotaService.copilotQuota.revalidate()}
+        />
+      );
+    }
     return <Loading />;
   }
 
@@ -132,13 +173,18 @@ const AiUsage = () => {
     return null;
   }
 
-  const percent = Math.min(
-    100,
-    Math.max(
-      0.5,
-      Number(((copilotActionUsed / copilotActionLimit) * 100).toFixed(4))
-    )
-  );
+  const percent =
+    copilotActionLimit <= 0
+      ? copilotActionUsed > 0
+        ? 100
+        : 0
+      : Math.min(
+          100,
+          Math.max(
+            0.5,
+            Number(((copilotActionUsed / copilotActionLimit) * 100).toFixed(4))
+          )
+        );
 
   const color = percent > 80 ? cssVar('errorColor') : cssVar('processingColor');
 

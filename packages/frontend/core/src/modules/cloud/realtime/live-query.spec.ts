@@ -153,4 +153,36 @@ describe('RealtimeLiveQuery', () => {
     expect(applySnapshot).toHaveBeenCalledTimes(1);
     query.dispose();
   });
+
+  test('restarts a closed subscription when revalidate is called after a subscription error', async () => {
+    const first$ = new Subject<{ type: 'ready' } | { changed: true }>();
+    const second$ = new Subject<{ type: 'ready' } | { changed: true }>();
+    const subscribe = vi
+      .fn()
+      .mockReturnValueOnce(first$)
+      .mockReturnValueOnce(second$);
+    const request = vi.fn().mockResolvedValue({ count: 3 });
+    const applySnapshot = vi.fn();
+    const onError = vi.fn();
+    const query = new RealtimeLiveQuery({
+      request,
+      subscribe,
+      applySnapshot,
+      onError,
+    });
+
+    query.start();
+    first$.error(new Error('connect failed'));
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    query.revalidate();
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() =>
+      expect(applySnapshot).toHaveBeenCalledWith({ count: 3 })
+    );
+
+    second$.next({ changed: true });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    query.dispose();
+  });
 });

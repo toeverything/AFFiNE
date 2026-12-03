@@ -67,7 +67,10 @@ export class UserCopilotQuota extends Entity {
             }
           }),
           catchErrorInto(this.error$),
-          onStart(() => this.isRevalidating$.next(true)),
+          onStart(() => {
+            this.error$.next(null);
+            this.isRevalidating$.next(true);
+          }),
           onComplete(() => this.isRevalidating$.next(false))
         ),
       () => {

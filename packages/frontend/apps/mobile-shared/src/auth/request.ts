@@ -1,8 +1,13 @@
-import { shouldRefreshAccessToken } from './endpoint';
+import {
+  isTerminalAuthError,
+  shouldClearAuthSession,
+  shouldRefreshAccessToken,
+} from './endpoint';
 
 export interface AuthRequestProvider {
   getValidAccessToken(endpoint: string): Promise<string | null>;
   refreshAccessToken(endpoint: string): Promise<string>;
+  clearSession?(endpoint: string): Promise<void>;
 }
 
 function authEndpointForUrl(url: string | URL) {
@@ -52,9 +57,16 @@ export function createAuthFetch(
     const retry = request.clone();
     const skipStoredAuth = shouldSkipStoredAuthToken(request.url);
     const endpoint = skipStoredAuth ? null : authEndpointForUrl(request.url);
-    const token = endpoint
-      ? await provider.getValidAccessToken(endpoint)
-      : null;
+    let token: string | null = null;
+    if (endpoint) {
+      try {
+        token = await provider.getValidAccessToken(endpoint);
+      } catch (error) {
+        if (!isTerminalAuthError(error)) {
+          throw error;
+        }
+      }
+    }
 
     if (token) {
       request.headers.set('Authorization', `Bearer ${token}`);
@@ -67,9 +79,24 @@ export function createAuthFetch(
       .clone()
       .json()
       .catch(() => null);
+    if (token && shouldClearAuthSession(body?.code)) {
+      await provider.clearSession?.(endpoint).catch(() => {});
+      retry.headers.delete('Authorization');
+      return rawFetch(retry);
+    }
     if (!shouldRefreshAccessToken(body?.code)) return response;
 
-    const refreshed = await provider.refreshAccessToken(endpoint);
+    let refreshed: string;
+    try {
+      refreshed = await provider.refreshAccessToken(endpoint);
+    } catch (error) {
+      if (token && isTerminalAuthError(error)) {
+        await provider.clearSession?.(endpoint).catch(() => {});
+        retry.headers.delete('Authorization');
+        return rawFetch(retry);
+      }
+      throw error;
+    }
     retry.headers.set('Authorization', `Bearer ${refreshed}`);
     return rawFetch(retry);
   };
@@ -125,6 +152,15 @@ export function installAuthRequestProxy(provider: AuthRequestProvider) {
                 ? this.response?.code
                 : JSON.parse(this.responseText)?.code;
           } catch {
+            return;
+          }
+          if (shouldClearAuthSession(code)) {
+            const endpoint = this.request
+              ? authEndpointForUrl(this.request.url)
+              : null;
+            if (endpoint) {
+              provider.clearSession?.(endpoint).catch(() => {});
+            }
             return;
           }
           if (!shouldRefreshAccessToken(code)) return;

@@ -3204,6 +3204,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.mobile.setting.promo.title"](): string;
     /**
+      * `Failed to load quota`
+      */
+    ["com.affine.mobile.setting.storage.load-failed"](): string;
+    /**
       * `More cloud storage and advanced features.`
       */
     ["com.affine.mobile.setting.subscription.description"](): string;
