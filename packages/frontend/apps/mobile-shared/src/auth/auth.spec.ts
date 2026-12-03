@@ -185,6 +185,101 @@ describe('auth request fetch', () => {
       (rawFetch.mock.calls[0][0] as Request).headers.has('Authorization')
     ).toBe(false);
   });
+
+  test.each(['AUTH_SESSION_REVOKED', 'AUTH_SESSION_EXPIRED'])(
+    'clears session and replays unauthenticated on %s',
+    async code => {
+      const clearSession = vi.fn(async () => {});
+      const provider = {
+        getValidAccessToken: vi.fn(async () => 'revoked-token'),
+        refreshAccessToken: vi.fn(async () => 'refreshed-token'),
+        clearSession,
+      };
+      const rawFetch = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ code }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ user: null }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        );
+      const fetch = createAuthFetch(provider, rawFetch);
+
+      const response = await fetch('https://example.com/api/auth/session');
+
+      expect(response.status).toBe(200);
+      expect(clearSession).toHaveBeenCalledOnce();
+      expect(clearSession).toHaveBeenCalledWith('https://example.com');
+      expect(provider.refreshAccessToken).not.toHaveBeenCalled();
+      expect(rawFetch).toHaveBeenCalledTimes(2);
+      expect(
+        (rawFetch.mock.calls[1][0] as Request).headers.has('Authorization')
+      ).toBe(false);
+    }
+  );
+
+  test('falls back to unauthenticated request when getValidAccessToken fails with terminal auth error', async () => {
+    const provider = {
+      getValidAccessToken: vi.fn(async () => {
+        throw Object.assign(new Error('revoked'), {
+          code: 'AUTH_SESSION_REVOKED',
+        });
+      }),
+      refreshAccessToken: vi.fn(async () => 'refreshed-token'),
+    };
+    const rawFetch = vi.fn<typeof fetch>(
+      async () => new Response(JSON.stringify({ user: null }), { status: 200 })
+    );
+    const fetch = createAuthFetch(provider, rawFetch);
+
+    const response = await fetch('https://example.com/api/auth/session');
+
+    expect(response.status).toBe(200);
+    expect(rawFetch).toHaveBeenCalledOnce();
+    expect(
+      (rawFetch.mock.calls[0][0] as Request).headers.has('Authorization')
+    ).toBe(false);
+  });
+
+  test('clears session and replays unauthenticated when refresh fails with terminal auth error', async () => {
+    const clearSession = vi.fn(async () => {});
+    const provider = {
+      getValidAccessToken: vi.fn(async () => 'expired-token'),
+      refreshAccessToken: vi.fn(async () => {
+        throw Object.assign(new Error('revoked'), {
+          code: 'AUTH_SESSION_REVOKED',
+        });
+      }),
+      clearSession,
+    };
+    const rawFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 'ACCESS_TOKEN_EXPIRED' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ user: null }), { status: 200 })
+      );
+    const fetch = createAuthFetch(provider, rawFetch);
+
+    const response = await fetch('https://example.com/api/auth/session');
+
+    expect(response.status).toBe(200);
+    expect(clearSession).toHaveBeenCalledOnce();
+    expect(rawFetch).toHaveBeenCalledTimes(2);
+    expect(
+      (rawFetch.mock.calls[1][0] as Request).headers.has('Authorization')
+    ).toBe(false);
+  });
 });
 
 describe('auth request XMLHttpRequest', () => {

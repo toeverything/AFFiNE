@@ -30,31 +30,14 @@ export class RealtimeLiveQuery<TSnapshot, TEvent extends object> {
   start() {
     this.stop();
     this.started = true;
-    const generation = this.generation;
-    this.subscription = this.options.subscribe().subscribe({
-      next: event => {
-        if (isReadyEvent(event)) {
-          this.revalidate();
-          return;
-        }
-        if (!this.options.applyEvent) {
-          this.revalidate();
-          return;
-        }
-        if (this.options.applyEvent(event) === 'revalidate') {
-          this.revalidate();
-        }
-      },
-      error: error => {
-        if (this.generation === generation) {
-          this.options.onError?.(error);
-        }
-      },
-    });
+    this.ensureSubscribed();
   }
 
   revalidate() {
     if (!this.started) {
+      return;
+    }
+    if (this.ensureSubscribed()) {
       return;
     }
     this.requestController?.abort();
@@ -96,5 +79,39 @@ export class RealtimeLiveQuery<TSnapshot, TEvent extends object> {
 
   dispose() {
     this.stop();
+  }
+
+  private ensureSubscribed() {
+    if (this.subscription && !this.subscription.closed) {
+      return false;
+    }
+    this.subscription = undefined;
+    const generation = this.generation;
+    let revalidated = false;
+    const prevController = this.requestController;
+    this.subscription = this.options.subscribe().subscribe({
+      next: event => {
+        if (isReadyEvent(event)) {
+          revalidated = true;
+          this.revalidate();
+          return;
+        }
+        if (!this.options.applyEvent) {
+          revalidated = true;
+          this.revalidate();
+          return;
+        }
+        if (this.options.applyEvent(event) === 'revalidate') {
+          revalidated = true;
+          this.revalidate();
+        }
+      },
+      error: error => {
+        if (this.generation === generation) {
+          this.options.onError?.(error);
+        }
+      },
+    });
+    return revalidated || this.requestController !== prevController;
   }
 }

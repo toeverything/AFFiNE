@@ -646,21 +646,15 @@ const showNativeSignIn = async () => {
   }
 };
 (window as any).getSubscriptionState = async () => {
-  const globalContextService = frameworkProvider.get(GlobalContextService);
-  const currentServerId = globalContextService.globalContext.serverId.get();
-  const serversService = frameworkProvider.get(ServersService);
-  const defaultServerService = frameworkProvider.get(DefaultServerService);
-  const currentServer =
-    (currentServerId ? serversService.server$(currentServerId).value : null) ??
-    defaultServerService.server;
+  const currentServer = getCurrentServerForNative();
   const subscriptionService = currentServer.scope.get(SubscriptionService);
   await waitForSubscriptionRevalidation(
     subscriptionService,
     'Unable to refresh subscription state.'
   );
   return {
-    pro: subscriptionService.subscription.pro$.value,
-    ai: subscriptionService.subscription.ai$.value,
+    pro: subscriptionService.subscription.pro$.value ?? null,
+    ai: subscriptionService.subscription.ai$.value ?? null,
   };
 };
 declare global {

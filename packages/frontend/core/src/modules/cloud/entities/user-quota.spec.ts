@@ -71,4 +71,41 @@ describe('UserQuota', () => {
     expect(store.subscribeUserQuotaState).toHaveBeenCalledTimes(1);
     quota.dispose();
   });
+
+  test('clears previous error on retry and recovers after subscription failure', async () => {
+    const firstEvents$ = new Subject<{ type: 'ready' } | { changed: true }>();
+    const secondEvents$ = new Subject<{ type: 'ready' } | { changed: true }>();
+    let resolveRetry: (value: UserQuotaStateSnapshot) => void = () => {};
+    const store = createStore({
+      fetchUserQuotaState: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockImplementationOnce(
+          () =>
+            new Promise<UserQuotaStateSnapshot>(resolve => {
+              resolveRetry = resolve;
+            })
+        ),
+      subscribeUserQuotaState: vi
+        .fn()
+        .mockReturnValueOnce(firstEvents$)
+        .mockReturnValueOnce(secondEvents$),
+    });
+    const quota = createEntity(store);
+
+    quota.revalidate();
+    await vi.waitFor(() => expect(quota.error$.value).toBeInstanceOf(Error));
+    firstEvents$.error(new Error('socket failed'));
+
+    quota.revalidate();
+    expect(quota.error$.value).toBeNull();
+    expect(quota.isRevalidating$.value).toBe(true);
+    expect(store.subscribeUserQuotaState).toHaveBeenCalledTimes(2);
+
+    resolveRetry(createQuotaState({ storageQuota: 0, usedStorageQuota: 0 }));
+    await vi.waitFor(() => expect(quota.percent$.value).toBe(0));
+    expect(quota.maxFormatted$.value).toBe('0 B');
+    expect(quota.usedFormatted$.value).toBe('0 B');
+    quota.dispose();
+  });
 });

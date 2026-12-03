@@ -94,7 +94,7 @@ private struct RoleOption: View {
       }
       .padding(.horizontal, 20)
       .frame(height: 84)
-      .background(isSelected ? AffineColors.buttonPrimary.color.opacity(0.12) : AffineColors.layerPureWhite.color)
+      .background(isSelected ? AffineColors.buttonPrimary.color.opacity(0.12) : AffineColors.layerBackgroundPrimary.color)
       .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
       .overlay {
         RoundedRectangle(cornerRadius: 22, style: .continuous)

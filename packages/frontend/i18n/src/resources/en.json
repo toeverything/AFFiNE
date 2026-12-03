@@ -791,6 +791,7 @@
   "com.affine.mobile.setting.plans.title": "Plans",
   "com.affine.mobile.setting.promo.description": "Collaborate in Cloud or Self-Hosted.",
   "com.affine.mobile.setting.promo.title": "AFFiNE for teams",
+  "com.affine.mobile.setting.storage.load-failed": "Failed to load quota",
   "com.affine.mobile.setting.subscription.description": "More cloud storage and advanced features.",
   "com.affine.mobile.setting.subscription.title": "AFFiNE Pro",
   "com.affine.mobile.setting.support.invite": "Invite a friend",

@@ -77,12 +77,12 @@ export class UserQuota extends Entity {
   used$ = new LiveData<number | null>(null);
   /** Formatted used storage */
   usedFormatted$ = this.used$.map(used =>
-    used !== null ? bytes.format(used) : null
+    used !== null ? formatSize(used) : null
   );
   /** Maximum storage limit in bytes */
   max$ = this.quota$.map(quota => (quota ? quota.storageQuota : null));
   /** Maximum storage limit formatted */
-  maxFormatted$ = this.max$.map(max => (max ? bytes.format(max) : null));
+  maxFormatted$ = this.max$.map(max => (max !== null ? formatSize(max) : null));
 
   /** Percentage of storage used */
   percent$ = LiveData.computed(get => {
@@ -90,6 +90,9 @@ export class UserQuota extends Entity {
     const used = get(this.used$);
     if (max === null || used === null) {
       return null;
+    }
+    if (max <= 0) {
+      return used > 0 ? 100 : 0;
     }
     return Math.min(
       100,
@@ -156,6 +159,7 @@ export class UserQuota extends Entity {
   }
 
   private async requestQuota(signal: AbortSignal) {
+    this.error$.next(null);
     this.isRevalidating$.setValue(true);
     try {
       const state = await this.store.fetchUserQuotaState(signal);

@@ -19,6 +19,9 @@ export const authRequestProvider: AuthRequestProvider = {
     });
     return token;
   },
+  async clearSession(endpoint) {
+    await clearEndpointSession(endpoint);
+  },
 };
 
 installAuthRequestProxy(authRequestProvider);
