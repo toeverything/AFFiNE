@@ -215,13 +215,24 @@ export const CloudWorkspaceMembersPanel = ({
       try {
         const results = await membersService.inviteMembers(uniqueEmails);
         if (results) {
-          notify({
-            title: t['com.affine.payment.member.team.invite.notify.title']({
-              count: results.length.toString(),
-            }),
-            message: t['Invitation sent hint'](),
-          });
-          setOpenInvite(false);
+          // the server returns no invite id for emails it rejected
+          const sent = results.filter(result => result.inviteId);
+          const failed = results.filter(result => !result.inviteId);
+          if (sent.length > 0) {
+            notify({
+              title: t['com.affine.payment.member.team.invite.notify.title']({
+                count: sent.length.toString(),
+              }),
+              message: t['Invitation sent hint'](),
+            });
+            setOpenInvite(false);
+          }
+          if (failed.length > 0) {
+            notify.error({
+              title: t['com.affine.payment.member.team.invite.notify.fail'](),
+              message: failed.map(result => result.email).join(', '),
+            });
+          }
           membersService.members.revalidate();
           workspaceQuotaService.quota.revalidate();
         }

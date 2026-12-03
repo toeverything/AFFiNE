@@ -10,6 +10,13 @@ use super::{
 };
 use crate::runtime::{Deployment, backend_runtime::strict_quota::chargeable_invitation_statuses};
 
+// Self-hosted accounts (including the first admin) are created without email
+// verification, and the server may have no mailer to verify them with, so they
+// must not be held to the unverified-account invite limits.
+fn treat_email_as_verified(deployment: Deployment, email_verified: bool) -> bool {
+  email_verified || deployment == Deployment::SelfHosted
+}
+
 pub(super) async fn load_actor(
   pool: &PgPool,
   user_id: &str,
@@ -52,7 +59,7 @@ pub(super) async fn load_actor(
     email: row.get("email"),
     created_at: row.get("created_at"),
     registered: row.get("registered"),
-    email_verified: row.get("email_verified"),
+    email_verified: treat_email_as_verified(deployment, row.get("email_verified")),
     disabled: row.get("disabled"),
     quota_plan,
   })
@@ -239,4 +246,17 @@ pub(super) async fn load_active_abuse_subjects(pool: &PgPool) -> RuntimeResult<I
     valid,
     active_subjects: subjects.into_values().flatten().collect(),
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn only_self_hosted_skips_email_verification_for_invites() {
+    assert!(treat_email_as_verified(Deployment::SelfHosted, false));
+    assert!(treat_email_as_verified(Deployment::SelfHosted, true));
+    assert!(!treat_email_as_verified(Deployment::Cloud, false));
+    assert!(treat_email_as_verified(Deployment::Cloud, true));
+  }
 }

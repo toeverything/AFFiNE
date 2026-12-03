@@ -164,7 +164,8 @@ describe('CloudWorkspaceMembersPanel invite', () => {
   test.each([
     {
       name: 'success',
-      invite: () => Promise.resolve([{ email: 'member@example.com' }]),
+      invite: () =>
+        Promise.resolve([{ email: 'member@example.com', inviteId: 'invite-1' }]),
       errorToast: false,
     },
     {
@@ -193,4 +194,37 @@ describe('CloudWorkspaceMembersPanel invite', () => {
       }
     }
   );
+
+  test('reports rejected emails instead of claiming they were sent', async () => {
+    inviteMembers.mockResolvedValue([
+      { email: 'member@example.com', inviteId: null },
+    ]);
+    render(<CloudWorkspaceMembersPanel onChangeSettingState={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId('send-invites'));
+
+    await vi.waitFor(() => {
+      expect(notify.error).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'member@example.com' })
+      );
+    });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  test('counts only accepted emails when some are rejected', async () => {
+    inviteMembers.mockResolvedValue([
+      { email: 'ok@example.com', inviteId: 'invite-1' },
+      { email: 'rejected@example.com', inviteId: null },
+    ]);
+    render(<CloudWorkspaceMembersPanel onChangeSettingState={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId('send-invites'));
+
+    await vi.waitFor(() => {
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify.error).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'rejected@example.com' })
+      );
+    });
+  });
 });

@@ -4575,6 +4575,10 @@ export function useAFFiNEI18N(): {
         readonly count: string;
     }): string;
     /**
+      * `Could not invite (invalid email, or already invited)`
+      */
+    ["com.affine.payment.member.team.invite.notify.fail"](): string;
+    /**
       * `These email addresses have already been invited:`
       */
     ["com.affine.payment.member.team.invite.notify.fail-message"](): string;
