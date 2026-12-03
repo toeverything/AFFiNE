@@ -1,24 +1,27 @@
 use std::collections::HashSet;
 
 use llm_adapter::{
-  backend::{BackendError, BackendProvider, DefaultHttpClient},
+  backend::{BackendError, BackendHttpClient, BackendProvider, DefaultHttpClient},
   capability::{
     AttachmentKind, AttachmentSource, ModelFeature, ModelInput, ModelOutput, ModelRequirements, declared_model_matches,
   },
   core::{
     CoreContent, CoreMessage, CoreRequest, CoreRole, CoreToolChoice, CoreToolDefinition, EmbeddingRequest,
     ImageOptions, ImageProviderOptions, ImageRequest, RerankCandidate, RerankRequest, StructuredRequest,
+    default_model_registry_variants,
   },
   router::{ExecutableRequest, ExecutableResponse, dispatch_prepared_route},
   target::{BackendCredential, BackendOperation, EgressPolicy, prepare_backend_target},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{RuntimeError, RuntimeResult};
 use crate::llm::{
   ByokModelProbeCheckOutput, ByokModelProbeOutput, ByokProbeCheckInput, ByokProbeResultOutput, ByokProbeStatusOutput,
   byok::{ByokEndpoint, ByokPolicy, ByokProfileDefinition, SensitiveCredential, definition_fingerprint},
 };
+
+const PROBE_MAX_TOKENS: u32 = 1024;
 
 pub(super) async fn execute_probe(
   provider: &str,
@@ -72,6 +75,7 @@ pub(super) async fn execute_probe(
         let egress_policy = policy.egress_policy(&endpoint);
         tokio::task::spawn_blocking(move || {
           dispatch_check(
+            &DefaultHttpClient::default(),
             &provider,
             &endpoint,
             &model_id,
@@ -111,6 +115,7 @@ pub(super) async fn execute_probe(
 }
 
 fn dispatch_check(
+  client: &dyn BackendHttpClient,
   provider: &str,
   endpoint: &ByokEndpoint,
   model_id: &str,
@@ -156,12 +161,12 @@ fn dispatch_check(
   };
   let route = match target.bind(
     BackendCredential::new(credential),
-    probe_request_for_operation(operation),
+    probe_request_for_operation(provider, model_id, operation),
   ) {
     Ok(route) => route,
     Err(_) => return failed(checked_at, "invalid_probe_request"),
   };
-  match dispatch_prepared_route(&DefaultHttpClient::default(), &route) {
+  match dispatch_prepared_route(client, &route) {
     Ok(ExecutableResponse::Chat(response)) => {
       let valid = if operation == "tool_calling" {
         response
@@ -209,7 +214,24 @@ fn dispatch_check(
   }
 }
 
-fn probe_request_for_operation(operation: &str) -> ExecutableRequest {
+fn probe_reasoning(provider: BackendProvider, model_id: &str) -> Option<Value> {
+  if provider != BackendProvider::Gemini {
+    return None;
+  }
+  let supports_reasoning = default_model_registry_variants().into_iter().any(|variant| {
+    provider.matches_registry_backend(&variant.backend_kind)
+      && variant.raw_model_id == model_id
+      && variant
+        .behavior_flags
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|flag| flag.starts_with("reasoning_"))
+  });
+  supports_reasoning.then(|| json!({ "effort": "minimal" }))
+}
+
+fn probe_request_for_operation(provider: BackendProvider, model_id: &str, operation: &str) -> ExecutableRequest {
   let message = CoreMessage {
     role: CoreRole::User,
     content: vec![CoreContent::Text {
@@ -220,12 +242,13 @@ fn probe_request_for_operation(operation: &str) -> ExecutableRequest {
       },
     }],
   };
+  let reasoning = probe_reasoning(provider, model_id);
   match operation {
     "chat" | "tool_calling" => ExecutableRequest::Chat(CoreRequest {
       model: String::new(),
       messages: vec![message],
       stream: false,
-      max_tokens: Some(64),
+      max_tokens: Some(PROBE_MAX_TOKENS),
       temperature: None,
       tools: if operation == "tool_calling" {
         vec![CoreToolDefinition {
@@ -240,7 +263,7 @@ fn probe_request_for_operation(operation: &str) -> ExecutableRequest {
         name: "byok_probe".to_string(),
       }),
       include: None,
-      reasoning: None,
+      reasoning,
       response_schema: None,
     }),
     "structured" => ExecutableRequest::Structured(StructuredRequest {
@@ -252,9 +275,9 @@ fn probe_request_for_operation(operation: &str) -> ExecutableRequest {
         "required": ["ok"],
         "additionalProperties": false
       }),
-      max_tokens: Some(128),
+      max_tokens: Some(PROBE_MAX_TOKENS),
       temperature: None,
-      reasoning: None,
+      reasoning,
       strict: Some(true),
       response_mime_type: Some("application/json".to_string()),
     }),
@@ -426,11 +449,14 @@ mod tests {
   use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     thread,
   };
 
-  use llm_adapter::target::OpenAiDialect;
+  use llm_adapter::{
+    backend::{HttpRequest, HttpResponse},
+    target::OpenAiDialect,
+  };
 
   use super::*;
 
@@ -610,6 +636,7 @@ mod tests {
       for operation in operations {
         assert_eq!(
           dispatch_check(
+            &DefaultHttpClient::default(),
             "openai",
             &endpoint,
             "smoke-model",
@@ -664,5 +691,324 @@ mod tests {
         .filter(|request| !request.contains("\"logprobs\":true"))
         .all(|request| !request.contains("\"temperature\""))
     );
+  }
+
+  struct RecordingClient<F> {
+    requests: Mutex<Vec<HttpRequest>>,
+    responder: F,
+  }
+
+  impl<F> RecordingClient<F>
+  where
+    F: Fn(&HttpRequest) -> Value + Send + Sync,
+  {
+    fn new(responder: F) -> Self {
+      Self {
+        requests: Mutex::new(Vec::new()),
+        responder,
+      }
+    }
+
+    fn take_requests(&self) -> Vec<HttpRequest> {
+      std::mem::take(&mut *self.requests.lock().unwrap())
+    }
+  }
+
+  impl<F> BackendHttpClient for RecordingClient<F>
+  where
+    F: Fn(&HttpRequest) -> Value + Send + Sync,
+  {
+    fn post_json(&self, request: HttpRequest) -> Result<HttpResponse, BackendError> {
+      let body = (self.responder)(&request);
+      self.requests.lock().unwrap().push(request);
+      Ok(HttpResponse { status: 200, body })
+    }
+
+    fn post_sse(
+      &self,
+      _request: HttpRequest,
+      _on_chunk: &mut dyn FnMut(&str) -> Result<(), BackendError>,
+    ) -> Result<(), BackendError> {
+      unreachable!("probe uses non-streaming requests")
+    }
+  }
+
+  #[test]
+  fn gemini_probes_configure_minimal_thinking_budget_and_decode_thought_signatures() {
+    let client = RecordingClient::new(|request| {
+      let body = request.body.as_json().unwrap();
+      let config = &body["generationConfig"];
+      let max_output_tokens = config["maxOutputTokens"].as_u64().unwrap_or_default();
+      let has_thinking_config = config.get("thinkingConfig").is_some();
+      let is_thinking_model = !request.url.contains("custom-gemini-non-thinking");
+
+      if is_thinking_model && (max_output_tokens <= 64 || !has_thinking_config) {
+        return json!({
+          "responseId": "resp_exhausted",
+          "candidates": [{
+            "content": { "role": "model" },
+            "finishReason": "MAX_TOKENS"
+          }],
+          "usageMetadata": {
+            "promptTokenCount": 5,
+            "thoughtsTokenCount": 60,
+            "totalTokenCount": 65
+          }
+        });
+      }
+
+      if body.get("tools").is_some() {
+        json!({
+          "responseId": "resp_tool",
+          "candidates": [{
+            "content": {
+              "role": "model",
+              "parts": [
+                { "text": "calling probe tool", "thought": true, "thoughtSignature": "sig_thought" },
+                { "functionCall": { "name": "byok_probe", "args": {} }, "thoughtSignature": "sig_tool" }
+              ]
+            },
+            "finishReason": "STOP"
+          }]
+        })
+      } else if config.get("responseSchema").is_some() {
+        json!({
+          "responseId": "resp_structured",
+          "candidates": [{
+            "content": {
+              "role": "model",
+              "parts": [
+                { "text": "format json", "thought": true, "thoughtSignature": "sig_thought" },
+                { "text": "{\"ok\":true}", "thoughtSignature": "sig_text" }
+              ]
+            },
+            "finishReason": "STOP"
+          }]
+        })
+      } else {
+        json!({
+          "responseId": "resp_chat",
+          "candidates": [{
+            "content": {
+              "role": "model",
+              "parts": [
+                { "text": "brief reply", "thought": true, "thoughtSignature": "sig_thought" },
+                { "text": "OK.", "thoughtSignature": "sig_text" }
+              ]
+            },
+            "finishReason": "STOP"
+          }],
+          "usageMetadata": {
+            "promptTokenCount": 5,
+            "candidatesTokenCount": 2,
+            "thoughtsTokenCount": 12,
+            "totalTokenCount": 19
+          }
+        })
+      }
+    });
+
+    let cases = [
+      ("gemini-3.6-flash", Some(json!({ "thinkingLevel": "minimal" }))),
+      ("gemini-4-hydrogen", Some(json!({ "thinkingLevel": "low" }))),
+      ("gemini-3.7-flash", Some(json!({ "thinkingLevel": "low" }))),
+      ("gemini-2.5-pro", Some(json!({ "thinkingBudget": 256 }))),
+      ("gemini-2.5-flash", Some(json!({ "thinkingBudget": 256 }))),
+      ("custom-gemini-non-thinking", None),
+    ];
+
+    for (model_id, expected_thinking) in cases {
+      for operation in ["chat", "tool_calling", "structured"] {
+        let status = dispatch_check(
+          &client,
+          "gemini",
+          &ByokEndpoint::ProviderDefault,
+          model_id,
+          "smoke-key".to_string(),
+          operation,
+          EgressPolicy::PublicOnly,
+        );
+        assert_eq!(
+          status.kind, "verified",
+          "{model_id}/{operation}: {:?}",
+          status.error_kind
+        );
+
+        let requests = client.take_requests();
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].body.as_json().unwrap();
+        assert_eq!(
+          body["generationConfig"]["maxOutputTokens"], 1024,
+          "{model_id}/{operation}"
+        );
+        assert_eq!(
+          body["generationConfig"].get("thinkingConfig").cloned(),
+          expected_thinking,
+          "{model_id}/{operation}"
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn gemini_chat_probe_rejects_empty_and_thought_only_responses() {
+    let cases = [
+      json!({
+        "responseId": "resp_empty_parts",
+        "candidates": [{
+          "content": { "role": "model" },
+          "finishReason": "MAX_TOKENS"
+        }]
+      }),
+      json!({
+        "responseId": "resp_thought_only",
+        "candidates": [{
+          "content": {
+            "role": "model",
+            "parts": [{ "text": "still thinking", "thought": true, "thoughtSignature": "sig_1" }]
+          },
+          "finishReason": "MAX_TOKENS"
+        }]
+      }),
+    ];
+
+    for response_body in cases {
+      let client = RecordingClient::new(move |_| response_body.clone());
+      let status = dispatch_check(
+        &client,
+        "gemini",
+        &ByokEndpoint::ProviderDefault,
+        "gemini-4-hydrogen",
+        "smoke-key".to_string(),
+        "chat",
+        EgressPolicy::PublicOnly,
+      );
+      assert_eq!(status.kind, "failed");
+      assert_eq!(status.error_kind.as_deref(), Some("invalid_response"));
+    }
+  }
+
+  #[test]
+  fn non_gemini_probes_use_expanded_output_budget_without_reasoning() {
+    let client = RecordingClient::new(|request| {
+      let body = request.body.as_json().unwrap();
+      if request.url.ends_with("/v1/messages") {
+        if body.get("tools").is_some() {
+          json!({
+            "id": "msg_tool",
+            "model": "claude-sonnet-5",
+            "role": "assistant",
+            "content": [{ "type": "tool_use", "id": "call_1", "name": "byok_probe", "input": {} }],
+            "stop_reason": "tool_use"
+          })
+        } else {
+          json!({
+            "id": "msg_chat",
+            "model": "claude-sonnet-5",
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "OK." }],
+            "stop_reason": "end_turn"
+          })
+        }
+      } else if request.url.ends_with("/v1/responses") {
+        if body.get("tools").is_some() {
+          json!({
+            "id": "resp_tool",
+            "model": "gpt-6-luna",
+            "status": "completed",
+            "output": [{ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "byok_probe", "arguments": "{}" }]
+          })
+        } else {
+          json!({
+            "id": "resp_chat",
+            "model": "gpt-6-luna",
+            "status": "completed",
+            "output": [{
+              "type": "message",
+              "id": "msg_1",
+              "role": "assistant",
+              "content": [{ "type": "output_text", "text": "{\"ok\":true}" }]
+            }]
+          })
+        }
+      } else if body.get("tools").is_some() {
+        json!({
+          "id": "chat_tool",
+          "model": "custom-model",
+          "choices": [{
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "byok_probe", "arguments": "{}" } }]
+            },
+            "finish_reason": "tool_calls"
+          }]
+        })
+      } else {
+        json!({
+          "id": "chat_text",
+          "model": "custom-model",
+          "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": "{\"ok\":true}" },
+            "finish_reason": "stop"
+          }]
+        })
+      }
+    });
+
+    let cases = [
+      (
+        "openai",
+        ByokEndpoint::ProviderDefault,
+        "gpt-6-luna",
+        "max_output_tokens",
+        &["chat", "tool_calling", "structured"][..],
+      ),
+      (
+        "openai",
+        ByokEndpoint::OpenAiCompatible {
+          url: "https://example.com/v1".to_string(),
+          dialect: OpenAiDialect::ChatCompletions,
+        },
+        "custom-model",
+        "max_completion_tokens",
+        &["chat", "tool_calling", "structured"][..],
+      ),
+      (
+        "anthropic",
+        ByokEndpoint::ProviderDefault,
+        "claude-sonnet-5",
+        "max_tokens",
+        &["chat", "tool_calling"][..],
+      ),
+    ];
+
+    for (provider, endpoint, model_id, token_field, operations) in cases {
+      for operation in operations {
+        let status = dispatch_check(
+          &client,
+          provider,
+          &endpoint,
+          model_id,
+          "smoke-key".to_string(),
+          operation,
+          EgressPolicy::PublicOnly,
+        );
+        assert_eq!(status.kind, "verified", "{provider}/{model_id}/{operation}");
+
+        let requests = client.take_requests();
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].body.as_json().unwrap();
+        assert_eq!(body[token_field], 1024, "{provider}/{model_id}/{operation}");
+        assert!(body.get("reasoning").is_none(), "{provider}/{model_id}/{operation}");
+        assert!(
+          body.get("reasoning_effort").is_none(),
+          "{provider}/{model_id}/{operation}"
+        );
+        assert!(body.get("thinking").is_none(), "{provider}/{model_id}/{operation}");
+      }
+    }
   }
 }
