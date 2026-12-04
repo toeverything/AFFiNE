@@ -112,7 +112,7 @@ mod tests {
   fn should_reject_ambiguous_alias_without_backend() {
     let error = llm_resolve_model_registry_variant(ModelRegistryResolveRequest {
       backend_kind: None,
-      model_id: "claude-sonnet-4.5".to_string(),
+      model_id: "claude-sonnet-4.6".to_string(),
     })
     .unwrap_err();
 
@@ -199,14 +199,14 @@ mod tests {
   fn should_resolve_opencode_go_prefixed_alias() {
     let response = llm_resolve_model_registry_variant(ModelRegistryResolveRequest {
       backend_kind: Some("opencode_go".to_string()),
-      model_id: "opencode-go/kimi-k2.7-code".to_string(),
+      model_id: "opencode-go/kimi-k3".to_string(),
     })
     .unwrap();
     let variant = response.variant.unwrap();
 
     assert_eq!(response.matched_by.as_deref(), Some("alias"));
     assert_eq!(variant.backend_kind, "opencode_go");
-    assert_eq!(variant.raw_model_id, "kimi-k2.7-code");
+    assert_eq!(variant.raw_model_id, "kimi-k3");
   }
 
   #[test]
@@ -244,17 +244,17 @@ mod tests {
   }
 
   #[test]
-  fn should_keep_legacy_model_raw_id_across_backend_variants() {
+  fn should_keep_model_raw_id_across_backend_variants() {
     let api_variant = llm_resolve_model_registry_variant(ModelRegistryResolveRequest {
       backend_kind: Some("gemini_api".to_string()),
-      model_id: "gemini-2.5-flash".to_string(),
+      model_id: "gemini-4-hydrogen".to_string(),
     })
     .unwrap()
     .variant
     .unwrap();
     let vertex_variant = llm_resolve_model_registry_variant(ModelRegistryResolveRequest {
       backend_kind: Some("gemini_vertex".to_string()),
-      model_id: "gemini-2.5-flash".to_string(),
+      model_id: "gemini-4-hydrogen".to_string(),
     })
     .unwrap()
     .variant

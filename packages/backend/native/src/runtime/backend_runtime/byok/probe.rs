@@ -7,13 +7,13 @@ use llm_adapter::{
   },
   core::{
     CoreContent, CoreMessage, CoreRequest, CoreRole, CoreToolChoice, CoreToolDefinition, EmbeddingRequest,
-    ImageOptions, ImageProviderOptions, ImageRequest, RerankCandidate, RerankRequest, StructuredRequest,
-    default_model_registry_variants,
+    ImageOptions, ImageProviderOptions, ImageRequest, ReasoningConfig, RerankCandidate, RerankRequest,
+    StructuredRequest,
   },
   router::{ExecutableRequest, ExecutableResponse, dispatch_prepared_route},
   target::{BackendCredential, BackendOperation, EgressPolicy, prepare_backend_target},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{RuntimeError, RuntimeResult};
 use crate::llm::{
@@ -161,7 +161,7 @@ fn dispatch_check(
   };
   let route = match target.bind(
     BackendCredential::new(credential),
-    probe_request_for_operation(provider, model_id, operation),
+    probe_request_for_operation(operation),
   ) {
     Ok(route) => route,
     Err(_) => return failed(checked_at, "invalid_probe_request"),
@@ -214,24 +214,7 @@ fn dispatch_check(
   }
 }
 
-fn probe_reasoning(provider: BackendProvider, model_id: &str) -> Option<Value> {
-  if provider != BackendProvider::Gemini {
-    return None;
-  }
-  let supports_reasoning = default_model_registry_variants().into_iter().any(|variant| {
-    provider.matches_registry_backend(&variant.backend_kind)
-      && variant.raw_model_id == model_id
-      && variant
-        .behavior_flags
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .any(|flag| flag.starts_with("reasoning_"))
-  });
-  supports_reasoning.then(|| json!({ "effort": "minimal" }))
-}
-
-fn probe_request_for_operation(provider: BackendProvider, model_id: &str, operation: &str) -> ExecutableRequest {
+fn probe_request_for_operation(operation: &str) -> ExecutableRequest {
   let message = CoreMessage {
     role: CoreRole::User,
     content: vec![CoreContent::Text {
@@ -242,7 +225,7 @@ fn probe_request_for_operation(provider: BackendProvider, model_id: &str, operat
       },
     }],
   };
-  let reasoning = probe_reasoning(provider, model_id);
+  let reasoning = Some(ReasoningConfig::default_only_effort("minimal").into());
   match operation {
     "chat" | "tool_calling" => ExecutableRequest::Chat(CoreRequest {
       model: String::new(),
@@ -457,6 +440,7 @@ mod tests {
     backend::{HttpRequest, HttpResponse},
     target::OpenAiDialect,
   };
+  use serde_json::Value;
 
   use super::*;
 
@@ -740,7 +724,9 @@ mod tests {
       let config = &body["generationConfig"];
       let max_output_tokens = config["maxOutputTokens"].as_u64().unwrap_or_default();
       let has_thinking_config = config.get("thinkingConfig").is_some();
-      let is_thinking_model = !request.url.contains("custom-gemini-non-thinking");
+      let is_thinking_model = !request.url.contains("custom-gemini-non-thinking")
+        && !request.url.contains("gemini-2.0-flash")
+        && !request.url.contains("gemini-2.5-flash-lite");
 
       if is_thinking_model && (max_output_tokens <= 64 || !has_thinking_config) {
         return json!({
@@ -814,6 +800,8 @@ mod tests {
       ("gemini-3.7-flash", Some(json!({ "thinkingLevel": "low" }))),
       ("gemini-2.5-pro", Some(json!({ "thinkingBudget": 256 }))),
       ("gemini-2.5-flash", Some(json!({ "thinkingBudget": 256 }))),
+      ("gemini-2.5-flash-lite", None),
+      ("gemini-2.0-flash", None),
       ("custom-gemini-non-thinking", None),
     ];
 
@@ -889,14 +877,14 @@ mod tests {
   }
 
   #[test]
-  fn non_gemini_probes_use_expanded_output_budget_without_reasoning() {
+  fn non_gemini_probes_gate_default_reasoning_by_model_mode() {
     let client = RecordingClient::new(|request| {
       let body = request.body.as_json().unwrap();
       if request.url.ends_with("/v1/messages") {
         if body.get("tools").is_some() {
           json!({
             "id": "msg_tool",
-            "model": "claude-sonnet-5",
+            "model": "claude-sonnet-5-5",
             "role": "assistant",
             "content": [{ "type": "tool_use", "id": "call_1", "name": "byok_probe", "input": {} }],
             "stop_reason": "tool_use"
@@ -904,7 +892,7 @@ mod tests {
         } else {
           json!({
             "id": "msg_chat",
-            "model": "claude-sonnet-5",
+            "model": "claude-sonnet-5-5",
             "role": "assistant",
             "content": [{ "type": "text", "text": "OK." }],
             "stop_reason": "end_turn"
@@ -958,39 +946,97 @@ mod tests {
       }
     });
 
+    struct ProbeCase<'a> {
+      provider: &'a str,
+      endpoint: ByokEndpoint,
+      model_id: &'a str,
+      token_field: &'a str,
+      operations: &'a [&'a str],
+      expected_reasoning: &'a [(&'a str, Value)],
+    }
+
     let cases = [
-      (
-        "openai",
-        ByokEndpoint::ProviderDefault,
-        "gpt-6-luna",
-        "max_output_tokens",
-        &["chat", "tool_calling", "structured"][..],
-      ),
-      (
-        "openai",
-        ByokEndpoint::OpenAiCompatible {
+      ProbeCase {
+        provider: "openai",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gpt-6-luna",
+        token_field: "max_output_tokens",
+        operations: &["chat", "tool_calling", "structured"],
+        expected_reasoning: &[("/reasoning", json!({ "effort": "low" }))],
+      },
+      ProbeCase {
+        provider: "anthropic",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "claude-sonnet-5-5",
+        token_field: "max_tokens",
+        operations: &["chat", "tool_calling"],
+        expected_reasoning: &[
+          ("/thinking", json!({ "type": "adaptive" })),
+          ("/output_config", json!({ "effort": "low" })),
+        ],
+      },
+      ProbeCase {
+        provider: "anthropic",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "claude-sonnet-4-6",
+        token_field: "max_tokens",
+        operations: &["chat", "tool_calling"],
+        expected_reasoning: &[],
+      },
+      ProbeCase {
+        provider: "openai",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gpt-5.2",
+        token_field: "max_output_tokens",
+        operations: &["chat", "tool_calling", "structured"],
+        expected_reasoning: &[],
+      },
+      ProbeCase {
+        provider: "openai",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gpt-4o",
+        token_field: "max_output_tokens",
+        operations: &["chat", "tool_calling", "structured"],
+        expected_reasoning: &[],
+      },
+      ProbeCase {
+        provider: "openai",
+        endpoint: ByokEndpoint::OpenAiCompatible {
           url: "https://example.com/v1".to_string(),
           dialect: OpenAiDialect::ChatCompletions,
         },
-        "custom-model",
-        "max_completion_tokens",
-        &["chat", "tool_calling", "structured"][..],
-      ),
-      (
-        "anthropic",
-        ByokEndpoint::ProviderDefault,
-        "claude-sonnet-5",
-        "max_tokens",
-        &["chat", "tool_calling"][..],
-      ),
+        model_id: "custom-model",
+        token_field: "max_completion_tokens",
+        operations: &["chat", "tool_calling", "structured"],
+        expected_reasoning: &[],
+      },
+      ProbeCase {
+        provider: "openai",
+        endpoint: ByokEndpoint::OpenAiCompatible {
+          url: "https://example.com/v1".to_string(),
+          dialect: OpenAiDialect::Responses,
+        },
+        model_id: "custom-model",
+        token_field: "max_output_tokens",
+        operations: &["chat", "tool_calling", "structured"],
+        expected_reasoning: &[],
+      },
     ];
 
-    for (provider, endpoint, model_id, token_field, operations) in cases {
-      for operation in operations {
+    for case in &cases {
+      let ProbeCase {
+        provider,
+        endpoint,
+        model_id,
+        token_field,
+        operations,
+        expected_reasoning,
+      } = case;
+      for operation in *operations {
         let status = dispatch_check(
           &client,
           provider,
-          &endpoint,
+          endpoint,
           model_id,
           "smoke-key".to_string(),
           operation,
@@ -1001,13 +1047,24 @@ mod tests {
         let requests = client.take_requests();
         assert_eq!(requests.len(), 1);
         let body = requests[0].body.as_json().unwrap();
-        assert_eq!(body[token_field], 1024, "{provider}/{model_id}/{operation}");
-        assert!(body.get("reasoning").is_none(), "{provider}/{model_id}/{operation}");
-        assert!(
-          body.get("reasoning_effort").is_none(),
-          "{provider}/{model_id}/{operation}"
-        );
-        assert!(body.get("thinking").is_none(), "{provider}/{model_id}/{operation}");
+        assert_eq!(body[*token_field], 1024, "{provider}/{model_id}/{operation}");
+        if expected_reasoning.is_empty() {
+          assert!(body.get("reasoning").is_none(), "{provider}/{model_id}/{operation}");
+          assert!(
+            body.get("reasoning_effort").is_none(),
+            "{provider}/{model_id}/{operation}"
+          );
+          assert!(body.get("thinking").is_none(), "{provider}/{model_id}/{operation}");
+          assert!(body.get("output_config").is_none(), "{provider}/{model_id}/{operation}");
+        } else {
+          for (pointer, expected_value) in *expected_reasoning {
+            assert_eq!(
+              body.pointer(pointer),
+              Some(expected_value),
+              "{provider}/{model_id}/{operation}: {body}"
+            );
+          }
+        }
       }
     }
   }

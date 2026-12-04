@@ -322,7 +322,7 @@ impl BackendRuntime {
       request,
     } = input;
     let base_slot = route::slot(&slot).ok_or_else(|| RuntimeError::invalid_input("unknown copilot route slot"))?;
-    let (slot, request) = dispatch::request_and_slot(base_slot, request)?;
+    let (slot, request) = dispatch::request_and_slot(base_slot, request, built_in_route_id.as_deref())?;
     let authorized = self
       .authorize_copilot_route(
         CopilotRouteCheckInput {

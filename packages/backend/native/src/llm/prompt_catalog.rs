@@ -104,6 +104,8 @@ pub(crate) struct BuiltInPrompt {
   pub(crate) managed_premium_targets: Option<Vec<ManagedTarget>>,
   #[serde(skip)]
   pub(crate) managed_selectable_targets: Vec<BuiltInManagedTargetSpec<ManagedTarget>>,
+  #[serde(skip)]
+  pub(crate) default_reasoning_effort: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) config: Option<Value>,
   pub(crate) messages: Vec<BuiltInPromptMessage>,
@@ -132,6 +134,10 @@ pub(crate) fn built_in_prompt(name: &str) -> Option<&'static BuiltInPrompt> {
     .prompts_by_name
     .get(name)
     .and_then(|index| BUILTIN_PROMPT_CATALOG.prompts.get(*index))
+}
+
+pub(crate) fn built_in_default_reasoning_effort(name: &str) -> Option<&'static str> {
+  built_in_prompt(name).and_then(|prompt| prompt.default_reasoning_effort.as_deref())
 }
 
 pub(crate) fn built_in_managed_operations(name: &str) -> Option<&'static [llm_adapter::target::BackendOperation]> {
@@ -195,10 +201,11 @@ impl PromptCatalog {
       .collect::<Result<Vec<_>, _>>()?;
     let specs = catalog_specs
       .into_iter()
-      .map(|spec| BuiltInPromptSpec {
+      .zip(&prompts)
+      .map(|(spec, prompt)| BuiltInPromptSpec {
         name: spec.name,
         action: spec.action,
-        config: spec.config.filter(|value| !value.is_null()),
+        config: prompt.config.clone(),
         params: spec.params,
         builtins: spec.builtins,
         messages: spec.messages,
@@ -275,6 +282,8 @@ fn compile_prompt_spec(spec: &PromptCatalogSpec, partials: &BTreeMap<String, Str
     })
     .collect::<Result<Vec<_>, String>>()?;
 
+  let (default_reasoning_effort, config) = split_prompt_config(&spec.name, spec.config.as_ref())?;
+
   Ok(BuiltInPrompt {
     name: spec.name.clone(),
     action: spec.action.clone(),
@@ -316,9 +325,31 @@ fn compile_prompt_spec(spec: &PromptCatalogSpec, partials: &BTreeMap<String, Str
       })
       .transpose()?
       .unwrap_or_default(),
-    config: spec.config.clone().filter(|value| !value.is_null()),
+    default_reasoning_effort,
+    config,
     messages,
   })
+}
+
+fn split_prompt_config(name: &str, config: Option<&Value>) -> Result<(Option<String>, Option<Value>), String> {
+  let Some(value) = config.filter(|value| !value.is_null()) else {
+    return Ok((None, None));
+  };
+  let Some(object) = value.as_object() else {
+    return Ok((None, Some(value.clone())));
+  };
+  let mut exported = object.clone();
+  let default_reasoning_effort = match exported.remove("reasoningEffort") {
+    None | Some(Value::Null) => None,
+    Some(Value::String(effort)) if matches!(effort.as_str(), "minimal" | "low" | "medium" | "high") => Some(effort),
+    Some(other) => {
+      return Err(format!(
+        "Prompt \"{name}\" has an invalid reasoningEffort config: {other}"
+      ));
+    }
+  };
+  let exported_config = (!exported.is_empty()).then_some(Value::Object(exported));
+  Ok((default_reasoning_effort, exported_config))
 }
 
 fn normalize_prompt_param(spec: &PromptParamSpec) -> Value {
@@ -534,6 +565,64 @@ mod tests {
     assert_eq!(
       built_in_managed_target(&chat.name, "terra", true).map(|target| target.target.model_id.as_str()),
       Some("gpt-6.1-terra")
+    );
+
+    let hydrogen_actions = built_in_prompt_specs()
+      .iter()
+      .filter_map(|spec| built_in_prompt(&spec.name))
+      .filter(|prompt| {
+        prompt
+          .managed_targets
+          .iter()
+          .any(|target| target.model_id == "gemini-4-hydrogen")
+      })
+      .collect::<Vec<_>>();
+    assert_eq!(hydrogen_actions.len(), 15);
+    // Actions that edit the user's text keep their quality at a low thinking
+    // level. Actions that write new text stay on the model default.
+    let low_effort_actions = [
+      "Improve writing for it",
+      "Fix spelling for it",
+      "Translate to",
+      "Change tone to",
+      "Make it shorter",
+      "Create headings",
+      "Generate a caption",
+      "Write a twitter about this",
+    ];
+    for prompt in hydrogen_actions {
+      let effort = built_in_default_reasoning_effort(&prompt.name);
+      if low_effort_actions.contains(&prompt.name.as_str()) {
+        assert_eq!(
+          effort,
+          Some("low"),
+          "{} should configure a low default reasoning effort",
+          prompt.name
+        );
+      } else {
+        assert_eq!(effort, None, "{} should keep the model default", prompt.name);
+      }
+      let exported_spec = built_in_prompt_spec(&prompt.name).expect("exported prompt spec");
+      assert!(
+        exported_spec
+          .config
+          .as_ref()
+          .and_then(|config| config.get("reasoningEffort"))
+          .is_none(),
+        "{} must not leak reasoningEffort into exported TS prompt config",
+        prompt.name
+      );
+    }
+    let caption_config = built_in_prompt_spec("Generate a caption")
+      .and_then(|spec| spec.config.as_ref())
+      .expect("caption exported config");
+    assert_eq!(caption_config.get("requireContent"), Some(&Value::Bool(false)));
+    assert_eq!(caption_config.get("requireAttachment"), Some(&Value::Bool(true)));
+    assert!(
+      built_in_prompt_spec("Improve writing for it")
+        .expect("improve writing spec")
+        .config
+        .is_none()
     );
 
     for name in ["Transcript audio", "Transcript audio structured"] {

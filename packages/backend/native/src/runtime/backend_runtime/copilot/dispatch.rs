@@ -7,7 +7,7 @@ use gcp_auth::{CustomServiceAccount, TokenProvider};
 use llm_adapter::{
   backend::{BackendError, CredentialPlan, DefaultHttpClient},
   capability::{AttachmentKind, AttachmentSource},
-  core::{CoreContent, ImageInput, ImageRequest},
+  core::{CoreContent, ImageInput, ImageRequest, ReasoningConfig},
   router::{ExecutableRequest, ExecutableResponse},
   target::{BackendCredential, prepare_backend_target},
 };
@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use super::{COPILOT_REQUEST_TIMEOUT, EmbeddingProviderError, RuntimeError, RuntimeResult};
 use crate::{
   llm::{
-    LlmImageRequestContract,
+    LlmImageRequestContract, built_in_default_reasoning_effort,
     byok::{ByokEndpoint, CredentialEnvelopeKey},
     route::{
       AuthorizedProviderProfile, AuthorizedRouteTargets, CatalogSlot, CredentialRef, RouteOperation,
@@ -76,8 +76,9 @@ impl CompiledExecution {
 pub(super) fn request_and_slot(
   slot: CatalogSlot,
   request: serde_json::Value,
+  built_in_route_id: Option<&str>,
 ) -> RuntimeResult<(CatalogSlot, ExecutableRequest)> {
-  let executable = match slot.operation {
+  let mut executable = match slot.operation {
     RouteOperation::Chat => ExecutableRequest::Chat(parse_request(request)?),
     RouteOperation::Structured | RouteOperation::Transcription => {
       ExecutableRequest::Structured(parse_request(request)?)
@@ -93,11 +94,28 @@ pub(super) fn request_and_slot(
       ))
     }
   };
+  apply_built_in_default_reasoning(&mut executable, built_in_route_id);
   let (needs_tools, attachment_kinds, attachment_sources) = request_requirements(&executable);
   Ok((
     with_request_requirements(slot, needs_tools, attachment_kinds, attachment_sources),
     executable,
   ))
+}
+
+fn apply_built_in_default_reasoning(request: &mut ExecutableRequest, built_in_route_id: Option<&str>) {
+  let Some(effort) = built_in_route_id.and_then(built_in_default_reasoning_effort) else {
+    return;
+  };
+  let reasoning = Some(ReasoningConfig::default_only_effort(effort).into());
+  match request {
+    ExecutableRequest::Chat(chat) if chat.reasoning.is_none() => {
+      chat.reasoning = reasoning;
+    }
+    ExecutableRequest::Structured(structured) if structured.reasoning.is_none() => {
+      structured.reasoning = reasoning;
+    }
+    _ => {}
+  }
 }
 
 pub(super) fn execute(
@@ -492,6 +510,7 @@ mod tests {
           }
         }
       }),
+      None,
     )
     .unwrap();
 
@@ -567,6 +586,7 @@ mod tests {
       json!({
         "model":"ignored", "messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]
       }),
+      None,
     )
     .unwrap();
     let targets = AuthorizedRouteTargets::Managed(target);
@@ -671,7 +691,7 @@ mod tests {
         "https://fal.run/fal-ai/opaque-model",
       ),
     ] {
-      let (slot, request) = request_and_slot(route::slot(slot_id).unwrap(), request).unwrap();
+      let (slot, request) = request_and_slot(route::slot(slot_id).unwrap(), request, None).unwrap();
       let profile = AuthorizedProviderProfile {
         profile_id: "fixture-profile".into(),
         source: ProfileSource::Server,
@@ -819,6 +839,576 @@ mod tests {
         !classified.detail().unwrap_or_default().contains("sk-secret"),
         "upstream response body must not be persisted in error detail"
       );
+    }
+  }
+
+  #[test]
+  fn built_in_default_reasoning_effort_gates_managed_and_byok_wire_payloads() {
+    use std::cell::RefCell;
+
+    use llm_adapter::target::OpenAiDialect;
+
+    use crate::llm::{
+      byok::{ByokModelDeclaration, SensitiveCredential},
+      route::{self, ProfileSource},
+    };
+
+    struct RecordingClient {
+      bodies: RefCell<Vec<serde_json::Value>>,
+    }
+
+    impl llm_adapter::backend::BackendHttpClient for RecordingClient {
+      fn post_json(
+        &self,
+        request: llm_adapter::backend::HttpRequest,
+      ) -> Result<llm_adapter::backend::HttpResponse, BackendError> {
+        let body = request.body.as_json().cloned().expect("json body");
+        self.bodies.borrow_mut().push(body);
+        Ok(llm_adapter::backend::HttpResponse {
+          status: 503,
+          body: json!({ "error": "recorded" }),
+        })
+      }
+
+      fn post_sse(
+        &self,
+        _: llm_adapter::backend::HttpRequest,
+        _: &mut dyn FnMut(&str) -> Result<(), BackendError>,
+      ) -> Result<(), BackendError> {
+        unreachable!("non-streaming fixture")
+      }
+    }
+
+    let mut config = BackendRuntimeConfig {
+      database_url: "postgresql://unused".into(),
+      auth: Default::default(),
+      invite_quota: Default::default(),
+      private_key: Arc::new(Zeroizing::new("fixture-root-key".into())),
+      deployment: crate::runtime::Deployment::Cloud,
+      copilot: Default::default(),
+      search: Default::default(),
+      redis: Default::default(),
+      payment: Default::default(),
+    };
+    let key = config.byok_envelope_key().unwrap();
+    let credential_ref = CredentialRef {
+      encrypted: key.encrypt(&SensitiveCredential::new(b"byok-key"), b"fixture").unwrap(),
+      aad: b"fixture".to_vec(),
+    };
+    let chat_payload = |explicit_reasoning: bool| {
+      if explicit_reasoning {
+        json!({
+          "model": "ignored",
+          "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hello" }] }],
+          "include": ["reasoning"],
+          "reasoning": { "effort": "medium" }
+        })
+      } else {
+        json!({
+          "model": "ignored",
+          "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hello" }] }]
+        })
+      }
+    };
+    let make_byok_profile = |id: &str, provider: &str, endpoint: ByokEndpoint, model_id: &str, sort_order: i32| {
+      let slot = route::slot("chat.default").unwrap();
+      AuthorizedProviderProfile {
+        profile_id: id.into(),
+        source: ProfileSource::Server,
+        provider: provider.into(),
+        endpoint,
+        egress_policy: llm_adapter::target::EgressPolicy::PublicOnly,
+        models: vec![ByokModelDeclaration {
+          model_id: model_id.into(),
+          enabled: true,
+          capabilities: vec![llm_adapter::capability::DeclaredModelCapability {
+            input: slot.requirements.input,
+            output: slot.requirements.output,
+            features: vec![],
+            attachment_kinds: vec![],
+            attachment_sources: vec![],
+          }],
+        }],
+        sort_order,
+        credential_ref: credential_ref.clone(),
+      }
+    };
+    let assert_no_reasoning_fields = |body: &serde_json::Value, label: &str| {
+      assert!(
+        body.pointer("/generationConfig/thinkingConfig").is_none(),
+        "{label}: {body}"
+      );
+      assert!(body.get("thinking").is_none(), "{label}: {body}");
+      assert!(body.get("output_config").is_none(), "{label}: {body}");
+      assert!(body.get("reasoning").is_none(), "{label}: {body}");
+      assert!(body.get("reasoning_effort").is_none(), "{label}: {body}");
+    };
+
+    // Managed routes: edit actions inject default_only low effort on Gemini
+    // AlwaysOn targets; non-edit actions and plain chat omit reasoning;
+    // explicit user reasoning takes precedence.
+    for (profile_json, route_id, target_id, explicit_reasoning, expected_thinking) in [
+      (
+        json!({ "id": "google", "type": "gemini", "config": { "apiKey": "test-key" } }),
+        "Improve writing for it",
+        None,
+        false,
+        Some(json!({ "thinkingLevel": "low" })),
+      ),
+      (
+        json!({ "id": "vertex", "type": "geminiVertex", "config": { "project": "test", "location": "global" } }),
+        "Improve writing for it",
+        None,
+        false,
+        Some(json!({ "thinkingLevel": "low" })),
+      ),
+      (
+        json!({ "id": "google", "type": "gemini", "config": { "apiKey": "test-key" } }),
+        "Continue writing",
+        None,
+        false,
+        None,
+      ),
+      (
+        json!({ "id": "google", "type": "gemini", "config": { "apiKey": "test-key" } }),
+        "Improve writing for it",
+        None,
+        true,
+        Some(json!({ "includeThoughts": true, "thinkingLevel": "medium" })),
+      ),
+      (
+        json!({ "id": "vertex-claude", "type": "anthropicVertex", "config": { "project": "test", "location": "global" } }),
+        "Chat With AFFiNE AI",
+        Some("claude"),
+        false,
+        None,
+      ),
+      (
+        json!({ "id": "gateway", "type": "openrouter", "config": { "apiKey": "test-key" } }),
+        "Chat With AFFiNE AI",
+        Some("luna"),
+        false,
+        None,
+      ),
+    ] {
+      config.copilot = serde_json::from_value(json!({
+        "enabled": true,
+        "providers": { "profiles": [profile_json] }
+      }))
+      .unwrap();
+      config.copilot.initialize_managed_routes().unwrap();
+      let (slot, request) = request_and_slot(
+        route::slot("chat.default").unwrap(),
+        chat_payload(explicit_reasoning),
+        Some(route_id),
+      )
+      .unwrap();
+      let managed = super::super::context::load_managed_target(
+        &config.copilot,
+        &slot,
+        Some(route_id),
+        route::CopilotManagedTier::Premium,
+        target_id,
+      )
+      .unwrap()
+      .expect("managed target");
+      let token = Zeroizing::new("managed-token".to_string());
+      let execution = compile_execution(
+        &config,
+        slot,
+        request,
+        &[],
+        &AuthorizedRouteTargets::Managed(managed),
+        Some(&token),
+      )
+      .unwrap();
+      let client = RecordingClient {
+        bodies: RefCell::new(Vec::new()),
+      };
+      assert!(dispatch_compiled_plan(&client, &execution.plan, |_| {}).is_err());
+      let body = &client.bodies.borrow()[0];
+      assert_eq!(
+        body.pointer("/generationConfig/thinkingConfig").cloned(),
+        expected_thinking,
+        "managed {route_id}/{target_id:?}/explicit={explicit_reasoning}"
+      );
+      if !explicit_reasoning {
+        assert!(body.get("thinking").is_none());
+        assert!(body.get("output_config").is_none());
+        assert!(body.get("reasoning").is_none());
+        assert!(body.get("reasoning_effort").is_none());
+      }
+    }
+
+    // All 8 edit actions inject default_only low effort; non-edit actions and
+    // unrouted chat requests leave reasoning unset.
+    for (route_id, expected_thinking) in [
+      (Some("Improve writing for it"), Some(json!({ "thinkingLevel": "low" }))),
+      (Some("Fix spelling for it"), Some(json!({ "thinkingLevel": "low" }))),
+      (Some("Translate to"), Some(json!({ "thinkingLevel": "low" }))),
+      (Some("Change tone to"), Some(json!({ "thinkingLevel": "low" }))),
+      (Some("Make it shorter"), Some(json!({ "thinkingLevel": "low" }))),
+      (Some("Create headings"), Some(json!({ "thinkingLevel": "low" }))),
+      (Some("Generate a caption"), Some(json!({ "thinkingLevel": "low" }))),
+      (
+        Some("Write a twitter about this"),
+        Some(json!({ "thinkingLevel": "low" })),
+      ),
+      (Some("Continue writing"), None),
+      (Some("Chat With AFFiNE AI"), None),
+      (None, None),
+    ] {
+      let (slot, request) =
+        request_and_slot(route::slot("chat.default").unwrap(), chat_payload(false), route_id).unwrap();
+      let profiles = [make_byok_profile(
+        "gemini",
+        "gemini",
+        ByokEndpoint::ProviderDefault,
+        "gemini-4-hydrogen",
+        0,
+      )];
+      let route::RouteDecision::Ready(targets) = route::decide(route::RoutePolicyInput {
+        slot: &slot,
+        deployment: config.deployment,
+        byok_enabled: true,
+        access_available: true,
+        profiles: &profiles,
+        managed_target: None,
+        target_override: None,
+        target_override_managed: false,
+      }) else {
+        panic!("route {route_id:?}: BYOK route should resolve");
+      };
+      let execution = compile_execution(&config, slot, request, &profiles, &targets, None).unwrap();
+      let client = RecordingClient {
+        bodies: RefCell::new(Vec::new()),
+      };
+      assert!(dispatch_compiled_plan(&client, &execution.plan, |_| {}).is_err());
+      let body = &client.bodies.borrow()[0];
+      assert_eq!(
+        body.pointer("/generationConfig/thinkingConfig").cloned(),
+        expected_thinking,
+        "route {route_id:?}: {body}"
+      );
+    }
+
+    // BYOK matrix: llm_adapter DefaultOnly emits low effort for AlwaysOn models
+    // (Gemini 4 / Claude 5.x / GPT-6), suppresses OptIn / None / unknown custom
+    // models, and keeps explicit user reasoning higher priority.
+    struct ByokCase<'a> {
+      label: &'a str,
+      provider: &'a str,
+      endpoint: ByokEndpoint,
+      model_id: &'a str,
+      route_id: Option<&'a str>,
+      explicit_reasoning: bool,
+      expected: &'a [(&'a str, serde_json::Value)],
+    }
+
+    let byok_cases = [
+      ByokCase {
+        label: "byok gemini-4-hydrogen AlwaysOn edit action",
+        provider: "gemini",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gemini-4-hydrogen",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[("/generationConfig/thinkingConfig", json!({ "thinkingLevel": "low" }))],
+      },
+      ByokCase {
+        label: "byok claude-sonnet-5-5 AlwaysOn edit action",
+        provider: "anthropic",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "claude-sonnet-5-5",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[
+          ("/thinking", json!({ "type": "adaptive" })),
+          ("/output_config", json!({ "effort": "low" })),
+        ],
+      },
+      ByokCase {
+        label: "byok gpt-6-luna AlwaysOn edit action",
+        provider: "openai",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gpt-6-luna",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[("/reasoning", json!({ "effort": "low" }))],
+      },
+      ByokCase {
+        label: "byok claude-sonnet-4-6 OptIn edit action suppressed",
+        provider: "anthropic",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "claude-sonnet-4-6",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[],
+      },
+      ByokCase {
+        label: "byok gpt-5.2 OptIn edit action suppressed",
+        provider: "openai",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gpt-5.2",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[],
+      },
+      ByokCase {
+        label: "byok gpt-4o None edit action suppressed",
+        provider: "openai",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gpt-4o",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[],
+      },
+      ByokCase {
+        label: "byok gemini-2.0-flash None edit action suppressed",
+        provider: "gemini",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gemini-2.0-flash",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[],
+      },
+      ByokCase {
+        label: "byok custom openai-compatible chat completions suppressed",
+        provider: "openai",
+        endpoint: ByokEndpoint::OpenAiCompatible {
+          url: "https://example.test/v1".into(),
+          dialect: OpenAiDialect::ChatCompletions,
+        },
+        model_id: "custom-model",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[],
+      },
+      ByokCase {
+        label: "byok custom openai-compatible responses suppressed",
+        provider: "openai",
+        endpoint: ByokEndpoint::OpenAiCompatible {
+          url: "https://example.test/v1".into(),
+          dialect: OpenAiDialect::Responses,
+        },
+        model_id: "custom-model",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[],
+      },
+      ByokCase {
+        label: "byok custom gemini suppressed",
+        provider: "gemini",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "custom-gemini",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: false,
+        expected: &[],
+      },
+      ByokCase {
+        label: "byok claude-sonnet-5-5 explicit reasoning overrides prompt default",
+        provider: "anthropic",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "claude-sonnet-5-5",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: true,
+        expected: &[
+          ("/thinking", json!({ "type": "adaptive" })),
+          ("/output_config", json!({ "effort": "medium" })),
+        ],
+      },
+      ByokCase {
+        label: "byok claude-sonnet-4-6 explicit reasoning enables thinking",
+        provider: "anthropic",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "claude-sonnet-4-6",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: true,
+        expected: &[
+          ("/thinking", json!({ "type": "adaptive" })),
+          ("/output_config", json!({ "effort": "medium" })),
+        ],
+      },
+      ByokCase {
+        label: "byok gpt-6-luna explicit reasoning overrides prompt default",
+        provider: "openai",
+        endpoint: ByokEndpoint::ProviderDefault,
+        model_id: "gpt-6-luna",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: true,
+        expected: &[("/reasoning", json!({ "effort": "medium" }))],
+      },
+      ByokCase {
+        label: "byok custom openai-compatible explicit reasoning passes through",
+        provider: "openai",
+        endpoint: ByokEndpoint::OpenAiCompatible {
+          url: "https://example.test/v1".into(),
+          dialect: OpenAiDialect::ChatCompletions,
+        },
+        model_id: "custom-model",
+        route_id: Some("Improve writing for it"),
+        explicit_reasoning: true,
+        expected: &[("/reasoning_effort", json!("medium"))],
+      },
+    ];
+
+    for case in &byok_cases {
+      let ByokCase {
+        label,
+        provider,
+        endpoint,
+        model_id,
+        route_id,
+        explicit_reasoning,
+        expected,
+      } = case;
+      let (slot, request) = request_and_slot(
+        route::slot("chat.default").unwrap(),
+        chat_payload(*explicit_reasoning),
+        *route_id,
+      )
+      .unwrap();
+      let profiles = [make_byok_profile("p1", provider, endpoint.clone(), model_id, 0)];
+      let route::RouteDecision::Ready(targets) = route::decide(route::RoutePolicyInput {
+        slot: &slot,
+        deployment: config.deployment,
+        byok_enabled: true,
+        access_available: true,
+        profiles: &profiles,
+        managed_target: None,
+        target_override: None,
+        target_override_managed: false,
+      }) else {
+        panic!("{label}: BYOK route should resolve");
+      };
+      let execution = compile_execution(&config, slot, request, &profiles, &targets, None).unwrap();
+      let client = RecordingClient {
+        bodies: RefCell::new(Vec::new()),
+      };
+      assert!(dispatch_compiled_plan(&client, &execution.plan, |_| {}).is_err());
+      let body = &client.bodies.borrow()[0];
+      if expected.is_empty() {
+        assert_no_reasoning_fields(body, label);
+      } else {
+        for (pointer, value) in *expected {
+          assert_eq!(body.pointer(pointer), Some(value), "{label}: {body}");
+        }
+      }
+    }
+
+    // Multi-candidate BYOK fallback evaluates DefaultOnly independently per
+    // target.
+    let (slot, request) = request_and_slot(
+      route::slot("chat.default").unwrap(),
+      chat_payload(false),
+      Some("Improve writing for it"),
+    )
+    .unwrap();
+    let profiles = [
+      make_byok_profile(
+        "first",
+        "openai",
+        ByokEndpoint::OpenAiCompatible {
+          url: "https://example.test/v1".into(),
+          dialect: OpenAiDialect::ChatCompletions,
+        },
+        "custom-model",
+        0,
+      ),
+      make_byok_profile(
+        "second",
+        "gemini",
+        ByokEndpoint::ProviderDefault,
+        "gemini-4-hydrogen",
+        1,
+      ),
+    ];
+    let route::RouteDecision::Ready(targets) = route::decide(route::RoutePolicyInput {
+      slot: &slot,
+      deployment: config.deployment,
+      byok_enabled: true,
+      access_available: true,
+      profiles: &profiles,
+      managed_target: None,
+      target_override: None,
+      target_override_managed: false,
+    }) else {
+      panic!("multi-candidate BYOK route should resolve");
+    };
+    let execution = compile_execution(&config, slot, request, &profiles, &targets, None).unwrap();
+    let client = RecordingClient {
+      bodies: RefCell::new(Vec::new()),
+    };
+    assert!(dispatch_compiled_plan(&client, &execution.plan, |_| {}).is_err());
+    let bodies = client.bodies.borrow();
+    assert_eq!(bodies.len(), 2);
+    assert_no_reasoning_fields(&bodies[0], "multi-candidate first custom-model");
+    assert_eq!(
+      bodies[1].pointer("/generationConfig/thinkingConfig"),
+      Some(&json!({ "thinkingLevel": "low" }))
+    );
+
+    // Structured requests follow the same DefaultOnly gate.
+    for (provider, model_id, expected_thinking) in [
+      ("gemini", "gemini-4-hydrogen", Some(json!({ "thinkingLevel": "low" }))),
+      ("openai", "gpt-4o", None),
+    ] {
+      let (slot, request) = request_and_slot(
+        route::slot("prompt.structured").unwrap(),
+        json!({
+          "model": "ignored",
+          "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hello" }] }],
+          "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } }, "required": ["ok"] },
+          "responseMimeType": "application/json"
+        }),
+        Some("Improve writing for it"),
+      )
+      .unwrap();
+      let profiles = [AuthorizedProviderProfile {
+        profile_id: "structured-profile".into(),
+        source: ProfileSource::Server,
+        provider: provider.into(),
+        endpoint: ByokEndpoint::ProviderDefault,
+        egress_policy: llm_adapter::target::EgressPolicy::PublicOnly,
+        models: vec![ByokModelDeclaration {
+          model_id: model_id.into(),
+          enabled: true,
+          capabilities: vec![llm_adapter::capability::DeclaredModelCapability {
+            input: slot.requirements.input.clone(),
+            output: slot.requirements.output.clone(),
+            features: vec![],
+            attachment_kinds: vec![],
+            attachment_sources: vec![],
+          }],
+        }],
+        sort_order: 0,
+        credential_ref: credential_ref.clone(),
+      }];
+      let route::RouteDecision::Ready(targets) = route::decide(route::RoutePolicyInput {
+        slot: &slot,
+        deployment: config.deployment,
+        byok_enabled: true,
+        access_available: true,
+        profiles: &profiles,
+        managed_target: None,
+        target_override: None,
+        target_override_managed: false,
+      }) else {
+        panic!("structured BYOK route should resolve for {provider}/{model_id}");
+      };
+      let execution = compile_execution(&config, slot, request, &profiles, &targets, None).unwrap();
+      let client = RecordingClient {
+        bodies: RefCell::new(Vec::new()),
+      };
+      assert!(dispatch_compiled_plan(&client, &execution.plan, |_| {}).is_err());
+      let body = &client.bodies.borrow()[0];
+      assert_eq!(
+        body.pointer("/generationConfig/thinkingConfig").cloned(),
+        expected_thinking,
+        "structured {provider}/{model_id}: {body}"
+      );
+      assert!(body.get("reasoning").is_none());
+      assert!(body.get("reasoning_effort").is_none());
     }
   }
 }
