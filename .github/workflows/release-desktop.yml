@@ -33,8 +33,6 @@ jobs:
           app-version: ${{ inputs.app-version }}
       - name: Setup Node.js
         uses: ./.github/actions/setup-node
-      - name: Setup @sentry/cli
-        uses: ./.github/actions/setup-sentry
       - name: generate-assets
         run: yarn affine @affine/electron generate-assets
         env:

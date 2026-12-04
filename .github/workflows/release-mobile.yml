@@ -29,8 +29,6 @@ jobs:
           app-version: ${{ inputs.app-version }}
       - name: Setup Node.js
         uses: ./.github/actions/setup-node
-      - name: Setup @sentry/cli
-        uses: ./.github/actions/setup-sentry
       - name: Build Mobile
         run: yarn affine bundle -p ${{ matrix.platform }}
         env:
