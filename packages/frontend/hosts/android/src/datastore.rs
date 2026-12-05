@@ -1,6 +1,7 @@
 //! Jetpack Preferences DataStore wire codec and `0.27.5` `auth-sessions`
-//! credential contract (`v1:<iv>:<ct>` AES-GCM envelope, Unix ms `i64`
-//! `accessExpiresAt`, and `auth-installation-id` reuse).
+//! contract (`auth-token:` keys, `v1:<iv>:<ct>` AES-GCM envelopes, Keystore
+//! aliases, and `auth-installation-id` reuse). `crate::cloud` keeps the
+//! credential vault in the same file.
 //!
 //! Aligns byte-for-byte with:
 //! - `packages/frontend/apps/android/App/app/src/main/java/app/affine/pro/utils/DataStore.kt`
@@ -12,26 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub use affine_compat_v027::auth::{
-    PERMANENT_AUTH_ERROR_CODES, canonical_endpoint, is_permanent_auth_error_code,
-    legacy_storage_endpoint_key,
-};
-use affine_compat_v027::{
-    api_client::{
-        ApiClientKind, ApiHttpRequest, ApiRequestContext, AuthSessionExchangeRequest,
-        HEADER_AFFINE_VERSION, HEADER_CLIENT_KIND, build_auth_session_exchange_request,
-        build_auth_session_refresh_request, build_auth_session_revoke_request,
-    },
-    auth::{
-        MAX_EXPIRES_IN_SECS as STORE_MAX_EXPIRES_IN_SECS,
-        MIN_EXPIRES_IN_SECS as STORE_MIN_EXPIRES_IN_SECS, STORED_TOKEN_PAIR_VERSION,
-        is_bearer_token_type, is_valid_rfc3339, normalize_rfc3339_utc_z,
-    },
-    sync::DEFAULT_CLIENT_VERSION,
-};
+pub use affine_compat_v027::auth::{canonical_endpoint, legacy_storage_endpoint_key};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Jetpack Preferences DataStore name for Android auth credentials.
@@ -49,14 +33,6 @@ pub const AUTH_TOKEN_KEY_PREFIX: &str = "auth-token:";
 /// Prefix for Android Keystore AES-GCM key aliases.
 pub const KEYSTORE_ALIAS_PREFIX: &str = "affine-auth-session-";
 
-/// Header identifying native mobile auth requests to AFFiNE server endpoints.
-pub const AUTH_CLIENT_KIND_HEADER: &str = HEADER_CLIENT_KIND;
-pub const AUTH_CLIENT_KIND_VALUE: &str = ApiClientKind::Native.as_str();
-
-/// Header identifying the compatible AFFiNE mobile client version (`0.27.5`).
-pub const AUTH_CLIENT_VERSION_HEADER: &str = HEADER_AFFINE_VERSION;
-pub const AUTH_CLIENT_VERSION_VALUE: &str = DEFAULT_CLIENT_VERSION;
-
 /// Ciphertext envelope version prefix (`v1:<base64_iv>:<base64_ct_and_tag>`).
 pub const AUTH_CIPHERTEXT_PREFIX: &str = "v1";
 
@@ -66,21 +42,11 @@ pub const AUTH_GCM_IV_LEN: usize = 12;
 /// AES-GCM authentication tag size in bytes (128-bit tag).
 pub const AUTH_GCM_TAG_LEN: usize = 16;
 
-/// Proactive refresh threshold matching `AuthPlugin.kt` (120 seconds).
-pub const AUTH_REFRESH_LEAD_MS: i64 = 120_000;
-
-/// Minimum allowed `expiresIn` in seconds (`1..=86_400`).
-pub const MIN_EXPIRES_IN_SECS: i64 = STORE_MIN_EXPIRES_IN_SECS as i64;
-
-/// Maximum allowed `expiresIn` in seconds (`1..=86_400`).
-pub const MAX_EXPIRES_IN_SECS: i64 = STORE_MAX_EXPIRES_IN_SECS as i64;
-
-/// Errors returned by the DataStore protobuf codec and auth payload validator.
+/// Errors returned by the DataStore protobuf codec and the envelope parser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataStoreError {
     MalformedProtobuf(String),
     InvalidCiphertext(String),
-    InvalidSessionPayload(String),
     Io(String),
 }
 
@@ -89,7 +55,6 @@ impl std::fmt::Display for DataStoreError {
         match self {
             Self::MalformedProtobuf(msg) => write!(f, "malformed datastore protobuf: {msg}"),
             Self::InvalidCiphertext(msg) => write!(f, "invalid v1 ciphertext: {msg}"),
-            Self::InvalidSessionPayload(msg) => write!(f, "invalid auth session payload: {msg}"),
             Self::Io(msg) => write!(f, "datastore I/O error: {msg}"),
         }
     }
@@ -186,232 +151,6 @@ impl V1EncryptedEnvelope {
     }
 }
 
-/// Nested `session` object in an Android stored auth session JSON payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthSessionMeta {
-    pub absolute_expires_at: String,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
-}
-
-/// Stored Android `auth-sessions` JSON payload matching `AuthPlugin.kt:215-245`.
-///
-/// `access_expires_at` is strictly **1970 Unix epoch milliseconds (`i64`)**,
-/// matching Android `System.currentTimeMillis() + expiresIn * 1000`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthSessionRecord {
-    pub version: u32,
-    pub token_type: String,
-    pub access_token: String,
-    pub access_expires_at: i64,
-    pub refresh_token: String,
-    pub refresh_expires_at: String,
-    pub session: AuthSessionMeta,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
-}
-
-/// Validates RFC 3339 timestamps (both `Z` and `±HH:MM` offsets) via `affine-store`.
-pub fn is_valid_iso8601_utc(value: &str) -> bool {
-    is_valid_rfc3339(value)
-}
-
-impl AuthSessionRecord {
-    /// Converts a server `/api/auth/session/{exchange,refresh}` response into a
-    /// stored `version = 1` payload with 1970 Unix ms `i64` `accessExpiresAt`.
-    pub fn from_server_response(response_json: &str, now_ms: i64) -> Result<Self, DataStoreError> {
-        let mut obj: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(response_json)
-                .map_err(|e| DataStoreError::InvalidSessionPayload(e.to_string()))?;
-
-        let expires_in = obj
-            .remove("expiresIn")
-            .and_then(|v| v.as_i64())
-            .ok_or_else(|| {
-                DataStoreError::InvalidSessionPayload("missing integer expiresIn".into())
-            })?;
-        if !(MIN_EXPIRES_IN_SECS..=MAX_EXPIRES_IN_SECS).contains(&expires_in) {
-            return Err(DataStoreError::InvalidSessionPayload(format!(
-                "expiresIn out of range 1..=86400: {expires_in}"
-            )));
-        }
-
-        let access_expires_at = now_ms
-            .checked_add(expires_in.saturating_mul(1_000))
-            .ok_or_else(|| {
-                DataStoreError::InvalidSessionPayload("accessExpiresAt overflow".into())
-            })?;
-        obj.insert("version".into(), serde_json::Value::from(1u32));
-        obj.insert(
-            "accessExpiresAt".into(),
-            serde_json::Value::from(access_expires_at),
-        );
-
-        let mut record: Self = serde_json::from_value(serde_json::Value::Object(obj))
-            .map_err(|e| DataStoreError::InvalidSessionPayload(e.to_string()))?;
-        record.validate()?;
-        record.normalize_for_storage()?;
-        Ok(record)
-    }
-
-    /// Parses and validates a decrypted stored Android auth session JSON string.
-    pub fn from_stored_json(plaintext: &str) -> Result<Self, DataStoreError> {
-        let raw: serde_json::Value = serde_json::from_str(plaintext)
-            .map_err(|e| DataStoreError::InvalidSessionPayload(e.to_string()))?;
-        let access_exp_val = raw.get("accessExpiresAt").ok_or_else(|| {
-            DataStoreError::InvalidSessionPayload("missing accessExpiresAt".into())
-        })?;
-        if !access_exp_val.is_i64() {
-            return Err(DataStoreError::InvalidSessionPayload(
-                "accessExpiresAt must be a 1970 Unix millisecond i64".into(),
-            ));
-        }
-
-        let record: Self = serde_json::from_value(raw)
-            .map_err(|e| DataStoreError::InvalidSessionPayload(e.to_string()))?;
-        record.validate()?;
-        Ok(record)
-    }
-
-    /// Validates version, bearer token type, non-empty tokens, Unix ms range, and RFC 3339 fields.
-    pub fn validate(&self) -> Result<(), DataStoreError> {
-        if self.version != STORED_TOKEN_PAIR_VERSION {
-            return Err(DataStoreError::InvalidSessionPayload(format!(
-                "unsupported version {}",
-                self.version
-            )));
-        }
-        if !is_bearer_token_type(&self.token_type) {
-            return Err(DataStoreError::InvalidSessionPayload(format!(
-                "unsupported tokenType {:?}",
-                self.token_type
-            )));
-        }
-        if self.access_token.is_empty() || self.refresh_token.is_empty() {
-            return Err(DataStoreError::InvalidSessionPayload(
-                "accessToken and refreshToken must be non-empty".into(),
-            ));
-        }
-        // Reject seconds-scale or 2001-epoch timestamps masquerading as 1970 Unix ms.
-        if self.access_expires_at < 1_000_000_000_000 {
-            return Err(DataStoreError::InvalidSessionPayload(format!(
-                "accessExpiresAt must be 1970 Unix milliseconds, got {}",
-                self.access_expires_at
-            )));
-        }
-        if !is_valid_rfc3339(&self.refresh_expires_at) {
-            return Err(DataStoreError::InvalidSessionPayload(
-                "invalid refreshExpiresAt RFC 3339 timestamp".into(),
-            ));
-        }
-        if !is_valid_rfc3339(&self.session.absolute_expires_at) {
-            return Err(DataStoreError::InvalidSessionPayload(
-                "invalid session.absoluteExpiresAt RFC 3339 timestamp".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Normalizes `tokenType` to exact `"Bearer"` and RFC 3339 timestamps to UTC `Z` format
-    /// matching `0.27.5` `AuthPlugin.kt:237-240,278-288` for downgrade-safe persistence.
-    fn normalize_for_storage(&mut self) -> Result<(), DataStoreError> {
-        self.token_type = "Bearer".to_string();
-        self.refresh_expires_at =
-            normalize_rfc3339_utc_z(&self.refresh_expires_at).ok_or_else(|| {
-                DataStoreError::InvalidSessionPayload(
-                    "invalid refreshExpiresAt RFC 3339 timestamp".into(),
-                )
-            })?;
-        self.session.absolute_expires_at =
-            normalize_rfc3339_utc_z(&self.session.absolute_expires_at).ok_or_else(|| {
-                DataStoreError::InvalidSessionPayload(
-                    "invalid session.absoluteExpiresAt RFC 3339 timestamp".into(),
-                )
-            })?;
-        Ok(())
-    }
-
-    /// Serializes the validated session payload for encryption and DataStore persistence,
-    /// normalizing `tokenType` to `"Bearer"` and timestamps to UTC `Z` for `0.27.5` parity.
-    pub fn to_stored_json(&self) -> Result<String, DataStoreError> {
-        self.validate()?;
-        let mut normalized = self.clone();
-        normalized.normalize_for_storage()?;
-        serde_json::to_string(&normalized)
-            .map_err(|e| DataStoreError::InvalidSessionPayload(e.to_string()))
-    }
-
-    /// Returns `true` when the access token has more than 120s remaining before expiry.
-    pub const fn is_access_token_fresh(&self, now_ms: i64) -> bool {
-        self.access_expires_at.saturating_sub(now_ms) > AUTH_REFRESH_LEAD_MS
-    }
-}
-
-/// Outbound auth HTTP request specification with `x-affine-client-kind: native`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthHttpRequestSpec {
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body_json: String,
-}
-
-fn to_android_http_spec(endpoint: &str, req: ApiHttpRequest) -> AuthHttpRequestSpec {
-    let body_json = String::from_utf8(req.body.unwrap_or_default()).unwrap_or_default();
-    AuthHttpRequestSpec {
-        url: format!("{}{}", canonical_endpoint(endpoint), req.path),
-        headers: vec![
-            (
-                AUTH_CLIENT_KIND_HEADER.to_string(),
-                AUTH_CLIENT_KIND_VALUE.to_string(),
-            ),
-            (
-                AUTH_CLIENT_VERSION_HEADER.to_string(),
-                AUTH_CLIENT_VERSION_VALUE.to_string(),
-            ),
-        ],
-        body_json,
-    }
-}
-
-/// Builds a `/api/auth/session/exchange` request reusing `installation_id`.
-pub fn build_exchange_request(
-    endpoint: &str,
-    code: &str,
-    installation_id: &str,
-    device_name: &str,
-) -> AuthHttpRequestSpec {
-    let ctx = ApiRequestContext::native(None);
-    let req = build_auth_session_exchange_request(
-        &ctx,
-        &AuthSessionExchangeRequest {
-            code: code.to_string(),
-            installation_id: installation_id.to_string(),
-            platform: "android".to_string(),
-            device_name: Some(device_name.to_string()),
-        },
-    )
-    .expect("native exchange request serialization cannot fail");
-    to_android_http_spec(endpoint, req)
-}
-
-/// Builds a `/api/auth/session/refresh` request with native client headers.
-pub fn build_refresh_request(endpoint: &str, refresh_token: &str) -> AuthHttpRequestSpec {
-    let ctx = ApiRequestContext::native(None);
-    let req = build_auth_session_refresh_request(&ctx, refresh_token, None)
-        .expect("native refresh request serialization cannot fail");
-    to_android_http_spec(endpoint, req)
-}
-
-/// Builds a `/api/auth/session/revoke` request with native client headers.
-pub fn build_revoke_request(endpoint: &str, refresh_token: &str) -> AuthHttpRequestSpec {
-    let ctx = ApiRequestContext::native(None);
-    let req = build_auth_session_revoke_request(&ctx, refresh_token)
-        .expect("native revoke request serialization cannot fail");
-    to_android_http_spec(endpoint, req)
-}
-
 /// Value stored inside Jetpack Preferences DataStore `PreferenceMap`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PreferenceValue {
@@ -443,6 +182,11 @@ impl PreferencesDataStore {
             Some(PreferenceValue::String(s)) => Some(s.as_str()),
             _ => None,
         }
+    }
+
+    /// Iterates over every preference key in order.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
     }
 
     /// Sets a string preference by key.
@@ -617,20 +361,6 @@ pub fn get_or_create_file_string(
         store.set_string(key, candidate_value);
         store.save_to_file(path)?;
         Ok(candidate_value.to_string())
-    })
-}
-
-/// Atomically deletes a preference key under the per-file lock.
-///
-/// Fails without modifying disk if the existing file is unreadable or corrupt.
-pub fn delete_file_key(path: &Path, key: &str) -> Result<bool, DataStoreError> {
-    with_datastore_file_lock(path, || {
-        let mut store = PreferencesDataStore::load_from_file(path)?;
-        let removed = store.remove(key);
-        if removed {
-            store.save_to_file(path)?;
-        }
-        Ok(removed)
     })
 }
 
@@ -864,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_ciphertext_envelope_and_unix_ms_session_payload_validation() {
+    fn v1_ciphertext_envelope_validation() {
         let envelope = V1EncryptedEnvelope {
             iv: [7u8; AUTH_GCM_IV_LEN],
             ciphertext_and_tag: vec![0xAA; 32],
@@ -879,92 +609,6 @@ mod tests {
         );
         assert!(V1EncryptedEnvelope::parse("v1:AAAA:AAAAAAAAAAAAAAAAAAAAAA==").is_err());
         assert!(V1EncryptedEnvelope::parse("v1:AAAAAAAAAAAAAAAA:AAAA").is_err());
-
-        let server_json = r#"{
-            "tokenType": "Bearer",
-            "accessToken": "acc-1",
-            "refreshToken": "ref-1",
-            "expiresIn": 3600,
-            "refreshExpiresAt": "2027-01-01T00:00:00.000Z",
-            "session": {
-                "id": "sess-1",
-                "absoluteExpiresAt": "2027-06-01T00:00:00Z"
-            }
-        }"#;
-        let now_ms = 1_795_597_759_000_i64;
-        let record = AuthSessionRecord::from_server_response(server_json, now_ms).unwrap();
-        assert_eq!(record.version, 1);
-        assert_eq!(record.access_expires_at, now_ms + 3_600_000);
-        assert!(record.is_access_token_fresh(now_ms));
-        assert!(!record.is_access_token_fresh(now_ms + 3_500_000));
-
-        let stored = record.to_stored_json().unwrap();
-        assert!(!stored.contains("expiresIn"));
-        let reparsed = AuthSessionRecord::from_stored_json(&stored).unwrap();
-        assert_eq!(reparsed, record);
-
-        // Reject iOS 2001-epoch float or seconds-scale accessExpiresAt.
-        let ios_epoch_json = stored.replace(&record.access_expires_at.to_string(), "785754559.5");
-        assert!(AuthSessionRecord::from_stored_json(&ios_epoch_json).is_err());
-        let seconds_scale_json =
-            stored.replace(&record.access_expires_at.to_string(), "1795597759");
-        assert!(AuthSessionRecord::from_stored_json(&seconds_scale_json).is_err());
-
-        // Verify native auth headers (`x-affine-client-kind`, `x-affine-version`) and installationId reuse.
-        let expected_headers = vec![
-            ("x-affine-client-kind".into(), "native".into()),
-            ("x-affine-version".into(), "0.27.5".into()),
-        ];
-        let ex = build_exchange_request(
-            "https://app.affine.pro:443",
-            "code-1",
-            "inst-uuid-0275",
-            "Pixel 9",
-        );
-        assert_eq!(ex.url, "https://app.affine.pro/api/auth/session/exchange");
-        assert_eq!(ex.headers, expected_headers);
-        assert!(
-            ex.body_json
-                .contains("\"installationId\":\"inst-uuid-0275\"")
-        );
-        assert!(ex.body_json.contains("\"platform\":\"android\""));
-
-        let rf = build_refresh_request("https://app.affine.pro", "ref-1");
-        assert_eq!(rf.url, "https://app.affine.pro/api/auth/session/refresh");
-        assert_eq!(rf.headers, expected_headers);
-        let rv = build_revoke_request("https://app.affine.pro", "ref-1");
-        assert_eq!(rv.url, "https://app.affine.pro/api/auth/session/revoke");
-        assert_eq!(rv.headers, expected_headers);
-
-        for code in PERMANENT_AUTH_ERROR_CODES {
-            assert!(is_permanent_auth_error_code(code), "code={code}");
-        }
-        assert!(!is_permanent_auth_error_code(
-            "AUTH_SESSION_TEMPORARILY_UNAVAILABLE"
-        ));
-        assert!(!is_permanent_auth_error_code("TOO_MANY_REQUESTS"));
-
-        // Table-driven cross-platform parity: case-insensitive Bearer and RFC3339 timezone offsets.
-        let parity_cases = [
-            ("Bearer", "2027-01-01T00:00:00Z", "2027-06-01T00:00:00Z"),
-            (
-                "bearer",
-                "2027-01-01T08:00:00+08:00",
-                "2027-06-01T00:00:00-05:00",
-            ),
-            (
-                "BEARER",
-                "2027-01-01T08:00:00.125+08:00",
-                "2027-06-01T00:00:00.5Z",
-            ),
-        ];
-        for (token_type, refresh_ts, abs_ts) in parity_cases {
-            let payload = format!(
-                r#"{{"tokenType":"{token_type}","accessToken":"a","refreshToken":"r","expiresIn":600,"refreshExpiresAt":"{refresh_ts}","session":{{"id":"s","absoluteExpiresAt":"{abs_ts}"}}}}"#
-            );
-            let rec = AuthSessionRecord::from_server_response(&payload, now_ms).unwrap();
-            assert!(AuthSessionRecord::from_stored_json(&rec.to_stored_json().unwrap()).is_ok());
-        }
     }
 
     #[test]
@@ -1029,7 +673,6 @@ mod tests {
         assert!(read_file_string(&path, AUTH_INSTALLATION_ID_KEY).is_err());
         assert!(get_or_create_file_string(&path, AUTH_INSTALLATION_ID_KEY, "new-uuid").is_err());
         assert!(update_file_string(&path, "new-key", "new-val").is_err());
-        assert!(delete_file_key(&path, AUTH_INSTALLATION_ID_KEY).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), corrupt_bytes);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1072,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn idna_endpoint_and_0275_downgrade_normalization_roundtrip() {
+    fn idna_endpoint_keys_match_0275_punycode() {
         // IDNA endpoint key must match 0.27.5 punycode canonical form.
         assert_eq!(
             auth_token_key("https://bücher.example"),
@@ -1081,38 +724,6 @@ mod tests {
         assert_eq!(
             auth_token_key("https://bücher.example:443/api"),
             auth_token_key("https://xn--bcher-kva.example")
-        );
-
-        // Lowercase "bearer" and +08:00 cross-day timestamp normalize to exact "Bearer" + UTC Z.
-        let response = r#"{
-            "tokenType": "bearer",
-            "accessToken": "acc-idna",
-            "expiresIn": 3600,
-            "refreshToken": "ref-idna",
-            "refreshExpiresAt": "2026-12-01T01:30:00+08:00",
-            "session": {
-                "id": "sess-idna",
-                "absoluteExpiresAt": "2026-12-31T23:30:00.5-02:00"
-            }
-        }"#;
-        let record = AuthSessionRecord::from_server_response(response, 1_760_000_000_000)
-            .expect("lowercase bearer and offset RFC3339 must parse");
-        let persisted_json = record.to_stored_json().expect("to_stored_json");
-        let parsed: serde_json::Value = serde_json::from_str(&persisted_json).unwrap();
-        assert_eq!(parsed["tokenType"], "Bearer");
-        assert_eq!(parsed["refreshExpiresAt"], "2026-11-30T17:30:00Z");
-        assert_eq!(
-            parsed["session"]["absoluteExpiresAt"],
-            "2027-01-01T01:30:00.500Z"
-        );
-
-        // Persisted JSON must roundtrip cleanly and pass exact 0.27.5 AuthPlugin.kt rules.
-        let reloaded = AuthSessionRecord::from_stored_json(&persisted_json).unwrap();
-        assert_eq!(reloaded.token_type, "Bearer");
-        assert_eq!(reloaded.refresh_expires_at, "2026-11-30T17:30:00Z");
-        assert_eq!(
-            reloaded.session.absolute_expires_at,
-            "2027-01-01T01:30:00.500Z"
         );
     }
 }

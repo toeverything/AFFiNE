@@ -377,26 +377,9 @@ void affine_ios_host_reset_empty_doc(AffineIosHost *host);
 
 void affine_ios_host_load_showcase_doc(AffineIosHost *host);
 
-char *affine_ios_auth_canonical_endpoint(const char *endpoint);
-
-char *affine_ios_auth_legacy_storage_endpoint_key(const char *endpoint);
-
-char *affine_ios_auth_parse_keychain_json(
-    const char *json,
-    double now_unix_secs,
-    double min_validity_secs,
-    bool *out_is_valid,
-    double *out_access_expires_unix_secs);
-
-char *affine_ios_auth_encode_token_response_json(
-    const char *response_json,
-    int64_t now_unix_ms);
-
 char *affine_ios_auth_resolve_installation_id(
     const char *existing,
     bool *out_created);
-
-bool affine_ios_auth_error_permanently_invalidates_session(const char *error_json);
 
 bool affine_ios_legacy_is_permitted_key(const char *key);
 char *affine_ios_legacy_storage_parse_snapshot_json(const char *snapshot_json);
@@ -837,7 +820,7 @@ char *affine_ios_host_doc_text_between_tokens(
     uint64_t start_endpoint_token,
     uint64_t end_endpoint_token);
 
-/* Zero-CocoaPods iOS Native Islands (Atomic SQLite ShareExtension, AffinePaywall, Onboarding/SignIn). */
+/* Zero-CocoaPods iOS Native Islands (Atomic SQLite ShareExtension, AffinePaywall). */
 
 char *affine_ios_workspace_ingest_share_item(
     const AffineIosWorkspace *ws,
@@ -872,29 +855,137 @@ bool affine_ios_island_paywall_clear_entitlements(AffineIosHost *host);
 
 char *affine_ios_island_paywall_state_json(const AffineIosHost *host);
 
-bool affine_ios_island_onboarding_begin_oauth(
-    AffineIosHost *host,
-    const char *csrf_state);
+/*
+ * Cloud accounts (`src/cloud/`). One host thread loops on `affine_ios_cloud_next_call`,
+ * runs each call, and answers Keychain and HTTP calls with `affine_ios_cloud_complete`
+ * (Keychain `OSStatus`, or the HTTP status; a negative HTTP status is a transport failure).
+ * After `affine_ios_cloud_close`, `affine_ios_cloud_next_call` returns NULL; the host thread
+ * then calls `affine_ios_cloud_destroy` as the last use of the handle.
+ */
+typedef struct AffineCloudRuntime AffineCloudRuntime;
 
-bool affine_ios_island_onboarding_complete_apple(
-    AffineIosHost *host,
-    const char *user_identifier,
-    const char *identity_token_jws);
+enum {
+  AFFINE_CLOUD_CALL_KEYCHAIN = 1,
+  AFFINE_CLOUD_CALL_HTTP = 2,
+  AFFINE_CLOUD_CALL_WS_OPEN = 3,
+  AFFINE_CLOUD_CALL_WS_TEXT = 4,
+  AFFINE_CLOUD_CALL_WS_BINARY = 5,
+  AFFINE_CLOUD_CALL_WS_CLOSE = 6,
+  AFFINE_CLOUD_CALL_EVENT = 7,
+};
 
-bool affine_ios_island_onboarding_complete_oauth(
-    AffineIosHost *host,
+enum {
+  AFFINE_CLOUD_KEYCHAIN_READ = 1,
+  AFFINE_CLOUD_KEYCHAIN_WRITE = 2,
+  AFFINE_CLOUD_KEYCHAIN_DELETE = 3,
+  AFFINE_CLOUD_KEYCHAIN_LIST = 4,
+};
+
+typedef struct AffineCloudCall {
+  uint64_t id;
+  uint32_t kind;
+  uint32_t op;
+  uint64_t connection;
+  char *service;
+  char *account;
+  char *method;
+  char *url;
+  /* One `name: value` pair on each line. */
+  char *headers;
+  uint8_t *body;
+  size_t body_len;
+  bool has_body;
+} AffineCloudCall;
+
+AffineCloudRuntime *affine_ios_cloud_create(const char *installation_id, const char *device_name);
+
+void affine_ios_cloud_close(const AffineCloudRuntime *runtime);
+
+void affine_ios_cloud_destroy(AffineCloudRuntime *runtime);
+
+AffineCloudCall *affine_ios_cloud_next_call(const AffineCloudRuntime *runtime);
+
+void affine_ios_cloud_call_free(AffineCloudCall *call);
+
+bool affine_ios_cloud_complete(
+    const AffineCloudRuntime *runtime,
+    uint64_t id,
+    int64_t status,
+    const char *headers,
+    const uint8_t *body,
+    size_t body_len);
+
+bool affine_ios_cloud_restore(const AffineCloudRuntime *runtime, int64_t now_ms);
+
+bool affine_ios_cloud_start_oauth(
+    const AffineCloudRuntime *runtime,
+    const char *origin,
+    const char *provider,
+    int64_t now_ms);
+
+/* `action`: 1 email, 2 password, 3 code, 4 send a code, 5 send a magic link, 6 cancel. */
+bool affine_ios_cloud_sign_in(
+    const AffineCloudRuntime *runtime,
+    const char *origin,
+    uint32_t action,
+    const char *text,
+    int64_t now_ms);
+
+/* Returns false for a URL that is not `affine://authentication`. Never log the URL. */
+bool affine_ios_cloud_open_url(const AffineCloudRuntime *runtime, const char *url, int64_t now_ms);
+
+bool affine_ios_cloud_apple_credential(
+    const AffineCloudRuntime *runtime,
     const char *code,
-    const char *state);
+    const char *state,
+    int64_t now_ms);
 
-bool affine_ios_island_onboarding_confirm_session(
-    AffineIosHost *host,
-    const char *subject);
+bool affine_ios_cloud_refresh(
+    const AffineCloudRuntime *runtime,
+    const char *origin,
+    const char *user_id,
+    int64_t now_ms);
 
-bool affine_ios_island_onboarding_fail_session(
-    AffineIosHost *host,
-    const char *reason);
+/* `choice`: 0 none, 1 wait until synced, 2 save a local copy, 3 discard unsynced changes. */
+bool affine_ios_cloud_sign_out(
+    const AffineCloudRuntime *runtime,
+    const char *origin,
+    const char *user_id,
+    uint64_t pending_unsynced,
+    uint32_t choice,
+    int64_t now_ms);
 
-char *affine_ios_island_onboarding_state_json(const AffineIosHost *host);
+bool affine_ios_cloud_complete_local_copy_sign_out(
+    const AffineCloudRuntime *runtime,
+    const char *origin,
+    const char *user_id,
+    int64_t now_ms);
+
+bool affine_ios_cloud_connect_workspace(
+    const AffineCloudRuntime *runtime,
+    const char *origin,
+    const char *user_id,
+    const char *workspace_id,
+    int64_t now_ms);
+
+bool affine_ios_cloud_disconnect_workspace(
+    const AffineCloudRuntime *runtime,
+    const char *origin,
+    const char *user_id,
+    const char *workspace_id,
+    int64_t now_ms);
+
+/* Call about once a second while the last `syncPeers` event reported a nonzero count. */
+bool affine_ios_cloud_tick(const AffineCloudRuntime *runtime, int64_t now_ms);
+
+/* `kind`: 1 opened, 2 text frame, 3 binary frame, 4 closed (`data` holds the reason). */
+bool affine_ios_cloud_socket_event(
+    const AffineCloudRuntime *runtime,
+    uint64_t connection,
+    uint32_t kind,
+    const uint8_t *data,
+    size_t len,
+    int64_t now_ms);
 #ifdef __cplusplus
 }
 #endif

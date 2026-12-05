@@ -17,6 +17,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -204,20 +205,68 @@ object NativeBridge {
   external fun nativeAuthTokenKey(endpoint: String): String
   external fun nativeKeystoreAlias(endpoint: String): String
   external fun nativeDataStoreGetString(filesDir: String, key: String): String?
-  external fun nativeDataStoreReadResult(filesDir: String, key: String): String
   external fun nativeDataStoreGetOrCreateString(
     filesDir: String,
     key: String,
     candidateValue: String,
   ): String
   external fun nativeDataStoreSetString(filesDir: String, key: String, value: String): Boolean
-  external fun nativeDataStoreDeleteKey(filesDir: String, key: String): Boolean
-  external fun nativeLegacyAppDataStoreDeleteKey(filesDir: String, key: String): Boolean
-  external fun nativePrepareAuthSessionJson(responseJson: String, nowMs: Long): String?
-  external fun nativeValidateAuthSessionJson(storedJson: String): Boolean
   external fun nativeValidateV1Ciphertext(encoded: String): Boolean
-  external fun nativeIsPermanentAuthErrorCode(code: String): Boolean
   external fun nativeExtractJsonStringField(json: String, field: String): String?
+
+  // Cloud runtime (`src/cloud/`, `src/jni_cloud.rs`), driven by `CloudHostBridge`.
+  external fun nativeCloudCreate(filesDir: String, installationId: String, deviceName: String?): Long
+  external fun nativeCloudClose(handle: Long)
+  external fun nativeCloudDestroy(handle: Long)
+  external fun nativeCloudNextCall(handle: Long): Long
+  external fun nativeCloudCallKind(handle: Long, call: Long): Int
+  external fun nativeCloudCallConnection(handle: Long, call: Long): Long
+  external fun nativeCloudCallText(handle: Long, call: Long, field: Int): String?
+  external fun nativeCloudCallBody(handle: Long, call: Long): ByteArray?
+  external fun nativeCloudCallRelease(handle: Long, call: Long)
+  external fun nativeCloudComplete(
+    handle: Long,
+    call: Long,
+    status: Long,
+    headers: String?,
+    body: ByteArray?,
+  ): Boolean
+  external fun nativeCloudRestore(handle: Long, nowMs: Long): Boolean
+  external fun nativeCloudStartOAuth(handle: Long, origin: String, provider: String, nowMs: Long): Boolean
+  external fun nativeCloudSignIn(handle: Long, origin: String, action: Int, text: String?, nowMs: Long): Boolean
+  external fun nativeCloudOpenUrl(handle: Long, url: String, nowMs: Long): Boolean
+  external fun nativeCloudRefresh(handle: Long, origin: String, userId: String, nowMs: Long): Boolean
+  external fun nativeCloudSignOut(
+    handle: Long,
+    origin: String,
+    userId: String,
+    pendingUnsynced: Long,
+    choice: Int,
+    nowMs: Long,
+): Boolean
+  external fun nativeCloudCompleteLocalCopySignOut(handle: Long, origin: String, userId: String, nowMs: Long): Boolean
+  external fun nativeCloudConnectWorkspace(
+    handle: Long,
+    origin: String,
+    userId: String,
+    workspaceId: String,
+    nowMs: Long,
+  ): Boolean
+  external fun nativeCloudDisconnectWorkspace(
+    handle: Long,
+    origin: String,
+    userId: String,
+    workspaceId: String,
+    nowMs: Long,
+): Boolean
+  external fun nativeCloudTick(handle: Long, nowMs: Long): Boolean
+  external fun nativeCloudSocketEvent(
+    handle: Long,
+    connection: Long,
+    kind: Int,
+    data: ByteArray?,
+    nowMs: Long,
+  ): Boolean
   external fun nativeJsonStringArrayLen(json: String): Int
   external fun nativeJsonStringArrayGet(json: String, index: Int): String?
 
@@ -3076,8 +3125,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     private val bootstrapRetryExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
       Thread(runnable, "affine-bootstrap-retry").apply { isDaemon = true }
     }
+    private const val CUSTOM_TABS_SESSION_EXTRA = "android.support.customtabs.extra.SESSION"
+    private const val CUSTOM_TABS_SHARE_STATE_EXTRA = "androidx.browser.customtabs.extra.SHARE_STATE"
   }
   private var nativeHandle: Long = 0L
+  private var cloudBridge: CloudHostBridge? = null
+  private val cloudNeedsRestore = java.util.concurrent.atomic.AtomicBoolean(false)
   private lateinit var rootContainer: FrameLayout
   private lateinit var surfaceView: AffineSurfaceView
   private lateinit var documentHandleView: DocumentSelectionHandleView
@@ -3387,11 +3440,64 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
         applyBootstrapOutcome(run, outcome)
       }
     }
+    startCloudRuntime()
+    forwardAuthCallback(intent)
+  }
+
+  /**
+   * Start the Rust cloud runtime. Rust `AuthCoordinator` loads the stored accounts, imports the
+   * `0.27.5` DataStore sessions once, and owns every refresh. A Keystore key that Direct Boot
+   * keeps out of reach leaves the accounts locked, never signed out; `onResume` loads again.
+   */
+  private fun startCloudRuntime() {
+    val installationId = runCatching {
+      AuthSessionStore(filesDir.absolutePath).getOrCreateInstallationId()
+    }.getOrNull() ?: return
+    cloudBridge = CloudHostBridge.start(
+      filesDir = filesDir.absolutePath,
+      installationId = installationId,
+      deviceName = Build.MODEL,
+      cipher = AuthTokenCipher(),
+      openBrowser = { url -> mainHandler.post { openCustomTab(url) } },
+      onEvent = { type, json ->
+        val locked = NativeBridge.nativeExtractJsonStringField(json, "access") == "vault_locked"
+        val failedRestore = type == "error" &&
+          NativeBridge.nativeExtractJsonStringField(json, "command") == "restore"
+        if (locked || failedRestore) cloudNeedsRestore.set(true)
+      },
+    )
+    cloudBridge?.restore()
+  }
+
+  /**
+   * Open the sign-in page in a Custom Tab. The extras ask a browser that supports Custom Tabs
+   * for one without the support library; any other browser opens the page as usual.
+   */
+  private fun openCustomTab(url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+      addCategory(Intent.CATEGORY_BROWSABLE)
+      putExtras(Bundle().apply { putBinder(CUSTOM_TABS_SESSION_EXTRA, null) })
+      putExtra(CUSTOM_TABS_SHARE_STATE_EXTRA, 2)
+    }
+    runCatching { startActivity(intent) }
+  }
+
+  /**
+   * Pass an `affine://authentication` sign-in callback to Rust. Rust checks its shape and the
+   * started sign-in; the host never logs the URL.
+   */
+  private fun forwardAuthCallback(intent: Intent?): Boolean {
+    val data = intent?.dataString ?: return false
+    if (!CloudHostBridge.isAuthCallback(data)) return false
+    val handled = cloudBridge?.handleOpenUrl(data) == true
+    intent.data = null
+    return handled
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    forwardAuthCallback(intent)
     bootstrap.onLifecycleEntry(
       retry = { retryBootstrapIfNeeded(manual = false) },
       drainShares = ::drainPendingShareIntentIfReady,
@@ -3401,6 +3507,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   override fun onResume() {
     super.onResume()
     syncSystemDark(resources.configuration)
+    if (cloudNeedsRestore.getAndSet(false)) cloudBridge?.restore()
     bootstrap.onLifecycleEntry(
       retry = { retryBootstrapIfNeeded(manual = false) },
       drainShares = ::drainPendingShareIntentIfReady,
@@ -3573,6 +3680,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
   override fun onDestroy() {
+    cloudBridge?.close()
+    cloudBridge = null
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
       backCallback = null

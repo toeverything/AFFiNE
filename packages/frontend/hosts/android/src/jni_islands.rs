@@ -26,7 +26,7 @@ type ExceptionCheckFn = unsafe extern "C" fn(JniEnvPtr) -> JBoolean;
 
 /// Reads a JNI `jbyteArray` up to `max_len` bytes (`None` if null, negative, oversized, or JNI exception).
 /// Rejects arrays exceeding `max_len` with zero heap allocation.
-unsafe fn read_jbyte_array_bounded(
+pub(crate) unsafe fn read_jbyte_array_bounded(
     env: JniEnvPtr,
     arr: JObject,
     max_len: usize,

@@ -12,27 +12,26 @@ import app.affine.pro.host.AndroidAutofillController
 import app.affine.pro.host.AndroidBackDispatcher
 import app.affine.pro.host.AndroidBootstrapCoordinator
 import app.affine.pro.host.BootstrapOutcome
-import app.affine.pro.host.AndroidCookieCleaner
 import app.affine.pro.host.AndroidPdfPageRenderer
 import app.affine.pro.host.AndroidSelectionCoordinator
 import app.affine.pro.host.AuthSessionStore
 import app.affine.pro.host.AuthTokenCipher
+import app.affine.pro.host.CloudHostBridge
 import app.affine.pro.host.AutofillPlatformBackend
 import app.affine.pro.host.CaretBounds
-import app.affine.pro.host.CookieCleaner
 import app.affine.pro.host.HostClipboard
 import app.affine.pro.host.HostDocumentBufferController
 import app.affine.pro.host.HostDocumentStore
-import app.affine.pro.host.HttpUrlConnectionRefreshTransport
 import app.affine.pro.host.InMemoryAesKeyProvider
 import app.affine.pro.host.LegacyLocalStorageProbe
+import app.affine.pro.host.MiniWebSocket
 import app.affine.pro.host.NativeBridge
+import app.affine.pro.host.OpenResult
+import app.affine.pro.host.OrderedSocket
 import app.affine.pro.host.PdfPageBackend
-import app.affine.pro.host.RefreshResult
-import app.affine.pro.host.RefreshTransport
 import app.affine.pro.host.Rfc4648Base64
+import app.affine.pro.host.SecretKeyProvider
 import app.affine.pro.host.SelectionGestureController
-import app.affine.pro.host.SessionPersistence
 import app.affine.pro.host.ShellBootstrapState
 import app.affine.pro.host.TextLayoutAuthority
 import java.io.File
@@ -535,8 +534,9 @@ fun main() {
       "seq12 forbid removing affine-local-workspace",
     )
 
-    // 13. Pure-Kotlin RFC 4648 Base64 (API 24 + JVM) + DataStore `v1:` AES-GCM +
-    //     2-instance single-flight refresh + CookieCleaner on offline logout.
+    // 13. Pure-Kotlin RFC 4648 Base64 (API 24 + JVM), DataStore `v1:` AES-GCM seal/open with
+    //     Keystore statuses (a key out of reach is unavailable, never corrupt), and
+    //     installationId persistence that never overwrites a corrupt DataStore.
     val sampleBytes = ByteArray(256) { it.toByte() }
     checkEq(Rfc4648Base64.decode(Rfc4648Base64.encode(sampleBytes)).contentEquals(sampleBytes), true, "seq13 base64 0..255 roundtrip")
     checkEq(Rfc4648Base64.encode(byteArrayOf()), "", "seq13 base64 empty")
@@ -544,137 +544,38 @@ fun main() {
     checkEq(Rfc4648Base64.encode("fo".toByteArray()), "Zm8=", "seq13 base64 2-byte")
     checkEq(Rfc4648Base64.encode("foo".toByteArray()), "Zm9v", "seq13 base64 3-byte")
 
-    val clearedCookieEndpoints = mutableListOf<String>()
-    val recordingCookieCleaner = object : CookieCleaner {
-      override fun clearAuthCookies(canonicalEndpoint: String) {
-        synchronized(clearedCookieEndpoints) { clearedCookieEndpoints.add(canonicalEndpoint) }
-      }
-    }
     val sharedKeys = InMemoryAesKeyProvider()
-    val cipher1 = AuthTokenCipher(keyProvider = sharedKeys, explicitIvForJvm = true)
-    val cipher2 = AuthTokenCipher(keyProvider = sharedKeys, explicitIvForJvm = true)
-    val store = AuthSessionStore(tmpDir.absolutePath, cipher1, recordingCookieCleaner)
-    val store2 = AuthSessionStore(tmpDir.absolutePath, cipher2, recordingCookieCleaner)
-
-    val instId1 = store.getOrCreateInstallationId("inst-fixed-0275")
-    val instId2 = store2.getOrCreateInstallationId("inst-must-not-replace")
-    checkEq(instId1, "inst-fixed-0275", "seq13 installationId persisted")
-    checkEq(instId2, "inst-fixed-0275", "seq13 installationId reused across instances")
-
-    val serverResp = """{
-      "tokenType": "Bearer",
-      "accessToken": "acc-s2-token",
-      "refreshToken": "ref-s2-token",
-      "expiresIn": 3600,
-      "refreshExpiresAt": "2027-01-01T00:00:00.000Z",
-      "session": { "absoluteExpiresAt": "2027-06-01T00:00:00Z" }
-    }"""
-    val rotatedResp = """{
-      "tokenType": "Bearer",
-      "accessToken": "acc-rotated-token",
-      "refreshToken": "ref-rotated-token",
-      "expiresIn": 3600,
-      "refreshExpiresAt": "2027-01-01T00:00:00.000Z",
-      "session": { "absoluteExpiresAt": "2027-06-01T00:00:00Z" }
-    }"""
-    val nowMs = 1_795_597_759_000L
-    val ep = "https://app.affine.pro"
-    checkEq(
-      store.storeServerResponse("https://app.affine.pro:443/graphql", serverResp, nowMs),
-      true,
-      "seq13 storeServerResponse encrypted and persisted",
+    val cipher = AuthTokenCipher(keyProvider = sharedKeys, explicitIvForJvm = true)
+    val (sealStatus, sealed) = cipher.seal("https://app.affine.pro", "secret-record".toByteArray())
+    val envelope = String(sealed, StandardCharsets.UTF_8)
+    checkEq(sealStatus, AuthTokenCipher.KEYSTORE_OK, "seq13 seal status")
+    checkEq(NativeBridge.nativeValidateV1Ciphertext(envelope), true, "seq13 sealed envelope is v1:")
+    checkEq(envelope.contains("secret-record"), false, "seq13 envelope hides the plaintext")
+    checkEq(cipher.open("https://app.affine.pro", envelope), OpenResult.Plaintext("secret-record"), "seq13 open roundtrip")
+    val tampered = envelope.substring(0, envelope.length - 4) + "AAA="
+    checkEq(cipher.open("https://app.affine.pro", tampered), OpenResult.Corrupt, "seq13 tampered tag is corrupt")
+    checkEq(cipher.open("https://app.affine.pro", "v1:bad"), OpenResult.Corrupt, "seq13 malformed envelope is corrupt")
+    val lockedCipher = AuthTokenCipher(
+      keyProvider = object : SecretKeyProvider {
+        override fun getOrCreateKey(alias: String) = throw java.security.KeyStoreException("Direct Boot")
+      },
+      explicitIvForJvm = true,
     )
-    checkEq(
-      File(tmpDir, "datastore/auth-sessions.preferences_pb").exists(),
-      true,
-      "seq13 auth-sessions.preferences_pb written on disk",
-    )
-    val rawCiphertext = NativeBridge.nativeDataStoreGetString(
-      tmpDir.absolutePath,
-      "auth-token:$ep",
-    )
-    checkEq(rawCiphertext != null && rawCiphertext.startsWith("v1:"), true, "seq13 stored ciphertext is v1:")
-    checkEq(NativeBridge.nativeValidateV1Ciphertext(rawCiphertext!!), true, "seq13 v1 envelope valid")
+    checkEq(lockedCipher.seal("https://app.affine.pro", byteArrayOf(1)).first, AuthTokenCipher.KEYSTORE_UNAVAILABLE, "seq13 locked seal is unavailable")
+    checkEq(lockedCipher.open("https://app.affine.pro", envelope), OpenResult.Unavailable, "seq13 locked open is unavailable")
 
-    val decrypted = store2.readSessionJson(ep)
-    checkEq(decrypted != null && decrypted.contains("\"accessExpiresAt\":${nowMs + 3_600_000L}"), true, "seq13 Unix ms i64 roundtrip")
-    checkEq(decrypted!!.contains("acc-s2-token"), true, "seq13 accessToken roundtrip")
-
-    // 2 separate AuthSessionStore instances concurrently call refreshSession -> single-flight fires ONLY 1 transport call.
-    val epochBeforeSingleFlight = store.currentEpoch(ep)
-    val transportCalls = AtomicInteger(0)
-    val enteredTransport = CountDownLatch(1)
-    val releaseTransport = CountDownLatch(1)
-    val res1 = AtomicReference<Boolean>(false)
-    val res2 = AtomicReference<Boolean>(false)
-    val t1 = Thread {
-      res1.set(
-        store.refreshSession(ep) { _, _ ->
-          transportCalls.incrementAndGet()
-          enteredTransport.countDown()
-          releaseTransport.await()
-          RefreshResult.Success(rotatedResp, nowMs + 5_000L)
-        },
-      )
-    }
-    t1.start()
-    enteredTransport.await()
-    val t2 = Thread {
-      res2.set(
-        store2.refreshSession(ep) { _, _ ->
-          transportCalls.incrementAndGet()
-          RefreshResult.Failure("REFRESH_TOKEN_REUSED")
-        },
-      )
-    }
-    t2.start()
-    while (t2.state != Thread.State.WAITING) {
-      Thread.yield()
-    }
-    releaseTransport.countDown()
-    t1.join()
-    t2.join()
-    checkEq(transportCalls.get(), 1, "seq13 single-flight coalesced 2 instances into 1 transport call")
-    checkEq(res1.get(), true, "seq13 single-flight caller 1 succeeded")
-    checkEq(res2.get(), true, "seq13 single-flight caller 2 shared success")
-    checkEq(store.readSessionJson(ep)?.contains("acc-rotated-token"), true, "seq13 rotated token persisted")
-
-    // Late stale-epoch REFRESH_TOKEN_REUSED must NEVER delete the newly rotated token.
-    checkEq(
-      store2.handleRefreshFailureIfEpochMatches(ep, epochBeforeSingleFlight, "REFRESH_TOKEN_REUSED"),
-      false,
-      "seq13 stale-epoch REFRESH_TOKEN_REUSED ignored",
-    )
-    checkEq(store.readSessionJson(ep)?.contains("acc-rotated-token"), true, "seq13 rotated token intact")
-
-    // Offline clearSession deletes token AND clears cookies while preserving installationId.
-    val epochBeforeLogout = store.currentEpoch(ep)
-    checkEq(store.clearSession(ep), true, "seq13 offline clearSession deleted token")
-    checkEq(store.readSessionJson(ep), null, "seq13 session empty after clearSession")
-    checkEq(clearedCookieEndpoints.contains(ep), true, "seq13 CookieCleaner invoked on clearSession")
-    checkEq(
-      store2.storeRefreshedSessionIfEpochMatches(ep, epochBeforeLogout, serverResp, nowMs + 10_000L),
-      false,
-      "seq13 late refresh response rejected after clearSession",
-    )
-    checkEq(store.readSessionJson(ep), null, "seq13 DataStore remains empty after late refresh")
-    checkEq(
-      store.getOrCreateInstallationId("must-still-reuse"),
-      "inst-fixed-0275",
-      "seq13 installationId preserved after logout",
-    )
-
-    // Corrupt auth-sessions.preferences_pb must throw on getOrCreateInstallationId (never overwrite).
+    val store = AuthSessionStore(tmpDir.absolutePath)
+    checkEq(store.getOrCreateInstallationId("inst-fixed-0275"), "inst-fixed-0275", "seq13 installationId persisted")
+    checkEq(AuthSessionStore(tmpDir.absolutePath).getOrCreateInstallationId("inst-must-not-replace"), "inst-fixed-0275", "seq13 installationId reused")
     val corruptDir = Files.createTempDirectory("affine-s2-corrupt-ds").toFile()
     try {
       val dsFile = File(corruptDir, "datastore/auth-sessions.preferences_pb")
       dsFile.parentFile.mkdirs()
       val badBytes = byteArrayOf(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1)
       dsFile.writeBytes(badBytes)
-      val corruptStore = AuthSessionStore(corruptDir.absolutePath, cipher1, recordingCookieCleaner)
       var threwOnCorrupt = false
       try {
-        corruptStore.getOrCreateInstallationId("must-not-overwrite")
+        AuthSessionStore(corruptDir.absolutePath).getOrCreateInstallationId("must-not-overwrite")
       } catch (_: IllegalStateException) {
         threwOnCorrupt = true
       }
@@ -687,8 +588,6 @@ fun main() {
     // 14. Concurrent cold-start getOrCreateInstallationId returns one consistent UUID across racing threads.
     val raceDir = Files.createTempDirectory("affine-s2-inst-race").toFile()
     try {
-      val raceStore1 = AuthSessionStore(raceDir.absolutePath, cipher1, recordingCookieCleaner)
-      val raceStore2 = AuthSessionStore(raceDir.absolutePath, cipher2, recordingCookieCleaner)
       val ready = CountDownLatch(2)
       val go = CountDownLatch(1)
       val idA = AtomicReference<String?>(null)
@@ -696,12 +595,12 @@ fun main() {
       val rt1 = Thread {
         ready.countDown()
         go.await()
-        idA.set(raceStore1.getOrCreateInstallationId("uuid-a"))
+        idA.set(AuthSessionStore(raceDir.absolutePath).getOrCreateInstallationId("uuid-a"))
       }
       val rt2 = Thread {
         ready.countDown()
         go.await()
-        idB.set(raceStore2.getOrCreateInstallationId("uuid-b"))
+        idB.set(AuthSessionStore(raceDir.absolutePath).getOrCreateInstallationId("uuid-b"))
       }
       rt1.start()
       rt2.start()
@@ -712,7 +611,7 @@ fun main() {
       checkEq(idA.get() != null && idA.get() == idB.get(), true, "seq14 racing threads returned identical installationId")
       checkEq(idA.get() == "uuid-a" || idA.get() == "uuid-b", true, "seq14 installationId is one of the candidates")
       checkEq(
-        AuthSessionStore(raceDir.absolutePath, cipher1, recordingCookieCleaner).getOrCreateInstallationId("uuid-c"),
+        AuthSessionStore(raceDir.absolutePath).getOrCreateInstallationId("uuid-c"),
         idA.get(),
         "seq14 persisted installationId matches racing winner",
       )
@@ -720,247 +619,235 @@ fun main() {
       raceDir.deleteRecursively()
     }
 
-    // 15. Named 3 auth cookies cleanup preserves non-auth cookies + DataStore cookie keys cleanup +
-    //     IPv6 canonicalization + serde_json JNI escape handling + HttpUrlConnectionRefreshTransport.
-    val jar = linkedMapOf(
-      "affine_session" to "s1",
-      "affine_csrf_token" to "c1",
-      "theme_pref" to "dark",
-    )
-    val rawCookieHeader = jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
-    val expiredHeaders = AndroidCookieCleaner.filterClearedCookieHeaders(rawCookieHeader)
-    checkEq(expiredHeaders.size, 2, "seq15 only 2 present auth cookies expired")
-    for (hdr in expiredHeaders) {
-      val name = hdr.substringBefore("=")
-      checkEq(hdr.contains("Max-Age=0"), true, "seq15 cookie header expires $name")
-      jar.remove(name)
-    }
-    checkEq(jar.containsKey("affine_session"), false, "seq15 affine_session cleared")
-    checkEq(jar.containsKey("affine_csrf_token"), false, "seq15 affine_csrf_token cleared")
-    checkEq(jar["theme_pref"], "dark", "seq15 non-auth theme_pref preserved")
-
-    // DataStore legacy cookie keys (<host>affine_user_id, <host>affine_csrf_token) in
-    // 0.27.5 datastore/affine.preferences_pb are deleted on clearSession while preserving
-    // unrelated prefs (theme=dark) and auth-sessions.preferences_pb installationId.
-    val absentAppDsDir = Files.createTempDirectory("affine-s2-absent-app-ds").toFile()
+    // 15. Rust cloud runtime through CloudHostBridge against a loopback server: the one-time
+    //     `0.27.5` DataStore import keeps the legacy entry, carries its persisted refresh attempt
+    //     into the vault, and the Rust-owned refresh sends that same attempt ID.
+    val cloudDir = Files.createTempDirectory("affine-s2-cloud").toFile()
+    val server = ServerSocket(0, 16, java.net.InetAddress.getLoopbackAddress())
     try {
-      checkEq(
-        NativeBridge.nativeLegacyAppDataStoreDeleteKey(absentAppDsDir.absolutePath, "app.affine.proaffine_user_id"),
-        true,
-        "seq15 missing affine.preferences_pb delete succeeds",
-      )
-      checkEq(
-        File(absentAppDsDir, "datastore/affine.preferences_pb").exists(),
-        false,
-        "seq15 missing affine.preferences_pb is not created on delete",
-      )
-    } finally {
-      absentAppDsDir.deleteRecursively()
-    }
-    val scratchSeedDir = Files.createTempDirectory("affine-s2-seed-legacy-pb").toFile()
-    val scratchInspectDir = Files.createTempDirectory("affine-s2-inspect-legacy-pb").toFile()
-    try {
-      checkEq(NativeBridge.nativeDataStoreSetString(scratchSeedDir.absolutePath, "app.affine.proaffine_user_id", "u1"), true, "seq15 build legacy user_id pb")
-      checkEq(NativeBridge.nativeDataStoreSetString(scratchSeedDir.absolutePath, "app.affine.proaffine_csrf_token", "c1"), true, "seq15 build legacy csrf pb")
-      checkEq(NativeBridge.nativeDataStoreSetString(scratchSeedDir.absolutePath, "theme", "dark"), true, "seq15 build legacy theme pb")
-      val legacyTargetPb = File(tmpDir, "datastore/affine.preferences_pb")
-      legacyTargetPb.parentFile.mkdirs()
-      File(scratchSeedDir, "datastore/auth-sessions.preferences_pb").copyTo(legacyTargetPb, overwrite = true)
+      val origin = "http://127.0.0.1:${server.localPort}"
+      val legacyAttempt = "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d"
+      val legacyJson = """{"version":1,"tokenType":"Bearer","accessToken":"acc-legacy","accessExpiresAt":1795597759000,"refreshToken":"ref-legacy","refreshExpiresAt":"2027-01-01T00:00:00.000Z","session":{"id":"sess-legacy","absoluteExpiresAt":"2027-06-01T00:00:00Z"}}"""
+      val legacyKey = NativeBridge.nativeAuthTokenKey(origin)
+      val legacyEnvelope = cipher.encrypt(origin, legacyJson)
+      checkEq(NativeBridge.nativeDataStoreSetString(cloudDir.absolutePath, legacyKey, legacyEnvelope), true, "seq15 seed legacy entry")
+      val digest = java.security.MessageDigest.getInstance("SHA-256").digest("ref-legacy".toByteArray())
+        .joinToString("") { "%02x".format(it) }
+      val attemptKey = "auth-refresh-attempt:${NativeBridge.nativeCanonicalEndpoint(origin)}"
+      checkEq(NativeBridge.nativeDataStoreSetString(cloudDir.absolutePath, attemptKey, "$digest|$legacyAttempt"), true, "seq15 seed legacy attempt")
 
-      checkEq(store.storeServerResponse(ep, serverResp, nowMs), true, "seq15 re-seed auth session before clear")
-
-      // Simulate transient legacy file failure (corrupt bytes in affine.preferences_pb) -> clearSession returns false while still clearing auth session.
-      val brokenDir = Files.createTempDirectory("affine-s2-broken-legacy-pb").toFile()
-      try {
-        val brokenStore = AuthSessionStore(
-          filesDir = brokenDir.absolutePath,
-          cipher = cipher1,
-          cookieCleaner = recordingCookieCleaner,
-        )
-        checkEq(brokenStore.storeServerResponse(ep, serverResp, nowMs), true, "seq15 seed brokenDir auth")
-        val brokenLegacyPb = File(brokenDir, "datastore/affine.preferences_pb")
-        brokenLegacyPb.parentFile.mkdirs()
-        brokenLegacyPb.writeBytes(byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0x7F))
-        checkEq(brokenStore.clearSession(ep), false, "seq15 clearSession surfaces legacy cleanup failure")
-        checkEq(brokenStore.readSessionJson(ep), null, "seq15 primary auth session still wiped")
-        brokenLegacyPb.delete()
-        checkEq(brokenStore.clearSession(ep), true, "seq15 retry clearSession succeeds after legacy file healthy")
-      } finally {
-        brokenDir.deleteRecursively()
-      }
-
-      checkEq(store.clearSession(ep), true, "seq15 clearSession returns true when healthy")
-      val inspectTargetPb = File(scratchInspectDir, "datastore/auth-sessions.preferences_pb")
-      inspectTargetPb.parentFile.mkdirs()
-      legacyTargetPb.copyTo(inspectTargetPb, overwrite = true)
-      checkEq(NativeBridge.nativeDataStoreGetString(scratchInspectDir.absolutePath, "app.affine.proaffine_user_id"), null, "seq15 affine.preferences_pb user_id deleted")
-      checkEq(NativeBridge.nativeDataStoreGetString(scratchInspectDir.absolutePath, "app.affine.proaffine_csrf_token"), null, "seq15 affine.preferences_pb csrf deleted")
-      checkEq(NativeBridge.nativeDataStoreGetString(scratchInspectDir.absolutePath, "theme"), "dark", "seq15 affine.preferences_pb theme preserved")
-      checkEq(store.getOrCreateInstallationId("must-still-preserve"), "inst-fixed-0275", "seq15 auth-sessions installationId preserved")
-    } finally {
-      scratchSeedDir.deleteRecursively()
-      scratchInspectDir.deleteRecursively()
-    }
-
-    // IPv6 canonicalization and serde_json JNI escape fidelity.
-    checkEq(NativeBridge.nativeCanonicalEndpoint("https://[::1]:8443/graphql"), "https://[::1]:8443", "seq15 ipv6 non-default port")
-    checkEq(NativeBridge.nativeCanonicalEndpoint("https://[::1]:443/graphql"), "https://[::1]", "seq15 ipv6 default port stripped")
-    checkEq(
-      NativeBridge.nativeExtractJsonStringField("""{"refreshToken":"tok-\u0041\"\\"}""", "refreshToken"),
-      "tok-A\"\\",
-      "seq15 serde_json unescapes \\u0041 quote backslash",
-    )
-
-    // AndroidManifest.xml declares minSdkVersion=24 and android.permission.INTERNET.
-    val manifestFile = listOf(
-      File("hosts/android/AndroidManifest.xml"),
-      File("packages/frontend/hosts/android/AndroidManifest.xml"),
-    ).firstOrNull { it.exists() }
-    checkEq(manifestFile != null, true, "seq15 AndroidManifest.xml located")
-    val manifestXml = manifestFile!!.readText(StandardCharsets.UTF_8)
-    checkEq(manifestXml.contains("""android:minSdkVersion="24""""), true, "seq15 manifest minSdkVersion=24")
-    checkEq(manifestXml.contains("""android.permission.INTERNET"""), true, "seq15 manifest declares INTERNET permission")
-
-    // Production default HttpUrlConnectionRefreshTransport against local loopback ServerSocket:
-    // MUST NOT send Authorization: Bearer header (prevents 3-segment refreshToken JWT misclassification).
-    val capturedRequest = AtomicReference<String>("")
-    ServerSocket(0).use { server ->
-      val port = server.localPort
+      val requests = java.util.concurrent.LinkedBlockingQueue<Pair<String, Map<String, String>>>()
       val serverThread = Thread {
-        server.accept().use { sock ->
-          val reader = sock.getInputStream().bufferedReader(StandardCharsets.UTF_8)
-          val reqLines = StringBuilder()
-          var contentLength = 0
+        while (!server.isClosed) {
+          val client = runCatching { server.accept() }.getOrNull() ?: break
+          client.use { socket ->
+            val input = java.io.BufferedInputStream(socket.getInputStream())
+            val requestLine = MiniWebSocket.readLine(input)
+            val headers = linkedMapOf<String, String>()
+            while (true) {
+              val line = MiniWebSocket.readLine(input)
+              if (line.isEmpty()) break
+              val colon = line.indexOf(':')
+              headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+            }
+            val length = headers["content-length"]?.toInt() ?: 0
+            val body = ByteArray(length)
+            var read = 0
+            while (read < length) read += input.read(body, read, length - read)
+            val path = requestLine.split(" ")[1]
+            requests.put(path to (headers + ("body" to String(body, StandardCharsets.UTF_8))))
+            val reply = when {
+              path == "/api/auth/session" -> """{"user":{"id":"u1"}}"""
+              path == "/api/auth/session/refresh" -> """{"tokenType":"Bearer","accessToken":"acc-rotated","refreshToken":"ref-rotated","expiresIn":3600,"session":{"id":"sess-legacy","absoluteExpiresAt":"2027-06-01T00:00:00Z"}}"""
+              else -> "{}"
+            }
+            val bytes = reply.toByteArray(StandardCharsets.UTF_8)
+            val out = socket.getOutputStream()
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            out.write(bytes)
+            out.flush()
+          }
+        }
+      }.apply { isDaemon = true; start() }
+
+      val events = java.util.concurrent.LinkedBlockingQueue<Pair<String, String>>()
+      val opened = java.util.concurrent.LinkedBlockingQueue<String>()
+      val bridge = CloudHostBridge.start(
+        filesDir = cloudDir.absolutePath,
+        installationId = "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d",
+        deviceName = "Parity JVM",
+        cipher = cipher,
+        openBrowser = { opened.put(it) },
+        onEvent = { type, json -> events.put(type to json) },
+      )!!
+      fun nextEvent(type: String): String {
+        while (true) {
+          val (seen, json) = events.take()
+          if (seen == type) return json
+        }
+      }
+      checkEq(bridge.restore(), true, "seq15 restore accepted")
+      val restored = nextEvent("account")
+      checkEq(NativeBridge.nativeExtractJsonStringField(restored, "access"), "active", "seq15 imported account is active")
+      checkEq(NativeBridge.nativeExtractJsonStringField(restored, "userId"), "u1", "seq15 imported account user")
+      checkEq(requests.take().second["authorization"], "Bearer acc-legacy", "seq15 import asks /api/auth/session with the legacy token")
+      checkEq(NativeBridge.nativeDataStoreGetString(cloudDir.absolutePath, legacyKey), legacyEnvelope, "seq15 legacy entry stays for rollback")
+      val vaultEntry = NativeBridge.nativeDataStoreGetString(cloudDir.absolutePath, "auth-vault:v1:$origin|u1") ?: ""
+      checkEq(vaultEntry.contains("\"sealed\":\"v1:"), true, "seq15 vault entry is sealed")
+      checkEq(vaultEntry.contains("acc-legacy") || vaultEntry.contains("ref-legacy"), false, "seq15 vault entry hides tokens")
+
+      checkEq(bridge.refresh(origin, "u1"), true, "seq15 refresh accepted")
+      checkEq(NativeBridge.nativeExtractJsonStringField(nextEvent("account"), "access"), "active", "seq15 refreshed account is active")
+      val (refreshPath, refreshHeaders) = requests.take()
+      checkEq(refreshPath, "/api/auth/session/refresh", "seq15 refresh path")
+      checkEq(refreshHeaders["x-affine-refresh-attempt"], legacyAttempt, "seq15 refresh reuses the persisted 0.27.5 attempt ID")
+      checkEq(refreshHeaders["body"]?.contains("ref-legacy"), true, "seq15 refresh sends the old refresh token")
+      checkEq(refreshHeaders.containsKey("authorization"), false, "seq15 refresh sends no bearer token")
+      checkEq(requests.take().first, "/api/auth/session", "seq15 refresh confirms the account")
+
+      // A sign-out with unsynced changes asks first, then keeps the session until the shell
+      // stored its local copy. The vault keeps only a tombstone afterwards.
+      checkEq(bridge.signOut(origin, "u1", 3L, 0), true, "seq15 sign-out accepted")
+      checkEq(NativeBridge.nativeExtractJsonStringField(nextEvent("signOut"), "state"), "blocked", "seq15 unsynced changes block the sign-out")
+      checkEq(bridge.signOut(origin, "u1", 3L, 2), true, "seq15 save-a-copy sign-out accepted")
+      checkEq(NativeBridge.nativeExtractJsonStringField(nextEvent("saveLocalCopy"), "userId"), "u1", "seq15 shell asked to save a local copy")
+      checkEq(NativeBridge.nativeExtractJsonStringField(nextEvent("signOut"), "state"), "savingLocalCopy", "seq15 session kept while the copy is saved")
+      checkEq(bridge.completeLocalCopySignOut(origin, "u1"), true, "seq15 copy reported")
+      checkEq(NativeBridge.nativeExtractJsonStringField(nextEvent("signOut"), "state"), "signedOut", "seq15 signed out after the copy")
+      val tombstone = NativeBridge.nativeDataStoreGetString(cloudDir.absolutePath, "auth-vault:v1:$origin|u1") ?: ""
+      checkEq(tombstone.contains("\"sealed\":null"), true, "seq15 vault keeps only a tombstone")
+
+      // 16. Deep links: only `affine://authentication` reaches Rust, and a callback without a
+      //     started sign-in is refused without echoing its payload.
+      checkEq(CloudHostBridge.isAuthCallback("affine://authentication?method=oauth&payload=%7B%7D"), true, "seq16 auth callback")
+      checkEq(CloudHostBridge.isAuthCallback("AFFINE://Authentication?x=1"), true, "seq16 case-insensitive callback")
+      checkEq(CloudHostBridge.isAuthCallback("affine://share-inbox"), false, "seq16 share link")
+      checkEq(CloudHostBridge.isAuthCallback("https://authentication/?method=oauth"), false, "seq16 web link")
+      checkEq(CloudHostBridge.isAuthCallback("not a url"), false, "seq16 malformed link")
+      checkEq(bridge.handleOpenUrl("affine://share-inbox"), false, "seq16 share link stays in the host")
+      checkEq(
+        bridge.handleOpenUrl("affine://authentication?method=oauth&payload=%7B%22code%22%3A%22secret-code%22%2C%22state%22%3A%22s%22%7D"),
+        true,
+        "seq16 callback reaches Rust",
+      )
+      val refused = nextEvent("error")
+      checkEq(NativeBridge.nativeExtractJsonStringField(refused, "command"), "openUrl", "seq16 callback without sign-in refused")
+      checkEq(refused.contains("secret-code"), false, "seq16 refusal never echoes the callback")
+      checkEq(opened.isEmpty(), true, "seq16 no browser opened without a started sign-in")
+      bridge.close()
+      bridge.join()
+      checkEq(bridge.restore(), false, "seq16 closed runtime refuses commands")
+      server.close()
+      serverThread.join()
+
+      // The WebSocket client completes the RFC 6455 handshake, unmasks server frames, joins
+      // fragments, answers pings, and reports the close.
+      val wsServer = ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+      val wsFrames = java.util.concurrent.LinkedBlockingQueue<String>()
+      val wsThread = Thread {
+        wsServer.accept().use { socket ->
+          val input = java.io.DataInputStream(java.io.BufferedInputStream(socket.getInputStream()))
+          MiniWebSocket.readLine(input)
+          var key = ""
           while (true) {
-            val line = reader.readLine() ?: break
+            val line = MiniWebSocket.readLine(input)
             if (line.isEmpty()) break
-            reqLines.append(line).append('\n')
-            if (line.lowercase().startsWith("content-length:")) {
-              contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+            if (line.startsWith("Sec-WebSocket-Key:")) key = line.substringAfter(':').trim()
+          }
+          val out = socket.getOutputStream()
+          out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${MiniWebSocket.acceptFor(key)}\r\n\r\n".toByteArray())
+          out.write(byteArrayOf(0x01, 0x03) + "40{".toByteArray())
+          out.write(byteArrayOf(0x80.toByte(), 0x01) + "}".toByteArray())
+          out.write(byteArrayOf(0x89.toByte(), 0x01, 0x70))
+          out.write(byteArrayOf(0x82.toByte(), 0x02, 0x00, 0x7F))
+          out.flush()
+          val pong = input.readUnsignedByte()
+          val pongLen = input.readUnsignedByte() and 0x7F
+          val mask = ByteArray(4).also(input::readFully)
+          val payload = ByteArray(pongLen).also(input::readFully)
+          wsFrames.put("pong=${pong and 0x0F} masked=${mask.size} payload=${(payload[0].toInt() xor mask[0].toInt()).toChar()}")
+          out.write(byteArrayOf(0x88.toByte(), 0x02, 0x03, 0xE8.toByte()))
+          out.flush()
+        }
+      }.apply { isDaemon = true; start() }
+      val socketEvents = java.util.concurrent.LinkedBlockingQueue<String>()
+      MiniWebSocket(
+        java.net.URI("ws://127.0.0.1:${wsServer.localPort}/socket.io/?EIO=4&transport=websocket"),
+        listOf("authorization" to "Bearer token"),
+        object : MiniWebSocket.Listener {
+          override fun onOpen() { socketEvents.put("open") }
+          override fun onText(text: String) { socketEvents.put("text:$text") }
+          override fun onBinary(bytes: ByteArray) { socketEvents.put("binary:${bytes.joinToString(",")}") }
+          override fun onClosed(reason: String) { socketEvents.put("closed:$reason") }
+        },
+      ).run()
+      wsThread.join()
+      wsServer.close()
+      checkEq(socketEvents.toList(), listOf("open", "text:40{}", "binary:0,127", "closed:closed by server"), "seq16 WebSocket frames")
+      checkEq(wsFrames.take(), "pong=10 masked=4 payload=p", "seq16 WebSocket answers ping with a masked pong")
+
+      // The writer of a socket keeps the order of alternating text and binary frames. When the
+      // server closes the socket, the bridge stops its writer, and the next socket writes in order.
+      val expected = (0 until 40).map { i -> if (i % 2 == 0) "text:451-[$i]" else "binary:$i" }
+      fun orderedRoundTrip(): Pair<List<String>, Boolean> {
+        val orderServer = ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+        val received = java.util.concurrent.LinkedBlockingQueue<String>()
+        val orderThread = Thread {
+          orderServer.accept().use { socket ->
+            val input = java.io.DataInputStream(java.io.BufferedInputStream(socket.getInputStream()))
+            MiniWebSocket.readLine(input)
+            var key = ""
+            while (true) {
+              val line = MiniWebSocket.readLine(input)
+              if (line.isEmpty()) break
+              if (line.startsWith("Sec-WebSocket-Key:")) key = line.substringAfter(':').trim()
+            }
+            socket.getOutputStream().apply {
+              write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${MiniWebSocket.acceptFor(key)}\r\n\r\n".toByteArray())
+              flush()
+            }
+            repeat(40) {
+              val opcode = input.readUnsignedByte() and 0x0F
+              val length = input.readUnsignedByte() and 0x7F
+              val mask = ByteArray(4).also(input::readFully)
+              val payload = ByteArray(length).also(input::readFully)
+              for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+              received.put(if (opcode == 1) "text:${String(payload)}" else "binary:${payload[0]}")
             }
           }
-          if (contentLength > 0) {
-            val bodyChars = CharArray(contentLength)
-            reader.read(bodyChars)
-            reqLines.append(String(bodyChars))
-          }
-          capturedRequest.set(reqLines.toString())
-          val respBytes = rotatedResp.toByteArray(StandardCharsets.UTF_8)
-          val httpResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n"
-          sock.getOutputStream().write(httpResp.toByteArray(StandardCharsets.UTF_8))
-          sock.getOutputStream().write(respBytes)
-          sock.getOutputStream().flush()
-        }
-      }
-      serverThread.start()
-      val httpTransport = HttpUrlConnectionRefreshTransport(appVersion = "0.27.5")
-      val fixedAttemptId = "11111111-2222-3333-4444-555555555555"
-      val httpRes = httpTransport.refresh(
-        "http://127.0.0.1:$port",
-        "aff_rt_v1.idpart.secretpart",
-        fixedAttemptId,
-      )
-      serverThread.join()
-      checkEq(httpRes is RefreshResult.Success, true, "seq15 HttpUrlConnectionRefreshTransport succeeded")
-      val reqText = capturedRequest.get()
-      checkEq(reqText.contains("POST /api/auth/session/refresh"), true, "seq15 HTTP POST refresh path")
-      checkEq(reqText.lowercase().contains("authorization:"), false, "seq15 MUST NOT send Authorization header on refresh")
-      checkEq(reqText.lowercase().contains("x-affine-client-kind: native"), true, "seq15 x-affine-client-kind sent")
-      checkEq(reqText.lowercase().contains("x-affine-version: 0.27.5"), true, "seq15 x-affine-version sent")
-      checkEq(reqText.lowercase().contains("x-affine-refresh-attempt: $fixedAttemptId"), true, "seq15 x-affine-refresh-attempt sent")
-      checkEq(reqText.contains("aff_rt_v1.idpart.secretpart"), true, "seq15 refreshToken sent in JSON body")
-    }
-
-    // 16. Refresh idempotency (reuse x-affine-refresh-attempt across transient retries, fresh UUID after rotation)
-    //     + in-memory pendingRotatedSession flush on disk-write failure with 0 network calls on retry.
-    val retryDir = Files.createTempDirectory("affine-s2-refresh-retry").toFile()
-    try {
-      val failNextWrite = AtomicReference(false)
-      val flakyPersistence = SessionPersistence { dir, key, enc ->
-        if (failNextWrite.getAndSet(false)) {
-          false
-        } else {
-          NativeBridge.nativeDataStoreSetString(dir, key, enc)
-        }
-      }
-      val retryStore = AuthSessionStore(
-        filesDir = retryDir.absolutePath,
-        cipher = cipher1,
-        cookieCleaner = recordingCookieCleaner,
-        persistence = flakyPersistence,
-      )
-      val epRetry = "https://retry.affine.pro"
-      checkEq(retryStore.storeServerResponse(epRetry, serverResp, nowMs), true, "seq16 seed initial session")
-
-      // Part A: transient timeout -> retry reuses exact same lowercase UUID attemptId; next rotation uses new UUID.
-      val seenAttempts = mutableListOf<String>()
-      var callNum = 0
-      val attemptTransport = RefreshTransport { _, _, attemptId ->
-        seenAttempts.add(attemptId)
-        callNum += 1
-        when (callNum) {
-          1 -> RefreshResult.Failure(null)
-          2 -> RefreshResult.Success(rotatedResp, nowMs + 10_000L)
-          else -> RefreshResult.Success(serverResp, nowMs + 20_000L)
-        }
-      }
-      checkEq(retryStore.refreshSession(epRetry, attemptTransport), false, "seq16 transient timeout returns false")
-      checkEq(retryStore.refreshSession(epRetry, attemptTransport), true, "seq16 retry succeeds")
-      checkEq(seenAttempts.size, 2, "seq16 2 attempts recorded")
-      checkEq(seenAttempts[0] == seenAttempts[1], true, "seq16 transient retry reused identical x-affine-refresh-attempt")
-      checkEq(seenAttempts[0] == seenAttempts[0].lowercase(), true, "seq16 attemptId is lowercase UUID")
-      checkEq(retryStore.refreshSession(epRetry, attemptTransport), true, "seq16 subsequent rotation succeeds")
-      checkEq(seenAttempts.size, 3, "seq16 3rd attempt recorded")
-      checkEq(seenAttempts[2] != seenAttempts[1], true, "seq16 new logical rotation generated fresh attemptId")
-
-      // Part B: 200 OK received but disk write fails -> next refreshSession flushes cached session with 0 network calls.
-      val networkCalls = AtomicInteger(0)
-      failNextWrite.set(true)
-      val writeFailTransport = RefreshTransport { _, _, _ ->
-        networkCalls.incrementAndGet()
-        RefreshResult.Success(rotatedResp, nowMs + 30_000L)
-      }
-      checkEq(retryStore.refreshSession(epRetry, writeFailTransport), false, "seq16 disk write failure returns false")
-      checkEq(networkCalls.get(), 1, "seq16 1 network call made before disk write failure")
-      checkEq(retryStore.refreshSession(epRetry, writeFailTransport), true, "seq16 second refresh flushes cached rotated session")
-      checkEq(networkCalls.get(), 1, "seq16 ZERO additional network calls on cached session flush")
-      checkEq(retryStore.readSessionJson(epRetry)?.contains("acc-rotated-token"), true, "seq16 flushed rotated token readable from disk")
-      // Part C: Cold process restart recovery — copying only disk DataStore to a brand-new filesDir
-      // (zero shared in-memory EndpointCoordination!) still reuses the persisted x-affine-refresh-attempt UUID.
-      val proc1Dir = Files.createTempDirectory("affine-s2-proc1").toFile()
-      val proc2Dir = Files.createTempDirectory("affine-s2-proc2").toFile()
-      try {
-        val proc1Store = AuthSessionStore(filesDir = proc1Dir.absolutePath, cipher = cipher1, cookieCleaner = recordingCookieCleaner)
-        checkEq(proc1Store.storeServerResponse(epRetry, serverResp, nowMs), true, "seq16 proc1 seed")
-        var proc1Attempt = ""
-        checkEq(
-          proc1Store.refreshSession(epRetry, RefreshTransport { _, _, id ->
-            proc1Attempt = id
-            RefreshResult.Failure(null)
-          }),
-          false,
-          "seq16 proc1 transient failure",
+        }.apply { isDaemon = true; start() }
+        val orderOpened = CountDownLatch(1)
+        lateinit var ordered: OrderedSocket
+        val orderClient = MiniWebSocket(
+          java.net.URI("ws://127.0.0.1:${orderServer.localPort}/socket.io/?EIO=4&transport=websocket"),
+          emptyList(),
+          object : MiniWebSocket.Listener {
+            override fun onOpen() { orderOpened.countDown() }
+            override fun onText(text: String) {}
+            override fun onBinary(bytes: ByteArray) {}
+            override fun onClosed(reason: String) { ordered.shutdown() }
+          },
         )
-        val proc2Pb = File(proc2Dir, "datastore/auth-sessions.preferences_pb")
-        proc2Pb.parentFile.mkdirs()
-        File(proc1Dir, "datastore/auth-sessions.preferences_pb").copyTo(proc2Pb, overwrite = true)
-        val proc2Store = AuthSessionStore(filesDir = proc2Dir.absolutePath, cipher = cipher1, cookieCleaner = recordingCookieCleaner)
-        var proc2Attempt = ""
-        checkEq(
-          proc2Store.refreshSession(epRetry, RefreshTransport { _, _, id ->
-            proc2Attempt = id
-            RefreshResult.Success(rotatedResp, nowMs + 40_000L)
-          }),
-          true,
-          "seq16 proc2 cold-restart recovery succeeds",
-        )
-        checkEq(proc1Attempt.isNotEmpty() && proc1Attempt == proc2Attempt, true, "seq16 cold-restart reused persisted x-affine-refresh-attempt")
-      } finally {
-        proc1Dir.deleteRecursively()
-        proc2Dir.deleteRecursively()
+        ordered = OrderedSocket(orderClient)
+        val orderReader = Thread(orderClient::run).apply { isDaemon = true; start() }
+        orderOpened.await()
+        for (i in 0 until 40) {
+          if (i % 2 == 0) ordered.sendText("451-[$i]") else ordered.sendBinary(byteArrayOf(i.toByte()))
+        }
+        // The server closes the socket after the last frame; the reader then reports the close.
+        orderThread.join()
+        orderReader.join()
+        orderServer.close()
+        return received.toList() to ordered.isShutdown
+      }
+      for (round in 1..2) {
+        val (frames, stopped) = orderedRoundTrip()
+        checkEq(frames, expected, "seq16 OrderedSocket keeps the frame order of socket $round")
+        checkEq(stopped, true, "seq16 the server close of socket $round stops its writer")
       }
     } finally {
-      retryDir.deleteRecursively()
+      server.close()
+      cloudDir.deleteRecursively()
     }
   } finally {
     NativeBridge.nativeDestroyHost(s2Handle)
@@ -1875,9 +1762,9 @@ fun main() {
     NativeBridge.nativeDestroyHost(layoutParityHandle)
   }
 
-  // Sequence 23: Real JNI parity for [D-1] IPv6 AuthSessionStore single-source DataStore key/alias
-  // (verifying internal key/alias unity & rollback readback rule) and [D-2] bare `local-auth`
-  // single-key FreshInstall classification with verbatim rollback preservation.
+  // Sequence 23: Real JNI parity for [D-1] IPv6 DataStore key and Keystore alias unity (the
+  // `0.27.5` entry that the cloud runtime imports) and [D-2] bare `local-auth` single-key
+  // FreshInstall classification with verbatim rollback preservation.
   val seq23Dir = java.nio.file.Files.createTempDirectory("affine-android-seq23-").toFile()
   val seq23Handle = NativeBridge.nativeCreateHost()
   try {
@@ -1885,40 +1772,30 @@ fun main() {
       keyProvider = InMemoryAesKeyProvider(),
       explicitIvForJvm = true,
     )
-    val seq23Store = AuthSessionStore(
-      filesDir = seq23Dir.absolutePath,
-      cipher = seq23Cipher,
-      cookieCleaner = object : CookieCleaner {
-        override fun clearAuthCookies(canonicalEndpoint: String) {}
-      },
-    )
     val ipv6Endpoint = "https://[::1]:8443"
-    val ipv6ServerResp = """{"tokenType":"Bearer","accessToken":"acc-ipv6-1","expiresIn":3600,"refreshToken":"ref-ipv6-1","refreshExpiresAt":"2027-01-25T00:00:00Z","session":{"id":"sess-ipv6-1","absoluteExpiresAt":"2027-06-25T00:00:00Z"}}"""
-    checkEq(
-      seq23Store.storeServerResponse(ipv6Endpoint, ipv6ServerResp, 1_700_000_000_000L),
-      true,
-      "seq23 store IPv6 session",
-    )
+    val ipv6Json = """{"version":1,"tokenType":"Bearer","accessToken":"acc-ipv6-1","accessExpiresAt":1700003600000,"refreshToken":"ref-ipv6-1","session":{"id":"sess-ipv6-1"}}"""
     checkEq(
       NativeBridge.nativeAuthTokenKey(ipv6Endpoint),
       "auth-token:https://::1:8443",
       "seq23 nativeAuthTokenKey strips IPv6 brackets in parity with keystore alias",
     )
-    val rawDisk = NativeBridge.nativeDataStoreReadResult(
-      seq23Dir.absolutePath,
-      "auth-token:https://::1:8443",
-    )
     checkEq(
-      rawDisk.startsWith("OK:v1:"),
-      true,
-      "seq23 DataStore persists encrypted session under auth-token:https://::1:8443",
+      NativeBridge.nativeKeystoreAlias(ipv6Endpoint),
+      NativeBridge.nativeKeystoreAlias("https://::1:8443"),
+      "seq23 keystore alias shares the unbracketed key",
     )
-    val decryptedIpv6 = seq23Store.readSessionJson(ipv6Endpoint)
+    val ipv6Envelope = seq23Cipher.encrypt(ipv6Endpoint, ipv6Json)
     checkEq(
-      decryptedIpv6 != null &&
-        NativeBridge.nativeExtractJsonStringField(decryptedIpv6, "accessToken") == "acc-ipv6-1",
+      NativeBridge.nativeDataStoreSetString(seq23Dir.absolutePath, NativeBridge.nativeAuthTokenKey(ipv6Endpoint), ipv6Envelope),
       true,
-      "seq23 AuthSessionStore reads back and decrypts IPv6 session via single-source key",
+      "seq23 DataStore persists the IPv6 session under auth-token:https://::1:8443",
+    )
+    val rawDisk = NativeBridge.nativeDataStoreGetString(seq23Dir.absolutePath, "auth-token:https://::1:8443")
+    checkEq(rawDisk?.startsWith("v1:"), true, "seq23 stored IPv6 session is a v1 envelope")
+    checkEq(
+      seq23Cipher.open("https://::1:8443", rawDisk!!),
+      OpenResult.Plaintext(ipv6Json),
+      "seq23 the unbracketed legacy key opens the bracketed endpoint's envelope",
     )
 
     // Bare `local-auth` single key classifies as FreshInstall (canCreateDefaultWorkspace == true,

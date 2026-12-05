@@ -1875,7 +1875,17 @@ final class MetalHostViewController:
   private let paywallBridge = IosHostStartupTiming.measure("AffinePaywallBridge") {
     AffinePaywallBridge()
   }
-  private let onboardingSignInBridge = OnboardingSignInBridge()
+  private var cloudBridgeStorage: CloudHostBridge?
+  /// The Rust cloud runtime: credential vault, transport, and sign-in callbacks.
+  var cloudBridge: CloudHostBridge? {
+    if cloudBridgeStorage == nil {
+      cloudBridgeStorage = CloudHostBridge(
+        installationId: LegacyAuthBridge.installationId(),
+        deviceName: UIDevice.current.name
+      )
+    }
+    return cloudBridgeStorage
+  }
   private var editorMetalLayer: CAMetalLayer?
   private var textInteraction: UITextInteraction?
   private var textInteractionIsReadonly = false
@@ -1930,34 +1940,29 @@ final class MetalHostViewController:
   var hostPointer: OpaquePointer? { hostHandle }
   var shareExtension: ShareExtensionBridge { shareExtensionBridge }
   var paywall: AffinePaywallBridge { paywallBridge }
-  var onboardingSignIn: OnboardingSignInBridge { onboardingSignInBridge }
 
-  /// Routes incoming `affine://auth/callback?...` and `affine://share-inbox` URLs from `SceneDelegate`
-  /// without exposing any raw host pointers outside the view controller.
+  /// Routes incoming `affine://authentication?...` sign-in callbacks to the Rust cloud runtime
+  /// and `affine://share-inbox` URLs to the share drain, without exposing any raw host
+  /// pointers outside the view controller. The URL is never logged.
   @discardableResult
   func handleIncomingUrl(_ url: URL) -> Bool {
-    guard let handle = hostHandle else {
-      return false
-    }
     guard url.scheme?.lowercased() == "affine" else {
       return false
     }
-    let hostComponent = url.host?.lowercased() ?? ""
-    if hostComponent == "share-inbox" {
+    switch url.host?.lowercased() ?? "" {
+    case "authentication":
+      return cloudBridge?.handleOpenUrl(url) ?? false
+    case "share-inbox":
+      guard let handle = hostHandle else {
+        return false
+      }
       drainPendingShareInboxInBackground()
       affine_ios_host_request_frame(handle)
       wakeDisplayLink()
       return true
-    }
-    guard hostComponent == "auth" else {
+    default:
       return false
     }
-    let handled = onboardingSignInBridge.handleOAuthCallbackUrl(url, host: handle)
-    if handled {
-      affine_ios_host_request_frame(handle)
-      wakeDisplayLink()
-    }
-    return handled
   }
 
   private func drainPendingShareInboxInBackground() {
@@ -2149,6 +2154,8 @@ final class MetalHostViewController:
         guard !Task.isCancelled else { return }
         self.lastBootstrapError = nil
         self.bootstrapCompleted = true
+        self.cloudBridge?.presentationWindow = self.view.window
+        self.cloudBridge?.restore()
         self.mountShellWorkspaceIfNeeded()
         self.drainPendingShareInboxInBackground()
       } catch {
@@ -2225,6 +2232,7 @@ final class MetalHostViewController:
   deinit {
     bootstrapTask?.cancel()
     bootstrapTask = nil
+    cloudBridgeStorage?.close()
     timerWakeWorkItem?.cancel()
     timerWakeWorkItem = nil
     displayLink?.invalidate()
@@ -2639,6 +2647,12 @@ final class MetalHostViewController:
     )
     center.addObserver(
       self,
+      selector: #selector(handleProtectedDataAvailable),
+      name: UIApplication.protectedDataDidBecomeAvailableNotification,
+      object: nil
+    )
+    center.addObserver(
+      self,
       selector: #selector(handleKeyboardNotification),
       name: UIResponder.keyboardWillChangeFrameNotification,
       object: nil
@@ -2649,6 +2663,14 @@ final class MetalHostViewController:
       name: UIResponder.keyboardWillHideNotification,
       object: nil
     )
+  }
+
+  /// A device that was locked at launch kept its accounts as `vault_locked`; load them again.
+  @objc private func handleProtectedDataAvailable() {
+    guard bootstrapCompleted else {
+      return
+    }
+    cloudBridge?.restore()
   }
 
   @objc private func handleKeyboardNotification() {

@@ -1,0 +1,221 @@
+//! Calls from the Rust cloud runtime to the Kotlin host.
+//!
+//! Rust puts each call in a queue. One Kotlin thread takes the calls with [`HostCalls::next`],
+//! runs them (Android Keystore AES-GCM, `HttpURLConnection`, a WebSocket, or a Custom Tab), and
+//! answers the calls that expect a reply with [`HostCalls::complete`]. The Rust side awaits
+//! the reply, so no Rust thread blocks on the network or on the Keystore.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Condvar, Mutex, MutexGuard},
+};
+
+use futures::channel::oneshot;
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum HostCallKind {
+    /// Encrypt `plaintext` with the Keystore key of `endpoint`. The reply body is the
+    /// `v1:<base64_iv>:<base64_ct_tag>` envelope.
+    Seal {
+        endpoint: String,
+        plaintext: Vec<u8>,
+    },
+    /// Decrypt an envelope with the Keystore key of `endpoint`.
+    Open {
+        endpoint: String,
+        envelope: String,
+    },
+    Http {
+        method: &'static str,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Option<Vec<u8>>,
+    },
+    WsOpen {
+        connection: u64,
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+    WsSendText {
+        connection: u64,
+        text: String,
+    },
+    WsSendBinary {
+        connection: u64,
+        bytes: Vec<u8>,
+    },
+    WsClose {
+        connection: u64,
+    },
+    /// A JSON event for the shell. It never carries a token or a password.
+    Event(String),
+}
+
+impl HostCallKind {
+    fn expects_reply(&self) -> bool {
+        matches!(
+            self,
+            Self::Seal { .. } | Self::Open { .. } | Self::Http { .. }
+        )
+    }
+}
+
+/// The answer of the host. `status` is a Keystore status (`KEYSTORE_*` in the vault module) or the
+/// HTTP status. A negative HTTP status reports a transport failure.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HostReply {
+    pub status: i64,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// The host closed the queue, or dropped the call without an answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostGone;
+
+#[derive(Default)]
+struct QueueState {
+    next_id: u64,
+    queue: VecDeque<(u64, HostCallKind)>,
+    waiting: BTreeMap<u64, oneshot::Sender<HostReply>>,
+    closed: bool,
+}
+
+#[derive(Default)]
+pub struct HostCalls {
+    state: Mutex<QueueState>,
+    ready: Condvar,
+}
+
+impl HostCalls {
+    fn lock(&self) -> MutexGuard<'_, QueueState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn push(&self, kind: HostCallKind) -> Result<Option<oneshot::Receiver<HostReply>>, HostGone> {
+        let mut state = self.lock();
+        if state.closed {
+            return Err(HostGone);
+        }
+        state.next_id = state.next_id.saturating_add(1);
+        let id = state.next_id;
+        let receiver = kind.expects_reply().then(|| {
+            let (sender, receiver) = oneshot::channel();
+            state.waiting.insert(id, sender);
+            receiver
+        });
+        state.queue.push_back((id, kind));
+        drop(state);
+        self.ready.notify_one();
+        Ok(receiver)
+    }
+
+    /// Send a call and wait for the answer of the host.
+    pub async fn call(&self, kind: HostCallKind) -> Result<HostReply, HostGone> {
+        if !kind.expects_reply() {
+            return Err(HostGone);
+        }
+        let receiver = self.push(kind)?.ok_or(HostGone)?;
+        receiver.await.map_err(|_| HostGone)
+    }
+
+    /// Send a call that has no answer.
+    pub fn post(&self, kind: HostCallKind) {
+        let _ = self.push(kind);
+    }
+
+    /// The host thread waits here for the next call. `None` means that the runtime closed.
+    pub fn next(&self) -> Option<(u64, HostCallKind)> {
+        let mut state = self.lock();
+        loop {
+            if let Some(call) = state.queue.pop_front() {
+                return Some(call);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+    }
+
+    /// Take the next call without a wait.
+    pub fn try_next(&self) -> Option<(u64, HostCallKind)> {
+        self.lock().queue.pop_front()
+    }
+
+    /// Answer call `id`. Returns `false` when no call waits for this ID.
+    pub fn complete(&self, id: u64, reply: HostReply) -> bool {
+        let sender = self.lock().waiting.remove(&id);
+        sender.is_some_and(|sender| sender.send(reply).is_ok())
+    }
+
+    /// Stop the queue. Waiting calls fail with [`HostGone`] and [`HostCalls::next`] returns
+    /// `None` once the queue is empty.
+    pub fn close(&self) {
+        let mut state = self.lock();
+        state.closed = true;
+        state.waiting.clear();
+        drop(state);
+        self.ready.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replies_reach_their_call_and_close_releases_waiters() {
+        let calls = HostCalls::default();
+        let mut pool = futures::executor::LocalPool::new();
+        let first = pool.run_until(async {
+            let pending = calls.call(HostCallKind::Open {
+                endpoint: "https://app.affine.pro".into(),
+                envelope: "v1:a:b".into(),
+            });
+            let mut pending = Box::pin(pending);
+            assert!(futures::poll!(pending.as_mut()).is_pending());
+            calls.post(HostCallKind::Event("{}".into()));
+            let (id, kind) = calls.try_next().expect("open call");
+            assert!(matches!(kind, HostCallKind::Open { .. }));
+            let (event_id, _) = calls.try_next().expect("event");
+            assert!(
+                !calls.complete(event_id, HostReply::default()),
+                "events take no reply"
+            );
+            assert!(calls.complete(
+                id,
+                HostReply {
+                    status: 2,
+                    ..HostReply::default()
+                }
+            ));
+            pending.await
+        });
+        assert_eq!(first.map(|reply| reply.status), Ok(2));
+
+        let waiting = pool.run_until(async {
+            let mut pending = Box::pin(calls.call(HostCallKind::Http {
+                method: "GET",
+                url: "https://app.affine.pro/api/auth/session".into(),
+                headers: Vec::new(),
+                body: None,
+            }));
+            assert!(futures::poll!(pending.as_mut()).is_pending());
+            calls.close();
+            pending.await
+        });
+        assert_eq!(waiting, Err(HostGone), "close releases a waiting call");
+        assert!(matches!(calls.next(), Some((_, HostCallKind::Http { .. }))));
+        assert_eq!(calls.next(), None);
+        assert_eq!(
+            pool.run_until(calls.call(HostCallKind::Event("{}".into()))),
+            Err(HostGone)
+        );
+    }
+}

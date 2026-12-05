@@ -4,18 +4,21 @@
 //!
 //! Owns the authoritative UTF-16 text editing state (surrogate-pair safe),
 //! clamped selection/marked ranges, safe-area and IME insets, frame tick
-//! accounting, in-place 0.27.5 SQLite WAL co-storage, Keychain 2001-epoch
-//! token compatibility, and zero-IDB `capacitor://localhost` upgrade/rollback
-//! bridges behind `include/affine_mobile_host.h`.
+//! accounting, in-place 0.27.5 SQLite WAL co-storage, the cloud account runtime
+//! (Keychain credential vault, `URLSession` transport, and sign-in callbacks), and
+//! zero-IDB `capacitor://localhost` upgrade/rollback bridges behind
+//! `include/affine_mobile_host.h`.
 
 pub mod auth;
 pub mod clipboard;
+pub mod cloud;
 pub(crate) mod editor_doc_positions;
 #[cfg(not(target_os = "ios"))]
 pub(crate) mod editor_fallback;
 pub(crate) mod editor_platform;
 pub(crate) mod editor_runtime;
 pub mod ffi;
+pub mod ffi_cloud;
 pub mod ffi_doc_positions;
 pub mod ffi_editor;
 pub mod ffi_islands;

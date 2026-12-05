@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 //! C-ABI narrow-bridge exports for iOS native islands
-//! (Atomic SQLite `ShareExtension`, `AffinePaywall`, `Onboarding + NativeSignIn`).
+//! (Atomic SQLite `ShareExtension` and `AffinePaywall`).
 
 use std::ffi::{CStr, CString, c_char};
 
@@ -199,124 +199,5 @@ pub unsafe extern "C" fn affine_ios_island_paywall_state_json(
         return core::ptr::null_mut();
     };
     let json = serde_json::to_string(&host.islands.paywall).unwrap_or_else(|_| "{}".to_string());
-    into_c_string(json)
-}
-
-/// Begin OAuth sign-in during onboarding with an expected CSRF `state` token.
-///
-/// # Safety
-/// `host` must be null or a live pointer; `csrf_state` must be null or a valid C string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_island_onboarding_begin_oauth(
-    host: *mut AffineIosHost,
-    csrf_state: *const c_char,
-) -> bool {
-    let Some(host) = (unsafe { host.as_mut() }) else {
-        return false;
-    };
-    let Some(state) = (unsafe { c_str_opt(csrf_state) }) else {
-        return false;
-    };
-    host.islands.onboarding.advance_to_sign_in();
-    host.islands.onboarding.begin_oauth(state).is_ok()
-}
-
-/// Complete Sign in with Apple (`ASAuthorizationAppleIDCredential`) with user ID + identity token JWS.
-///
-/// # Safety
-/// `host` and string pointers must be null or valid C strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_island_onboarding_complete_apple(
-    host: *mut AffineIosHost,
-    user_identifier: *const c_char,
-    identity_token_jws: *const c_char,
-) -> bool {
-    let Some(host) = (unsafe { host.as_mut() }) else {
-        return false;
-    };
-    let (Some(uid), Some(jws)) = (unsafe { c_str_opt(user_identifier) }, unsafe {
-        c_str_opt(identity_token_jws)
-    }) else {
-        return false;
-    };
-    host.islands
-        .onboarding
-        .receive_apple_credential(uid, jws)
-        .is_ok()
-}
-
-/// Record OAuth callback (`affine://auth/callback?code=...&state=...`) with CSRF check (`PendingExchange`).
-///
-/// # Safety
-/// `host` and string pointers must be null or valid C strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_island_onboarding_complete_oauth(
-    host: *mut AffineIosHost,
-    code: *const c_char,
-    state: *const c_char,
-) -> bool {
-    let Some(host) = (unsafe { host.as_mut() }) else {
-        return false;
-    };
-    let (Some(code), Some(state)) = (unsafe { c_str_opt(code) }, unsafe { c_str_opt(state) })
-    else {
-        return false;
-    };
-    host.islands
-        .onboarding
-        .receive_oauth_callback(code, state)
-        .is_ok()
-}
-
-/// Confirm server session exchange with the verified user `subject` (`PendingExchange -> Completed`).
-///
-/// # Safety
-/// `host` and `subject` must be null or valid C strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_island_onboarding_confirm_session(
-    host: *mut AffineIosHost,
-    subject: *const c_char,
-) -> bool {
-    let Some(host) = (unsafe { host.as_mut() }) else {
-        return false;
-    };
-    let Some(subject) = (unsafe { c_str_opt(subject) }) else {
-        return false;
-    };
-    host.islands
-        .onboarding
-        .confirm_session_exchange(subject)
-        .is_ok()
-}
-
-/// Mark a pending server session exchange as failed so the user returns to `SignInChoice`.
-///
-/// # Safety
-/// `host` and `reason` must be null or valid C strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_island_onboarding_fail_session(
-    host: *mut AffineIosHost,
-    reason: *const c_char,
-) -> bool {
-    let Some(host) = (unsafe { host.as_mut() }) else {
-        return false;
-    };
-    let msg = unsafe { c_str_opt(reason) }.unwrap_or("session exchange failed");
-    host.islands.onboarding.fail_session_exchange(msg);
-    true
-}
-
-/// Serialize current `OnboardingSignInState` as JSON (caller frees via `affine_ios_string_free`).
-///
-/// # Safety
-/// `host` must be null or a live pointer returned by `affine_ios_host_create`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_island_onboarding_state_json(
-    host: *const AffineIosHost,
-) -> *mut c_char {
-    let Some(host) = (unsafe { host.as_ref() }) else {
-        return core::ptr::null_mut();
-    };
-    let json = serde_json::to_string(&host.islands.onboarding).unwrap_or_else(|_| "{}".to_string());
     into_c_string(json)
 }

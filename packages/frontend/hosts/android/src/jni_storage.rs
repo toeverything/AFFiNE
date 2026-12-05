@@ -11,9 +11,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::datastore::{
-    AuthSessionRecord, V1EncryptedEnvelope, auth_datastore_path, auth_token_key,
-    canonical_endpoint, delete_file_key, get_or_create_file_string, is_permanent_auth_error_code,
-    keystore_alias, read_file_string, update_file_string,
+    V1EncryptedEnvelope, auth_datastore_path, auth_token_key, canonical_endpoint,
+    get_or_create_file_string, keystore_alias, read_file_string, update_file_string,
 };
 use crate::jni_bridge::{
     JBoolean, JClass, JInt, JLong, JString, JniEnvPtr, new_jstring, read_jstring_utf8,
@@ -402,34 +401,6 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeKeystoreAli
 
 /// # Safety
 /// `env` must be null or a valid `JNIEnv*`; string args must be null or valid `jstring`s.
-///
-/// Returns tagged status distinguishing missing keys from read/decode errors:
-/// - `"OK:<value>"` when key exists
-/// - `"MISSING"` when file or key does not exist
-/// - `"ERROR:<reason>"` when file exists but I/O or protobuf decoding failed
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeDataStoreReadResult(
-    env: JniEnvPtr,
-    _class: JClass,
-    files_dir: JString,
-    key: JString,
-) -> JString {
-    let (Some(dir), Some(k)) = (unsafe { read_jstring_utf8(env, files_dir) }, unsafe {
-        read_jstring_utf8(env, key)
-    }) else {
-        return unsafe { new_jstring(env, "ERROR:null jni argument") };
-    };
-    let path = auth_datastore_path(Path::new(&dir));
-    let tagged = match read_file_string(&path, &k) {
-        Ok(Some(val)) => format!("OK:{val}"),
-        Ok(None) => "MISSING".to_string(),
-        Err(err) => format!("ERROR:{err}"),
-    };
-    unsafe { new_jstring(env, &tagged) }
-}
-
-/// # Safety
-/// `env` must be null or a valid `JNIEnv*`; string args must be null or valid `jstring`s.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeDataStoreGetString(
     env: JniEnvPtr,
@@ -468,59 +439,6 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeDataStoreSe
     };
     let path = auth_datastore_path(Path::new(&dir));
     u8::from(update_file_string(&path, &k, &v).is_ok())
-}
-
-/// # Safety
-/// `env` must be null or a valid `JNIEnv*`; string args must be null or valid `jstring`s.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeDataStoreDeleteKey(
-    env: JniEnvPtr,
-    _class: JClass,
-    files_dir: JString,
-    key: JString,
-) -> JBoolean {
-    let (Some(dir), Some(k)) = (unsafe { read_jstring_utf8(env, files_dir) }, unsafe {
-        read_jstring_utf8(env, key)
-    }) else {
-        return 0;
-    };
-    let path = auth_datastore_path(Path::new(&dir));
-    u8::from(delete_file_key(&path, &k).is_ok())
-}
-
-/// # Safety
-/// `env` must be null or a valid `JNIEnv*`; `response_json` must be null or a valid `jstring`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativePrepareAuthSessionJson(
-    env: JniEnvPtr,
-    _class: JClass,
-    response_json: JString,
-    now_ms: JLong,
-) -> JString {
-    let Some(raw) = (unsafe { read_jstring_utf8(env, response_json) }) else {
-        return core::ptr::null_mut();
-    };
-    let Ok(record) = AuthSessionRecord::from_server_response(&raw, now_ms) else {
-        return core::ptr::null_mut();
-    };
-    let Ok(stored) = record.to_stored_json() else {
-        return core::ptr::null_mut();
-    };
-    unsafe { new_jstring(env, &stored) }
-}
-
-/// # Safety
-/// `env` must be null or a valid `JNIEnv*`; `stored_json` must be null or a valid `jstring`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeValidateAuthSessionJson(
-    env: JniEnvPtr,
-    _class: JClass,
-    stored_json: JString,
-) -> JBoolean {
-    let Some(raw) = (unsafe { read_jstring_utf8(env, stored_json) }) else {
-        return 0;
-    };
-    u8::from(AuthSessionRecord::from_stored_json(&raw).is_ok())
 }
 
 /// # Safety
@@ -646,43 +564,4 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativePlanLegacyL
         Some(json) => unsafe { new_jstring(env, &json) },
         None => core::ptr::null_mut(),
     }
-}
-
-fn legacy_app_datastore_path(files_dir: &Path) -> std::path::PathBuf {
-    files_dir.join("datastore").join("affine.preferences_pb")
-}
-
-/// # Safety
-/// `env` must be null or a valid `JNIEnv*`; string args must be null or valid `jstring`s.
-///
-/// Deletes a key from the `0.27.5` general app DataStore (`datastore/affine.preferences_pb`)
-/// under its per-file lock. Succeeds without creating an empty file when absent.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeLegacyAppDataStoreDeleteKey(
-    env: JniEnvPtr,
-    _class: JClass,
-    files_dir: JString,
-    key: JString,
-) -> JBoolean {
-    let (Some(dir), Some(k)) = (unsafe { read_jstring_utf8(env, files_dir) }, unsafe {
-        read_jstring_utf8(env, key)
-    }) else {
-        return 0;
-    };
-    let path = legacy_app_datastore_path(Path::new(&dir));
-    u8::from(delete_file_key(&path, &k).is_ok())
-}
-
-/// # Safety
-/// `env` must be null or a valid `JNIEnv*`; `code` must be null or a valid `jstring`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeIsPermanentAuthErrorCode(
-    env: JniEnvPtr,
-    _class: JClass,
-    code: JString,
-) -> JBoolean {
-    let Some(raw) = (unsafe { read_jstring_utf8(env, code) }) else {
-        return 0;
-    };
-    u8::from(is_permanent_auth_error_code(&raw))
 }

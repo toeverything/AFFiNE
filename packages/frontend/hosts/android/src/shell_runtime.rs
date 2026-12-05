@@ -247,7 +247,9 @@ impl AndroidEditorRuntime {
                 cx.notify();
                 attached
             });
-            let clock = cx.background_executor().clone();
+            // The task awaits the scheduler timer directly, so the drain that fires the timer
+            // also runs the commit on the main thread. No background task sits in between.
+            let clock = cx.background_executor().scheduler_executor();
             let autosave = cx.spawn(async move |cx| {
                 loop {
                     clock.timer(AUTOSAVE_INTERVAL).await;
@@ -591,22 +593,16 @@ mod tests {
         }
         drop(early);
 
-        // One second of scheduler time commits both pages without an explicit flush. The due
-        // timer wakes the autosave task through the host waker; once the task has committed,
-        // it arms the next tick, so the drain reports a pending timer again.
-        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-        writer.set_waker(Some(std::sync::Arc::new(move || {
-            let _ = wake_tx.send(());
-        })));
+        // One second of scheduler time commits both pages without an explicit flush. The drain
+        // fires the due timer and runs the autosave task in the same call; the task then arms
+        // the next tick, so the drain reports a pending timer.
         writer
             .dispatcher
             .advance_test_clock(std::time::Duration::from_millis(1_100));
-        while writer.drain_tasks().is_none() {
-            wake_rx
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .expect("autosave wakeup");
-        }
-        writer.set_waker(None);
+        assert!(
+            writer.drain_tasks().is_some(),
+            "one drain commits and arms the next tick"
+        );
 
         // A second runtime on the same database loads no page at mount and one page on open.
         let mut reader =

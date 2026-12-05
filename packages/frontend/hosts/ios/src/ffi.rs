@@ -7,10 +7,7 @@ use std::{
 
 use super::{
     AffineWindowInsets, IosHostState,
-    auth::{
-        AuthTokenResponse, StoredAuthTokenPair, auth_error_permanently_invalidates_session,
-        canonical_endpoint, resolve_installation_id,
-    },
+    auth::resolve_installation_id,
     legacy_storage::{
         ImportedLegacyState, LegacyLocalStorageSnapshot, LegacyWriteBackPlan,
         is_whitelisted_legacy_key, parse_legacy_snapshot, verify_write_back_readback,
@@ -62,7 +59,7 @@ impl AffineIosByteBuffer {
     }
 }
 
-unsafe fn c_str_opt<'a>(ptr: *const c_char) -> Option<&'a str> {
+pub(crate) unsafe fn c_str_opt<'a>(ptr: *const c_char) -> Option<&'a str> {
     if ptr.is_null() {
         return None;
     }
@@ -280,84 +277,6 @@ pub unsafe extern "C" fn affine_ios_host_set_frame_wake_callback(
     }
 }
 
-/// # Safety
-/// `endpoint` must be null or a valid NUL-terminated UTF-8 C string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_auth_canonical_endpoint(
-    endpoint: *const c_char,
-) -> *mut c_char {
-    let Some(ep) = (unsafe { c_str_opt(endpoint) }) else {
-        return core::ptr::null_mut();
-    };
-    into_c_string(canonical_endpoint(ep))
-}
-
-/// # Safety
-/// `endpoint` must be null or a valid NUL-terminated UTF-8 C string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_auth_legacy_storage_endpoint_key(
-    endpoint: *const c_char,
-) -> *mut c_char {
-    let Some(ep) = (unsafe { c_str_opt(endpoint) }) else {
-        return core::ptr::null_mut();
-    };
-    into_c_string(crate::auth::legacy_storage_endpoint_key(ep))
-}
-
-/// Parse a 0.27.5 Keychain JSON payload (2001-epoch `accessExpiresAt`) and check validity.
-/// Returns normalized Keychain JSON (still 2001-epoch) or null if invalid.
-///
-/// # Safety
-/// `json` must be a valid NUL-terminated UTF-8 string; output pointers may be null or writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_auth_parse_keychain_json(
-    json: *const c_char,
-    now_unix_secs: f64,
-    min_validity_secs: f64,
-    out_is_valid: *mut bool,
-    out_access_expires_unix_secs: *mut f64,
-) -> *mut c_char {
-    let Some(raw) = (unsafe { c_str_opt(json) }) else {
-        return core::ptr::null_mut();
-    };
-    let Ok(pair) = StoredAuthTokenPair::from_json(raw) else {
-        return core::ptr::null_mut();
-    };
-    if let Some(valid_slot) = unsafe { out_is_valid.as_mut() } {
-        *valid_slot = pair.is_access_token_valid(now_unix_secs, min_validity_secs);
-    }
-    if let Some(exp_slot) = unsafe { out_access_expires_unix_secs.as_mut() } {
-        *exp_slot = pair.access_expires_at_unix_secs();
-    }
-    pair.to_json()
-        .map(into_c_string)
-        .unwrap_or(core::ptr::null_mut())
-}
-
-/// Convert a server `/api/auth/session/{exchange,refresh}` JSON response into 0.27.5-compatible
-/// Keychain JSON with 2001-epoch `f64` `accessExpiresAt`.
-///
-/// # Safety
-/// `response_json` must be null or a valid NUL-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_auth_encode_token_response_json(
-    response_json: *const c_char,
-    now_unix_ms: i64,
-) -> *mut c_char {
-    let Some(raw) = (unsafe { c_str_opt(response_json) }) else {
-        return core::ptr::null_mut();
-    };
-    let Ok(resp) = serde_json::from_str::<AuthTokenResponse>(raw) else {
-        return core::ptr::null_mut();
-    };
-    let Ok(pair) = StoredAuthTokenPair::from_token_response(&resp, now_unix_ms) else {
-        return core::ptr::null_mut();
-    };
-    pair.to_json()
-        .map(into_c_string)
-        .unwrap_or(core::ptr::null_mut())
-}
-
 /// Reuse an existing persisted `app.affine.pro.auth-installation-id` or generate a lowercase
 /// UUID v4 on fresh install.
 ///
@@ -374,21 +293,6 @@ pub unsafe extern "C" fn affine_ios_auth_resolve_installation_id(
         *slot = created;
     }
     into_c_string(id)
-}
-
-/// Return true when an auth error response JSON permanently invalidates the stored
-/// Keychain session (`AuthPlugin.swift:44-52`).
-///
-/// # Safety
-/// `error_json` may be null or a valid NUL-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn affine_ios_auth_error_permanently_invalidates_session(
-    error_json: *const c_char,
-) -> bool {
-    let Some(raw) = (unsafe { c_str_opt(error_json) }) else {
-        return false;
-    };
-    auth_error_permanently_invalidates_session(raw)
 }
 
 /// Return true when `key` is permitted by `affine-legacy-import`'s single authoritative allowlist.
@@ -719,10 +623,6 @@ mod tests {
 
     #[test]
     fn c_abi_auth_legacy_storage_and_workspace_roundtrip() {
-        let ep = CString::new("https://APP.AFFINE.PRO:443/graphql").unwrap();
-        let canonical = unsafe { take_c_string(affine_ios_auth_canonical_endpoint(ep.as_ptr())) };
-        assert_eq!(canonical, "https://app.affine.pro");
-
         let mut created = false;
         let fresh_id = unsafe {
             take_c_string(affine_ios_auth_resolve_installation_id(
@@ -732,41 +632,6 @@ mod tests {
         };
         assert!(created);
         assert_eq!(fresh_id, fresh_id.to_ascii_lowercase());
-
-        let resp_json = CString::new(
-            r#"{"tokenType":"Bearer","accessToken":"tok-1","expiresIn":600,"refreshToken":"ref-1","refreshExpiresAt":"2026-12-25T00:00:00Z","session":{"id":"s-1","absoluteExpiresAt":"2027-01-25T00:00:00Z"}}"#,
-        )
-        .unwrap();
-        let encoded_kc = unsafe {
-            take_c_string(affine_ios_auth_encode_token_response_json(
-                resp_json.as_ptr(),
-                1_795_600_000_000,
-            ))
-        };
-        let encoded_c = CString::new(encoded_kc).unwrap();
-        let mut is_valid = false;
-        let mut exp_unix = 0.0;
-        let parsed_kc = unsafe {
-            take_c_string(affine_ios_auth_parse_keychain_json(
-                encoded_c.as_ptr(),
-                1_795_600_100.0,
-                120.0,
-                &mut is_valid,
-                &mut exp_unix,
-            ))
-        };
-        assert!(is_valid);
-        assert_eq!(exp_unix, 1_795_600_600.0);
-        assert!(parsed_kc.contains("tok-1"));
-
-        let perm_err = CString::new(r#"{"code":"REFRESH_TOKEN_REUSED"}"#).unwrap();
-        assert!(unsafe {
-            affine_ios_auth_error_permanently_invalidates_session(perm_err.as_ptr())
-        });
-        let temp_err = CString::new(r#"{"code":"INTERNAL_SERVER_ERROR"}"#).unwrap();
-        assert!(!unsafe {
-            affine_ios_auth_error_permanently_invalidates_session(temp_err.as_ptr())
-        });
 
         // Legacy storage C-ABI: zero-IDB positive sentinel + write-back verification.
         let snap = CString::new(

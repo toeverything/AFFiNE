@@ -1,83 +1,5 @@
 import Foundation
 
-final class InMemoryTokenPersistence: LegacyAuthTokenPersistence, @unchecked Sendable {
-  private let lock = NSLock()
-  private var storage: [String: Data] = [:]
-
-  func readRawData(service: String, account: String) throws -> Data? {
-    lock.lock()
-    defer { lock.unlock() }
-    return storage["\(service)::\(account)"]
-  }
-
-  func writeRawData(_ data: Data, service: String, account: String) throws {
-    lock.lock()
-    defer { lock.unlock() }
-    storage["\(service)::\(account)"] = data
-  }
-
-  func deleteRawData(service: String, account: String) throws {
-    lock.lock()
-    defer { lock.unlock() }
-    storage.removeValue(forKey: "\(service)::\(account)")
-  }
-}
-
-final class MockAuthURLProtocol: URLProtocol {
-  static let lock = NSLock()
-  static var requestCountByPath: [String: Int] = [:]
-  static var lastHeaders: [String: String] = [:]
-  static var handler: ((URLRequest) throws -> (Int, Data))?
-
-  static func reset() {
-    lock.lock()
-    requestCountByPath = [:]
-    lastHeaders = [:]
-    handler = nil
-    lock.unlock()
-  }
-
-  override class func canInit(with request: URLRequest) -> Bool {
-    true
-  }
-
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-    request
-  }
-
-  override func startLoading() {
-    let path = request.url?.path ?? ""
-    Self.lock.lock()
-    Self.requestCountByPath[path, default: 0] += 1
-    Self.lastHeaders = request.allHTTPHeaderFields ?? [:]
-    let currentHandler = Self.handler
-    Self.lock.unlock()
-
-    guard let currentHandler else {
-      client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-      return
-    }
-    DispatchQueue.global().async {
-      do {
-        let (status, data) = try currentHandler(self.request)
-        let response = HTTPURLResponse(
-          url: self.request.url!,
-          statusCode: status,
-          httpVersion: "HTTP/1.1",
-          headerFields: ["Content-Type": "application/json"]
-        )!
-        self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        self.client?.urlProtocol(self, didLoad: data)
-        self.client?.urlProtocolDidFinishLoading(self)
-      } catch {
-        self.client?.urlProtocol(self, didFailWithError: error)
-      }
-    }
-  }
-
-  override func stopLoading() {}
-}
-
 func require(_ condition: Bool, _ message: String) {
   if !condition {
     fputs("FAIL: \(message)\n", stderr)
@@ -85,188 +7,29 @@ func require(_ condition: Bool, _ message: String) {
   }
 }
 
-func makeMockSession() -> URLSession {
-  let config = URLSessionConfiguration.ephemeral
-  config.protocolClasses = [MockAuthURLProtocol.self]
-  return URLSession(configuration: config)
-}
-
-func makeTokenResponseJson(accessToken: String, refreshToken: String, expiresIn: Int = 3600) -> Data {
-  let json = """
-    {
-      "tokenType": "Bearer",
-      "accessToken": "\(accessToken)",
-      "expiresIn": \(expiresIn),
-      "refreshToken": "\(refreshToken)",
-      "refreshExpiresAt": "2027-01-25T00:00:00.000Z",
-      "session": {
-        "id": "sess-1",
-        "absoluteExpiresAt": "2027-06-25T00:00:00.000Z"
-      }
-    }
-    """
-  return Data(json.utf8)
-}
-
 @main
 struct IosHostS2SmokeTest {
   static func main() async {
     do {
-      try await testSingleFlightConcurrentRefreshCoalescesToOneRequest()
-      try await testRevokeDuringInFlightRefreshPreventsLateWriteBackAndClearsCookies()
       try testFailClosedLocalWorkspaceAllowlist()
       try await testSentinelMixedNoiseAndWriteBackWhitelistGuard()
       try await testBackgroundPassiveCheckpointCoordinator()
       testIdleFrameZeroDraw()
       try await testAllowlistShrinkEvictsAndClosesWorkspaceAndPropagatesMountError()
       try await testCorruptLocalWorkspacePreservesRawAndFullWhitelistRoundtrip()
-      try await testMultiBridgeInstancesShareSingleFlightAndMutationEpoch()
       testDrawableUnavailablePreservesDirtyFlagForNextFrame()
       try await testExplicitAllowlistDeletionSyncsRollbackWriteBackPlan()
       try await testBatchMountContinuesValidWorkspacesAndPreservesPriorStateOnBadSnapshot()
       try await testCloudLastWorkspacePreservedAcrossLocalAllowlistUpdate()
       try await testPartialMountFailureGatesRollbackWriteBackUntilResolved()
-      print("ALL 14 SWIFT+RUST S2-IOS SMOKE TESTS PASSED")
+      print("ALL 11 SWIFT+RUST S2-IOS SMOKE TESTS PASSED")
     } catch {
       fputs("UNHANDLED ERROR: \(error)\n", stderr)
       exit(1)
     }
   }
 
-  /// 1. Three concurrent `validAccessToken` calls triggering refresh coalesce into 1 HTTP request.
-  static func testSingleFlightConcurrentRefreshCoalescesToOneRequest() async throws {
-    MockAuthURLProtocol.reset()
-    let persistence = InMemoryTokenPersistence()
-    let bridge = LegacyAuthBridge(
-      persistence: persistence,
-      clearWebKitCookies: false
-    )
-    let endpoint = "https://app.affine.pro"
-    let expiredPair = LegacyStoredAuthTokenPair(
-      version: 1,
-      tokenType: "Bearer",
-      accessToken: "acc-old",
-      accessExpiresAt: Date(timeIntervalSinceNow: 10),
-      refreshToken: "ref-old",
-      refreshExpiresAt: "2027-01-25T00:00:00.000Z",
-      session: LegacyAuthSessionInfo(id: "sess-1", absoluteExpiresAt: "2027-06-25T00:00:00.000Z")
-    )
-    try await bridge.writeTokenPair(expiredPair, for: endpoint)
-
-    let releaseRefresh = DispatchSemaphore(value: 0)
-    let refreshEntered = DispatchSemaphore(value: 0)
-    MockAuthURLProtocol.handler = { req in
-      if req.url?.path == "/api/auth/session/refresh" {
-        refreshEntered.signal()
-        _ = releaseRefresh.wait(timeout: .now() + 2.0)
-        return (200, makeTokenResponseJson(accessToken: "acc-new-single-flight", refreshToken: "ref-new"))
-      }
-      return (404, Data())
-    }
-
-    let session = makeMockSession()
-    async let r1 = bridge.validAccessToken(for: endpoint, minValidity: 120, session: session)
-    async let r2 = bridge.validAccessToken(for: endpoint, minValidity: 120, session: session)
-    async let r3 = bridge.validAccessToken(for: endpoint, minValidity: 120, session: session)
-
-    _ = refreshEntered.wait(timeout: .now() + 2.0)
-    try await Task.sleep(nanoseconds: 50_000_000)
-    releaseRefresh.signal()
-
-    let results = try await [r1, r2, r3]
-    for item in results {
-      require(item?.accessToken == "acc-new-single-flight", "all 3 callers must receive rotated token")
-    }
-    MockAuthURLProtocol.lock.lock()
-    let refreshCalls = MockAuthURLProtocol.requestCountByPath["/api/auth/session/refresh", default: 0]
-    let clientKind = MockAuthURLProtocol.lastHeaders["x-affine-client-kind"]
-    let affineVersion = MockAuthURLProtocol.lastHeaders["x-affine-version"]
-    MockAuthURLProtocol.lock.unlock()
-    require(refreshCalls == 1, "expected exactly 1 refresh request, got \(refreshCalls)")
-    require(clientKind == "native", "expected x-affine-client-kind=native")
-    require(affineVersion == "0.27.5", "expected x-affine-version=0.27.5, got \(String(describing: affineVersion))")
-    print("PASS [1/14]: 3-way concurrent refresh coalesced to 1 HTTP call with native + 0.27.5 headers")
-  }
-
-  /// 2. `revokeSession` while refresh is in flight prevents stale write-back and clears only matching cookies.
-  static func testRevokeDuringInFlightRefreshPreventsLateWriteBackAndClearsCookies() async throws {
-    MockAuthURLProtocol.reset()
-    let persistence = InMemoryTokenPersistence()
-    let cookies = HTTPCookieStorage.shared
-    let endpoint = "https://app.affine.pro"
-    if let authCookie = HTTPCookie(properties: [
-      .domain: "app.affine.pro",
-      .path: "/",
-      .name: "affine_session",
-      .value: "s-123",
-    ]) {
-      cookies.setCookie(authCookie)
-    }
-    if let otherCookie = HTTPCookie(properties: [
-      .domain: "other.example.com",
-      .path: "/",
-      .name: "affine_session",
-      .value: "keep-me",
-    ]) {
-      cookies.setCookie(otherCookie)
-    }
-
-    let bridge = LegacyAuthBridge(
-      persistence: persistence,
-      cookieStorage: cookies,
-      clearWebKitCookies: false
-    )
-    let expiredPair = LegacyStoredAuthTokenPair(
-      version: 1,
-      tokenType: "Bearer",
-      accessToken: "acc-old",
-      accessExpiresAt: Date(timeIntervalSinceNow: 10),
-      refreshToken: "ref-old",
-      refreshExpiresAt: "2027-01-25T00:00:00.000Z",
-      session: LegacyAuthSessionInfo(id: "sess-1", absoluteExpiresAt: "2027-06-25T00:00:00.000Z")
-    )
-    try await bridge.writeTokenPair(expiredPair, for: endpoint)
-
-    let refreshEntered = DispatchSemaphore(value: 0)
-    let releaseRefresh = DispatchSemaphore(value: 0)
-    MockAuthURLProtocol.handler = { req in
-      if req.url?.path == "/api/auth/session/refresh" {
-        refreshEntered.signal()
-        _ = releaseRefresh.wait(timeout: .now() + 2.0)
-        return (200, makeTokenResponseJson(accessToken: "acc-stale-late", refreshToken: "ref-stale"))
-      }
-      if req.url?.path == "/api/auth/session/revoke" {
-        return (200, Data("{\"ok\":true}".utf8))
-      }
-      return (404, Data())
-    }
-
-    let session = makeMockSession()
-    let refreshTask = Task {
-      try await bridge.refreshSession(endpoint: endpoint, session: session)
-    }
-    _ = refreshEntered.wait(timeout: .now() + 2.0)
-    try await bridge.revokeSession(endpoint: endpoint, session: session)
-    releaseRefresh.signal()
-
-    do {
-      _ = try await refreshTask.value
-      require(false, "late refresh must fail after revoke")
-    } catch {
-      // Expected cancellation / operationCancelled.
-    }
-
-    let storedAfter = try await bridge.readTokenPair(for: endpoint)
-    require(storedAfter == nil, "late refresh must NOT resurrect Keychain token after revoke")
-
-    let remainingAffine = cookies.cookies?.filter { $0.domain.contains("app.affine.pro") && $0.name == "affine_session" } ?? []
-    let remainingOther = cookies.cookies?.filter { $0.domain.contains("other.example.com") && $0.name == "affine_session" } ?? []
-    require(remainingAffine.isEmpty, "matching-domain auth cookie must be cleared")
-    require(remainingOther.count == 1, "unrelated-domain cookie must remain intact")
-    print("PASS [2/14]: revoke during in-flight refresh blocked stale Keychain write-back & cleared only matching cookies")
-  }
-
-  /// 3. Local workspace open with nil allowlist or malformed JSON allowlist fails closed.
+  /// 1. Local workspace open with nil allowlist or malformed JSON allowlist fails closed.
   static func testFailClosedLocalWorkspaceAllowlist() throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("s2-ios-swift-f1-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -308,10 +71,10 @@ struct IosHostS2SmokeTest {
       }
     }
     require(cBad == nil, "C-ABI malformed allowlist JSON must fail closed")
-    print("PASS [3/14]: local workspace nil & malformed allowlist rejected fail-closed")
+    print("PASS [1/11]: local workspace nil & malformed allowlist rejected fail-closed")
   }
 
-  /// 4. Unified sentinel accepts mixed whitelisted + noise keys and rejects non-whitelisted write-back/remove.
+  /// 2. Unified sentinel accepts mixed whitelisted + noise keys and rejects non-whitelisted write-back/remove.
   @MainActor
   static func testSentinelMixedNoiseAndWriteBackWhitelistGuard() async throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("s2-ios-swift-sentinel-\(UUID().uuidString)")
@@ -354,10 +117,10 @@ struct IosHostS2SmokeTest {
     } catch LegacyLocalStorageProbeError.protectedKeyRemovalForbidden {
       // Expected.
     }
-    print("PASS [4/14]: unified sentinel handled mixed/noise snapshots and blocked non-whitelisted write-back/remove")
+    print("PASS [2/11]: unified sentinel handled mixed/noise snapshots and blocked non-whitelisted write-back/remove")
   }
 
-  /// 5. Background transition triggers non-blocking PASSIVE WAL checkpoint.
+  /// 3. Background transition triggers non-blocking PASSIVE WAL checkpoint.
   @MainActor
   static func testBackgroundPassiveCheckpointCoordinator() async throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("s2-ios-swift-bg-\(UUID().uuidString)")
@@ -376,10 +139,10 @@ struct IosHostS2SmokeTest {
     require(coordinator.workspace(id: "ws-bg") != nil, "allowlisted workspace must mount")
     require(coordinator.checkpointAllPassive(), "PASSIVE WAL checkpoint must succeed")
     coordinator.closeAll()
-    print("PASS [5/14]: background PASSIVE WAL checkpoint succeeded across mounted workspace")
+    print("PASS [3/11]: background PASSIVE WAL checkpoint succeeded across mounted workspace")
   }
 
-  /// 6. Idle second frame returns 0 (skip GPU draw) until invalidated.
+  /// 4. Idle second frame returns 0 (skip GPU draw) until invalidated.
   static func testIdleFrameZeroDraw() {
     let host = affine_ios_host_create(nil, 390.0, 844.0, 3.0)
     require(host != nil, "host create failed")
@@ -392,10 +155,10 @@ struct IosHostS2SmokeTest {
     affine_ios_host_request_frame(host)
     let third = affine_ios_host_render_frame(host, 1.033)
     require(third != 0, "requested frame must draw again")
-    print("PASS [6/14]: idle second render_frame returned 0 (zero GPU submission)")
+    print("PASS [4/11]: idle second render_frame returned 0 (zero GPU submission)")
   }
 
-  /// 7. Shrinking/clearing allowlist ["A"] -> [] without closeAll() evicts & closes A; mount errors propagate.
+  /// 5. Shrinking/clearing allowlist ["A"] -> [] without closeAll() evicts & closes A; mount errors propagate.
   @MainActor
   static func testAllowlistShrinkEvictsAndClosesWorkspaceAndPropagatesMountError() async throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("s2-ios-swift-evict-\(UUID().uuidString)")
@@ -430,10 +193,10 @@ struct IosHostS2SmokeTest {
     } catch {
       // Expected propagated error.
     }
-    print("PASS [7/14]: allowlist shrink evicted & closed old handle and mount failure propagated")
+    print("PASS [5/11]: allowlist shrink evicted & closed old handle and mount failure propagated")
   }
 
-  /// 8. Corrupt affine-local-workspace preserves raw string as existing_user (0 local mounts) and full whitelist roundtrips.
+  /// 6. Corrupt affine-local-workspace preserves raw string as existing_user (0 local mounts) and full whitelist roundtrips.
   @MainActor
   static func testCorruptLocalWorkspacePreservesRawAndFullWhitelistRoundtrip() async throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("s2-ios-swift-corrupt-\(UUID().uuidString)")
@@ -474,149 +237,10 @@ struct IosHostS2SmokeTest {
     require(plan.set["theme"] == "dark", "theme must roundtrip")
     require(plan.set["last_workspace_id"] == "ws-prev", "last_workspace_id must roundtrip")
     require(plan.set["global-cache:i18n_lng"] == "\"zh-Hans\"", "i18n_lng must roundtrip")
-    print("PASS [8/14]: corrupt affine-local-workspace preserved verbatim as existing_user & full whitelist roundtripped")
+    print("PASS [6/11]: corrupt affine-local-workspace preserved verbatim as existing_user & full whitelist roundtripped")
   }
 
-  /// 9. Two distinct LegacyAuthBridge instances sharing the same persistence share single-flight & mutationEpochs.
-  static func testMultiBridgeInstancesShareSingleFlightAndMutationEpoch() async throws {
-    MockAuthURLProtocol.reset()
-    let sharedStore = InMemoryTokenPersistence()
-    let bridgeA = LegacyAuthBridge(persistence: sharedStore, clearWebKitCookies: false)
-    let bridgeB = LegacyAuthBridge(persistence: sharedStore, clearWebKitCookies: false)
-    let endpoint = "https://app.affine.pro"
-
-    let expiredPair = LegacyStoredAuthTokenPair(
-      version: 1,
-      tokenType: "Bearer",
-      accessToken: "acc-old",
-      accessExpiresAt: Date(timeIntervalSinceNow: 10),
-      refreshToken: "ref-old",
-      refreshExpiresAt: "2027-01-25T00:00:00.000Z",
-      session: LegacyAuthSessionInfo(id: "sess-1", absoluteExpiresAt: "2027-06-25T00:00:00.000Z")
-    )
-    try await bridgeA.writeTokenPair(expiredPair, for: endpoint)
-
-    let entered1 = DispatchSemaphore(value: 0)
-    let release1 = DispatchSemaphore(value: 0)
-    MockAuthURLProtocol.handler = { req in
-      if req.url?.path == "/api/auth/session/refresh" {
-        entered1.signal()
-        _ = release1.wait(timeout: .now() + 2.0)
-        return (200, makeTokenResponseJson(accessToken: "acc-shared-sf", refreshToken: "ref-shared-sf"))
-      }
-      return (404, Data())
-    }
-    let session = makeMockSession()
-    async let ra = bridgeA.refreshSession(endpoint: endpoint, session: session)
-    async let rb = bridgeB.refreshSession(endpoint: endpoint, session: session)
-    _ = entered1.wait(timeout: .now() + 2.0)
-    try await Task.sleep(nanoseconds: 50_000_000)
-    release1.signal()
-    let (pa, pb) = try await (ra, rb)
-    require(pa.accessToken == "acc-shared-sf" && pb.accessToken == "acc-shared-sf", "both bridges must get rotated token")
-    MockAuthURLProtocol.lock.lock()
-    let sfCalls = MockAuthURLProtocol.requestCountByPath["/api/auth/session/refresh", default: 0]
-    MockAuthURLProtocol.lock.unlock()
-    require(sfCalls == 1, "two bridges sharing persistence must coalesce to 1 refresh, got \(sfCalls)")
-
-    // Now bridgeA starts refresh while bridgeB calls clearSession -> late response must NOT resurrect token.
-    MockAuthURLProtocol.reset()
-    try await bridgeA.writeTokenPair(expiredPair, for: endpoint)
-    let entered2 = DispatchSemaphore(value: 0)
-    let release2 = DispatchSemaphore(value: 0)
-    MockAuthURLProtocol.handler = { req in
-      if req.url?.path == "/api/auth/session/refresh" {
-        entered2.signal()
-        _ = release2.wait(timeout: .now() + 2.0)
-        return (200, makeTokenResponseJson(accessToken: "acc-zombie", refreshToken: "ref-zombie"))
-      }
-      return (404, Data())
-    }
-    let taskA = Task {
-      try await bridgeA.refreshSession(endpoint: endpoint, session: session)
-    }
-    _ = entered2.wait(timeout: .now() + 2.0)
-    try await bridgeB.clearSession(for: endpoint)
-    release2.signal()
-    do {
-      _ = try await taskA.value
-      require(false, "late refresh on bridgeA must be rejected after bridgeB.clearSession")
-    } catch {
-      // Expected cancellation.
-    }
-    let afterClear = try await bridgeA.readTokenPair(for: endpoint)
-    require(afterClear == nil, "credentials must stay cleared after cross-instance clearSession")
-
-    // Historical 0.27.5 unbracketed IPv6 Keychain account ("https://::1:8443") must be read
-    // and refreshed over a valid bracketed HTTP URL ("https://[::1]:8443/api/auth/session/refresh").
-    let ipv6Endpoint = "https://[::1]:8443"
-    let legacyAccountKey = "https://::1:8443"
-    let legacyData = try JSONEncoder().encode(expiredPair)
-    try sharedStore.writeRawData(
-      legacyData,
-      service: LegacyAuthBridge.keychainService,
-      account: legacyAccountKey
-    )
-    let loadedLegacyIpv6 = try await bridgeA.readTokenPair(for: ipv6Endpoint)
-    require(
-      loadedLegacyIpv6?.refreshToken == expiredPair.refreshToken,
-      "historical unbracketed IPv6 Keychain entry must load for bracketed endpoint"
-    )
-    var seenIpv6Url: String?
-    MockAuthURLProtocol.reset()
-    MockAuthURLProtocol.handler = { req in
-      seenIpv6Url = req.url?.absoluteString
-      let body = """
-      {"tokenType":"Bearer","accessToken":"acc-ipv6-new","expiresIn":3600,"refreshToken":"ref-ipv6-new","refreshExpiresAt":"2026-12-25T10:00:00Z","session":{"id":"sess-ipv6","absoluteExpiresAt":"2027-05-25T10:00:00Z"}}
-      """
-      return (200, Data(body.utf8))
-    }
-    let refreshedIpv6 = try await bridgeA.refreshSession(endpoint: ipv6Endpoint, session: session)
-    require(refreshedIpv6.accessToken == "acc-ipv6-new", "IPv6 refresh must return new access token")
-    require(
-      seenIpv6Url == "https://[::1]:8443/api/auth/session/refresh",
-      "IPv6 refresh HTTP URL must stay bracketed, got \(String(describing: seenIpv6Url))"
-    )
-
-    // 0.27.5 compressed unbracketed IPv6 Keychain account ("https://2001:db8::1:8443") must also
-    // load when the caller passes expanded IPv6 form, and refresh over compressed bracketed HTTP URL.
-    let expandedIpv6Endpoint = "https://[2001:0db8:0000:0000:0000:0000:0000:0001]:8443"
-    let legacyCompressedAccountKey = "https://2001:db8::1:8443"
-    try sharedStore.writeRawData(
-      legacyData,
-      service: LegacyAuthBridge.keychainService,
-      account: legacyCompressedAccountKey
-    )
-    let loadedExpandedIpv6 = try await bridgeA.readTokenPair(for: expandedIpv6Endpoint)
-    require(
-      loadedExpandedIpv6?.refreshToken == expiredPair.refreshToken,
-      "0.27.5 compressed unbracketed IPv6 Keychain entry must load for expanded IPv6 endpoint"
-    )
-    var seenExpandedIpv6Url: String?
-    MockAuthURLProtocol.reset()
-    MockAuthURLProtocol.handler = { req in
-      seenExpandedIpv6Url = req.url?.absoluteString
-      let body = """
-      {"tokenType":"Bearer","accessToken":"acc-ipv6-exp-new","expiresIn":3600,"refreshToken":"ref-ipv6-exp-new","refreshExpiresAt":"2026-12-25T10:00:00Z","session":{"id":"sess-ipv6-exp","absoluteExpiresAt":"2027-05-25T10:00:00Z"}}
-      """
-      return (200, Data(body.utf8))
-    }
-    let refreshedExpandedIpv6 = try await bridgeA.refreshSession(
-      endpoint: expandedIpv6Endpoint,
-      session: session
-    )
-    require(
-      refreshedExpandedIpv6.accessToken == "acc-ipv6-exp-new",
-      "expanded IPv6 refresh must return new access token"
-    )
-    require(
-      seenExpandedIpv6Url == "https://[2001:db8::1]:8443/api/auth/session/refresh",
-      "expanded IPv6 refresh HTTP URL must be compressed bracketed, got \(String(describing: seenExpandedIpv6Url))"
-    )
-    print("PASS [9/14]: multi-instance LegacyAuthBridge shared single-flight, mutationEpochs & IPv6 legacy Keychain upgrade")
-  }
-
-  /// 10. Frame 1 drawable unavailable preserves dirty=true; Frame 2 with no new input renders & clears dirty.
+  /// 7. Frame 1 drawable unavailable preserves dirty=true; Frame 2 with no new input renders & clears dirty.
   static func testDrawableUnavailablePreservesDirtyFlagForNextFrame() {
     let host = affine_ios_host_create(nil, 390.0, 844.0, 3.0)
     require(host != nil, "host create failed")
@@ -639,10 +263,10 @@ struct IosHostS2SmokeTest {
     require(frame2Rgba != 0, "Frame 2 must render once drawable becomes available")
     require(!affine_ios_host_is_dirty(host), "dirty must be false after Frame 2 commits")
     require(affine_ios_host_render_frame(host, 1.033) == 0, "Frame 3 idle must return 0")
-    print("PASS [10/14]: drawable unavailable preserved dirty for Frame 2 render")
+    print("PASS [7/11]: drawable unavailable preserved dirty for Frame 2 render")
   }
 
-  /// 11. Explicit allowlist deletion after import updates rollback write-back plan (F1 zero resurrection).
+  /// 8. Explicit allowlist deletion after import updates rollback write-back plan (F1 zero resurrection).
   @MainActor
   static func testExplicitAllowlistDeletionSyncsRollbackWriteBackPlan() async throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("s2-ios-swift-r5-del-\(UUID().uuidString)")
@@ -673,10 +297,10 @@ struct IosHostS2SmokeTest {
     require(plan.set["theme"] == "dark", "other whitelisted keys must stay preserved")
     require(plan.remove.contains("last_workspace_id"), "deleted last_workspace_id must be removed")
     require(plan.remove.contains("last_workspace_flavour"), "deleted last_workspace_flavour must be removed")
-    print("PASS [11/14]: explicit allowlist deletion synced importedStateJson & rollback plan emitted []")
+    print("PASS [8/11]: explicit allowlist deletion synced importedStateJson & rollback plan emitted []")
   }
 
-  /// 12. Batch mount with partial failure mounts all valid workspaces and throws summarized failures;
+  /// 9. Batch mount with partial failure mounts all valid workspaces and throws summarized failures;
   /// invalid snapshot never publishes half-baked importedStateJson.
   @MainActor
   static func testBatchMountContinuesValidWorkspacesAndPreservesPriorStateOnBadSnapshot() async throws {
@@ -710,10 +334,10 @@ struct IosHostS2SmokeTest {
     }
     require(coordinator.importedStateJson == nil, "failed snapshot must not publish importedStateJson")
     coordinator.closeAll()
-    print("PASS [12/14]: batch mount mounted valid B & C while reporting ../bad, and bad snapshot published no state")
+    print("PASS [9/11]: batch mount mounted valid B & C while reporting ../bad, and bad snapshot published no state")
   }
 
-  /// 13. Cloud last_workspace_id / last_workspace_flavour stay intact when updating local allowlist.
+  /// 10. Cloud last_workspace_id / last_workspace_flavour stay intact when updating local allowlist.
   @MainActor
   static func testCloudLastWorkspacePreservedAcrossLocalAllowlistUpdate() async throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("s2-ios-swift-r6-cloud-\(UUID().uuidString)")
@@ -770,10 +394,10 @@ struct IosHostS2SmokeTest {
     require(planSameId.set["last_workspace_id"] == "ws-same", "same-ID affine-cloud workspace must survive local copy removal")
     require(planSameId.set["last_workspace_flavour"] == "affine-cloud", "same-ID affine-cloud flavour must survive local copy removal")
     coordinator.closeAll()
-    print("PASS [13/14]: cloud last_workspace_id & flavour preserved across local allowlist updates (including same-ID promotion)")
+    print("PASS [10/11]: cloud last_workspace_id & flavour preserved across local allowlist updates (including same-ID promotion)")
   }
 
-  /// 14. Partial mount failures block buildRollbackWriteBackPlan() until allowlist is reconciled cleanly.
+  /// 11. Partial mount failures block buildRollbackWriteBackPlan() until allowlist is reconciled cleanly.
   @MainActor
   static func testPartialMountFailureGatesRollbackWriteBackUntilResolved() async throws {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("s2-ios-swift-r6-gate-\(UUID().uuidString)")
@@ -812,6 +436,6 @@ struct IosHostS2SmokeTest {
     let plan = try coordinator.buildRollbackWriteBackPlan()
     require(plan.set["affine-local-workspace"] == "[\"ws-b\",\"ws-c\"]", "reconciled rollback plan must emit [\"ws-b\",\"ws-c\"], got \(String(describing: plan.set["affine-local-workspace"]))")
     coordinator.closeAll()
-    print("PASS [14/14]: partial mount failure gated rollback write-back until allowlist resolved")
+    print("PASS [11/11]: partial mount failure gated rollback write-back until allowlist resolved")
   }
 }

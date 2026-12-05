@@ -119,23 +119,25 @@ struct IosHostS3SmokeTest {
   @MainActor
   private static func runSmokeTests() async {
     do {
-      smokeLog("START [1/8]: PDFKit geometry and guards")
+      smokeLog("START [1/9]: PDFKit geometry and guards")
       try testPdfKitFourPageGeometryAndGuards()
-      smokeLog("START [2/8]: touch ownership and readonly positions pid=\(getpid())")
+      smokeLog("START [2/9]: touch ownership and readonly positions pid=\(getpid())")
       testTouchOwnershipPartitionAndReadonlyDocPositions()
-      smokeLog("START [3/8]: keyboard avoidance")
+      smokeLog("START [3/9]: keyboard avoidance")
       testKeyboardAvoidancePerFrameSlideOverAndBackgroundResume()
-      smokeLog("START [4/8]: haptics bridge")
+      smokeLog("START [4/9]: haptics bridge")
       testHapticsBridgeDispatchAndBoundedHistory()
-      smokeLog("START [5/8]: MetalHostViewController end to end")
+      smokeLog("START [5/9]: MetalHostViewController end to end")
       testMetalHostViewControllerEndToEndTextSelectionDragCopyAndMenu()
-      smokeLog("START [6/8]: native GPU editor mount and IME")
+      smokeLog("START [6/9]: native GPU editor mount and IME")
       try await testS6NativeEditorMountImeAndStageOneReadonly()
-      smokeLog("START [7/8]: WKWebView and SQLite upgrade drill")
+      smokeLog("START [7/9]: WKWebView and SQLite upgrade drill")
       try await test0275SameSignatureWebViewAndSqliteUpgradeRollbackDrill()
-      smokeLog("START [8/8]: mobile shell root routes, UITextInput, Search, back, and SQLite reopen")
+      smokeLog("START [8/9]: mobile shell root routes, UITextInput, Search, back, and SQLite reopen")
       try testMobileShellRootRoutesTextInputSearchBackAndSqliteReopen()
-      smokeLog("ALL 8 SWIFT+RUST IOS HOST SMOKE TESTS PASSED")
+      smokeLog("START [9/9]: cloud host bridge Keychain lock, sign-in callback routing, and sign-out")
+      testCloudHostBridgeKeychainLockCallbackRoutingAndSignOut()
+      smokeLog("ALL 9 SWIFT+RUST IOS HOST SMOKE TESTS PASSED")
       fflush(stderr)
       _exit(0)
     } catch {
@@ -1007,7 +1009,7 @@ struct IosHostS3SmokeTest {
       }
     }
 
-    // Verify all 3 zero-CocoaPods iOS Native Islands (Atomic SQLite ShareExtension, Paywall, Onboarding/SignIn).
+    // Verify the zero-CocoaPods iOS Native Islands (Atomic SQLite ShareExtension and Paywall).
     requireS3(
       ShareExtensionBridge.appGroupIdentifier == "group.app.affine.pro"
         && ShareExtensionBridge.inboxDirectoryName == "ShareInbox"
@@ -1499,61 +1501,17 @@ struct IosHostS3SmokeTest {
       requireS3(raceBridge.readDoc(docId: "doc-0") == nil, "closed WorkspaceStorageBridge must return nil safely")
     }
 
-    // Narrow-bridge OnboardingSignInBridge two-stage state machine via MetalHostViewController.handleIncomingUrl:
-    requireS3(vc.onboardingSignIn.beginOAuth(host: handle, csrfState: "state-token-999"), "beginOAuth")
+    // Sign-in callbacks: only `affine://authentication` reaches the Rust cloud runtime; the
+    // removed `affine://auth/callback` route of the onboarding bridge stays unhandled.
     requireS3(
-      !vc.handleIncomingUrl(URL(string: "affine://auth/callback?code=c1&state=bad")!),
-      "OAuth callback via MetalHostViewController.handleIncomingUrl must reject CSRF mismatch"
+      !vc.handleIncomingUrl(URL(string: "affine://auth/callback?code=c1&state=s1")!),
+      "MetalHostViewController.handleIncomingUrl must not route the removed onboarding callback"
     )
     requireS3(
-      vc.handleIncomingUrl(URL(string: "affine://auth/callback?code=c1&state=state-token-999")!),
-      "OAuth callback via MetalHostViewController.handleIncomingUrl must accept matching CSRF state"
-    )
-    let pendingOAuthJson = vc.onboardingSignIn.stateJson(host: handle)
-    requireS3(
-      pendingOAuthJson.contains("pending_exchange")
-        && pendingOAuthJson.contains("\"authenticated_subject\":null"),
-      "OAuth callback must enter pending_exchange before session confirmation (got \(pendingOAuthJson))"
-    )
-    requireS3(
-      vc.onboardingSignIn.failSessionExchange(host: handle, reason: "simulated exchange error"),
-      "failSessionExchange must reset onboarding state"
-    )
-    requireS3(
-      vc.onboardingSignIn.stateJson(host: handle).contains("sign_in_choice"),
-      "Failed session exchange must reset onboarding state to sign_in_choice"
-    )
-    requireS3(vc.onboardingSignIn.beginOAuth(host: handle, csrfState: "state-token-retry"), "retry beginOAuth")
-    requireS3(
-      vc.handleIncomingUrl(URL(string: "affine://auth/callback?code=c2&state=state-token-retry")!),
-      "Retry OAuth callback URL must be accepted"
-    )
-    requireS3(
-      vc.onboardingSignIn.confirmSessionExchange(host: handle, subject: "usr-verified-1"),
-      "confirmSessionExchange must succeed"
-    )
-    let confirmedOAuthJson = vc.onboardingSignIn.stateJson(host: handle)
-    requireS3(
-      confirmedOAuthJson.contains("\"stage\":\"completed\"")
-        && confirmedOAuthJson.contains("usr-verified-1"),
-      "Onboarding must reach completed with confirmed subject (got \(confirmedOAuthJson))"
-    )
-    requireS3(
-      vc.onboardingSignIn.completeAppleCredential(
-        host: handle,
-        userIdentifier: "apple-user-1",
-        identityTokenJws: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1MSJ9.c2ln"
+      vc.handleIncomingUrl(
+        URL(string: "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22c%22%2C%22state%22%3A%22s%22%7D")!
       ),
-      "completeAppleCredential must accept compact 3-segment JWS into pending_exchange"
-    )
-    requireS3(
-      vc.onboardingSignIn.stateJson(host: handle).contains("pending_exchange"),
-      "Apple credential must enter pending_exchange before confirmation"
-    )
-    requireS3(
-      vc.onboardingSignIn.confirmSessionExchange(host: handle, subject: "usr-apple-1")
-        && vc.onboardingSignIn.stateJson(host: handle).contains("usr-apple-1"),
-      "Apple sign-in must confirm verified subject"
+      "MetalHostViewController.handleIncomingUrl must route affine://authentication to the cloud runtime"
     )
 
     // Reload showcase document, trigger light & dark GPU frames, and verify iOS dark chrome sync.
@@ -2034,5 +1992,180 @@ struct IosHostS3SmokeTest {
     requireS3(shellText(reopened) == savedText, "cold reopen must show '\(savedText)', got '\(shellText(reopened))'")
 
     smokeLog("PASS [8/8]: mobile shell root Home -> Page UITextInput CJK + caret, back, Search UITextInput, back unwind, and SQLite cold reopen passed")
+  }
+}
+
+/// A Keychain double for the cloud bridge. `locked` answers like a locked device.
+final class MemoryCloudKeychain: CloudKeychainStore, @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [String: Data] = [:]
+  private var isLocked = false
+
+  private func guarded<T>(_ body: () -> T) -> T {
+    lock.lock()
+    defer { lock.unlock() }
+    return body()
+  }
+
+
+  var locked: Bool {
+    get { guarded { isLocked } }
+    set { guarded { isLocked = newValue } }
+  }
+
+  var snapshot: [String: Data] { guarded { items } }
+
+  func seed(service: String, account: String, data: Data) {
+    guarded { items["\(service)|\(account)"] = data }
+  }
+
+  func read(service: String, account: String) -> (OSStatus, Data) {
+    guarded {
+      if isLocked { return (errSecInteractionNotAllowed, Data()) }
+      guard let data = items["\(service)|\(account)"] else { return (errSecItemNotFound, Data()) }
+      return (errSecSuccess, data)
+    }
+  }
+
+  func write(_ data: Data, service: String, account: String) -> OSStatus {
+    guarded {
+      if isLocked { return errSecInteractionNotAllowed }
+      items["\(service)|\(account)"] = data
+      return errSecSuccess
+    }
+  }
+
+  func delete(service: String, account: String) -> OSStatus {
+    guarded {
+      if isLocked { return errSecInteractionNotAllowed }
+      items.removeValue(forKey: "\(service)|\(account)")
+      return errSecSuccess
+    }
+  }
+
+  /// A locked device still lists item names; only data reads and writes fail.
+  func list(service: String) -> (OSStatus, Data) {
+    guarded {
+      let accounts = items.keys.compactMap { key -> String? in
+        let parts = key.split(separator: "|", maxSplits: 1)
+        return parts.count == 2 && parts[0] == service ? "\(parts[1])\n" : nil
+      }
+      return (accounts.isEmpty ? errSecItemNotFound : errSecSuccess, Data(accounts.joined().utf8))
+    }
+  }
+}
+
+/// Cloud events in arrival order. `next` blocks the caller until a matching event arrives.
+final class CloudEventInbox: @unchecked Sendable {
+  private let lock = NSLock()
+  private let available = DispatchSemaphore(value: 0)
+  private var events: [(String, [String: Any])] = []
+
+  private func guarded<T>(_ body: () -> T) -> T {
+    lock.lock()
+    defer { lock.unlock() }
+    return body()
+  }
+
+
+  func push(_ type: String, _ object: [String: Any]) {
+    guarded { events.append((type, object)) }
+    available.signal()
+  }
+
+  func next() -> (String, [String: Any]) {
+    available.wait()
+    return guarded { events.removeFirst() }
+  }
+
+  /// The next event of `type`. Events of other types before it are dropped.
+  func next(_ type: String) -> [String: Any] {
+    while true {
+      let (seen, object) = next()
+      if seen == type {
+        return object
+      }
+    }
+  }
+}
+
+extension IosHostS3SmokeTest {
+  @MainActor
+  static func testCloudHostBridgeKeychainLockCallbackRoutingAndSignOut() {
+    let keychain = MemoryCloudKeychain()
+    let inbox = CloudEventInbox()
+    guard
+      let bridge = CloudHostBridge(
+        installationId: "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d",
+        deviceName: "Smoke iPhone",
+        keychain: keychain,
+        eventQueue: DispatchQueue(label: "affine.cloud.smoke-events")
+      )
+    else {
+      requireS3(false, "CloudHostBridge must start the Rust cloud runtime")
+      return
+    }
+    bridge.onEvent = { type, object in inbox.push(type, object) }
+    let legacy = Data(#"{"version":1,"accessToken":"a"}"#.utf8)
+    keychain.seed(service: LegacyAuthBridge.keychainService, account: "https://app.affine.pro", data: legacy)
+
+    // A locked device keeps every item: the restore reports a temporary failure, never a
+    // missing account, and writes nothing.
+    keychain.locked = true
+    requireS3(bridge.restore(), "restore must reach the cloud runtime")
+    let (lockedType, lockedEvent) = inbox.next()
+    requireS3(
+      lockedType == "error" && lockedEvent["command"] as? String == "restore"
+        && (lockedEvent["message"] as? String ?? "").contains("temporarily unavailable"),
+      "a locked Keychain must surface as temporarily unavailable (got \(lockedType) \(lockedEvent))"
+    )
+    requireS3(
+      keychain.snapshot == ["\(LegacyAuthBridge.keychainService)|https://app.affine.pro": legacy],
+      "a locked Keychain must keep the legacy item and gain no vault item"
+    )
+
+    // Only `affine://authentication` reaches Rust. Without a started sign-in the callback is
+    // refused, and the event never echoes the callback payload.
+    requireS3(!bridge.handleOpenUrl(URL(string: "affine://share-inbox")!), "share links stay with the share drain")
+    requireS3(
+      bridge.handleOpenUrl(
+        URL(string: "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22secret-code%22%2C%22state%22%3A%22s%22%7D")!
+      ),
+      "sign-in callbacks reach the cloud runtime"
+    )
+    let (callbackType, callbackEvent) = inbox.next()
+    requireS3(
+      callbackType == "error" && callbackEvent["command"] as? String == "openUrl"
+        && !"\(callbackEvent)".contains("secret-code"),
+      "a callback without a started sign-in must be refused without echoing it (got \(callbackEvent))"
+    )
+
+    // A stored account signs out in two steps when it has unsynced changes: the shell saves a
+    // local copy first, and the vault then keeps only a tombstone item.
+    keychain.locked = false
+    _ = keychain.delete(service: LegacyAuthBridge.keychainService, account: "https://app.affine.pro")
+    let origin = "http://127.0.0.1:1"
+    let record = #"{"retiredEpochs":[],"record":{"origin":"http://127.0.0.1:1","userId":"u1","generation":1,"sessionEpoch":7,"sessionId":"s","deviceName":null,"expiresAtMs":null,"credential":{"kind":"tokens","accessToken":"a","refreshToken":"r","accessExpiresAtMs":null},"pendingRefresh":null,"sessionExpired":false}}"#
+    let vaultService = "app.affine.pro.credential-vault"
+    keychain.seed(service: vaultService, account: "v1|\(origin)|u1", data: Data(record.utf8))
+    requireS3(bridge.restore(), "restore must reach the cloud runtime")
+    let restored = inbox.next("account")
+    requireS3(restored["access"] as? String == "active", "a stored account must restore as active (got \(restored))")
+    requireS3(bridge.signOut(origin: origin, userId: "u1", pendingUnsynced: 2, choice: 0), "sign-out must reach the cloud runtime")
+    requireS3(inbox.next("signOut")["state"] as? String == "blocked", "unsynced changes must block the sign-out")
+    requireS3(bridge.signOut(origin: origin, userId: "u1", pendingUnsynced: 2, choice: 2), "save-a-copy sign-out must reach the cloud runtime")
+    _ = inbox.next("saveLocalCopy")
+    requireS3(inbox.next("signOut")["state"] as? String == "savingLocalCopy", "the session must stay while the copy is saved")
+    requireS3(bridge.completeLocalCopySignOut(origin: origin, userId: "u1"), "the copy report must reach the cloud runtime")
+    requireS3(inbox.next("signOut")["state"] as? String == "signedOut", "the account must sign out after the copy")
+    let items = keychain.snapshot.keys.filter { $0.hasPrefix(vaultService) }
+    requireS3(
+      items == ["\(vaultService)|retired|\(origin)|u1"],
+      "a signed-out account must keep only its tombstone item (got \(items))"
+    )
+
+    bridge.close()
+    requireS3(!bridge.restore(), "a closed bridge must refuse commands")
+    smokeLog("PASS [9/9]: CloudHostBridge kept a locked Keychain intact, routed only affine://authentication callbacks, and signed out through a local copy")
   }
 }

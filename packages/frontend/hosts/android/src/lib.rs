@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "android")]
 mod android_window;
 pub mod autofill;
+pub mod cloud;
 pub mod datastore;
 #[cfg(any(target_os = "android", test, feature = "host-jni"))]
 mod editor_fallback;
@@ -30,6 +31,8 @@ pub mod text_layout;
 
 #[cfg(any(target_os = "android", test, feature = "host-jni"))]
 pub mod jni_bridge;
+#[cfg(any(target_os = "android", test, feature = "host-jni"))]
+pub mod jni_cloud;
 #[cfg(any(target_os = "android", test, feature = "host-jni"))]
 pub mod jni_editor;
 #[cfg(any(target_os = "android", test, feature = "host-jni"))]

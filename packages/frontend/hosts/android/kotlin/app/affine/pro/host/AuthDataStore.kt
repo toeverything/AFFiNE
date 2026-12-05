@@ -1,24 +1,40 @@
 package app.affine.pro.host
 
-import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.webkit.CookieManager
-import java.io.File
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.ProviderException
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Pure-Kotlin RFC 4648 Base64 (`NO_WRAP`, standard alphabet with `=` padding).
@@ -94,154 +110,6 @@ object Rfc4648Base64 {
   }
 }
 
-/**
- * Clears ONLY the three `0.27.5` auth cookies (`affine_session`,
- * `affine_user_id`, `affine_csrf_token`) for a canonical endpoint origin on
- * sign-out or terminal 401, leaving unrelated same-origin preference cookies
- * untouched.
- */
-interface CookieCleaner {
-  fun clearAuthCookies(canonicalEndpoint: String)
-}
-
-/**
- * Production Android `CookieManager` cleaner matching `OkHttp.kt:70-72,92-100`.
- */
-class AndroidCookieCleaner : CookieCleaner {
-  override fun clearAuthCookies(canonicalEndpoint: String) {
-    runCatching {
-      val manager = CookieManager.getInstance()
-      val headers = filterClearedCookieHeaders(manager.getCookie(canonicalEndpoint))
-      if (headers.isEmpty()) return@runCatching
-      for (header in headers) {
-        manager.setCookie(canonicalEndpoint, header)
-      }
-      manager.flush()
-    }
-  }
-
-  companion object {
-    val AUTH_COOKIE_NAMES: Set<String> = setOf(
-      "affine_session",
-      "affine_user_id",
-      "affine_csrf_token",
-    )
-
-    /**
-     * Returns `Set-Cookie` expiration headers ONLY for `0.27.5` auth cookies
-     * present in [rawCookieHeader]. Non-auth cookies are ignored untouched.
-     */
-    fun filterClearedCookieHeaders(rawCookieHeader: String?): List<String> {
-      if (rawCookieHeader.isNullOrBlank()) return emptyList()
-      val matched = LinkedHashSet<String>()
-      for (part in rawCookieHeader.split(";")) {
-        val name = part.substringBefore("=").trim()
-        if (name in AUTH_COOKIE_NAMES) {
-          matched.add(name)
-        }
-      }
-      return matched.map { name ->
-        "$name=; Max-Age=0; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
-      }
-    }
-  }
-}
-
-object NoOpCookieCleaner : CookieCleaner {
-  override fun clearAuthCookies(canonicalEndpoint: String) = Unit
-}
-
-/**
- * Result of a `/api/auth/session/refresh` transport call.
- */
-sealed class RefreshResult {
-  data class Success(val serverResponseJson: String, val nowMs: Long) : RefreshResult()
-  data class Failure(val errorCode: String?) : RefreshResult()
-}
-
-fun interface RefreshTransport {
-  fun refresh(canonicalEndpoint: String, refreshToken: String, attemptId: String): RefreshResult
-}
-
-fun interface SessionPersistence {
-  fun writeEncryptedSession(filesDir: String, key: String, encrypted: String): Boolean
-}
-
-/**
- * Production `HttpURLConnection` transport for `POST /api/auth/session/refresh`
- * aligned with `0.27.5` `AuthPlugin.kt:191-195` (sends `refreshToken` ONLY in
- * the JSON body, never as an `Authorization: Bearer` header).
- */
-class HttpUrlConnectionRefreshTransport(
-  private val appVersion: String = AuthSessionStore.CLIENT_VERSION_VALUE,
-  private val connectTimeoutMs: Int = 10_000,
-  private val readTimeoutMs: Int = 15_000,
-) : RefreshTransport {
-  override fun refresh(
-    canonicalEndpoint: String,
-    refreshToken: String,
-    attemptId: String,
-  ): RefreshResult {
-    var conn: HttpURLConnection? = null
-    return try {
-      val url = URL("$canonicalEndpoint/api/auth/session/refresh")
-      conn = (url.openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = connectTimeoutMs
-        readTimeout = readTimeoutMs
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json")
-        setRequestProperty("Accept", "application/json")
-        setRequestProperty(AuthSessionStore.CLIENT_KIND_HEADER, AuthSessionStore.CLIENT_KIND_VALUE)
-        setRequestProperty(AuthSessionStore.CLIENT_VERSION_HEADER, appVersion)
-        setRequestProperty(AuthSessionStore.REFRESH_ATTEMPT_HEADER, attemptId)
-      }
-      val payload = """{"refreshToken":${quoteJsonString(refreshToken)}}"""
-      conn.outputStream.use { out ->
-        out.write(payload.toByteArray(StandardCharsets.UTF_8))
-      }
-      val status = conn.responseCode
-      val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-      val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
-      if (status in 200..299) {
-        RefreshResult.Success(body, System.currentTimeMillis())
-      } else {
-        val code = NativeBridge.nativeExtractJsonStringField(body, "code")
-          ?.takeIf { it.isNotEmpty() }
-          ?: NativeBridge.nativeExtractJsonStringField(body, "name")
-            ?.takeIf { it.isNotEmpty() }
-        RefreshResult.Failure(code)
-      }
-    } catch (_: Exception) {
-      RefreshResult.Failure(null)
-    } finally {
-      conn?.disconnect()
-    }
-  }
-
-  private fun quoteJsonString(value: String): String {
-    val sb = StringBuilder(value.length + 2)
-    sb.append('"')
-    for (ch in value) {
-      when (ch) {
-        '"' -> sb.append("\\\"")
-        '\\' -> sb.append("\\\\")
-        '\b' -> sb.append("\\b")
-        '\u000C' -> sb.append("\\f")
-        '\n' -> sb.append("\\n")
-        '\r' -> sb.append("\\r")
-        '\t' -> sb.append("\\t")
-        else -> if (ch.code < 0x20) {
-          sb.append("\\u%04x".format(ch.code))
-        } else {
-          sb.append(ch)
-        }
-      }
-    }
-    sb.append('"')
-    return sb.toString()
-  }
-}
 
 /**
  * Key provider backing `AuthTokenCipher`.
@@ -251,11 +119,10 @@ class HttpUrlConnectionRefreshTransport(
  */
 interface SecretKeyProvider {
   fun getOrCreateKey(alias: String): SecretKey
-  fun deleteKey(alias: String)
 }
 
 /**
- * Production Android Keystore AES-256-GCM provider aligned with `AuthPlugin.kt`.
+ * Production Android Keystore AES-256-GCM provider aligned with `0.27.5` `AuthPlugin.kt`.
  */
 class AndroidKeyStoreKeyProvider : SecretKeyProvider {
   override fun getOrCreateKey(alias: String): SecretKey {
@@ -273,13 +140,6 @@ class AndroidKeyStoreKeyProvider : SecretKeyProvider {
         .build(),
     )
     return generator.generateKey()
-  }
-
-  override fun deleteKey(alias: String) {
-    val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-    if (store.containsAlias(alias)) {
-      store.deleteEntry(alias)
-    }
   }
 
   companion object {
@@ -301,15 +161,26 @@ class InMemoryAesKeyProvider(
       random.nextBytes(raw)
       SecretKeySpec(raw, "AES")
     }
+}
 
-  override fun deleteKey(alias: String) {
-    keys.remove(alias)
-  }
+/** The outcome of [AuthTokenCipher.open]. */
+sealed class OpenResult {
+  data class Plaintext(val text: String) : OpenResult()
+
+  /** The envelope is malformed or fails its GCM tag. */
+  object Corrupt : OpenResult()
+
+  /** The Keystore key cannot be used now (Direct Boot, a locked device, a busy Keystore). */
+  object Unavailable : OpenResult()
 }
 
 /**
  * AES/GCM/NoPadding (12-byte IV, 128-bit GCM tag) session cipher producing the
  * exact `0.27.5` `v1:<base64_iv>:<base64_ciphertext_and_tag>` format.
+ *
+ * The cipher never deletes or replaces a key. A key that cannot be used now reports
+ * [OpenResult.Unavailable] (Rust `VaultError::TemporarilyUnavailable`), so a locked device
+ * never signs an account out and never loses an entry.
  */
 class AuthTokenCipher(
   private val keyProvider: SecretKeyProvider = AndroidKeyStoreKeyProvider(),
@@ -317,16 +188,8 @@ class AuthTokenCipher(
   private val random: SecureRandom = SecureRandom(),
 ) {
   fun encrypt(endpoint: String, plaintext: String): String {
-    val alias = NativeBridge.nativeKeystoreAlias(endpoint)
-    return runCatching { encryptWithAlias(alias, plaintext) }.getOrElse {
-      keyProvider.deleteKey(alias)
-      encryptWithAlias(alias, plaintext)
-    }
-  }
-
-  private fun encryptWithAlias(alias: String, plaintext: String): String {
     val cipher = Cipher.getInstance(TRANSFORMATION)
-    val key = keyProvider.getOrCreateKey(alias)
+    val key = keyProvider.getOrCreateKey(NativeBridge.nativeKeystoreAlias(endpoint))
     if (explicitIvForJvm) {
       val iv = ByteArray(GCM_IV_LEN)
       random.nextBytes(iv)
@@ -335,24 +198,41 @@ class AuthTokenCipher(
       cipher.init(Cipher.ENCRYPT_MODE, key)
     }
     val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-    val ivB64 = Rfc4648Base64.encode(cipher.iv)
-    val ctB64 = Rfc4648Base64.encode(ciphertext)
-    return "$VERSION_PREFIX:$ivB64:$ctB64"
+    return "$VERSION_PREFIX:${Rfc4648Base64.encode(cipher.iv)}:${Rfc4648Base64.encode(ciphertext)}"
   }
 
-  fun decrypt(endpoint: String, encoded: String): String? = runCatching {
-    if (!NativeBridge.nativeValidateV1Ciphertext(encoded)) return null
-    val parts = encoded.split(":")
-    val iv = Rfc4648Base64.decode(parts[1])
-    val ciphertext = Rfc4648Base64.decode(parts[2])
-    val alias = NativeBridge.nativeKeystoreAlias(endpoint)
-    val cipher = Cipher.getInstance(TRANSFORMATION)
-    cipher.init(Cipher.DECRYPT_MODE, keyProvider.getOrCreateKey(alias), GCMParameterSpec(GCM_TAG_BITS, iv))
-    String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
-  }.getOrNull()
+  /** Seal `plaintext` for the vault. Returns a Keystore status and the envelope bytes. */
+  fun seal(endpoint: String, plaintext: ByteArray): Pair<Int, ByteArray> = try {
+    KEYSTORE_OK to encrypt(endpoint, String(plaintext, StandardCharsets.UTF_8))
+      .toByteArray(StandardCharsets.UTF_8)
+  } catch (error: Exception) {
+    when (error) {
+      is GeneralSecurityException, is ProviderException, is IllegalStateException ->
+        KEYSTORE_UNAVAILABLE to ByteArray(0)
+      else -> throw error
+    }
+  }
 
-  fun reset(endpoint: String) {
-    keyProvider.deleteKey(NativeBridge.nativeKeystoreAlias(endpoint))
+  fun open(endpoint: String, encoded: String): OpenResult {
+    if (!NativeBridge.nativeValidateV1Ciphertext(encoded)) return OpenResult.Corrupt
+    val parts = encoded.split(":")
+    val iv = runCatching { Rfc4648Base64.decode(parts[1]) }.getOrNull() ?: return OpenResult.Corrupt
+    val ciphertext = runCatching { Rfc4648Base64.decode(parts[2]) }.getOrNull()
+      ?: return OpenResult.Corrupt
+    return try {
+      val cipher = Cipher.getInstance(TRANSFORMATION)
+      val key = keyProvider.getOrCreateKey(NativeBridge.nativeKeystoreAlias(endpoint))
+      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+      OpenResult.Plaintext(String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8))
+    } catch (_: AEADBadTagException) {
+      OpenResult.Corrupt
+    } catch (error: Exception) {
+      when (error) {
+        is GeneralSecurityException, is ProviderException, is IllegalStateException ->
+          OpenResult.Unavailable
+        else -> throw error
+      }
+    }
   }
 
   companion object {
@@ -360,87 +240,18 @@ class AuthTokenCipher(
     const val VERSION_PREFIX = "v1"
     const val GCM_IV_LEN = 12
     const val GCM_TAG_BITS = 128
-  }
-}
-
-private class InFlightRefresh {
-  val latch = CountDownLatch(1)
-  @Volatile
-  var succeeded: Boolean = false
-}
-
-private data class PendingRotatedSession(
-  val epoch: Long,
-  val serverResponseJson: String,
-  val nowMs: Long,
-)
-
-private class EndpointCoordination {
-  val lock = Any()
-  var epoch: Long = 0L
-  var inFlight: InFlightRefresh? = null
-  var pendingAttemptToken: String? = null
-  var pendingAttemptId: String? = null
-  var pendingRotated: PendingRotatedSession? = null
-
-  fun clearPendingRotation() {
-    pendingAttemptToken = null
-    pendingAttemptId = null
-    pendingRotated = null
-  }
-}
-
-private object AuthSessionCoordinator {
-  private val coords = ConcurrentHashMap<String, EndpointCoordination>()
-
-  fun forEndpoint(filesDir: String, canonicalEndpoint: String): EndpointCoordination {
-    val canonicalFile = runCatching {
-      File(filesDir, "datastore/auth-sessions.preferences_pb").canonicalPath
-    }.getOrElse { File(filesDir, "datastore/auth-sessions.preferences_pb").absolutePath }
-    return coords.computeIfAbsent("$canonicalFile|$canonicalEndpoint") { EndpointCoordination() }
+    const val KEYSTORE_OK = 0
+    const val KEYSTORE_CORRUPT = 1
+    const val KEYSTORE_UNAVAILABLE = 2
   }
 }
 
 /**
- * In-place reader/writer for `0.27.5` Jetpack Preferences DataStore
- * (`<filesDir>/datastore/auth-sessions.preferences_pb`) with process-wide
- * per-endpoint single-flight refresh coordination and `CookieCleaner` support.
+ * The `0.27.5` Jetpack Preferences DataStore (`<filesDir>/datastore/auth-sessions.preferences_pb`)
+ * entries that the host still owns: the device installation ID. Rust `AndroidCredentialVault`
+ * keeps the credentials in the same file and imports the `0.27.5` `auth-token:` sessions once.
  */
-class AuthSessionStore(
-  private val filesDir: String,
-  private val cipher: AuthTokenCipher = AuthTokenCipher(),
-  private val cookieCleaner: CookieCleaner = AndroidCookieCleaner(),
-  private val defaultTransport: RefreshTransport = HttpUrlConnectionRefreshTransport(),
-  private val persistence: SessionPersistence = SessionPersistence { dir, key, enc ->
-    NativeBridge.nativeDataStoreSetString(dir, key, enc)
-  },
-) {
-  constructor(
-    context: Context,
-    cipher: AuthTokenCipher = AuthTokenCipher(),
-    cookieCleaner: CookieCleaner = AndroidCookieCleaner(),
-    defaultTransport: RefreshTransport = HttpUrlConnectionRefreshTransport(
-      appVersion = resolveAppVersion(context),
-    ),
-    persistence: SessionPersistence = SessionPersistence { dir, key, enc ->
-      NativeBridge.nativeDataStoreSetString(dir, key, enc)
-    },
-  ) : this(
-    filesDir = context.filesDir.absolutePath,
-    cipher = cipher,
-    cookieCleaner = cookieCleaner,
-    defaultTransport = defaultTransport,
-    persistence = persistence,
-  )
-  private fun coord(canonicalEndpoint: String): EndpointCoordination =
-    AuthSessionCoordinator.forEndpoint(filesDir, canonicalEndpoint)
-
-  fun currentEpoch(endpoint: String): Long {
-    val canonical = NativeBridge.nativeCanonicalEndpoint(endpoint)
-    val c = coord(canonical)
-    return synchronized(c.lock) { c.epoch }
-  }
-
+class AuthSessionStore(private val filesDir: String) {
   /**
    * Atomically reads `auth-installation-id` or persists [fallbackUuid] inside a
    * single Rust per-file lock critical section. Throws [IllegalStateException]
@@ -459,342 +270,505 @@ class AuthSessionStore(
     throw IllegalStateException("Refusing to overwrite installationId on DataStore error: $result")
   }
 
-  fun storeServerResponse(endpoint: String, serverResponseJson: String, nowMs: Long): Boolean {
-    val canonical = NativeBridge.nativeCanonicalEndpoint(endpoint)
-    val storedJson = NativeBridge.nativePrepareAuthSessionJson(serverResponseJson, nowMs)
-      ?: return false
-    val encrypted = cipher.encrypt(canonical, storedJson)
-    if (!NativeBridge.nativeValidateV1Ciphertext(encrypted)) return false
-    val c = coord(canonical)
-    return synchronized(c.lock) {
-      c.epoch += 1L
-      c.clearPendingRotation()
-      val written = persistence.writeEncryptedSession(filesDir, NativeBridge.nativeAuthTokenKey(canonical), encrypted)
-      if (written) {
-        clearPersistedRefreshAttemptUnlocked(canonical)
+  companion object {
+    const val INSTALLATION_ID_KEY = "auth-installation-id"
+  }
+}
+
+/**
+ * A minimal RFC 6455 WebSocket client for the cloud sync socket. The platform has no
+ * WebSocket client without extra libraries. Client frames are masked; the reader thread
+ * answers pings and joins fragmented messages.
+ */
+class MiniWebSocket(
+  private val url: URI,
+  private val headers: List<Pair<String, String>>,
+  private val listener: Listener,
+) {
+  interface Listener {
+    fun onOpen()
+    fun onText(text: String)
+    fun onBinary(bytes: ByteArray)
+    fun onClosed(reason: String)
+  }
+
+  private val random = SecureRandom()
+  private val writeLock = Any()
+  @Volatile private var socket: Socket? = null
+  @Volatile private var output: OutputStream? = null
+  @Volatile private var closed = false
+
+  /** Connect and read frames until the socket closes. Blocks the calling thread. */
+  fun run() {
+    val reason = try {
+      val input = handshake()
+      listener.onOpen()
+      readFrames(input)
+    } catch (error: Exception) {
+      error.message ?: "socket error"
+    }
+    close()
+    listener.onClosed(reason)
+  }
+
+  private fun handshake(): DataInputStream {
+    val secure = url.scheme.equals("wss", ignoreCase = true)
+    val host = url.host?.removePrefix("[")?.removeSuffix("]") ?: throw IOException("missing host")
+    val port = if (url.port > 0) url.port else if (secure) 443 else 80
+    val raw = if (secure) {
+      val tls = SSLSocketFactory.getDefault().createSocket() as SSLSocket
+      tls.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+      tls.startHandshake()
+      if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.session)) {
+        tls.close()
+        throw IOException("certificate does not match the host")
       }
-      written
-    }
-  }
-
-  fun storeRefreshedSessionIfEpochMatches(
-    endpoint: String,
-    startEpoch: Long,
-    serverResponseJson: String,
-    nowMs: Long,
-  ): Boolean {
-    val canonical = NativeBridge.nativeCanonicalEndpoint(endpoint)
-    val storedJson = NativeBridge.nativePrepareAuthSessionJson(serverResponseJson, nowMs)
-      ?: return false
-    val encrypted = cipher.encrypt(canonical, storedJson)
-    if (!NativeBridge.nativeValidateV1Ciphertext(encrypted)) return false
-    val c = coord(canonical)
-    return synchronized(c.lock) {
-      if (c.epoch != startEpoch) {
-        return@synchronized false
-      }
-      val written = persistence.writeEncryptedSession(filesDir, NativeBridge.nativeAuthTokenKey(canonical), encrypted)
-      if (written) {
-        c.epoch += 1L
-        c.clearPendingRotation()
-        clearPersistedRefreshAttemptUnlocked(canonical)
-      }
-      written
-    }
-  }
-
-  /**
-   * Two-argument convenience overload for callers that do not inspect `attemptId`.
-   */
-  fun refreshSession(
-    endpoint: String,
-    transport: (canonicalEndpoint: String, refreshToken: String) -> RefreshResult,
-  ): Boolean = refreshSession(
-    endpoint = endpoint,
-    transport = RefreshTransport { canonical, token, _ -> transport(canonical, token) },
-  )
-
-  /**
-   * Process-wide single-flight refresh per `(datastoreFile, canonicalEndpoint)`.
-   *
-   * - Concurrent callers share one in-flight transport call.
-   * - Retries for the same logical `refreshToken` reuse the same lowercase UUID
-   *   `x-affine-refresh-attempt` header so the server can recover idempotently.
-   * - If a `200 OK` rotated session fails to persist to disk, it is retained in
-   *   memory for the current `epoch` and flushed on the next `refreshSession`
-   *   call with zero network requests.
-   */
-  fun refreshSession(
-    endpoint: String,
-    transport: RefreshTransport = defaultTransport,
-  ): Boolean {
-    val canonical = NativeBridge.nativeCanonicalEndpoint(endpoint)
-    val c = coord(canonical)
-    var waiter: InFlightRefresh? = null
-    var owned: InFlightRefresh? = null
-    var startEpoch = 0L
-    var refreshToken: String? = null
-    var attemptId: String? = null
-    var pendingToFlush: PendingRotatedSession? = null
-
-    synchronized(c.lock) {
-      val existing = c.inFlight
-      if (existing != null) {
-        waiter = existing
-      } else {
-        val cached = c.pendingRotated
-        if (cached != null && cached.epoch == c.epoch) {
-          startEpoch = c.epoch
-          pendingToFlush = cached
-        } else {
-          if (cached != null) {
-            c.pendingRotated = null
-          }
-          val currentJson = readSessionJsonUnlocked(canonical) ?: return false
-          val token = NativeBridge.nativeExtractJsonStringField(currentJson, "refreshToken")
-            ?.takeIf { it.isNotEmpty() }
-            ?: return false
-          val reusedAttempt = if (c.pendingAttemptToken == token && c.pendingAttemptId != null) {
-            c.pendingAttemptId!!
-          } else {
-            readPersistedRefreshAttemptUnlocked(canonical, token) ?: run {
-              val fresh = UUID.randomUUID().toString().lowercase()
-              persistRefreshAttemptUnlocked(canonical, token, fresh)
-              fresh
-            }
-          }
-          c.pendingAttemptToken = token
-          c.pendingAttemptId = reusedAttempt
-          startEpoch = c.epoch
-          refreshToken = token
-          attemptId = reusedAttempt
-        }
-        val flight = InFlightRefresh()
-        c.inFlight = flight
-        owned = flight
-      }
-    }
-
-    if (waiter != null) {
-      waiter!!.latch.await()
-      return waiter!!.succeeded
-    }
-
-    val flight = owned!!
-    var ok = false
-    try {
-      val flush = pendingToFlush
-      if (flush != null) {
-        val storedJson = NativeBridge.nativePrepareAuthSessionJson(flush.serverResponseJson, flush.nowMs)
-        val encrypted = storedJson?.let { cipher.encrypt(canonical, it) }
-        synchronized(c.lock) {
-          if (c.epoch == startEpoch && encrypted != null && NativeBridge.nativeValidateV1Ciphertext(encrypted)) {
-            val written = persistence.writeEncryptedSession(filesDir, NativeBridge.nativeAuthTokenKey(canonical), encrypted)
-            if (written) {
-              c.epoch += 1L
-              c.clearPendingRotation()
-              clearPersistedRefreshAttemptUnlocked(canonical)
-              ok = true
-            }
-          }
-        }
-      } else {
-        when (val res = transport.refresh(canonical, refreshToken!!, attemptId!!)) {
-          is RefreshResult.Success -> {
-            val storedJson = NativeBridge.nativePrepareAuthSessionJson(res.serverResponseJson, res.nowMs)
-            val encrypted = storedJson?.let { cipher.encrypt(canonical, it) }
-            synchronized(c.lock) {
-              if (c.epoch == startEpoch && encrypted != null && NativeBridge.nativeValidateV1Ciphertext(encrypted)) {
-                c.pendingRotated = PendingRotatedSession(startEpoch, res.serverResponseJson, res.nowMs)
-                val written = persistence.writeEncryptedSession(filesDir, NativeBridge.nativeAuthTokenKey(canonical), encrypted)
-                if (written) {
-                  c.epoch += 1L
-                  c.clearPendingRotation()
-                  clearPersistedRefreshAttemptUnlocked(canonical)
-                  ok = true
-                }
-              }
-            }
-          }
-          is RefreshResult.Failure -> {
-            if (!res.errorCode.isNullOrEmpty() && NativeBridge.nativeIsPermanentAuthErrorCode(res.errorCode)) {
-              var shouldCleanCookies = false
-              synchronized(c.lock) {
-                if (c.epoch == startEpoch) {
-                  c.epoch += 1L
-                  c.clearPendingRotation()
-                  clearPersistedRefreshAttemptUnlocked(canonical)
-                  NativeBridge.nativeDataStoreDeleteKey(filesDir, NativeBridge.nativeAuthTokenKey(canonical))
-                  clearLegacyCookieKeysUnlocked(canonical)
-                  shouldCleanCookies = true
-                }
-              }
-              if (shouldCleanCookies) {
-                cookieCleaner.clearAuthCookies(canonical)
-              }
-            }
-          }
-        }
-      }
-    } finally {
-      synchronized(c.lock) {
-        if (c.inFlight === flight) {
-          c.inFlight = null
-        }
-      }
-      flight.succeeded = ok
-      flight.latch.countDown()
-    }
-    return ok
-  }
-
-  fun readSessionJson(endpoint: String): String? {
-    val canonical = NativeBridge.nativeCanonicalEndpoint(endpoint)
-    val c = coord(canonical)
-    return synchronized(c.lock) { readSessionJsonUnlocked(canonical) }
-  }
-
-  private fun readSessionJsonUnlocked(canonical: String): String? {
-    val result = NativeBridge.nativeDataStoreReadResult(filesDir, NativeBridge.nativeAuthTokenKey(canonical))
-    if (!result.startsWith("OK:")) {
-      return null
-    }
-    val encoded = result.substring(3).takeIf { it.isNotEmpty() } ?: return null
-    val plaintext = cipher.decrypt(canonical, encoded) ?: run {
-      cipher.reset(canonical)
-      NativeBridge.nativeDataStoreDeleteKey(filesDir, NativeBridge.nativeAuthTokenKey(canonical))
-      return null
-    }
-    if (!NativeBridge.nativeValidateAuthSessionJson(plaintext)) {
-      NativeBridge.nativeDataStoreDeleteKey(filesDir, NativeBridge.nativeAuthTokenKey(canonical))
-      return null
-    }
-    return plaintext
-  }
-
-  fun clearSession(endpoint: String): Boolean = deleteSession(endpoint)
-
-  fun deleteSession(endpoint: String): Boolean {
-    val canonical = NativeBridge.nativeCanonicalEndpoint(endpoint)
-    val c = coord(canonical)
-    val deleted = synchronized(c.lock) {
-      c.epoch += 1L
-      c.clearPendingRotation()
-      clearPersistedRefreshAttemptUnlocked(canonical)
-      val removed = NativeBridge.nativeDataStoreDeleteKey(filesDir, NativeBridge.nativeAuthTokenKey(canonical))
-      val legacyCleared = clearLegacyCookieKeysUnlocked(canonical)
-      removed && legacyCleared
-    }
-    cookieCleaner.clearAuthCookies(canonical)
-    return deleted
-  }
-
-  fun handleRefreshFailure(endpoint: String, errorCode: String?): Boolean {
-    if (errorCode.isNullOrEmpty() || !NativeBridge.nativeIsPermanentAuthErrorCode(errorCode)) {
-      return false
-    }
-    return deleteSession(endpoint)
-  }
-
-  fun handleRefreshFailureIfEpochMatches(
-    endpoint: String,
-    startEpoch: Long,
-    errorCode: String?,
-  ): Boolean {
-    if (errorCode.isNullOrEmpty() || !NativeBridge.nativeIsPermanentAuthErrorCode(errorCode)) {
-      return false
-    }
-    val canonical = NativeBridge.nativeCanonicalEndpoint(endpoint)
-    val c = coord(canonical)
-    val deleted = synchronized(c.lock) {
-      if (c.epoch != startEpoch) {
-        return@synchronized false
-      }
-      c.epoch += 1L
-      c.clearPendingRotation()
-      clearPersistedRefreshAttemptUnlocked(canonical)
-      val removed = NativeBridge.nativeDataStoreDeleteKey(filesDir, NativeBridge.nativeAuthTokenKey(canonical))
-      val legacyCleared = clearLegacyCookieKeysUnlocked(canonical)
-      removed && legacyCleared
-    }
-    if (deleted) {
-      cookieCleaner.clearAuthCookies(canonical)
-    }
-    return deleted
-  }
-
-  private fun clearLegacyCookieKeysUnlocked(canonicalEndpoint: String): Boolean {
-    val host = runCatching { URI(canonicalEndpoint).host }.getOrNull()?.takeIf { it.isNotEmpty() }
-      ?: return true
-    val appUser = NativeBridge.nativeLegacyAppDataStoreDeleteKey(filesDir, "${host}affine_user_id")
-    val appCsrf = NativeBridge.nativeLegacyAppDataStoreDeleteKey(filesDir, "${host}affine_csrf_token")
-    val authUser = NativeBridge.nativeDataStoreDeleteKey(filesDir, "${host}affine_user_id")
-    val authCsrf = NativeBridge.nativeDataStoreDeleteKey(filesDir, "${host}affine_csrf_token")
-    return appUser && appCsrf && authUser && authCsrf
-  }
-
-  private fun attemptKey(canonicalEndpoint: String): String = "$REFRESH_ATTEMPT_KEY_PREFIX$canonicalEndpoint"
-
-  private fun hashTokenDigest(token: String): String {
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
-      .digest(token.toByteArray(StandardCharsets.UTF_8))
-    val sb = StringBuilder(digest.size * 2)
-    for (b in digest) {
-      sb.append(String.format("%02x", b))
-    }
-    return sb.toString()
-  }
-
-  private fun readPersistedRefreshAttemptUnlocked(
-    canonicalEndpoint: String,
-    token: String,
-  ): String? {
-    val raw = NativeBridge.nativeDataStoreGetString(filesDir, attemptKey(canonicalEndpoint))
-      ?: return null
-    val sep = raw.indexOf('|')
-    if (sep <= 0 || sep >= raw.length - 1) {
-      return null
-    }
-    val storedDigest = raw.substring(0, sep)
-    val storedAttempt = raw.substring(sep + 1)
-    return if (storedDigest == hashTokenDigest(token) && storedAttempt.isNotEmpty()) {
-      storedAttempt
+      tls
     } else {
-      null
+      Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
+    }
+    socket = raw
+    val out = raw.getOutputStream()
+    output = out
+    val keyBytes = ByteArray(16).also(random::nextBytes)
+    val key = Rfc4648Base64.encode(keyBytes)
+    val path = (url.rawPath?.takeIf { it.isNotEmpty() } ?: "/") +
+      (url.rawQuery?.let { "?$it" } ?: "")
+    val hostHeader = if (url.port > 0) "${url.host}:${url.port}" else url.host
+    val request = StringBuilder()
+      .append("GET $path HTTP/1.1\r\n")
+      .append("Host: $hostHeader\r\n")
+      .append("Upgrade: websocket\r\nConnection: Upgrade\r\n")
+      .append("Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n")
+    for ((name, value) in headers) {
+      if (name.any { it == '\r' || it == '\n' } || value.any { it == '\r' || it == '\n' }) continue
+      request.append("$name: $value\r\n")
+    }
+    request.append("\r\n")
+    synchronized(writeLock) {
+      out.write(request.toString().toByteArray(StandardCharsets.UTF_8))
+      out.flush()
+    }
+    val input = DataInputStream(BufferedInputStream(raw.getInputStream()))
+    val status = readLine(input)
+    if (!status.startsWith("HTTP/1.1 101")) throw IOException("upgrade refused: $status")
+    var accept: String? = null
+    while (true) {
+      val line = readLine(input)
+      if (line.isEmpty()) break
+      val colon = line.indexOf(':')
+      if (colon > 0 && line.substring(0, colon).trim().equals("Sec-WebSocket-Accept", ignoreCase = true)) {
+        accept = line.substring(colon + 1).trim()
+      }
+    }
+    if (accept != acceptFor(key)) throw IOException("invalid Sec-WebSocket-Accept")
+    return input
+  }
+
+  private fun readFrames(input: DataInputStream): String {
+    val message = ByteArrayOutputStream()
+    var messageOpcode = 0
+    while (true) {
+      val b0 = input.read()
+      if (b0 < 0) return "end of stream"
+      val b1 = input.readUnsignedByte()
+      val opcode = b0 and 0x0F
+      val fin = (b0 and 0x80) != 0
+      var length = (b1 and 0x7F).toLong()
+      if (length == 126L) length = input.readUnsignedShort().toLong()
+      if (length == 127L) length = input.readLong()
+      if (length < 0 || length > MAX_MESSAGE_BYTES) throw IOException("frame too large")
+      val mask = if ((b1 and 0x80) != 0) ByteArray(4).also(input::readFully) else null
+      val payload = ByteArray(length.toInt()).also(input::readFully)
+      if (mask != null) {
+        for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+      }
+      when (opcode) {
+        OP_TEXT, OP_BINARY, OP_CONTINUATION -> {
+          if (opcode != OP_CONTINUATION) {
+            message.reset()
+            messageOpcode = opcode
+          }
+          if (message.size() + payload.size > MAX_MESSAGE_BYTES) throw IOException("message too large")
+          message.write(payload)
+          if (fin) {
+            val bytes = message.toByteArray()
+            message.reset()
+            if (messageOpcode == OP_TEXT) {
+              listener.onText(String(bytes, StandardCharsets.UTF_8))
+            } else {
+              listener.onBinary(bytes)
+            }
+          }
+        }
+        OP_CLOSE -> {
+          runCatching { sendFrame(OP_CLOSE, payload.copyOf(minOf(payload.size, 2))) }
+          return "closed by server"
+        }
+        OP_PING -> sendFrame(OP_PONG, payload)
+        else -> Unit
+      }
     }
   }
 
-  private fun persistRefreshAttemptUnlocked(
-    canonicalEndpoint: String,
-    token: String,
-    attemptId: String,
-  ) {
-    NativeBridge.nativeDataStoreSetString(
-      filesDir,
-      attemptKey(canonicalEndpoint),
-      "${hashTokenDigest(token)}|$attemptId",
-    )
+  fun sendText(text: String) = sendFrame(OP_TEXT, text.toByteArray(StandardCharsets.UTF_8))
+
+  fun sendBinary(bytes: ByteArray) = sendFrame(OP_BINARY, bytes)
+
+  private fun sendFrame(opcode: Int, payload: ByteArray) {
+    val out = output ?: throw IOException("socket is not open")
+    val mask = ByteArray(4).also(random::nextBytes)
+    val frame = ByteArrayOutputStream(payload.size + 14)
+    frame.write(0x80 or opcode)
+    when {
+      payload.size < 126 -> frame.write(0x80 or payload.size)
+      payload.size <= 0xFFFF -> {
+        frame.write(0x80 or 126)
+        frame.write(payload.size ushr 8)
+        frame.write(payload.size and 0xFF)
+      }
+      else -> {
+        frame.write(0x80 or 127)
+        for (shift in 56 downTo 0 step 8) frame.write(((payload.size.toLong() ushr shift) and 0xFF).toInt())
+      }
+    }
+    frame.write(mask)
+    for (i in payload.indices) frame.write(payload[i].toInt() xor mask[i % 4].toInt())
+    synchronized(writeLock) {
+      out.write(frame.toByteArray())
+      out.flush()
+    }
   }
 
-  private fun clearPersistedRefreshAttemptUnlocked(canonicalEndpoint: String) {
-    NativeBridge.nativeDataStoreDeleteKey(filesDir, attemptKey(canonicalEndpoint))
+  fun close() {
+    if (closed) return
+    closed = true
+    runCatching { sendFrame(OP_CLOSE, byteArrayOf(0x03, 0xE8.toByte())) }
+    runCatching { socket?.close() }
   }
 
   companion object {
-    const val INSTALLATION_ID_KEY = "auth-installation-id"
-    const val REFRESH_ATTEMPT_KEY_PREFIX = "auth-refresh-attempt:"
-    const val CLIENT_KIND_HEADER = "x-affine-client-kind"
-    const val CLIENT_KIND_VALUE = "native"
-    const val CLIENT_VERSION_HEADER = "x-affine-version"
-    const val CLIENT_VERSION_VALUE = "0.27.5"
-    const val REFRESH_ATTEMPT_HEADER = "x-affine-refresh-attempt"
+    const val OP_CONTINUATION = 0
+    const val OP_TEXT = 1
+    const val OP_BINARY = 2
+    const val OP_CLOSE = 8
+    const val OP_PING = 9
+    const val OP_PONG = 10
+    const val MAX_MESSAGE_BYTES = 64L * 1024 * 1024
+    private const val CONNECT_TIMEOUT_MS = 30_000
+    private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-    @Suppress("DEPRECATION")
-    fun resolveAppVersion(context: Context): String = runCatching {
-      context.packageManager
-        .getPackageInfo(context.packageName, 0)
-        .versionName
-        ?.takeIf { it.isNotBlank() }
-    }.getOrNull() ?: CLIENT_VERSION_VALUE
+    fun acceptFor(key: String): String = Rfc4648Base64.encode(
+      MessageDigest.getInstance("SHA-1").digest((key + GUID).toByteArray(StandardCharsets.UTF_8)),
+    )
+
+    fun readLine(input: InputStream): String {
+      val line = ByteArrayOutputStream()
+      while (true) {
+        val byte = input.read()
+        if (byte < 0) throw IOException("connection closed during handshake")
+        if (byte == '\n'.code) break
+        if (byte != '\r'.code) line.write(byte)
+        if (line.size() > 8192) throw IOException("header line too long")
+      }
+      return String(line.toByteArray(), StandardCharsets.UTF_8)
+    }
+  }
+}
+
+/**
+ * A socket and its writer. The writer sends the frames of the socket one at a time, in the order
+ * that the runtime asked for them, so a Socket.IO `451-` text header always leaves before its
+ * binary attachment. The writer never blocks the host call loop.
+ */
+class OrderedSocket(private val socket: MiniWebSocket) {
+  private val writer: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "affine-cloud-socket-writer").apply { isDaemon = true }
+  }
+
+  fun sendText(text: String) = submit { socket.sendText(text) }
+
+  fun sendBinary(bytes: ByteArray) = submit { socket.sendBinary(bytes) }
+
+  /** Close after the frames that are already queued. */
+  fun close() {
+    if (runCatching { writer.execute(socket::close) }.isFailure) socket.close()
+    writer.shutdown()
+  }
+
+  /** Stop the writer of a socket that is already closed, and drop its queued frames. */
+  fun shutdown() {
+    writer.shutdownNow()
+  }
+
+  val isShutdown: Boolean
+    get() = writer.isShutdown
+
+  private fun submit(send: () -> Unit) {
+    runCatching {
+      writer.execute {
+        try {
+          send()
+        } catch (_: IOException) {
+          socket.close()
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Runs the host calls of the Rust cloud runtime (`src/cloud/`): Keystore seal and open for
+ * `AndroidCredentialVault`, `HttpURLConnection` requests with binary bodies, and WebSocket
+ * sockets. It also opens the sign-in page that the runtime asks for in a Custom Tab
+ * (`openBrowser`) and passes `affine://authentication` callbacks back without logging them.
+ * Rust `AuthCoordinator` owns every sign-in and refresh; this class never reads a token.
+ */
+class CloudHostBridge private constructor(
+  private val handle: Long,
+  private val cipher: AuthTokenCipher,
+  private val openBrowser: (String) -> Unit,
+  private val onEvent: (type: String, json: String) -> Unit,
+) {
+  private val sockets = ConcurrentHashMap<Long, OrderedSocket>()
+  private val io: ExecutorService = Executors.newCachedThreadPool { runnable ->
+    Thread(runnable, "affine-cloud-io").apply { isDaemon = true }
+  }
+  private val loop = Thread(::runLoop, "affine-cloud-host").apply { isDaemon = true }
+  private val ticker: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+    Thread(runnable, "affine-cloud-tick").apply { isDaemon = true }
+  }
+  private val tickLock = Any()
+  private var ticks: ScheduledFuture<*>? = null
+
+  fun restore(): Boolean = NativeBridge.nativeCloudRestore(handle, nowMs())
+
+  fun startOAuth(origin: String, provider: String): Boolean =
+    NativeBridge.nativeCloudStartOAuth(handle, origin, provider, nowMs())
+
+  /** `action`: 1 email, 2 password, 3 code, 4 send a code, 5 send a magic link, 6 cancel. */
+  fun signIn(origin: String, action: Int, text: String?): Boolean =
+    NativeBridge.nativeCloudSignIn(handle, origin, action, text, nowMs())
+
+  /** Pass an `affine://authentication` callback to Rust. Returns `false` for any other URL. */
+  fun handleOpenUrl(url: String): Boolean =
+    isAuthCallback(url) && NativeBridge.nativeCloudOpenUrl(handle, url, nowMs())
+
+  fun refresh(origin: String, userId: String): Boolean =
+    NativeBridge.nativeCloudRefresh(handle, origin, userId, nowMs())
+
+  /** `choice`: 0 none, 1 wait until synced, 2 save a local copy, 3 discard unsynced changes. */
+  fun signOut(origin: String, userId: String, pendingUnsynced: Long, choice: Int): Boolean =
+    NativeBridge.nativeCloudSignOut(handle, origin, userId, pendingUnsynced, choice, nowMs())
+
+  /** Finish a sign-out after the shell stored the local copy that `saveLocalCopy` asked for. */
+  fun completeLocalCopySignOut(origin: String, userId: String): Boolean =
+    NativeBridge.nativeCloudCompleteLocalCopySignOut(handle, origin, userId, nowMs())
+
+  fun connectWorkspace(origin: String, userId: String, workspaceId: String): Boolean =
+    NativeBridge.nativeCloudConnectWorkspace(handle, origin, userId, workspaceId, nowMs())
+
+  fun disconnectWorkspace(origin: String, userId: String, workspaceId: String): Boolean =
+    NativeBridge.nativeCloudDisconnectWorkspace(handle, origin, userId, workspaceId, nowMs())
+
+  /** Advance heartbeats, timeouts, and the reconnect backoff of the connected workspaces. */
+  fun tick(): Boolean = NativeBridge.nativeCloudTick(handle, nowMs())
+
+  /** Run [tick] once a second while `count` workspaces are connected, and stop at zero. */
+  private fun updateTicks(count: Int) {
+    synchronized(tickLock) {
+      if (count == 0) {
+        ticks?.cancel(false)
+        ticks = null
+      } else if (ticks == null) {
+        ticks = ticker.scheduleWithFixedDelay({ tick() }, 1, 1, TimeUnit.SECONDS)
+      }
+    }
+  }
+
+  /** Stop the runtime. The host thread frees it after the last call. */
+  fun close() {
+    updateTicks(0)
+    NativeBridge.nativeCloudClose(handle)
+  }
+
+  /** Wait until the host thread has freed the runtime. */
+  fun join() {
+    loop.join()
+  }
+
+  private fun runLoop() {
+    while (true) {
+      val call = NativeBridge.nativeCloudNextCall(handle)
+      if (call == 0L) break
+      try {
+        dispatch(call)
+      } finally {
+        NativeBridge.nativeCloudCallRelease(handle, call)
+      }
+    }
+    sockets.values.forEach(OrderedSocket::close)
+    sockets.clear()
+    updateTicks(0)
+    ticker.shutdown()
+    io.shutdown()
+    NativeBridge.nativeCloudDestroy(handle)
+  }
+
+  private fun text(call: Long, field: Int): String = NativeBridge.nativeCloudCallText(handle, call, field) ?: ""
+
+  private fun dispatch(call: Long) {
+    when (NativeBridge.nativeCloudCallKind(handle, call)) {
+      CALL_SEAL -> {
+        val (status, envelope) = cipher.seal(text(call, FIELD_ENDPOINT), NativeBridge.nativeCloudCallBody(handle, call) ?: ByteArray(0))
+        NativeBridge.nativeCloudComplete(handle, call, status.toLong(), null, envelope)
+      }
+      CALL_OPEN -> {
+        val (status, body) = when (val result = cipher.open(text(call, FIELD_ENDPOINT), text(call, FIELD_ENVELOPE))) {
+          is OpenResult.Plaintext -> AuthTokenCipher.KEYSTORE_OK to result.text.toByteArray(StandardCharsets.UTF_8)
+          OpenResult.Corrupt -> AuthTokenCipher.KEYSTORE_CORRUPT to ByteArray(0)
+          OpenResult.Unavailable -> AuthTokenCipher.KEYSTORE_UNAVAILABLE to ByteArray(0)
+        }
+        NativeBridge.nativeCloudComplete(handle, call, status.toLong(), null, body)
+      }
+      CALL_HTTP -> {
+        val method = text(call, FIELD_METHOD)
+        val url = text(call, FIELD_URL)
+        val headers = parseHeaders(text(call, FIELD_HEADERS))
+        val body = NativeBridge.nativeCloudCallBody(handle, call)
+        io.execute {
+          val (status, responseHeaders, response) = http(method, url, headers, body)
+          NativeBridge.nativeCloudComplete(handle, call, status, responseHeaders, response)
+        }
+      }
+      CALL_WS_OPEN -> {
+        val connection = NativeBridge.nativeCloudCallConnection(handle, call)
+        val url = runCatching { URI(text(call, FIELD_URL)) }.getOrNull()
+        if (url == null) {
+          socketEvent(connection, SOCKET_CLOSED, "invalid socket URL".toByteArray())
+          return
+        }
+        val socket = MiniWebSocket(url, parseHeaders(text(call, FIELD_HEADERS)), object : MiniWebSocket.Listener {
+          override fun onOpen() = socketEvent(connection, SOCKET_OPENED, null)
+          override fun onText(text: String) = socketEvent(connection, SOCKET_TEXT, text.toByteArray(StandardCharsets.UTF_8))
+          override fun onBinary(bytes: ByteArray) = socketEvent(connection, SOCKET_BINARY, bytes)
+          override fun onClosed(reason: String) {
+            sockets.remove(connection)?.shutdown()
+            socketEvent(connection, SOCKET_CLOSED, reason.toByteArray(StandardCharsets.UTF_8))
+          }
+        })
+        sockets[connection] = OrderedSocket(socket)
+        io.execute(socket::run)
+      }
+      CALL_WS_TEXT, CALL_WS_BINARY -> {
+        val connection = NativeBridge.nativeCloudCallConnection(handle, call)
+        val binary = NativeBridge.nativeCloudCallKind(handle, call) == CALL_WS_BINARY
+        val body = NativeBridge.nativeCloudCallBody(handle, call) ?: ByteArray(0)
+        val socket = sockets[connection] ?: return
+        if (binary) socket.sendBinary(body) else socket.sendText(String(body, StandardCharsets.UTF_8))
+      }
+      CALL_WS_CLOSE -> sockets.remove(NativeBridge.nativeCloudCallConnection(handle, call))?.close()
+      CALL_EVENT -> {
+        val json = String(NativeBridge.nativeCloudCallBody(handle, call) ?: ByteArray(0), StandardCharsets.UTF_8)
+        val type = NativeBridge.nativeExtractJsonStringField(json, "type") ?: return
+        if (type == "authorize") {
+          NativeBridge.nativeExtractJsonStringField(json, "url")?.let(openBrowser)
+        }
+        if (type == "syncPeers") {
+          updateTicks(peerCount(json))
+        }
+        onEvent(type, json)
+      }
+      else -> Unit
+    }
+  }
+
+  private fun socketEvent(connection: Long, kind: Int, data: ByteArray?) {
+    NativeBridge.nativeCloudSocketEvent(handle, connection, kind, data, nowMs())
+  }
+
+  companion object {
+    const val CALL_SEAL = 1
+    const val CALL_HTTP = 2
+    const val CALL_WS_OPEN = 3
+    const val CALL_WS_TEXT = 4
+    const val CALL_WS_BINARY = 5
+    const val CALL_WS_CLOSE = 6
+    const val CALL_EVENT = 7
+    const val CALL_OPEN = 8
+    const val FIELD_ENDPOINT = 0
+    const val FIELD_METHOD = 1
+    const val FIELD_URL = 2
+    const val FIELD_HEADERS = 3
+    const val FIELD_ENVELOPE = 4
+    const val SOCKET_OPENED = 1
+    const val SOCKET_TEXT = 2
+    const val SOCKET_BINARY = 3
+    const val SOCKET_CLOSED = 4
+
+    /** Start the runtime and its host thread. Returns `null` when Rust cannot start it. */
+    fun start(
+      filesDir: String,
+      installationId: String,
+      deviceName: String?,
+      cipher: AuthTokenCipher,
+      openBrowser: (String) -> Unit,
+      onEvent: (type: String, json: String) -> Unit,
+    ): CloudHostBridge? {
+      val handle = NativeBridge.nativeCloudCreate(filesDir, installationId, deviceName)
+      if (handle == 0L) return null
+      return CloudHostBridge(handle, cipher, openBrowser, onEvent).also { it.loop.start() }
+    }
+
+    fun nowMs(): Long = System.currentTimeMillis()
+
+    /** The `count` of a `syncPeers` event. */
+    fun peerCount(json: String): Int =
+      Regex("\"count\"\\s*:\\s*(\\d+)").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    /** Whether `url` is an `affine://authentication` callback. Uses `java.net.URI` only. */
+    fun isAuthCallback(url: String): Boolean = runCatching {
+      val uri = URI(url)
+      uri.scheme.equals("affine", ignoreCase = true) && uri.host.equals("authentication", ignoreCase = true)
+    }.getOrDefault(false)
+
+    fun parseHeaders(text: String): List<Pair<String, String>> = text.lines().mapNotNull { line ->
+      val colon = line.indexOf(':')
+      if (colon <= 0) null else line.substring(0, colon).trim() to line.substring(colon + 1).trim()
+    }
+
+    /** Send one request without redirects or cookies. A transport failure answers `-1`. */
+    fun http(
+      method: String,
+      url: String,
+      headers: List<Pair<String, String>>,
+      body: ByteArray?,
+    ): Triple<Long, String, ByteArray> = try {
+      val connection = URL(url).openConnection() as HttpURLConnection
+      try {
+        connection.instanceFollowRedirects = false
+        connection.useCaches = false
+        connection.connectTimeout = 30_000
+        connection.readTimeout = 60_000
+        connection.requestMethod = method
+        for ((name, value) in headers) connection.setRequestProperty(name, value)
+        if (body != null) {
+          connection.doOutput = true
+          connection.setFixedLengthStreamingMode(body.size)
+          connection.outputStream.use { it.write(body) }
+        }
+        val status = connection.responseCode
+        val stream = if (status >= 400) connection.errorStream else connection.inputStream
+        val response = stream?.use { it.readBytes() } ?: ByteArray(0)
+        val responseHeaders = connection.headerFields.entries
+          .filter { it.key != null }
+          .joinToString("") { (name, values) -> values.joinToString("") { "$name: $it\n" } }
+        Triple(status.toLong(), responseHeaders, response)
+      } finally {
+        connection.disconnect()
+      }
+    } catch (_: IOException) {
+      Triple(-1L, "", ByteArray(0))
+    }
   }
 }
