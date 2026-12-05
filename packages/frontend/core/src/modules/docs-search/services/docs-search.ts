@@ -28,6 +28,22 @@ const IndexedReferenceSchema = ReferenceParamsSchema.extend({
   docId: z.string().min(1),
 });
 
+const DatabaseAdditionalSchema = z.object({
+  databaseName: z.string().optional(),
+});
+
+function parseDatabaseName(additional: unknown) {
+  if (typeof additional !== 'string') {
+    return undefined;
+  }
+  try {
+    return DatabaseAdditionalSchema.safeParse(JSON.parse(additional)).data
+      ?.databaseName;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseIndexedReferences(value: unknown) {
   const payloads =
     typeof value === 'string'
@@ -355,9 +371,6 @@ export class DocsSearchService extends Service {
   }
 
   watchDatabasesTo(docId: string) {
-    const DatabaseAdditionalSchema = z.object({
-      databaseName: z.string().optional(),
-    });
     return this.indexer
       .search$(
         'block',
@@ -388,8 +401,13 @@ export class DocsSearchService extends Service {
         map(({ nodes }) => {
           return nodes
             .map(node => {
-              if (node.fields.docId === docId) {
-                // Ignore if it is a link to the current document.
+              const sourceDocId =
+                typeof node.fields.docId === 'string'
+                  ? node.fields.docId
+                  : node.fields.docId[0];
+
+              // Ignore if it is a link to the current document.
+              if (sourceDocId === docId) {
                 return null;
               }
 
@@ -399,10 +417,7 @@ export class DocsSearchService extends Service {
                   : node.fields.additional[0];
 
               return {
-                docId:
-                  typeof node.fields.docId === 'string'
-                    ? node.fields.docId
-                    : node.fields.docId[0],
+                docId: sourceDocId,
                 rowId:
                   typeof node.fields.blockId === 'string'
                     ? node.fields.blockId
@@ -411,8 +426,7 @@ export class DocsSearchService extends Service {
                   typeof node.fields.parentBlockId === 'string'
                     ? node.fields.parentBlockId
                     : node.fields.parentBlockId[0],
-                databaseName: DatabaseAdditionalSchema.safeParse(additional)
-                  .data?.databaseName as string | undefined,
+                databaseName: parseDatabaseName(additional),
               };
             })
             .filter((item): item is NonNullable<typeof item> => item !== null);
