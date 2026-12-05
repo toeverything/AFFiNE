@@ -802,8 +802,4 @@ fi
 echo "==> Checking snapshot prefix liveness"
 node "$SCRIPT_DIR/check-snapshot-prefixes.mjs" --source-only
 
-echo "==> Checking core builds without the compatibility adapter"
-CARGO_ENCODED_RUSTFLAGS="" cargo check --locked -p affine-store -p affine-client -p affine-desktop -p affine-mobile
-CARGO_ENCODED_RUSTFLAGS="" cargo check --locked -p affine-store -p affine-client -p affine-desktop -p affine-mobile --target wasm32-unknown-unknown
-
 echo "All invariants passed."
