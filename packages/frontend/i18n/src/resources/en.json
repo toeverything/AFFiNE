@@ -382,6 +382,7 @@
   "com.affine.auth.sign.add-selfhosted.title": "Self-hosted AFFiNE",
   "com.affine.auth.sign.add-selfhosted": "Connect to your AFFiNE server",
   "com.affine.auth.sign.add-selfhosted.baseurl": "AFFiNE Server URL",
+  "com.affine.auth.sign.add-selfhosted.saved-servers": "Choose a saved server",
   "com.affine.auth.sign.add-selfhosted.connect-button": "Connect",
   "com.affine.auth.sign.add-selfhosted.error": "Unable to connect to the server.",
   "com.affine.auth.sign.add-selfhosted.public-http": "This app only connects to servers on your local network over http. Use an https:// address, or the server's local IP address or .local name.",

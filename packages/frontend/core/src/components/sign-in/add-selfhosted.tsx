@@ -1,4 +1,4 @@
-import { Button, notify } from '@affine/component';
+import { Button, IconButton, notify } from '@affine/component';
 import {
   AuthContainer,
   AuthContent,
@@ -6,12 +6,14 @@ import {
   AuthHeader,
   AuthInput,
 } from '@affine/component/auth-components';
+import { Menu, MenuItem } from '@affine/component/ui/menu';
 import { useAsyncCallback } from '@affine/core/components/hooks/affine-async-hooks';
 import { ServersService } from '@affine/core/modules/cloud';
 import { isBlockedCleartextUrl } from '@affine/core/utils/local-network';
 import { UserFriendlyError } from '@affine/error';
 import { Trans, useI18n } from '@affine/i18n';
-import { useService } from '@toeverything/infra';
+import { ArrowDownSmallIcon } from '@blocksuite/icons/rc';
+import { useLiveData, useService } from '@toeverything/infra';
 import {
   type Dispatch,
   type SetStateAction,
@@ -39,6 +41,9 @@ export const AddSelfhostedStep = ({
 }) => {
   const t = useI18n();
   const serversService = useService(ServersService);
+  const savedServers = useLiveData(serversService.servers$).filter(
+    server => server.id !== 'affine-cloud'
+  );
   const [baseURL, setBaseURL] = useState(state.initialServerBaseUrl ?? '');
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<boolean>(false);
@@ -146,6 +151,30 @@ export const AddSelfhostedStep = ({
           disabled={isConnecting}
           errorHint={errorHint}
           onEnter={onConnect}
+          endFix={
+            savedServers.length > 0 && (
+              <Menu
+                contentOptions={{ align: 'end' }}
+                items={savedServers.map(server => (
+                  <MenuItem
+                    key={server.id}
+                    onSelect={() => onBaseURLChange(server.baseUrl)}
+                  >
+                    {server.baseUrl}
+                  </MenuItem>
+                ))}
+              >
+                <IconButton
+                  aria-label={t[
+                    'com.affine.auth.sign.add-selfhosted.saved-servers'
+                  ]()}
+                  disabled={isConnecting}
+                >
+                  <ArrowDownSmallIcon />
+                </IconButton>
+              </Menu>
+            )
+          }
         />
         <Button
           data-testid="connect-selfhosted-button"
