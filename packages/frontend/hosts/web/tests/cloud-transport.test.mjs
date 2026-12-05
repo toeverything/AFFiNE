@@ -6,6 +6,7 @@ import {
   createWebHttpTransport,
   createWebSocketDriver,
   GenerationConflict,
+  getVaultRevision,
 } from '../src/cloud-transport.js';
 import { createMemoryIdbFactory } from './memory-idb.mjs';
 
@@ -219,6 +220,53 @@ void test('a reused generation and epoch cannot authorize a stale snapshot after
   await first.compareAndSwap(1, { ...current, generation: 2 });
   await first.remove(scope, 2);
   assert.equal(await first.load(scope), null);
+});
+
+void test('vault changes require the loaded revision after the same instance sees a new login', async () => {
+  const options = { indexedDB: createMemoryIdbFactory(), origin };
+  const writer = createWebCredentialVault(options);
+  const reader = createWebCredentialVault(options);
+  for (const operation of ['save', 'remove']) {
+    const scope = { origin, userId: operation + '@example.com' };
+    const record = {
+      scope,
+      generation: 1,
+      sessionEpoch: 1,
+      session: {},
+      credential: { kind: 'cookie' },
+      pendingRefresh: null,
+      sessionExpired: false,
+    };
+    await writer.compareAndSwap(null, record);
+    const s1 = await reader.load(scope);
+    assert.equal(getVaultRevision(s1), 1);
+    assert.deepEqual(s1, record);
+    await writer.remove(scope, 1);
+    assert.equal(await reader.load(scope), null);
+    await writer.compareAndSwap(null, record);
+    const s2 = await reader.load(scope);
+    assert.equal(getVaultRevision(s2), 3);
+
+    const updated = { ...s2, generation: 2 };
+    const conflict = error =>
+      error instanceof GenerationConflict && error.current === 1;
+    for (const revision of [undefined, s1, getVaultRevision(s1)]) {
+      await assert.rejects(
+        reader.compareAndSwap(1, updated, revision),
+        conflict
+      );
+      await assert.rejects(reader.remove(scope, 1, revision), conflict);
+    }
+    assert.deepEqual(await writer.load(scope), record);
+    if (operation === 'save') {
+      s2.generation = 2;
+      await reader.compareAndSwap(1, s2);
+      assert.deepEqual(await writer.load(scope), updated);
+    } else {
+      await reader.remove(scope, 1, getVaultRevision(s2));
+      assert.equal(await writer.load(scope), null);
+    }
+  }
 });
 
 void test('an expired session can be replaced and a retired epoch cannot refresh it', async () => {

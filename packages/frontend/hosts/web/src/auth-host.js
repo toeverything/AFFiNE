@@ -1,8 +1,8 @@
 import {
   authRoute,
   createAuthIntentBridge,
-  intentTtlMs,
   readAuthNavigation,
+  storeAuthIntent,
 } from './auth-intent.js';
 import { runAuthTrampoline } from './auth-trampoline.js';
 
@@ -15,8 +15,11 @@ export function prepareWebAuth(win, shellPath) {
     void runAuthTrampoline(win, shellPath);
     return false;
   }
-  if (payload) win.history.replaceState(null, '', shellPath);
-  const intent = payload && { expiresAt: Date.now() + intentTtlMs, payload };
+  let intent = null;
+  if (payload) {
+    win.history.replaceState(null, '', shellPath);
+    intent = storeAuthIntent(win, payload);
+  }
   let cancelCaptcha;
   win.__AFFINE_WEB_AUTH__ = {
     ...createAuthIntentBridge(win, intent),

@@ -100,10 +100,10 @@ await test('Web auth and replication across Chromium tabs', async t => {
       return tab;
     };
     // External tabs can reject script-initiated close requests.
-    const openExternalCallback = async path => {
+    const openExternalCallback = async (path, setup = '') => {
       const tab = await openTab();
       await tab.send('Page.addScriptToEvaluateOnNewDocument', {
-        source: 'window.close = () => {};',
+        source: 'window.close = () => {}; ' + setup,
       });
       await tab.send('Page.navigate', { url: base + path });
       return tab;
@@ -112,7 +112,7 @@ await test('Web auth and replication across Chromium tabs', async t => {
     const b = await openTab();
 
     await t.test(
-      'sign-in, OAuth login, and auth callbacks preserve one-use intents and clean URLs',
+      'cold auth routes clean the URL and preserve one-use intents across reload',
       async () => {
         await verifyAuthAssets(base);
         await verifyColdAuthRoutes(a, base, waitForCondition);
@@ -216,6 +216,172 @@ await test('Web auth and replication across Chromium tabs', async t => {
           null
         );
         await a.evalJs('window.stopListening()');
+      }
+    );
+
+    await t.test(
+      'redirect-proxy handlers consume one workspace intent before or after the wait limit',
+      async () => {
+        const counts = [];
+        const redirectUri = '/workspace/demo/doc-1';
+        for (const outcome of [
+          'throw',
+          'slow',
+          'immediate',
+          'over-limit-success',
+          'over-limit-throw',
+        ]) {
+          const overLimit = outcome.startsWith('over-limit');
+          const throws = outcome.endsWith('throw');
+          await a.evalJs(`(async () => {
+            const { createAuthIntentBridge } = await import('/src/auth-intent.js');
+            const bridge = createAuthIntentBridge(window);
+            const hint = { kind: 'redirect-proxy' };
+            const cancel = await bridge.registerFlow(hint);
+            const gate = Promise.withResolvers();
+            const realNow = Date.now;
+            const realSetInterval = window.setInterval;
+            if (${overLimit}) {
+              let offset = 0;
+              let renewLease;
+              Date.now = () => realNow() + offset;
+              window.setInterval = (fn, ms, ...args) => {
+                if (ms === 30000) renewLease = fn;
+                return realSetInterval(fn, ms, ...args);
+              };
+              window.advanceCallbackClock = milliseconds => {
+                offset += milliseconds;
+                renewLease?.();
+              };
+            }
+            window.releaseCallback = gate.resolve;
+            window.callbackEntered = false;
+            window.workspaceIntents = [];
+            const stop = bridge.listen(
+              offer => offer.kind === hint.kind,
+              async payload => {
+                window.callbackEntered = payload.callbackId;
+                const outcome = ${JSON.stringify(outcome)};
+                if (outcome === 'slow') {
+                  await Promise.all([
+                    gate.promise,
+                    new Promise(resolve => setTimeout(resolve, 1100)),
+                  ]);
+                }
+                if (${overLimit} || ${throws}) await gate.promise;
+                if (${throws}) throw new Error('The callback failed');
+                window.workspaceIntents.push(payload.redirectUri);
+              }
+            );
+            window.stopListening = () => {
+              stop();
+              cancel();
+              Date.now = realNow;
+              window.setInterval = realSetInterval;
+            };
+          })()`);
+          try {
+            const sender = await openExternalCallback(
+              '/redirect-proxy?redirect_uri=' +
+                encodeURIComponent(redirectUri) +
+                '#remove',
+              `const timeout = window.setTimeout.bind(window);
+              const realNow = Date.now;
+              Date.now = () => realNow() + (window.callbackClockOffset ?? 0);
+              window.setTimeout = (fn, ms, ...args) => timeout(() => {
+                fn(...args);
+                if (ms === 750) window.offerTimedOut = true;
+              }, ms);`
+            );
+            const id = await waitForCondition(
+              a.evalJs,
+              'window.callbackEntered'
+            );
+            const receiptKey = JSON.stringify('affine:auth-receipt:' + id);
+            if (outcome !== 'immediate') {
+              await waitForCondition(
+                sender.evalJs,
+                'window.offerTimedOut === true'
+              );
+              assert.deepEqual(
+                await sender.evalJs(
+                  '[location.pathname, sessionStorage.getItem("affine:auth-intent")]'
+                ),
+                ['/redirect-proxy', null]
+              );
+              if (overLimit) {
+                await a.evalJs(
+                  'window.advanceCallbackClock(30000); window.advanceCallbackClock(30000)'
+                );
+                await sender.evalJs('window.callbackClockOffset = 60750');
+              } else {
+                await a.evalJs('window.releaseCallback()');
+              }
+            }
+            await waitForCondition(
+              sender.evalJs,
+              'location.pathname === "/" && !location.search && !location.hash && Boolean(window.__AFFINE_WEB_AUTH__)'
+            );
+            if (overLimit) {
+              const stored = await sender.evalJs(
+                'sessionStorage.getItem("affine:auth-intent")'
+              );
+              assert.equal(JSON.parse(stored).payload.callbackId, id);
+              assert.equal(
+                await sender.evalJs('window.__AFFINE_WEB_AUTH__.takeIntent()'),
+                null
+              );
+              await sender.send('Page.reload', {});
+              await waitForCondition(
+                sender.evalJs,
+                'Boolean(window.__AFFINE_WEB_AUTH__ && performance.getEntriesByType("navigation")[0]?.type === "reload")'
+              );
+              assert.equal(
+                await sender.evalJs('window.__AFFINE_WEB_AUTH__.takeIntent()'),
+                null
+              );
+              assert.equal(
+                await sender.evalJs(
+                  'sessionStorage.getItem("affine:auth-intent")'
+                ),
+                stored
+              );
+              await a.evalJs(
+                'window.advanceCallbackClock(1000); window.releaseCallback()'
+              );
+              await waitForCondition(
+                sender.evalJs,
+                throws
+                  ? `localStorage.getItem(${receiptKey}) === null`
+                  : `JSON.parse(localStorage.getItem(${receiptKey}))?.state === "done"`
+              );
+            }
+            const intents = await a.evalJs('window.workspaceIntents');
+            const local = await sender.evalJs(
+              'window.__AFFINE_WEB_AUTH__.takeIntent()'
+            );
+            assert.equal(Boolean(local), throws, outcome);
+            if (local) {
+              assert.equal(local.kind, 'redirect-proxy');
+              intents.push(local.redirectUri);
+            }
+            assert.equal(
+              await sender.evalJs('window.__AFFINE_WEB_AUTH__.takeIntent()'),
+              null
+            );
+            assert.equal(
+              await sender.evalJs(
+                'sessionStorage.getItem("affine:auth-intent")'
+              ),
+              null
+            );
+            assert.deepEqual(intents, [redirectUri], outcome);
+            counts.push(intents.length);
+          } finally {
+            await a.evalJs('window.releaseCallback(); window.stopListening()');
+          }
+        }
+        assert.deepEqual(counts, [1, 1, 1, 1, 1]);
       }
     );
 
@@ -420,16 +586,17 @@ await test('Web auth and replication across Chromium tabs', async t => {
         delete navigator.locks;
         window.vault = createWebCredentialVault();
         window.scope = { origin: location.origin, userId: 'alice@example.com' };
-        window.remove = expected => window.vault.remove(window.scope, expected)
+        window.remove = (expected, revision) => window.vault.remove(window.scope, expected, revision)
           .then(() => 'ok', error => [error.name, error.current]);
-        window.save = (expected, generation, epoch = 'epoch', fields = {}) => window.vault.compareAndSwap(expected, {
+        window.save = (expected, generation, epoch = 'epoch', fields = {}, revision) => window.vault.compareAndSwap(expected, {
           scope: window.scope, generation, sessionEpoch: epoch, session: {},
           credential: { kind: 'cookie' }, pendingRefresh: { attemptId: 'retry' }, sessionExpired: generation === 2,
           ...fields,
-        }).then(() => 'ok', error => [error.name, error.current]);
+        }, revision).then(() => 'ok', error => [error.name, error.current]);
       })()`;
         await Promise.all([a.evalJs(setup), b.evalJs(setup)]);
         assert.equal(await a.evalJs('window.save(null, 1)'), 'ok');
+        await b.evalJs('window.vault.load(window.scope)');
         const writes = await Promise.all([
           a.evalJs('window.save(1, 2)'),
           b.evalJs('window.save(1, 2)'),
@@ -528,6 +695,59 @@ await test('Web auth and replication across Chromium tabs', async t => {
           3,
         ]);
         assert.equal(await a.evalJs('window.save(3, 4, 2)'), 'ok');
+      }
+    );
+    await t.test(
+      'a vault revision belongs to the loaded snapshot after the same tab reads a new login',
+      async () => {
+        const conflict = ['GenerationConflict', 1];
+        for (const op of ['save', 'remove']) {
+          const userId = op + '@example.com';
+          for (const tab of [a, b]) {
+            await tab.evalJs(
+              `window.scope = { origin: location.origin, userId: ${JSON.stringify(userId)} }; true`
+            );
+          }
+          assert.equal(await a.evalJs('window.save(null, 1)'), 'ok');
+          assert.equal(
+            await b.evalJs(`(async () => {
+            const { getVaultRevision } = await import('/src/cloud-transport.js');
+            window.firstSnapshot = await window.vault.load(window.scope);
+            return getVaultRevision(window.firstSnapshot);
+          })()`),
+            1
+          );
+          assert.equal(await a.evalJs('window.remove(1)'), 'ok');
+          assert.equal(await a.evalJs('window.save(null, 1)'), 'ok');
+          assert.equal(
+            await b.evalJs(`(async () => {
+            const { getVaultRevision } = await import('/src/cloud-transport.js');
+            window.secondSnapshot = await window.vault.load(window.scope);
+            return getVaultRevision(window.secondSnapshot);
+          })()`),
+            3
+          );
+          for (const argument of ['', ', window.firstSnapshot']) {
+            assert.deepEqual(
+              await b.evalJs(`window.save(1, 2, 'epoch', {}${argument})`),
+              conflict
+            );
+            assert.deepEqual(
+              await b.evalJs(`window.remove(1${argument})`),
+              conflict
+            );
+          }
+          assert.equal(
+            await b.evalJs(
+              op === 'save'
+                ? "window.save(1, 2, 'epoch', {}, window.secondSnapshot)"
+                : 'window.remove(1, window.secondSnapshot)'
+            ),
+            'ok'
+          );
+          const current = await a.evalJs('window.vault.load(window.scope)');
+          assert.equal(current?.generation ?? null, op === 'save' ? 2 : null);
+        }
       }
     );
   } finally {

@@ -123,6 +123,12 @@ export class GenerationConflict extends Error {
 
 const records = 'records';
 const retiredEpochLimit = 32;
+const vaultRevision = Symbol('affine.vault.revision');
+const ambiguousRevision = Symbol('ambiguous revision');
+
+export function getVaultRevision(record) {
+  return record?.[vaultRevision];
+}
 
 /** Store only session metadata. The browser owns the HTTP-only cookies. */
 export function createWebCredentialVault({
@@ -166,9 +172,14 @@ export function createWebCredentialVault({
     });
   }
 
-  async function mutate(scope, expectedGeneration, next) {
+  async function mutate(scope, expectedGeneration, next, snapshot) {
     const key = keyFor(scope);
-    const expectedRevision = observedRevision.get(key);
+    const expectedRevision =
+      snapshot === undefined
+        ? observedRevision.get(key)
+        : typeof snapshot === 'number'
+          ? snapshot
+          : getVaultRevision(snapshot);
     const transaction = async () => {
       const db = await open();
       return new Promise((resolve, reject) => {
@@ -182,8 +193,7 @@ export function createWebCredentialVault({
             reject(conflict);
             return;
           }
-          if (next) observedRevision.set(key, revision);
-          else observedRevision.delete(key);
+          observedRevision.set(key, revision);
           resolve();
         };
         tx.onabort = () => reject(tx.error);
@@ -196,9 +206,7 @@ export function createWebCredentialVault({
           const oldEpoch = currentRecord?.sessionEpoch;
           const newEpoch = next?.sessionEpoch;
           const staleRevision =
-            expectedGeneration !== null &&
-            expectedRevision !== undefined &&
-            expectedRevision !== currentRevision;
+            expectedGeneration !== null && expectedRevision !== currentRevision;
           const staleEpoch =
             next &&
             currentRecord &&
@@ -250,11 +258,24 @@ export function createWebCredentialVault({
     async load(scope) {
       const key = keyFor(scope);
       const entry = await read(key);
-      if (entry?.record) observedRevision.set(key, entry.revision ?? 0);
-      else observedRevision.delete(key);
-      return entry?.record ?? null;
+      const revision = entry?.revision ?? 0;
+      const observed = observedRevision.get(key);
+      observedRevision.set(
+        key,
+        observed === undefined || observed === revision
+          ? revision
+          : ambiguousRevision
+      );
+      if (!entry?.record) return null;
+      return Object.defineProperty({ ...entry.record }, vaultRevision, {
+        value: revision,
+      });
     },
-    async compareAndSwap(expectedGeneration, record) {
+    async compareAndSwap(
+      expectedGeneration,
+      record,
+      expectedRevision = getVaultRevision(record)
+    ) {
       if (
         !Number.isSafeInteger(record.generation) ||
         record.generation < 0 ||
@@ -275,11 +296,12 @@ export function createWebCredentialVault({
           credential: { kind: 'cookie' },
           pendingRefresh,
           sessionExpired: Boolean(record.sessionExpired),
-        })
+        }),
+        expectedRevision
       );
     },
-    remove(scope, expectedGeneration) {
-      return mutate(scope, expectedGeneration, null);
+    remove(scope, expectedGeneration, expectedRevision) {
+      return mutate(scope, expectedGeneration, null, expectedRevision);
     },
   };
 }

@@ -46,9 +46,19 @@ export async function verifyColdAuthRoutes(
 ) {
   for (const [path, kind, fields] of [
     [
-      '/sign-in?redirect_uri=%2Fworkspace%2Fdemo%2Fdoc-1&email=alice%40example.com&token=discard#discard',
+      '/sign-in?redirect_uri=%2Fworkspace%2Fdemo%2Fdoc-1&email=alice%40example.com&client=affine&error=oauth_denied&token=discard#discard',
       'sign-in',
-      { redirectUri: '/workspace/demo/doc-1', email: 'alice@example.com' },
+      {
+        redirectUri: '/workspace/demo/doc-1',
+        email: 'alice@example.com',
+        client: 'affine',
+        error: 'oauth_denied',
+      },
+    ],
+    [
+      '/sign-in?token=discard#discard',
+      'sign-in',
+      { redirectUri: null, email: null, client: null, error: null },
     ],
     [
       '/oauth/login?provider=google&flow=redirect&client=web&redirect_uri=%2Fworkspace%2Fdemo%2Fdoc-1',
@@ -59,6 +69,11 @@ export async function verifyColdAuthRoutes(
         client: 'web',
         redirectUri: '/workspace/demo/doc-1',
       },
+    ],
+    [
+      '/redirect-proxy?redirect_uri=%2Fworkspace%2Fdemo%2Fdoc-1#discard',
+      'redirect-proxy',
+      { redirectUri: '/workspace/demo/doc-1' },
     ],
     [
       '/magic-link?email=alice%40example.com&token=one-use',
@@ -73,6 +88,13 @@ export async function verifyColdAuthRoutes(
       tab.evalJs,
       'Boolean(window.__AFFINE_WEB_AUTH__ && !location.search && !location.hash)'
     );
+    if (kind === 'sign-in' || kind === 'redirect-proxy') {
+      await tab.send('Page.reload', {});
+      await waitFor(
+        tab.evalJs,
+        'Boolean(window.__AFFINE_WEB_AUTH__ && performance.getEntriesByType("navigation")[0]?.type === "reload" && !location.search && !location.hash)'
+      );
+    }
     const result = await tab.evalJs(`({
       path: location.pathname,
       intent: window.__AFFINE_WEB_AUTH__.takeIntent(),

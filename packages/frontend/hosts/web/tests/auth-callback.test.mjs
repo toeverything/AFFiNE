@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import {
   createCallbackKeyPair,
@@ -10,16 +11,41 @@ import {
   createAuthIntentBridge,
   deliverCallback,
   intentKey,
+  intentTtlMs,
 } from '../src/auth-intent.js';
 import { runAuthTrampoline } from '../src/auth-trampoline.js';
 import { createMemoryStorage } from './memory-idb.mjs';
 
 const origin = 'https://example.com';
 
+const heldLocks = new Map();
+const locks = {
+  async request(key, options, callback) {
+    if (typeof options === 'function') {
+      callback = options;
+      options = {};
+    }
+    while (heldLocks.has(key)) {
+      if (options.ifAvailable) return callback(null);
+      await heldLocks.get(key).promise;
+    }
+    const release = Promise.withResolvers();
+    heldLocks.set(key, release);
+    try {
+      return await callback({ name: key });
+    } finally {
+      heldLocks.delete(key);
+      release.resolve();
+    }
+  },
+};
+
 function windowForCallback(path, options = {}) {
   const win = new EventTarget();
   const url = new URL(path, origin);
   win.crypto = globalThis.crypto;
+  win.navigator = { locks };
+  win.close = () => {};
   win.location = {
     origin,
     pathname: url.pathname,
@@ -34,13 +60,15 @@ function windowForCallback(path, options = {}) {
     },
   };
   win.setTimeout = (callback, ms) => {
-    assert.equal(ms, 750);
+    win.deadlineDelay = ms;
     win.deadline = callback;
     return 1;
   };
   win.clearTimeout = () => {
     win.deadline = null;
   };
+  win.setInterval = (...args) => setInterval(...args);
+  win.clearInterval = timer => clearInterval(timer);
   win.sessionStorage = createMemoryStorage();
   win.localStorage = createMemoryStorage();
   return Object.assign(win, options);
@@ -188,7 +216,7 @@ void test('an external callback leaves the trampoline after a receipt or unavail
   assert.equal(unknown.navigation, '/');
 });
 
-void test('the fallback shell drops a callback consumed by another tab when its receipt arrives too late', async () => {
+void test('a completed lease suppresses local recovery when the receipt is lost', async () => {
   const { Channel, seen, received } = createCallbackBus({ dropReceipt: true });
   const localStorage = createMemoryStorage();
   const sender = windowForCallback('/magic-link?token=one-use', {
@@ -215,10 +243,7 @@ void test('the fallback shell drops a callback consumed by another tab when its 
     sender.deadline();
     await completion;
     assert.equal(sender.navigation, '/');
-    assert.equal(
-      JSON.parse(sender.sessionStorage.getItem(intentKey)).payload.callbackId,
-      callback.callbackId
-    );
+    assert.equal(sender.sessionStorage.getItem(intentKey), null);
     assert.equal(createAuthIntentBridge(sender).takeIntent(), null);
   } finally {
     stop();
@@ -341,6 +366,7 @@ void test('a failed receiving callback leaves no receipt and remains available i
   try {
     const completion = runAuthTrampoline(sender, '/');
     const id = await attempted.promise;
+    await setImmediate();
     sender.deadline();
     await completion;
     assert.equal(
@@ -353,6 +379,111 @@ void test('a failed receiving callback leaves no receipt and remains available i
     stop();
     cancel();
   }
+});
+
+void test('callback handlers consume one intent when they throw, succeed, or outlast the wait', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_000 });
+  const counts = [];
+  for (const outcome of [
+    'throw',
+    'slow',
+    'immediate',
+    'over-limit-success',
+    'over-limit-throw',
+  ]) {
+    const overLimit = outcome.startsWith('over-limit');
+    const throws = outcome.endsWith('throw');
+    const { Channel, received } = createCallbackBus();
+    const localStorage = createMemoryStorage();
+    const options = { localStorage, BroadcastChannel: Channel };
+    const sender = windowForCallback(
+      '/redirect-proxy?redirect_uri=%2Fworkspace%2Fdemo%2Fdoc-1#remove',
+      options
+    );
+    const bridge = createAuthIntentBridge(windowForCallback('/', options));
+    const cancel = await bridge.registerFlow({ kind: 'redirect-proxy' });
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const consumed = [];
+    const stop = bridge.listen(
+      hint => hint.kind === 'redirect-proxy',
+      async payload => {
+        entered.resolve(payload);
+        if (outcome !== 'immediate') await release.promise;
+        if (throws) throw new Error('The callback failed');
+        consumed.push(payload.redirectUri);
+      }
+    );
+    try {
+      const completion = runAuthTrampoline(sender, '/');
+      const payload = await entered.promise;
+      const key = 'affine:auth-receipt:' + payload.callbackId;
+      const lease = JSON.parse(localStorage.getItem(key));
+      assert.deepEqual(Object.keys(lease).sort(), [
+        'expiresAt',
+        'owner',
+        'state',
+      ]);
+      assert.equal(lease.state, 'inflight');
+      const duplicate = createAuthIntentBridge(sender, {
+        payload,
+        expiresAt: Date.now() + intentTtlMs,
+      });
+      assert.equal(duplicate.takeIntent(), null);
+      let recovery;
+      if (outcome !== 'immediate') {
+        assert.equal(sender.deadlineDelay, 750);
+        t.mock.timers.tick(750);
+        sender.deadline();
+        await setImmediate();
+        assert.equal(sender.navigation, undefined);
+        assert.equal(sender.sessionStorage.getItem(intentKey), null);
+        if (overLimit) {
+          t.mock.timers.tick(intentTtlMs);
+          sender.deadline();
+          await completion;
+          assert.equal(sender.navigation, '/');
+          const stored = sender.sessionStorage.getItem(intentKey);
+          assert.equal(
+            JSON.parse(stored).payload.callbackId,
+            payload.callbackId
+          );
+          assert.ok(
+            JSON.parse(localStorage.getItem(key)).expiresAt > Date.now()
+          );
+          recovery = createAuthIntentBridge(sender);
+          assert.equal(recovery.takeIntent(), null);
+          assert.equal(sender.sessionStorage.getItem(intentKey), stored);
+          t.mock.timers.tick(250);
+        } else {
+          t.mock.timers.tick(350);
+        }
+        release.resolve();
+      }
+      if (throws) {
+        await setImmediate();
+        assert.equal(localStorage.getItem(key), null);
+        if (!overLimit) sender.deadline();
+      } else {
+        await received;
+      }
+      await completion;
+      recovery ??= createAuthIntentBridge(sender);
+      const local = recovery.takeIntent();
+      if (local) consumed.push(local.redirectUri);
+      assert.equal(Boolean(local), throws);
+      assert.equal(recovery.takeIntent(), null);
+      assert.equal(sender.sessionStorage.getItem(intentKey), null);
+      assert.equal(JSON.parse(localStorage.getItem(key)).state, 'done');
+      assert.deepEqual(consumed, ['/workspace/demo/doc-1'], outcome);
+      counts.push(consumed.length);
+    } finally {
+      release.resolve();
+      stop();
+      cancel();
+    }
+  }
+  assert.deepEqual(counts, [1, 1, 1, 1, 1]);
 });
 
 void test('absent, expired, ambiguous, and unavailable flow registrations use local recovery', async () => {

@@ -155,7 +155,7 @@ void test('a11y tree enforces inert + tabindex exclusivity and mountSandboxedEmb
   host.dispose();
 });
 
-void test('callback routes remove URL secrets before persisting a one-use shell intent', async () => {
+void test('callback routes remove URL secrets and preserve a one-use intent across reload', async () => {
   for (const [path, kind, field, value] of [
     ['/oauth/callback?code=one&state=two#private', 'oauth', 'code', 'one'],
     [
@@ -207,29 +207,50 @@ void test('callback routes remove URL secrets before persisting a one-use shell 
     ]);
     assert.equal(win.location.pathname, '/desktop/');
     assert.equal(prepareWebAuth(win, '/desktop/'), true);
-    assert.equal(sessionStorage.getItem(intentKey), null);
+    assert.ok(sessionStorage.getItem(intentKey));
+    const beforeReload = win.__AFFINE_WEB_AUTH__;
+    win.location.search = '';
+    assert.equal(prepareWebAuth(win, '/desktop/'), true);
     assert.equal(win.__AFFINE_WEB_AUTH__.takeIntent()[field], value);
+    assert.equal(sessionStorage.getItem(intentKey), null);
     assert.equal(win.__AFFINE_WEB_AUTH__.takeIntent(), null);
+    assert.equal(beforeReload.takeIntent(), null);
   }
 });
 
-void test('direct sign-in replaces the current history entry and signals once in either shell', () => {
+void test('direct sign-in cleans the URL and preserves its one-use fields across reload', () => {
   for (const shell of ['/', '/desktop/']) {
-    const win = {
-      location: { pathname: '/sign-in' },
-      history: {
-        replaceState(_state, _title, target) {
-          assert.equal(target, shell);
+    for (const search of [
+      '',
+      '?client=affine&redirect_uri=%2Fworkspace%2Fdemo%2Fdoc-1&error=oauth_denied&email=alice%40example.com',
+    ]) {
+      const win = {
+        location: {
+          pathname: '/sign-in',
+          search,
+          origin: 'https://example.com',
         },
-      },
-    };
-    assert.equal(prepareWebAuth(win, shell), true);
-    assert.deepEqual(win.__AFFINE_WEB_AUTH__.takeIntent(), {
-      kind: 'sign-in',
-      redirectUri: null,
-      email: null,
-    });
-    assert.equal(win.__AFFINE_WEB_AUTH__.takeIntent(), null);
+        sessionStorage: createMemoryStorage(),
+        history: {
+          replaceState(_state, _title, target) {
+            assert.equal(target, shell);
+            win.location.pathname = target;
+            win.location.search = '';
+          },
+        },
+      };
+      assert.equal(prepareWebAuth(win, shell), true);
+      assert.ok(win.sessionStorage.getItem(intentKey));
+      assert.equal(prepareWebAuth(win, shell), true);
+      assert.deepEqual(win.__AFFINE_WEB_AUTH__.takeIntent(), {
+        kind: 'sign-in',
+        redirectUri: search ? '/workspace/demo/doc-1' : null,
+        email: search ? 'alice@example.com' : null,
+        client: search ? 'affine' : null,
+        error: search ? 'oauth_denied' : null,
+      });
+      assert.equal(win.__AFFINE_WEB_AUTH__.takeIntent(), null);
+    }
   }
 });
 
