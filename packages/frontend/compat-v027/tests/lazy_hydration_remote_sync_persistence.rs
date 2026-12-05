@@ -116,9 +116,13 @@ async fn lazy_hydration_persists_broadcasts_for_open_and_later_opened_docs_and_i
             .await
             .unwrap()
             .unwrap();
+        let scope = affine_store::AccountScope {
+            origin: affine_store::CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "u-sync".into(),
+        };
         store
             .storage()
-            .set_peer_pushed_clock("affine-cloud", b.id.as_str(), doc_b_clock.timestamp)
+            .set_scoped_pushed_clock(&scope, b.id.as_str(), doc_b_clock.timestamp)
             .await
             .unwrap();
         store.checkpoint().await.unwrap();

@@ -22,6 +22,7 @@ This directory belongs to the client Cargo workspace rooted at `packages/fronten
 
 - Keep SQLite schema migrations frozen at the `0.27.5` five-step contract and share `<spaceId>.db` in place with legacy clients.
   Keep all five migration SQL strings byte-identical to `packages/frontend/native/schema/src/lib.rs`.
+  Isolate cloud watermarks, durable contiguous `LocalSeq` receipt ledgers, and encrypted revocation quarantine envelopes inside `peer_clocks` via canonical `AccountScope` peer keys (`acct:v1:...`, `receipt:v1:...`, `quarantine:v1:...`) without adding tables or columns.
 
 - Never scan a workspace directory for `*.db` files to discover local workspaces.
   Open only explicit allowlisted workspace identifiers.

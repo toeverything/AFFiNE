@@ -375,6 +375,12 @@ impl SqliteDocStorage {
         .bind(doc_id)
         .execute(&mut **tx)
         .await?;
+        sqlx::query(
+            "DELETE FROM peer_clocks WHERE doc_id = $1 AND inventory_kind = 'receipt_watermark'",
+        )
+        .bind(doc_id)
+        .execute(&mut **tx)
+        .await?;
         Ok(())
     }
 

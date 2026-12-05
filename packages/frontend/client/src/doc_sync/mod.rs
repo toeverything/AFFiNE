@@ -71,19 +71,15 @@ pub struct DocSyncEntry {
     out_of_order_acks: BTreeSet<u64>,
     /// Sequence number of the newest push queued for this document.
     pub last_push_seq: Option<u64>,
-    /// The highest sequence number this document has used, in this session or, after
-    /// [`DocSyncCoordinator::seed_doc_local_seq`], in an earlier one. Each document numbers
-    /// its pushes on its own, densely from `1`.
+    /// Highest sequence number assigned to this document across sessions.
     last_assigned_seq: u64,
     /// Every push of this document up to this sequence number is server-acknowledged.
     pub acked_push_seq: Option<u64>,
-    /// Pushes up to this sequence number left the queue without an acknowledgement.
+    /// End of the contiguous abandoned segment that still needs content proof.
     pub abandoned_push_seq: Option<u64>,
-    /// True once the server holds the whole in-memory state of this document. The next flush
-    /// advances `peer_clocks.pushed_clock` over the SQLite rows that this state contains.
+    /// Whole-document proof for the next SQLite flush.
     pub server_has_state: bool,
-    /// Sequence number of the cold-start reconciliation push that must be server-acknowledged
-    /// before `server_has_state` may be set.
+    /// Sequence number of a full reconciliation push that awaits its receipt.
     pub reconcile_barrier_seq: Option<u64>,
     /// Set when `DocTimestampsLoaded` reports a newer server timestamp while a load is already in
     /// flight, triggering a follow-up reload once the in-flight load finishes.
@@ -98,7 +94,9 @@ impl DocSyncEntry {
     /// Move the acknowledged prefix over every leading push whose receipt already arrived.
     fn advance_acked_prefix(&mut self) {
         while let Some(&first) = self.in_flight_pushes.front() {
-            if !self.out_of_order_acks.remove(&first) {
+            if first != self.acked_push_seq.unwrap_or(0).saturating_add(1)
+                || !self.out_of_order_acks.remove(&first)
+            {
                 break;
             }
             self.in_flight_pushes.pop_front();
@@ -108,11 +106,27 @@ impl DocSyncEntry {
 
     /// Drop the pushes in flight without an acknowledgement. They never prove a row.
     fn abandon_in_flight_pushes(&mut self) {
-        if !self.in_flight_pushes.is_empty() {
-            self.abandoned_push_seq = self.last_push_seq;
-            self.in_flight_pushes.clear();
-            self.out_of_order_acks.clear();
+        let mut floor = self
+            .acked_push_seq
+            .max(self.abandoned_push_seq)
+            .unwrap_or(0);
+        for seq in self.in_flight_pushes.drain(..) {
+            if seq == floor.saturating_add(1) {
+                self.abandoned_push_seq = Some(seq);
+                floor = seq;
+            }
         }
+        self.out_of_order_acks.clear();
+    }
+
+    fn confirm_abandoned_pushes(&mut self) {
+        self.acked_push_seq = self.acked_push_seq.max(self.abandoned_push_seq.take());
+        self.advance_acked_prefix();
+    }
+
+    fn needs_reconcile(&self) -> bool {
+        self.needs_reconcile_push
+            || (self.abandoned_push_seq.is_some() && self.reconcile_barrier_seq.is_none())
     }
 }
 
@@ -182,16 +196,14 @@ impl DocSyncCoordinator {
     pub fn needs_reconcile_push(&self, doc_id: &str) -> bool {
         self.entries
             .get(doc_id)
-            .is_some_and(|e| e.needs_reconcile_push)
+            .is_some_and(DocSyncEntry::needs_reconcile)
     }
 
-    /// True when the server acknowledged push `seq` of `doc_id` and every push of the document
-    /// before it.
+    /// True when the server has confirmed the push sequence through `seq`.
     pub fn is_push_acked(&self, doc_id: &str, seq: u64) -> bool {
-        self.entries.get(doc_id).is_some_and(|e| {
-            e.acked_push_seq.is_some_and(|acked| seq <= acked)
-                && e.abandoned_push_seq.is_none_or(|abandoned| seq > abandoned)
-        })
+        self.entry(doc_id)
+            .and_then(|entry| entry.acked_push_seq)
+            .is_some_and(|acked| seq <= acked)
     }
 
     /// True when push `seq` of `doc_id` left the queue without an acknowledgement.
@@ -199,6 +211,7 @@ impl DocSyncCoordinator {
         self.entries.get(doc_id).is_none_or(|e| {
             e.abandoned_push_seq
                 .is_some_and(|abandoned| seq <= abandoned)
+                && e.acked_push_seq.is_none_or(|acked| seq > acked)
         })
     }
 
@@ -224,50 +237,28 @@ impl DocSyncCoordinator {
             .count()
     }
 
-    /// Seed durable permanent-delete tombstones loaded from SQLite `peer_clocks`.
+    /// Seed pending SQLite delete tombstones.
     pub fn seed_persisted_delete_tombstones(&mut self, doc_ids: Vec<String>) {
         for id in doc_ids {
-            let entry = self.entry_mut(&id);
-            entry.phase = DocSyncPhase::PendingRemoteDelete {
-                in_flight: false,
-                acked: false,
-                tombstone_cleared: false,
-            };
-            entry.load_in_flight = false;
-            entry.needs_push = false;
-            entry.needs_reconcile_push = false;
-            entry.reconcile_barrier_seq = None;
-            entry.stale_reload_needed = false;
-            entry.abandon_in_flight_pushes();
-            entry.server_has_state = false;
+            self.mark_permanently_deleted(&id);
         }
     }
 
-    /// Seed already server-acknowledged local delete tombstones (`__deleted_doc__`) so stale
-    /// `op_id` replays or late writes remain blocked across reopen without re-sending deletes.
+    /// Seed acknowledged SQLite delete tombstones to block stale writes.
     pub fn seed_acked_local_delete_tombstones(&mut self, doc_ids: Vec<String>) {
         for id in doc_ids {
-            let entry = self.entry_mut(&id);
-            if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. }) {
-                continue;
+            if !self.is_permanently_deleted(&id) {
+                self.mark_permanently_deleted(&id);
+                self.entry_mut(&id).phase = DocSyncPhase::PendingRemoteDelete {
+                    in_flight: false,
+                    acked: true,
+                    tombstone_cleared: true,
+                };
             }
-            entry.phase = DocSyncPhase::PendingRemoteDelete {
-                in_flight: false,
-                acked: true,
-                tombstone_cleared: true,
-            };
-            entry.load_in_flight = false;
-            entry.needs_push = false;
-            entry.needs_reconcile_push = false;
-            entry.reconcile_barrier_seq = None;
-            entry.stale_reload_needed = false;
-            entry.abandon_in_flight_pushes();
-            entry.server_has_state = false;
         }
     }
 
-    /// Seed documents that SQLite holds with rows the server may lack
-    /// (`clocks.timestamp > pushed_clock`), for a load and a reconciliation push.
+    /// Schedule reconciliation for SQLite rows newer than the pushed clock.
     pub fn seed_unpushed_docs(&mut self, doc_ids: impl IntoIterator<Item = String>) {
         for id in doc_ids {
             let entry = self.entry_mut(&id);
@@ -292,16 +283,16 @@ impl DocSyncCoordinator {
             .saturating_add(1)
     }
 
-    /// Continue the numbering of `doc_id` after `last_seq`, the highest sequence number that
-    /// storage recorded for it before the session reopened.
+    /// Reserve the contiguous sequence segment from a closed session.
     pub fn seed_doc_local_seq(&mut self, doc_id: &str, last_seq: u64) {
         let entry = self.entry_mut(doc_id);
         entry.last_assigned_seq = entry.last_assigned_seq.max(last_seq);
+        if last_seq > entry.acked_push_seq.unwrap_or(0) {
+            entry.abandoned_push_seq = entry.abandoned_push_seq.max(Some(last_seq));
+        }
     }
 
-    /// Restore the push state of `doc_id` that storage kept across a reopen: the contiguous
-    /// acknowledged prefix, the pushes still without a receipt, and the receipts that arrived
-    /// out of order. New pushes continue after the highest sequence number of all of them.
+    /// Restore the prefix, pending pushes, and out-of-order receipts from SQLite.
     pub fn restore_doc_pushes(
         &mut self,
         doc_id: &str,
@@ -311,8 +302,6 @@ impl DocSyncCoordinator {
     ) {
         let entry = self.entry_mut(doc_id);
         let above_prefix = |seq: &u64| acked_seq.is_none_or(|acked| *seq > acked);
-        // A receipt that arrived above the gap stays recorded, and its push keeps its place in
-        // the queue, so the receipt of the gap moves the prefix over it.
         let early: BTreeSet<u64> = out_of_order_acked
             .iter()
             .copied()
@@ -331,12 +320,14 @@ impl DocSyncCoordinator {
         entry.acked_push_seq = entry.acked_push_seq.max(acked_seq);
         entry.out_of_order_acks = early;
         if let Some(&last) = pending.last() {
-            entry.needs_push = true;
-            entry.server_has_state = false;
             entry.last_push_seq = Some(last);
         }
         entry.in_flight_pushes = pending.into();
         entry.advance_acked_prefix();
+        if entry.in_flight_pushes.len() > entry.out_of_order_acks.len() {
+            entry.needs_push = true;
+            entry.server_has_state = false;
+        }
     }
 
     fn queue_push(&mut self, doc_id: &str) -> u64 {
@@ -359,9 +350,7 @@ impl DocSyncCoordinator {
         self.queue_push(doc_id)
     }
 
-    /// Begin remote loading for an absent local document if not already loading or confirmed
-    /// missing. Returns `true` when the entry is in `LoadingRemote` and ready to dispatch a
-    /// document load (i.e. `!load_in_flight`).
+    /// Return true when a document without a local baseline is ready to load.
     pub fn begin_remote_load(&mut self, doc_id: &str) -> Result<bool, ()> {
         let entry = self.entry_mut(doc_id);
         if entry.phase == DocSyncPhase::MissingOnServer {
@@ -436,9 +425,7 @@ impl DocSyncCoordinator {
         true
     }
 
-    /// Mark `doc_id` dirty for reconciliation after a remote broadcast update failed to apply:
-    /// clears `server_has_state` and reverts `Synced` back to `Idle` so a follow-up incremental
-    /// document load reconciles the missing state.
+    /// Invalidate the server proof after a failed broadcast apply.
     pub fn on_remote_apply_failed(&mut self, doc_id: &str) {
         let entry = self.entry_mut(doc_id);
         entry.server_has_state = false;
@@ -458,6 +445,7 @@ impl DocSyncCoordinator {
                 .remote_ts
                 .map_or(timestamp, |prev| prev.max(timestamp)),
         );
+        entry.needs_push |= entry.abandoned_push_seq.is_some();
         let prev_phase = std::mem::replace(&mut entry.phase, DocSyncPhase::Synced);
         match prev_phase {
             DocSyncPhase::LoadingRemote { staged_deltas } => staged_deltas,
@@ -469,8 +457,7 @@ impl DocSyncCoordinator {
         }
     }
 
-    /// Revert `Synced` back to `Idle` when a `LoadingRemote` request returned an empty `missing`
-    /// payload and therefore hydrated no local baseline.
+    /// Return to idle when a remote load did not provide the missing baseline.
     pub fn on_empty_remote_load(&mut self, doc_id: &str) {
         if let Some(entry) = self.entries.get_mut(doc_id)
             && entry.phase == DocSyncPhase::Synced
@@ -480,10 +467,7 @@ impl DocSyncCoordinator {
         }
     }
 
-    /// Handle a missing document response. When `exists_locally` is true and the document has
-    /// unpushed local changes, return `true` so the caller uploads the full local state with
-    /// `PushDocIntent::Create`. When the document has no unpushed local changes (deleted on
-    /// another device), mark it `MissingOnServer` without re-uploading.
+    /// Request a full create only when a missing document has local changes.
     pub fn on_doc_not_found(&mut self, doc_id: &str, exists_locally: bool) -> bool {
         let entry = self.entry_mut(doc_id);
         entry.load_in_flight = false;
@@ -497,16 +481,17 @@ impl DocSyncCoordinator {
             return false;
         }
         let has_local_unpushed =
-            entry.needs_push || entry.needs_reconcile_push || !entry.in_flight_pushes.is_empty();
+            entry.needs_push || entry.needs_reconcile() || !entry.in_flight_pushes.is_empty();
         if !has_local_unpushed {
             entry.phase = DocSyncPhase::MissingOnServer;
             return false;
         }
         entry.phase = DocSyncPhase::Synced;
-        let should_create = entry.needs_reconcile_push
+        let should_create = entry.needs_reconcile()
             || (!entry.remote_baseline_known && entry.in_flight_pushes.is_empty());
         entry.needs_reconcile_push = false;
         if should_create {
+            entry.needs_push = true;
             entry.remote_baseline_known = true;
         }
         should_create
@@ -514,40 +499,77 @@ impl DocSyncCoordinator {
 
     /// Apply the receipt of a specific push. Leave a gap pending until its receipt arrives.
     pub fn on_doc_update_pushed(&mut self, doc_id: &str, seq: u64, timestamp: i64) {
+        self.acknowledge_push_inner(doc_id, seq, Some(timestamp));
+    }
+
+    /// Apply a durable receipt with no server timestamp.
+    pub fn on_doc_receipt_acknowledged(&mut self, doc_id: &str, seq: u64) {
+        self.acknowledge_push_inner(doc_id, seq, None);
+    }
+
+    fn acknowledge_push_inner(&mut self, doc_id: &str, seq: u64, timestamp: Option<i64>) {
         let Some(entry) = self.entries.get_mut(doc_id) else {
             return;
         };
         if !entry.in_flight_pushes.contains(&seq) {
             return;
         }
-        entry.remote_ts = Some(
-            entry
-                .remote_ts
-                .map_or(timestamp, |prev| prev.max(timestamp)),
-        );
+        if let Some(timestamp) = timestamp {
+            entry.remote_ts = Some(
+                entry
+                    .remote_ts
+                    .map_or(timestamp, |prev| prev.max(timestamp)),
+            );
+        }
         entry.remote_baseline_known = true;
         entry.out_of_order_acks.insert(seq);
         entry.advance_acked_prefix();
+        Self::settle_acknowledged_pushes(entry);
+    }
+
+    /// Insert a late push whose SQLite row this session wrote.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn register_committed_push(&mut self, doc_id: &str, seq: u64) {
+        let entry = self.entry_mut(doc_id);
+        if seq
+            <= entry
+                .acked_push_seq
+                .max(entry.abandoned_push_seq)
+                .unwrap_or(0)
+        {
+            return;
+        }
+        let index = entry
+            .in_flight_pushes
+            .partition_point(|&pending| pending < seq);
+        if entry.in_flight_pushes.get(index) != Some(&seq) {
+            entry.in_flight_pushes.insert(index, seq);
+        }
+        entry.last_assigned_seq = entry.last_assigned_seq.max(seq);
+    }
+
+    fn settle_acknowledged_pushes(entry: &mut DocSyncEntry) {
         if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
             || entry.needs_reconcile_push
         {
             return;
         }
         if let Some(barrier) = entry.reconcile_barrier_seq {
-            if entry.acked_push_seq.is_none_or(|acked| acked < barrier) {
+            if entry.acked_push_seq.is_none_or(|acked| acked < barrier)
+                && !entry.out_of_order_acks.contains(&barrier)
+            {
                 return;
             }
             entry.reconcile_barrier_seq = None;
+            entry.confirm_abandoned_pushes();
         }
-        if entry.in_flight_pushes.is_empty() {
+        if entry.abandoned_push_seq.is_none() && entry.in_flight_pushes.is_empty() {
             entry.needs_push = false;
             entry.server_has_state = true;
         }
     }
 
-    /// Record a dispatched cold-start reconciliation diff or `Create` push of existing local
-    /// state. Clears `needs_reconcile_push` and holds `reconcile_barrier_seq` until this push is
-    /// acknowledged.
+    /// Wait for the receipt of a reconciliation diff or full document create.
     pub fn record_reconcile_push_dispatched(&mut self, doc_id: &str) {
         let seq = self.queue_push(doc_id);
         let entry = self.entry_mut(doc_id);
@@ -555,8 +577,7 @@ impl DocSyncCoordinator {
         entry.reconcile_barrier_seq = Some(seq);
     }
 
-    /// Clear `needs_reconcile_push` and `reconcile_barrier_seq` (for example when a server
-    /// returns an unusable empty state vector and reconciliation cannot be performed).
+    /// Clear a reconciliation attempt that gave no content proof.
     pub fn clear_reconcile_push(&mut self, doc_id: &str) {
         if let Some(entry) = self.entries.get_mut(doc_id) {
             entry.needs_reconcile_push = false;
@@ -564,12 +585,11 @@ impl DocSyncCoordinator {
         }
     }
 
-    /// Mark that a remote update or clean `DocLoaded` was applied while local has no unpushed
-    /// diff, so the server holds the in-memory state.
+    /// Record whole-document proof after a remote update to a clean document.
     pub fn mark_synced_with_remote_if_clean(&mut self, doc_id: &str) {
         let entry = self.entry_mut(doc_id);
         if !entry.needs_push
-            && !entry.needs_reconcile_push
+            && !entry.needs_reconcile()
             && entry.reconcile_barrier_seq.is_none()
             && entry.in_flight_pushes.is_empty()
             && !matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
@@ -578,8 +598,7 @@ impl DocSyncCoordinator {
         }
     }
 
-    /// Clear `needs_push`, `needs_reconcile_push`, and `reconcile_barrier_seq` when a
-    /// bidirectional `DocLoaded(state)` check confirms the server already contains all local edits.
+    /// A load with an empty local diff proves the abandoned writes reached the server.
     pub fn mark_push_clean_after_load(&mut self, doc_id: &str) {
         let entry = self.entry_mut(doc_id);
         if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. }) {
@@ -587,10 +606,8 @@ impl DocSyncCoordinator {
         }
         entry.needs_reconcile_push = false;
         entry.reconcile_barrier_seq = None;
-        if entry.in_flight_pushes.is_empty() {
-            entry.needs_push = false;
-            entry.server_has_state = true;
-        }
+        entry.confirm_abandoned_pushes();
+        Self::settle_acknowledged_pushes(entry);
     }
 
     /// True when `doc_id` has no local change that the server or the next flush still has to
@@ -598,7 +615,7 @@ impl DocSyncCoordinator {
     pub fn is_settled(&self, doc_id: &str) -> bool {
         self.entries.get(doc_id).is_none_or(|e| {
             !e.needs_push
-                && !e.needs_reconcile_push
+                && !e.needs_reconcile()
                 && e.reconcile_barrier_seq.is_none()
                 && e.in_flight_pushes.is_empty()
                 && !e.server_has_state
@@ -621,21 +638,19 @@ impl DocSyncCoordinator {
         entry.server_has_state = false;
     }
 
-    /// Clear in-flight load and push state for one document whose permission was revoked while
-    /// the workspace connection remains healthy for other documents.
+    /// Stop syncing a document whose permission was revoked.
     pub fn on_doc_permission_revoked(&mut self, doc_id: &str) {
         if let Some(entry) = self.entries.get_mut(doc_id) {
             entry.load_in_flight = false;
             entry.stale_reload_needed = false;
             entry.abandon_in_flight_pushes();
+            entry.server_has_state = false;
             entry.needs_push = false;
             entry.needs_reconcile_push = false;
             entry.reconcile_barrier_seq = None;
-            if matches!(entry.phase, DocSyncPhase::LoadingRemote { .. }) {
-                entry.phase = DocSyncPhase::Idle;
-            }
-            if let DocSyncPhase::PendingRemoteDelete { in_flight, .. } = &mut entry.phase {
-                *in_flight = false;
+            match &mut entry.phase {
+                DocSyncPhase::PendingRemoteDelete { in_flight, .. } => *in_flight = false,
+                _ => entry.phase = DocSyncPhase::Idle,
             }
         }
     }
@@ -732,7 +747,7 @@ impl DocSyncCoordinator {
         for (id, entry) in &mut self.entries {
             if entry.server_has_state
                 && !entry.needs_push
-                && !entry.needs_reconcile_push
+                && !entry.needs_reconcile()
                 && entry.reconcile_barrier_seq.is_none()
                 && entry.in_flight_pushes.is_empty()
                 && !matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
@@ -755,7 +770,7 @@ impl DocSyncCoordinator {
         }
     }
 
-    /// Reset transient in-flight flags when the transport disconnects or pauses.
+    /// Reset load flags on disconnect. The peer retains pushes for replay.
     pub fn on_disconnected(&mut self) {
         self.invalidation.in_flight = false;
         self.invalidation.scheduled_at_ms = None;
@@ -839,6 +854,45 @@ mod receipt_tests {
         reopened.seed_doc_local_seq("a", 1);
         assert_eq!(reopened.mark_local_write("a"), 3);
         assert_eq!(reopened.mark_local_write("b"), 1);
+    }
+
+    #[test]
+    fn abandoned_writes_need_a_reconciliation_receipt_or_a_clean_load() {
+        for revoked in [false, true] {
+            for clean_load in [false, true] {
+                let mut coordinator = DocSyncCoordinator::new();
+                coordinator.restore_doc_pushes("doc", Some(1), &[], &[]);
+                if revoked {
+                    assert_eq!(coordinator.mark_local_write("doc"), 2);
+                    coordinator.on_doc_permission_revoked("doc");
+                    assert!(!coordinator.has_pending_push("doc"));
+                } else {
+                    coordinator.seed_doc_local_seq("doc", 2);
+                    coordinator.seed_unpushed_docs(["doc".into()]);
+                }
+                assert_eq!(coordinator.mark_local_write("doc"), 3);
+                coordinator.on_disconnected();
+                coordinator.on_doc_update_pushed("doc", 3, 300);
+                assert!(coordinator.is_push_acked("doc", 1));
+                assert!(coordinator.is_push_abandoned("doc", 2));
+                assert!(!coordinator.is_push_acked("doc", 3));
+                assert!(coordinator.needs_reconcile_push("doc"));
+
+                coordinator.on_doc_loaded("doc", 300);
+                if clean_load {
+                    coordinator.mark_push_clean_after_load("doc");
+                } else {
+                    coordinator.record_reconcile_push_dispatched("doc");
+                    assert!(!coordinator.is_push_acked("doc", 3));
+                    coordinator.on_doc_update_pushed("doc", 4, 400);
+                    assert!(coordinator.is_push_acked("doc", 4));
+                }
+                assert_eq!(coordinator.entry("doc").unwrap().abandoned_push_seq, None);
+                assert!(coordinator.is_push_acked("doc", 2));
+                assert!(coordinator.is_push_acked("doc", 3));
+                assert!(!coordinator.has_pending_push("doc"));
+            }
+        }
     }
 
     #[test]

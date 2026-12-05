@@ -9,6 +9,7 @@ use affine_client::{
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_store::{
+    AccountScope, CanonicalOrigin,
     share_ingest::{ShareIngestRequest, SharePayloadKind, ingest_share_item_into_sqlite},
     sqlite::{naive_utc_to_millis, resolve_workspace_db_path},
 };
@@ -128,10 +129,22 @@ fn broadcast(doc_id: &str, update: &[u8], timestamp: i64) -> String {
     )
 }
 
-async fn pushed_and_doc_clock(store: &SqliteWorkspaceStore, doc_id: &str) -> (i64, i64) {
+fn test_scope(user_id: &str) -> AccountScope {
+    AccountScope {
+        origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+        user_id: user_id.into(),
+    }
+}
+
+async fn pushed_and_doc_clock(
+    store: &SqliteWorkspaceStore,
+    user_id: &str,
+    doc_id: &str,
+) -> (i64, i64) {
+    let scope = test_scope(user_id);
     let pushed = store
         .storage()
-        .get_peer_pushed_clock(SERVER, doc_id)
+        .get_scoped_pushed_clock(&scope, doc_id)
         .await
         .unwrap()
         .map_or(0, |c| naive_utc_to_millis(c.timestamp));
@@ -145,7 +158,7 @@ async fn pushed_and_doc_clock(store: &SqliteWorkspaceStore, doc_id: &str) -> (i6
 }
 
 /// Write a page baseline of `DOC` that the server already holds.
-async fn seed_pushed_page(store: &SqliteWorkspaceStore) -> PageDocSession {
+async fn seed_pushed_page(store: &SqliteWorkspaceStore, user_id: &str) -> PageDocSession {
     let mut page = PageDocSession::new(DOC, 7).unwrap();
     let spec = BlockSpec::Page { title: "P".into() };
     page.add_block("root", spec, None, None, 1).unwrap();
@@ -154,9 +167,10 @@ async fn seed_pushed_page(store: &SqliteWorkspaceStore) -> PageDocSession {
         .push_update(DOC, page.encode_update_v1().unwrap(), 1_000)
         .await
         .unwrap();
+    let scope = test_scope(user_id);
     store
         .storage()
-        .set_peer_pushed_clock(SERVER, DOC, ts)
+        .set_scoped_pushed_clock(&scope, DOC, ts)
         .await
         .unwrap();
     page
@@ -291,7 +305,7 @@ async fn remote_update_on_a_pushed_unopened_doc_moves_pushed_clock_without_a_loa
     let store = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws")
         .await
         .unwrap();
-    let mut peer = seed_pushed_page(&store).await;
+    let mut peer = seed_pushed_page(&store, "u-1").await;
     let mut session = open_session(&store, 11).await;
     assert!(!session.has_pending_push(DOC));
     let mut host = MemoryHostBridge::new(HostKind::Native, "inst");
@@ -313,7 +327,7 @@ async fn remote_update_on_a_pushed_unopened_doc_moves_pushed_clock_without_a_loa
         .flush_session_mutations(&mut session, None, 2_100)
         .await
         .unwrap();
-    let (pushed, clock) = pushed_and_doc_clock(&store, DOC).await;
+    let (pushed, clock) = pushed_and_doc_clock(&store, "u-1", DOC).await;
     assert_eq!(pushed, clock);
 
     // A cold start has nothing to load or push for the page.
@@ -335,7 +349,7 @@ async fn sqlite_connect_requires_a_peer_and_exact_acks_advance_only_covered_rows
     let store = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws")
         .await
         .unwrap();
-    let mut editor = seed_pushed_page(&store).await;
+    let mut editor = seed_pushed_page(&store, "user").await;
     let mut other = store.load_doc_session(DOC, 99).await.unwrap().unwrap();
     let store = Arc::new(store);
     let mut session = store
@@ -411,7 +425,7 @@ async fn sqlite_connect_requires_a_peer_and_exact_acks_advance_only_covered_rows
                 .await
                 .unwrap();
         }
-        let (pushed, clock) = pushed_and_doc_clock(&store, DOC).await;
+        let (pushed, clock) = pushed_and_doc_clock(&store, "user", DOC).await;
         assert_eq!(pushed, clock, "edit {i}");
         assert_eq!(session.sync_status(), WorkspaceSyncStatus::Synced);
         acked_row_clock = clock;
@@ -442,7 +456,7 @@ async fn sqlite_connect_requires_a_peer_and_exact_acks_advance_only_covered_rows
         .flush_session_mutations(&mut session, None, 6_020)
         .await
         .unwrap();
-    let (pushed, clock) = pushed_and_doc_clock(&store, DOC).await;
+    let (pushed, clock) = pushed_and_doc_clock(&store, "user", DOC).await;
     assert_eq!(pushed, acked_row_clock);
     assert!(pushed < clock);
 
@@ -457,7 +471,7 @@ async fn sqlite_connect_requires_a_peer_and_exact_acks_advance_only_covered_rows
         .flush_session_mutations(&mut session, None, 7_100)
         .await
         .unwrap();
-    let (pushed, clock) = pushed_and_doc_clock(&store, DOC).await;
+    let (pushed, clock) = pushed_and_doc_clock(&store, "user", DOC).await;
     assert_eq!(pushed, clock);
     store.close().await;
     let _ = std::fs::remove_dir_all(&dir);

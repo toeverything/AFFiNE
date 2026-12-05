@@ -65,6 +65,13 @@ async fn open_store(dir: &std::path::Path, space_id: &str) -> SqliteWorkspaceSto
         .unwrap()
 }
 
+fn test_peer_key() -> String {
+    affine_store::sqlite::scoped_peer_key(&affine_store::AccountScope {
+        origin: affine_store::CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+        user_id: "u-sync-proto".into(),
+    })
+}
+
 async fn open_session(store: &SqliteWorkspaceStore, client_id: u64, t: i64) -> WorkspaceSession {
     let mut session = store
         .load_workspace_session(
@@ -1457,7 +1464,7 @@ async fn unpushed_subdocs_stay_on_disk_at_startup_and_push_in_bounded_batches_on
     assert_eq!(
         store
             .storage()
-            .list_unpushed_doc_clocks("affine-cloud")
+            .list_unpushed_doc_clocks(&test_peer_key())
             .await
             .unwrap(),
         Vec::<(String, i64)>::new()
@@ -1511,7 +1518,7 @@ async fn remotely_deleted_synced_subdoc_is_not_recreated_on_doc_not_found() {
         assert_eq!(
             store
                 .storage()
-                .list_unpushed_doc_clocks("affine-cloud")
+                .list_unpushed_doc_clocks(&test_peer_key())
                 .await
                 .unwrap(),
             Vec::<(String, i64)>::new(),
@@ -1583,7 +1590,7 @@ async fn join_loads_all_five_workspace_db_tables_and_invalidation_repairs_active
         for id in std::iter::once("ws-tables").chain(ids.iter().map(String::as_str)) {
             store
                 .storage()
-                .set_peer_pushed_clock("affine-cloud", id, ts)
+                .set_peer_pushed_clock(&test_peer_key(), id, ts)
                 .await
                 .unwrap();
         }
@@ -1754,7 +1761,7 @@ async fn server_only_doc_repeated_open_deduplicates_and_persists_offline() {
 }
 
 #[tokio::test]
-async fn pushed_clock_watermark_and_pre_reconcile_ack_preserve_newer_unpushed_writes() {
+async fn live_ack_before_reconciliation_preserves_an_unacked_write_across_restart() {
     let dir = temp_dir("pushed-clock-watermark");
     let store = open_store(&dir, "ws-wm").await;
     let mut session = open_session(&store, 851, 1_000).await;
@@ -1776,11 +1783,38 @@ async fn pushed_clock_watermark_and_pre_reconcile_ack_preserve_newer_unpushed_wr
     let (created, pending) = session
         .create_document("Watermark Doc", EditorDocMode::Page, None, 10_000)
         .unwrap();
+    let doc_id = created.id.as_str().to_string();
+    let (page, metadata): (Vec<_>, Vec<_>) = pending
+        .into_iter()
+        .partition(|update| update.doc_id == doc_id);
     store
-        .persist_pending_updates(&pending, None, 10_000)
+        .persist_pending_updates(&metadata, None, 10_000)
         .await
         .unwrap();
-    let doc_id = created.id.as_str().to_string();
+    let peer = test_peer_key();
+    store
+        .storage()
+        .apply_session_mutations_atomic(
+            &[],
+            &[],
+            &[],
+            &page,
+            &[affine_store::sqlite::UpdateStamp {
+                event_ms: Some(10_000),
+                held_by_peer: false,
+                local_seq: Some(affine_store::LocalSeq(1)),
+            }],
+            None,
+            Some(affine_store::sqlite::PeerProof {
+                peer: &peer,
+                held_rows: &[],
+                held_doc_ids: &[],
+                acked_seq_prefixes: &[],
+            }),
+            10_000,
+        )
+        .await
+        .unwrap();
     let _ = session.on_tick(&mut host, WS_URL, 10_020);
     pump(&mut session, &mut host, &mut answered, &mut t, &|f, id| {
         if f.contains("space:join-batch") {
@@ -1792,7 +1826,21 @@ async fn pushed_clock_watermark_and_pre_reconcile_ack_preserve_newer_unpushed_wr
     let push1_ack = last_ack_id(&sent_frames(&host), &["\"space:push-doc-update\"", &doc_id])
         .expect("push #1 must be in flight");
 
-    // While push #1 (t=10_000) is in flight, write update #2 at t=20_000.
+    // Confirm and persist the first write while it is the whole local state.
+    session
+        .on_ws_text(
+            &mut host,
+            WS_URL,
+            &format!(r#"43{push1_ack}[{{"data":{{"accepted":true,"timestamp":20001}}}}]"#),
+            10_050,
+        )
+        .unwrap();
+    store
+        .flush_session_mutations(&mut session, None, 10_100)
+        .await
+        .unwrap();
+
+    // Leave the second write unacknowledged on disk.
     let bytes = session.doc_update_v1(&doc_id).unwrap();
     let mut editor = PageDocSession::new(&doc_id, 852).unwrap();
     editor.apply_remote_update_v1(&bytes).unwrap();
@@ -1813,15 +1861,6 @@ async fn pushed_clock_watermark_and_pre_reconcile_ack_preserve_newer_unpushed_wr
             .unwrap()
     );
 
-    // Now ACK push #1 ONLY (t=10_000), then flush and restart.
-    session
-        .on_ws_text(
-            &mut host,
-            WS_URL,
-            &format!(r#"43{push1_ack}[{{"data":{{"accepted":true,"timestamp":20001}}}}]"#),
-            20_050,
-        )
-        .unwrap();
     store
         .flush_session_mutations(&mut session, None, 20_100)
         .await
@@ -1838,34 +1877,129 @@ async fn pushed_clock_watermark_and_pre_reconcile_ack_preserve_newer_unpushed_wr
     );
     assert!(reopened.doc_sync().needs_reconcile_push(&doc_id));
 
+    let scope = affine_store::AccountScope {
+        origin: affine_store::CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+        user_id: "u-sync-proto".into(),
+    };
+    let watermark = || async {
+        store
+            .storage()
+            .get_contiguous_seq_watermark(&scope, &doc_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let pushed_clock = || async {
+        store
+            .storage()
+            .get_scoped_pushed_clock(&scope, &doc_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .timestamp
+            .and_utc()
+            .timestamp_millis()
+    };
+    assert_eq!(watermark().await.contiguous_acked_seq, Some(1));
+    assert_eq!(
+        reopened
+            .doc_sync()
+            .entry(&doc_id)
+            .unwrap()
+            .abandoned_push_seq,
+        Some(2)
+    );
+
     let mut host2 = MemoryHostBridge::new(HostKind::Native, "inst-wm2");
     assert!(join_and_flush(&store, &mut reopened, &mut host2, 30_100).await);
-    let mut t2 = 30_200;
+    store
+        .open_or_hydrate_document(&mut reopened, &doc_id, 30_310)
+        .await
+        .unwrap();
+
+    let mut t2 = 30_320;
     let mut answered2 = BTreeSet::new();
     pump(
         &mut reopened,
         &mut host2,
         &mut answered2,
         &mut t2,
-        &|f, id| {
-            if f.contains("space:join-batch") {
-                Some(join_ok(id))
-            } else if f.contains("\"space:load-doc\"") {
-                Some(not_found_reply(id))
-            } else if f.contains("space:push-doc-update") {
-                Some(format!(
-                    r#"43{id}[{{"data":{{"accepted":true,"timestamp":30500}}}}]"#
-                ))
-            } else {
-                None
-            }
-        },
+        &|frame, id| frame.contains("space:join-batch").then(|| join_ok(id)),
     );
+
+    // Send and confirm an independent edit before answering the load request.
+    let mut server = PageDocSession::new(&doc_id, 854).unwrap();
+    server.apply_remote_update_v1(&bytes).unwrap();
+    let sv_before_live = server.encode_state_vector_v1().unwrap();
+    server
+        .add_block("p-t30", para("Live edit"), Some("note-1"), None, 30_400)
+        .unwrap();
+    let diff3 = server.encode_diff_v1(&sv_before_live).unwrap();
     assert!(
-        count_naming(&sent_frames(&host2), "space:push-doc-update", &doc_id) >= 1,
-        "restarted session must reconcile and push the t=20_000 update"
+        reopened
+            .merge_local_doc_update(&doc_id, &diff3, 30_400)
+            .unwrap()
     );
-    assert!(reopened.pending_push_doc_ids().is_empty());
+    reopened.on_tick(&mut host2, WS_URL, 30_410).unwrap();
+    let frames = sent_frames(&host2);
+    let load = last_ack_id(&frames, &["\"space:load-doc\"", &doc_id]).unwrap();
+    let push3 = last_ack_id(&frames, &["\"space:push-doc-update\"", &doc_id]).unwrap();
+    reopened
+        .on_ws_text(&mut host2, WS_URL, &ack_push(push3, 30_420), 30_420)
+        .unwrap();
+    store
+        .flush_session_mutations(&mut reopened, None, 30_430)
+        .await
+        .unwrap();
+    assert!(
+        server
+            .read_page_snapshot()
+            .unwrap()
+            .block("p-t20")
+            .is_none()
+    );
+    assert_eq!(pushed_clock().await, 10_000);
+    let pending = watermark().await;
+    assert_eq!(pending.contiguous_acked_seq, Some(1));
+    assert!(pending.pending_commits.contains_key(&2));
+    assert!(!reopened.doc_sync().is_push_acked(&doc_id, 3));
+
+    // The full diff from the load includes the write the server never received.
+    let remote_sv = server.encode_state_vector_v1().unwrap();
+    reopened
+        .on_ws_text(
+            &mut host2,
+            WS_URL,
+            &loaded_reply(load, &[0, 0], &remote_sv, 30_440),
+            30_440,
+        )
+        .unwrap();
+    let frames = sent_frames(&host2);
+    let push4 = last_ack_id(&frames, &["\"space:push-doc-update\"", &doc_id]).unwrap();
+    assert_ne!(push4, push3);
+    let pushes = pushed_updates_for(&frames, &doc_id);
+    assert_eq!(pushes.len(), 2);
+    server.apply_remote_update_v1(&pushes[1]).unwrap();
+    assert!(
+        server
+            .read_page_snapshot()
+            .unwrap()
+            .block("p-t20")
+            .is_some()
+    );
+
+    reopened
+        .on_ws_text(&mut host2, WS_URL, &ack_push(push4, 30_500), 30_500)
+        .unwrap();
+    store
+        .flush_session_mutations(&mut reopened, None, 30_510)
+        .await
+        .unwrap();
+    let settled = watermark().await;
+    assert_eq!(settled.contiguous_acked_seq, Some(4));
+    assert!(settled.pending_commits.is_empty());
+    assert_eq!(pushed_clock().await, 30_400);
+    assert!(!reopened.has_pending_push(&doc_id));
     store.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2158,7 +2292,7 @@ async fn pushed_clock_never_masks_shared_sqlite_edit_across_reconcile_and_live_e
         let pushed_ms = clock_ms(
             store
                 .storage()
-                .get_peer_pushed_clock("affine-cloud", &doc_id)
+                .get_peer_pushed_clock(&test_peer_key(), &doc_id)
                 .await
                 .unwrap(),
         );

@@ -3,6 +3,9 @@
 //! Opens `<base_dir>/<spaceId>.db` in place using `affine_store::sqlite::SqliteDocStorage`
 //! (5-step frozen `0.27.5` schema, WAL mode, `synchronous = FULL`, `foreign_keys = ON`).
 
+mod quarantine;
+
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[cfg(feature = "cloud-sync")]
@@ -10,9 +13,11 @@ use crate::host::HostBridge;
 #[cfg(feature = "cloud-sync")]
 use affine_store::PeerSyncEvent;
 use affine_store::{
+    AccountScope, LocalSeq,
     sqlite::{
-        BlobRecord, CheckedAdvance, PeerProof, PendingBlobUpload, SetBlob, SqliteDocStorage,
-        UpdateStamp, millis_to_naive_utc, naive_utc_to_millis, resolve_workspace_db_path,
+        BlobRecord, CheckedAdvance, CommittedRow, PeerProof, PendingBlobUpload, SetBlob,
+        SqliteDocStorage, UpdateStamp, millis_to_naive_utc, naive_utc_to_millis,
+        resolve_account_scope, resolve_peer_key, resolve_workspace_db_path,
     },
     workspace_db::{
         PendingDocUpdate, UserdataTableName, WORKSPACE_DB_TABLE_NAMES, WorkspaceDb,
@@ -62,9 +67,7 @@ impl SqliteWorkspaceStore {
         })
     }
 
-    /// Open an existing `.db` / `.affine` SQLite workspace file in read-only mode
-    /// (`read_only(true)`, `immutable(false)`): zero migrations and zero compaction writeback
-    /// while preserving SHM/WAL visibility for concurrent writers.
+    /// Open an existing `.db` / `.affine` file in read-only mode without migrations or writeback.
     pub async fn open_existing_file(db_path: &Path) -> ClientResult<Self> {
         let storage = SqliteDocStorage::open_read_only(db_path.to_string_lossy().to_string());
         let space_id = storage.get_space_id().await?.ok_or_else(|| {
@@ -103,11 +106,21 @@ impl SqliteWorkspaceStore {
         &self.storage
     }
 
-    /// Load or initialize a [`WorkspaceSession`] from the persisted root document, the `db$*`
-    /// metadata tables, and the favorite table of the user. Subdocs hydrate lazily on demand via [`Self::open_or_hydrate_document`].
-    /// When `server_id` is not empty, the session records the IDs and clocks of the documents
-    /// whose local changes are not yet pushed to that server, and loads no subdoc for them:
-    /// [`Self::flush_session_mutations`] loads them in small batches once connected.
+    pub(super) fn session_account_scope(session: &WorkspaceSession) -> Option<AccountScope> {
+        resolve_account_scope(
+            session.auth().server_id(),
+            session.auth().base_url(),
+            &session.user_id,
+        )
+    }
+
+    fn resolve_session_peer(session: &WorkspaceSession, explicit_peer: Option<&str>) -> String {
+        let scope = Self::session_account_scope(session);
+        resolve_peer_key(scope.as_ref(), explicit_peer, session.auth().server_id())
+    }
+
+    /// Load or initialize a [`WorkspaceSession`] from persisted root, `db$*`, and user favorite
+    /// documents. Subdocs hydrate lazily via [`Self::open_or_hydrate_document`].
     pub async fn load_workspace_session(
         &self,
         user_id: &str,
@@ -117,6 +130,8 @@ impl SqliteWorkspaceStore {
         base_url: &str,
         now_ms: i64,
     ) -> ClientResult<WorkspaceSession> {
+        let account_scope = resolve_account_scope(server_id, base_url, user_id);
+        let peer_key = resolve_peer_key(account_scope.as_ref(), None, server_id);
         let root_opt = self.storage.get_doc(&self.space_id).await?;
         let db = if let Some(root_rec) = root_opt {
             let mut loaded_tables: Vec<(WorkspaceDbTableName, Vec<u8>)> = Vec::new();
@@ -157,9 +172,11 @@ impl SqliteWorkspaceStore {
                     .storage
                     .push_updates_batch(&init_updates, None, now_ms)
                     .await?;
-                if let Some((_, ts)) = committed.iter().find(|(id, _)| id == &self.space_id) {
+                if !peer_key.trim().is_empty()
+                    && let Some((_, ts)) = committed.iter().find(|(id, _)| id == &self.space_id)
+                {
                     self.storage
-                        .set_peer_pushed_clock(server_id, &self.space_id, *ts)
+                        .set_peer_pushed_clock(&peer_key, &self.space_id, *ts)
                         .await?;
                 }
             }
@@ -196,12 +213,63 @@ impl SqliteWorkspaceStore {
             .filter(|doc_id| !deleted_set.contains(doc_id.as_str()))
             .collect();
         if !self.storage.is_read_only() {
+            if let Some(scope) = &account_scope {
+                let watermarks = self.storage.list_contiguous_seq_watermarks(scope).await?;
+                for (doc_id, wm) in watermarks {
+                    if deleted_set.contains(doc_id.as_str()) {
+                        continue;
+                    }
+                    let highest_seq = wm
+                        .pending_commits
+                        .keys()
+                        .next_back()
+                        .copied()
+                        .max(wm.contiguous_acked_seq)
+                        .unwrap_or(0);
+                    if wm.out_of_order_acked_seqs.is_empty() {
+                        // Without out-of-order receipts above a gap, pre-restart unacked writes
+                        // are reconciled via `seed_unpushed_docs` on the new connection rather
+                        // than treated as still in-flight on a closed socket. Keep `acked_seq`
+                        // and advance `last_assigned_seq` monotonically past `highest_seq`.
+                        session.restore_doc_pushes(&doc_id, wm.contiguous_acked_seq, &[], &[]);
+                        if highest_seq > 0 {
+                            session.seed_doc_local_seq(&doc_id, highest_seq);
+                        }
+                    } else {
+                        let pending_unacked: Vec<u64> = wm
+                            .pending_commits
+                            .keys()
+                            .copied()
+                            .filter(|seq| !wm.out_of_order_acked_seqs.contains(seq))
+                            .collect();
+                        let out_of_order: Vec<u64> =
+                            wm.out_of_order_acked_seqs.iter().copied().collect();
+                        session.restore_doc_pushes(
+                            &doc_id,
+                            wm.contiguous_acked_seq,
+                            &pending_unacked,
+                            &out_of_order,
+                        );
+                    }
+                    for (seq, slot) in wm.pending_commits {
+                        session.clock_receipts.record(
+                            CommittedRow {
+                                doc_id: doc_id.clone(),
+                                prev_clock: slot.prev_clock_ms.map(millis_to_naive_utc),
+                                timestamp: millis_to_naive_utc(slot.timestamp_ms),
+                            },
+                            Some(seq),
+                            wm.out_of_order_acked_seqs.contains(&seq),
+                        );
+                    }
+                }
+            }
             let pending_remote_deletes =
                 self.storage.list_pending_remote_delete_tombstones().await?;
-            let unpushed: Vec<(String, i64)> = if server_id.trim().is_empty() {
+            let unpushed: Vec<(String, i64)> = if peer_key.trim().is_empty() {
                 Vec::new()
             } else {
-                self.storage.list_unpushed_doc_clocks(server_id).await?
+                self.storage.list_unpushed_doc_clocks(&peer_key).await?
             }
             .into_iter()
             .filter(|(doc_id, _)| {
@@ -217,12 +285,7 @@ impl SqliteWorkspaceStore {
         Ok(session)
     }
 
-    /// Lazily open `doc_id` from local SQLite WAL (`updates` + `snapshots`): returns immediately
-    /// if already hydrated in `session`, verifies that a complete root page baseline is present,
-    /// and registers it in `session`. When connected, initiates a deduplicated incremental or
-    /// full `space:load-doc`. Returns [`ClientError::DocNotFound`] if tombstoned, confirmed
-    /// absent on the server, or absent in a strictly read-only backup, and
-    /// [`ClientError::DocumentLoading`] while waiting for remote hydration.
+    /// Lazily open `doc_id` from local SQLite WAL, or request remote hydration when connected.
     pub async fn open_or_hydrate_document<'a>(
         &self,
         session: &'a mut WorkspaceSession,
@@ -270,14 +333,14 @@ impl SqliteWorkspaceStore {
                 {
                     // Another session can write this document after this session started: push those
                     // rows through reconciliation instead of counting them as already pushed.
-                    let server_id = session.auth().server_id().to_string();
+                    let peer_key = Self::resolve_session_peer(session, None);
                     if let Some(clock_ms) = clock_ms
-                        && !server_id.trim().is_empty()
+                        && !peer_key.trim().is_empty()
                         && !self.storage.is_read_only()
                         && !session.doc_sync().needs_reconcile_push(doc_id)
                         && self
                             .storage
-                            .get_peer_pushed_clock(&server_id, doc_id)
+                            .get_peer_pushed_clock(&peer_key, doc_id)
                             .await?
                             .is_none_or(|pushed| naive_utc_to_millis(pushed.timestamp) < clock_ms)
                     {
@@ -302,28 +365,9 @@ impl SqliteWorkspaceStore {
         Err(ClientError::DocNotFound(doc_id.to_string()))
     }
 
-    /// Atomically flush all pending CRDT updates, permanent document deletions, durable
-    /// remote-delete tombstones, server-acknowledged tombstone removals, and `pushed_clock`
-    /// advances from `session` inside one `BEGIN IMMEDIATE` SQLite transaction.
-    /// `pushed_clock` moves along the rows that the server holds (remote content and
-    /// acknowledged local pushes) from row metadata alone. When a row of another writer stops
-    /// it, a document whose whole in-memory state the server holds gets a content check after
-    /// the commit, in a separate deferred transaction.
-    ///
-    /// Host contract: while the session is connected, or while it has unsettled sync work or
-    /// unpushed subdocs, the host must call this method periodically even when no new local edit
-    /// waits. Only this call pushes the documents that changed offline and were never opened, and
-    /// only this call releases the subdocs that the server acknowledged. A host that flushes only
-    /// after local edits leaves those documents unpushed. `on_sync_tick` runs this flush on
-    /// each sync timer tick.
-    ///
-    /// After the commit, unopened subdocs with no change left to push leave memory, and while
-    /// the session is connected the flush loads the next batch of unopened subdocs with unpushed
-    /// local changes and starts their reconciliation, so the periodic flush of a host drives them
-    /// to the server.
-    /// Cancellation-safe: if the returned future is dropped before commit or fails, an RAII guard
-    /// restores all drained queues in `session` so a subsequent retry commits without loss.
-    /// Returns the number of committed update rows.
+    /// Atomically flush pending CRDT updates, deletions, tombstones, and scoped `pushed_clock`
+    /// advances in one `BEGIN IMMEDIATE` SQLite transaction, then hydrate the next batch of
+    /// unopened unpushed subdocs when connected. Cancellation-safe via RAII rollback.
     pub async fn flush_session_mutations(
         &self,
         session: &mut WorkspaceSession,
@@ -337,10 +381,7 @@ impl SqliteWorkspaceStore {
         Ok(written)
     }
 
-    /// Run one periodic sync tick of a host: flush `session` with
-    /// [`Self::flush_session_mutations`], then advance its sync timers and send the frames that
-    /// the flush and the timers queued to `host`. Hosts call this on every sync timer tick and
-    /// give each returned event to the shell.
+    /// Run one periodic sync tick: flush SQLite mutations, then advance sync timers and frames.
     #[cfg(feature = "cloud-sync")]
     pub async fn on_sync_tick(
         &self,
@@ -405,9 +446,8 @@ impl SqliteWorkspaceStore {
         let acked_remote_deletes = session.drain_acked_remote_deletes_for_flush();
         let mut stamped_updates = session.drain_stamped_persist_updates();
         stamped_updates.extend(session.drain_unhydrated_deltas_for_docs(&existing_unhydrated));
-        let sync_peer = peer
-            .map(str::to_string)
-            .unwrap_or_else(|| session.auth().server_id().to_string());
+        let sync_peer = Self::resolve_session_peer(session, peer);
+        let create_peer = peer.map(|p| Self::resolve_session_peer(session, Some(p)));
         let has_peer = !sync_peer.trim().is_empty();
         let server_held_docs = if has_peer {
             session.doc_sync.drain_server_held_docs()
@@ -458,6 +498,13 @@ impl SqliteWorkspaceStore {
             .iter()
             .map(|entry| {
                 let stamp = entry.1;
+                #[cfg(feature = "cloud-sync")]
+                let local_seq = match stamp.proof {
+                    RowProof::Pushed(seq) => Some(LocalSeq(seq)),
+                    RowProof::Remote | RowProof::Unproven => None,
+                };
+                #[cfg(not(feature = "cloud-sync"))]
+                let local_seq = None;
                 UpdateStamp {
                     event_ms: stamp.event_ms,
                     held_by_peer: has_peer
@@ -467,13 +514,42 @@ impl SqliteWorkspaceStore {
                             RowProof::Pushed(seq) => doc_sync.is_push_acked(&entry.0.doc_id, seq),
                             RowProof::Unproven => false,
                         },
+                    local_seq,
                 }
             })
             .collect();
+        let acked_seq_prefixes: Vec<(String, LocalSeq)> = if has_peer {
+            let mut prefixes: BTreeMap<&str, u64> = BTreeMap::new();
+            let candidate_ids = held_rows
+                .iter()
+                .map(|r| r.doc_id.as_str())
+                .chain(rollback.server_held_docs.iter().map(String::as_str))
+                .chain(updates.iter().map(|u| u.doc_id.as_str()));
+            for doc_id in candidate_ids {
+                if let Some(acked) = rollback
+                    .session
+                    .doc_sync
+                    .entry(doc_id)
+                    .and_then(|e| e.acked_push_seq)
+                {
+                    prefixes
+                        .entry(doc_id)
+                        .and_modify(|prev| *prev = (*prev).max(acked))
+                        .or_insert(acked);
+                }
+            }
+            prefixes
+                .into_iter()
+                .map(|(doc_id, seq)| (doc_id.to_string(), LocalSeq(seq)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let proof = has_peer.then_some(PeerProof {
             peer: sync_peer.as_str(),
             held_rows: &held_rows,
             held_doc_ids: &rollback.server_held_docs,
+            acked_seq_prefixes: &acked_seq_prefixes,
         });
         let commit = self
             .storage
@@ -483,7 +559,7 @@ impl SqliteWorkspaceStore {
                 &rollback.acked_remote_deletes,
                 &updates,
                 &update_stamps,
-                peer,
+                create_peer.as_deref(),
                 proof,
                 now_ms,
             )
@@ -531,10 +607,7 @@ impl SqliteWorkspaceStore {
         Ok(commit.rows.iter().flatten().count())
     }
 
-    /// Move `pushed_clock` of documents that rows of another writer left behind, by checking
-    /// their rows against the in-memory state that the server holds. Runs after the flush
-    /// commit, without the write lock. A document whose check meets a concurrent write stays
-    /// server-held for the next flush.
+    /// Advance `pushed_clock` for documents blocked by another writer via a deferred content check.
     async fn check_held_states(
         &self,
         session: &mut WorkspaceSession,
@@ -546,9 +619,14 @@ impl SqliteWorkspaceStore {
             let Some(state) = session.local_doc_state_v1(&doc_id) else {
                 continue;
             };
+            let acked_prefix = session
+                .doc_sync
+                .entry(&doc_id)
+                .and_then(|entry| entry.acked_push_seq)
+                .map(LocalSeq);
             let outcome = self
                 .storage
-                .advance_pushed_clock_with_state(peer, &doc_id, &state)
+                .advance_pushed_clock_with_state_and_prefix(peer, &doc_id, &state, acked_prefix)
                 .await;
             match outcome {
                 Ok(CheckedAdvance::Advanced(clock)) => {
@@ -571,9 +649,7 @@ impl SqliteWorkspaceStore {
         Ok(())
     }
 
-    /// Load the next batch of unopened subdocs whose local changes the server has not
-    /// acknowledged, and start their reconciliation. Loads nothing while the session is offline,
-    /// and holds at most 16 such subdocs in memory.
+    /// Hydrate up to `UNPUSHED_SUBDOC_BATCH` unopened unpushed subdocs while connected.
     #[cfg(feature = "cloud-sync")]
     async fn hydrate_unpushed_subdocs(
         &self,
@@ -592,21 +668,21 @@ impl SqliteWorkspaceStore {
         Ok(())
     }
 
-    /// Atomically persist a batch of pending CRDT updates in one `BEGIN IMMEDIATE` WAL transaction.
+    /// Persist a batch of pending CRDT updates in one `BEGIN IMMEDIATE` WAL transaction.
     pub async fn persist_pending_updates(
         &self,
         updates: &[PendingDocUpdate],
         peer: Option<&str>,
         now_ms: i64,
     ) -> ClientResult<usize> {
-        let committed = self
+        Ok(self
             .storage
             .push_updates_batch(updates, peer, now_ms)
-            .await?;
-        Ok(committed.len())
+            .await?
+            .len())
     }
 
-    /// Persist a single incremental CRDT update for `doc_id` into `updates` + `clocks`.
+    /// Persist a single incremental CRDT update for `doc_id`.
     pub async fn persist_doc_update(
         &self,
         doc_id: &str,
@@ -617,8 +693,7 @@ impl SqliteWorkspaceStore {
         Ok(())
     }
 
-    /// Load a single document's CRDT state into a live [`PageDocSession`] (using `get_doc_readonly`
-    /// without compaction writeback when the store is read-only).
+    /// Load a single document's CRDT state into a live [`PageDocSession`].
     pub async fn load_doc_session(
         &self,
         doc_id: &str,
@@ -630,8 +705,6 @@ impl SqliteWorkspaceStore {
             .map(|(page, _)| page))
     }
 
-    /// Load `doc_id` like [`Self::load_doc_session`], with the `clocks.timestamp` (Unix ms) of
-    /// the loaded state.
     async fn load_doc_page(
         &self,
         doc_id: &str,
@@ -651,9 +724,7 @@ impl SqliteWorkspaceStore {
         Ok(Some((page, naive_utc_to_millis(rec.timestamp))))
     }
 
-    /// Persist an ingested blob into `blobs` and register an un-uploaded queue row in
-    /// `peer_blob_sync` (preserving any existing `uploaded_at` receipt when re-ingesting an
-    /// already-active identical content-addressed blob).
+    /// Persist an ingested blob and register an un-uploaded `peer_blob_sync` row.
     pub async fn persist_ingested_blob(
         &self,
         peer: &str,

@@ -363,7 +363,9 @@ impl SqliteDocStorage {
         sqlx::query(
             "UPDATE peer_clocks SET \
                remote_clock = CASE WHEN inventory_kind IS NULL THEN 0 ELSE remote_clock END, \
-               pulled_remote_clock = 0, pushed_clock = 0, cache_token = cache_token + 1",
+               pulled_remote_clock = 0, pushed_clock = 0, cache_token = cache_token + 1 \
+             WHERE inventory_kind IS NULL \
+                OR inventory_kind NOT IN ('receipt_watermark', 'revoked_quarantine', 'tombstone')",
         )
         .execute(&mut *tx)
         .await?;

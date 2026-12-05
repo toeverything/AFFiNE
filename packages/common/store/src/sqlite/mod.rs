@@ -3,6 +3,9 @@ pub mod doc;
 pub mod migrations;
 pub mod paths;
 pub mod pushed_clock;
+pub mod quarantine;
+pub mod receipts;
+pub mod scope;
 pub mod session_mutations;
 pub mod storage;
 pub mod sync;
@@ -18,6 +21,14 @@ pub use paths::{
     resolve_allowlisted_workspace_paths, resolve_workspace_db_path, sanitize_peer_name,
 };
 pub use pushed_clock::{CheckedAdvance, CommittedRow, PeerProof, SessionCommit, UpdateStamp};
+pub use quarantine::{
+    QuarantineCipher, QuarantineSummary, QuarantinedDocEntry, RestoreSummary, Sha256HmacCipher,
+};
+pub use receipts::{ContiguousSeqWatermark, PendingSeqSlot, ReceiptAdvanceOutcome};
+pub use scope::{
+    parse_scoped_peer_key, quarantine_peer_key, receipt_ledger_peer_key, resolve_account_scope,
+    resolve_peer_key, scoped_peer_key,
+};
 pub use storage::{SqliteDocStorage, SqliteImmediateWriteLock};
 
 /// Convert Unix epoch milliseconds to a UTC `NaiveDateTime`.

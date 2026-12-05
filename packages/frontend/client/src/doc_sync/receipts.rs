@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use affine_store::sqlite::CommittedRow;
+use affine_store::sqlite::{CommittedRow, naive_utc_to_millis};
 
 use super::DocSyncCoordinator;
 
@@ -49,6 +49,15 @@ impl ClockReceipts {
                 });
             self.len += 1;
         }
+    }
+
+    /// SQLite timestamp of the row that this session wrote for this push.
+    pub(crate) fn push_timestamp_ms(&self, doc_id: &str, seq: u64) -> Option<i64> {
+        self.docs
+            .get(doc_id)?
+            .iter()
+            .find(|receipt| receipt.push_seq == Some(seq))
+            .map(|receipt| naive_utc_to_millis(receipt.row.timestamp))
     }
 
     /// The held rows of each document with a row that became held since the last flush. A

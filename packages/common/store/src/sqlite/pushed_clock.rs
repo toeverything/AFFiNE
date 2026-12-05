@@ -9,8 +9,14 @@ use chrono::{DateTime, NaiveDateTime};
 use sqlx::Row;
 use y_octo::{Doc, DocOptions, StateVector, encode_state_vector_from_update_v1};
 
-use super::{SqliteDocStorage, doc::is_empty_update};
-use crate::error::{StoreError, StoreResult};
+use super::{
+    SqliteDocStorage, doc::is_empty_update, receipts::reconcile_watermark_with_pushed_on_tx,
+    scope::parse_scoped_peer_key,
+};
+use crate::{
+    AccountScope, LocalSeq,
+    error::{StoreError, StoreResult},
+};
 
 /// Event time and peer proof of one update row that a session flush writes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -20,6 +26,9 @@ pub struct UpdateStamp {
     /// True when the sync peer holds the row content: content that came from the peer, or a
     /// local push that the peer acknowledged.
     pub held_by_peer: bool,
+    /// Optional monotonic local commit sequence bound to this update row for durable
+    /// [`crate::CommitReceipt`] watermark tracking.
+    pub local_seq: Option<LocalSeq>,
 }
 
 /// Clock slot of one committed update row: the document clock was `prev_clock` before the
@@ -39,6 +48,8 @@ pub struct PeerProof<'a> {
     pub held_rows: &'a [CommittedRow],
     /// Documents whose whole in-memory state the peer holds.
     pub held_doc_ids: &'a [String],
+    /// Contiguous acknowledged `LocalSeq` prefixes per document from the sync coordinator.
+    pub acked_seq_prefixes: &'a [(String, LocalSeq)],
 }
 
 /// Result of a session flush.
@@ -82,7 +93,7 @@ fn is_busy(err: &sqlx::Error) -> bool {
         .is_some_and(|code| code & 0xFF == 5))
 }
 
-async fn read_pushed_clock(
+pub(super) async fn read_pushed_clock(
     conn: &mut sqlx::SqliteConnection,
     peer: &str,
     doc_id: &str,
@@ -98,7 +109,7 @@ async fn read_pushed_clock(
     Ok(pushed_or_none(clock))
 }
 
-const UPSERT_PUSHED_CLOCK: &str = "INSERT INTO peer_clocks (peer, doc_id, pushed_clock) \
+pub(super) const UPSERT_PUSHED_CLOCK: &str = "INSERT INTO peer_clocks (peer, doc_id, pushed_clock) \
      VALUES ($1, $2, $3) ON CONFLICT(peer, doc_id) DO UPDATE SET pushed_clock = excluded.pushed_clock";
 
 /// Advance `pushed_clock` of `peer` along `held` rows inside the write transaction of a flush.
@@ -107,18 +118,19 @@ const UPSERT_PUSHED_CLOCK: &str = "INSERT INTO peer_clocks (peer, doc_id, pushed
 /// row data.
 pub(super) async fn advance_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    peer: &str,
+    proof: PeerProof<'_>,
+    scope: Option<&AccountScope>,
     held: &[&CommittedRow],
-    held_doc_ids: &[String],
     deleted: &HashSet<&str>,
 ) -> StoreResult<(BTreeMap<String, Option<NaiveDateTime>>, Vec<String>)> {
     let mut by_doc: BTreeMap<&str, Vec<&CommittedRow>> = BTreeMap::new();
     for row in held {
         by_doc.entry(row.doc_id.as_str()).or_default().push(row);
     }
-    for doc_id in held_doc_ids {
+    for doc_id in proof.held_doc_ids {
         by_doc.entry(doc_id.as_str()).or_default();
     }
+    let peer = proof.peer;
     let mut pushed_clocks = BTreeMap::new();
     let mut behind = Vec::new();
     for (doc_id, mut rows) in by_doc {
@@ -144,6 +156,17 @@ pub(super) async fn advance_on_tx(
                 .bind(clock)
                 .execute(&mut **tx)
                 .await?;
+            if let Some(scope) = scope {
+                let acked_prefix = proof
+                    .acked_seq_prefixes
+                    .iter()
+                    .filter_map(|(id, seq)| (id == doc_id).then_some(*seq))
+                    .max_by_key(|seq| seq.0);
+                pushed =
+                    reconcile_watermark_with_pushed_on_tx(tx, scope, doc_id, clock, acked_prefix)
+                        .await?
+                        .or(pushed);
+            }
         }
         let doc_clock: Option<NaiveDateTime> =
             sqlx::query("SELECT timestamp FROM clocks WHERE doc_id = $1")
@@ -229,6 +252,7 @@ async fn write_checked_advance(
     peer: &str,
     doc_id: &str,
     held: NaiveDateTime,
+    acked_prefix: Option<LocalSeq>,
 ) -> StoreResult<CheckedAdvance> {
     let write = sqlx::query(UPSERT_PUSHED_CLOCK)
         .bind(peer)
@@ -242,11 +266,22 @@ async fn write_checked_advance(
             other?;
         }
     }
+    let mut final_pushed = held;
+    if let Some(scope) = parse_scoped_peer_key(peer) {
+        match reconcile_watermark_with_pushed_on_tx(&mut tx, &scope, doc_id, held, acked_prefix)
+            .await
+        {
+            Ok(Some(newer)) => final_pushed = newer,
+            Ok(None) => {}
+            Err(StoreError::Sqlx(err)) if is_busy(&err) => return Ok(CheckedAdvance::Busy),
+            Err(err) => return Err(err),
+        }
+    }
     match tx.commit().await {
         Err(err) if is_busy(&err) => Ok(CheckedAdvance::Busy),
         other => {
             other?;
-            Ok(CheckedAdvance::Advanced(held))
+            Ok(CheckedAdvance::Advanced(final_pushed))
         }
     }
 }
@@ -263,12 +298,24 @@ impl SqliteDocStorage {
         doc_id: &str,
         state_v1: &[u8],
     ) -> StoreResult<CheckedAdvance> {
+        self.advance_pushed_clock_with_state_and_prefix(peer, doc_id, state_v1, None)
+            .await
+    }
+
+    /// Check the document state and also apply proof of a continuous push sequence.
+    pub async fn advance_pushed_clock_with_state_and_prefix(
+        &self,
+        peer: &str,
+        doc_id: &str,
+        state_v1: &[u8],
+        acked_prefix: Option<LocalSeq>,
+    ) -> StoreResult<CheckedAdvance> {
         let mut tx = match self.pool.begin().await {
             Err(err) if is_busy(&err) => return Ok(CheckedAdvance::Busy),
             other => other?,
         };
         match held_on_tx(&mut tx, peer, doc_id, state_v1).await {
-            Ok(Some(held)) => write_checked_advance(tx, peer, doc_id, held).await,
+            Ok(Some(held)) => write_checked_advance(tx, peer, doc_id, held, acked_prefix).await,
             Ok(None) => Ok(CheckedAdvance::Unchanged),
             Err(StoreError::Sqlx(err)) if is_busy(&err) => Ok(CheckedAdvance::Busy),
             Err(err) => Err(err),
@@ -368,7 +415,7 @@ mod tests {
             timestamp: at,
         };
         assert!(writer.set_doc_snapshot(&replaced).await.unwrap());
-        let outcome = write_checked_advance(tx, "server", "doc-same-ms", at)
+        let outcome = write_checked_advance(tx, "server", "doc-same-ms", at, None)
             .await
             .unwrap();
         assert_eq!(outcome, CheckedAdvance::Busy);

@@ -6,8 +6,10 @@ use super::{
     SqliteDocStorage,
     doc::{LOCAL_DELETED_DOC_PEER, PENDING_REMOTE_DELETE_PEER, is_empty_update},
     pushed_clock::{CommittedRow, PeerProof, SessionCommit, UpdateStamp, advance_on_tx},
+    receipts::record_local_commits_on_tx,
+    scope::parse_scoped_peer_key,
 };
-use crate::{error::StoreResult, workspace_db::PendingDocUpdate};
+use crate::{LocalSeq, error::StoreResult, workspace_db::PendingDocUpdate};
 
 impl SqliteDocStorage {
     /// Atomically delete `deleted_doc_ids`, record durable remote-delete tombstones, clear
@@ -40,7 +42,7 @@ impl SqliteDocStorage {
                 continue;
             }
             let stamp = update_stamps.get(i).copied().unwrap_or_default();
-            kept.push((i, stamp.held_by_peer));
+            kept.push((i, stamp.held_by_peer, stamp.local_seq));
             items.push((
                 u.doc_id.as_str(),
                 u.update.as_slice(),
@@ -51,8 +53,11 @@ impl SqliteDocStorage {
             rows: vec![None; updates.len()],
             ..SessionCommit::default()
         };
-        let proof_is_empty = peer_proof
-            .is_none_or(|proof| proof.held_rows.is_empty() && proof.held_doc_ids.is_empty());
+        let proof_is_empty = peer_proof.is_none_or(|proof| {
+            proof.held_rows.is_empty()
+                && proof.held_doc_ids.is_empty()
+                && proof.acked_seq_prefixes.is_empty()
+        });
         if deleted_doc_ids.is_empty()
             && tombstone_remote_deletes.is_empty()
             && acked_remote_deletes.is_empty()
@@ -101,19 +106,59 @@ impl SqliteDocStorage {
             }
         }
         let committed = Self::apply_updates_on_tx(&mut tx, &items, create_for_peer).await?;
-        for ((index, _), row) in kept.iter().zip(committed) {
+        for ((index, _, _), row) in kept.iter().zip(committed) {
             commit.rows[*index] = row;
         }
         if let Some(proof) = peer_proof {
+            let scoped_account = parse_scoped_peer_key(proof.peer);
+            let acked_prefixes: Vec<_> = proof
+                .acked_seq_prefixes
+                .iter()
+                .filter(|(doc_id, _)| !deleted_set.contains(doc_id.as_str()))
+                .cloned()
+                .collect();
+            let seq_entries: Vec<(&CommittedRow, LocalSeq, bool)> = if scoped_account.is_some() {
+                kept.iter()
+                    .filter_map(|&(index, held_by_peer, local_seq)| {
+                        let seq = local_seq?;
+                        let row = commit.rows[index].as_ref()?;
+                        Some((row, seq, held_by_peer))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let seq_advanced = if let Some(scope) = &scoped_account {
+                record_local_commits_on_tx(&mut tx, scope, &seq_entries, &acked_prefixes).await?
+            } else {
+                Default::default()
+            };
+            // When bound to a scoped account, rows carrying a `LocalSeq` advance `pushed_clock`
+            // exclusively through `record_local_commits_on_tx` (`ContiguousSeqWatermark`) so
+            // out-of-order acks can never bypass an unacknowledged earlier sequence gap.
             let held: Vec<&CommittedRow> = proof
                 .held_rows
                 .iter()
-                .chain(kept.iter().filter_map(|&(index, held_by_peer)| {
+                .chain(kept.iter().filter_map(|&(index, held_by_peer, local_seq)| {
+                    if scoped_account.is_some() && local_seq.is_some() {
+                        return None;
+                    }
                     commit.rows[index].as_ref().filter(|_| held_by_peer)
                 }))
                 .collect();
             (commit.pushed_clocks, commit.behind_doc_ids) =
-                advance_on_tx(&mut tx, proof.peer, &held, proof.held_doc_ids, &deleted_set).await?;
+                advance_on_tx(&mut tx, proof, scoped_account.as_ref(), &held, &deleted_set).await?;
+            for (doc_id, clock) in seq_advanced {
+                commit
+                    .pushed_clocks
+                    .entry(doc_id.clone())
+                    .and_modify(|existing| {
+                        if existing.is_none_or(|prev| clock > prev) {
+                            *existing = Some(clock);
+                        }
+                    })
+                    .or_insert(Some(clock));
+            }
         }
         tx.commit().await?;
         Ok(commit)
@@ -148,11 +193,13 @@ mod tests {
         let stamp = UpdateStamp {
             event_ms: Some(event_ms),
             held_by_peer,
+            local_seq: None,
         };
         let proof = PeerProof {
             peer: PEER,
             held_rows,
             held_doc_ids: &[],
+            acked_seq_prefixes: &[],
         };
         storage
             .apply_session_mutations_atomic(
@@ -227,6 +274,7 @@ mod tests {
                     peer: PEER,
                     held_rows: &proof,
                     held_doc_ids: &[],
+                    acked_seq_prefixes: &[],
                 }),
                 3_000,
             )
@@ -262,12 +310,14 @@ mod tests {
                 &[UpdateStamp {
                     event_ms: Some(6_000),
                     held_by_peer: true,
+                    local_seq: None,
                 }],
                 None,
                 Some(PeerProof {
                     peer: PEER,
                     held_rows: &[],
                     held_doc_ids: &[],
+                    acked_seq_prefixes: &[],
                 }),
                 6_000,
             )

@@ -19,7 +19,7 @@ use affine_client::{
 use affine_mobile::{
     MobileAppState, MobileLocale, MobileShellView, MobileWorkspaceBridge, seed_showcase_state,
 };
-use affine_store::{DocRoute, WorkspaceResource};
+use affine_store::{AccountScope, CanonicalOrigin, DocRoute, WorkspaceResource};
 use ui_tokens::ThemeMode;
 
 mod memory_peer {
@@ -223,10 +223,14 @@ async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
         high_water = high_water.max(unopened);
         assert!(unopened <= 16);
         assert_eq!(loaded, 0);
+        let tick_scope = AccountScope {
+            origin: CanonicalOrigin::parse(WS_URL).unwrap(),
+            user_id: "u-tick".into(),
+        };
         if unopened == 0
             && store
                 .storage()
-                .list_unpushed_doc_clocks(SERVER)
+                .list_unpushed_doc_clocks_for_scope(&tick_scope)
                 .await
                 .unwrap()
                 .is_empty()
@@ -244,6 +248,10 @@ async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
             })
             .unwrap()
     });
+    let tick_scope = AccountScope {
+        origin: CanonicalOrigin::parse(WS_URL).unwrap(),
+        user_id: "u-tick".into(),
+    };
     let pushes = peer.take_pushes();
     for id in &doc_ids {
         assert_eq!(pushes.iter().filter(|push| matches!(&push.address.route,
@@ -251,7 +259,7 @@ async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
         )).count(), 1, "{id}");
         let pushed = store
             .storage()
-            .get_peer_pushed_clock(SERVER, id)
+            .get_scoped_pushed_clock(&tick_scope, id)
             .await
             .unwrap()
             .unwrap();
