@@ -19,7 +19,11 @@ import { css, html, LitElement } from 'lit';
 import { property, query } from 'lit/decorators.js';
 import { styleMap } from 'lit/directives/style-map.js';
 
-import type { ConnectionOverlay } from '../connector-manager';
+import {
+  type ConnectionOverlay,
+  getConnectorSnapOrigin,
+} from '../connector-manager';
+import { resolveConnectorDragPoint } from '../connector-snap';
 
 const SIZE = 12;
 const HALF_SIZE = SIZE / 2;
@@ -83,15 +87,35 @@ export class EdgelessConnectorHandle extends WithDisposable(LitElement) {
   private _capPointerDown(e: PointerEvent, connection: 'target' | 'source') {
     const { gfx, connector, slots, _disposables } = this;
     e.stopPropagation();
+    const isStartPointer = connection === 'source';
+    // what the angle is measured from: the endpoint that is not being dragged,
+    // which stays put for the whole drag
+    const snapOrigin = getConnectorSnapOrigin(
+      connector,
+      isStartPointer ? 'target' : 'source',
+      id => gfx.getElementById(id)
+    );
     _disposables.addFromEvent(document, 'pointermove', e => {
       const point = gfx.viewport.toModelCoordFromClientCoord([e.x, e.y]);
-      const isStartPointer = connection === 'source';
       const otherSideId = connector[isStartPointer ? 'target' : 'source'].id;
 
-      connector[connection] = this.connectionOverlay.renderConnector(
+      // without a known origin there is nothing to snap around
+      const snap = resolveConnectorDragPoint({
+        origin: snapOrigin,
         point,
-        otherSideId ? [otherSideId] : []
-      );
+        shift: e.shiftKey,
+      });
+
+      if (snap.snapped) {
+        // snapping produces a free point: no element binding or highlight
+        this.connectionOverlay.clear();
+        connector[connection] = { position: snap.point };
+      } else {
+        connector[connection] = this.connectionOverlay.renderConnector(
+          point,
+          otherSideId ? [otherSideId] : []
+        );
+      }
       this.requestUpdate();
     });
 
