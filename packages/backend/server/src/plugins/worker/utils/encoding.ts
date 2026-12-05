@@ -1,47 +1,50 @@
 import { HTMLRewriter } from 'htmlrewriter';
 
-import { LinkPreviewResponse } from '../types';
+import type { LinkPreviewResponse } from '../types';
+
+const readCharset = (contentType: string | null) =>
+  contentType?.match(/charset\s*=\s*["']?([^;\s"']+)/i)?.[1];
+
+const createDecoder = (label: string | null | undefined) => {
+  if (!label) return undefined;
+  try {
+    return new TextDecoder(label);
+  } catch {
+    return undefined;
+  }
+};
 
 export async function decodeWithCharset(
   response: Response,
   res: LinkPreviewResponse
 ): Promise<Response> {
-  let charset: string | undefined;
-  const rewriter = new HTMLRewriter()
-    .on('html', {
+  let decoder = createDecoder(
+    readCharset(response.headers.get('content-type'))
+  );
+  let body: ArrayBuffer;
+
+  if (decoder) {
+    body = await response.arrayBuffer();
+  } else {
+    const rewriter = new HTMLRewriter().on('meta', {
       element(element) {
-        charset = element.getAttribute('lang') || undefined;
-      },
-    })
-    .on('meta', {
-      element(element) {
-        const property =
-          element.getAttribute('property') ??
-          element.getAttribute('name') ??
-          element.getAttribute('http-equiv');
-        const content = element.getAttribute('content');
-        if (property && content) {
-          switch (property.toLowerCase()) {
-            case 'content-type':
-              charset = content
-                .split(';')
-                .find(x => x.includes('charset='))
-                ?.trim()
-                ?.split('=')[1];
-              break;
-          }
+        if (decoder) return;
+        decoder = createDecoder(element.getAttribute('charset'));
+        if (
+          !decoder &&
+          element.getAttribute('http-equiv')?.toLowerCase() === 'content-type'
+        ) {
+          decoder = createDecoder(readCharset(element.getAttribute('content')));
         }
       },
     });
-  const body = await rewriter.transform(response).arrayBuffer();
+    body = await rewriter.transform(response).arrayBuffer();
+  }
 
-  try {
-    if (charset) {
-      const decoder = new TextDecoder(charset);
-      res.charset = decoder.encoding;
-      return new Response(decoder.decode(body), response);
-    }
-  } catch {}
+  if (decoder) {
+    res.charset = decoder.encoding;
+    return new Response(decoder.decode(body), response);
+  }
 
   return new Response(body, response);
 }
