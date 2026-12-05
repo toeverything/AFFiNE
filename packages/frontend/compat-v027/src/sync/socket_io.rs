@@ -310,6 +310,13 @@ impl SocketIoClient {
                 event,
                 mut payload,
             } => {
+                if self.pending_binary.is_some() {
+                    self.pending_binary = None;
+                    return Err(StoreError::InvalidProtocol(
+                        "Unexpected binary event header before previous binary event finished"
+                            .into(),
+                    ));
+                }
                 if attachments == 0 {
                     replace_binary_placeholders(&mut payload, &mut [])?;
                     return Ok(Some(SocketIoEvent::Event {
@@ -396,6 +403,48 @@ mod tests {
                 payload: json!({
                     "docId": "d1",
                     "updates": [BASE64.encode([0xde, 0xad, 0xbe, 0xef])]
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn unexpected_binary_event_header_while_pending_resets_state_and_errors() {
+        let mut client = SocketIoClient::new();
+        let pending_header = r#"52-["space:doc-a",{"updates":[{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]}]"#;
+        let second_header = r#"51-["space:doc-b",{"updates":[{"_placeholder":true,"num":0}]}]"#;
+        let zero_header = r#"50-["space:doc-c",{}]"#;
+
+        for next_header in [second_header, zero_header] {
+            assert!(client.on_text_packet(pending_header).unwrap().is_none());
+            assert!(
+                client
+                    .on_binary_attachment(vec![0x01, 0x02])
+                    .unwrap()
+                    .is_none()
+            );
+
+            let err = client.on_text_packet(next_header).unwrap_err();
+            assert!(matches!(err, StoreError::InvalidProtocol(_)));
+
+            // State must be cleared so stray attachments are rejected.
+            let stray = client.on_binary_attachment(vec![0x03, 0x04]).unwrap_err();
+            assert!(matches!(stray, StoreError::InvalidProtocol(_)));
+        }
+
+        // Subsequent complete binary event recovers cleanly.
+        assert!(client.on_text_packet(second_header).unwrap().is_none());
+        let recovered = client
+            .on_binary_attachment(vec![0xaa, 0xbb])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            recovered,
+            SocketIoEvent::Event {
+                ack_id: None,
+                event: "space:doc-b".into(),
+                payload: json!({
+                    "updates": [BASE64.encode([0xaa, 0xbb])]
                 }),
             }
         );

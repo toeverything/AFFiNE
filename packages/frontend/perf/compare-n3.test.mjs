@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 import {
   comparePerfMetrics,
+  downloadArtifactMetricsJson,
   extractPerfMetricsFromZip,
+  fetchGithubHistory,
   renderMarkdownSummary,
   resolveWindowFromEligibleRuns,
   selectBaselineRun,
@@ -997,4 +999,256 @@ test('missing baseline metric in current flags DROPPED hard regression and --req
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('fetchGithubHistory retries transient 5xx on run list and artifact zip without real sleep and fails instead of skipping older baselines when 502 exhausts', () => {
+  const s = n => String(n).repeat(40);
+  const mkHttpErr = (status, msg = `gh: HTTP ${status}`) =>
+    Object.assign(new Error(msg), { stderr: msg });
+
+  const zip1 = buildStoredZip([['perf-metrics.json', JSON.stringify(makeMetrics(s(1)))]]);
+  const zip2 = buildStoredZip([['perf-metrics.json', JSON.stringify(makeMetrics(s(2)))]]);
+  const zip3 = buildStoredZip([['perf-metrics.json', JSON.stringify(makeMetrics(s(3)))]]);
+
+  const runsPage = {
+    workflow_runs: [
+      { id: 4, head_sha: s(4), status: 'completed', conclusion: 'success', created_at: '2026-11-21T04:00:00Z' },
+      { id: 3, head_sha: s(3), status: 'completed', conclusion: 'success', created_at: '2026-11-21T03:00:00Z' },
+      { id: 2, head_sha: s(2), status: 'completed', conclusion: 'success', created_at: '2026-11-21T02:00:00Z' },
+      { id: 1, head_sha: s(1), status: 'completed', conclusion: 'success', created_at: '2026-11-21T01:00:00Z' },
+    ],
+  };
+
+  // 1) 502 -> 502 -> 200 on both run list GET and artifact ZIP GET recovers on the 3rd attempt.
+  const recoveryDelays = [];
+  const recoveryCalls = [];
+  const listQueue = [
+    () => {
+      throw mkHttpErr(502, 'gh: Bad Gateway (HTTP 502)');
+    },
+    () => {
+      throw mkHttpErr(503, 'gh: Service Unavailable (HTTP 503)');
+    },
+    () => runsPage,
+  ];
+  const zip3Queue = [
+    () => {
+      throw mkHttpErr(502, 'gh: Bad Gateway (HTTP 502)');
+    },
+    () => {
+      throw mkHttpErr(504, 'gh: Gateway Timeout (HTTP 504)');
+    },
+    () => zip3,
+  ];
+
+  const recovered = fetchGithubHistory(
+    {
+      repo: 'toeverything/AFFiNE',
+      branch: 'darksky/np/mobile',
+      workflow: 'np-mobile.yml',
+      currentCommit: s(4),
+      currentCreatedAt: '2026-11-21T04:00:00Z',
+    },
+    {
+      sleepMs: ms => recoveryDelays.push(ms),
+      execGh: endpoint => {
+        recoveryCalls.push(endpoint);
+        if (endpoint.includes('/workflows/np-mobile.yml/runs?')) {
+          return JSON.stringify(listQueue.shift()());
+        }
+        if (endpoint === 'repos/toeverything/AFFiNE/actions/runs/3/artifacts?per_page=100') {
+          return JSON.stringify({ artifacts: [{ id: 300, name: 'perf-metrics', expired: false }] });
+        }
+        if (endpoint === 'repos/toeverything/AFFiNE/actions/runs/2/artifacts?per_page=100') {
+          return JSON.stringify({ artifacts: [{ id: 200, name: 'perf-metrics', expired: false }] });
+        }
+        if (endpoint === 'repos/toeverything/AFFiNE/actions/runs/1/artifacts?per_page=100') {
+          return JSON.stringify({ artifacts: [{ id: 100, name: 'perf-metrics', expired: false }] });
+        }
+        if (endpoint === 'repos/toeverything/AFFiNE/actions/artifacts/300/zip') {
+          return zip3Queue.shift()();
+        }
+        if (endpoint === 'repos/toeverything/AFFiNE/actions/artifacts/200/zip') {
+          return zip2;
+        }
+        if (endpoint === 'repos/toeverything/AFFiNE/actions/artifacts/100/zip') {
+          return zip1;
+        }
+        throw new Error(`Unexpected endpoint: ${endpoint}`);
+      },
+    }
+  );
+  assert.equal(recovered.baselineDepth, 'N-3');
+  assert.equal(recovered.baseline?.commit, s(1));
+  assert.equal(recovered.n2?.commit, s(2));
+  assert.equal(recovered.n1?.commit, s(3));
+  assert.deepEqual(recoveryDelays, [1_000, 2_000, 1_000, 2_000]);
+
+  // 2) 502 x 3 on artifact ZIP GET throws infrastructure error instead of skipping run #3 to older runs.
+  const exhaustedDelays = [];
+  const exhaustedCalls = [];
+  assert.throws(
+    () =>
+      fetchGithubHistory(
+        {
+          repo: 'toeverything/AFFiNE',
+          branch: 'darksky/np/mobile',
+          workflow: 'np-mobile.yml',
+          currentCommit: s(4),
+          currentCreatedAt: '2026-11-21T04:00:00Z',
+        },
+        {
+          sleepMs: ms => exhaustedDelays.push(ms),
+          execGh: endpoint => {
+            exhaustedCalls.push(endpoint);
+            if (endpoint.includes('/workflows/np-mobile.yml/runs?')) {
+              return JSON.stringify(runsPage);
+            }
+            if (endpoint === 'repos/toeverything/AFFiNE/actions/runs/3/artifacts?per_page=100') {
+              return JSON.stringify({ artifacts: [{ id: 300, name: 'perf-metrics', expired: false }] });
+            }
+            if (endpoint === 'repos/toeverything/AFFiNE/actions/artifacts/300/zip') {
+              throw mkHttpErr(502, 'gh: Bad Gateway (HTTP 502)');
+            }
+            throw new Error(`Must not fetch older run endpoint after 502 exhaustion: ${endpoint}`);
+          },
+        }
+      ),
+    err =>
+      err instanceof Error &&
+      err.httpStatus === 502 &&
+      err.attempts === 3 &&
+      err.transientExhausted === true &&
+      /after 3 attempts.*HTTP 502/.test(err.message)
+  );
+  assert.deepEqual(exhaustedDelays, [1_000, 2_000]);
+  assert.equal(
+    exhaustedCalls.filter(c => c === 'repos/toeverything/AFFiNE/actions/artifacts/300/zip').length,
+    3
+  );
+
+  // 3) 404 / 410 on artifact ZIP GET returns null cleanly without retry (does not mask as 5xx).
+  for (const missingStatus of [404, 410]) {
+    const missingDelays = [];
+    let zipAttempts = 0;
+    const missing = downloadArtifactMetricsJson('toeverything/AFFiNE', 99, 'perf-metrics', {
+      sleepMs: ms => missingDelays.push(ms),
+      execGh: endpoint => {
+        if (endpoint === 'repos/toeverything/AFFiNE/actions/runs/99/artifacts?per_page=100') {
+          return JSON.stringify({ artifacts: [{ id: 990, name: 'perf-metrics', expired: false }] });
+        }
+        if (endpoint === 'repos/toeverything/AFFiNE/actions/artifacts/990/zip') {
+          zipAttempts += 1;
+          throw mkHttpErr(missingStatus, `gh: missing (HTTP ${missingStatus})`);
+        }
+        throw new Error(`Unexpected endpoint: ${endpoint}`);
+      },
+    });
+    assert.equal(missing, null);
+    assert.equal(zipAttempts, 1);
+    assert.deepEqual(missingDelays, []);
+  }
+});
+
+test('fetchGithubHistory with currentCommit only recovers anchor after 502->502->200 to pick 3/2/1 over 8/7/6 and throws on 502x3 without falling back to newer runs', () => {
+  const s = n => String(n).repeat(40);
+  const mkHttpErr = (status, msg = `gh: HTTP ${status}`) =>
+    Object.assign(new Error(msg), { stderr: msg });
+
+  const allRuns = [8, 7, 6, 4, 3, 2, 1].map(n => ({
+    id: n,
+    head_sha: s(n),
+    status: 'completed',
+    conclusion: 'success',
+    created_at: `2026-11-21T0${n}:00:00Z`,
+  }));
+  const zips = new Map(
+    [1, 2, 3, 6, 7, 8].map(n => [
+      n * 100,
+      buildStoredZip([['perf-metrics.json', JSON.stringify(makeMetrics(s(n)))]]),
+    ])
+  );
+
+  // 1) 502 -> 502 -> 200 on head_sha anchor lookup recovers and selects 3/2/1 instead of 8/7/6.
+  const recoveryDelays = [];
+  const headShaQueue = [
+    () => {
+      throw mkHttpErr(502, 'gh: Bad Gateway (HTTP 502)');
+    },
+    () => {
+      throw mkHttpErr(502, 'gh: Bad Gateway (HTTP 502)');
+    },
+    () => ({
+      workflow_runs: [{ id: 4, head_sha: s(4), created_at: '2026-11-21T04:00:00Z' }],
+    }),
+  ];
+  const recovered = fetchGithubHistory(
+    {
+      repo: 'toeverything/AFFiNE',
+      branch: 'darksky/np/mobile',
+      workflow: 'np-mobile.yml',
+      currentCommit: s(4),
+    },
+    {
+      sleepMs: ms => recoveryDelays.push(ms),
+      execGh: endpoint => {
+        if (endpoint.includes(`head_sha=${s(4)}`)) {
+          return JSON.stringify(headShaQueue.shift()());
+        }
+        if (endpoint.includes('/workflows/np-mobile.yml/runs?')) {
+          assert.match(endpoint, /created=%3C%3D2026-11-21T04%3A00%3A00Z/);
+          return JSON.stringify({ workflow_runs: allRuns });
+        }
+        const artMatch = endpoint.match(/actions\/runs\/(\d+)\/artifacts/);
+        if (artMatch) {
+          const runId = Number(artMatch[1]);
+          return JSON.stringify({
+            artifacts: [{ id: runId * 100, name: 'perf-metrics', expired: false }],
+          });
+        }
+        const zipMatch = endpoint.match(/actions\/artifacts\/(\d+)\/zip/);
+        if (zipMatch) {
+          return zips.get(Number(zipMatch[1]));
+        }
+        throw new Error(`Unexpected endpoint: ${endpoint}`);
+      },
+    }
+  );
+  assert.equal(recovered.baselineDepth, 'N-3');
+  assert.equal(recovered.n1?.commit, s(3));
+  assert.equal(recovered.n2?.commit, s(2));
+  assert.equal(recovered.baseline?.commit, s(1));
+  assert.deepEqual(recoveryDelays, [1_000, 2_000]);
+
+  // 2) 502 x 3 on head_sha anchor lookup throws immediately and never evaluates against 8/7/6.
+  const exhaustedDelays = [];
+  const exhaustedCalls = [];
+  assert.throws(
+    () =>
+      fetchGithubHistory(
+        {
+          repo: 'toeverything/AFFiNE',
+          branch: 'darksky/np/mobile',
+          workflow: 'np-mobile.yml',
+          currentCommit: s(4),
+        },
+        {
+          sleepMs: ms => exhaustedDelays.push(ms),
+          execGh: endpoint => {
+            exhaustedCalls.push(endpoint);
+            if (endpoint.includes(`head_sha=${s(4)}`)) {
+              throw mkHttpErr(502, 'gh: Bad Gateway (HTTP 502)');
+            }
+            throw new Error(`Must not query runs or newer artifacts after 502x3: ${endpoint}`);
+          },
+        }
+      ),
+    err =>
+      err instanceof Error &&
+      err.httpStatus === 502 &&
+      err.attempts === 3 &&
+      err.transientExhausted === true
+  );
+  assert.deepEqual(exhaustedDelays, [1_000, 2_000]);
+  assert.equal(exhaustedCalls.length, 3);
 });

@@ -964,12 +964,133 @@ export function renderMarkdownSummary(verdict) {
   return `${lines.join('\n')}`;
 }
 
-function runGhApiJson(endpoint) {
-  const stdout = execFileSync('gh', ['api', endpoint], {
-    encoding: 'utf8',
+const DEFAULT_GH_MAX_ATTEMPTS = 3;
+const DEFAULT_GH_RETRY_BASE_MS = 1_000;
+const TRANSIENT_GH_HTTP_STATUSES = new Set([502, 503, 504]);
+const MISSING_ARTIFACT_HTTP_STATUSES = new Set([404, 410]);
+const TRANSIENT_GH_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'EPIPE',
+  'ECONNABORTED',
+]);
+const TRANSIENT_GH_ERROR_PATTERN =
+  /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ECONNREFUSED|ECONNABORTED|connection reset|broken pipe|TLS handshake timeout|i\/o timeout|dial tcp|unexpected EOF|EOF|socket hang up|network error|timeout)\b/i;
+
+function errorText(error) {
+  if (!error) return '';
+  const parts = [error.message];
+  if (error.stderr !== undefined && error.stderr !== null) {
+    parts.push(
+      Buffer.isBuffer(error.stderr)
+        ? error.stderr.toString('utf8')
+        : String(error.stderr)
+    );
+  }
+  if (error.stdout !== undefined && error.stdout !== null) {
+    parts.push(
+      Buffer.isBuffer(error.stdout)
+        ? error.stdout.toString('utf8')
+        : String(error.stdout)
+    );
+  }
+  return parts.filter(Boolean).join('\n');
+}
+
+export function extractGhHttpStatus(error) {
+  if (
+    Number.isInteger(error?.httpStatus) &&
+    error.httpStatus >= 100 &&
+    error.httpStatus <= 599
+  ) {
+    return error.httpStatus;
+  }
+  if (
+    Number.isInteger(error?.statusCode) &&
+    error.statusCode >= 100 &&
+    error.statusCode <= 599
+  ) {
+    return error.statusCode;
+  }
+  const text = errorText(error);
+  const httpMatch = text.match(/\bHTTP\s+(\d{3})\b/i);
+  if (httpMatch) {
+    return Number(httpMatch[1]);
+  }
+  const statusMatch = text.match(/"status"\s*:\s*"?(\d{3})"?/i);
+  if (statusMatch) {
+    return Number(statusMatch[1]);
+  }
+  return null;
+}
+
+function isTransientGhError(error, httpStatus) {
+  if (httpStatus !== null) {
+    return TRANSIENT_GH_HTTP_STATUSES.has(httpStatus);
+  }
+  if (error?.code && TRANSIENT_GH_ERROR_CODES.has(String(error.code))) {
+    return true;
+  }
+  return TRANSIENT_GH_ERROR_PATTERN.test(errorText(error));
+}
+
+function defaultExecGh(endpoint, encoding) {
+  return execFileSync('gh', ['api', endpoint], {
+    encoding,
+    maxBuffer: 50 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  return JSON.parse(stdout);
+}
+
+function defaultSleepMs(ms) {
+  if (ms > 0) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  }
+}
+
+export function runGhApiWithRetry(endpoint, deps = {}) {
+  const execGh = deps.execGh ?? defaultExecGh;
+  const sleepMs = deps.sleepMs ?? defaultSleepMs;
+  const maxAttempts = deps.maxAttempts ?? DEFAULT_GH_MAX_ATTEMPTS;
+  const baseDelayMs = deps.baseDelayMs ?? DEFAULT_GH_RETRY_BASE_MS;
+  const encoding = deps.encoding;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return execGh(endpoint, encoding);
+    } catch (error) {
+      const httpStatus = extractGhHttpStatus(error);
+      const transient = isTransientGhError(error, httpStatus);
+      if (!transient || attempt === maxAttempts) {
+        const detail = errorText(error).trim() || 'unknown gh error';
+        const statusTag = httpStatus === null ? '' : ` (HTTP ${httpStatus})`;
+        const wrapped = new Error(
+          `GitHub API request failed after ${attempt} attempt${attempt === 1 ? '' : 's'} for ${endpoint}${statusTag}: ${detail}`,
+          { cause: error }
+        );
+        wrapped.httpStatus = httpStatus;
+        wrapped.attempts = attempt;
+        wrapped.transientExhausted = transient;
+        throw wrapped;
+      }
+      sleepMs(baseDelayMs * attempt);
+    }
+  }
+  throw new Error(`Unreachable retry state for ${endpoint}`);
+}
+
+function runGhApiJson(endpoint, deps = {}) {
+  const stdout = runGhApiWithRetry(endpoint, { ...deps, encoding: 'utf8' });
+  if (typeof stdout === 'string') {
+    return JSON.parse(stdout);
+  }
+  if (Buffer.isBuffer(stdout)) {
+    return JSON.parse(stdout.toString('utf8'));
+  }
+  return stdout;
 }
 
 /**
@@ -1032,10 +1153,25 @@ export function extractPerfMetricsFromZip(zipPath) {
   throw new Error(`No valid perf-metrics.json entry found in zip: ${zipPath}`);
 }
 
-function downloadArtifactMetricsJson(repo, runId, artifactName) {
-  const artifactsResp = runGhApiJson(
-    `repos/${repo}/actions/runs/${runId}/artifacts?per_page=100`
-  );
+export function downloadArtifactMetricsJson(
+  repo,
+  runId,
+  artifactName,
+  deps = {}
+) {
+  let artifactsResp;
+  try {
+    artifactsResp = runGhApiJson(
+      `repos/${repo}/actions/runs/${runId}/artifacts?per_page=100`,
+      deps
+    );
+  } catch (error) {
+    if (MISSING_ARTIFACT_HTTP_STATUSES.has(error?.httpStatus)) {
+      return null;
+    }
+    throw error;
+  }
+
   const artifact = (artifactsResp.artifacts ?? []).find(
     a => !a.expired && a.name === artifactName
   );
@@ -1043,16 +1179,24 @@ function downloadArtifactMetricsJson(repo, runId, artifactName) {
     return null;
   }
 
+  let zipBytes;
+  try {
+    zipBytes = runGhApiWithRetry(
+      `repos/${repo}/actions/artifacts/${artifact.id}/zip`,
+      { ...deps, encoding: undefined }
+    );
+  } catch (error) {
+    if (MISSING_ARTIFACT_HTTP_STATUSES.has(error?.httpStatus)) {
+      return null;
+    }
+    throw error;
+  }
+
   const tmpZip = path.join(
     os.tmpdir(),
     `np-perf-${runId}-${process.pid}-${Date.now()}.zip`
   );
   try {
-    const zipBytes = execFileSync(
-      'gh',
-      ['api', `repos/${repo}/actions/artifacts/${artifact.id}/zip`],
-      { maxBuffer: 50 * 1024 * 1024 }
-    );
     fs.writeFileSync(tmpZip, zipBytes);
     return extractPerfMetricsFromZip(tmpZip);
   } catch {
@@ -1100,40 +1244,48 @@ export function resolveWindowFromEligibleRuns(eligibleRuns, loadRun) {
   return { baseline, n1, n2, baselineDepth };
 }
 
-function fetchGithubHistory({
-  repo,
-  branch,
-  workflow,
-  currentCommit,
-  currentCreatedAt,
-  runId,
-  artifactName,
-}) {
+export function fetchGithubHistory(
+  {
+    repo,
+    branch,
+    workflow,
+    currentCommit,
+    currentCreatedAt,
+    runId,
+    artifactName = DEFAULT_ARTIFACT_NAME,
+  },
+  deps = {}
+) {
   const encodedBranch = encodeURIComponent(branch);
   const encodedWorkflow = encodeURIComponent(workflow);
 
   let anchorCreatedAt = currentCreatedAt ?? null;
   if (!anchorCreatedAt && runId) {
     const runResp = runGhApiJson(
-      `repos/${repo}/actions/runs/${encodeURIComponent(runId)}`
+      `repos/${repo}/actions/runs/${encodeURIComponent(runId)}`,
+      deps
     );
     anchorCreatedAt = runResp.created_at ?? null;
   } else if (!anchorCreatedAt && currentCommit) {
+    let shaRunsResp = null;
     try {
-      const shaRunsResp = runGhApiJson(
+      shaRunsResp = runGhApiJson(
         `repos/${repo}/actions/workflows/${encodedWorkflow}/runs?branch=${encodedBranch}&event=push&head_sha=${encodeURIComponent(
           currentCommit
-        )}&per_page=10`
+        )}&per_page=10`,
+        deps
       );
-      const shaRuns = (shaRunsResp.workflow_runs ?? [])
-        .map(r => r.created_at)
-        .filter(Boolean)
-        .sort(cmpCodeUnit);
-      if (shaRuns.length > 0) {
-        anchorCreatedAt = shaRuns[0];
+    } catch (error) {
+      if (error?.httpStatus !== 404) {
+        throw error;
       }
-    } catch {
-      // best-effort anchor lookup
+    }
+    const shaRuns = (shaRunsResp?.workflow_runs ?? [])
+      .map(r => r.created_at)
+      .filter(Boolean)
+      .sort(cmpCodeUnit);
+    if (shaRuns.length > 0) {
+      anchorCreatedAt = shaRuns[0];
     }
   }
 
@@ -1147,7 +1299,7 @@ function fetchGithubHistory({
     if (!artifactCache.has(run.id)) {
       artifactCache.set(
         run.id,
-        downloadArtifactMetricsJson(repo, run.id, artifactName)
+        downloadArtifactMetricsJson(repo, run.id, artifactName, deps)
       );
     }
     return artifactCache.get(run.id);
@@ -1161,7 +1313,7 @@ function fetchGithubHistory({
     baselineDepth: 'bootstrap',
   };
   for (let page = 1; page <= 3; page += 1) {
-    const resp = runGhApiJson(`${baseEndpoint}&page=${page}`);
+    const resp = runGhApiJson(`${baseEndpoint}&page=${page}`, deps);
     const pageRuns = resp.workflow_runs ?? [];
     collectedRuns.push(...pageRuns);
     const selection = selectBaselineRun(collectedRuns, {

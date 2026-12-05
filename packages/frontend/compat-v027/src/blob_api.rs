@@ -147,6 +147,19 @@ pub fn encode_uri_component(input: &str) -> String {
     out
 }
 
+fn merge_headers(target: &mut Vec<(String, String)>, extra: Vec<(String, String)>) {
+    for (name, value) in extra {
+        if let Some((_, existing)) = target
+            .iter_mut()
+            .find(|(key, _)| key.eq_ignore_ascii_case(&name))
+        {
+            *existing = value;
+        } else {
+            target.push((name, value));
+        }
+    }
+}
+
 fn hex_upper(nibble: u8) -> char {
     match nibble {
         0..=9 => (b'0' + nibble) as char,
@@ -348,8 +361,9 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             .as_ref()
             .filter(|(scope, ids)| scope == &address.scope && ids.space_id() == id)
             .map_or(&default_ids, |(_, ids)| ids);
-        let request = build_get_blob_request(id, key, &source, converter);
-        let request = rest(&ctx, ApiHttpMethod::Get, request.path_and_query, None);
+        let blob_request = build_get_blob_request(id, key, &source, converter);
+        let mut request = rest(&ctx, ApiHttpMethod::Get, blob_request.path_and_query, None);
+        merge_headers(&mut request.headers, blob_request.headers);
         let response = self.send(&address.scope.origin, request).await?;
         if response.status == 404 {
             return Ok(None);
@@ -541,5 +555,126 @@ mod tests {
         let single_json = br#"{"version":1,"entries":[{"key":"b2","mime":"text/plain","size":4,"source":{"type":"history","workspaceId":"ws-1","docId":"db$ws-1$folders","timestampMs":42}}]}"#;
         let single = decode_blob_manifest_v1(single_json, &converter).unwrap();
         assert_eq!(source_doc_id(&single.entries[0].source), "db$folders");
+
+        let mut merged = vec![
+            ("x-affine-client-kind".to_string(), "web".to_string()),
+            ("cache-control".to_string(), "max-age=60".to_string()),
+        ];
+        merge_headers(
+            &mut merged,
+            vec![
+                ("Cache-Control".to_string(), "no-store".to_string()),
+                ("x-extra".to_string(), "1".to_string()),
+            ],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                ("x-affine-client-kind".to_string(), "web".to_string()),
+                ("cache-control".to_string(), "no-store".to_string()),
+                ("x-extra".to_string(), "1".to_string()),
+            ]
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn get_blob_forwards_no_store_header_for_current_and_history_and_verifies_body_hash() {
+        use std::collections::VecDeque;
+
+        use affine_store::{DocAddress, WorkspaceResource};
+
+        use crate::http::{HttpClient, RawHttpRequest, RawHttpResponse};
+
+        #[derive(Default)]
+        struct Tape {
+            requests: Vec<RawHttpRequest>,
+            replies: VecDeque<RemoteResult<RawHttpResponse>>,
+        }
+
+        impl RawHttpTransport for Tape {
+            fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
+                self.requests.push(request);
+                Box::pin(async { self.replies.pop_front().expect("unexpected HTTP request") })
+            }
+        }
+
+        let scope = AccountScope {
+            origin: "https://example.com".parse().unwrap(),
+            user_id: "alice".into(),
+        };
+        let address = DocAddress {
+            scope: scope.clone(),
+            route: DocRoute::Workspace {
+                id: "ws-1".into(),
+                resource: WorkspaceResource::Page("page-1".into()),
+            },
+        };
+        let payload = b"verified blob bytes".to_vec();
+        let key = compute_blob_key(&payload);
+
+        let mut adapter = CompatV027Adapter::new(
+            Tape {
+                replies: VecDeque::from([
+                    Ok(RawHttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: payload.clone(),
+                    }),
+                    Ok(RawHttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: payload.clone(),
+                    }),
+                    Ok(RawHttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: b"tampered bytes".to_vec(),
+                    }),
+                ]),
+                ..Tape::default()
+            },
+            HttpClient::Web {
+                origin: scope.origin.clone(),
+            },
+            1_700_000_000_000,
+        );
+        adapter.bind_cookie(Some(scope));
+
+        let current = adapter
+            .get_blob(&AuthorizedBlobSource::Current(address.clone()), &key)
+            .await
+            .unwrap();
+        assert_eq!(current, Some(payload.clone()));
+
+        let history = adapter
+            .get_blob(
+                &AuthorizedBlobSource::History {
+                    address: address.clone(),
+                    timestamp_ms: 42,
+                },
+                &key,
+            )
+            .await
+            .unwrap();
+        assert_eq!(history, Some(payload));
+
+        let mismatch = adapter
+            .get_blob(&AuthorizedBlobSource::Current(address), &key)
+            .await;
+        assert!(matches!(mismatch, Err(RemoteError::Protocol(_))));
+
+        let tape = adapter.into_transport();
+        assert!(tape.replies.is_empty());
+        assert_eq!(tape.requests.len(), 3);
+        for req in &tape.requests {
+            let cache_controls: Vec<&str> = req
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+                .map(|(_, value)| value.as_str())
+                .collect();
+            assert_eq!(cache_controls, vec!["no-store"]);
+        }
     }
 }
