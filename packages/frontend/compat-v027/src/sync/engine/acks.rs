@@ -24,23 +24,29 @@ impl SpaceSyncEngine {
                         if data.success
                             && data.protocol_version == self.config.protocol_version =>
                     {
-                        self.joined_doc_ids.insert(root_wire_id);
+                        if let Some(id) = root_wire_id {
+                            if self.left_doc_ids.contains(&id) {
+                                let _ = self.leave_wire_docs(&[id], now_ms);
+                            } else {
+                                self.joined_doc_ids.insert(id);
+                            }
+                        }
                         self.state = SpaceSyncState::Ready;
                         self.reconnect_attempts = 0;
                         self.offline_retry_attempts = 0;
-                        self.next_offline_retry_at_ms = None;
                         self.waiting_for_id_converter = self.config.defer_offline_replay_on_join;
                         self.events.push(SpaceSyncEvent::Joined {
                             client_id: data.client_id,
                             protocol_version: data.protocol_version,
                             client_version: data.client_version,
                         });
+                        let _ = self.join_desired_docs(now_ms);
                         if !self.waiting_for_id_converter {
                             self.replay_offline_queue(now_ms);
                         }
                     }
                     Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
-                        let code = error.canonical_code().to_string();
+                        let code = error.auth_or_permission_code().to_owned();
                         self.handle_auth_or_permission_pause(
                             None,
                             &code,
@@ -64,15 +70,26 @@ impl SpaceSyncEngine {
                             && data.protocol_version == self.config.protocol_version =>
                     {
                         let mut local_ids = Vec::with_capacity(wire_doc_ids.len());
+                        let mut left = Vec::new();
                         for wire_id in wire_doc_ids {
-                            local_ids.push(self.id_converter.old_id_to_new_id(&wire_id));
+                            if self.left_doc_ids.contains(&wire_id) {
+                                left.push(wire_id.clone());
+                            } else {
+                                local_ids.push(self.id_converter.local_storage_key(&wire_id));
+                            }
                             self.joined_doc_ids.insert(wire_id);
                         }
-                        self.events
-                            .push(SpaceSyncEvent::DocsJoined { doc_ids: local_ids });
+                        if !local_ids.is_empty() {
+                            self.events
+                                .push(SpaceSyncEvent::DocsJoined { doc_ids: local_ids });
+                        }
                         if let Some(next_op) = deferred {
                             self.run_deferred_after_join(next_op, now_ms);
                         }
+                        for id in &left {
+                            self.joined_doc_ids.remove(id);
+                        }
+                        let _ = self.leave_wire_docs(&left, now_ms);
                         if self.state == SpaceSyncState::Ready
                             && !self.waiting_for_id_converter
                             && self.next_offline_retry_at_ms.is_none()
@@ -81,38 +98,25 @@ impl SpaceSyncEngine {
                         }
                     }
                     Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
-                        let doc_id = deferred_doc_id(deferred.as_ref());
-                        let code = error.canonical_code().to_string();
-                        let failed = match deferred {
-                            Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) => {
-                                Some((ack_id, entry))
-                            }
-                            _ => None,
-                        };
-                        self.handle_auth_or_permission_pause(
-                            doc_id,
-                            &code,
-                            error.message,
-                            failed,
+                        self.handle_join_permission_error(
+                            ack_id,
+                            &wire_doc_ids,
+                            deferred,
+                            error,
                             now_ms,
                         );
                     }
                     Ok(WebsocketResponse::Err { error }) => {
                         let doc_id = deferred_doc_id(deferred.as_ref());
                         if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
-                            self.shelve_push_for_retry(entry, now_ms);
+                            self.shelve_push_for_retry(entry, error.rate_limit_delay_ms(), now_ms);
                         }
-                        self.emit_request_failed(
-                            SPACE_JOIN_BATCH,
-                            doc_id,
-                            error.canonical_code().to_string(),
-                            error.message,
-                        );
+                        self.emit_server_request_failed(SPACE_JOIN_BATCH, doc_id, error);
                     }
                     _ => {
                         let doc_id = deferred_doc_id(deferred.as_ref());
                         if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
-                            self.shelve_push_for_retry(entry, now_ms);
+                            self.shelve_push_for_retry(entry, None, now_ms);
                         }
                         self.emit_request_failed(
                             SPACE_JOIN_BATCH,
@@ -157,7 +161,7 @@ impl SpaceSyncEngine {
                     let _ = self.dispatch_load_doc(doc_id, state_vector, true, now_ms);
                 }
                 Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
-                    let code = error.canonical_code().to_string();
+                    let code = error.auth_or_permission_code().to_owned();
                     self.handle_auth_or_permission_pause(
                         Some(doc_id),
                         &code,
@@ -166,12 +170,9 @@ impl SpaceSyncEngine {
                         now_ms,
                     );
                 }
-                Ok(WebsocketResponse::Err { error }) => self.emit_request_failed(
-                    SPACE_LOAD_DOC,
-                    Some(doc_id),
-                    error.canonical_code().to_string(),
-                    error.message,
-                ),
+                Ok(WebsocketResponse::Err { error }) => {
+                    self.emit_server_request_failed(SPACE_LOAD_DOC, Some(doc_id), error)
+                }
                 Err(err) => self.emit_request_failed(
                     SPACE_LOAD_DOC,
                     Some(doc_id),
@@ -185,13 +186,24 @@ impl SpaceSyncEngine {
                 retried_not_in_space,
             } => {
                 match serde_json::from_value::<WebsocketResponse<PushDocUpdateResponse>>(payload) {
-                    Ok(WebsocketResponse::Ok { data }) => {
+                    Ok(WebsocketResponse::Ok { data }) if data.accepted => {
                         self.offline_retry_attempts = 0;
                         self.events.push(SpaceSyncEvent::DocUpdatePushed {
                             doc_id: entry.doc_id,
+                            local_seq: entry.local_seq,
                             timestamp: data.timestamp,
                             created: data.created,
                         });
+                    }
+                    Ok(WebsocketResponse::Ok { .. }) => {
+                        let doc_id = entry.doc_id.clone();
+                        self.shelve_push_for_retry(entry, None, now_ms);
+                        self.emit_request_failed(
+                            SPACE_PUSH_DOC_UPDATE,
+                            Some(doc_id),
+                            "PUSH_REJECTED".into(),
+                            "the server did not accept the update".into(),
+                        );
                     }
                     Ok(WebsocketResponse::Err { error })
                         if error.is_not_in_space() && !retried_not_in_space =>
@@ -200,7 +212,7 @@ impl SpaceSyncEngine {
                         let _ = self.dispatch_push_doc_update(entry, true, now_ms);
                     }
                     Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
-                        let code = error.canonical_code().to_string();
+                        let code = error.auth_or_permission_code().to_owned();
                         let doc_id = entry.doc_id.clone();
                         self.handle_auth_or_permission_pause(
                             Some(doc_id),
@@ -212,17 +224,12 @@ impl SpaceSyncEngine {
                     }
                     Ok(WebsocketResponse::Err { error }) => {
                         let doc_id = entry.doc_id.clone();
-                        self.shelve_push_for_retry(entry, now_ms);
-                        self.emit_request_failed(
-                            SPACE_PUSH_DOC_UPDATE,
-                            Some(doc_id),
-                            error.canonical_code().to_string(),
-                            error.message,
-                        );
+                        self.shelve_push_for_retry(entry, error.rate_limit_delay_ms(), now_ms);
+                        self.emit_server_request_failed(SPACE_PUSH_DOC_UPDATE, Some(doc_id), error);
                     }
                     Err(err) => {
                         let doc_id = entry.doc_id.clone();
-                        self.shelve_push_for_retry(entry, now_ms);
+                        self.shelve_push_for_retry(entry, None, now_ms);
                         self.emit_request_failed(
                             SPACE_PUSH_DOC_UPDATE,
                             Some(doc_id),
@@ -237,8 +244,8 @@ impl SpaceSyncEngine {
                     Ok(WebsocketResponse::Ok { data }) => {
                         let mut normalized = BTreeMap::new();
                         for (wire_id, ts) in data {
-                            let local_id = self.id_converter.old_id_to_new_id(&wire_id);
-                            if self.id_converter.new_id_to_old_id(&local_id) == wire_id {
+                            let local_id = self.id_converter.local_storage_key(&wire_id);
+                            if self.id_converter.legacy_storage_key(&local_id) == wire_id {
                                 normalized.insert(local_id, ts);
                             }
                         }
@@ -247,7 +254,7 @@ impl SpaceSyncEngine {
                         });
                     }
                     Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
-                        let code = error.canonical_code().to_string();
+                        let code = error.auth_or_permission_code().to_owned();
                         self.handle_auth_or_permission_pause(
                             None,
                             &code,
@@ -256,12 +263,9 @@ impl SpaceSyncEngine {
                             now_ms,
                         );
                     }
-                    Ok(WebsocketResponse::Err { error }) => self.emit_request_failed(
-                        SPACE_LOAD_DOC_TIMESTAMPS,
-                        None,
-                        error.canonical_code().to_string(),
-                        error.message,
-                    ),
+                    Ok(WebsocketResponse::Err { error }) => {
+                        self.emit_server_request_failed(SPACE_LOAD_DOC_TIMESTAMPS, None, error)
+                    }
                     Err(err) => self.emit_request_failed(
                         SPACE_LOAD_DOC_TIMESTAMPS,
                         None,
@@ -276,7 +280,7 @@ impl SpaceSyncEngine {
                         self.events.push(SpaceSyncEvent::DocDeleted { doc_id });
                     }
                     Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
-                        let code = error.canonical_code().to_string();
+                        let code = error.auth_or_permission_code().to_owned();
                         self.handle_auth_or_permission_pause(
                             Some(doc_id),
                             &code,
@@ -285,12 +289,9 @@ impl SpaceSyncEngine {
                             now_ms,
                         );
                     }
-                    Ok(WebsocketResponse::Err { error }) => self.emit_request_failed(
-                        SPACE_DELETE_DOC,
-                        Some(doc_id),
-                        error.canonical_code().to_string(),
-                        error.message,
-                    ),
+                    Ok(WebsocketResponse::Err { error }) => {
+                        self.emit_server_request_failed(SPACE_DELETE_DOC, Some(doc_id), error)
+                    }
                     Err(err) => self.emit_request_failed(
                         SPACE_DELETE_DOC,
                         Some(doc_id),
@@ -319,7 +320,7 @@ impl SpaceSyncEngine {
                             self.pending_deletes.remove(&doc_id);
                         }
                         if error.is_permission_revoked() {
-                            let code = error.canonical_code().to_string();
+                            let code = error.auth_or_permission_code().to_owned();
                             self.handle_auth_or_permission_pause(
                                 Some(doc_id),
                                 &code,
@@ -328,11 +329,10 @@ impl SpaceSyncEngine {
                                 now_ms,
                             );
                         } else {
-                            self.emit_request_failed(
+                            self.emit_server_request_failed(
                                 SPACE_DOC_LIFECYCLE,
                                 Some(doc_id),
-                                error.canonical_code().to_string(),
-                                error.message,
+                                error,
                             );
                         }
                     }

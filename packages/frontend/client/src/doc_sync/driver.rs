@@ -5,10 +5,7 @@ use std::collections::BTreeMap;
 
 #[cfg(feature = "cloud-sync")]
 use affine_store::{
-    sync::{
-        DocLifecycleAction, PushDocIntent, SPACE_DELETE_DOC, SPACE_DOC_LIFECYCLE, SPACE_JOIN_BATCH,
-        SPACE_LOAD_DOC, SPACE_LOAD_DOC_TIMESTAMPS, SpaceSyncEvent, SpaceSyncState,
-    },
+    PeerOperation, PeerSyncEvent, PeerSyncState, PushIntent,
     workspace_db::{PendingDocUpdate, TableDocId, UserdataTableName, WORKSPACE_DB_TABLE_NAMES},
 };
 #[cfg(feature = "cloud-sync")]
@@ -37,7 +34,7 @@ enum ManagedDocKind {
 
 #[cfg(feature = "cloud-sync")]
 impl WorkspaceSession {
-    /// Ensure an already-hydrated local document has initiated its incremental `space:load-doc`
+    /// Ensure an already-hydrated local document has initiated its incremental document load
     /// handshake when connected (`Ready`). Marks `load_in_flight` only after dispatch succeeds.
     pub(crate) fn ensure_loaded_doc_synced(&mut self, doc_id: &str, now_ms: i64) {
         if !self.is_sync_ready()
@@ -60,15 +57,16 @@ impl WorkspaceSession {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<T> {
-        let Some(sync) = &mut self.sync else {
+        let Some(address) = self.doc_address(doc_id) else {
             return Err(ClientError::DocNotFound(doc_id.to_string()));
         };
         let Ok(can_dispatch) = self.doc_sync.begin_remote_load(doc_id) else {
             return Err(ClientError::DocNotFound(doc_id.to_string()));
         };
         if can_dispatch
-            && sync.state() == SpaceSyncState::Ready
-            && sync.load_doc(doc_id, None, now_ms).is_ok()
+            && let Some(peer) = &mut self.sync
+            && peer.state() == PeerSyncState::Ready
+            && peer.load(address, now_ms).is_ok()
         {
             self.doc_sync.mark_load_in_flight(doc_id);
         }
@@ -77,10 +75,10 @@ impl WorkspaceSession {
 
     pub(crate) fn poll_invalidation_repair(&mut self, now_ms: i64) {
         if let Some(sync) = &mut self.sync
-            && sync.state() == SpaceSyncState::Ready
+            && sync.state() == PeerSyncState::Ready
             && self.doc_sync.take_due_invalidation_repair(now_ms)
         {
-            if sync.load_doc_timestamps(None, now_ms).is_ok() {
+            if sync.request_inventory(now_ms).is_ok() {
                 self.doc_sync.on_invalidation_repair_started();
             } else {
                 self.doc_sync.on_doc_invalidated(now_ms);
@@ -88,7 +86,7 @@ impl WorkspaceSession {
         }
     }
 
-    pub(crate) fn process_sync_events(&mut self, now_ms: i64) -> ClientResult<Vec<SpaceSyncEvent>> {
+    pub(crate) fn process_sync_events(&mut self, now_ms: i64) -> ClientResult<Vec<PeerSyncEvent>> {
         let Some(sync) = &mut self.sync else {
             return Ok(Vec::new());
         };
@@ -96,81 +94,107 @@ impl WorkspaceSession {
         let mut first_err: Option<ClientError> = None;
         for ev in &events {
             let res: ClientResult<()> = match ev {
-                SpaceSyncEvent::Joined { .. } => {
+                PeerSyncEvent::Ready => {
                     self.handle_joined(now_ms);
                     Ok(())
                 }
-                SpaceSyncEvent::DocLoaded {
-                    doc_id,
-                    missing,
-                    state,
-                    timestamp,
-                } => self.handle_doc_loaded(doc_id, missing, state, *timestamp, now_ms),
-                SpaceSyncEvent::DocNotFound { doc_id } => self.handle_doc_not_found(doc_id, now_ms),
-                SpaceSyncEvent::DocUpdatePushed {
-                    doc_id, timestamp, ..
+                PeerSyncEvent::Loaded {
+                    address,
+                    diff,
+                    timestamp_ms,
                 } => {
-                    self.doc_sync.on_doc_update_pushed(doc_id, *timestamp);
-                    Ok(())
+                    let Some(id) = self.local_peer_id(address) else {
+                        continue;
+                    };
+                    self.handle_doc_loaded(
+                        &id,
+                        &diff.update_v1,
+                        &diff.state_vector_v1,
+                        *timestamp_ms,
+                        now_ms,
+                    )
                 }
-                SpaceSyncEvent::DocTimestampsLoaded { timestamps } => {
-                    self.handle_doc_timestamps_loaded(timestamps, now_ms);
-                    Ok(())
+                PeerSyncEvent::Missing { address } => {
+                    let Some(id) = self.local_peer_id(address) else {
+                        continue;
+                    };
+                    self.handle_doc_not_found(&id, now_ms)
                 }
-                SpaceSyncEvent::DocDeleted { doc_id } => {
-                    self.doc_sync.mark_delete_acked(doc_id);
-                    Ok(())
-                }
-                SpaceSyncEvent::DocLifecycleApplied {
-                    doc_id,
-                    lifecycle,
-                    deleted_doc_ids,
-                    ..
+                PeerSyncEvent::Committed {
+                    receipt,
+                    timestamp_ms,
                 } => {
-                    if *lifecycle == DocLifecycleAction::Delete {
-                        self.doc_sync.mark_delete_acked(doc_id);
-                        if let Some(ids) = deleted_doc_ids {
-                            for id in ids {
-                                self.doc_sync.mark_delete_acked(id);
-                            }
+                    let Some(id) = self.local_peer_id(&receipt.address) else {
+                        continue;
+                    };
+                    self.doc_sync
+                        .on_doc_update_pushed(&id, receipt.seq.0, *timestamp_ms);
+                    Ok(())
+                }
+                PeerSyncEvent::Inventory { timestamps } => {
+                    let timestamps = timestamps
+                        .iter()
+                        .filter_map(|(address, time)| {
+                            self.local_peer_id(address).map(|id| (id, *time))
+                        })
+                        .collect();
+                    self.handle_doc_timestamps_loaded(&timestamps, now_ms);
+                    Ok(())
+                }
+                PeerSyncEvent::Deleted { addresses } => {
+                    for address in addresses {
+                        if let Some(id) = self.local_peer_id(address) {
+                            self.doc_sync.mark_delete_acked(&id);
                         }
                     }
                     Ok(())
                 }
-                SpaceSyncEvent::RemoteDocUpdates {
-                    doc_id,
-                    updates,
-                    timestamp,
-                    ..
-                } => self.handle_remote_doc_updates(doc_id, updates, *timestamp, now_ms),
-                SpaceSyncEvent::DocInvalidated {
-                    inventory_changed, ..
+                PeerSyncEvent::Updated {
+                    address,
+                    updates_v1,
+                    timestamp_ms,
                 } => {
+                    let Some(id) = self.local_peer_id(address) else {
+                        continue;
+                    };
+                    self.handle_remote_doc_updates(&id, updates_v1, *timestamp_ms, now_ms)
+                }
+                PeerSyncEvent::Invalidated { inventory_changed } => {
                     if !*inventory_changed {
                         self.doc_sync.on_doc_invalidated(now_ms);
                     }
                     Ok(())
                 }
-                SpaceSyncEvent::RequestFailed { op, doc_id, .. } => {
-                    self.handle_request_failed(op, doc_id.as_deref(), now_ms);
+                PeerSyncEvent::RequestFailed {
+                    operation, address, ..
+                } => {
+                    let id = address
+                        .as_ref()
+                        .and_then(|address| self.local_peer_id(address));
+                    self.handle_request_failed(*operation, id.as_deref(), now_ms);
                     Ok(())
                 }
-                SpaceSyncEvent::PermissionRevoked { doc_id, .. } => {
+                PeerSyncEvent::PermissionRevoked { address } => {
                     if self.is_sync_ready() {
-                        if let Some(id) = doc_id {
-                            self.doc_sync.on_doc_permission_revoked(id);
-                            self.unopened_unpushed_docs.remove(id);
+                        if let Some(id) = address
+                            .as_ref()
+                            .and_then(|address| self.local_peer_id(address))
+                        {
+                            self.doc_sync.on_doc_permission_revoked(&id);
+                            self.unopened_unpushed_docs.remove(&id);
                         }
                     } else {
                         self.doc_sync.on_disconnected();
                     }
                     Ok(())
                 }
-                SpaceSyncEvent::Disconnected { .. } | SpaceSyncEvent::AuthRequired { .. } => {
+                PeerSyncEvent::Disconnected | PeerSyncEvent::AuthRequired { .. } => {
                     self.doc_sync.on_disconnected();
                     Ok(())
                 }
-                SpaceSyncEvent::DocsJoined { .. } => Ok(()),
+                PeerSyncEvent::Subscribed { .. }
+                | PeerSyncEvent::AwarenessRequested { .. }
+                | PeerSyncEvent::Awareness { .. } => Ok(()),
             };
             if let Err(err) = res
                 && first_err.is_none()
@@ -185,11 +209,12 @@ impl WorkspaceSession {
     }
 
     fn handle_joined(&mut self, now_ms: i64) {
-        if let Some(sync) = &mut self.sync {
-            for doc_id in self.doc_sync.pending_delete_doc_ids_to_dispatch() {
-                if sync.delete_doc(&doc_id, now_ms).is_ok() {
-                    self.doc_sync.mark_delete_in_flight(&doc_id);
-                }
+        for doc_id in self.doc_sync.pending_delete_doc_ids_to_dispatch() {
+            if let Some(address) = self.doc_address(&doc_id)
+                && let Some(peer) = &mut self.sync
+                && peer.delete(address, now_ms).is_ok()
+            {
+                self.doc_sync.mark_delete_in_flight(&doc_id);
             }
         }
         let root_id = self.space_id.clone();
@@ -208,11 +233,12 @@ impl WorkspaceSession {
                 self.dispatch_incremental_load(&table_doc_id, now_ms);
             }
         }
-        if let Some(sync) = &mut self.sync {
-            for doc_id in self.doc_sync.loading_doc_ids_to_dispatch() {
-                if sync.load_doc(&doc_id, None, now_ms).is_ok() {
-                    self.doc_sync.mark_load_in_flight(&doc_id);
-                }
+        for doc_id in self.doc_sync.loading_doc_ids_to_dispatch() {
+            if let Some(address) = self.doc_address(&doc_id)
+                && let Some(peer) = &mut self.sync
+                && peer.load(address, now_ms).is_ok()
+            {
+                self.doc_sync.mark_load_in_flight(&doc_id);
             }
         }
         let open_ids: Vec<String> = self.open_docs.keys().cloned().collect();
@@ -230,10 +256,13 @@ impl WorkspaceSession {
 
     fn dispatch_incremental_load(&mut self, doc_id: &str, now_ms: i64) {
         let state_vector = self.local_state_vector_for_doc(doc_id);
-        if let Some(sync) = &mut self.sync
-            && sync
-                .load_doc(doc_id, state_vector.as_deref(), now_ms)
-                .is_ok()
+        if let Some(address) = self.doc_address(doc_id)
+            && let Some(peer) = &mut self.sync
+            && match state_vector {
+                Some(vector) => peer.diff(address, vector, now_ms),
+                None => peer.load(address, now_ms),
+            }
+            .is_ok()
         {
             self.doc_sync.mark_load_in_flight(doc_id);
         }
@@ -359,7 +388,7 @@ impl WorkspaceSession {
             }
             match self.local_diff_for_doc(doc_id, remote_sv)? {
                 Some(diff) if is_non_empty_update(&diff) => {
-                    self.push_reconcile_doc_update(doc_id, diff, PushDocIntent::Update, now_ms)?;
+                    self.push_reconcile_doc_update(doc_id, diff, PushIntent::Update, now_ms)?;
                 }
                 Some(_) => {
                     self.doc_sync.mark_push_clean_after_load(doc_id);
@@ -519,7 +548,7 @@ impl WorkspaceSession {
             && let Some(full) = self.local_full_state_for_doc(doc_id)?
             && is_non_empty_update(&full)
         {
-            self.push_reconcile_doc_update(doc_id, full, PushDocIntent::Create, now_ms)?;
+            self.push_reconcile_doc_update(doc_id, full, PushIntent::Create, now_ms)?;
         }
         Ok(())
     }
@@ -608,17 +637,17 @@ impl WorkspaceSession {
         }
     }
 
-    fn handle_request_failed(&mut self, op: &str, doc_id: Option<&str>, now_ms: i64) {
+    fn handle_request_failed(&mut self, op: PeerOperation, doc_id: Option<&str>, now_ms: i64) {
         match op {
-            SPACE_LOAD_DOC | SPACE_JOIN_BATCH => {
+            PeerOperation::Load | PeerOperation::Subscribe => {
                 if let Some(id) = doc_id {
                     self.doc_sync.on_load_request_failed(id);
                 }
             }
-            SPACE_LOAD_DOC_TIMESTAMPS => {
+            PeerOperation::InspectInventory => {
                 self.doc_sync.on_load_timestamps_failed(now_ms);
             }
-            SPACE_DELETE_DOC | SPACE_DOC_LIFECYCLE => {
+            PeerOperation::Delete => {
                 if let Some(id) = doc_id {
                     self.doc_sync.mark_delete_failed(id);
                 }

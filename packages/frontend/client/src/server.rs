@@ -11,6 +11,10 @@ use crate::{ClientError, ClientResult, host::HostKind};
 /// Built-in official AFFiNE Cloud server identifier matching `BUILD_IN_SERVERS`.
 pub const DEFAULT_CLOUD_SERVER_ID: &str = "affine-cloud";
 
+pub(crate) fn is_local_server_id(id: &str) -> bool {
+    matches!(id, "" | "local")
+}
+
 /// Registered server entry managed by [`ServerRegistry`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +95,9 @@ impl ServerRegistry {
             return Err(ClientError::SelfHostedForbiddenOnWeb);
         }
         let id = id.into();
+        if is_local_server_id(&id) {
+            return Err(ClientError::InvalidServerId(id));
+        }
         if self.servers.iter().any(|s| s.id == id) {
             return Err(ClientError::DuplicateServerId(id));
         }
@@ -174,6 +181,12 @@ mod tests {
 
         let mut native = ServerRegistry::new(HostKind::Native, "https://app.affine.pro/");
         assert!(native.can_add_self_hosted());
+        for reserved in ["", "local"] {
+            assert_eq!(
+                native.add_self_hosted_server(reserved, "https://notes.example.com", None),
+                Err(ClientError::InvalidServerId(reserved.into()))
+            );
+        }
         let added = native
             .add_self_hosted_server("self-1", "https://notes.example.com/", None)
             .unwrap();

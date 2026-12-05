@@ -16,6 +16,7 @@ preview-typst = ["playground/preview-typst"]
 
 [dependencies]
 affine-client = { path = "../../client" }
+affine-compat-v027 = { path = "../../compat-v027" }
 affine-legacy-import = { path = "../../legacy-import" }
 affine-mobile = { path = "../../mobile" }
 affine-store = { path = "../../../common/store" }
@@ -30,13 +31,15 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 smallvec.workspace = true
-sqlx.workspace = true
-tokio.workspace = true
 ui = { path = "../../../ui/ui" }
 ui-tokens = { path = "../../../ui/tokens" }
 url.workspace = true
 uuid.workspace = true
 y-octo.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+sqlx.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

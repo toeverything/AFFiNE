@@ -7,7 +7,7 @@ use super::{
     DocClock, PeerWorkspaceState, SqliteDocStorage, WorkspaceDocInventory, millis_to_naive_utc,
     naive_utc_to_millis,
 };
-use crate::error::StoreResult;
+use crate::{AccountScope, PeerSyncEvent, error::StoreResult};
 
 fn row_to_doc_clock(row: &sqlx::sqlite::SqliteRow) -> StoreResult<DocClock> {
     Ok(DocClock {
@@ -370,57 +370,52 @@ impl SqliteDocStorage {
         tx.commit().await?;
         Ok(())
     }
-    /// Persist inbound `SpaceSyncEvent` document updates atomically inside a single
+    /// Persist inbound `PeerSyncEvent` document updates atomically inside a single
     /// `BEGIN IMMEDIATE` transaction via [`Self::push_updates_batch`], then advance both
     /// `remote_clock` and `pulled_remote_clock` in `peer_clocks` using each event's server
     /// `timestamp` (distinct from `local_now_ms`).
     pub async fn persist_inbound_sync_events(
         &self,
         peer: &str,
-        events: &[crate::sync::SpaceSyncEvent],
+        scope: &AccountScope,
+        workspace_id: &str,
+        events: &[PeerSyncEvent],
         local_now_ms: i64,
     ) -> StoreResult<Vec<(String, NaiveDateTime)>> {
         let mut batch = Vec::new();
         let mut remote_clocks: HashMap<String, i64> = HashMap::new();
         for event in events {
-            match event {
-                crate::sync::SpaceSyncEvent::DocLoaded {
-                    doc_id,
-                    missing,
-                    timestamp,
-                    ..
-                } => {
-                    remote_clocks
-                        .entry(doc_id.clone())
-                        .and_modify(|ts| *ts = (*ts).max(*timestamp))
-                        .or_insert(*timestamp);
-                    if !missing.is_empty() && missing.as_slice() != [0, 0] {
-                        batch.push(crate::workspace_db::PendingDocUpdate {
-                            doc_id: doc_id.clone(),
-                            update: missing.clone(),
-                        });
-                    }
+            let (address, updates, timestamp_ms) = match event {
+                PeerSyncEvent::Loaded {
+                    address,
+                    diff,
+                    timestamp_ms,
+                } => (
+                    address,
+                    std::slice::from_ref(&diff.update_v1),
+                    *timestamp_ms,
+                ),
+                PeerSyncEvent::Updated {
+                    address,
+                    updates_v1,
+                    timestamp_ms,
+                } => (address, updates_v1.as_slice(), *timestamp_ms),
+                _ => continue,
+            };
+            let Some(doc_id) = address.workspace_storage_key(scope, workspace_id) else {
+                continue;
+            };
+            remote_clocks
+                .entry(doc_id.clone())
+                .and_modify(|ts| *ts = (*ts).max(timestamp_ms))
+                .or_insert(timestamp_ms);
+            for update in updates {
+                if !update.is_empty() && update.as_slice() != [0, 0] {
+                    batch.push(crate::workspace_db::PendingDocUpdate {
+                        doc_id: doc_id.clone(),
+                        update: update.clone(),
+                    });
                 }
-                crate::sync::SpaceSyncEvent::RemoteDocUpdates {
-                    doc_id,
-                    updates,
-                    timestamp,
-                    ..
-                } => {
-                    remote_clocks
-                        .entry(doc_id.clone())
-                        .and_modify(|ts| *ts = (*ts).max(*timestamp))
-                        .or_insert(*timestamp);
-                    for update in updates {
-                        if !update.is_empty() && update.as_slice() != [0, 0] {
-                            batch.push(crate::workspace_db::PendingDocUpdate {
-                                doc_id: doc_id.clone(),
-                                update: update.clone(),
-                            });
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         let persisted = self.push_updates_batch(&batch, None, local_now_ms).await?;
@@ -508,14 +503,26 @@ mod tests {
         storage.connect().await.unwrap();
         let mut ws = crate::workspace_db::WorkspaceDb::new("ws-sync", "u1", 1);
         let init = ws.initialize_meta().unwrap().unwrap();
-        let events = vec![crate::sync::SpaceSyncEvent::DocLoaded {
-            doc_id: "ws-sync".into(),
-            missing: init.clone(),
-            state: vec![],
-            timestamp: 42_000,
+        let scope = AccountScope {
+            origin: crate::CanonicalOrigin::parse("https://example.com").unwrap(),
+            user_id: "u1".into(),
+        };
+        let events = [PeerSyncEvent::Loaded {
+            address: crate::DocAddress {
+                scope: scope.clone(),
+                route: crate::DocRoute::Workspace {
+                    id: "ws-sync".into(),
+                    resource: crate::WorkspaceResource::Root,
+                },
+            },
+            diff: crate::DocDiff {
+                update_v1: init,
+                state_vector_v1: Vec::new(),
+            },
+            timestamp_ms: 42_000,
         }];
         let persisted = storage
-            .persist_inbound_sync_events("cloud", &events, 50_000)
+            .persist_inbound_sync_events("cloud", &scope, "ws-sync", &events, 50_000)
             .await
             .unwrap();
         assert_eq!(persisted.len(), 1);

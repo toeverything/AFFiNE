@@ -1,5 +1,7 @@
 mod acks;
+mod awareness;
 mod handlers;
+mod subscriptions;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -15,12 +17,11 @@ use super::{
     SPACE_BROADCAST_DOC_INVALIDATION, SPACE_BROADCAST_DOC_UPDATES, SPACE_DELETE_DOC,
     SPACE_DOC_LIFECYCLE, SPACE_JOIN_BATCH, SPACE_JOIN_BATCH_LIMIT, SPACE_LEAVE_BATCH,
     SPACE_LOAD_DOC, SPACE_LOAD_DOC_TIMESTAMPS, SPACE_PUSH_DOC_UPDATE, SocketIoClient,
-    SocketIoEvent, SpaceType, TransportMode, WebsocketResponse,
+    SocketIoEvent, SpaceType, TransportMode, WebsocketErrorBody, WebsocketResponse,
 };
 use crate::{
     error::{StoreError, StoreResult},
     id_converter::IdConverter,
-    workspace_db::WORKSPACE_SYNC_PROTOCOL_VERSION,
 };
 
 /// Socket.IO `40` CONNECT authentication mode.
@@ -96,7 +97,7 @@ impl SpaceSyncConfig {
             space_id: space_id.into(),
             account_id: None,
             client_version: DEFAULT_CLIENT_VERSION.to_string(),
-            protocol_version: WORKSPACE_SYNC_PROTOCOL_VERSION,
+            protocol_version: 1,
             transport_mode: if is_self_hosted {
                 TransportMode::PollingThenWebsocket
             } else {
@@ -120,6 +121,8 @@ pub struct OfflinePendingUpdate {
     pub intent: PushDocIntent,
     #[serde(default)]
     pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_seq: Option<u64>,
 }
 
 /// Serializable snapshot of unsynced state persisted across restarts.
@@ -169,6 +172,7 @@ pub enum SpaceSyncEvent {
     },
     DocUpdatePushed {
         doc_id: String,
+        local_seq: Option<u64>,
         timestamp: i64,
         created: bool,
     },
@@ -194,6 +198,13 @@ pub enum SpaceSyncEvent {
         timestamp: Option<i64>,
         inventory_changed: bool,
     },
+    AwarenessRequested {
+        doc_id: String,
+    },
+    Awareness {
+        doc_id: String,
+        update_v1: Vec<u8>,
+    },
     AuthRequired {
         doc_id: Option<String>,
         code: String,
@@ -209,6 +220,7 @@ pub enum SpaceSyncEvent {
         doc_id: Option<String>,
         code: String,
         message: String,
+        reason: affine_store::PeerFailureReason,
     },
     Disconnected {
         reason: String,
@@ -230,7 +242,7 @@ pub(super) enum DeferredAfterJoin {
 
 pub(super) enum InFlightRequest {
     InitialJoin {
-        root_wire_id: String,
+        root_wire_id: Option<String>,
     },
     JoinDocs {
         wire_doc_ids: Vec<String>,
@@ -270,6 +282,8 @@ pub struct SpaceSyncEngine {
     pub(super) socket_io: SocketIoClient,
     pub(super) id_converter: IdConverter,
     pub(super) joined_doc_ids: BTreeSet<String>,
+    pub(super) desired_doc_ids: BTreeSet<String>,
+    pub(super) left_doc_ids: BTreeSet<String>,
     pub(super) pending_deletes: BTreeMap<String, String>,
     pub(super) offline_queue: VecDeque<OfflinePendingUpdate>,
     pub(super) rejected_updates: Vec<OfflinePendingUpdate>,
@@ -296,6 +310,8 @@ impl SpaceSyncEngine {
             socket_io: SocketIoClient::new(),
             id_converter,
             joined_doc_ids: BTreeSet::new(),
+            desired_doc_ids: BTreeSet::new(),
+            left_doc_ids: BTreeSet::new(),
             pending_deletes: BTreeMap::new(),
             offline_queue: VecDeque::new(),
             rejected_updates: Vec::new(),
@@ -322,6 +338,10 @@ impl SpaceSyncEngine {
     /// Update the Socket.IO `40` CONNECT authentication mode (for JWT refresh or account switch).
     pub fn set_auth_mode(&mut self, auth_mode: SocketAuthMode) {
         self.config.auth_mode = auth_mode;
+    }
+
+    pub(crate) fn auth_mode(&self) -> &SocketAuthMode {
+        &self.config.auth_mode
     }
 
     pub fn id_converter(&self) -> &IdConverter {
@@ -354,6 +374,24 @@ impl SpaceSyncEngine {
     /// Return the set of wire document IDs currently subscribed on this connection.
     pub fn joined_wire_doc_ids(&self) -> &BTreeSet<String> {
         &self.joined_doc_ids
+    }
+
+    pub(crate) fn pending_pushes(&self) -> usize {
+        self.offline_queue.len()
+            + self
+                .in_flight
+                .values()
+                .filter(|pending| {
+                    matches!(
+                        pending.request,
+                        InFlightRequest::PushDocUpdate { .. }
+                            | InFlightRequest::JoinDocs {
+                                deferred: Some(DeferredAfterJoin::PushDocUpdate { .. }),
+                                ..
+                            }
+                    )
+                })
+                .count()
     }
 
     /// Snapshot the offline queue for persistence across restarts.
@@ -415,10 +453,12 @@ impl SpaceSyncEngine {
     /// Writes queued under the same `account_id` are automatically replayed once joined; writes
     /// belonging to a different `account_id` remain isolated and frozen.
     pub fn resume_with_account(&mut self, account_id: Option<String>, now_ms: i64) {
+        if self.config.account_id != account_id {
+            self.next_offline_retry_at_ms = None;
+        }
         self.config.account_id = account_id;
         self.reconnect_attempts = 0;
         self.offline_retry_attempts = 0;
-        self.next_offline_retry_at_ms = None;
         self.waiting_for_id_converter = false;
         self.state = SpaceSyncState::Connecting;
         self.engine_io.connect(now_ms);
@@ -459,35 +499,16 @@ impl SpaceSyncEngine {
         self.clear_stale_ws_outbound();
         self.requeue_in_flight_pushes(None);
         self.joined_doc_ids.clear();
-        self.next_offline_retry_at_ms = None;
         self.state = SpaceSyncState::Offline;
         self.engine_io.disconnect();
         self.flush_engine_io_outputs(now_ms);
     }
 
-    /// Explicitly subscribe to a deduplicated list of local document IDs in batches of
-    /// `SPACE_JOIN_BATCH_LIMIT`.
-    pub fn join_docs(&mut self, local_doc_ids: &[&str], now_ms: i64) -> StoreResult<Vec<u64>> {
-        self.ensure_ready()?;
-        let mut seen = BTreeSet::new();
-        let mut wire_ids = Vec::new();
-        for id in local_doc_ids {
-            let wire = self.id_converter.new_id_to_old_id(id);
-            if !self.joined_doc_ids.contains(&wire) && seen.insert(wire.clone()) {
-                wire_ids.push(wire);
-            }
-        }
-        let mut ack_ids = Vec::new();
-        for chunk in wire_ids.chunks(SPACE_JOIN_BATCH_LIMIT) {
-            let ack = self.send_join_docs_batch(chunk.to_vec(), None, now_ms)?;
-            ack_ids.push(ack);
-        }
-        Ok(ack_ids)
-    }
-
     /// Emit `space:leave-batch` in batches of `SPACE_JOIN_BATCH_LIMIT` followed by an empty
     /// `docIds: []` leave packet, then reset `EngineIoClient` and close the underlying transport.
     pub fn leave_space(&mut self, now_ms: i64) -> StoreResult<()> {
+        self.desired_doc_ids.clear();
+        self.left_doc_ids.clear();
         let doc_ids: Vec<String> = std::mem::take(&mut self.joined_doc_ids)
             .into_iter()
             .collect();
@@ -514,7 +535,6 @@ impl SpaceSyncEngine {
         self.flush_engine_io_outputs(now_ms);
 
         self.requeue_in_flight_pushes(None);
-        self.next_offline_retry_at_ms = None;
         self.state = SpaceSyncState::Offline;
         self.engine_io.disconnect();
         self.flush_engine_io_outputs(now_ms);
@@ -522,27 +542,6 @@ impl SpaceSyncEngine {
     }
 
     /// Queue or immediately push a local document update tagged with the active `account_id`.
-    pub fn push_doc_update(
-        &mut self,
-        doc_id: impl Into<String>,
-        update: Vec<u8>,
-        intent: PushDocIntent,
-        now_ms: i64,
-    ) -> StoreResult<()> {
-        let entry = OfflinePendingUpdate {
-            doc_id: doc_id.into(),
-            update,
-            intent,
-            account_id: self.config.account_id.clone(),
-        };
-        if self.state == SpaceSyncState::Ready && !self.waiting_for_id_converter {
-            self.dispatch_push_doc_update(entry, false, now_ms)
-        } else {
-            self.offline_queue.push_back(entry);
-            Ok(())
-        }
-    }
-
     /// Request a document snapshot/diff via `space:load-doc`.
     pub fn load_doc(
         &mut self,
@@ -588,7 +587,7 @@ impl SpaceSyncEngine {
         let msg = DeleteDocMessage {
             space_type: self.config.space_type,
             space_id: self.config.space_id.clone(),
-            doc_id: self.id_converter.new_id_to_old_id(doc_id),
+            doc_id: self.id_converter.legacy_storage_key(doc_id),
         };
         let (ack_id, packet) = self
             .socket_io
@@ -620,12 +619,12 @@ impl SpaceSyncEngine {
                 let phys = self
                     .pending_deletes
                     .entry(doc_id.to_string())
-                    .or_insert_with(|| self.id_converter.new_id_to_old_id(doc_id))
+                    .or_insert_with(|| self.id_converter.legacy_storage_key(doc_id))
                     .clone();
                 (doc_id.to_string(), Some(phys))
             }
             DocLifecycleAction::Trash | DocLifecycleAction::Restore => {
-                (self.id_converter.new_id_to_old_id(doc_id), None)
+                (self.id_converter.legacy_storage_key(doc_id), None)
             }
         };
         let msg = DocLifecycleMessage {
@@ -725,7 +724,6 @@ impl SpaceSyncEngine {
                 .next_offline_retry_at_ms
                 .is_some_and(|retry_at| now_ms >= retry_at)
         {
-            self.next_offline_retry_at_ms = None;
             self.replay_offline_queue(now_ms);
         }
 
@@ -803,6 +801,90 @@ mod tests {
     }
 
     #[test]
+    fn reports_live_awareness_for_joined_documents_in_the_bound_space() {
+        let mut engine = SpaceSyncEngine::new(
+            SpaceSyncConfig::workspace("ws-1", true),
+            IdConverter::new("ws-1"),
+        );
+        assert!(engine.publish_awareness("ws-1", &[1, 2, 3], 100).is_err());
+        assert!(engine.offline_queue().is_empty());
+        connect_and_join_ws(&mut engine);
+        assert!(engine.request_awareness("other-doc", 1_400).is_err());
+        engine.request_awareness("ws-1", 1_440).unwrap();
+        engine.publish_awareness("ws-1", &[1, 2, 3], 1_450).unwrap();
+        let out = engine.drain_outbound();
+        assert!(out.iter().any(|event| matches!(
+            event, SpaceSyncOutbound::Transport(EngineIoOutput::SendWsText(frame))
+                if frame.contains("space:load-awarenesses") && frame.contains(r#""docId":"ws-1""#)
+        )));
+        assert!(out.iter().any(|event| matches!(
+            event, SpaceSyncOutbound::Transport(EngineIoOutput::SendWsText(frame))
+                if frame.contains("space:update-awareness") && frame.contains(r#""awarenessUpdate":"AQID""#)
+        )));
+        for (space_type, space_id, doc_id, data, expected) in [
+            ("workspace", "ws-1", "ws-1", "AQID", true),
+            ("userspace", "ws-1", "ws-1", "AQID", false),
+            ("workspace", "ws-2", "ws-1", "AQID", false),
+            ("workspace", "ws-1", "other-doc", "AQID", false),
+            ("workspace", "ws-1", "ws-1", "%", false),
+        ] {
+            let frame = format!(
+                r#"42["space:broadcast-awareness-update",{{"spaceType":"{space_type}","spaceId":"{space_id}","docId":"{doc_id}","awarenessUpdate":"{data}"}}]"#
+            );
+            engine.on_ws_text(&frame, 1_500).unwrap();
+            let events = engine.drain_events();
+            if expected {
+                assert_eq!(
+                    events,
+                    [SpaceSyncEvent::Awareness {
+                        doc_id: "ws-1".into(),
+                        update_v1: vec![1, 2, 3]
+                    }]
+                );
+            } else {
+                assert!(events.is_empty(), "{frame}");
+            }
+        }
+        engine.on_ws_text(r#"42["space:collect-awareness",{"spaceType":"workspace","spaceId":"ws-1","docId":"ws-1"}]"#, 1_550).unwrap();
+        assert_eq!(
+            engine.drain_events(),
+            [SpaceSyncEvent::AwarenessRequested {
+                doc_id: "ws-1".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn rejected_push_keeps_the_exact_sequence_pending() {
+        let config = SpaceSyncConfig::workspace("ws-1", true);
+        let mut engine = SpaceSyncEngine::new(config, IdConverter::new("ws-1"));
+        connect_and_join_ws(&mut engine);
+        engine
+            .push_doc_update_with_seq(
+                "ws-1",
+                vec![1, 2, 3],
+                PushDocIntent::Update,
+                Some(42),
+                1_500,
+            )
+            .unwrap();
+        engine
+            .on_ws_text(
+                r#"431[{"data":{"accepted":false,"timestamp":2000}}]"#,
+                2_000,
+            )
+            .unwrap();
+        assert!(matches!(
+            engine.drain_events().as_slice(),
+            [SpaceSyncEvent::RequestFailed {
+                op: SPACE_PUSH_DOC_UPDATE,
+                ..
+            }]
+        ));
+        assert_eq!(engine.offline_queue()[0].local_seq, Some(42));
+    }
+
+    #[test]
     fn offline_queue_replay_ack_timeout_retry_and_permission_revocation() {
         let config = SpaceSyncConfig::workspace("ws-1", true);
         let mut engine = SpaceSyncEngine::new(config, IdConverter::new("ws-1"));
@@ -860,6 +942,7 @@ mod tests {
                 .drain_events()
                 .contains(&SpaceSyncEvent::DocUpdatePushed {
                     doc_id: "doc-1".into(),
+                    local_seq: None,
                     timestamp: 9_999,
                     created: true,
                 })
@@ -934,6 +1017,7 @@ mod tests {
             .push_doc_update("doc-inflight", vec![1, 1], PushDocIntent::Update, 2_000)
             .unwrap();
         engine.offline_queue.push_back(OfflinePendingUpdate {
+            local_seq: None,
             doc_id: "doc-queued".into(),
             update: vec![2, 2],
             intent: PushDocIntent::Update,
@@ -1083,6 +1167,7 @@ mod tests {
                 .drain_events()
                 .contains(&SpaceSyncEvent::DocUpdatePushed {
                     doc_id: "doc-new".into(),
+                    local_seq: None,
                     timestamp: 4_444,
                     created: false,
                 })

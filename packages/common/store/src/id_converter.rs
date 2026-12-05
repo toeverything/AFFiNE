@@ -10,7 +10,7 @@ pub fn merge_crdt_updates_v1(updates: &[&[u8]]) -> StoreResult<Vec<u8>> {
         .map_err(|err| StoreError::InvalidBinary(err.to_string()))
 }
 
-/// Bidirectional document ID converter matching `packages/common/nbstore/src/utils/id-converter.ts`.
+/// Resolves legacy IndexedDB keys and root and page GUID aliases.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IdConverter {
     space_id: String,
@@ -45,19 +45,6 @@ impl IdConverter {
             converter.new_to_old.insert(space_id, root_doc_id);
         }
         converter
-    }
-
-    /// Build a converter from explicit bidirectional maps.
-    pub fn from_maps(
-        space_id: impl Into<String>,
-        old_to_new: BTreeMap<String, String>,
-        new_to_old: BTreeMap<String, String>,
-    ) -> Self {
-        Self {
-            space_id: space_id.into(),
-            old_to_new,
-            new_to_old,
-        }
     }
 
     /// Extract page-to-subdoc GUID aliases from an encoded root YDoc update.
@@ -119,8 +106,8 @@ impl IdConverter {
             .collect()
     }
 
-    /// Convert a local normalized document ID to the legacy/wire document ID.
-    pub fn new_id_to_old_id(&self, new_id: &str) -> String {
+    /// Convert a local normalized document ID to the legacy IndexedDB key.
+    pub fn legacy_storage_key(&self, new_id: &str) -> String {
         if let Some(rest) = new_id.strip_prefix("db$") {
             return format!("db${}${rest}", self.space_id);
         }
@@ -133,8 +120,8 @@ impl IdConverter {
             .unwrap_or_else(|| new_id.to_string())
     }
 
-    /// Convert a legacy/wire document ID to the local normalized document ID.
-    pub fn old_id_to_new_id(&self, old_id: &str) -> String {
+    /// Convert a legacy IndexedDB key to the local normalized document ID.
+    pub fn local_storage_key(&self, old_id: &str) -> String {
         let db_prefix = format!("db${}$", self.space_id);
         if let Some(rest) = old_id.strip_prefix(&db_prefix) {
             return format!("db${rest}");
@@ -228,26 +215,26 @@ mod tests {
             ),
         ];
 
-        for (local_id, wire_id) in cases {
+        for (local_id, legacy_key) in cases {
             assert_eq!(
-                converter.new_id_to_old_id(local_id),
-                wire_id,
+                converter.legacy_storage_key(local_id),
+                legacy_key,
                 "new->old for {local_id}"
             );
             assert_eq!(
-                converter.old_id_to_new_id(wire_id),
+                converter.local_storage_key(legacy_key),
                 local_id,
-                "old->new for {wire_id}"
+                "old->new for {legacy_key}"
             );
         }
 
         // Foreign space db$ and userdata$ IDs must pass through unchanged.
         assert_eq!(
-            converter.old_id_to_new_id("db$other-ws$folders"),
+            converter.local_storage_key("db$other-ws$folders"),
             "db$other-ws$folders"
         );
         assert_eq!(
-            converter.old_id_to_new_id("userdata$u1$other-ws$favorite"),
+            converter.local_storage_key("userdata$u1$other-ws$favorite"),
             "userdata$u1$other-ws$favorite"
         );
     }
@@ -308,12 +295,12 @@ mod tests {
         let converter =
             IdConverter::from_root_doc_bytes("space-1", Some("legacy-root"), Some(&commit.update))
                 .unwrap();
-        assert_eq!(converter.new_id_to_old_id("space-1"), "legacy-root");
-        assert_eq!(converter.old_id_to_new_id("legacy-root"), "space-1");
-        assert_eq!(converter.new_id_to_old_id("page-1"), "old-guid-1");
-        assert_eq!(converter.old_id_to_new_id("old-guid-1"), "page-1");
-        assert_eq!(converter.new_id_to_old_id("page-2"), "page-2");
-        assert_eq!(converter.old_id_to_new_id("page-2"), "page-2");
+        assert_eq!(converter.legacy_storage_key("space-1"), "legacy-root");
+        assert_eq!(converter.local_storage_key("legacy-root"), "space-1");
+        assert_eq!(converter.legacy_storage_key("page-1"), "old-guid-1");
+        assert_eq!(converter.local_storage_key("old-guid-1"), "page-1");
+        assert_eq!(converter.legacy_storage_key("page-2"), "page-2");
+        assert_eq!(converter.local_storage_key("page-2"), "page-2");
     }
 
     #[test]
@@ -433,10 +420,16 @@ mod tests {
 
         // 3-segment and 4-segment userdata$ conversion parity.
         let conv = IdConverter::new("ws");
-        assert_eq!(conv.old_id_to_new_id("userdata$u$ws$fav"), "userdata$u$fav");
-        assert_eq!(conv.new_id_to_old_id("userdata$u$fav"), "userdata$u$ws$fav");
         assert_eq!(
-            conv.old_id_to_new_id("userdata$u$other"),
+            conv.local_storage_key("userdata$u$ws$fav"),
+            "userdata$u$fav"
+        );
+        assert_eq!(
+            conv.legacy_storage_key("userdata$u$fav"),
+            "userdata$u$ws$fav"
+        );
+        assert_eq!(
+            conv.local_storage_key("userdata$u$other"),
             "userdata$u$other"
         );
     }

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use affine_store::sync::SpaceSyncEvent;
+use affine_store::PeerSyncEvent;
 use tokio::runtime::Handle;
 
 use crate::{ClientError, ClientResult, HostBridge, SqliteWorkspaceStore, WorkspaceSession};
@@ -75,10 +75,10 @@ impl SqliteSyncHost {
             &SqliteWorkspaceStore,
             &mut dyn HostBridge,
             &str,
-        ) -> ClientResult<Vec<SpaceSyncEvent>>
+        ) -> ClientResult<Vec<PeerSyncEvent>>
         + Send
         + 'static,
-    ) -> ClientResult<Vec<SpaceSyncEvent>> {
+    ) -> ClientResult<Vec<PeerSyncEvent>> {
         let host = self.clone();
         self.runtime
             .spawn_blocking(move || {

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 #[cfg(feature = "cloud-sync")]
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use affine_store::{sync::PushDocIntent, workspace_db::PendingDocUpdate};
+use affine_store::{PushIntent, workspace_db::PendingDocUpdate};
 
 use crate::{ClientResult, session::WorkspaceSession};
 
@@ -92,19 +92,35 @@ impl WorkspaceSession {
         &mut self,
         doc_id: impl Into<String>,
         update: impl Into<Cow<'a, [u8]>>,
-        intent: PushDocIntent,
+        intent: PushIntent,
         now_ms: i64,
     ) -> ClientResult<LocalPush> {
         #[cfg(feature = "cloud-sync")]
-        let (proof, digest) = if let Some(sync) = &mut self.sync {
+        let (proof, digest) = {
             let doc_id = doc_id.into();
-            let update = update.into();
-            let digest = update_digest(&doc_id, &update);
-            sync.push_doc_update(doc_id.clone(), update.into_owned(), intent, now_ms)?;
-            let seq = self.doc_sync.mark_local_write(&doc_id);
-            (RowProof::Pushed(seq), Some(digest))
-        } else {
-            (RowProof::Unproven, None)
+            if let Some(address) = self.doc_address(&doc_id) {
+                if let Some(peer) = &mut self.sync {
+                    let update = update.into();
+                    let digest = update_digest(&doc_id, &update);
+                    let seq = self.doc_sync.next_push_sequence();
+                    peer.push(
+                        crate::remote::PushUpdate {
+                            address,
+                            seq: affine_store::LocalSeq(seq),
+                            update_v1: update.into_owned(),
+                            intent,
+                        },
+                        now_ms,
+                    )?;
+                    let seq = self.doc_sync.mark_local_write(&doc_id);
+                    (RowProof::Pushed(seq), Some(digest))
+                } else {
+                    self.doc_sync.seed_unpushed_docs([doc_id]);
+                    (RowProof::Unproven, None)
+                }
+            } else {
+                (RowProof::Unproven, None)
+            }
         };
         #[cfg(not(feature = "cloud-sync"))]
         let proof = {
@@ -270,7 +286,7 @@ mod tests {
         writes.extend(body_writes);
         assert_eq!(session.pending_persist_count(), 0);
         #[cfg(feature = "cloud-sync")]
-        assert!(session.sync_engine().is_none());
+        assert!(session.document_peer().is_none());
         assert!(session.pending_push_doc_ids().is_empty());
         assert_eq!(session.sync_status(), WorkspaceSyncStatus::Offline);
         assert_eq!(session.sync_status().pending_count(), 0);
@@ -362,7 +378,7 @@ mod tests {
         let mut host = MemoryHostBridge::new(HostKind::Web, "local");
         let url = "wss://example.com";
         session.connect_sync(&mut host, url, 1_010).unwrap();
-        assert!(session.ws_handle.is_none());
+        assert!(session.document_peer().is_none());
         assert!(
             session
                 .on_ws_open(&mut host, url, 1_020)

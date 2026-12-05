@@ -4,11 +4,12 @@
 //! ingestion with single-step Undo.
 
 use affine_client::{
-    BlobUploadState, DocQueryCancelToken, DocQueryRequest, EditorDocMode, HostKind,
-    MemoryHostBridge, NativeAuthPlatform, PickedMediaInput, PickedMediaKind, WorkspaceSession,
-    WorkspaceSyncStatus,
+    BlobUploadState, DocQueryCancelToken, DocQueryRequest, EditorDocMode, HostBridge, HostKind,
+    MemoryHostBridge, PickedMediaInput, PickedMediaKind, WorkspaceSession, WorkspaceSyncStatus,
 };
-use affine_store::sync::SpaceSyncEvent;
+use affine_compat_v027::client_auth::{AuthController, NativeAuthPlatform};
+use affine_compat_v027::peer::LegacyDocumentPeer;
+use affine_store::PeerSyncEvent;
 use blocksuite_playground_doc::{
     read::BlockContent,
     schema::{BlockSpec, ParagraphType},
@@ -71,18 +72,24 @@ fn multi_doc_switching_at_directory_auth_spacesync_and_blob_undo_pipeline() {
     )
     .unwrap();
 
+    LegacyDocumentPeer::bind_workspace(&mut session).unwrap();
+
     // 1. Hydrate native Android DataStore JWT credentials via HostBridge.
     let android_json = r#"{"version":1,"tokenType":"Bearer","accessToken":"jwt-mobile-live","accessExpiresAt":1795622400000,"refreshToken":"rt-mobile","refreshExpiresAt":"2026-12-01T00:00:00Z","session":{"id":"sess-mobile","absoluteExpiresAt":"2027-01-01T00:00:00Z"}}"#;
-    host.seed_credential(session.auth().credential_key(), android_json);
-    assert!(
-        session
-            .hydrate_auth(&host, NativeAuthPlatform::Android)
-            .unwrap()
-    );
-    assert_eq!(
-        session.auth().native_tokens().unwrap().access_token,
-        "jwt-mobile-live"
-    );
+    let mut auth = AuthController::new("affine-cloud", "https://app.affine.pro", HostKind::Native);
+    host.seed_credential(auth.credential_key(), android_json);
+    let credentials = host.read_credential(&auth.credential_key()).unwrap();
+    assert!(auth.load_stored_credentials(credentials.as_deref(), NativeAuthPlatform::Android));
+    let token = &auth.native_tokens().unwrap().access_token;
+    assert_eq!(token, "jwt-mobile-live");
+    session
+        .refresh_sync_credentials(
+            &mut host,
+            "wss://app.affine.pro/socket.io/",
+            Some(token.clone()),
+            1_000,
+        )
+        .unwrap();
 
     // 2. Create two documents while offline -> queued in SpaceSync offline queue.
     let (doc_a, _) = session
@@ -97,7 +104,7 @@ fn multi_doc_switching_at_directory_auth_spacesync_and_blob_undo_pipeline() {
         .create_document("Sync Protocol", EditorDocMode::Page, Some("op-b"), 2_100)
         .unwrap();
     assert_ne!(doc_a.id, doc_b.id);
-    assert!(session.sync_engine().unwrap().offline_queue().len() >= 2);
+    assert!(session.document_peer().unwrap().pending_pushes() >= 2);
     assert!(matches!(
         session.sync_status(),
         WorkspaceSyncStatus::Syncing { pending_updates } if pending_updates >= 2
@@ -218,7 +225,7 @@ fn multi_doc_switching_at_directory_auth_spacesync_and_blob_undo_pipeline() {
     assert!(
         join_events
             .iter()
-            .any(|e| matches!(e, SpaceSyncEvent::Joined { .. }))
+            .any(|e| matches!(e, PeerSyncEvent::Ready))
     );
 
     // Simulate a remote collaborator editing `doc_b` and broadcasting via `space:broadcast-doc-updates`.
@@ -253,7 +260,7 @@ fn multi_doc_switching_at_directory_auth_spacesync_and_blob_undo_pipeline() {
     assert!(
         remote_events
             .iter()
-            .any(|e| matches!(e, SpaceSyncEvent::RemoteDocUpdates { .. }))
+            .any(|e| matches!(e, PeerSyncEvent::Updated { .. }))
     );
     let synced_b = session.doc_snapshot(doc_b.id.as_str()).unwrap();
     assert!(synced_b.block("remote-p-1").is_some());
@@ -394,6 +401,7 @@ async fn sqlite_lazy_doc_hydration_uncached_remote_load_and_permanent_delete() {
         )
         .await
         .unwrap();
+    LegacyDocumentPeer::bind_workspace(&mut session).unwrap();
     assert_eq!(
         session.loaded_doc_count(),
         0,

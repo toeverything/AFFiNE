@@ -4,6 +4,12 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+extern crate self as affine_client;
+#[cfg(test)]
+#[path = "../tests/support/document_peer.rs"]
+mod test_peer;
+
 pub mod accessibility;
 pub mod auth;
 pub mod blob_ingest;
@@ -17,6 +23,7 @@ pub mod i18n;
 pub mod links;
 pub mod nav;
 pub mod organize;
+pub mod remote;
 pub mod search;
 pub mod server;
 pub mod session;
@@ -37,9 +44,7 @@ pub use accessibility::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
     AccessibilityTree, FirstFrameAccessibilityRoot, PlatformAccessibility,
 };
-pub use auth::{
-    AuthController, AuthSessionState, NativeAuthPlatform, NativeTokenPair, StoredAuthTokenPair,
-};
+pub use auth::{AuthController, AuthSessionState};
 pub use blob_ingest::{
     BlobUploadState, IngestedBlobRecord, InsertedMediaBlock, PickedMediaInput, PickedMediaKind,
     ingest_media_into_doc_session, prepare_ingested_blob,
@@ -79,6 +84,12 @@ pub use sqlite_session::SqliteWorkspaceStore;
 /// Unified error type for the L3 client domain crate.
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum ClientError {
+    #[error("cloud sync requires a document peer")]
+    MissingDocumentPeer,
+
+    #[error("sync endpoint does not match the workspace account origin")]
+    SyncOriginMismatch,
+
     #[error("adding cross-origin self-hosted servers is forbidden on Web hosts")]
     SelfHostedForbiddenOnWeb,
 
@@ -93,6 +104,9 @@ pub enum ClientError {
 
     #[error("server `{0}` not found")]
     ServerNotFound(String),
+
+    #[error("invalid remote server ID `{0}`")]
+    InvalidServerId(String),
 
     #[error("invalid server URL `{0}`")]
     InvalidServerUrl(String),
@@ -117,6 +131,9 @@ pub enum ClientError {
 
     #[error("host bridge error: {0}")]
     Host(String),
+
+    #[error(transparent)]
+    Remote(#[from] remote::RemoteError),
 
     #[error("store error: {0}")]
     Store(String),

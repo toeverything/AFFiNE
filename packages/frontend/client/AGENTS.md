@@ -6,6 +6,8 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
 ## Domain boundaries and invariants
 
 - Keep `#![forbid(unsafe_code)]` at the crate root.
+- Define remote session, catalog, document, and blob ports in `remote/`.
+  A host supplies the document peer. Keep legacy wire formats and HTTP code out of this crate.
 - Remain strictly device-neutral: never import `ui::Window`, view elements, or mobile-only shell concepts.
 - Enforce `F3`: only `HostKind::Native` allows adding cross-origin self-hosted servers; `HostKind::Web` rejects self-hosted server addition.
 - Keep `StoreBackedDocDirectory` (`WorkspaceDocDirectory` implementation) aligned with the root-registration and anti-resurrection invariants (`F1`): persist `root_registered` immediately upon root write success, support in-session `intent_id` idempotent replay, and return `Err(DirectoryError::NotFound)` on replaying deleted intents.

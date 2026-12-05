@@ -129,10 +129,6 @@ impl UserdataTableName {
     }
 }
 
-/// The user ID of `userdata$` tables in a local workspace or without an account
-/// (`0.27.5` `WorkspaceDBService.userdataDB$`).
-pub const LOCAL_USER_ID: &str = "__local__";
-
 /// A `db$` or `userdata$` table document.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum TableDocId {

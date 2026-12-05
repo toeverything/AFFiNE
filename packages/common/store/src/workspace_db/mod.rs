@@ -4,6 +4,8 @@ mod root_doc_page_tags;
 pub mod share_destinations;
 pub mod tables;
 
+pub use crate::LOCAL_USER_ID;
+
 pub use favorites::{FavoriteKind, FavoritePosition, FavoriteRecord, FavoriteRef};
 pub use root_doc::{
     CreatePageOutcome, PageIdSource, PageMetaEntry, RemoteRootApply, WorkspaceRootDoc,
@@ -12,9 +14,9 @@ pub use root_doc::{
 pub use share_destinations::{CollectionFilter, NavigationEdit, WorkspaceCollection, WorkspaceTag};
 pub use tables::{
     DELETED_FLAG_KEY, DocCustomPropertyInfoRow, DocIntegrationRefRow, DocPropertiesRow,
-    ExplorerIconRow, FavoriteRow, FolderRow, LOCAL_USER_ID, PinnedCollectionRow, SettingsRow,
-    TableDocId, USERDATA_TABLE_NAMES, UserdataTableName, WORKSPACE_DB_TABLE_NAMES,
-    WorkspaceDbTableName, YjsTableDoc,
+    ExplorerIconRow, FavoriteRow, FolderRow, PinnedCollectionRow, SettingsRow, TableDocId,
+    USERDATA_TABLE_NAMES, UserdataTableName, WORKSPACE_DB_TABLE_NAMES, WorkspaceDbTableName,
+    YjsTableDoc,
 };
 
 use std::collections::BTreeMap;
@@ -23,9 +25,6 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 
 use crate::error::StoreResult;
-
-/// Protocol version 1: creating a document writes both `meta.pages` and `spaces[pageId]` atomically.
-pub const WORKSPACE_SYNC_PROTOCOL_VERSION: u8 = 1;
 
 /// Pending encoded v1 update produced by a local `WorkspaceDb` mutation, ready for host
 /// persistence and sync enqueueing.

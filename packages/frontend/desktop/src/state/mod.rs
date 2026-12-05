@@ -801,10 +801,17 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         use affine_client::{HostKind, SqliteWorkspaceStore};
-        use affine_store::directory::DocId;
+        use affine_store::{DocRoute, WorkspaceResource, directory::DocId};
         use blocksuite_playground_doc::read::BlockContent;
 
         use crate::doc_store::SessionWriter;
+        mod memory_peer {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../client/tests/support/document_peer.rs"
+            ));
+        }
+        let peer = memory_peer::MemoryDocumentPeer::default();
 
         const SERVER: &str = "test-server";
         const ORIGIN: &str = "https://example.com";
@@ -812,12 +819,12 @@ mod tests {
         let space = state.store.active_workspace().id.clone();
         let now = state.logical_clock_ms;
         let sqlite = SqliteWorkspaceStore::open_in_memory(&space).await.unwrap();
-        let session = Arc::new(Mutex::new(
-            sqlite
-                .load_workspace_session("desktop", 41, HostKind::Native, SERVER, ORIGIN, now)
-                .await
-                .unwrap(),
-        ));
+        let mut session = sqlite
+            .load_workspace_session("desktop", 41, HostKind::Native, SERVER, ORIGIN, now)
+            .await
+            .unwrap();
+        session.bind_document_peer(Box::new(peer.clone())).unwrap();
+        let session = Arc::new(Mutex::new(session));
         state.store.bind_writer(SessionWriter::new(
             space.clone(),
             session.clone(),
@@ -829,9 +836,11 @@ mod tests {
         let title = "Copy of AFFiNE Desktop Shell Architecture";
         state.store.unbind_writer();
         let mut session = Arc::into_inner(session).unwrap().into_inner().unwrap();
-        let queued = session.sync_engine().unwrap().offline_queue();
-        assert!(queued.iter().any(|update| update.doc_id == space));
-        assert!(queued.iter().any(|update| update.doc_id == copy));
+        let queued = peer.take_pushes();
+        assert!(queued.iter().any(|push| matches!(&push.address.route,
+            DocRoute::Workspace { id, resource: WorkspaceResource::Root } if id == &space)));
+        assert!(queued.iter().any(|push| matches!(&push.address.route,
+            DocRoute::Workspace { id, resource: WorkspaceResource::Page(page) } if id == &space && page == &copy)));
         sqlite
             .flush_session_mutations(&mut session, Some(SERVER), state.logical_clock_ms)
             .await

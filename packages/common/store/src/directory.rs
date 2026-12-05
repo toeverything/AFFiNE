@@ -21,12 +21,16 @@ pub struct DocId(String);
 impl DocId {
     pub fn new(id: impl Into<String>) -> StoreResult<Self> {
         let id = id.into();
-        if id.is_empty() || id.starts_with("db$") || id.starts_with("userdata$") {
+        if !Self::is_canonical(&id) {
             return Err(StoreError::InvalidProtocol(format!(
                 "invalid canonical DocId: {id:?}"
             )));
         }
         Ok(Self(id))
+    }
+
+    pub(crate) fn is_canonical(id: &str) -> bool {
+        !id.is_empty() && !id.starts_with("db$") && !id.starts_with("userdata$")
     }
 
     pub fn as_str(&self) -> &str {

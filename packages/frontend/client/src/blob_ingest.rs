@@ -4,7 +4,7 @@
 //! in memory, tracks upload queue metadata, and atomically inserts `affine:image` or
 //! `affine:attachment` blocks into a [`PageDocSession`] in a single undoable transaction.
 
-use affine_store::blob_api::{compute_blob_key, detect_image_dimensions};
+use affine_store::blob::{compute_blob_key, detect_image_dimensions};
 use blocksuite_playground_doc::{DocError, schema::BlockSpec, session::PageDocSession};
 use serde::{Deserialize, Serialize};
 

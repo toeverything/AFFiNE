@@ -20,21 +20,7 @@ pub const SPACE_DOC_LIFECYCLE: &str = "space:doc-lifecycle";
 pub const SPACE_BROADCAST_DOC_UPDATES: &str = "space:broadcast-doc-updates";
 pub const SPACE_BROADCAST_DOC_INVALIDATION: &str = "space:broadcast-doc-invalidation";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SpaceType {
-    Workspace,
-    Userspace,
-}
-
-impl SpaceType {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Workspace => "workspace",
-            Self::Userspace => "userspace",
-        }
-    }
-}
+pub use affine_store::SpaceType;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,19 +193,58 @@ impl WebsocketErrorBody {
     }
 
     pub fn is_auth_required(&self) -> bool {
-        self.canonical_code() == "AUTHENTICATION_REQUIRED"
+        self.status == Some(401) || self.canonical_code() == "AUTHENTICATION_REQUIRED"
+    }
+
+    pub(super) fn failure_reason(&self) -> affine_store::PeerFailureReason {
+        use affine_store::PeerFailureReason::*;
+
+        match self.canonical_code() {
+            "QUOTA_EXCEEDED" | "BLOB_QUOTA_EXCEEDED" | "STORAGE_QUOTA_EXCEEDED" => QuotaExceeded,
+            "READ_ONLY" | "DOC_UPDATE_BLOCKED" => ReadOnly,
+            "RATE_LIMITED" | "TOO_MANY_REQUESTS" | "TOO_MANY_CONCURRENT_WRITINGS" => RateLimited {
+                retry_after_ms: self.retry_after_ms(),
+            },
+            _ => match self.status {
+                Some(429) => RateLimited {
+                    retry_after_ms: self.retry_after_ms(),
+                },
+                Some(500..=599) => TransientNetwork,
+                _ => Protocol,
+            },
+        }
+    }
+
+    pub(super) fn rate_limit_delay_ms(&self) -> Option<u64> {
+        match self.failure_reason() {
+            affine_store::PeerFailureReason::RateLimited { retry_after_ms } => retry_after_ms,
+            _ => None,
+        }
+    }
+
+    fn retry_after_ms(&self) -> Option<u64> {
+        self.data.as_ref()?.get("retryAfterMs")?.as_u64()
+    }
+
+    pub(super) fn auth_or_permission_code(&self) -> &str {
+        if self.is_auth_required() {
+            "AUTHENTICATION_REQUIRED"
+        } else {
+            self.canonical_code()
+        }
     }
 
     pub fn is_permission_revoked(&self) -> bool {
-        matches!(
-            self.canonical_code(),
-            "SPACE_ACCESS_DENIED"
-                | "DOC_ACTION_DENIED"
-                | "ACCESS_DENIED"
-                | "FORBIDDEN"
-                | "AUTHENTICATION_REQUIRED"
-                | "UNSUPPORTED_CLIENT_VERSION"
-        )
+        self.is_auth_required()
+            || matches!(
+                self.canonical_code(),
+                "SPACE_ACCESS_DENIED"
+                    | "DOC_ACTION_DENIED"
+                    | "ACCESS_DENIED"
+                    | "FORBIDDEN"
+                    | "AUTHENTICATION_REQUIRED"
+                    | "UNSUPPORTED_CLIENT_VERSION"
+            )
     }
 
     pub fn is_doc_not_found(&self) -> bool {

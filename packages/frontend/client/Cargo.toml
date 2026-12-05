@@ -13,22 +13,6 @@ workspace = true
 default = ["cloud-sync"]
 cloud-sync = []
 
-[[test]]
-name = "doc_sync_peer_protocol"
-required-features = ["cloud-sync"]
-
-[[test]]
-name = "lazy_hydration_remote_sync_persistence"
-required-features = ["cloud-sync"]
-
-[[test]]
-name = "persistence_cancellation_and_tombstones"
-required-features = ["cloud-sync"]
-
-[[test]]
-name = "workspace_sync_and_blobs"
-required-features = ["cloud-sync"]
-
 [dependencies]
 affine-legacy-import = { path = "../legacy-import" }
 affine-store = { path = "../../common/store" }

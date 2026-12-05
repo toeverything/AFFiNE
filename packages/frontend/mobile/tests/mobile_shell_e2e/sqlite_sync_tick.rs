@@ -5,7 +5,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
@@ -14,62 +13,30 @@ use ui::{
     Application, ApplicationHandle, HeadlessPlatform, WindowHandle, WindowOptions, prelude::*,
 };
 
-use affine_client::{HostKind, MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore, WsHandle};
+use affine_client::{
+    ClientError, HostKind, MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore,
+};
 use affine_mobile::{
     MobileAppState, MobileLocale, MobileShellView, MobileWorkspaceBridge, seed_showcase_state,
 };
+use affine_store::{DocRoute, WorkspaceResource};
 use ui_tokens::ThemeMode;
 
-const WS_URL: &str = "wss://app.affine.pro/socket.io/?EIO=4&transport=websocket";
+mod memory_peer {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../client/tests/support/document_peer.rs"
+    ));
+}
+
+const WS_URL: &str = "https://app.affine.pro";
 const SERVER: &str = "affine-cloud";
 const WS_ID: &str = "ws-mobile-rust";
-
-fn sent_frames(host: &MemoryHostBridge) -> Vec<String> {
-    (0..16u64)
-        .filter_map(|h| host.ws_sent(WsHandle(h)))
-        .flat_map(|frames| frames.iter().cloned())
-        .collect()
-}
-
-fn ack_id(frame: &str) -> Option<u64> {
-    let rest = frame.strip_prefix("42")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
-/// Server reply to the request `frame` with ack ID `id`: every document is new to the server,
-/// and the server accepts every push.
-fn server_reply(frame: &str, id: u64) -> Option<String> {
-    if frame.contains("space:join-batch") {
-        Some(format!(
-            r#"43{id}[{{"data":{{"clientId":"c-1","success":true,"protocolVersion":1}}}}]"#
-        ))
-    } else if frame.contains("space:load-doc-timestamps") {
-        Some(format!(r#"43{id}[{{"data":{{}}}}]"#))
-    } else if frame.contains("\"space:load-doc\"") {
-        Some(format!(
-            r#"43{id}[{{"error":{{"status":404,"code":"DOC_NOT_FOUND","name":"DOC_NOT_FOUND","message":"doc not found"}}}}]"#
-        ))
-    } else if frame.contains("space:push-doc-update") {
-        Some(format!(
-            r#"43{id}[{{"data":{{"accepted":true,"timestamp":20000}}}}]"#
-        ))
-    } else {
-        None
-    }
-}
-
-fn push_count(frames: &[String], doc_id: &str) -> usize {
-    let doc = format!("\"docId\":\"{doc_id}\"");
-    frames
-        .iter()
-        .filter(|f| f.contains("\"space:push-doc-update\"") && f.contains(&doc))
-        .count()
-}
 
 fn mount_connected_shell(
     state: MobileAppState,
     bridge: MobileWorkspaceBridge,
+    unbound: Option<MobileWorkspaceBridge>,
     host: SqliteSyncHost,
 ) -> (
     ApplicationHandle,
@@ -88,6 +55,13 @@ fn mount_connected_shell(
             .open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|cx| {
                     let mut shell = MobileShellView::new(state, cx);
+                    if let Some(unbound) = unbound {
+                        assert_eq!(
+                            shell.connect_workspace(unbound, host.clone(), 2_000, |_| {}, cx),
+                            Err(ClientError::MissingDocumentPeer)
+                        );
+                        assert!(shell.workspace_bridge().is_none());
+                    }
                     shell
                         .connect_workspace(
                             bridge,
@@ -112,7 +86,7 @@ fn mount_connected_shell(
 }
 
 #[tokio::test]
-async fn host_sync_tick_pushes_unopened_offline_docs_and_releases_them() {
+async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
     const DOCS: usize = 20;
     let base_dir =
         std::env::temp_dir().join(format!("affine-mobile-sync-tick-{}", std::process::id()));
@@ -175,7 +149,7 @@ async fn host_sync_tick_pushes_unopened_offline_docs_and_releases_them() {
     let store = SqliteWorkspaceStore::open(&base_dir, "workspace", SERVER, WS_ID)
         .await
         .unwrap();
-    let session = store
+    let mut session = store
         .load_workspace_session(
             "u-tick",
             9902,
@@ -186,6 +160,12 @@ async fn host_sync_tick_pushes_unopened_offline_docs_and_releases_them() {
         )
         .await
         .unwrap();
+    let unbound = store
+        .load_workspace_session("u-tick", 9903, HostKind::Native, SERVER, WS_URL, 2_000)
+        .await
+        .unwrap();
+    let peer = memory_peer::MemoryDocumentPeer::with_empty_server();
+    session.bind_document_peer(Box::new(peer.clone())).unwrap();
     let pending = session.pending_push_doc_ids();
     assert!(doc_ids.iter().all(|id| pending.contains(id)));
     let store = Arc::new(store);
@@ -200,34 +180,26 @@ async fn host_sync_tick_pushes_unopened_offline_docs_and_releases_them() {
         tokio::runtime::Handle::current(),
     );
     let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
-    let (app, platform, window, completed) =
-        mount_connected_shell(state, MobileWorkspaceBridge::new(session), host);
-    let deliver = |frame: Option<&str>, time| {
-        app.update(|cx| {
-            window
-                .update(cx, |view, _, _| {
-                    let mut mounted = view.workspace_bridge_mut().unwrap();
-                    let session = mounted.session_mut();
-                    let mut host = transport.lock().unwrap();
-                    match frame {
-                        None => session.on_ws_open(&mut *host, WS_URL, time),
-                        Some(text) => session.on_ws_text(&mut *host, WS_URL, text, time),
-                    }
-                    .unwrap();
-                })
-                .unwrap()
-        })
-    };
-    deliver(None, 2_000);
-    deliver(
-        Some(r#"0{"sid":"eio-1","upgrades":[],"pingInterval":25000,"pingTimeout":20000}"#),
-        2_000,
+    let (app, platform, window, completed) = mount_connected_shell(
+        state,
+        MobileWorkspaceBridge::new(session),
+        Some(MobileWorkspaceBridge::new(unbound)),
+        host,
     );
-    deliver(Some(r#"40{"sid":"sio-1"}"#), 2_000);
+    app.update(|cx| {
+        window
+            .update(cx, |view, _, _| {
+                let mut mounted = view.workspace_bridge_mut().unwrap();
+                mounted
+                    .session_mut()
+                    .on_ws_open(&mut *transport.lock().unwrap(), WS_URL, 2_000)
+                    .unwrap();
+            })
+            .unwrap();
+    });
     platform.advance_clock(Duration::from_millis(999));
     platform.run_until_parked();
     assert_eq!(completed.get(), 0);
-    let mut answered = BTreeSet::new();
     let mut high_water = 0;
     for tick in 1..=12 {
         let delta = if tick == 1 { 1 } else { 1_000 };
@@ -236,15 +208,6 @@ async fn host_sync_tick_pushes_unopened_offline_docs_and_releases_them() {
         while completed.get() < tick {
             platform.run_until_parked();
             tokio::task::yield_now().await;
-        }
-        let frames = sent_frames(&transport.lock().unwrap());
-        for frame in frames {
-            if let Some(id) = ack_id(&frame)
-                && answered.insert(id)
-                && let Some(reply) = server_reply(&frame, id)
-            {
-                deliver(Some(&reply), 2_000 + tick * 1_000);
-            }
         }
         let (unopened, loaded) = app.update(|cx| {
             window
@@ -281,9 +244,11 @@ async fn host_sync_tick_pushes_unopened_offline_docs_and_releases_them() {
             })
             .unwrap()
     });
-    let frames = sent_frames(&transport.lock().unwrap());
+    let pushes = peer.take_pushes();
     for id in &doc_ids {
-        assert_eq!(push_count(&frames, id), 1, "{id}");
+        assert_eq!(pushes.iter().filter(|push| matches!(&push.address.route,
+            DocRoute::Workspace { resource: WorkspaceResource::Page(page), .. } if page == id
+        )).count(), 1, "{id}");
         let pushed = store
             .storage()
             .get_peer_pushed_clock(SERVER, id)
@@ -357,6 +322,10 @@ async fn tick_projects_interleaved_peer_and_shell_edits_to_the_same_page() {
     };
     let local = edit(22, "local-A");
     let peer = edit(23, "peer-B");
+    bridge
+        .session_mut()
+        .bind_document_peer(Box::new(memory_peer::MemoryDocumentPeer::default()))
+        .unwrap();
 
     // Keep the shell's first tick awaiting its worker while the two replicas receive edits.
     let runtime = Builder::new_multi_thread()
@@ -376,7 +345,7 @@ async fn tick_projects_interleaved_peer_and_shell_edits_to_the_same_page() {
         WS_URL.into(),
         runtime.handle().clone(),
     );
-    let (app, platform, window, completed) = mount_connected_shell(state, bridge, host);
+    let (app, platform, window, completed) = mount_connected_shell(state, bridge, None, host);
     platform.advance_clock(Duration::from_secs(1));
     platform.run_until_parked();
     assert_eq!(completed.get(), 0);
@@ -448,7 +417,7 @@ async fn switching_before_the_first_tick_saves_the_new_page_and_title() {
             .await
             .unwrap(),
     );
-    let session = store
+    let mut session = store
         .load_workspace_session(
             "mobile",
             31,
@@ -459,6 +428,8 @@ async fn switching_before_the_first_tick_saves_the_new_page_and_title() {
         )
         .await
         .unwrap();
+    let peer = memory_peer::MemoryDocumentPeer::default();
+    session.bind_document_peer(Box::new(peer.clone())).unwrap();
     let transport = Arc::new(Mutex::new(MemoryHostBridge::new(
         HostKind::Native,
         "mobile",
@@ -471,7 +442,7 @@ async fn switching_before_the_first_tick_saves_the_new_page_and_title() {
     );
     let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
     let (app, platform, window, ticks) =
-        mount_connected_shell(state, MobileWorkspaceBridge::new(session), host);
+        mount_connected_shell(state, MobileWorkspaceBridge::new(session), None, host);
     let id = app.update(|cx| {
         window
             .update(cx, |view, _, cx| {
@@ -495,7 +466,14 @@ async fn switching_before_the_first_tick_saves_the_new_page_and_title() {
             .unwrap()
     });
     assert_eq!(ticks.get(), 0);
-    assert_eq!(push_count(&sent_frames(&transport.lock().unwrap()), &id), 0);
+    assert!(!peer.take_pushes().is_empty());
+    assert!((0..16).all(|handle| {
+        transport
+            .lock()
+            .unwrap()
+            .ws_sent(affine_client::WsHandle(handle))
+            .is_none()
+    }));
     store.close().await;
     let reopened = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, WS_ID)
         .await

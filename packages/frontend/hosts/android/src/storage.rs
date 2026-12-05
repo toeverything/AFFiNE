@@ -9,12 +9,50 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+pub use affine_store::SpaceType;
 use affine_store::sqlite::{
     DocDiff, SqliteDocStorage, resolve_workspace_db_path, sanitize_peer_name,
 };
-pub use affine_store::sync::SpaceType;
 use affine_store::workspace_db::PendingDocUpdate;
 use tokio::runtime::{Builder, Runtime};
+
+/// Open a cloud workspace with the native host's selected document peer.
+pub async fn open_cloud_workspace(
+    base_dir: &Path,
+    server_id: &str,
+    space_id: &str,
+    account: &affine_store::AccountScope,
+    now_ms: i64,
+) -> affine_client::ClientResult<(
+    affine_client::SqliteWorkspaceStore,
+    affine_client::WorkspaceSession,
+)> {
+    use affine_client::{ClientError, HostKind, SqliteWorkspaceStore};
+
+    if matches!(server_id, "" | "local")
+        || account.user_id.is_empty()
+        || account.user_id == affine_store::LOCAL_USER_ID
+    {
+        return Err(ClientError::InvalidAuthPayload(
+            "cloud workspace requires a server and account".into(),
+        ));
+    }
+    let client_id = blocksuite_playground_doc::try_random_client_id()
+        .map_err(|e| ClientError::Store(format!("making a client ID: {e}")))?;
+    let store = SqliteWorkspaceStore::open(base_dir, "workspace", server_id, space_id).await?;
+    let mut session = store
+        .load_workspace_session(
+            &account.user_id,
+            client_id,
+            HostKind::Native,
+            server_id,
+            account.origin.as_str(),
+            now_ms,
+        )
+        .await?;
+    affine_compat_v027::peer::LegacyDocumentPeer::bind_workspace(&mut session)?;
+    Ok((store, session))
+}
 
 /// Explicit SQLite busy timeout (milliseconds) applied to maintenance connections.
 pub const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
@@ -552,6 +590,24 @@ impl AndroidSqliteBridge {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn opens_cloud_sqlite_with_a_bound_document_peer() {
+        let path = unique_temp_dir("cloud-peer");
+        let account = affine_store::AccountScope {
+            origin: affine_store::CanonicalOrigin::parse("https://example.com").unwrap(),
+            user_id: "account".into(),
+        };
+        let (store, session) =
+            super::open_cloud_workspace(&path, "remote", "workspace", &account, 100)
+                .await
+                .unwrap();
+        assert!(session.document_peer().is_some());
+        assert_eq!(session.doc_address("workspace").unwrap().scope, account);
+        store.close().await;
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     use std::borrow::Cow;
     use std::time::Duration;
 

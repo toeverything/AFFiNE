@@ -8,7 +8,7 @@ mod invalidation;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod receipts;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(crate) use driver::is_non_empty_update;
 
@@ -20,7 +20,7 @@ pub(crate) fn parse_table_doc_id(
     affine_store::workspace_db::TableDocId::parse(doc_id, user_id)
 }
 
-/// Coalescing window for `space:broadcast-doc-invalidation` matching Web `CloudDocStorage` (50 ms).
+/// Coalescing window for remote invalidations matching Web `CloudDocStorage` (50 ms).
 pub const INVALIDATION_COALESCE_WINDOW_MS: i64 = 50;
 
 /// Maximum number of broadcast updates staged per document while `LoadingRemote` is in flight.
@@ -35,7 +35,7 @@ pub enum DocSyncPhase {
     /// Local or known document that has not completed initial handshake in this connection.
     #[default]
     Idle,
-    /// Document is absent locally and waiting for a full baseline from `space:load-doc`.
+    /// Document is absent locally and waiting for a full baseline from document load.
     /// Broadcast updates arriving before `DocLoaded` are staged here and never written to SQLite
     /// until the complete baseline arrives.
     LoadingRemote { staged_deltas: Vec<Vec<u8>> },
@@ -43,7 +43,7 @@ pub enum DocSyncPhase {
     Synced,
     /// Server returned `DOC_NOT_FOUND` and the document does not exist locally.
     MissingOnServer,
-    /// Permanently deleted locally; `space:delete-doc` is replayed until server-acknowledged and
+    /// Permanently deleted locally; document deletion is replayed until server-acknowledged and
     /// its durable SQLite tombstone is cleared in an atomic flush.
     PendingRemoteDelete {
         in_flight: bool,
@@ -56,7 +56,7 @@ pub enum DocSyncPhase {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DocSyncEntry {
     pub phase: DocSyncPhase,
-    /// True while a `space:load-doc` request (or its preceding `space:join-batch`) is in flight.
+    /// True while a document load request (or its preceding subscription) is in flight.
     pub load_in_flight: bool,
     /// Highest server timestamp observed for this document (`serverDocTimestamps` in Web).
     pub remote_ts: Option<i64>,
@@ -66,8 +66,9 @@ pub struct DocSyncEntry {
     pub needs_reconcile_push: bool,
     /// True once the server has confirmed this document's baseline in this session.
     pub remote_baseline_known: bool,
-    /// FIFO queue of the sequence numbers of push requests in flight in `SpaceSyncEngine`.
+    /// FIFO queue of the sequence numbers of push requests in flight in the peer.
     pub in_flight_pushes: VecDeque<u64>,
+    out_of_order_acks: BTreeSet<u64>,
     /// Sequence number of the newest push queued for this document.
     pub last_push_seq: Option<u64>,
     /// Every push of this document up to this sequence number is server-acknowledged.
@@ -95,6 +96,7 @@ impl DocSyncEntry {
         if !self.in_flight_pushes.is_empty() {
             self.abandoned_push_seq = self.last_push_seq;
             self.in_flight_pushes.clear();
+            self.out_of_order_acks.clear();
         }
     }
 }
@@ -196,15 +198,14 @@ impl DocSyncCoordinator {
             .collect()
     }
 
-    /// Count documents with persisted local changes (`needs_push`) that are not already queued
-    /// in `SpaceSyncEngine::offline_queue`.
-    pub fn unqueued_pending_push_count(&self) -> usize {
+    /// Count updates outside the peer queue and deletes without a server acknowledgement.
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn pending_unqueued_operation_count(&self) -> usize {
         self.entries
             .values()
-            .filter(|e| {
-                e.needs_push
-                    && e.in_flight_pushes.is_empty()
-                    && !matches!(e.phase, DocSyncPhase::PendingRemoteDelete { .. })
+            .filter(|entry| match entry.phase {
+                DocSyncPhase::PendingRemoteDelete { acked, .. } => !acked,
+                _ => entry.needs_push && entry.in_flight_pushes.is_empty(),
             })
             .count()
     }
@@ -268,6 +269,11 @@ impl DocSyncCoordinator {
         }
     }
 
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn next_push_sequence(&self) -> u64 {
+        self.next_push_seq
+    }
+
     fn queue_push(&mut self, doc_id: &str) -> u64 {
         let seq = self.next_push_seq;
         self.next_push_seq = seq.saturating_add(1);
@@ -290,7 +296,7 @@ impl DocSyncCoordinator {
 
     /// Begin remote loading for an absent local document if not already loading or confirmed
     /// missing. Returns `true` when the entry is in `LoadingRemote` and ready to dispatch a
-    /// `space:load-doc` (i.e. `!load_in_flight`).
+    /// document load (i.e. `!load_in_flight`).
     pub fn begin_remote_load(&mut self, doc_id: &str) -> Result<bool, ()> {
         let entry = self.entry_mut(doc_id);
         if entry.phase == DocSyncPhase::MissingOnServer {
@@ -342,7 +348,7 @@ impl DocSyncCoordinator {
 
     /// If `doc_id` is actively loading a remote baseline (`LoadingRemote` with `load_in_flight`),
     /// stage `delta` within bounded limits or mark `stale_reload_needed` once the bound is
-    /// reached so a follow-up incremental `space:load-doc` reconciles any missed broadcast.
+    /// reached so a follow-up incremental document load reconciles any missed broadcast.
     pub fn stage_remote_delta_if_loading(&mut self, doc_id: &str, delta: &[u8]) -> bool {
         let Some(entry) = self.entries.get_mut(doc_id) else {
             return false;
@@ -367,7 +373,7 @@ impl DocSyncCoordinator {
 
     /// Mark `doc_id` dirty for reconciliation after a remote broadcast update failed to apply:
     /// clears `server_has_state` and reverts `Synced` back to `Idle` so a follow-up incremental
-    /// `space:load-doc` reconciles the missing state.
+    /// document load reconciles the missing state.
     pub fn on_remote_apply_failed(&mut self, doc_id: &str) {
         let entry = self.entry_mut(doc_id);
         entry.server_has_state = false;
@@ -376,7 +382,7 @@ impl DocSyncCoordinator {
         }
     }
 
-    /// Transition `doc_id` on `SpaceSyncEvent::DocLoaded`, returning any staged broadcast deltas
+    /// Transition `doc_id` on a peer load response, returning any staged broadcast deltas
     /// accumulated while `LoadingRemote`.
     pub fn on_doc_loaded(&mut self, doc_id: &str, timestamp: i64) -> Vec<Vec<u8>> {
         let entry = self.entry_mut(doc_id);
@@ -409,7 +415,7 @@ impl DocSyncCoordinator {
         }
     }
 
-    /// Handle `SpaceSyncEvent::DocNotFound`. When `exists_locally` is true and the document has
+    /// Handle a missing document response. When `exists_locally` is true and the document has
     /// unpushed local changes, return `true` so the caller uploads the full local state with
     /// `PushDocIntent::Create`. When the document has no unpushed local changes (deleted on
     /// another device), mark it `MissingOnServer` without re-uploading.
@@ -441,20 +447,27 @@ impl DocSyncCoordinator {
         should_create
     }
 
-    /// Handle `SpaceSyncEvent::DocUpdatePushed`. Pops one in-flight push. When no push is left in
-    /// flight, cold-start reconciliation is complete (including the `reconcile_barrier_seq`
-    /// barrier), and the document is not pending deletion, the server holds the in-memory state.
-    pub fn on_doc_update_pushed(&mut self, doc_id: &str, timestamp: i64) {
-        let entry = self.entry_mut(doc_id);
+    /// Apply the receipt of a specific push. Leave a gap pending until its receipt arrives.
+    pub fn on_doc_update_pushed(&mut self, doc_id: &str, seq: u64, timestamp: i64) {
+        let Some(entry) = self.entries.get_mut(doc_id) else {
+            return;
+        };
+        if !entry.in_flight_pushes.contains(&seq) {
+            return;
+        }
         entry.remote_ts = Some(
             entry
                 .remote_ts
                 .map_or(timestamp, |prev| prev.max(timestamp)),
         );
         entry.remote_baseline_known = true;
-        let popped = entry.in_flight_pushes.pop_front();
-        if popped.is_some() && entry.in_flight_pushes.is_empty() {
-            entry.acked_push_seq = entry.last_push_seq;
+        entry.out_of_order_acks.insert(seq);
+        while let Some(&first) = entry.in_flight_pushes.front() {
+            if !entry.out_of_order_acks.remove(&first) {
+                break;
+            }
+            entry.in_flight_pushes.pop_front();
+            entry.acked_push_seq = Some(first);
         }
         if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
             || entry.needs_reconcile_push
@@ -462,7 +475,7 @@ impl DocSyncCoordinator {
             return;
         }
         if let Some(barrier) = entry.reconcile_barrier_seq {
-            if popped.is_none_or(|seq| seq < barrier) {
+            if entry.acked_push_seq.is_none_or(|acked| acked < barrier) {
                 return;
             }
             entry.reconcile_barrier_seq = None;
@@ -703,5 +716,35 @@ impl DocSyncCoordinator {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn exact_receipt_never_proves_another_document_or_crosses_a_gap() {
+        let mut coordinator = DocSyncCoordinator::new();
+        let first = coordinator.mark_local_write("a");
+        let independent = coordinator.mark_local_write("b");
+        let last = coordinator.mark_local_write("a");
+
+        for (doc, seq) in [
+            ("unknown", first),
+            ("a", independent),
+            ("a", last),
+            ("a", last),
+        ] {
+            coordinator.on_doc_update_pushed(doc, seq, 100);
+        }
+        for seq in [first, last] {
+            assert!(!coordinator.is_push_acked("a", seq));
+        }
+        assert!(!coordinator.is_push_acked("b", independent));
+        coordinator.on_doc_update_pushed("a", first, 110);
+        assert!(coordinator.is_push_acked("a", first));
+        assert!(coordinator.is_push_acked("a", last));
+        assert!(!coordinator.is_push_acked("b", independent));
     }
 }

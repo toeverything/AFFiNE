@@ -1,8 +1,8 @@
-pub use affine_store::auth::{
+pub use affine_compat_v027::auth::{
     auth_error_json_permanently_invalidates_session as auth_error_permanently_invalidates_session,
     canonical_endpoint, legacy_storage_endpoint_key,
 };
-use affine_store::{
+use affine_compat_v027::{
     api_client::{
         ApiClientKind, ApiHttpRequest, ApiRequestContext, AuthSessionExchangeRequest,
         HEADER_AFFINE_VERSION, HEADER_CLIENT_KIND, build_auth_session_exchange_request,

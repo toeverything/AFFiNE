@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde_json::{Value, json};
 
 use affine_store::{
-    sync::PushDocIntent,
+    PushIntent,
     workspace_db::{
         FavoriteKind, FavoritePosition, FavoriteRecord, FavoriteRef, FolderRow, UserdataTableName,
         WorkspaceDbTableName,
@@ -34,7 +34,7 @@ impl WorkspaceSession {
             let push = self.push_local_doc_update(
                 self.space_id.clone(),
                 bytes.as_slice(),
-                PushDocIntent::Update,
+                PushIntent::Update,
                 now_ms,
             )?;
             self.drain_directory_updates_stamped(push);
@@ -51,19 +51,15 @@ impl WorkspaceSession {
         now_ms: i64,
     ) -> ClientResult<()> {
         if is_non_empty_update(&diff) {
-            let wm = self.push_local_doc_update(
-                table.local_doc_id(),
-                diff,
-                PushDocIntent::Update,
-                now_ms,
-            )?;
+            let wm =
+                self.push_local_doc_update(table.local_doc_id(), diff, PushIntent::Update, now_ms)?;
             self.drain_directory_updates_stamped(wm);
         }
         Ok(())
     }
 
     /// Set the tag set of `doc_id` in `meta.pages` and queue the root update for
-    /// `SpaceSyncEngine` and SQLite WAL. Returns `false` when the tags are unchanged.
+    /// the document peer and SQLite WAL. Returns `false` when the tags are unchanged.
     pub fn set_document_tags(
         &mut self,
         doc_id: &str,
@@ -79,18 +75,14 @@ impl WorkspaceSession {
         let Some(bytes) = root_update else {
             return Ok(false);
         };
-        let push = self.push_local_doc_update(
-            self.space_id.clone(),
-            bytes,
-            PushDocIntent::Update,
-            now_ms,
-        )?;
+        let push =
+            self.push_local_doc_update(self.space_id.clone(), bytes, PushIntent::Update, now_ms)?;
         self.drain_directory_updates_stamped(push);
         Ok(true)
     }
 
     /// Bind `doc_id` to a journal `date` in `db$docProperties` while preserving any existing
-    /// properties on that row, and queue the table update for `SpaceSyncEngine` and SQLite WAL.
+    /// properties on that row, and queue the table update for the document peer and SQLite WAL.
     pub fn set_doc_journal_date<'a>(
         &mut self,
         doc_id: &str,
@@ -162,7 +154,7 @@ impl WorkspaceSession {
     }
 
     /// Upsert a folder placement row in `db$folders` and queue the table update for
-    /// `SpaceSyncEngine` and SQLite WAL persistence.
+    /// the document peer and SQLite WAL persistence.
     pub fn upsert_folder_row(&mut self, row: &FolderRow, now_ms: i64) -> ClientResult<()> {
         let diff = {
             let mut dir = self.directory.lock_directory();
@@ -294,7 +286,7 @@ impl WorkspaceSession {
         let wm = self.push_local_doc_update(
             UserdataTableName::Favorite.local_doc_id(&self.user_id),
             diff,
-            PushDocIntent::Update,
+            PushIntent::Update,
             now_ms,
         )?;
         self.drain_directory_updates_stamped(wm);
@@ -384,20 +376,29 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "cloud-sync")]
-    #[test]
-    fn document_display_properties_stamp_writes_and_skip_equal_values() {
-        use crate::{EditorDocMode, HostKind, session_ops::RowProof};
-
+    fn cloud_session(client_id: u64) -> WorkspaceSession {
         let mut session = WorkspaceSession::new(
             "workspace",
             "user",
-            1,
-            HostKind::Native,
+            client_id,
+            crate::HostKind::Native,
             "server",
             "https://example.com",
             1_000,
         )
         .unwrap();
+        session
+            .bind_document_peer(Box::new(crate::test_peer::MemoryDocumentPeer::default()))
+            .unwrap();
+        session
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    #[test]
+    fn document_display_properties_stamp_writes_and_skip_equal_values() {
+        use crate::{EditorDocMode, session_ops::RowProof};
+
+        let mut session = cloud_session(1);
         let (doc, _) = session
             .create_document("Page", EditorDocMode::Page, None, 1_010)
             .unwrap();
@@ -432,18 +433,9 @@ mod tests {
     fn folder_drop_stamps_changes_skips_noops_and_restores_order_from_updates() {
         use affine_store::workspace_db::WorkspaceDb;
 
-        use crate::{HostKind, organize::FolderDrop, session_ops::RowProof};
+        use crate::{organize::FolderDrop, session_ops::RowProof};
 
-        let mut session = WorkspaceSession::new(
-            "workspace",
-            "user",
-            42,
-            HostKind::Native,
-            "server",
-            "https://example.com",
-            1_000,
-        )
-        .unwrap();
+        let mut session = cloud_session(42);
         let table = WorkspaceDbTableName::Folders;
         for mut row in [
             row("first", None, "folder"),
@@ -542,23 +534,13 @@ mod tests {
         use blocksuite_playground_doc::fractional_index::generate_key_between;
 
         use crate::{
-            HostKind,
             organize::{FolderDrop, plan_folder_drop},
             session_ops::RowProof,
         };
 
         let table = WorkspaceDbTableName::Folders;
         for drop in [FolderDrop::After("A"), FolderDrop::Before("B")] {
-            let mut session = WorkspaceSession::new(
-                "workspace",
-                "user",
-                42,
-                HostKind::Native,
-                "server",
-                "https://example.com",
-                1_000,
-            )
-            .unwrap();
+            let mut session = cloud_session(42);
             let update_for = |client, id| {
                 let mut db = WorkspaceDb::new("workspace", "user", client);
                 let mut folder = row(id, None, "folder");
@@ -630,19 +612,10 @@ mod tests {
     fn tied_folder_drop_skips_in_place_writes_and_replays_an_insertion() {
         use affine_store::workspace_db::WorkspaceDb;
 
-        use crate::{HostKind, organize::FolderDrop, session_ops::RowProof};
+        use crate::{organize::FolderDrop, session_ops::RowProof};
 
         let table = WorkspaceDbTableName::Folders;
-        let mut session = WorkspaceSession::new(
-            "workspace",
-            "user",
-            42,
-            HostKind::Native,
-            "server",
-            "https://example.com",
-            1_000,
-        )
-        .unwrap();
+        let mut session = cloud_session(42);
         for (id, parent, index) in [
             ("parent", None, "a0"),
             ("A", Some("parent"), "a1"),

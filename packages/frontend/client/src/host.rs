@@ -33,6 +33,8 @@ pub trait HostBridge {
 
     fn ws_send(&mut self, handle: WsHandle, text: &str) -> ClientResult<()>;
 
+    fn ws_send_binary(&mut self, handle: WsHandle, bytes: &[u8]) -> ClientResult<()>;
+
     fn ws_close(&mut self, handle: WsHandle) -> ClientResult<()>;
 
     fn read_credential(&self, key: &str) -> ClientResult<Option<String>>;
@@ -58,6 +60,7 @@ pub struct MemoryHostBridge {
     announcements: Vec<String>,
     next_ws: u64,
     ws_messages: BTreeMap<WsHandle, Vec<String>>,
+    ws_binary: BTreeMap<WsHandle, Vec<Vec<u8>>>,
 }
 
 impl MemoryHostBridge {
@@ -70,6 +73,7 @@ impl MemoryHostBridge {
             announcements: Vec::new(),
             next_ws: 1,
             ws_messages: BTreeMap::new(),
+            ws_binary: BTreeMap::new(),
         }
     }
 
@@ -80,6 +84,10 @@ impl MemoryHostBridge {
 
     pub fn announcements(&self) -> &[String] {
         &self.announcements
+    }
+
+    pub fn ws_binary_sent(&self, handle: WsHandle) -> Option<&[Vec<u8>]> {
+        self.ws_binary.get(&handle).map(Vec::as_slice)
     }
 
     pub fn ws_sent(&self, handle: WsHandle) -> Option<&[String]> {
@@ -107,7 +115,16 @@ impl HostBridge for MemoryHostBridge {
         Ok(())
     }
 
+    fn ws_send_binary(&mut self, handle: WsHandle, bytes: &[u8]) -> ClientResult<()> {
+        self.ws_binary
+            .entry(handle)
+            .or_default()
+            .push(bytes.to_vec());
+        Ok(())
+    }
+
     fn ws_close(&mut self, handle: WsHandle) -> ClientResult<()> {
+        self.ws_binary.remove(&handle);
         self.ws_messages.remove(&handle);
         Ok(())
     }

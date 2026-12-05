@@ -5,7 +5,7 @@
 #![cfg(not(target_family = "wasm"))]
 
 use affine_store::{
-    blob_api::{compute_blob_key, detect_image_dimensions},
+    blob::{compute_blob_key, detect_image_dimensions},
     directory::{CreateDocId, CreateDocRequest, DocMode, WorkspaceDirectory},
     sqlite::{SetBlob, SqliteDocStorage, millis_to_naive_utc, resolve_workspace_db_path},
     workspace_db::{WorkspaceDb, WorkspaceDbTableName},

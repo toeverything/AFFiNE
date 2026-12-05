@@ -15,8 +15,8 @@ use std::{
 use y_octo::{merge_updates_v1, validate_update_v1};
 
 use crate::{
+    SpaceType,
     error::{StoreError, StoreResult},
-    sync::SpaceType,
     workspace_db::PendingDocUpdate,
 };
 

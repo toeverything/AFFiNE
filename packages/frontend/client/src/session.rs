@@ -1,21 +1,18 @@
 //! L3 workspace session driver unifying `StoreBackedDocDirectory`, `AuthController`,
-//! `SpaceSyncEngine`, cached `PageDocSession`s, and media/blob ingestion.
+//! the peer, cached `PageDocSession`s, and media/blob ingestion.
 //!
 //! Compiles on both native targets and `wasm32-unknown-unknown` with zero system wall-clock calls.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+#[cfg(feature = "cloud-sync")]
+use affine_store::{AccountScope, CanonicalOrigin};
 use affine_store::{
+    PushIntent,
     directory::WorkspaceDirectory,
-    sync::PushDocIntent,
     workspace_db::{
         PendingDocUpdate, WorkspaceDb, derive_page_id_for_op, rotate_doc_session_client_if_required,
     },
-};
-#[cfg(feature = "cloud-sync")]
-use affine_store::{
-    id_converter::IdConverter,
-    sync::{SpaceSyncConfig, SpaceSyncEngine},
 };
 use blocksuite_editor::{
     DirectoryError, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode, EditorDocSummary,
@@ -32,18 +29,16 @@ use serde::{Deserialize, Serialize};
 use crate::doc_sync::parse_table_doc_id;
 #[cfg(not(target_family = "wasm"))]
 use crate::doc_sync::receipts::ClockReceipts;
-#[cfg(feature = "cloud-sync")]
-use crate::host::WsHandle;
 use crate::{
     ClientError, ClientResult,
-    auth::{AuthController, NativeAuthPlatform},
+    auth::AuthController,
     blob_ingest::{
         BlobUploadState, IngestedBlobRecord, InsertedMediaBlock, PickedMediaInput,
         ingest_generated_media_into_doc_session,
     },
     doc_directory::StoreBackedDocDirectory,
     doc_sync::DocSyncCoordinator,
-    host::{HostBridge, HostKind},
+    host::HostKind,
     session_ops::RowStamp,
 };
 
@@ -98,9 +93,9 @@ fn generate_media_replica_seed_hex() -> ClientResult<String> {
 /// Most documents and bytes of passive remote broadcasts that a SQLite-backed session stages
 /// before a flush finds their documents in SQLite.
 #[cfg(any(feature = "cloud-sync", test))]
-pub(crate) const MAX_UNVERIFIED_REMOTE_DOCS: usize = 64;
+pub const MAX_UNVERIFIED_REMOTE_DOCS: usize = 64;
 #[cfg(any(feature = "cloud-sync", test))]
-pub(crate) const MAX_UNVERIFIED_REMOTE_BYTES: usize = 1024 * 1024;
+pub const MAX_UNVERIFIED_REMOTE_BYTES: usize = 1024 * 1024;
 /// Most documents whose staged remote bytes a SQLite-backed session dropped before a flush
 /// looked them up in SQLite.
 #[cfg(any(feature = "cloud-sync", test))]
@@ -121,7 +116,7 @@ pub(crate) struct UnhydratedDelta {
 }
 
 /// Complete L3 workspace session driving multi-doc switching, `@` directory queries,
-/// auth credential hydration, `SpaceSync` WebSocket transport, and blob ingestion.
+/// account state, document sync, and blob ingestion.
 pub struct WorkspaceSession {
     pub(crate) space_id: String,
     /// The user of the `userdata$` tables of this session.
@@ -130,9 +125,11 @@ pub struct WorkspaceSession {
     pub(crate) directory: StoreBackedDocDirectory,
     pub(crate) auth: AuthController,
     #[cfg(feature = "cloud-sync")]
-    pub(crate) sync: Option<SpaceSyncEngine>,
+    pub(crate) sync: Option<Box<dyn crate::remote::DocumentPeer>>,
     #[cfg(feature = "cloud-sync")]
-    pub(crate) ws_handle: Option<WsHandle>,
+    pub(crate) sync_scope: Option<AccountScope>,
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) ws_handle: Option<crate::WsHandle>,
     pub(crate) open_docs: BTreeMap<String, PageDocSession>,
     pub(crate) unopened_unpushed_docs: BTreeMap<String, PageDocSession>,
     pub(crate) disk_baseline_doc_ids: BTreeSet<String>,
@@ -156,7 +153,7 @@ pub struct WorkspaceSession {
 }
 
 impl WorkspaceSession {
-    /// Initialize a new in-memory workspace session backed by `WorkspaceDb` + `SpaceSyncEngine`.
+    /// Initialize a new in-memory workspace session backed by `WorkspaceDb`.
     pub fn new(
         space_id: impl Into<String>,
         user_id: impl Into<String>,
@@ -190,20 +187,7 @@ impl WorkspaceSession {
         initial_now_ms: i64,
     ) -> ClientResult<Self> {
         let auth = AuthController::new(server_id, base_url, host_kind);
-        #[cfg(feature = "cloud-sync")]
-        let sync = {
-            let mut sync_cfg = SpaceSyncConfig::workspace(db.space_id(), false);
-            sync_cfg.auth_mode = auth.socket_auth_mode();
-            SpaceSyncEngine::new(sync_cfg, IdConverter::new(db.space_id()))
-        };
-        Self::from_db(
-            db,
-            client_id,
-            auth,
-            #[cfg(feature = "cloud-sync")]
-            Some(sync),
-            initial_now_ms,
-        )
+        Self::from_db(db, client_id, auth, initial_now_ms)
     }
 
     /// Open a workspace whose updates are written only to a local store.
@@ -214,26 +198,26 @@ impl WorkspaceSession {
         initial_now_ms: i64,
     ) -> ClientResult<Self> {
         let auth = AuthController::new("local", "", host_kind);
-        Self::from_db(
-            db,
-            client_id,
-            auth,
-            #[cfg(feature = "cloud-sync")]
-            None,
-            initial_now_ms,
-        )
+        Self::from_db(db, client_id, auth, initial_now_ms)
     }
 
     fn from_db(
         db: WorkspaceDb,
         client_id: u64,
         auth: AuthController,
-        #[cfg(feature = "cloud-sync")] sync: Option<SpaceSyncEngine>,
         initial_now_ms: i64,
     ) -> ClientResult<Self> {
         let space_id = db.space_id().to_string();
         let user_id = db.user_id().to_string();
         let directory = StoreBackedDocDirectory::new(WorkspaceDirectory::new(db), initial_now_ms);
+        #[cfg(feature = "cloud-sync")]
+        let sync_scope = (!crate::server::is_local_server_id(auth.server_id()))
+            .then(|| CanonicalOrigin::parse(auth.base_url()))
+            .transpose()?
+            .map(|origin| AccountScope {
+                origin,
+                user_id: user_id.clone(),
+            });
         let media_replica_seed = generate_media_replica_seed_hex()?;
         Ok(Self {
             space_id,
@@ -242,7 +226,9 @@ impl WorkspaceSession {
             directory,
             auth,
             #[cfg(feature = "cloud-sync")]
-            sync,
+            sync: None,
+            #[cfg(feature = "cloud-sync")]
+            sync_scope,
             #[cfg(feature = "cloud-sync")]
             ws_handle: None,
             open_docs: BTreeMap::new(),
@@ -309,10 +295,6 @@ impl WorkspaceSession {
         &self.auth
     }
 
-    pub fn auth_mut(&mut self) -> &mut AuthController {
-        &mut self.auth
-    }
-
     pub fn directory(&self) -> &StoreBackedDocDirectory {
         &self.directory
     }
@@ -321,28 +303,32 @@ impl WorkspaceSession {
         &mut self.directory
     }
 
-    /// Hydrate Keychain / Android DataStore credentials via `HostBridge` and update `SpaceSync`.
-    pub fn hydrate_auth(
+    /// Connect a workspace to the peer selected by its host.
+    #[cfg(feature = "cloud-sync")]
+    pub fn bind_document_peer(
         &mut self,
-        host: &dyn HostBridge,
-        platform: NativeAuthPlatform,
-    ) -> ClientResult<bool> {
-        let loaded = self.auth.load_stored_credentials(host, platform)?;
-        #[cfg(feature = "cloud-sync")]
-        if let Some(sync) = &mut self.sync {
-            sync.set_auth_mode(self.auth.socket_auth_mode());
+        peer: Box<dyn crate::remote::DocumentPeer>,
+    ) -> ClientResult<()> {
+        if self.sync.is_some() {
+            return Err(ClientError::Host(
+                "workspace already has a document peer".into(),
+            ));
         }
-        Ok(loaded)
+        self.sync_scope = Some(AccountScope {
+            origin: CanonicalOrigin::parse(self.auth.base_url())?,
+            user_id: self.user_id.clone(),
+        });
+        self.sync = Some(peer);
+        Ok(())
     }
 
-    /// Return the offline status of a local workspace.
     #[cfg(not(feature = "cloud-sync"))]
     pub fn sync_status(&self) -> WorkspaceSyncStatus {
         WorkspaceSyncStatus::Offline
     }
 
     /// Create a new document in `StoreBackedDocDirectory`, seed its page skeleton, queue its
-    /// pending updates into `SpaceSyncEngine`, and return both the summary and pending updates
+    /// pending updates into the peer, and return both the summary and pending updates
     /// ready for SQLite WAL persistence.
     pub fn create_document(
         &mut self,
@@ -427,9 +413,9 @@ impl WorkspaceSession {
         });
         for item in &pending {
             let intent = if item.doc_id == doc_id {
-                PushDocIntent::Create
+                PushIntent::Create
             } else {
-                PushDocIntent::Update
+                PushIntent::Update
             };
             self.push_local_doc_update(
                 item.doc_id.as_str(),
@@ -579,21 +565,21 @@ impl WorkspaceSession {
         self.directory.query_linked_docs(req)
     }
 
-    /// Push a local document incremental update into `SpaceSyncEngine` (offline-safe).
+    /// Push a local document incremental update into the peer (offline-safe).
     pub fn queue_doc_update(
         &mut self,
         doc_id: &str,
         update_v1: Vec<u8>,
         now_ms: i64,
     ) -> ClientResult<()> {
-        let _ = self.push_local_doc_update(doc_id, update_v1, PushDocIntent::Update, now_ms)?;
+        let _ = self.push_local_doc_update(doc_id, update_v1, PushIntent::Update, now_ms)?;
         Ok(())
     }
 
     /// Ingest a picked local image or file into the active document at `(parent_id, insert_index)`:
     /// stores content-addressed blob bytes + metadata in the local blob map, queues upload,
     /// atomically inserts `affine:image` or `affine:attachment` (single-step undoable), and
-    /// enqueues the CRDT update to `SpaceSyncEngine`.
+    /// enqueues the CRDT update to the peer.
     pub fn ingest_picked_media(
         &mut self,
         doc_id: &str,
@@ -630,7 +616,7 @@ impl WorkspaceSession {
         let push = self.push_local_doc_update(
             doc_id,
             inserted.update_v1.as_slice(),
-            PushDocIntent::Update,
+            PushIntent::Update,
             now_ms,
         )?;
         if !inserted.update_v1.is_empty() && inserted.update_v1.as_slice() != [0, 0] {
@@ -646,7 +632,7 @@ impl WorkspaceSession {
     }
 
     /// Undo the last tracked edit on `doc_id` (e.g. single-step rollback of an inserted media block)
-    /// and enqueue the resulting CRDT update to `SpaceSyncEngine`.
+    /// and enqueue the resulting CRDT update to the peer.
     pub fn undo_doc(&mut self, doc_id: &str, now_ms: i64) -> ClientResult<Option<Vec<u8>>> {
         let page = self
             .open_docs
@@ -664,7 +650,7 @@ impl WorkspaceSession {
             let push = self.push_local_doc_update(
                 doc_id,
                 c.update.as_slice(),
-                PushDocIntent::Update,
+                PushIntent::Update,
                 now_ms,
             )?;
             if !c.update.is_empty() && c.update.as_slice() != [0, 0] {

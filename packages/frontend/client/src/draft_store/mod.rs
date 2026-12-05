@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use affine_store::blob_api::compute_sha256_hex;
+use affine_store::blob::compute_sha256_hex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

@@ -11,7 +11,8 @@ use affine_client::{
     ClientError, EditorDocMode, HostKind, MemoryHostBridge, SqliteWorkspaceStore, WorkspaceSession,
     WorkspaceSyncStatus, WsHandle,
 };
-use affine_store::sync::SpaceSyncEvent;
+use affine_compat_v027::peer::LegacyDocumentPeer;
+use affine_store::PeerSyncEvent;
 use blocksuite_playground_doc::{
     schema::{BlockSpec, ParagraphType},
     session::PageDocSession,
@@ -65,7 +66,7 @@ async fn open_store(dir: &std::path::Path, space_id: &str) -> SqliteWorkspaceSto
 }
 
 async fn open_session(store: &SqliteWorkspaceStore, client_id: u64, t: i64) -> WorkspaceSession {
-    store
+    let mut session = store
         .load_workspace_session(
             "u-sync-proto",
             client_id,
@@ -75,7 +76,9 @@ async fn open_session(store: &SqliteWorkspaceStore, client_id: u64, t: i64) -> W
             t,
         )
         .await
-        .unwrap()
+        .unwrap();
+    LegacyDocumentPeer::bind_workspace(&mut session).unwrap();
+    session
 }
 
 fn sent_frames(host: &MemoryHostBridge) -> Vec<String> {
@@ -160,9 +163,7 @@ fn join_room(session: &mut WorkspaceSession, host: &mut MemoryHostBridge, t: i64
     let events = session
         .on_ws_text(&mut *host, WS_URL, &join_ok(join_id), t + 200)
         .unwrap();
-    events
-        .iter()
-        .any(|e| matches!(e, SpaceSyncEvent::Joined { .. }))
+    events.iter().any(|e| matches!(e, PeerSyncEvent::Ready))
 }
 
 /// Join the room, then run the periodic flush of a host, which also starts pushing the unopened
@@ -473,7 +474,7 @@ async fn load_doc_server_error_clears_in_flight_and_allows_retry() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, SpaceSyncEvent::RequestFailed { .. }))
+            .any(|e| matches!(e, PeerSyncEvent::RequestFailed { .. }))
     );
 
     let n0 = count_naming(&sent_frames(&stage.host), "space:load-doc", REMOTE_DOC);
@@ -1895,8 +1896,8 @@ async fn doc_level_permission_revoked_and_empty_remote_load_do_not_disrupt_space
         }
     });
     assert_eq!(
-        session.sync_engine().unwrap().state(),
-        affine_store::sync::SpaceSyncState::Ready
+        session.document_peer().unwrap().state(),
+        affine_store::PeerSyncState::Ready
     );
     assert!(
         session.doc_sync().is_synced("ws-iso"),

@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub use affine_store::auth::{
+pub use affine_compat_v027::auth::{
     PERMANENT_AUTH_ERROR_CODES, canonical_endpoint, is_permanent_auth_error_code,
     legacy_storage_endpoint_key,
 };
-use affine_store::{
+use affine_compat_v027::{
     api_client::{
         ApiClientKind, ApiHttpRequest, ApiRequestContext, AuthSessionExchangeRequest,
         HEADER_AFFINE_VERSION, HEADER_CLIENT_KIND, build_auth_session_exchange_request,

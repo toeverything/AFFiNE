@@ -2,7 +2,7 @@
 
 use crate::{MobileShellView, MobileWorkspaceBridge};
 use affine_client::{ClientError, ClientResult, SqliteSyncHost};
-use affine_store::sync::SpaceSyncEvent;
+use affine_store::PeerSyncEvent;
 use std::sync::Arc;
 use ui::Context;
 
@@ -19,7 +19,7 @@ impl MobileShellView {
         mut bridge: MobileWorkspaceBridge,
         host: SqliteSyncHost,
         now_ms: i64,
-        mut completed: impl FnMut(ClientResult<Vec<SpaceSyncEvent>>) + 'static,
+        mut completed: impl FnMut(ClientResult<Vec<PeerSyncEvent>>) + 'static,
         cx: &mut Context<Self>,
     ) -> ClientResult<()> {
         let workspace_id = self.state.active_workspace_id().to_owned();

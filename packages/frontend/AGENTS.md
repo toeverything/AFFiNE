@@ -5,7 +5,7 @@ It uses `resolver = "3"`, edition 2024, and its own `rust-toolchain.toml` (`1.98
 
 ## Workspace boundaries and four-domain guards
 
-- `packages/frontend/Cargo.toml` lists every client member crate explicitly (`../ui/tokens`, `../ui/ui`, `../ui/kit`, `../common/store`, `legacy-import`, `client`, `mobile`, `desktop`, `../../blocksuite/crates/doc`, `../../blocksuite/crates/editor`, `../../blocksuite/crates/playground`, `../../blocksuite/crates/preview`, `hosts/android`, and `hosts/ios`).
+- `packages/frontend/Cargo.toml` lists every client member crate explicitly (`../ui/tokens`, `../ui/ui`, `../ui/kit`, `../common/store`, `legacy-import`, `client`, `compat-v027`, `mobile`, `desktop`, `../../blocksuite/crates/doc`, `../../blocksuite/crates/editor`, `../../blocksuite/crates/playground`, `../../blocksuite/crates/preview`, `hosts/android`, and `hosts/ios`).
   Never use directory wildcards that can scan asset directories.
 - `packages/frontend/Cargo.toml` excludes `native` and `mobile-native`.
   Those legacy crates remain members of the root `Cargo.toml` workspace.
@@ -13,6 +13,7 @@ It uses `resolver = "3"`, edition 2024, and its own `rust-toolchain.toml` (`1.98
   `native/` and `mobile-native/` also carry a `rustfmt.toml` file that matches the repository root byte-for-byte.
 - Client trees (`packages/frontend/`, `packages/ui/`, `blocksuite/crates/`, and `packages/common/store/`) share byte-identical `1.98.1` `rust-toolchain.toml` and client `rustfmt.toml` files.
 - `scripts/check-invariants.sh` discovers client workspace members from `cargo metadata --locked --no-deps`, enforces four-domain acyclic dependencies (zero reverse edges), checks domain isolation, wall-clock isolation, zero tester branches, module structure, LOC ceilings, toolchain/rustfmt alignment, `workspace_root` resolution, `rustup show active-toolchain` for legacy (`1.97.1`) and client (`1.98.1`) directories, workflow YAML validity, `CARGO_ENCODED_RUSTFLAGS=""` link-flag isolation, and that every harness snapshot ID prefix in `scripts/check-snapshot-prefixes.mjs` still occurs in non-test Rust sources under `blocksuite/crates/*/src` and `packages/frontend/desktop/src`.
+- Client core crates must not depend on `affine-compat-v027`. The invariant script checks the native and Wasm normal dependency graphs. It also builds the core crates without the compatibility adapter.
 - See `packages/ui/AGENTS.md`, `blocksuite/crates/AGENTS.md`, and `packages/common/store/AGENTS.md` for domain-specific invariants.
 
 ### Performance guardrail and theme/style oracle

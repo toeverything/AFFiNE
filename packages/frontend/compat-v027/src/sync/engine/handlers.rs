@@ -1,6 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::Value;
 
+use super::awareness::{BROADCAST_AWARENESS, COLLECT_AWARENESS};
 use super::{
     BroadcastDocInvalidationMessage, BroadcastDocUpdatesMessage, DeferredAfterJoin, EngineIoOutput,
     InFlightRequest, JoinSpaceBatchEntry, JoinSpaceBatchMessage, LoadDocMessage,
@@ -8,7 +9,7 @@ use super::{
     SPACE_BROADCAST_DOC_INVALIDATION, SPACE_BROADCAST_DOC_UPDATES, SPACE_DELETE_DOC,
     SPACE_DOC_LIFECYCLE, SPACE_JOIN_BATCH, SPACE_LOAD_DOC, SPACE_LOAD_DOC_TIMESTAMPS,
     SPACE_PUSH_DOC_UPDATE, SocketIoEvent, SpaceSyncEngine, SpaceSyncEvent, SpaceSyncOutbound,
-    SpaceSyncState,
+    SpaceSyncState, SpaceType,
 };
 use crate::error::StoreResult;
 
@@ -57,7 +58,7 @@ impl SpaceSyncEngine {
         retried_not_in_space: bool,
         now_ms: i64,
     ) -> StoreResult<u64> {
-        let wire_doc_id = self.id_converter.new_id_to_old_id(&doc_id);
+        let wire_doc_id = self.id_converter.legacy_storage_key(&doc_id);
         if !self.joined_doc_ids.contains(&wire_doc_id) {
             return self.send_join_docs_batch(
                 vec![wire_doc_id],
@@ -101,7 +102,14 @@ impl SpaceSyncEngine {
         retried_not_in_space: bool,
         now_ms: i64,
     ) -> StoreResult<()> {
-        let wire_doc_id = self.id_converter.new_id_to_old_id(&entry.doc_id);
+        if self
+            .next_offline_retry_at_ms
+            .is_some_and(|retry_at| now_ms < retry_at)
+        {
+            self.offline_queue.push_back(entry);
+            return Ok(());
+        }
+        let wire_doc_id = self.id_converter.legacy_storage_key(&entry.doc_id);
         let needs_join = (retried_not_in_space
             || (self.config.protocol_version != 1 && entry.intent == PushDocIntent::Update))
             && !self.joined_doc_ids.contains(&wire_doc_id);
@@ -160,6 +168,7 @@ impl SpaceSyncEngine {
                     self.outbound.push_back(SpaceSyncOutbound::Transport(
                         EngineIoOutput::Connected { sid, upgraded_ws },
                     ));
+                    self.socket_io.clear_pending_binary();
                     let auth_payload = self.config.auth_mode.to_connect_payload();
                     if let Ok(connect_pkt) = self.socket_io.encode_connect(Some(auth_payload)) {
                         let _ = self.engine_io.send_message(&connect_pkt);
@@ -195,12 +204,13 @@ impl SpaceSyncEngine {
         match event {
             SocketIoEvent::Connected { .. } => {
                 self.state = SpaceSyncState::Joining;
-                let root_wire_id = self.id_converter.new_id_to_old_id(&self.config.space_id);
+                let root_wire_id = (self.config.space_type == SpaceType::Workspace)
+                    .then(|| self.id_converter.legacy_storage_key(&self.config.space_id));
                 let join = JoinSpaceBatchMessage {
                     spaces: vec![JoinSpaceBatchEntry {
                         space_type: self.config.space_type,
                         space_id: self.config.space_id.clone(),
-                        doc_id: Some(root_wire_id.clone()),
+                        doc_id: root_wire_id.clone(),
                     }],
                     client_version: self.config.client_version.clone(),
                     protocol_version: self.config.protocol_version,
@@ -225,7 +235,6 @@ impl SpaceSyncEngine {
                 self.clear_stale_ws_outbound();
                 self.requeue_in_flight_pushes(None);
                 self.joined_doc_ids.clear();
-                self.next_offline_retry_at_ms = None;
                 self.waiting_for_id_converter = false;
                 self.state = SpaceSyncState::AuthRequired;
                 self.engine_io.disconnect();
@@ -261,8 +270,8 @@ impl SpaceSyncEngine {
                     {
                         return;
                     }
-                    let doc_id = self.id_converter.old_id_to_new_id(&msg.doc_id);
-                    if self.id_converter.new_id_to_old_id(&doc_id) != msg.doc_id {
+                    let doc_id = self.id_converter.local_storage_key(&msg.doc_id);
+                    if self.id_converter.legacy_storage_key(&doc_id) != msg.doc_id {
                         return;
                     }
                     let mut decoded = Vec::with_capacity(msg.updates.len());
@@ -293,6 +302,7 @@ impl SpaceSyncEngine {
                     });
                 }
             }
+            BROADCAST_AWARENESS | COLLECT_AWARENESS => self.receive_awareness(name, payload),
             _ => {}
         }
     }
@@ -316,7 +326,7 @@ impl SpaceSyncEngine {
             InFlightRequest::JoinDocs { deferred, .. } => {
                 let doc_id = deferred_doc_id(deferred.as_ref());
                 if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
-                    self.shelve_push_for_retry(entry, now_ms);
+                    self.shelve_push_for_retry(entry, None, now_ms);
                 }
                 self.emit_request_failed(
                     SPACE_JOIN_BATCH,
@@ -378,15 +388,41 @@ impl SpaceSyncEngine {
         code: String,
         message: String,
     ) {
+        let reason = match code.as_str() {
+            "ACK_TIMEOUT" => affine_store::PeerFailureReason::TransientNetwork,
+            _ => affine_store::PeerFailureReason::Protocol,
+        };
         self.events.push(SpaceSyncEvent::RequestFailed {
             op,
             doc_id,
             code,
             message,
+            reason,
         });
     }
 
-    pub(super) fn shelve_push_for_retry(&mut self, entry: OfflinePendingUpdate, now_ms: i64) {
+    pub(super) fn emit_server_request_failed(
+        &mut self,
+        op: &'static str,
+        doc_id: Option<String>,
+        error: super::WebsocketErrorBody,
+    ) {
+        let reason = error.failure_reason();
+        self.events.push(SpaceSyncEvent::RequestFailed {
+            op,
+            doc_id,
+            code: error.canonical_code().to_owned(),
+            message: error.message,
+            reason,
+        });
+    }
+
+    pub(super) fn shelve_push_for_retry(
+        &mut self,
+        entry: OfflinePendingUpdate,
+        retry_after_ms: Option<u64>,
+        now_ms: i64,
+    ) {
         self.offline_queue.push_front(entry);
         if self.state == SpaceSyncState::Ready {
             let delay = self
@@ -394,7 +430,12 @@ impl SpaceSyncEngine {
                 .reconnect
                 .backoff_ms(self.offline_retry_attempts);
             self.offline_retry_attempts = self.offline_retry_attempts.saturating_add(1);
-            let retry_at = now_ms.saturating_add(delay);
+            let server_delay =
+                i64::try_from(retry_after_ms.unwrap_or_default()).unwrap_or(i64::MAX);
+            let retry_at = now_ms.saturating_add(delay.max(server_delay));
+            let retry_at = self
+                .next_offline_retry_at_ms
+                .map_or(retry_at, |scheduled| scheduled.max(retry_at));
             self.next_offline_retry_at_ms = Some(retry_at);
             self.outbound
                 .push_back(SpaceSyncOutbound::ScheduleTimerAtMs(retry_at));
@@ -452,7 +493,6 @@ impl SpaceSyncEngine {
             self.clear_stale_ws_outbound();
             self.requeue_in_flight_pushes(failed_push);
             self.joined_doc_ids.clear();
-            self.next_offline_retry_at_ms = None;
             self.waiting_for_id_converter = false;
             self.state = if code == "AUTHENTICATION_REQUIRED" {
                 SpaceSyncState::AuthRequired
@@ -485,6 +525,13 @@ impl SpaceSyncEngine {
     /// Replay only queued writes belonging to the active `account_id`, keeping other accounts'
     /// writes isolated and frozen in `offline_queue`.
     pub(super) fn replay_offline_queue(&mut self, now_ms: i64) {
+        if self
+            .next_offline_retry_at_ms
+            .is_some_and(|retry_at| now_ms < retry_at)
+        {
+            return;
+        }
+        self.next_offline_retry_at_ms = None;
         let active_account = self.config.account_id.clone();
         let existing = std::mem::take(&mut self.offline_queue);
         let mut frozen_or_remaining = std::collections::VecDeque::new();
@@ -532,7 +579,6 @@ impl SpaceSyncEngine {
             return;
         }
         self.joined_doc_ids.clear();
-        self.next_offline_retry_at_ms = None;
         self.waiting_for_id_converter = false;
         self.requeue_in_flight_pushes(None);
         self.engine_io.disconnect();

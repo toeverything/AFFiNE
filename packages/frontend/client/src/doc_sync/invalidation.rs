@@ -42,7 +42,7 @@ impl DocSyncCoordinator {
         self.invalidation.in_flight = true;
     }
 
-    /// Process `SpaceSyncEvent::DocTimestampsLoaded`, returning document IDs whose server
+    /// Process the peer inventory, returning document IDs whose server
     /// timestamp strictly exceeds the last known `remote_ts`, without creating entries for
     /// unmanaged documents.
     pub fn on_doc_timestamps_loaded(

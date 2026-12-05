@@ -3,7 +3,7 @@
 use super::DesktopShellView;
 use crate::doc_store::{PendingUpdates, SessionWriter, merge_pending_updates};
 use affine_client::{ClientError, ClientResult, SqliteSyncHost, WorkspaceSession};
-use affine_store::sync::SpaceSyncEvent;
+use affine_store::PeerSyncEvent;
 use std::{
     cell::RefCell,
     fs::{self, OpenOptions},
@@ -98,7 +98,7 @@ impl DesktopShellView {
         session: Arc<Mutex<WorkspaceSession>>,
         host: SqliteSyncHost,
         now_ms: i64,
-        mut completed: impl FnMut(ClientResult<Vec<SpaceSyncEvent>>) + 'static,
+        mut completed: impl FnMut(ClientResult<Vec<PeerSyncEvent>>) + 'static,
         cx: &mut Context<Self>,
     ) -> ClientResult<()> {
         let workspace_id = self.state.store.active_workspace().id.clone();

@@ -52,6 +52,20 @@ PY
 echo "Client workspace members:"
 echo "$MEMBER_LINES"
 
+echo "==> Checking normal dependency graphs and client wire isolation"
+(
+  export CARGO_ENCODED_RUSTFLAGS=""
+  graph=$(mktemp)
+  trap 'rm -f "$graph"' EXIT
+  native_target=$(rustc -vV | sed -n 's/^host: //p')
+  for target in "$native_target" wasm32-unknown-unknown; do
+    cargo metadata --locked --format-version 1 --filter-platform "$target" >"$graph"
+    node "$REPO_ROOT/scripts/ci/client-compat.mjs" "$graph" "$target"
+  done
+  node --test "$REPO_ROOT/scripts/ci/client-compat.test.mjs"
+  node "$REPO_ROOT/scripts/ci/check-l0-tier-a.mjs"
+)
+
 echo "==> Checking test targets that require the harness feature"
 WORKSPACE_JSON="$WORKSPACE_JSON" REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
 import json
@@ -197,6 +211,10 @@ ALLOWED_DEPS = {
         "packages/common/store",
         "packages/frontend/legacy-import",
     },
+    "packages/frontend/compat-v027": {
+        "packages/common/store",
+        "packages/frontend/client",
+    },
     "packages/frontend/mobile": UI_ALL | BS_LOWER | {
         "blocksuite/crates/playground",
         "packages/common/store",
@@ -227,7 +245,9 @@ def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
     if src_rel.startswith("packages/frontend/hosts/"):
         parts = src_rel.split("/")
         if len(parts) == 4 and parts[3]:
-            return dep_rel in HOST_ALLOWED
+            return dep_rel in HOST_ALLOWED or (
+                parts[3] in {"ios", "android"} and dep_rel == "packages/frontend/compat-v027"
+            )
         return False
     allowed = ALLOWED_DEPS.get(src_rel)
     if allowed is None:
@@ -242,6 +262,8 @@ POSITIVE_FIXTURES = [
     ("packages/common/store", "blocksuite/crates/doc"),
     ("packages/frontend/mobile", "packages/frontend/client"),
     ("packages/frontend/hosts/ios", "packages/frontend/mobile"),
+    ("packages/frontend/hosts/android", "packages/frontend/compat-v027"),
+    ("packages/frontend/compat-v027", "packages/frontend/client"),
 ]
 NEGATIVE_FIXTURES = [
     ("packages/ui/ui", "packages/ui/kit"),
@@ -255,6 +277,9 @@ NEGATIVE_FIXTURES = [
     ("packages/frontend/mobile", "packages/frontend/desktop"),
     ("packages/frontend/hosts/ios", "packages/frontend/hosts/android"),
     ("packages/frontend/unregistered", "packages/ui/ui"),
+    ("packages/frontend/client", "packages/frontend/compat-v027"),
+    ("packages/frontend/desktop", "packages/frontend/compat-v027"),
+    ("packages/frontend/hosts/web", "packages/frontend/compat-v027"),
 ]
 
 for s_rel, d_rel in POSITIVE_FIXTURES:
@@ -292,6 +317,10 @@ for pkg in meta["packages"]:
         if dep_name not in pkg_rel:
             continue
         dep_rel = pkg_rel[dep_name]
+        if (src_rel == "packages/frontend/compat-v027"
+            and dep_rel == "blocksuite/crates/doc"
+            and dep.get("kind") == "dev"):
+            continue
         if not is_allowed_edge(src_rel, dep_rel):
             errors.append(f"{src_name} ({src_rel}) must not depend on {dep_name} ({dep_rel})")
 
@@ -773,4 +802,8 @@ fi
 echo "==> Checking snapshot prefix liveness"
 node "$SCRIPT_DIR/check-snapshot-prefixes.mjs" --source-only
 
-echo "All static invariants passed."
+echo "==> Checking core builds without the compatibility adapter"
+CARGO_ENCODED_RUSTFLAGS="" cargo check --locked -p affine-store -p affine-client -p affine-desktop -p affine-mobile
+CARGO_ENCODED_RUSTFLAGS="" cargo check --locked -p affine-store -p affine-client -p affine-desktop -p affine-mobile --target wasm32-unknown-unknown
+
+echo "All invariants passed."

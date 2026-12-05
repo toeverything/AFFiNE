@@ -1,6 +1,6 @@
 # Working in `packages/common/store/` (for agents)
 
-`packages/common/store/` (`affine-store`) holds the client storage and sans-I/O sync domain crate.
+`packages/common/store/` (`affine-store`) holds client storage, CRDT metadata, and protocol-neutral remote domain types.
 This directory belongs to the client Cargo workspace rooted at `packages/frontend/Cargo.toml`.
 
 ## Domain boundaries and invariants
@@ -17,7 +17,7 @@ This directory belongs to the client Cargo workspace rooted at `packages/fronten
 
 - This crate is the sole writer for AFFiNE root workspace metadata (`meta.pages` and `spaces[pageId]`) and workspace SQLite/IndexedDB tables.
   It exposes `WorkspaceDirectory` as a store-domain query and mutation service, and does not define editor port traits.
-  It also owns the pure-protocol `auth` module so iOS and Android thin hosts can share endpoint canonicalization, RFC 3339 normalization, and token validation without depending on `affine-client` (which pulls UI and editor crates).
+  It defines account scopes, typed document routes, and commit receipts. Cloud wire codecs belong in `affine-compat-v027`.
   When recovering an existing workspace via `WorkspaceDb::from_root_update_v1`, pass all persisted `db$*` table updates (including `db$docProperties` when present) at construction time; tables omitted from `initial_db_tables` are treated as confirmed absent on disk.
 
 - Keep SQLite schema migrations frozen at the `0.27.5` five-step contract and share `<spaceId>.db` in place with legacy clients.

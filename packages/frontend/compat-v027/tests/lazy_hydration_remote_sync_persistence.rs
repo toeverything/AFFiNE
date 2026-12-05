@@ -8,7 +8,8 @@
 use affine_client::{
     ClientError, EditorDocMode, HostKind, MemoryHostBridge, SqliteWorkspaceStore, WorkspaceSession,
 };
-use affine_store::{sqlite::resolve_workspace_db_path, sync::SpaceSyncEvent};
+use affine_compat_v027::peer::LegacyDocumentPeer;
+use affine_store::{PeerSyncEvent, sqlite::resolve_workspace_db_path};
 use blocksuite_playground_doc::{
     schema::{BlockSpec, ParagraphType},
     session::PageDocSession,
@@ -62,13 +63,11 @@ fn join_room(session: &mut WorkspaceSession, host: &mut MemoryHostBridge, t: i64
             t + 200,
         )
         .unwrap();
-    events
-        .iter()
-        .any(|e| matches!(e, SpaceSyncEvent::Joined { .. }))
+    events.iter().any(|e| matches!(e, PeerSyncEvent::Ready))
 }
 
 async fn open_session(store: &SqliteWorkspaceStore, client: u64, t: i64) -> WorkspaceSession {
-    store
+    let mut session = store
         .load_workspace_session(
             "u-sync",
             client,
@@ -78,7 +77,9 @@ async fn open_session(store: &SqliteWorkspaceStore, client: u64, t: i64) -> Work
             t,
         )
         .await
-        .unwrap()
+        .unwrap();
+    LegacyDocumentPeer::bind_workspace(&mut session).unwrap();
+    session
 }
 
 #[tokio::test]

@@ -91,7 +91,7 @@ impl IdbV1DocStorage {
     /// Read a document by normalized local `doc_id`, resolving legacy GUIDs via [`IdConverter`].
     pub fn get_doc(&self, doc_id: &str) -> StoreResult<Option<IdbV1DocRecord>> {
         let converter = self.id_converter()?;
-        let old_id = converter.new_id_to_old_id(doc_id);
+        let old_id = converter.legacy_storage_key(doc_id);
         let Some(bin) = self.raw_get_doc(&old_id)? else {
             return Ok(None);
         };
@@ -133,7 +133,7 @@ impl IdbV1DocStorage {
         for old_id in old_ids {
             if self.workspace_rows.contains_key(&old_id) || old_id == self.space_id {
                 out.insert(
-                    converter.old_id_to_new_id(&old_id),
+                    converter.local_storage_key(&old_id),
                     IDB_V1_CONST_TIMESTAMP_MS,
                 );
             }

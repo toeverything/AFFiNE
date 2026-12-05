@@ -28,6 +28,7 @@ name = "affine-android-host"
 version = "0.1.0"
 dependencies = [
  "affine-client",
+ "affine-compat-v027",
  "affine-legacy-import",
  "affine-mobile",
  "affine-store",
@@ -68,6 +69,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "affine-compat-v027"
+version = "0.1.0"
+dependencies = [
+ "affine-client",
+ "affine-store",
+ "base64 0.22.1",
+ "blocksuite-playground-doc",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "affine-desktop"
 version = "0.1.0"
 dependencies = [
@@ -96,6 +112,7 @@ name = "affine-ios-host"
 version = "0.1.0"
 dependencies = [
  "affine-client",
+ "affine-compat-v027",
  "affine-legacy-import",
  "affine-mobile",
  "affine-store",

@@ -11,7 +11,7 @@ use affine_client::{
 #[cfg(not(target_family = "wasm"))]
 use affine_client::{HostBridge, SqliteWorkspaceStore};
 #[cfg(not(target_family = "wasm"))]
-use affine_store::sync::SpaceSyncEvent;
+use affine_store::PeerSyncEvent;
 use affine_store::workspace_db::{
     DocPropertiesRow, FavoriteKind, FolderRow, PendingDocUpdate, UserdataTableName,
     WorkspaceDbTableName,
@@ -293,7 +293,7 @@ impl MobileWorkspaceBridge {
         host: &mut dyn HostBridge,
         ws_url: &str,
         now_ms: i64,
-    ) -> ClientResult<Vec<SpaceSyncEvent>> {
+    ) -> ClientResult<Vec<PeerSyncEvent>> {
         store
             .on_sync_tick(&mut self.session, host, ws_url, now_ms)
             .await

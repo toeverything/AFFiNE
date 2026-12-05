@@ -20,6 +20,7 @@
 //   7. compat-backlog: every `// compat(<kind>): <slug> -- <reason>` marker in
 //      packages/backend/ production Rust has a `### <slug>` entry in
 //      docs/post-cutover-ablation-backlog.md, and every entry has a marker.
+//      Rust client core sources also reject legacy wire syntax without a tracked marker.
 //   8. Directory classification: every first-level subdirectory under
 //      packages/frontend/, packages/common/, and blocksuite/ belongs to a known
 //      legacy Web set or a known Rust/client set, and native-playground.yml's
@@ -35,6 +36,8 @@ import {
 } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { checkClientWireBoundary } from './client-compat.mjs';
 
 const started = performance.now();
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -736,8 +739,21 @@ for (const abs of walk(CRATES)) {
 if (!existsSync(COMPAT_BACKLOG_PATH)) {
   fail('compat-backlog', 'missing docs/post-cutover-ablation-backlog.md');
 } else {
+  const backlog = read(COMPAT_BACKLOG_PATH);
+  const clientWire = checkClientWireBoundary(ROOT, backlog);
+  for (const err of clientWire.errors) fail('client-compat', err);
+  for (const [slug, at] of clientWire.markers) {
+    if (markerSlugs.has(slug)) {
+      fail(
+        'compat-backlog',
+        `${at}: slug ${slug} is already used at ${markerSlugs.get(slug)}`
+      );
+    } else {
+      markerSlugs.set(slug, at);
+    }
+  }
   const docSlugs = new Set();
-  for (const m of read(COMPAT_BACKLOG_PATH).matchAll(/^### (.+)$/gm)) {
+  for (const m of backlog.matchAll(/^### (.+)$/gm)) {
     const slug = m[1].trim();
     if (docSlugs.has(slug)) {
       fail(
@@ -759,7 +775,7 @@ if (!existsSync(COMPAT_BACKLOG_PATH)) {
     if (!markerSlugs.has(slug)) {
       fail(
         'compat-backlog',
-        `docs/post-cutover-ablation-backlog.md: ${slug} has no compat marker in packages/backend/`
+        `docs/post-cutover-ablation-backlog.md: ${slug} has no compat marker`
       );
     }
   }
@@ -789,6 +805,7 @@ const DOMAIN_CLASSIFICATION = {
     ]),
     newRust: new Set([
       'client',
+      'compat-v027',
       'desktop',
       'hosts',
       'legacy-import',

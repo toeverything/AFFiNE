@@ -15,9 +15,10 @@ use affine_client::{
     ClientError, EditorDocMode, HostKind, MemoryHostBridge, SqliteWorkspaceStore, WorkspaceSession,
     WsHandle,
 };
+use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_store::{
+    PeerSyncEvent,
     sqlite::{SqliteDocStorage, resolve_workspace_db_path},
-    sync::SpaceSyncEvent,
     workspace_db::{PageIdSource, WorkspaceRootDoc},
 };
 use blocksuite_playground_doc::{
@@ -96,13 +97,11 @@ fn join_room_on(session: &mut WorkspaceSession, host: &mut MemoryHostBridge, t: 
     let events = session
         .on_ws_text(&mut *host, WS_URL, &ack, t + 200)
         .unwrap();
-    events
-        .iter()
-        .any(|e| matches!(e, SpaceSyncEvent::Joined { .. }))
+    events.iter().any(|e| matches!(e, PeerSyncEvent::Ready))
 }
 
 async fn open_session(store: &SqliteWorkspaceStore, client: u64, t: i64) -> WorkspaceSession {
-    store
+    let mut session = store
         .load_workspace_session(
             "u-sync",
             client,
@@ -112,7 +111,9 @@ async fn open_session(store: &SqliteWorkspaceStore, client: u64, t: i64) -> Work
             t,
         )
         .await
-        .unwrap()
+        .unwrap();
+    LegacyDocumentPeer::bind_workspace(&mut session).unwrap();
+    session
 }
 
 #[test]
@@ -1083,14 +1084,7 @@ async fn online_delete_acked_before_flush_leaves_no_orphan_pending_remote_delete
         .unwrap();
     let doc_id = created.id.as_str().to_string();
 
-    assert!(
-        session
-            .sync_engine()
-            .unwrap()
-            .offline_queue()
-            .iter()
-            .any(|e| e.doc_id == doc_id)
-    );
+    assert!(session.has_pending_push(&doc_id));
     let mut host = affine_client::MemoryHostBridge::new(HostKind::Native, "inst-del-ack");
     let ws_url = "wss://app.affine.pro/socket.io/?EIO=4&transport=websocket";
     session.connect_sync(&mut host, ws_url, 1_200).unwrap();
@@ -1117,12 +1111,7 @@ async fn online_delete_acked_before_flush_leaves_no_orphan_pending_remote_delete
 
     assert!(session.delete_document_permanently(&doc_id, 1_500).unwrap());
     assert!(
-        !session
-            .sync_engine()
-            .unwrap()
-            .offline_queue()
-            .iter()
-            .any(|e| e.doc_id == doc_id),
+        !session.has_pending_push(&doc_id),
         "permanent deletion must clear residual offline_queue entries for the deleted doc"
     );
     let _ = session.on_tick(&mut host, ws_url, 1_520);
@@ -1153,7 +1142,7 @@ async fn online_delete_acked_before_flush_leaves_no_orphan_pending_remote_delete
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, SpaceSyncEvent::DocDeleted { doc_id: id } if id == &doc_id)),
+            .any(|e| matches!(e, PeerSyncEvent::Deleted { addresses } if addresses.iter().any(|address| Some(address) == session.doc_address(&doc_id).as_ref()))),
         "space:delete-doc ACK must emit DocDeleted"
     );
 

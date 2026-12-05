@@ -234,6 +234,10 @@ impl SocketIoClient {
         Self::default()
     }
 
+    pub(crate) fn clear_pending_binary(&mut self) {
+        self.pending_binary = None;
+    }
+
     /// Allocate the next monotonic ACK identifier.
     pub fn allocate_ack_id(&mut self) -> u64 {
         let id = self.next_ack_id;

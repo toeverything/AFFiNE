@@ -901,14 +901,19 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mounted_typing_survives_sidebar_switch_and_reaches_transport_on_tick() {
-        use affine_client::{
-            HostKind, MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore, WsHandle,
-        };
-        use affine_store::sync::EngineIoPacket;
+        use affine_client::{HostKind, MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore};
+        use affine_store::{DocRoute, WorkspaceResource};
+        mod memory_peer {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../client/tests/support/document_peer.rs"
+            ));
+        }
         use blocksuite_playground_doc::{read::BlockContent, session::PageDocSession};
+        use memory_peer::MemoryDocumentPeer;
         use playground::overlays::{ActiveSelection, OverlayEvent};
         use std::sync::{Arc, Mutex};
-        const URL: &str = "wss://example.com/socket.io/?EIO=4&transport=websocket";
+        const URL: &str = "https://example.com";
         const DOC: &str = "doc-arch";
         const SPACE: &str = "ws-affine-desktop";
         const BODY: &str = "Typed in the mounted editor. ";
@@ -921,19 +926,22 @@ pub(crate) mod tests {
                     .await
                     .unwrap(),
             );
-            let session = Arc::new(Mutex::new(
-                store
-                    .load_workspace_session(
-                        "test",
-                        41,
-                        HostKind::Native,
-                        "local",
-                        "https://example.com",
-                        1000,
-                    )
-                    .await
-                    .unwrap(),
-            ));
+            let mut session = store
+                .load_workspace_session(
+                    "test",
+                    41,
+                    HostKind::Native,
+                    "local",
+                    "https://example.com",
+                    1000,
+                )
+                .await
+                .unwrap();
+            let remote = MemoryDocumentPeer::default();
+            session
+                .bind_document_peer(Box::new(remote.clone()))
+                .unwrap();
+            let session = Arc::new(Mutex::new(session));
             let bridge = Arc::new(Mutex::new(MemoryHostBridge::new(HostKind::Native, "test")));
             let host = SqliteSyncHost::new(
                 store.clone(),
@@ -1000,28 +1008,11 @@ pub(crate) mod tests {
                 text.plain.clone()
             };
             if tick {
-                {
-                    let mut ws = session.lock().unwrap();
-                    let mut transport = bridge.lock().unwrap();
-                    ws.on_ws_open(&mut *transport, URL, 1000).unwrap();
-                    for frame in [
-                        r#"0{"sid":"engine","upgrades":[],"pingInterval":25000,"pingTimeout":20000}"#,
-                        r#"40{"sid":"socket"}"#,
-                    ] {
-                        ws.on_ws_text(&mut *transport, URL, frame, 1000).unwrap();
-                    }
-                    let join = transport
-                        .ws_sent(WsHandle(1))
-                        .unwrap()
-                        .iter()
-                        .find(|f| f.contains("space:join-batch"))
-                        .unwrap();
-                    let ack = join.strip_prefix("42").unwrap().split_once('[').unwrap().0;
-                    let frame = format!(
-                        r#"43{ack}[{{"data":{{"clientId":"test","success":true,"protocolVersion":1}}}}]"#
-                    );
-                    ws.on_ws_text(&mut *transport, URL, &frame, 1000).unwrap();
-                }
+                session
+                    .lock()
+                    .unwrap()
+                    .on_ws_open(&mut *bridge.lock().unwrap(), URL, 1000)
+                    .unwrap();
                 platform.advance_clock(SqliteSyncHost::INTERVAL);
                 platform.run_until_parked();
                 platform.scheduler().allow_parking();
@@ -1035,19 +1026,10 @@ pub(crate) mod tests {
                     None
                 ));
                 let mut peer = PageDocSession::new(DOC, 42).unwrap();
-                for frame in bridge.lock().unwrap().ws_sent(WsHandle(1)).unwrap() {
-                    if let Some((_, body)) = frame.split_once('[') {
-                        let data: serde_json::Value =
-                            serde_json::from_str(&format!("[{body}")).unwrap();
-                        if data[0] == "space:push-doc-update" && data[1]["docId"] == DOC {
-                            let payload = data[1]["update"].as_str().unwrap();
-                            let EngineIoPacket::Binary(bytes) =
-                                EngineIoPacket::decode_text(&format!("b{payload}")).unwrap()
-                            else {
-                                panic!("expected binary update")
-                            };
-                            peer.apply_remote_update_v1(&bytes).unwrap();
-                        }
+                for push in remote.take_pushes() {
+                    if matches!(&push.address.route, DocRoute::Workspace { resource: WorkspaceResource::Page(id), .. } if id == DOC)
+                    {
+                        peer.apply_remote_update_v1(&push.update_v1).unwrap();
                     }
                 }
                 assert!(read_body(&peer).starts_with(BODY));
