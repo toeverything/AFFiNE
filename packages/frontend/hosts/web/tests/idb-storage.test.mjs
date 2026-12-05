@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { BroadcastChannel as NodeBroadcastChannel } from 'node:worker_threads';
 
 import { openDesktopStore } from '../desktop/start.js';
 import { bootWebHost, flushBeforeNavigation } from '../src/host.js';
 import {
   addLocalWorkspaceId,
+  canonicalizeOrigin,
   createIdbV1ReadonlyReader,
   createIdbWorkspaceStorage,
   createPendingWriteFlusher,
+  createReplicatorLease,
+  formatAccountScope,
   formatIdbChannelName,
   formatIdbName,
+  formatReplicatorLockName,
   getLocalWorkspaceIds,
   getWebPreference,
   IDB_SCHEMA_VERSION,
@@ -2677,4 +2682,1022 @@ void test('writeDocOpsNow applies deletions and updates in order', async () => {
     'again',
     'kept',
   ]);
+});
+
+const ALICE = { origin: 'https://app.example.com', userId: 'alice' };
+const BOB = { origin: 'https://app.example.com', userId: 'bob' };
+
+void test('cloud spaces get one database per canonical server origin and user, and local names stay 0.27.5 names', () => {
+  const name = account =>
+    formatIdbName({
+      flavour: 'affine-cloud',
+      type: 'workspace',
+      id: 'ws',
+      account,
+    });
+  const alice = name(ALICE);
+  for (const [origin, same] of [
+    ['https://app.example.com', true],
+    ['HTTPS://App.Example.COM', true],
+    ['https://app.example.com:443/path?q=1#x', true],
+    ['https://app.example.com/', true],
+    ['https://app.example.com:8443', false],
+    ['http://app.example.com', false],
+    ['https://other.example.com', false],
+  ]) {
+    assert.equal(name({ origin, userId: 'alice' }) === alice, same, origin);
+  }
+  assert.notEqual(name(BOB), alice);
+  assert.equal(canonicalizeOrigin('HTTP://LOCALHOST:80/x'), 'http://localhost');
+  assert.equal(
+    formatAccountScope({
+      origin: 'http://10.0.0.2:3010',
+      userId: 'alice@example.com',
+    }),
+    'http%3A%2F%2F10.0.0.2%3A3010@alice%40example.com'
+  );
+  assert.equal(
+    alice,
+    'affine-cloud@https%3A%2F%2Fapp.example.com@alice:workspace:ws'
+  );
+  assert.equal(
+    formatIdbName({ flavour: 'local', type: 'workspace', id: 'ws' }),
+    'local:workspace:ws'
+  );
+  assert.equal(
+    formatIdbName({ flavour: 'affine-cloud', type: 'userspace', id: 'alice' }),
+    'affine-cloud:userspace:alice'
+  );
+  for (const [opts, message] of [
+    [
+      { flavour: 'local', type: 'workspace', id: 'ws', account: ALICE },
+      /local space/,
+    ],
+    [
+      {
+        flavour: 'cloud',
+        type: 'workspace',
+        id: 'ws',
+        account: { origin: 'ftp://x', userId: 'a' },
+      },
+      /http or https/,
+    ],
+    [
+      {
+        flavour: 'cloud',
+        type: 'workspace',
+        id: 'ws',
+        account: { origin: 'not a url', userId: 'a' },
+      },
+      /not a valid URL/,
+    ],
+    [
+      {
+        flavour: 'cloud',
+        type: 'workspace',
+        id: 'ws',
+        account: { origin: 'https://user:pass@app.example.com', userId: 'a' },
+      },
+      /credentials/,
+    ],
+    [
+      {
+        flavour: 'cloud',
+        type: 'workspace',
+        id: 'ws',
+        account: { origin: ALICE.origin, userId: '' },
+      },
+      /user ID/,
+    ],
+  ]) {
+    assert.throws(() => formatIdbName(opts), { name: 'TypeError', message });
+  }
+});
+
+void test('two accounts of one server never read or overwrite the documents of the other', async () => {
+  const idb = createMemoryIdbFactory();
+  const open = account =>
+    createIdbWorkspaceStorage({
+      flavour: 'affine-cloud',
+      type: 'workspace',
+      id: 'ws',
+      account,
+      indexedDB: idb,
+      BroadcastChannelImpl: createBroadcastBus(),
+      now: () => 1_000,
+    });
+  const alice = open(ALICE);
+  const bob = open(BOB);
+  await alice.open();
+  await bob.open();
+  await alice.writeDocOpsNow([{ docId: 'page', bin: Uint8Array.of(1) }]);
+  await bob.writeDocOpsNow([{ docId: 'page', bin: Uint8Array.of(2) }]);
+  assert.deepEqual((await alice.getDocRaw('page')).updates, [Uint8Array.of(1)]);
+  assert.deepEqual((await bob.getDocRaw('page')).updates, [Uint8Array.of(2)]);
+  assert.notEqual(alice.dbName, bob.dbName);
+  assert.ok(idb.getMeta(alice.dbName) && idb.getMeta(bob.dbName));
+  assert.equal(idb.getMeta('affine-cloud:workspace:ws'), undefined);
+});
+
+void test('the pushed local_seq watermark moves only across gap-free acknowledgements of the same account', async () => {
+  const idb = createMemoryIdbFactory();
+  const Bus = createBroadcastBus();
+  const make = () =>
+    createIdbWorkspaceStorage({
+      flavour: 'local',
+      type: 'workspace',
+      id: 'ws-seq',
+      indexedDB: idb,
+      BroadcastChannelImpl: Bus,
+    });
+  const storage = make();
+  const peer = make();
+  await storage.open();
+  await peer.open();
+  const notices = [];
+  peer.subscribeChanges(changes => notices.push(changes.watermarksUpdated));
+
+  for (const [seq, pushed, advanced] of [
+    [3, 0, false],
+    [1, 1, true],
+    [1, 1, false],
+    [3, 1, false],
+    [2, 3, true],
+    [5, 3, false],
+    [4, 5, true],
+    [6, 6, true],
+  ]) {
+    assert.deepEqual(
+      await storage.ackLocalSeq(ALICE, 'page', seq),
+      { pushedLocalSeq: pushed, advanced },
+      `ack ${seq}`
+    );
+  }
+  assert.deepEqual(notices, [true, true, true, true]);
+  await storage.ackLocalSeq(ALICE, 'other', 1);
+
+  const reopened = make();
+  assert.equal(await reopened.getPushedLocalSeq(ALICE, 'page'), 6);
+  assert.equal(
+    await reopened.getPushedLocalSeq(
+      { origin: 'HTTPS://APP.example.com:443', userId: 'alice' },
+      'page'
+    ),
+    6
+  );
+  assert.deepEqual(await reopened.getPushedLocalSeqs(ALICE), {
+    other: 1,
+    page: 6,
+  });
+  for (const account of [
+    BOB,
+    { origin: 'https://other.example.com', userId: 'alice' },
+  ]) {
+    assert.equal(await reopened.getPushedLocalSeq(account, 'page'), 0);
+    assert.deepEqual(await reopened.getPushedLocalSeqs(account), {});
+  }
+  assert.deepEqual(await reopened.getPeerPushedClocks('affine-cloud'), {});
+  for (const seq of [0, -1, 1.5, Number.NaN]) {
+    await assert.rejects(storage.ackLocalSeq(ALICE, 'page', seq), {
+      name: 'TypeError',
+    });
+  }
+});
+
+/**
+ * Adds a key cursor to the `updatedAt` index of `snapshots` of the in-memory
+ * IndexedDB double, which has none. The cursor walks the index keys in
+ * order. It reads the records with the `getAll` that the double had before
+ * other test wrappers, so read counters do not see it.
+ */
+function withSnapshotTimeCursor(factory) {
+  const patched = new WeakSet();
+  const patchDb = db => {
+    if (patched.has(db)) return;
+    patched.add(db);
+    const transaction = db.transaction.bind(db);
+    db.transaction = (names, mode) => {
+      const tx = transaction(names, mode);
+      const objectStore = tx.objectStore.bind(tx);
+      tx.objectStore = storeName => {
+        const store = objectStore(storeName);
+        if (storeName !== 'snapshots') return store;
+        const getAll = store.getAll.bind(store);
+        const index = store.index.bind(store);
+        store.index = indexName => {
+          const found = index(indexName);
+          if (indexName !== 'updatedAt') return found;
+          return {
+            ...found,
+            openKeyCursor() {
+              const req = { result: null, onsuccess: null, onerror: null };
+              const all = getAll();
+              all.onsuccess = () => {
+                const entries = all.result
+                  .map(value => ({
+                    key: value.updatedAt,
+                    primaryKey: value.docId,
+                  }))
+                  .sort(
+                    (a, b) =>
+                      +a.key - +b.key || (a.primaryKey < b.primaryKey ? -1 : 1)
+                  );
+                for (const entry of entries) {
+                  req.result = { ...entry, continue() {} };
+                  req.onsuccess?.();
+                }
+                req.result = null;
+                req.onsuccess?.();
+              };
+              return req;
+            },
+          };
+        };
+        return store;
+      };
+      return tx;
+    };
+  };
+  return {
+    ...factory,
+    open(name, version) {
+      const req = factory.open(name, version);
+      return new Proxy(req, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop);
+          if (prop === 'result' && value) patchDb(value);
+          return value;
+        },
+      });
+    },
+  };
+}
+
+/**
+ * Wraps an IndexedDB factory and records each request that reads stored
+ * values (`get` and `getAll` of a store or index) by store name. Key cursors
+ * read no values and are not recorded.
+ */
+function recordValueReads(factory) {
+  /** @type {Array<{ store: string, method: string, key: unknown }>} */
+  const reads = [];
+  const wrapStore = (name, store) =>
+    new Proxy(store, {
+      get(target, prop) {
+        if (prop === 'get' || prop === 'getAll') {
+          return key => {
+            reads.push({ store: name, method: prop, key });
+            return target[prop](key);
+          };
+        }
+        if (prop === 'index') {
+          return indexName => {
+            const index = target.index(indexName);
+            return {
+              getAll: key => {
+                reads.push({ store: name, method: 'index.getAll', key });
+                return index.getAll(key);
+              },
+              openKeyCursor: (...args) => index.openKeyCursor(...args),
+            };
+          };
+        }
+        return Reflect.get(target, prop);
+      },
+    });
+  const wrapDb = db =>
+    new Proxy(db, {
+      get(target, prop) {
+        if (prop !== 'transaction') return Reflect.get(target, prop);
+        return (names, mode) => {
+          const tx = target.transaction(names, mode);
+          return new Proxy(tx, {
+            get(txTarget, txProp) {
+              if (txProp === 'objectStore') {
+                return name => wrapStore(name, txTarget.objectStore(name));
+              }
+              return Reflect.get(txTarget, txProp);
+            },
+          });
+        };
+      },
+    });
+  return {
+    reads,
+    indexedDB: {
+      ...factory,
+      open(name, version) {
+        const req = factory.open(name, version);
+        return new Proxy(req, {
+          get(target, prop) {
+            const value = Reflect.get(target, prop);
+            return prop === 'result' && value ? wrapDb(value) : value;
+          },
+        });
+      },
+    },
+  };
+}
+
+/** Docs of a large workspace: a root, two tables, a user table, and pages. */
+async function seedLargeWorkspace(idb, { pages = 1000, blobs = 50 } = {}) {
+  let clock = 1_000;
+  const storage = createIdbWorkspaceStorage({
+    flavour: 'local',
+    type: 'workspace',
+    id: 'ws',
+    indexedDB: idb,
+    BroadcastChannelImpl: createBroadcastBus(),
+    now: () => clock++,
+  });
+  await storage.open();
+  const ops = [
+    { docId: 'ws', bin: Uint8Array.of(1) },
+    { docId: 'db$docProperties', bin: Uint8Array.of(2) },
+    { docId: 'db$folders', bin: Uint8Array.of(3) },
+    { docId: 'userdata$alice$ws$favorite', bin: Uint8Array.of(4) },
+  ];
+  for (let i = 0; i < pages; i += 1) {
+    ops.push({ docId: `page-${i}`, bin: Uint8Array.of(10, i & 0xff) });
+    ops.push({ docId: `page-${i}`, bin: Uint8Array.of(11, i & 0xff) });
+  }
+  for (let i = 0; i < blobs; i += 1) {
+    const data = new Uint8Array(256 * 1024);
+    data[0] = i;
+    ops.push({ blobKey: `blob-${i}`, data });
+  }
+  await storage.writeDocOpsNow(ops);
+  // Snapshots of the root, a table, and two pages.
+  for (const docId of ['ws', 'db$folders', 'page-7', 'page-8']) {
+    const source = await storage.getDocRaw(docId);
+    await storage.compactDocWithMerged({
+      docId,
+      mergedBin: Uint8Array.of(99, ...source.updates.at(-1)),
+      source,
+    });
+  }
+  await storage.writeDocOpsNow([{ docId: 'page-7', bin: Uint8Array.of(12) }]);
+  const all = await storage.getAllDocsRaw();
+  storage.close();
+  return all;
+}
+
+void test('tier-1 cold reads of a 1,000-page workspace with 50 blobs read only the root, tables, and the given pages, and no blob bytes', async () => {
+  const memory = withSnapshotTimeCursor(createMemoryIdbFactory());
+  const all = await seedLargeWorkspace(memory);
+  assert.equal(all.size, 1004);
+  const { indexedDB, reads } = recordValueReads(memory);
+  const storage = createIdbWorkspaceStorage({
+    flavour: 'local',
+    type: 'workspace',
+    id: 'ws',
+    indexedDB,
+    BroadcastChannelImpl: createBroadcastBus(),
+  });
+  const tier1 = await storage.getTier1DocsRaw({
+    includeDocIds: ['page-7', 'page-500', 'db$folders', 'missing'],
+  });
+  const expected = [
+    'ws',
+    'db$docProperties',
+    'db$folders',
+    'userdata$alice$ws$favorite',
+    'page-7',
+    'page-500',
+  ];
+  assert.deepEqual([...tier1.keys()].sort(), [...expected].sort());
+  for (const docId of expected) {
+    assert.deepEqual(tier1.get(docId), all.get(docId), docId);
+  }
+  assert.deepEqual(tier1.get('page-7'), [
+    Uint8Array.of(99, 11, 7),
+    Uint8Array.of(12),
+  ]);
+  const docOf = ({ store, key }) =>
+    store === 'updates' ? key[0] : String(key);
+  const valueReads = reads.filter(
+    read => read.store === 'updates' || read.store === 'snapshots'
+  );
+  const otherPages = valueReads.filter(
+    read => !expected.includes(docOf(read)) && docOf(read) !== 'missing'
+  );
+  assert.equal(otherPages.length, 0);
+  assert.equal(reads.filter(read => read.store === 'blobData').length, 0);
+  // One `getAll` reads the `clocks` records (IDs and times, no frames).
+  assert.deepEqual(
+    reads
+      .filter(read => read.method !== 'get')
+      .map(read => `${read.store}.${read.method}`),
+    ['clocks.getAll']
+  );
+  // One read per stored update: 1 of `db$docProperties`, of the user table,
+  // and of `page-7` after its snapshot, and 2 of `page-500`.
+  assert.equal(valueReads.filter(read => read.store === 'updates').length, 5);
+  const frameBytes = docs =>
+    [...docs.values()].flat().reduce((sum, frame) => sum + frame.byteLength, 0);
+  const tier1Reads = reads.length;
+  reads.length = 0;
+  const eagerDocs = await storage.getAllDocsRaw();
+  const eagerBlobs = await storage.getAllBlobsRaw();
+  const eagerRecords = reads.length;
+  console.log(
+    `tier-1 cold read of 1,004 documents and 50 blobs: ${valueReads.length} frame reads (${tier1Reads} value requests, ${frameBytes(tier1)} B); ` +
+      `full read: ${eagerRecords} getAll requests over ${eagerDocs.size} documents (${frameBytes(eagerDocs)} B) and ${eagerBlobs.size} blobs (${frameBytes(eagerBlobs)} B)`
+  );
+
+  reads.length = 0;
+  const ids = await storage.listDocIds();
+  assert.deepEqual(ids.sort(), [...all.keys()].sort());
+  assert.equal(reads.length, 0);
+
+  reads.length = 0;
+  const some = await storage.getDocsByIdsRaw(['page-900', 'page-8', 'missing']);
+  assert.deepEqual([...some.keys()].sort(), ['page-8', 'page-900']);
+  assert.deepEqual(some.get('page-900'), all.get('page-900'));
+  assert.deepEqual([...new Set(reads.map(docOf))].sort(), [
+    'missing',
+    'page-8',
+    'page-900',
+  ]);
+
+  reads.length = 0;
+  const blob = await storage.getBlob('blob-42');
+  assert.equal(blob.data[0], 42);
+  assert.deepEqual(reads.map(read => `${read.store}:${read.key}`).sort(), [
+    'blobData:blob-42',
+    'blobs:blob-42',
+  ]);
+  storage.close();
+});
+
+void test('tier-1 reads of a userspace include its editor settings', async () => {
+  const idb = withSnapshotTimeCursor(createMemoryIdbFactory());
+  const storage = createIdbWorkspaceStorage({
+    flavour: 'affine-cloud',
+    type: 'userspace',
+    id: 'alice',
+    account: ALICE,
+    indexedDB: idb,
+    BroadcastChannelImpl: createBroadcastBus(),
+    now: () => 5,
+  });
+  await storage.open();
+  await storage.writeDocOpsNow([
+    { docId: 'editorSetting', bin: Uint8Array.of(1) },
+    { docId: 'journal', bin: Uint8Array.of(2) },
+  ]);
+  assert.deepEqual(
+    [...(await storage.getTier1DocsRaw()).keys()],
+    ['editorSetting']
+  );
+});
+
+void test('each committed write tells the other connections which documents, blobs, and watermarks changed, without frames or bytes', async () => {
+  const idb = createMemoryIdbFactory();
+  const Bus = createBroadcastBus();
+  let clock = 100;
+  const make = () =>
+    createIdbWorkspaceStorage({
+      flavour: 'local',
+      type: 'workspace',
+      id: 'ws-changes',
+      indexedDB: idb,
+      BroadcastChannelImpl: Bus,
+      now: () => clock++,
+    });
+  const writer = make();
+  const reader = make();
+  await writer.open();
+  await reader.open();
+  const seen = [];
+  reader.subscribeChanges(changes => seen.push(changes));
+  const mine = [];
+  writer.subscribeChanges(changes => mine.push(changes));
+  const none = {
+    docsUpdated: [],
+    docsDeleted: [],
+    blobsUpdated: [],
+    blobsDeleted: [],
+    watermarksUpdated: false,
+  };
+
+  const steps = [
+    [
+      () =>
+        writer.writeDocOpsNow([
+          { docId: 'a', bin: Uint8Array.of(1) },
+          { docId: 'a', bin: Uint8Array.of(2) },
+          { docId: 'b', delete: true },
+          { blobKey: 'img', data: new Uint8Array(1024) },
+        ]),
+      { docsUpdated: ['a'], docsDeleted: ['b'], blobsUpdated: ['img'] },
+    ],
+    [
+      async () => {
+        const source = await writer.getDocRaw('a');
+        await writer.compactDocWithMerged({
+          docId: 'a',
+          mergedBin: Uint8Array.of(3),
+          source,
+        });
+      },
+      { docsUpdated: ['a'] },
+    ],
+    [
+      () => writer.pushDocUpdate({ docId: 'c', bin: Uint8Array.of(4) }),
+      { docsUpdated: ['c'] },
+    ],
+    [
+      () => writer.createDocIfMissing({ docId: 'd', bin: Uint8Array.of(5) }),
+      { docsUpdated: ['d'] },
+    ],
+    [() => writer.deleteDoc('c'), { docsDeleted: ['c'] }],
+    [
+      () =>
+        writer.setBlob({ key: 'x', mime: 'image/png', data: Uint8Array.of(6) }),
+      { blobsUpdated: ['x'] },
+    ],
+    [() => writer.deleteBlob('x'), { blobsDeleted: ['x'] }],
+    [() => writer.deleteBlob('img', true), { blobsDeleted: ['img'] }],
+    [() => writer.ackLocalSeq(ALICE, 'a', 1), { watermarksUpdated: true }],
+  ];
+  for (const [run, expected] of steps) {
+    seen.length = 0;
+    await run();
+    assert.deepEqual(seen, [{ ...none, ...expected }]);
+  }
+  assert.deepEqual(mine, []);
+  assert.equal(await reader.getBlob('x'), null);
+  assert.equal(await reader.getBlob('img'), null);
+  assert.equal(
+    idb.getMeta(writer.dbName).stores.get('blobData').records.size,
+    1
+  );
+  seen.length = 0;
+  await writer.ackLocalSeq(ALICE, 'a', 1);
+  await writer.compactDocWithMerged({
+    docId: 'a',
+    mergedBin: Uint8Array.of(7),
+    source: null,
+  });
+  assert.deepEqual(seen, []);
+});
+
+/** Timers that run only when a test advances the clock. */
+function createFakeTimers() {
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => now,
+    setTimeout: (fn, ms) => {
+      const id = nextId++;
+      timers.set(id, { at: now + ms, fn });
+      return id;
+    },
+    clearTimeout: id => timers.delete(id),
+    pending: () => timers.size,
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers]
+          .filter(([, t]) => t.at <= end)
+          .sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = end;
+    },
+  };
+}
+
+/**
+ * A Web Locks API double: one exclusive lock per name, granted in request
+ * order. `crash(name)` frees a held lock without the holder, as when its tab
+ * dies.
+ */
+function createFakeWebLocks() {
+  const held = new Map();
+  const queues = new Map();
+  const grant = name => {
+    if (held.has(name)) return;
+    const next = queues.get(name)?.shift();
+    if (!next) return;
+    const holder = { done: false };
+    held.set(name, holder);
+    const free = () => {
+      if (holder.done) return;
+      holder.done = true;
+      held.delete(name);
+      queueMicrotask(() => grant(name));
+    };
+    holder.free = free;
+    Promise.resolve()
+      .then(() => next.callback({ name, mode: 'exclusive' }))
+      .then(
+        value => {
+          free();
+          next.resolve(value);
+        },
+        error => {
+          free();
+          next.reject(error);
+        }
+      );
+  };
+  return {
+    request(name, opts, callback) {
+      return new Promise((resolve, reject) => {
+        const entry = { callback, resolve, reject };
+        const queue = queues.get(name) ?? [];
+        queues.set(name, queue);
+        queue.push(entry);
+        opts?.signal?.addEventListener('abort', () => {
+          const index = queue.indexOf(entry);
+          if (index < 0) return;
+          queue.splice(index, 1);
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        });
+        grant(name);
+      });
+    },
+    crash(name) {
+      held.get(name)?.free();
+    },
+    isHeld: name => held.has(name),
+    waiting: name => queues.get(name)?.length ?? 0,
+  };
+}
+
+const settle = async () => {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+};
+
+void test('Web Locks elect one replicator tab per database and hand the role over on release or crash', async () => {
+  const locks = createFakeWebLocks();
+  const timers = createFakeTimers();
+  const dbName = 'local:workspace:ws';
+  const lockName = formatReplicatorLockName(dbName);
+  assert.equal(lockName, 'affine:replicator:local:workspace:ws');
+  const changes = [];
+  const Bus = createBroadcastBus();
+  const tab = (id, name = dbName) =>
+    createReplicatorLease({
+      dbName: name,
+      locks,
+      BroadcastChannelImpl: Bus,
+      tabId: id,
+      ...timers,
+      onLeadershipChange: leader => changes.push(`${id}:${leader}`),
+    });
+  // A holder leads after it waits `min(20, heartbeatMs)` for a lease tab.
+  const step = async () => {
+    await settle();
+    timers.advance(20);
+    await settle();
+  };
+  const a = tab('a');
+  const b = tab('b');
+  const c = tab('c');
+  const other = tab('o', 'local:workspace:other');
+  await step();
+  assert.deepEqual(
+    [a.isLeader(), b.isLeader(), c.isLeader(), other.isLeader()],
+    [true, false, false, true]
+  );
+  assert.deepEqual([a.mode, b.mode], ['locks', 'locks']);
+
+  a.release();
+  await step();
+  assert.deepEqual(
+    [a.isLeader(), b.isLeader(), c.isLeader()],
+    [false, true, false]
+  );
+
+  locks.crash(lockName);
+  await step();
+  assert.equal(c.isLeader(), true);
+  assert.deepEqual(changes, [
+    'a:true',
+    'o:true',
+    'a:false',
+    'b:true',
+    'c:true',
+  ]);
+
+  // A waiting tab that leaves never becomes the replicator.
+  const d = tab('d');
+  await step();
+  assert.equal(locks.waiting(lockName), 1);
+  d.release();
+  await step();
+  assert.equal(locks.waiting(lockName), 0);
+  c.release();
+  await step();
+  assert.equal(d.isLeader(), false);
+  assert.deepEqual(changes.slice(5), ['c:false']);
+  // `b` lost its lock in the crash; its page is gone in a browser.
+  b.release();
+  other.release();
+  assert.equal(timers.pending(), 0);
+});
+
+void test('a failed or missing Web Locks API falls back to a broadcast lease, then to a single replicator tab', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const Bus = createBroadcastBus();
+  for (const [locks, mode] of [
+    [
+      {
+        request: () => {
+          throw new Error('SecurityError');
+        },
+      },
+      'broadcast',
+    ],
+    [
+      { request: () => Promise.reject(new Error('SecurityError')) },
+      'broadcast',
+    ],
+    [null, 'broadcast'],
+    [{}, 'broadcast'],
+  ]) {
+    const timers = createFakeTimers();
+    const lease = createReplicatorLease({
+      dbName: 'ws',
+      locks,
+      BroadcastChannelImpl: Bus,
+      tabId: 'x',
+      ...timers,
+    });
+    await settle();
+    assert.equal(lease.mode, mode);
+    timers.advance(1000);
+    assert.equal(lease.isLeader(), true);
+    lease.release();
+  }
+  const listener = t.mock.fn(() => {
+    throw new Error('listener');
+  });
+  t.mock.method(console, 'error', () => {});
+  const solo = createReplicatorLease({
+    dbName: 'ws',
+    locks: null,
+    BroadcastChannelImpl: null,
+    onLeadershipChange: listener,
+  });
+  assert.equal(solo.mode, 'solo');
+  assert.equal(solo.isLeader(), true);
+  solo.release();
+  assert.equal(solo.isLeader(), false);
+  assert.deepEqual(
+    listener.mock.calls.map(call => call.arguments[0]),
+    [true, false]
+  );
+});
+
+void test('the broadcast lease keeps one replicator tab, hands over to the lowest candidate on release, and takes over after a crash', () => {
+  const Bus = createBroadcastBus();
+  const timers = createFakeTimers();
+  const tabs = new Map();
+  const tab = id => {
+    const channels = [];
+    class TabChannel extends Bus {
+      constructor(name) {
+        super(name);
+        channels.push(this);
+      }
+    }
+    const ownTimers = new Map();
+    let nextId = 1;
+    let crashed = false;
+    const lease = createReplicatorLease({
+      dbName: 'ws',
+      locks: null,
+      BroadcastChannelImpl: TabChannel,
+      tabId: id,
+      now: timers.now,
+      heartbeatMs: 1000,
+      leaseMs: 3000,
+      setTimeout: (fn, ms) => {
+        const key = nextId++;
+        ownTimers.set(
+          key,
+          timers.setTimeout(() => crashed || fn(), ms)
+        );
+        return key;
+      },
+      clearTimeout: key => timers.clearTimeout(ownTimers.get(key)),
+    });
+    tabs.set(id, lease);
+    return {
+      lease,
+      crash() {
+        crashed = true;
+        for (const channel of channels) channel.close();
+      },
+    };
+  };
+  const leaders = () =>
+    [...tabs].filter(([, l]) => l.isLeader()).map(([id]) => id);
+
+  const b = tab('b');
+  const c = tab('c');
+  timers.advance(1000);
+  assert.deepEqual(leaders(), ['b']);
+  // A later tab with a lower ID joins while a replicator holds the lease.
+  const a = tab('a');
+  timers.advance(10_000);
+  assert.deepEqual(leaders(), ['b']);
+
+  // Both followers stand after the resignation, and `c` withdraws for `a`.
+  b.lease.release();
+  assert.deepEqual(leaders(), []);
+  timers.advance(1000);
+  assert.deepEqual(leaders(), ['a']);
+
+  // After the lease runs out, `c` probes once and claims the lease when no
+  // heartbeat answers within one heartbeat interval.
+  a.crash();
+  tabs.delete('a');
+  timers.advance(4000);
+  assert.deepEqual(leaders(), []);
+  timers.advance(1000);
+  assert.deepEqual(leaders(), ['c']);
+  c.lease.release();
+});
+
+void test('with an asynchronous BroadcastChannel, three lease tabs never have two replicators, also after the replicator resigns', async () => {
+  const timers = createFakeTimers();
+  const leaders = new Set();
+  const atClaim = [];
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  // Node delivers `BroadcastChannel` messages in later event loop turns.
+  const deliver = async () => {
+    for (let i = 0; i < 20; i += 1) await turn();
+  };
+  const tabs = ['a', 'b', 'c'].map(id =>
+    createReplicatorLease({
+      dbName: `async-${process.pid}`,
+      locks: null,
+      BroadcastChannelImpl: NodeBroadcastChannel,
+      tabId: id,
+      ...timers,
+      onLeadershipChange: leader => {
+        if (leader) {
+          leaders.add(id);
+          atClaim.push([...leaders]);
+        } else {
+          leaders.delete(id);
+        }
+      },
+    })
+  );
+  const [a, b, c] = tabs;
+  await deliver();
+  timers.advance(1000);
+  await deliver();
+  assert.deepEqual([...leaders], ['a']);
+
+  a.release();
+  await deliver();
+  for (let i = 0; i < 3; i += 1) {
+    timers.advance(1000);
+    await deliver();
+  }
+  assert.deepEqual([...leaders], ['b']);
+  assert.deepEqual(atClaim, [['a'], ['b']]);
+  b.release();
+  c.release();
+  await deliver();
+  assert.equal(timers.pending(), 0);
+});
+
+void test('a replicator that releases inside its leadership callback leaves no lock, timer, or second leader, and the next tab takes over', async () => {
+  const locks = createFakeWebLocks();
+  const Bus = createBroadcastBus();
+  for (const mode of ['locks', 'broadcast']) {
+    const timers = createFakeTimers();
+    const events = [];
+    const tab = (id, onLeadershipChange) =>
+      createReplicatorLease({
+        dbName: `ws-${mode}`,
+        locks: mode === 'locks' ? locks : null,
+        BroadcastChannelImpl: Bus,
+        tabId: id,
+        ...timers,
+        onLeadershipChange,
+      });
+    const a = tab('a', leader => {
+      events.push(`a:${leader}`);
+      if (leader) a.release();
+    });
+    const b = tab('b', leader => events.push(`b:${leader}`));
+    for (let i = 0; i < 3; i += 1) {
+      await settle();
+      timers.advance(1000);
+    }
+    await settle();
+    assert.deepEqual(events, ['a:true', 'a:false', 'b:true'], mode);
+    assert.deepEqual([a.isLeader(), b.isLeader()], [false, true], mode);
+    b.release();
+    await settle();
+    assert.equal(timers.pending(), 0, mode);
+    assert.equal(locks.isHeld(`affine:replicator:ws-${mode}`), false, mode);
+  }
+});
+
+void test('a lease tab follows a tab that holds the Web Lock until it releases the lock, and yields before the holder leads', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const locks = createFakeWebLocks();
+  const failing = {
+    request: () => Promise.reject(new Error('SecurityError')),
+  };
+  const Bus = createBroadcastBus();
+  for (const order of ['lock first', 'lease first']) {
+    const timers = createFakeTimers();
+    const events = [];
+    let lease;
+    let atGrant = null;
+    const tab = (id, tabLocks) => {
+      return createReplicatorLease({
+        dbName: 'ws-mixed',
+        locks: tabLocks,
+        BroadcastChannelImpl: Bus,
+        tabId: id,
+        ...timers,
+        onLeadershipChange: leader => {
+          events.push(`${id}:${leader}`);
+          if (id === 'z' && leader) atGrant = lease ? lease.isLeader() : false;
+        },
+      });
+    };
+    let holder;
+    if (order === 'lock first') {
+      // The lease tab has the lower ID, so only the lock decides.
+      holder = tab('z', locks);
+      await settle();
+      timers.advance(20);
+      lease = tab('a', failing);
+      await settle();
+    } else {
+      lease = tab('a', failing);
+      await settle();
+      timers.advance(1000);
+      assert.equal(lease.isLeader(), true, order);
+      holder = tab('z', locks);
+      await settle();
+    }
+    assert.equal(lease.mode, 'broadcast', order);
+    for (let i = 0; i < 12; i += 1) {
+      timers.advance(1000);
+      await settle();
+      assert.deepEqual(
+        [holder.isLeader(), lease.isLeader()],
+        [true, false],
+        `${order} ${i}`
+      );
+    }
+    assert.equal(atGrant, false, order);
+    assert.deepEqual(
+      events,
+      order === 'lock first' ? ['z:true'] : ['a:true', 'a:false', 'z:true'],
+      order
+    );
+    holder.release();
+    await settle();
+    timers.advance(2000);
+    assert.deepEqual([holder.isLeader(), lease.isLeader()], [false, true]);
+    lease.release();
+    assert.equal(timers.pending(), 0);
+  }
+});
+
+void test('frame reads return each requested document once', async () => {
+  const idb = withSnapshotTimeCursor(createMemoryIdbFactory());
+  const storage = createIdbWorkspaceStorage({
+    flavour: 'local',
+    type: 'workspace',
+    id: 'ws-dupes',
+    indexedDB: idb,
+    BroadcastChannelImpl: createBroadcastBus(),
+    now: () => 10,
+  });
+  await storage.open();
+  await storage.writeDocOpsNow([
+    { docId: 'ws-dupes', bin: Uint8Array.of(1) },
+    { docId: 'page', bin: Uint8Array.of(2) },
+    { docId: 'page', bin: Uint8Array.of(3) },
+  ]);
+  const frames = [Uint8Array.of(2), Uint8Array.of(3)];
+  for (const docs of [
+    await storage.getDocsByIdsRaw(['page', 'page', '']),
+    await storage.getTier1DocsRaw({
+      includeDocIds: ['ws-dupes', 'page', 'page'],
+    }),
+  ]) {
+    assert.deepEqual(docs.get('page'), frames);
+  }
+  assert.deepEqual((await storage.listDocIds()).sort(), ['page', 'ws-dupes']);
 });

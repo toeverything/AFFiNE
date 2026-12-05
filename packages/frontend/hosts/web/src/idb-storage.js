@@ -9,6 +9,9 @@
  * `localStorage['affine-local-workspace']` semantics match AFFiNE 0.27.5
  * (`packages/common/nbstore/src/impls/idb/**` and
  * `packages/frontend/core/src/modules/workspace-engine/impls/local.ts`).
+ * A cloud space with an account adds the account scope to the database name
+ * (`formatIdbName`), so each server origin and user gets a database of its
+ * own.
  */
 
 export const IDB_SCHEMA_VERSION = 3;
@@ -34,10 +37,21 @@ export const V1_DOC_DB_NAME = 'affine-local';
 export const V1_CONST_TIMESTAMP = new Date(1893456000000);
 
 /**
+ * The signed-in account of a cloud space: the server origin and the user ID.
+ *
+ * @typedef {Object} AccountScope
+ * @property {string} origin
+ * @property {string} userId
+ */
+
+/**
  * @typedef {Object} IdbSpaceOptions
  * @property {string} flavour
  * @property {'workspace' | 'userspace'} type
  * @property {string} id
+ * @property {AccountScope} [account] The account of a cloud space. A cloud
+ * space with an account gets a database of its own for each server origin
+ * and user. Local spaces have no account.
  */
 
 /**
@@ -63,7 +77,62 @@ export const V1_CONST_TIMESTAMP = new Date(1893456000000);
  */
 
 /**
- * Formats the canonical 0.27.5 IndexedDB database name.
+ * IDs of what one committed transaction changed, as the `changes` message on
+ * the `idb:${dbName}` channel carries them.
+ *
+ * @typedef {Object} StorageChanges
+ * @property {string[]} docsUpdated
+ * @property {string[]} docsDeleted
+ * @property {string[]} blobsUpdated
+ * @property {string[]} blobsDeleted
+ * @property {boolean} watermarksUpdated
+ */
+
+/**
+ * Returns the canonical origin of a server URL: the lower-case scheme and
+ * host, and the port only when it is not the default port of the scheme. The
+ * path, query, and fragment do not change the result. A URL with a user name
+ * or password is not a server origin.
+ *
+ * @param {string} origin An `http:` or `https:` URL.
+ * @returns {string}
+ */
+export function canonicalizeOrigin(origin) {
+  let url;
+  try {
+    url = new URL(String(origin));
+  } catch {
+    throw new TypeError(`Server origin ${origin} is not a valid URL`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new TypeError(`Server origin ${origin} must use http or https`);
+  }
+  if (url.username || url.password) {
+    throw new TypeError('A server origin must not contain credentials');
+  }
+  return url.origin;
+}
+
+/**
+ * Formats the key of an account: the canonical server origin and the user
+ * ID, each URI-encoded and joined with `@`. Two accounts have the same key
+ * only when they have the same canonical origin and the same user ID.
+ *
+ * @param {AccountScope} account
+ * @returns {string}
+ */
+export function formatAccountScope(account) {
+  if (!account || typeof account.userId !== 'string' || !account.userId) {
+    throw new TypeError('An account scope needs a user ID');
+  }
+  return `${encodeURIComponent(canonicalizeOrigin(account.origin))}@${encodeURIComponent(account.userId)}`;
+}
+
+/**
+ * Formats the IndexedDB database name of a space. Without an account it is
+ * the 0.27.5 name `${flavour}:${type}:${id}`. A cloud space with an account
+ * gets `${flavour}@${accountScope}:${type}:${id}`, so two servers or two
+ * users never share a database.
  *
  * @param {IdbSpaceOptions} opts
  * @returns {string}
@@ -72,7 +141,24 @@ export function formatIdbName(opts) {
   if (!opts || !opts.flavour || !opts.type || !opts.id) {
     throw new TypeError('flavour, type, and id are required for IDB name');
   }
-  return `${opts.flavour}:${opts.type}:${opts.id}`;
+  if (!opts.account) {
+    return `${opts.flavour}:${opts.type}:${opts.id}`;
+  }
+  if (opts.flavour === 'local') {
+    throw new TypeError('A local space has no account scope');
+  }
+  return `${opts.flavour}@${formatAccountScope(opts.account)}:${opts.type}:${opts.id}`;
+}
+
+/**
+ * Formats the name of the Web Locks API lock and the fallback
+ * `BroadcastChannel` that elect the replicator tab of a database.
+ *
+ * @param {string} dbName
+ * @returns {string}
+ */
+export function formatReplicatorLockName(dbName) {
+  return `affine:replicator:${dbName}`;
 }
 
 /**
@@ -396,6 +482,93 @@ function docKeys(docId) {
 }
 
 /**
+ * Document ID prefixes of the tables that the first screen needs: the
+ * workspace tables (`db$*`) and the user tables (`userdata$*`).
+ */
+const TABLE_DOC_PREFIXES = Object.freeze(['db$', 'userdata$']);
+
+/** The account table of a userspace that holds the editor settings. */
+const EDITOR_SETTING_DOC_ID = 'editorSetting';
+
+/** Peer name prefix of the `peerClocks` records that keep `local_seq` acknowledgements. */
+const LOCAL_SEQ_PEER_PREFIX = 'local-seq:';
+
+/**
+ * Builds the frames of each document from stored `clocks`, `snapshots`, and
+ * `updates` records: the snapshot first, then the non-empty updates in time
+ * order. Keeps only the documents with a positive time and calls `note` with
+ * the time of each record.
+ *
+ * @param {Array<{ docId: string, timestamp: unknown }>} clocks
+ * @param {Array<{ docId: string, updatedAt: unknown, bin?: Uint8Array }>} snapshots
+ * @param {Array<{ docId: string, createdAt: unknown, bin?: Uint8Array }>} updates
+ * Updates in primary key order.
+ * @param {(docId: string, ms: number) => void} note
+ * @returns {Map<string, Uint8Array[]>}
+ */
+function assembleDocFrames(clocks, snapshots, updates, note) {
+  /** @type {Map<string, Uint8Array[]>} */
+  const docs = new Map();
+  /** @param {string} docId @param {ArrayBuffer | ArrayBufferView | null | undefined} bin */
+  function appendFrame(docId, bin) {
+    if (!bin?.byteLength) return;
+    const frame =
+      bin instanceof Uint8Array
+        ? bin
+        : ArrayBuffer.isView(bin)
+          ? new Uint8Array(bin.buffer, bin.byteOffset, bin.byteLength)
+          : new Uint8Array(bin);
+    const frames = docs.get(docId);
+    if (frames) frames.push(frame);
+    else docs.set(docId, [frame]);
+  }
+
+  const positiveDocs = new Set();
+  /** @param {string} docId @param {number} ms */
+  function noteTime(docId, ms) {
+    note(docId, ms);
+    if (typeof docId === 'string' && Number.isFinite(ms) && ms > 0) {
+      positiveDocs.add(docId);
+    }
+  }
+
+  for (const clock of clocks) {
+    noteTime(
+      clock.docId,
+      toDate(/** @type {Date} */ (clock.timestamp)).getTime()
+    );
+  }
+  for (const snapshot of snapshots) {
+    noteTime(
+      snapshot.docId,
+      toDate(/** @type {Date} */ (snapshot.updatedAt)).getTime()
+    );
+    appendFrame(snapshot.docId, snapshot.bin);
+  }
+  /** @type {Map<string, Array<{ ms: number, bin: Uint8Array }>>} */
+  const updatesByDoc = new Map();
+  for (const update of updates) {
+    const ms = toDate(/** @type {Date} */ (update.createdAt)).getTime();
+    noteTime(update.docId, ms);
+    if (!update.bin?.byteLength) continue;
+    const frames = updatesByDoc.get(update.docId);
+    const entry = { ms, bin: update.bin };
+    if (frames) frames.push(entry);
+    else updatesByDoc.set(update.docId, [entry]);
+  }
+  // Updates arrive in primary key order. A stable sort keeps that order
+  // when a numeric key and a Date key have the same time in milliseconds.
+  for (const [docId, frames] of updatesByDoc) {
+    frames.sort((a, b) => a.ms - b.ms);
+    for (const { bin } of frames) appendFrame(docId, bin);
+  }
+  for (const docId of docs.keys()) {
+    if (!positiveDocs.has(docId)) docs.delete(docId);
+  }
+  return docs;
+}
+
+/**
  * Resolves when an IndexedDB transaction commits, or rejects when it aborts.
  *
  * @param {IDBTransaction} tx
@@ -520,6 +693,7 @@ function bytesEqual(a, b) {
  *   setTimeout?: typeof globalThis.setTimeout,
  *   clearTimeout?: typeof globalThis.clearTimeout,
  *   onDocWriteFailure?: (error: Error) => void,
+ *   onDocOpsCommitted?: (ops: Array<{ docId: string, bin: Uint8Array } | { docId: string, delete: true } | { blobKey: string, data: Uint8Array }>) => void,
  * }} options
  */
 export function createIdbWorkspaceStorage(options) {
@@ -546,6 +720,8 @@ export function createIdbWorkspaceStorage(options) {
   const updateListeners = new Set();
   /** @type {Set<(docId: string) => void>} */
   const deleteListeners = new Set();
+  /** @type {Set<(changes: StorageChanges) => void>} */
+  const changeListeners = new Set();
   /**
    * Newest time (ms) that a connection of this page read or wrote for each
    * document of the database, shared by every storage object of `dbName`.
@@ -597,6 +773,57 @@ export function createIdbWorkspaceStorage(options) {
           noteClock(docId, ms);
         }
       }
+    } else if (data.type === 'changes') {
+      /** @param {unknown} list */
+      const ids = list =>
+        Array.isArray(list) ? list.filter(id => typeof id === 'string') : [];
+      /** @type {StorageChanges} */
+      const changes = {
+        docsUpdated: ids(data.docsUpdated),
+        docsDeleted: ids(data.docsDeleted),
+        blobsUpdated: ids(data.blobsUpdated),
+        blobsDeleted: ids(data.blobsDeleted),
+        watermarksUpdated: data.watermarksUpdated === true,
+      };
+      for (const listener of changeListeners) {
+        try {
+          listener(changes);
+        } catch (error) {
+          console.error('A storage change listener failed', error);
+        }
+      }
+    }
+  }
+
+  /**
+   * Tells the other connections of the database which documents, blobs, and
+   * watermarks a committed transaction changed. The message holds IDs only,
+   * never frames or blob bytes. Readers load the changed data on demand.
+   *
+   * @param {Partial<StorageChanges>} changes
+   */
+  function postChanges(changes) {
+    /** @type {StorageChanges} */
+    const message = {
+      docsUpdated: [...new Set(changes.docsUpdated ?? [])],
+      docsDeleted: [...new Set(changes.docsDeleted ?? [])],
+      blobsUpdated: [...new Set(changes.blobsUpdated ?? [])],
+      blobsDeleted: [...new Set(changes.blobsDeleted ?? [])],
+      watermarksUpdated: changes.watermarksUpdated === true,
+    };
+    if (
+      !message.docsUpdated.length &&
+      !message.docsDeleted.length &&
+      !message.blobsUpdated.length &&
+      !message.blobsDeleted.length &&
+      !message.watermarksUpdated
+    ) {
+      return;
+    }
+    try {
+      channel?.postMessage({ type: 'changes', ...message });
+    } catch {
+      // Broadcast errors must not fail a committed transaction.
     }
   }
 
@@ -852,6 +1079,7 @@ export function createIdbWorkspaceStorage(options) {
       }
     }
 
+    postChanges({ docsUpdated: committed.map(({ update }) => update.docId) });
     return committed.map(({ update, timestamp }) => ({
       docId: update.docId,
       timestamp,
@@ -873,7 +1101,8 @@ export function createIdbWorkspaceStorage(options) {
    * reads before a write again), the times it wrote, and the times that
    * other connections post to the `BroadcastChannel` after their writes
    * commit. The clock of the document moves to that time, and the object
-   * posts it. A delete removes the stored updates, snapshot, and clock of its
+   * posts it. A delete keeps the known time, so an update after it still
+   * sorts after the old updates. A delete removes the stored updates, snapshot, and clock of its
    * document. A blob op stores the blob record and its bytes, so a blob and
    * the document updates that refer to it commit or roll back together.
    *
@@ -889,6 +1118,11 @@ export function createIdbWorkspaceStorage(options) {
    * it keeps the ops and the ops of each later call in call order, and
    * starts no transaction until a call with a delete or an explicit retry
    * (`retryPausedWrites`) writes all of them in one transaction.
+   *
+   * In the `complete` event of each transaction, before the returned promise
+   * settles, the object calls `options.onDocOpsCommitted` with the op objects
+   * that the transaction wrote (the objects of the call, or of an earlier
+   * call when it writes them again).
    *
    * @param {DocOp[]} ops
    * @returns {Promise<void>} Resolves when each op or its replacement commits.
@@ -941,7 +1175,21 @@ export function createIdbWorkspaceStorage(options) {
     /** @type {Promise<void>} */
     let committed;
     try {
-      committed = transactionDone(beginDocWrite(ops, written));
+      const tx = beginDocWrite(ops, written);
+      committed = new Promise((resolve, reject) => {
+        // Report the ops in the `complete` event itself, before any read
+        // transaction that started after this one can complete.
+        tx.oncomplete = () => {
+          try {
+            options.onDocOpsCommitted?.(ops);
+          } catch (error) {
+            console.error('A commit listener failed', error);
+          }
+          resolve();
+        };
+        tx.onabort = () =>
+          reject(tx.error || new Error('IndexedDB transaction aborted'));
+      });
     } catch (error) {
       committed = Promise.reject(error);
     }
@@ -957,6 +1205,13 @@ export function createIdbWorkspaceStorage(options) {
             // Broadcast errors must not cause committed writes to be retried.
           }
         }
+        postChanges({
+          docsUpdated: ops.flatMap(op => ('bin' in op ? [op.docId] : [])),
+          docsDeleted: ops.flatMap(op => ('delete' in op ? [op.docId] : [])),
+          blobsUpdated: ops.flatMap(op =>
+            'blobKey' in op ? [op.blobKey] : []
+          ),
+        });
         for (const { resolve } of results) resolve();
         settleDocWrites();
       },
@@ -1438,6 +1693,7 @@ export function createIdbWorkspaceStorage(options) {
           // Broadcast errors must not fail committed initialization.
         }
       }
+      postChanges({ docsUpdated: [update.docId] });
     }
     return outcome;
   }
@@ -1502,8 +1758,7 @@ export function createIdbWorkspaceStorage(options) {
    */
   async function getAllDocsRaw() {
     const conn = await openIfExists();
-    const docs = new Map();
-    if (!conn) return docs;
+    if (!conn) return new Map();
 
     const tx = conn.transaction(['clocks', 'snapshots', 'updates'], 'readonly');
     const [clocks, snapshots, updates] = await Promise.all([
@@ -1512,57 +1767,212 @@ export function createIdbWorkspaceStorage(options) {
       requestToPromise(tx.objectStore('updates').getAll()),
       transactionDone(tx),
     ]);
+    return assembleDocFrames(clocks, snapshots, updates, noteClock);
+  }
 
-    /** @param {string} docId @param {ArrayBuffer | ArrayBufferView | null} bin */
-    function appendFrame(docId, bin) {
-      if (!bin?.byteLength) return;
-      const frame =
-        bin instanceof Uint8Array
-          ? bin
-          : ArrayBuffer.isView(bin)
-            ? new Uint8Array(bin.buffer, bin.byteOffset, bin.byteLength)
-            : new Uint8Array(bin);
-      const frames = docs.get(docId);
-      if (frames) frames.push(frame);
-      else docs.set(docId, [frame]);
+  /**
+   * Reads the frames of the documents in `docIds` and of the documents whose
+   * ID starts with a prefix in `prefixes`, in one read-only transaction. Key
+   * cursors find the stored records, and the transaction reads the value of
+   * those records only, so the frames of other documents stay on disk.
+   * Each read document gets a known time, 0 when nothing is stored for it.
+   *
+   * With `prefixes`, the transaction also reads the newest stored time of
+   * every document without frames: the `clocks` records (a document ID and
+   * a time), the `updatedAt` index keys of `snapshots`, and the newest
+   * `updates` key of each document. Then each later write of a document that
+   * this read did not load still gets a time after its stored times, as
+   * after `getAllDocsRaw`.
+   *
+   * @param {Iterable<string>} docIds
+   * @param {readonly string[]} [prefixes]
+   * @returns {Promise<Map<string, Uint8Array[]>>}
+   */
+  async function readDocFramesByKey(docIds, prefixes = []) {
+    const conn = await openIfExists();
+    if (!conn) return new Map();
+    const tx = conn.transaction(['clocks', 'snapshots', 'updates'], 'readonly');
+    const done = transactionDone(tx);
+    const clocksStore = tx.objectStore('clocks');
+    const snapshotsStore = tx.objectStore('snapshots');
+    const updatesStore = tx.objectStore('updates');
+    const KeyRange = globalThis.IDBKeyRange;
+    /** @type {Map<string, any>} */
+    const clocks = new Map();
+    /** @type {Map<string, any>} */
+    const snapshots = new Map();
+    /** @type {Map<string, any[]>} */
+    const updates = new Map();
+    /** @type {Set<string>} */
+    const seen = new Set();
+    const readAllClocks = prefixes.length > 0;
+    if (readAllClocks) {
+      const all = clocksStore.getAll();
+      all.onsuccess = () => {
+        for (const clock of all.result) clocks.set(clock.docId, clock);
+      };
+      // A connection with a slow clock can put a clock below a stored
+      // update or snapshot time. Key cursors read those times too, without
+      // frames: the `updatedAt` index of `snapshots`, and the newest
+      // `[docId, createdAt]` key of each document in `updates`.
+      const snapshotTimes = snapshotsStore.index('updatedAt').openKeyCursor();
+      snapshotTimes.onsuccess = () => {
+        const current = snapshotTimes.result;
+        if (!current) return;
+        const ms = toDate(/** @type {Date} */ (current.key)).getTime();
+        noteClock(String(current.primaryKey), ms);
+        current.continue();
+      };
+      const updateTimes = updatesStore.openKeyCursor(null, 'prev');
+      updateTimes.onsuccess = () => {
+        const current = updateTimes.result;
+        if (!current) return;
+        const [docId, createdAt] = /** @type {[string, Date | number]} */ (
+          current.primaryKey
+        );
+        noteClock(docId, toDate(createdAt).getTime());
+        // `[docId]` sorts below every key of `docId`, so the cursor moves
+        // to the newest key of the document before it.
+        current.continue([docId]);
+      };
     }
 
-    const positiveDocs = new Set();
-    /** @param {string} docId @param {number} ms */
-    function noteTime(docId, ms) {
-      noteClock(docId, ms);
-      if (typeof docId === 'string' && Number.isFinite(ms) && ms > 0) {
-        positiveDocs.add(docId);
+    /** @param {string} docId */
+    const readDoc = docId => {
+      if (seen.has(docId)) return;
+      seen.add(docId);
+      if (!readAllClocks) {
+        const clock = clocksStore.get(docId);
+        clock.onsuccess = () => {
+          if (clock.result) clocks.set(docId, clock.result);
+        };
       }
-    }
+      const snapshot = snapshotsStore.get(docId);
+      snapshot.onsuccess = () => {
+        if (snapshot.result) snapshots.set(docId, snapshot.result);
+      };
+    };
+    /**
+     * Reads each update in `range` in key order, and the clock and snapshot
+     * of its document.
+     *
+     * @param {IDBKeyRange} range
+     */
+    const readUpdates = range => {
+      const cursor = updatesStore.openKeyCursor(range);
+      cursor.onsuccess = () => {
+        const current = cursor.result;
+        if (!current) return;
+        const key = /** @type {[string, Date | number]} */ (current.primaryKey);
+        readDoc(key[0]);
+        const list = updates.get(key[0]) ?? [];
+        updates.set(key[0], list);
+        const index = list.push(null) - 1;
+        const update = updatesStore.get(key);
+        update.onsuccess = () => {
+          list[index] = update.result;
+        };
+        current.continue();
+      };
+    };
 
-    for (const clock of clocks) {
-      noteTime(clock.docId, toDate(clock.timestamp).getTime());
+    for (const docId of new Set(docIds)) {
+      if (!docId) continue;
+      // A prefix range below reads a document with that prefix.
+      if (prefixes.some(prefix => docId.startsWith(prefix))) continue;
+      readDoc(docId);
+      readUpdates(docKeys(docId));
     }
-    for (const snapshot of snapshots) {
-      noteTime(snapshot.docId, toDate(snapshot.updatedAt).getTime());
-      appendFrame(snapshot.docId, snapshot.bin);
+    for (const prefix of prefixes) {
+      const upper = `${prefix}\uffff`;
+      const snapshotKeys = snapshotsStore.openKeyCursor(
+        KeyRange.bound(prefix, upper)
+      );
+      snapshotKeys.onsuccess = () => {
+        const current = snapshotKeys.result;
+        if (!current) return;
+        readDoc(String(current.primaryKey));
+        current.continue();
+      };
+      // `[prefix]` sorts below every `[docId, createdAt]` key whose `docId`
+      // starts with `prefix`, and `[upper]` sorts above them.
+      readUpdates(KeyRange.bound([prefix], [upper]));
     }
-    const updatesByDoc = new Map();
-    for (const update of updates) {
-      const ms = toDate(update.createdAt).getTime();
-      noteTime(update.docId, ms);
-      if (!update.bin?.byteLength) continue;
-      const frames = updatesByDoc.get(update.docId);
-      const entry = { ms, bin: update.bin };
-      if (frames) frames.push(entry);
-      else updatesByDoc.set(update.docId, [entry]);
-    }
-    // Both reads start in primary key order. A stable sort keeps that order
-    // when a numeric key and a Date key have the same time in milliseconds.
-    for (const [docId, frames] of updatesByDoc) {
-      frames.sort((a, b) => a.ms - b.ms);
-      for (const { bin } of frames) appendFrame(docId, bin);
-    }
-    for (const docId of docs.keys()) {
-      if (!positiveDocs.has(docId)) docs.delete(docId);
+    await done;
+    const docs = assembleDocFrames(
+      [...clocks.values()],
+      [...snapshots.values()],
+      [...updates.values()].flat().filter(Boolean),
+      noteClock
+    );
+    for (const docId of seen) {
+      if (!knownClockMs.has(docId)) knownClockMs.set(docId, 0);
     }
     return docs;
+  }
+
+  /**
+   * Reads the frames that the first screen of the space needs, without the
+   * frames of other pages and without blob bytes: the workspace root
+   * document, every workspace table (`db$*`), every user table
+   * (`userdata$*`), the editor settings of a userspace, and the documents in
+   * `includeDocIds` (for example the documents of the open tabs). It also
+   * reads the `clocks` records of all documents (see `readDocFramesByKey`).
+   *
+   * @param {{ includeDocIds?: Iterable<string> }} [opts]
+   * @returns {Promise<Map<string, Uint8Array[]>>}
+   */
+  function getTier1DocsRaw({ includeDocIds = [] } = {}) {
+    const docIds = [options.id];
+    if (options.type === 'userspace') docIds.push(EDITOR_SETTING_DOC_ID);
+    return readDocFramesByKey(
+      [...docIds, ...includeDocIds],
+      TABLE_DOC_PREFIXES
+    );
+  }
+
+  /**
+   * Reads the frames of the documents in `docIds` in one read-only
+   * transaction. A document without stored frames is not in the result.
+   *
+   * @param {Iterable<string>} docIds
+   * @returns {Promise<Map<string, Uint8Array[]>>}
+   */
+  function getDocsByIdsRaw(docIds) {
+    return readDocFramesByKey(docIds);
+  }
+
+  /**
+   * Lists the ID of each document that has a stored snapshot or update. It
+   * reads keys only, never frames.
+   *
+   * @returns {Promise<string[]>}
+   */
+  async function listDocIds() {
+    const conn = await openIfExists();
+    if (!conn) return [];
+    const tx = conn.transaction(['snapshots', 'updates'], 'readonly');
+    const done = transactionDone(tx);
+    /** @type {Set<string>} */
+    const ids = new Set();
+    for (const name of ['snapshots', 'updates']) {
+      const cursor = tx.objectStore(name).openKeyCursor();
+      cursor.onsuccess = () => {
+        const current = cursor.result;
+        if (!current) return;
+        const key = current.primaryKey;
+        if (Array.isArray(key)) {
+          ids.add(String(key[0]));
+          // Skip the other updates of this document.
+          current.continue([key[0], []]);
+        } else {
+          ids.add(String(key));
+          current.continue();
+        }
+      };
+    }
+    await done;
+    return [...ids];
   }
 
   /**
@@ -1757,6 +2167,7 @@ export function createIdbWorkspaceStorage(options) {
       await done.catch(() => {});
       throw error;
     }
+    if (compacted) postChanges({ docsUpdated: [docId] });
     return { compacted };
   }
 
@@ -1808,6 +2219,7 @@ export function createIdbWorkspaceStorage(options) {
       listener(docId);
     }
     channel?.postMessage({ type: 'delete', docId });
+    postChanges({ docsDeleted: [docId] });
   }
 
   /**
@@ -1940,6 +2352,109 @@ export function createIdbWorkspaceStorage(options) {
     await done;
   }
 
+  /** @param {AccountScope} account */
+  const localSeqPeer = account =>
+    `${LOCAL_SEQ_PEER_PREFIX}${formatAccountScope(account)}`;
+
+  /**
+   * Returns the pushed `local_seq` watermark of a document for an account:
+   * every local update with a sequence number at or below it has a durable
+   * acknowledgement from that account's server. Sequence numbers start at 1,
+   * so 0 means that no update is acknowledged.
+   *
+   * @param {AccountScope} account
+   * @param {string} docId
+   * @returns {Promise<number>}
+   */
+  async function getPushedLocalSeq(account, docId) {
+    const peer = localSeqPeer(account);
+    const conn = await openIfExists();
+    if (!conn) return 0;
+    const tx = conn.transaction('peerClocks', 'readonly');
+    const [record] = await Promise.all([
+      requestToPromise(tx.objectStore('peerClocks').get([peer, docId])),
+      transactionDone(tx),
+    ]);
+    return record?.pushedLocalSeq ?? 0;
+  }
+
+  /**
+   * Returns the pushed `local_seq` watermark of each document of an account.
+   *
+   * @param {AccountScope} account
+   * @returns {Promise<Record<string, number>>}
+   */
+  async function getPushedLocalSeqs(account) {
+    const peer = localSeqPeer(account);
+    const conn = await openIfExists();
+    if (!conn) return {};
+    const tx = conn.transaction('peerClocks', 'readonly');
+    const [records] = await Promise.all([
+      requestToPromise(tx.objectStore('peerClocks').index('peer').getAll(peer)),
+      transactionDone(tx),
+    ]);
+    /** @type {Record<string, number>} */
+    const out = {};
+    for (const record of records) {
+      out[record.docId] = record.pushedLocalSeq ?? 0;
+    }
+    return out;
+  }
+
+  /**
+   * Records the durable acknowledgement of local update `localSeq` of a
+   * document by an account's server, in one `readwrite` transaction. The
+   * watermark moves only across a gap-free run of acknowledged numbers. An
+   * acknowledgement above a gap stays in the record until the gap fills. An
+   * acknowledgement at or below the watermark changes nothing.
+   *
+   * @param {AccountScope} account
+   * @param {string} docId
+   * @param {number} localSeq A positive integer.
+   * @returns {Promise<{ pushedLocalSeq: number, advanced: boolean }>}
+   */
+  async function ackLocalSeq(account, docId, localSeq) {
+    if (readonlyMode) {
+      throw new Error('Cannot write to readonly IDB storage');
+    }
+    if (!Number.isSafeInteger(localSeq) || localSeq < 1) {
+      throw new TypeError(`local_seq ${localSeq} is not a positive integer`);
+    }
+    const peer = localSeqPeer(account);
+    const conn = await open();
+    const tx = conn.transaction('peerClocks', 'readwrite');
+    const done = transactionDone(tx);
+    const store = tx.objectStore('peerClocks');
+    const result = { pushedLocalSeq: 0, advanced: false };
+    const read = store.get([peer, docId]);
+    read.onsuccess = () => {
+      const record = read.result ?? {
+        ...createPeerClock(peer, docId),
+        pushedLocalSeq: 0,
+        ackedAhead: [],
+      };
+      const before = record.pushedLocalSeq ?? 0;
+      let pushed = before;
+      const ahead = new Set(/** @type {number[]} */ (record.ackedAhead ?? []));
+      const known = localSeq <= pushed || ahead.has(localSeq);
+      if (!known) {
+        ahead.add(localSeq);
+        while (ahead.delete(pushed + 1)) pushed += 1;
+        store.put({
+          ...record,
+          pushedLocalSeq: pushed,
+          ackedAhead: [...ahead].sort((a, b) => a - b),
+        });
+      }
+      result.pushedLocalSeq = pushed;
+      result.advanced = pushed > before;
+      tx.commit?.();
+    };
+    await done;
+    if (result.advanced) postChanges({ watermarksUpdated: true });
+    return result;
+  }
+
   /**
    * @param {string} key
    */
@@ -2011,6 +2526,40 @@ export function createIdbWorkspaceStorage(options) {
       tx.commit();
     }
     await written;
+    postChanges({ blobsUpdated: [blob.key] });
+  }
+
+  /**
+   * Deletes a blob like 0.27.5 `IndexedDBBlobStorage.delete`: marks the
+   * record deleted and keeps the bytes, or removes both when `permanently`
+   * is true. A read of a deleted blob returns `null`.
+   *
+   * @param {string} key
+   * @param {boolean} [permanently]
+   */
+  async function deleteBlob(key, permanently = false) {
+    if (readonlyMode) {
+      throw new Error('Cannot delete from readonly IDB storage');
+    }
+    const conn = await open();
+    const tx = conn.transaction(['blobs', 'blobData'], 'readwrite');
+    const done = transactionDone(tx);
+    const blobs = tx.objectStore('blobs');
+    if (permanently) {
+      blobs.delete(key);
+      tx.objectStore('blobData').delete(key);
+      tx.commit?.();
+    } else {
+      const meta = blobs.get(key);
+      meta.onsuccess = () => {
+        if (meta.result) {
+          blobs.put({ ...meta.result, deletedAt: new Date(now()) });
+        }
+        tx.commit?.();
+      };
+    }
+    await done;
+    postChanges({ blobsDeleted: [key] });
   }
 
   /**
@@ -2114,6 +2663,19 @@ export function createIdbWorkspaceStorage(options) {
   }
 
   /**
+   * Calls `callback` with the IDs that each transaction of another
+   * connection (another tab, or another storage object of this page) changed.
+   *
+   * @param {(changes: StorageChanges) => void} callback
+   */
+  function subscribeChanges(callback) {
+    changeListeners.add(callback);
+    return () => {
+      changeListeners.delete(callback);
+    };
+  }
+
+  /**
    * Updates the CRDT `mergeUpdates` callback after Wasm initialization.
    *
    * @param {{ mergeUpdates?: ((updates: Uint8Array[]) => Uint8Array | Promise<Uint8Array>) | null }} codecs
@@ -2140,6 +2702,9 @@ export function createIdbWorkspaceStorage(options) {
     getDoc,
     getDocRaw,
     getAllDocsRaw,
+    getTier1DocsRaw,
+    getDocsByIdsRaw,
+    listDocIds,
     compactDocWithMerged,
     deleteDoc,
     getDocTimestamps,
@@ -2157,15 +2722,316 @@ export function createIdbWorkspaceStorage(options) {
     getPeerPushedClocks: peer => getPeerFieldMap(peer, 'pushedClock'),
     setPeerPushedClock: (peer, clock) =>
       setPeerField(peer, clock, 'pushedClock'),
+    getPushedLocalSeq,
+    getPushedLocalSeqs,
+    ackLocalSeq,
     getBlob,
     getAllBlobsRaw,
     setBlob,
+    deleteBlob,
     getBlobUploadedAt,
     setBlobUploadedAt,
     getDocIndexedClock,
     setDocIndexedClock,
     subscribeDocUpdate,
     subscribeDocDelete,
+    subscribeChanges,
+  };
+}
+
+/**
+ * Elects one replicator tab for a database among the same-origin tabs that
+ * open it. Only the replicator tab syncs the database with the server. The
+ * other tabs read what it writes and learn about each change from the
+ * `changes` messages of the `idb:${dbName}` channel.
+ *
+ * With the Web Locks API, the tab that holds the lock
+ * `affine:replicator:${dbName}` is the replicator. When it releases the lock,
+ * closes, or crashes, the browser gives the lock to the next waiting tab.
+ *
+ * Without the Web Locks API, or when a lock request fails, the tab uses a
+ * lease on the `BroadcastChannel` of the same name. The replicator posts a
+ * heartbeat every `heartbeatMs`. A tab that sees no heartbeat for `leaseMs`,
+ * or a resignation of the replicator, becomes a candidate: it posts a probe
+ * and claims the lease when no heartbeat answers within `heartbeatMs`. A
+ * candidate withdraws when it gets the probe of a tab with a lower ID, so
+ * one tab claims even when messages arrive late.
+ *
+ * The holder of the lock also listens on the channel, without a timer. When
+ * it gets the lock, it posts a heartbeat that wins over the lease, and it
+ * leads after the lease replicator answers that it yielded, or after
+ * `min(20, heartbeatMs)` when no tab answers. It answers each probe and each
+ * lease heartbeat, and it posts a resignation when it releases the lock.
+ * Without either API, the tab is the replicator at once. No path throws or
+ * waits forever.
+ *
+ * @param {{
+ *   dbName: string,
+ *   onLeadershipChange?: (isLeader: boolean) => void,
+ *   locks?: Pick<LockManager, 'request'> | null,
+ *   BroadcastChannelImpl?: typeof BroadcastChannel | null,
+ *   now?: () => number,
+ *   setTimeout?: typeof globalThis.setTimeout,
+ *   clearTimeout?: typeof globalThis.clearTimeout,
+ *   tabId?: string,
+ *   heartbeatMs?: number,
+ *   leaseMs?: number,
+ * }} options
+ */
+export function createReplicatorLease(options) {
+  const name = formatReplicatorLockName(options.dbName);
+  const locks =
+    options.locks !== undefined ? options.locks : globalThis.navigator?.locks;
+  const BroadcastChannelCtor =
+    options.BroadcastChannelImpl !== undefined
+      ? options.BroadcastChannelImpl
+      : globalThis.BroadcastChannel;
+  const now = options.now ?? (() => Date.now());
+  const setTimer = options.setTimeout ?? globalThis.setTimeout;
+  const clearTimer = options.clearTimeout ?? globalThis.clearTimeout;
+  const heartbeatMs = options.heartbeatMs ?? 1000;
+  const leaseMs = options.leaseMs ?? 5000;
+  const tabId =
+    options.tabId ??
+    globalThis.crypto?.randomUUID?.() ??
+    `${now()}-${Math.random()}`;
+
+  /** @type {'locks' | 'broadcast' | 'solo'} */
+  let mode = 'solo';
+  let leader = false;
+  let released = false;
+  /** @type {(() => void) | null} */
+  let releaseLock = null;
+  /** @type {AbortController | null} */
+  let abortRequest = null;
+  /** Stops the timers and the channel of this tab, and resigns when it leads. */
+  /** @type {(() => void) | null} */
+  let stop = null;
+
+  /** @param {boolean} next */
+  const setLeader = next => {
+    if (leader === next) return;
+    leader = next;
+    try {
+      options.onLeadershipChange?.(next);
+    } catch (error) {
+      console.error('A replicator leadership listener failed', error);
+    }
+  };
+
+  /** @returns {BroadcastChannel | null} */
+  const openChannel = () => {
+    if (typeof BroadcastChannelCtor !== 'function') return null;
+    try {
+      return new BroadcastChannelCtor(name);
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * @param {BroadcastChannel} channel
+   * @param {Record<string, unknown>} message
+   */
+  const post = (channel, message) => {
+    try {
+      channel.postMessage({ ...message, tabId });
+    } catch {
+      // A lost message only delays the election by one lease.
+    }
+  };
+
+  /** Leads after the lease replicator yields, while this tab holds the lock. */
+  const leadWithLock = () => {
+    const channel = openChannel();
+    if (!channel) {
+      setLeader(true);
+      return;
+    }
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let grantTimer = null;
+    const grant = () => {
+      if (grantTimer !== null) clearTimer(grantTimer);
+      grantTimer = null;
+      if (!released) setLeader(true);
+    };
+    /** @param {MessageEvent} event */
+    const onMessage = event => {
+      const data = event?.data;
+      if (!data || data.tabId === tabId || data.lockHeld) return;
+      if (data.type === 'yielded') {
+        if (grantTimer !== null) grant();
+      } else if (data.type === 'probe' || data.type === 'heartbeat') {
+        post(channel, { type: 'heartbeat', lockHeld: true });
+      }
+    };
+    channel.addEventListener('message', onMessage);
+    stop = () => {
+      if (grantTimer !== null) clearTimer(grantTimer);
+      grantTimer = null;
+      channel.removeEventListener('message', onMessage);
+      post(channel, { type: 'resign' });
+      channel.close();
+    };
+    post(channel, { type: 'heartbeat', lockHeld: true });
+    grantTimer = setTimer(grant, Math.min(20, heartbeatMs));
+  };
+
+  /** @returns {boolean} False when the lock request throws at once. */
+  const requestLock = () => {
+    abortRequest =
+      typeof AbortController === 'function' ? new AbortController() : null;
+    let request;
+    try {
+      request = /** @type {Pick<LockManager, 'request'>} */ (locks).request(
+        name,
+        abortRequest ? { signal: abortRequest.signal } : {},
+        () => {
+          if (released) return undefined;
+          const held = new Promise(resolve => {
+            releaseLock = () => resolve(undefined);
+          });
+          leadWithLock();
+          // A listener can call `release()` from `onLeadershipChange`.
+          return released ? undefined : held;
+        }
+      );
+    } catch (error) {
+      console.warn(
+        'Web Locks failed, so the tabs elect a replicator by broadcast',
+        error
+      );
+      return false;
+    }
+    mode = 'locks';
+    Promise.resolve(request).then(
+      () => {},
+      error => {
+        if (released || leader || error?.name === 'AbortError') return;
+        console.warn(
+          'Web Locks failed, so the tabs elect a replicator by broadcast',
+          error
+        );
+        startLease();
+      }
+    );
+    return true;
+  };
+
+  const startLease = () => {
+    const channel = openChannel();
+    if (!channel) {
+      mode = 'solo';
+      setLeader(true);
+      return;
+    }
+    const leaseChannel = channel;
+    mode = 'broadcast';
+    /** @type {string | null} */
+    let leaderId = null;
+    let seenAt = -Infinity;
+    /** Time of the probe of this candidate, or `null` when it is not one. */
+    /** @type {number | null} */
+    let probedAt = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let timer = null;
+
+    /** @param {'probe' | 'heartbeat' | 'resign' | 'yielded'} type */
+    const send = type => post(leaseChannel, { type });
+    const stand = () => {
+      probedAt = now();
+      send('probe');
+    };
+    const claim = () => {
+      leaderId = tabId;
+      probedAt = null;
+      setLeader(true);
+      if (!released) send('heartbeat');
+    };
+    /** @param {MessageEvent} event */
+    const onMessage = event => {
+      const data = event?.data;
+      if (!data || typeof data.tabId !== 'string' || data.tabId === tabId) {
+        return;
+      }
+      if (data.type === 'heartbeat') {
+        if (leader && !data.lockHeld && data.tabId > tabId) {
+          // Answer at once, so the other tab yields.
+          send('heartbeat');
+          return;
+        }
+        const yielded = leader;
+        leaderId = data.tabId;
+        seenAt = now();
+        probedAt = null;
+        setLeader(false);
+        if (yielded && data.lockHeld && !released) send('yielded');
+      } else if (data.type === 'probe') {
+        if (leader) {
+          send('heartbeat');
+        } else if (data.tabId < tabId) {
+          // A tab with a lower ID stands: withdraw for one lease.
+          probedAt = null;
+          seenAt = now();
+        } else if (probedAt !== null) {
+          send('probe');
+        }
+      } else if (
+        data.type === 'resign' &&
+        !leader &&
+        (leaderId === null || data.tabId === leaderId)
+      ) {
+        leaderId = null;
+        seenAt = -Infinity;
+        stand();
+      }
+    };
+    const tick = () => {
+      timer = null;
+      if (released) return;
+      const t = now();
+      if (leader) {
+        send('heartbeat');
+      } else if (t - seenAt > leaseMs) {
+        if (probedAt === null) stand();
+        else if (t - probedAt >= heartbeatMs) claim();
+      }
+      if (!released) timer = setTimer(tick, heartbeatMs);
+    };
+    leaseChannel.addEventListener('message', onMessage);
+    stand();
+    timer = setTimer(tick, heartbeatMs);
+    stop = () => {
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      leaseChannel.removeEventListener('message', onMessage);
+      if (leader) send('resign');
+      leaseChannel.close();
+    };
+  };
+
+  if (!(locks && typeof locks.request === 'function' && requestLock())) {
+    startLease();
+  }
+
+  return {
+    tabId,
+    /** `locks`, `broadcast`, or `solo`: how this tab takes part in the election. */
+    get mode() {
+      return mode;
+    },
+    isLeader: () => leader,
+    /** Leaves the election. A replicator tab hands the role to the next tab. */
+    release() {
+      if (released) return;
+      released = true;
+      abortRequest?.abort();
+      releaseLock?.();
+      releaseLock = null;
+      stop?.();
+      stop = null;
+      setLeader(false);
+    },
   };
 }
 

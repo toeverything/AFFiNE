@@ -51,6 +51,14 @@ async function fetchFont(url) {
  * document. Returns `null` when the browser gives no IndexedDB, so the desktop
  * runs in memory only.
  *
+ * With `lazyTier1`, the store reads at startup only the frames that the first
+ * screen needs (`getTier1DocsRaw`): the workspace root, the `db$*` and
+ * `userdata$*` tables, and the documents of `initialDocIdsByWorkspace`. It
+ * reads no media at startup. `loadDocFrames`, `loadBlob`, and
+ * `listStoredDocIds` read the other documents and media on demand, in both
+ * modes. They apply the changes that this store holds and that have not
+ * committed yet on top of the stored data, so a read never loses a change.
+ *
  * The media, updates, and deletions queued in one task go to IndexedDB in one
  * transaction per workspace that issues every request at once
  * (`writeDocOpsNow`), so media and the document updates that refer to it
@@ -69,6 +77,8 @@ async function fetchFont(url) {
  *   now?: () => number,
  *   setTimeout?: typeof setTimeout,
  *   clearTimeout?: typeof clearTimeout,
+ *   lazyTier1?: boolean,
+ *   initialDocIdsByWorkspace?: Record<string, string[]>,
  * }} [env]
  */
 export async function openDesktopStore(workspaceIds, env = globalThis) {
@@ -77,6 +87,15 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
   /** @type {() => void} */
   let markSeeded = () => {};
   /** @typedef {{ docId: string, bin: Uint8Array } | { docId: string, delete: true }} DocOp */
+  /** @typedef {{ blobKey: string, data: Uint8Array }} BlobOp */
+  /**
+   * A change of a workspace from the call that queued it until it and every
+   * earlier change commit. `committed` turns true in the `complete` event of
+   * the transaction that writes the change, or when a later committed change
+   * replaces it.
+   *
+   * @typedef {{ op: DocOp | BlobOp, committed: boolean }} PendingChange
+   */
   /**
    * @typedef {{
    *   id: string,
@@ -84,7 +103,8 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
    *   opening: Promise<void> | null | undefined,
    *   cancelOpen?: () => void,
    *   ops: DocOp[],
-   *   blobs: Map<string, Uint8Array>,
+   *   blobs: Map<string, BlobOp>,
+   *   pending: PendingChange[],
    *   deleted: boolean,
    * }} WorkspaceSlot
    */
@@ -113,11 +133,13 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
         onDocWriteFailure: () => {
           if (isCurrent(slot)) markSeeded();
         },
+        onDocOpsCommitted: ops => commitPending(slot, ops),
       }),
       // Undefined before the first open and null after the open succeeds.
       opening: undefined,
       ops: [],
       blobs: new Map(),
+      pending: [],
       deleted: false,
     };
     slots.set(id, slot);
@@ -157,17 +179,22 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
   const frames = new Map();
   /** @type {Map<string, Map<string, Uint8Array>>} */
   const initialBlobs = new Map();
+  const lazy = env.lazyTier1 === true;
   try {
     for (const id of new Set(workspaceIds)) {
       const slot = getSlot(id);
       await openSlot(slot);
       const { storage } = slot;
-      const docs = await storage.getAllDocsRaw();
+      const docs = lazy
+        ? await storage.getTier1DocsRaw({
+            includeDocIds: env.initialDocIdsByWorkspace?.[id] ?? [],
+          })
+        : await storage.getAllDocsRaw();
       frames.set(id, docs);
       // No document of an empty workspace refers to the stored media.
       initialBlobs.set(
         id,
-        docs.size ? await storage.getAllBlobsRaw() : new Map()
+        !lazy && docs.size ? await storage.getAllBlobsRaw() : new Map()
       );
     }
   } catch (error) {
@@ -218,7 +245,88 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
   const enqueue = (workspaceId, op) => {
     const slot = getSlot(workspaceId);
     slot.ops.push(op);
+    slot.pending.push({ op, committed: false });
     changed(slot);
+  };
+
+  /**
+   * Marks the changes of `ops` committed, with each earlier change that a
+   * committed deletion of its document or a committed blob of its key
+   * replaces, and drops the committed changes at the start of the list. The
+   * storage calls it in the `complete` event of the write transaction, so a
+   * read transaction that completes later sees each change that it marks.
+   *
+   * @param {WorkspaceSlot} slot
+   * @param {Array<DocOp | BlobOp>} ops
+   */
+  const commitPending = (slot, ops) => {
+    const sent = new Set(ops);
+    for (const [index, change] of slot.pending.entries()) {
+      if (!sent.has(change.op)) continue;
+      change.committed = true;
+      const { op } = change;
+      if (!('delete' in op) && !('blobKey' in op)) continue;
+      for (const earlier of slot.pending.slice(0, index)) {
+        if (
+          'blobKey' in op
+            ? 'blobKey' in earlier.op && earlier.op.blobKey === op.blobKey
+            : 'docId' in earlier.op && earlier.op.docId === op.docId
+        ) {
+          earlier.committed = true;
+        }
+      }
+    }
+    let start = 0;
+    while (slot.pending[start]?.committed) start += 1;
+    slot.pending.splice(0, start);
+  };
+
+  /**
+   * Reads stored data with `read` and returns it with the changes that were
+   * pending when the read completed. A write transaction that completes
+   * before the read transaction completes started before it, so its changes
+   * are in the stored data and are marked committed.
+   *
+   * A workspace that this store has not opened has no data to read.
+   *
+   * @template T
+   * @param {string} workspaceId
+   * @param {(storage: WorkspaceSlot['storage']) => Promise<T>} read
+   * @returns {Promise<{ stored: T | null, pending: PendingChange[] }>}
+   */
+  const readWithPending = async (workspaceId, read) => {
+    const slot = slots.get(workspaceId);
+    if (!slot) return { stored: null, pending: [] };
+    const stored = await read(slot.storage);
+    return { stored, pending: slot.pending.slice() };
+  };
+
+  /**
+   * Applies the pending changes of a document to its stored frames. Without
+   * an uncommitted deletion, the uncommitted updates follow the stored
+   * frames. A failed deletion is written again with the updates that
+   * committed after it, so from the first uncommitted deletion on, every
+   * change of the document applies to empty frames.
+   *
+   * @param {PendingChange[]} pending
+   * @param {string} docId
+   * @param {Uint8Array[]} stored
+   * @returns {Uint8Array[]}
+   */
+  const applyPending = (pending, docId, stored) => {
+    const changes = pending.filter(
+      change => 'docId' in change.op && change.op.docId === docId
+    );
+    const start = changes.findIndex(
+      change => !change.committed && 'delete' in change.op
+    );
+    let frames = start < 0 ? [...stored] : [];
+    for (const [index, { op, committed }] of changes.entries()) {
+      if (start < 0 ? committed : index < start) continue;
+      if ('delete' in op) frames = [];
+      else if ('bin' in op) frames.push(op.bin);
+    }
+    return frames;
   };
 
   const finishSeed = id => {
@@ -251,10 +359,7 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
       ready.delete(slot);
       if (!isCurrent(slot)) continue;
 
-      const ops = [
-        ...[...slot.blobs].map(([blobKey, data]) => ({ blobKey, data })),
-        ...slot.ops,
-      ];
+      const ops = [...slot.blobs.values(), ...slot.ops];
       slot.blobs.clear();
       slot.ops.length = 0;
       const { id, storage } = slot;
@@ -347,6 +452,7 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
         ready.delete(slot);
         slot.ops.length = 0;
         slot.blobs.clear();
+        slot.pending.length = 0;
         slot.storage.close();
         slot.cancelOpen?.();
         slot.cancelOpen = undefined;
@@ -371,8 +477,73 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
     },
     putBlob(workspaceId, blobId, bytes) {
       const slot = getSlot(workspaceId);
-      slot.blobs.set(blobId, bytes);
+      const replaced = slot.blobs.get(blobId);
+      const op = { blobKey: blobId, data: bytes };
+      slot.blobs.set(blobId, op);
+      // The replaced bytes were never sent, so they never commit.
+      const stale = slot.pending.find(change => change.op === replaced);
+      if (stale) stale.committed = true;
+      slot.pending.push({ op, committed: false });
       changed(slot);
+    },
+    /**
+     * Reads the frames of one document: the stored frames with the changes
+     * that have not committed (`applyPending`).
+     *
+     * @param {string} workspaceId
+     * @param {string} docId
+     * @returns {Promise<Uint8Array[]>}
+     */
+    async loadDocFrames(workspaceId, docId) {
+      const { stored, pending } = await readWithPending(workspaceId, storage =>
+        storage.getDocsByIdsRaw([docId])
+      );
+      return applyPending(pending, docId, stored?.get(docId) ?? []);
+    },
+    /**
+     * Reads the bytes of one blob: the newest uncommitted bytes, else the
+     * stored bytes, else `null` for a missing or deleted blob.
+     *
+     * @param {string} workspaceId
+     * @param {string} blobId
+     * @returns {Promise<Uint8Array | null>}
+     */
+    async loadBlob(workspaceId, blobId) {
+      const { stored, pending } = await readWithPending(workspaceId, storage =>
+        storage.getBlob(blobId)
+      );
+      const change = pending.findLast(
+        ({ op, committed }) =>
+          !committed && 'blobKey' in op && op.blobKey === blobId
+      );
+      if (change && 'data' in change.op) return change.op.data;
+      return stored?.data ?? null;
+    },
+    /**
+     * Lists the documents of a workspace from stored keys, with the changes
+     * that have not committed (`applyPending`). It reads no frames.
+     *
+     * @param {string} workspaceId
+     * @returns {Promise<string[]>}
+     */
+    async listStoredDocIds(workspaceId) {
+      const { stored, pending } = await readWithPending(workspaceId, storage =>
+        storage.listDocIds()
+      );
+      const storedIds = new Set(stored);
+      const ids = new Set(stored);
+      const marker = [new Uint8Array(0)];
+      for (const { op } of pending) {
+        if (!('docId' in op)) continue;
+        const frames = applyPending(
+          pending,
+          op.docId,
+          storedIds.has(op.docId) ? marker : []
+        );
+        if (frames.length) ids.add(op.docId);
+        else ids.delete(op.docId);
+      }
+      return [...ids];
     },
     retryBlobWrites() {
       void flush();
