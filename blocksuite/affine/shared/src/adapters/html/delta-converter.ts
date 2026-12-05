@@ -55,6 +55,18 @@ export function HtmlASTToDeltaExtension(
   };
 }
 
+const isReference = (delta: DeltaInsert<AffineTextAttributes>) =>
+  !!delta.attributes?.reference;
+
+const isSpaceBetweenText = (
+  prev: DeltaInsert<AffineTextAttributes> | undefined,
+  next: DeltaInsert<AffineTextAttributes> | undefined
+) =>
+  !!prev &&
+  !!next &&
+  (isReference(prev) || !/\s$/.test(prev.insert)) &&
+  (isReference(next) || !/^\s/.test(next.insert));
+
 export class HtmlDeltaConverter extends DeltaASTConverter<
   AffineTextAttributes,
   HtmlAST
@@ -117,9 +129,20 @@ export class HtmlDeltaConverter extends DeltaASTConverter<
     ast: HtmlAST,
     options: DeltaASTConverterOptions = Object.create(null)
   ): DeltaInsert<AffineTextAttributes>[] {
-    return this._spreadAstToDelta(ast, options).reduce((acc, cur) => {
-      return AdapterTextUtils.mergeDeltas(acc, cur);
-    }, [] as DeltaInsert<AffineTextAttributes>[]);
+    return this._spreadAstToDelta(ast, options).reduce(
+      (acc, cur, index, deltas) => {
+        if (
+          !options.pre &&
+          cur.insert === ' ' &&
+          !isReference(cur) &&
+          !isSpaceBetweenText(acc.at(-1), deltas[index + 1])
+        ) {
+          return acc;
+        }
+        return AdapterTextUtils.mergeDeltas(acc, cur);
+      },
+      [] as DeltaInsert<AffineTextAttributes>[]
+    );
   }
 
   deltaToAST(

@@ -20,7 +20,8 @@ import {
  * }
  * ```
  * We collapse and trim the whitespace to check if the node is truly empty,
- * and return an empty array in that case.
+ * and return a single space in that case. The delta converter drops it unless
+ * it separates two pieces of text.
  */
 const isEmptyText = (ast: HtmlAST): boolean => {
   return (
@@ -168,7 +169,7 @@ export const htmlTextToDeltaMatcher = HtmlASTToDeltaExtension({
     }
 
     if (isEmptyText(ast)) {
-      return [];
+      return [{ insert: ' ' }];
     }
 
     const value = options.trim
