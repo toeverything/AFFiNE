@@ -224,7 +224,13 @@ impl PropertyInput {
             }
             _ if self
                 .buffer
-                .key(key, stroke.modifiers.shift, command)
+                .key_with_word(
+                    key,
+                    stroke.modifiers.shift,
+                    command,
+                    stroke.modifiers.alt
+                        || (stroke.modifiers.control && !stroke.modifiers.platform),
+                )
                 .is_some() => {}
             _ if command => {
                 window.prevent_default();

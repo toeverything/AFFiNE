@@ -344,6 +344,52 @@ impl PaneState {
         true
     }
 
+    /// Cycle to the next (`forward`) or previous app tab when multiple tabs exist.
+    pub(crate) fn select_prev_or_next_tab(&mut self, forward: bool) -> bool {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return false;
+        }
+        let next = if forward {
+            (self.active_tab + 1) % len
+        } else if self.active_tab == 0 {
+            len - 1
+        } else {
+            self.active_tab - 1
+        };
+        self.select_tab(next);
+        true
+    }
+
+    /// Switch to tab `1..=8` (0-based `0..=7`) or `9` (always the last tab).
+    pub(crate) fn select_tab_by_number(&mut self, number: usize) -> bool {
+        let idx = match number {
+            1..=8 => number - 1,
+            9 => self.tabs.len().saturating_sub(1),
+            _ => return false,
+        };
+        if idx < self.tabs.len() {
+            self.select_tab(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// When a single unpinned tab is closed, reset it to `AllDocs` and return its previous route.
+    pub(crate) fn reset_active_tab_to_all_docs(
+        &mut self,
+        scope: Scope,
+    ) -> Option<(DesktopRoute, DocViewMode)> {
+        let active = self.active_tab();
+        if active.pinned || active.route == DesktopRoute::AllDocs {
+            return None;
+        }
+        let previous = (active.route.clone(), active.mode);
+        self.navigate(scope, DesktopRoute::AllDocs, Some(DocViewMode::Page));
+        Some(previous)
+    }
+
     pub fn can_go_back(&self) -> bool {
         self.history.can_back()
     }

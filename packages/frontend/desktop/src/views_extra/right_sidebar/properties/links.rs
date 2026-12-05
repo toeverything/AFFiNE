@@ -8,7 +8,10 @@ use ui_kit::{VirtualList, VirtualWindow};
 use ui_tokens::icons;
 
 use super::{Properties, PropertiesLocation, PropertiesScrollState, PropertyFocusStop};
-use crate::{DOC_ICON_SVG, DesktopFlexExt, doc_store::DesktopDocMeta};
+use crate::{
+    DOC_ICON_SVG, DesktopFlexExt, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG, doc_store::DesktopDocMeta,
+};
+use affine_store::directory::DocMode;
 
 const LINK_ROW_HEIGHT: f32 = 28.0;
 const LINK_ROW_GAP: f32 = 2.0;
@@ -77,7 +80,12 @@ impl Properties {
         let shell = self.shell.clone();
         let workspace = self.workspace.clone();
         let id = doc.id.clone();
-        let label: SharedString = doc.title.clone().into();
+        let label: SharedString = if doc.title.trim().is_empty() {
+            SharedString::new_static("Untitled")
+        } else {
+            doc.title.clone().into()
+        };
+        let icon_svg = link_doc_icon(doc);
         let in_dialog = matches!(self.location, PropertiesLocation::PageInformation(_));
         let row = div()
             .id(ElementId::NamedInteger(
@@ -96,7 +104,7 @@ impl Properties {
             .hover(move |style| style.bg(palette.hover_overlay))
             .child(
                 svg()
-                    .data(DOC_ICON_SVG)
+                    .data(icon_svg)
                     .size(px(16.0))
                     .flex_shrink(0.0)
                     .text_color(palette.text_muted),
@@ -329,5 +337,44 @@ impl Properties {
             .border_t_1()
             .border_color(palette.border)
             .child(header)
+    }
+}
+
+fn link_doc_icon(doc: &DesktopDocMeta) -> &'static [u8] {
+    if doc.journal_date.is_some() {
+        JOURNAL_ICON_SVG
+    } else if doc.default_mode == DocMode::Edgeless {
+        EDGELESS_ICON_SVG
+    } else {
+        DOC_ICON_SVG
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_doc_icon;
+    use crate::{DOC_ICON_SVG, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG, doc_store::DesktopDocMeta};
+    use affine_store::directory::DocMode;
+
+    #[test]
+    fn link_doc_icon_prefers_journal_then_edgeless_then_page() {
+        let mut meta = DesktopDocMeta {
+            id: "d".into(),
+            title: String::new(),
+            summary: String::new(),
+            default_mode: DocMode::Page,
+            page_width: None,
+            tags: Vec::new(),
+            is_favorite: false,
+            trashed: false,
+            journal_date: None,
+            updated_at_ms: 0,
+            outgoing_refs: Vec::new(),
+        };
+        assert_eq!(link_doc_icon(&meta), DOC_ICON_SVG);
+        meta.default_mode = DocMode::Edgeless;
+        assert_eq!(link_doc_icon(&meta), EDGELESS_ICON_SVG);
+        meta.journal_date = Some("2026-12-05".into());
+        assert_eq!(link_doc_icon(&meta), JOURNAL_ICON_SVG);
     }
 }

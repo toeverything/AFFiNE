@@ -17,6 +17,13 @@ pub(in crate::workbench) struct TitleEdit {
     _blur: Subscription,
 }
 
+#[cfg(test)]
+impl TitleEdit {
+    pub(in crate::workbench) fn text(&self, app: &ui::App) -> String {
+        self.input.read(app).text()
+    }
+}
+
 impl DesktopShellView {
     pub(super) fn begin_title_edit(
         &mut self,
@@ -138,7 +145,12 @@ impl TitleInput {
             }
         } else if self
             .buffer
-            .key(key, mods.shift, mods.alt || mods.control)
+            .key_with_word(
+                key,
+                mods.shift,
+                mods.platform || mods.control,
+                mods.alt || (mods.control && !mods.platform),
+            )
             .is_none()
         {
             cx.stop_propagation();
@@ -147,6 +159,11 @@ impl TitleInput {
         window.prevent_default();
         cx.stop_propagation();
         self.changed(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn text(&self) -> String {
+        self.buffer.display_text()
     }
 
     fn changed(&self, window: &Window, cx: &mut Context<Self>) {

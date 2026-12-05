@@ -9,11 +9,11 @@ use blocksuite_editor::{
     match_exact_substring_utf16,
 };
 use ui::{
-    App, Context, CursorStyle, ElementId, FocusHandle, FontWeight, HighlightStyle,
+    AnyElement, App, Context, CursorStyle, ElementId, FocusHandle, FontWeight, HighlightStyle,
     InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, StyledText, Window, div, px, svg,
 };
-use ui_tokens::FONT_SANS;
+use ui_tokens::{FONT_SANS, ThemeMode};
 
 use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
@@ -121,12 +121,13 @@ impl RenderOnce for QuickSearchModal {
             if offset >= viewport_end {
                 break;
             }
-            let (id, snapshot, icon, title, subtitle, detail) = match &item {
+            let (id, snapshot, leading, title, subtitle, detail) = match &item {
                 QuickSearchItem::Doc {
                     doc_id,
                     title,
                     summary,
                     is_edgeless,
+                    is_journal,
                     ..
                 } => {
                     let mut hasher = DefaultHasher::new();
@@ -134,11 +135,13 @@ impl RenderOnce for QuickSearchModal {
                     (
                         ElementId::from(("quick-search-document", hasher.finish())),
                         ui::snap_id!("desktop.qs.doc.{doc_id}"),
-                        if *is_edgeless {
+                        Leading::Svg(if *is_journal {
+                            JOURNAL_ICON_SVG
+                        } else if *is_edgeless {
                             EDGELESS_ICON_SVG
                         } else {
                             DOC_ICON_SVG
-                        },
+                        }),
                         if title.is_empty() {
                             "Untitled".into()
                         } else {
@@ -162,7 +165,7 @@ impl RenderOnce for QuickSearchModal {
                 } => (
                     ElementId::from(("quick-search-collection", index)),
                     ui::snap_id!("desktop.qs.collection.{collection_id}"),
-                    COLLECTION_ICON_SVG,
+                    Leading::Svg(COLLECTION_ICON_SVG),
                     name.clone(),
                     String::new(),
                     String::new(),
@@ -170,7 +173,7 @@ impl RenderOnce for QuickSearchModal {
                 QuickSearchItem::Tag { tag_name, .. } => (
                     ElementId::from(("quick-search-tag", index)),
                     ui::snap_id!("desktop.qs.tag.{tag_name}"),
-                    TAG_ICON_SVG,
+                    Leading::TagDot(resolve_tag_dot_color(tag_name, store, mode)),
                     store.tag_label(tag_name),
                     String::new(),
                     String::new(),
@@ -189,7 +192,7 @@ impl RenderOnce for QuickSearchModal {
                     (
                         ElementId::from(("quick-search-command", index)),
                         ui::snap_id!("desktop.qs.cmd.{index}"),
-                        command_icon(*cmd),
+                        Leading::Svg(command_icon(*cmd)),
                         title,
                         String::new(),
                         if mode.is_empty() || query.is_empty() {
@@ -203,7 +206,32 @@ impl RenderOnce for QuickSearchModal {
             let title = highlighted(title, needle, palette);
             let subtitle = (!subtitle.is_empty()).then(|| highlighted(subtitle, needle, palette));
             let is_command = matches!(item, QuickSearchItem::Command(_));
+            let hover_shell = self.shell.clone();
             let shell = self.shell.clone();
+            let leading: AnyElement = match leading {
+                Leading::Svg(icon) => svg()
+                    .data(icon)
+                    .size(px(20.0))
+                    .mr(px(4.0))
+                    .flex_shrink(0.0)
+                    .text_color(palette.text_secondary)
+                    .into_any_element(),
+                Leading::TagDot(rgb) => div()
+                    .size(px(20.0))
+                    .mr(px(4.0))
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(px(8.0))
+                            .flex_shrink(0.0)
+                            .rounded(px(4.0))
+                            .bg(ui::rgb(rgb & 0x00ff_ffff)),
+                    )
+                    .into_any_element(),
+            };
             rows.push((
                 offset,
                 end,
@@ -224,20 +252,24 @@ impl RenderOnce for QuickSearchModal {
                         ui::transparent_black()
                     })
                     .cursor_pointer()
-                    .hover(move |s| s.bg(selected_bg))
+                    .on_mouse_move(move |event, _, app| {
+                        hover_shell.update(app, |shell, cx| {
+                            let qs = &mut shell.state.quick_search;
+                            if qs.last_pointer_pos != Some(event.position) {
+                                qs.last_pointer_pos = Some(event.position);
+                                if qs.selected_index != index {
+                                    qs.selected_index = index;
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
                     .on_click(move |event, window, app| {
                         shell.update(app, |shell, cx| {
                             shell.submit_search_item(item.clone(), event.modifiers(), window, cx);
                         });
                     })
-                    .child(
-                        svg()
-                            .data(icon)
-                            .size(px(20.0))
-                            .mr(px(4.0))
-                            .flex_shrink(0.0)
-                            .text_color(palette.text_secondary),
-                    )
+                    .child(leading)
                     .child(
                         div()
                             .flex_1()
@@ -476,6 +508,48 @@ impl RenderOnce for QuickSearchModal {
                     ),
             )
     }
+}
+
+enum Leading {
+    Svg(&'static [u8]),
+    TagDot(u32),
+}
+
+fn database_tag_color_to_affine_label(name: &str) -> &str {
+    match name {
+        "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
+        "--affine-tag-teal" | "--affine-v2-chip-label-teal" => "--affine-palette-line-teal",
+        "--affine-tag-blue" | "--affine-v2-chip-label-blue" => "--affine-palette-line-blue",
+        "--affine-tag-yellow" | "--affine-v2-chip-label-yellow" => "--affine-palette-line-yellow",
+        "--affine-tag-pink" | "--affine-v2-chip-label-magenta" => "--affine-palette-line-magenta",
+        "--affine-tag-white" | "--affine-v2-chip-label-white" => "--affine-palette-line-white",
+        "--affine-tag-gray" | "--affine-v2-chip-label-grey" => "--affine-palette-line-grey",
+        "--affine-tag-orange" | "--affine-v2-chip-label-orange" => "--affine-palette-line-orange",
+        "--affine-tag-purple" | "--affine-v2-chip-label-purple" => "--affine-palette-line-purple",
+        "--affine-tag-green" | "--affine-v2-chip-label-green" => "--affine-palette-line-green",
+        _ => name,
+    }
+}
+
+fn resolve_tag_dot_color(tag: &str, store: &DesktopDocStore, theme: ThemeMode) -> u32 {
+    if let Some(visible) = store.views().tag(tag) {
+        let color = visible.definition.color.trim();
+        if let Some(hex) = color.strip_prefix('#')
+            && hex.len() == 6
+            && let Ok(rgb) = u32::from_str_radix(hex, 16)
+        {
+            return rgb;
+        }
+        let name = color
+            .strip_prefix("var(")
+            .and_then(|inner| inner.strip_suffix(')'))
+            .map_or(color, str::trim);
+        let mapped = database_tag_color_to_affine_label(name);
+        return crate::theme_tokens_for(theme)
+            .color(mapped)
+            .map_or(0x1e96eb, |rgba| rgba.to_u32() >> 8);
+    }
+    store.tag_colors.get(tag).copied().unwrap_or(0x1e96eb)
 }
 
 fn updated_time(timestamp_ms: i64) -> String {
@@ -1307,5 +1381,126 @@ mod tests {
             set_query(&mut window, "arch");
             render("submode-tag-filter-typed");
         }
+    }
+
+    #[test]
+    fn quick_search_single_source_hover_tag_dots_and_journal_icon() {
+        use ui::{Background, MouseMoveEvent, PlatformInput};
+
+        let (app, handle, window) = open_test_shell(ThemeMode::Light);
+        // Tag dot color resolution: named token, var(), literal #RRGGBB, and fallback.
+        let red_expected = crate::theme_tokens_for(ThemeMode::Light)
+            .color("--affine-palette-line-red")
+            .expect("red token")
+            .to_u32()
+            >> 8;
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let store = &mut shell.state.store;
+                    for (id, color) in [
+                        ("t-red", "var(--affine-v2-chip-label-red)"),
+                        ("t-hex", "#12ab34"),
+                        ("t-fallback", ""),
+                    ] {
+                        let _ = store.directory.db_mut().edit_navigation(
+                            &NavigationEdit::CreateTag(WorkspaceTag {
+                                id: id.into(),
+                                name: format!("Tag {id}"),
+                                color: color.into(),
+                            }),
+                            1,
+                        );
+                    }
+                    store.reindex_all();
+                    assert_eq!(resolve_tag_dot_color("t-red", store, ThemeMode::Light), red_expected);
+                    assert_eq!(resolve_tag_dot_color("t-hex", store, ThemeMode::Light), 0x12ab34);
+                    assert_eq!(resolve_tag_dot_color("t-fallback", store, ThemeMode::Light), 0x1e96eb);
+
+                    let j_id = store.create_doc(
+                        "2026-12-05",
+                        DocMode::Edgeless,
+                        Some("2026-12-05".into()),
+                        1_764_320_000_000,
+                    );
+                    let mut search = QuickSearchState::default();
+                    search.set_query("2026-12-05");
+                    let items = search.items(store);
+                    let doc_item = items
+                        .iter()
+                        .find(|item| matches!(item, QuickSearchItem::Doc { doc_id, .. } if doc_id == &j_id))
+                        .expect("journal doc result");
+                    assert!(matches!(doc_item, QuickSearchItem::Doc { is_journal: true, .. }));
+                })
+                .expect("desktop view");
+        });
+
+        // Open QuickSearch in tag filter mode, verify single-source hover + 8x8 colored dots.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    shell.open_search(window, cx);
+                    shell.enter_tag_filter_mode(window, cx);
+                    shell.state.quick_search.set_query("t-");
+                    cx.notify();
+                })
+                .expect("desktop view");
+        });
+        window.request_frame();
+
+        let row2_center = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let b = window.frame_snapshot().elements["desktop.qs.tag.t-red"].bounds;
+                    point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+                })
+                .expect("desktop view")
+        });
+        window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: row2_center,
+            pressed_button: None,
+            modifiers: ui::Modifiers::default(),
+        }));
+        window.request_frame();
+
+        let hovered_index = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| shell.state.quick_search.selected_index)
+                .expect("desktop view")
+        });
+        assert!(
+            hovered_index > 0,
+            "mouse move onto tag row must update selected_index"
+        );
+
+        // Pressing up updates selected_index, and stationary mouse re-renders must NOT steal it back.
+        app.update(|cx| {
+            AnyWindowHandle::from(handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse("up").expect("key"), cx);
+                })
+                .expect("desktop window");
+        });
+        window.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, _| {
+                    assert_eq!(shell.state.quick_search.selected_index, hovered_index - 1);
+                    let scene = window.rendered_scene();
+                    let dot_bg = Background::from(ui::rgb(red_expected));
+                    let dot_bounds =
+                        window.frame_snapshot().elements["desktop.qs.tag.t-red"].bounds;
+                    assert!(
+                        scene.quads.iter().any(|q| {
+                            (q.bounds.size.width.as_f32() - 8.0).abs() < 0.01
+                                && (q.bounds.size.height.as_f32() - 8.0).abs() < 0.01
+                                && q.background == dot_bg
+                                && dot_bounds.y <= q.bounds.origin.y.as_f32()
+                        }),
+                        "tag row must paint an 8x8 colored dot"
+                    );
+                })
+                .expect("desktop view");
+        });
     }
 }

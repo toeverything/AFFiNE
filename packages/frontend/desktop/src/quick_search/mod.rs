@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use affine_client::Scope;
 use affine_store::directory::DocMode;
-use ui::{Bounds, Context, Pixels, Window};
+use ui::{Bounds, Context, Pixels, Point, Window};
 
 use crate::{
     DesktopAppState, ThemePreference,
@@ -88,6 +88,7 @@ pub enum QuickSearchItem {
         title: String,
         summary: String,
         is_edgeless: bool,
+        is_journal: bool,
         recent: bool,
     },
     Collection {
@@ -123,6 +124,7 @@ pub struct QuickSearchState {
     pub tag_filter_mode: bool,
     pub selected_index: usize,
     pub scroll_y: f32,
+    pub(crate) last_pointer_pos: Option<Point<Pixels>>,
     pub(crate) text_bounds: Option<Bounds<Pixels>>,
     /// The color mode when the palette opened, which its commands leave out.
     pub(crate) color_mode: ThemePreference,
@@ -133,6 +135,7 @@ impl QuickSearchState {
         self.open = true;
         self.query.clear();
         self.tag_filter_mode = false;
+        self.last_pointer_pos = None;
         self.text_bounds = None;
         self.selected_index = 0;
         self.scroll_y = 0.0;
@@ -142,6 +145,7 @@ impl QuickSearchState {
         self.open = false;
         self.query.clear();
         self.tag_filter_mode = false;
+        self.last_pointer_pos = None;
         self.text_bounds = None;
         self.selected_index = 0;
         self.scroll_y = 0.0;
@@ -150,6 +154,7 @@ impl QuickSearchState {
     pub fn enter_tag_filter_mode(&mut self) {
         self.tag_filter_mode = true;
         self.query.clear();
+        self.last_pointer_pos = None;
         self.selected_index = 0;
         self.scroll_y = 0.0;
     }
@@ -157,6 +162,7 @@ impl QuickSearchState {
     pub fn exit_tag_filter_mode(&mut self) {
         self.tag_filter_mode = false;
         self.query.clear();
+        self.last_pointer_pos = None;
         self.selected_index = 0;
         self.scroll_y = 0.0;
     }
@@ -289,6 +295,7 @@ impl QuickSearchState {
                     title: entry.meta.title.clone(),
                     summary,
                     is_edgeless: entry.meta.default_mode == DocMode::Edgeless,
+                    is_journal: entry.meta.journal_date.is_some(),
                     recent,
                 })
             })
@@ -579,6 +586,7 @@ mod tests {
                 title: "Issue #123".into(),
                 summary: issue_summary,
                 is_edgeless: false,
+                is_journal: false,
                 recent: false,
             })
         );

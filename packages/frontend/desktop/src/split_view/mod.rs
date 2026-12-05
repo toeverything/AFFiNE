@@ -9,6 +9,15 @@ mod pane;
 
 pub use pane::{DesktopRoute, DocViewMode, PaneId, PaneState, TabItem};
 
+const MAX_CLOSED_TABS: usize = 16;
+
+#[derive(Clone, Debug)]
+struct ClosedTab {
+    views: Vec<(DesktopRoute, DocViewMode)>,
+    split_ratio: f32,
+    dividers: [f32; 2],
+}
+
 /// Workbench split layout managing 1..=3 horizontal panes.
 pub struct SplitLayout {
     pub panes: Vec<PaneState>,
@@ -21,6 +30,7 @@ pub struct SplitLayout {
     three_pane_dividers: [f32; 2],
     app_tab_owner: u64,
     app_tab_splits: BTreeMap<u64, AppTabSplit>,
+    closed_tabs: Vec<ClosedTab>,
 }
 
 struct AppTabSplit {
@@ -56,6 +66,7 @@ impl SplitLayout {
             three_pane_dividers: [1.0 / 3.0, 2.0 / 3.0],
             app_tab_owner: 1,
             app_tab_splits: BTreeMap::new(),
+            closed_tabs: Vec::new(),
         }
     }
 
@@ -196,12 +207,138 @@ impl SplitLayout {
         true
     }
 
+    fn push_closed_tab(&mut self, tab: ClosedTab) {
+        if self.closed_tabs.len() >= MAX_CLOSED_TABS {
+            self.closed_tabs.remove(0);
+        }
+        self.closed_tabs.push(tab);
+    }
+
     pub(crate) fn close_app_tab(&mut self, tab_id: u64) -> bool {
-        let closed = self.panes[0]
-            .tab_index(tab_id)
-            .is_some_and(|index| self.panes[0].close_tab(index));
+        let Some(index) = self.panes[0].tab_index(tab_id) else {
+            return false;
+        };
+        let mut views = vec![(
+            self.panes[0].tabs[index].route.clone(),
+            self.panes[0].tabs[index].mode,
+        )];
+        views.extend(
+            self.app_tab_split_panes(tab_id)
+                .iter()
+                .map(|pane| (pane.active_route().clone(), pane.active_mode())),
+        );
+        let (split_ratio, dividers) = if tab_id == self.app_tab_owner {
+            (self.split_ratio, self.three_pane_dividers)
+        } else if let Some(split) = self.app_tab_splits.get(&tab_id) {
+            (split.split_ratio, split.dividers)
+        } else {
+            (0.5, [1.0 / 3.0, 2.0 / 3.0])
+        };
+        let closed = self.panes[0].close_tab(index);
         self.sync_app_tab();
+        if closed {
+            self.push_closed_tab(ClosedTab {
+                views,
+                split_ratio,
+                dividers,
+            });
+        }
         closed
+    }
+
+    /// Close the active split view, or the active unpinned app tab (falling back to `AllDocs`
+    /// when a single unpinned tab remains). Pinned tabs are never closed by `Cmd/Ctrl+W`.
+    pub(crate) fn close_active_view_or_tab(&mut self, scope: Scope) -> bool {
+        if self.is_split() {
+            return self.close_pane(self.active_pane);
+        }
+        let active = self.panes[0].active_tab();
+        if active.pinned {
+            return false;
+        }
+        if self.panes[0].tabs.len() > 1 {
+            let id = active.id;
+            return self.close_app_tab(id);
+        }
+        if let Some((route, mode)) = self.panes[0].reset_active_tab_to_all_docs(scope) {
+            self.push_closed_tab(ClosedTab {
+                views: vec![(route, mode)],
+                split_ratio: 0.5,
+                dividers: [1.0 / 3.0, 2.0 / 3.0],
+            });
+            self.sync_app_tab();
+            return true;
+        }
+        false
+    }
+
+    /// Reopen the most recently closed app tab whose views are still openable.
+    pub(crate) fn reopen_closed_tab(
+        &mut self,
+        scope: Scope,
+        openable: impl Fn(&str) -> bool,
+    ) -> bool {
+        while let Some(closed) = self.closed_tabs.pop() {
+            let mut views: Vec<_> = closed
+                .views
+                .into_iter()
+                .filter(|(route, _)| route.doc_id().is_none_or(&openable))
+                .collect();
+            if views.is_empty() {
+                continue;
+            }
+            let (first_route, first_mode) = views.remove(0);
+            self.panes[0].push_tab(scope.clone(), first_route, first_mode);
+            self.sync_app_tab();
+            if !views.is_empty() {
+                for (route, mode) in views.into_iter().take(Self::MAX_PANES - 1) {
+                    self.open_in_split(scope.clone(), route, mode);
+                }
+                self.split_ratio = closed.split_ratio;
+                self.three_pane_dividers = closed.dividers;
+                self.focus_pane(0);
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn cycle_app_tab(&mut self, forward: bool) -> bool {
+        if self.panes[0].select_prev_or_next_tab(forward) {
+            self.sync_app_tab();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn select_app_tab_shortcut(&mut self, number: usize) -> bool {
+        if self.panes[0].select_tab_by_number(number) {
+            self.sync_app_tab();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn active_doc_link(
+        &self,
+        workspace_id: &str,
+        origin: &str,
+        web: bool,
+    ) -> Option<String> {
+        let pane = self.active();
+        let doc_id = pane.active_route().doc_id()?;
+        let mode = (pane.active_mode() == DocViewMode::Edgeless).then_some("edgeless");
+        Some(playground::BlockLink::document_url(
+            origin,
+            workspace_id,
+            doc_id,
+            mode,
+            &[] as &[&str],
+            &[] as &[&str],
+            web,
+        ))
     }
 
     /// Close the unpinned app tabs other than `tab_id` and select it.
@@ -605,5 +742,83 @@ mod tests {
         assert!(layout.close_pane(1));
         assert!(!layout.is_split());
         assert!(!layout.close_pane(0));
+    }
+
+    #[test]
+    fn app_tab_shortcuts_cycle_select_close_priority_and_undo_stack() {
+        let doc = |id: &str| DesktopRoute::Doc(id.into());
+        let scope = test_scope();
+        let mut layout = SplitLayout::single(scope.clone(), doc("a"), DocViewMode::Page);
+        layout.panes[0].push_tab(scope.clone(), doc("b"), DocViewMode::Page);
+        layout.panes[0].push_tab(scope.clone(), doc("c"), DocViewMode::Page);
+        layout.sync_app_tab();
+        assert_eq!(layout.panes[0].active_route(), &doc("c"));
+
+        // Cycling wraps in both directions.
+        assert!(layout.cycle_app_tab(true));
+        assert_eq!(layout.panes[0].active_route(), &doc("a"));
+        assert!(layout.cycle_app_tab(false));
+        assert_eq!(layout.panes[0].active_route(), &doc("c"));
+
+        // 1..8 selects exact index (clamped or false when out of range), 9 selects last.
+        assert!(layout.select_app_tab_shortcut(1));
+        assert_eq!(layout.panes[0].active_route(), &doc("a"));
+        assert!(!layout.select_app_tab_shortcut(7));
+        assert!(layout.select_app_tab_shortcut(9));
+        assert_eq!(layout.panes[0].active_route(), &doc("c"));
+
+        // Close priority: split pane -> unpinned tab -> single unpinned resets to AllDocs -> pinned never closes.
+        let _ = layout.open_in_split(scope.clone(), doc("split"), DocViewMode::Page);
+        assert!(layout.is_split());
+        assert!(layout.close_active_view_or_tab(scope.clone()));
+        assert!(!layout.is_split());
+        assert_eq!(layout.panes[0].tabs.len(), 3);
+
+        assert!(layout.close_active_view_or_tab(scope.clone()));
+        assert_eq!(layout.panes[0].tabs.len(), 2);
+        assert!(layout.reopen_closed_tab(scope.clone(), |_| true));
+        assert_eq!(layout.panes[0].tabs.len(), 3);
+        assert_eq!(layout.panes[0].active_route(), &doc("c"));
+
+        // Single unpinned tab resets to AllDocs; already AllDocs single tab is untouched.
+        assert!(layout.close_active_view_or_tab(scope.clone()));
+        assert!(layout.close_active_view_or_tab(scope.clone()));
+        assert_eq!(layout.panes[0].tabs.len(), 1);
+        assert!(layout.close_active_view_or_tab(scope.clone()));
+        assert_eq!(layout.panes[0].active_route(), &DesktopRoute::AllDocs);
+        assert!(!layout.close_active_view_or_tab(scope.clone()));
+
+        // Pinned tab cannot be closed via close_active_view_or_tab.
+        layout.panes[0].push_tab(scope.clone(), doc("pin"), DocViewMode::Page);
+        layout.sync_app_tab();
+        let pin_id = layout.panes[0].tabs[1].id;
+        layout.set_app_tab_pinned(pin_id, true);
+        assert!(!layout.close_active_view_or_tab(scope.clone()));
+        assert_eq!(layout.panes[0].tabs[0].route, doc("pin"));
+
+        // Closed tab history skips trashed docs and stays bounded to 16 entries.
+        let mut many = SplitLayout::single(scope.clone(), DesktopRoute::AllDocs, DocViewMode::Page);
+        for i in 0..20 {
+            let id = format!("d-{i}");
+            many.panes[0].push_tab(scope.clone(), doc(&id), DocViewMode::Page);
+            many.sync_app_tab();
+            assert!(many.close_active_view_or_tab(scope.clone()));
+        }
+        assert_eq!(many.closed_tabs.len(), super::MAX_CLOSED_TABS);
+        // Trashed top entry ("d-19") is skipped in favor of "d-18".
+        assert!(many.reopen_closed_tab(scope.clone(), |id| id != "d-19"));
+        assert_eq!(many.panes[0].active_route(), &doc("d-18"));
+
+        // Active doc links.
+        assert_eq!(
+            many.active_doc_link("ws1", "https://app.example", false)
+                .as_deref(),
+            Some("https://app.example/workspace/ws1/d-18")
+        );
+        many.panes[0].navigate(scope, DesktopRoute::AllDocs, None);
+        assert!(
+            many.active_doc_link("ws1", "https://app.example", false)
+                .is_none()
+        );
     }
 }
