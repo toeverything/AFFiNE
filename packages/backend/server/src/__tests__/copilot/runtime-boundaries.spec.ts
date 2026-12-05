@@ -73,7 +73,10 @@ import {
 } from '../../plugins/copilot/tools/artifact';
 import { buildDocCanvasGetter } from '../../plugins/copilot/tools/doc-canvas-read';
 import { buildDocContentGetter } from '../../plugins/copilot/tools/doc-read';
-import { buildDocumentSearch } from '../../plugins/copilot/tools/doc-search';
+import {
+  buildDocumentSearch,
+  createDocSearchTool,
+} from '../../plugins/copilot/tools/doc-search';
 import type { IndexerService } from '../../plugins/indexer/service';
 
 const test = ava;
@@ -784,8 +787,18 @@ test('document tools enforce the user-selected hard scope', async t => {
     }
   );
 
+  const journalRuntime = {
+    latestJournal: async (
+      _workspaceId: string,
+      _userId: string,
+      ids?: string[]
+    ) => {
+      t.deepEqual(ids, ['pinned-1']);
+      return { docId: 'pinned-1', journalDate: '2025-03-04' };
+    },
+  };
   // model omits doc_ids: pinned scope applies
-  let search = buildDocumentSearch(retrieval, options, {
+  let search = buildDocumentSearch(retrieval, journalRuntime, options, {
     mode: 'selected',
     allowedDocIds: ['pinned-1'],
   });
@@ -794,8 +807,21 @@ test('document tools enforce the user-selected hard scope', async t => {
   t.is(result.hits[0].doc_id, 'doc-1');
   t.is(result.hits[0].source.doc_id, 'doc-1');
 
+  const journalTool = createDocSearchTool(search);
+  result = await journalTool.execute!(
+    {
+      query: "When's the last journal entry?",
+      doc_ids: ['other-1'],
+      latest_journal: true,
+    },
+    {}
+  );
+  t.is(result.hits[0].journal_date, '2025-03-04');
+  t.is(result.hits[0].source.doc_id, 'pinned-1');
+  t.is(searchCalls.length, 0);
+
   // model-provided ids cannot replace the complete user-selected scope
-  search = buildDocumentSearch(retrieval, options, {
+  search = buildDocumentSearch(retrieval, journalRuntime, options, {
     mode: 'selected',
     allowedDocIds: ['pinned-1'],
   });
@@ -804,7 +830,7 @@ test('document tools enforce the user-selected hard scope', async t => {
   t.is(result.hits[0].doc_id, 'doc-1');
 
   // an empty array keeps the pinned scope
-  search = buildDocumentSearch(retrieval, options, {
+  search = buildDocumentSearch(retrieval, journalRuntime, options, {
     mode: 'selected',
     allowedDocIds: ['pinned-1'],
   });
@@ -812,7 +838,7 @@ test('document tools enforce the user-selected hard scope', async t => {
   t.deepEqual(searchCalls.pop(), ['pinned-1']);
 
   // an explicitly selected empty category remains an empty hard scope
-  search = buildDocumentSearch(retrieval, options, {
+  search = buildDocumentSearch(retrieval, journalRuntime, options, {
     mode: 'selected',
     allowedDocIds: [],
   });
@@ -823,15 +849,20 @@ test('document tools enforce the user-selected hard scope', async t => {
   t.deepEqual(result.hits, []);
 
   // no pinned scope: omission searches the whole workspace
-  search = buildDocumentSearch(retrieval, options);
+  search = buildDocumentSearch(retrieval, journalRuntime, options);
   await search('query', undefined, 10);
   t.is(searchCalls.pop(), undefined);
 
   // missing identity is a non-retryable tool error
-  const unauthenticated: any = await buildDocumentSearch(retrieval, undefined, {
-    mode: 'selected',
-    allowedDocIds: ['pinned-1'],
-  })('query', undefined, 10);
+  const unauthenticated: any = await buildDocumentSearch(
+    retrieval,
+    journalRuntime,
+    undefined,
+    {
+      mode: 'selected',
+      allowedDocIds: ['pinned-1'],
+    }
+  )('query', undefined, 10);
   t.is(unauthenticated.code, 'INVALID_CONTEXT');
   t.is(searchCalls.length, 0);
 

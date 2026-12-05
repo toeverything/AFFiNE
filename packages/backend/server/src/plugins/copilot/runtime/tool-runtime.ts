@@ -2,6 +2,7 @@
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 
 import { Config } from '../../../base';
+import { BackendRuntimeProvider } from '../../../core/backend-runtime';
 import { DocReader, DocWriter } from '../../../core/doc';
 import { PermissionAccess } from '../../../core/permission';
 import { Models } from '../../../models';
@@ -51,6 +52,7 @@ export type ProviderSpecificToolResolver = (
 export class ToolRuntime {
   constructor(
     private readonly config: Config,
+    private readonly runtime: BackendRuntimeProvider,
     private readonly ac: PermissionAccess,
     private readonly docReader: DocReader,
     private readonly docWriter: DocWriter,
@@ -161,7 +163,12 @@ export class ToolRuntime {
         }
         case 'docSearch': {
           tools.doc_search = createDocSearchTool(
-            buildDocumentSearch(this.retrieval, options, documentScope)
+            buildDocumentSearch(
+              this.retrieval,
+              this.runtime,
+              options,
+              documentScope
+            )
           );
           break;
         }
