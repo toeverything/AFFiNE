@@ -28,7 +28,7 @@ impl SpaceSyncEngine {
         for id in wire_doc_ids {
             let retry = if self.desired_doc_ids.contains(id) && !self.joined_doc_ids.contains(id) {
                 self.subscription_retries.entry(id.clone()).or_default()
-            } else if let Some(delete) = self.delete_for_wire_mut(id)
+            } else if let Some(delete) = self.active_delete_for_wire_mut(id)
                 && delete.desired
             {
                 delete
@@ -75,7 +75,7 @@ impl SpaceSyncEngine {
         for id in local_doc_ids {
             let wire_id = self.id_converter.legacy_storage_key(id);
             self.left_doc_ids.remove(&wire_id);
-            if let Some(delete) = self.delete_for_wire_mut(&wire_id) {
+            if let Some(delete) = self.active_delete_for_wire_mut(&wire_id) {
                 delete.desired = true;
             } else {
                 self.desired_doc_ids.insert(wire_id);
@@ -192,7 +192,7 @@ impl SpaceSyncEngine {
             self.desired_doc_ids.remove(&wire_id);
             self.subscription_retries.remove(&wire_id);
             self.left_doc_ids.insert(wire_id.clone());
-            let shelved_joined = if let Some(delete) = self.delete_for_wire_mut(&wire_id) {
+            let shelved_joined = if let Some(delete) = self.active_delete_for_wire_mut(&wire_id) {
                 delete.desired = false;
                 delete.subscription_retry = None;
                 std::mem::take(&mut delete.joined)

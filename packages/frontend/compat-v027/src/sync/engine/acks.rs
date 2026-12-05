@@ -53,7 +53,7 @@ impl SpaceSyncEngine {
                         });
                         let _ = self.join_desired_docs(now_ms);
                         if !self.waiting_for_id_converter {
-                            self.replay_offline_queue(now_ms);
+                            self.replay_pending_writes(now_ms);
                         }
                     }
                     Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
@@ -87,7 +87,7 @@ impl SpaceSyncEngine {
                             if self.left_doc_ids.contains(&wire_id) {
                                 self.joined_doc_ids.insert(wire_id.clone());
                                 left.push(wire_id);
-                            } else if let Some(delete) = self.delete_for_wire_mut(&wire_id) {
+                            } else if let Some(delete) = self.active_delete_for_wire_mut(&wire_id) {
                                 delete.joined = true;
                             } else {
                                 local_ids.push(self.id_converter.local_storage_key(&wire_id));

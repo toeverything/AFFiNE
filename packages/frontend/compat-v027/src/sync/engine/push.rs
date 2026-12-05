@@ -39,7 +39,8 @@ impl SpaceSyncEngine {
 
     /// Build a serializable snapshot of all unsynced writes (unacknowledged in-flight pushes and
     /// waiting-for-join deferred pushes in send order, followed by `offline_queue`), preserving
-    /// each write's `account_id`.
+    /// each write's `account_id`. Unconfirmed deletions go in `pending_deletes` together with the
+    /// writes that they hold.
     ///
     /// Document-level `rejected_updates` are intentionally excluded so permission-denied writes
     /// are not replayed across restarts; hosts inspect or drain them via [`Self::rejected_updates`]
@@ -59,16 +60,17 @@ impl SpaceSyncEngine {
             }
         }
         queue.extend(self.offline_queue.iter().cloned());
-        for delete in self.shelved_deletes.values() {
-            queue.extend(delete.updates.iter().cloned());
-        }
         SyncEngineSnapshot {
             offline_queue: queue,
+            pending_deletes: self.pending_deletes(),
         }
     }
 
     /// Restore a previously persisted snapshot before connecting.
     pub fn restore_snapshot(&mut self, snapshot: SyncEngineSnapshot) {
+        for pending in snapshot.pending_deletes {
+            self.restore_pending_delete(pending);
+        }
         self.restore_offline_queue(snapshot.offline_queue);
     }
 
@@ -79,15 +81,24 @@ impl SpaceSyncEngine {
         }
     }
 
-    /// Explicitly discard queued offline writes belonging to `account_id`.
+    /// Explicitly discard queued offline writes and unsent deletions belonging to `account_id`.
     pub fn discard_offline_writes_for_account(&mut self, account_id: Option<&str>) -> usize {
-        self.discard_queued_pushes(|entry| entry.account_id.as_deref() == account_id)
+        let discarded =
+            self.discard_queued_pushes(|entry| entry.account_id.as_deref() == account_id);
+        self.drop_unsent_deletes(|(account, _)| account.as_deref() == account_id);
+        discarded
     }
 
-    /// Discard queued writes for a document.
+    /// Discard the queued writes and the unsent deletion of the active account for a document.
+    /// Writes and deletions of other accounts stay.
     pub fn discard_offline_writes_for_doc(&mut self, doc_id: &str) -> usize {
         let wire_id = self.id_converter.legacy_storage_key(doc_id);
-        self.discard_queued_pushes(|entry| entry.doc_id == doc_id || entry.doc_id == wire_id)
+        let account_id = self.config.account_id.clone();
+        let discarded = self.discard_queued_pushes(|entry| {
+            entry.account_id == account_id && (entry.doc_id == doc_id || entry.doc_id == wire_id)
+        });
+        self.drop_unsent_deletes(|key| key.0 == account_id && key.1 == doc_id);
+        discarded
     }
 
     fn discard_queued_pushes(&mut self, matches: impl Fn(&OfflinePendingUpdate) -> bool) -> usize {
@@ -137,8 +148,8 @@ impl SpaceSyncEngine {
 
     fn queue_push(&mut self, entry: OfflinePendingUpdate) {
         let wire_id = self.id_converter.legacy_storage_key(&entry.doc_id);
-        if let Some(delete) = self.delete_for_wire_mut(&wire_id) {
-            delete.updates.push(entry);
+        if let Some(delete) = self.delete_for_wire_mut(&entry.account_id, &wire_id) {
+            delete.stash(entry);
         } else {
             self.offline_queue.push_back(entry);
         }
@@ -151,8 +162,8 @@ impl SpaceSyncEngine {
         now_ms: i64,
     ) -> StoreResult<()> {
         let wire_doc_id = self.id_converter.legacy_storage_key(&entry.doc_id);
-        if let Some(delete) = self.delete_for_wire_mut(&wire_doc_id) {
-            delete.updates.push(entry);
+        if let Some(delete) = self.delete_for_wire_mut(&entry.account_id, &wire_doc_id) {
+            delete.stash(entry);
             return Ok(());
         }
         if self
@@ -233,7 +244,8 @@ impl SpaceSyncEngine {
     }
 
     /// Requeue all unacknowledged `PushDocUpdate` requests (and optional currently-failing entry)
-    /// back to the front of `offline_queue` in their original ACK-ID order.
+    /// back to the front of `offline_queue` in their original ACK-ID order. A write for a document
+    /// with an unconfirmed deletion stays held by that deletion.
     pub(super) fn requeue_in_flight_pushes(
         &mut self,
         extra_failed: Option<(u64, OfflinePendingUpdate)>,
@@ -254,11 +266,26 @@ impl SpaceSyncEngine {
                 _ => {}
             }
         }
-        self.restore_deletes_after_disconnect();
+        self.reset_deletes_after_disconnect();
         requeue.sort_by_key(|(ack_id, _)| *ack_id);
-        for (_, entry) in requeue.into_iter().rev() {
-            self.offline_queue.push_front(entry);
+        let mut queue = VecDeque::with_capacity(requeue.len() + self.offline_queue.len());
+        for (_, entry) in requeue {
+            let wire_id = self.id_converter.legacy_storage_key(&entry.doc_id);
+            if let Some(delete) = self.delete_for_wire_mut(&entry.account_id, &wire_id) {
+                delete.stash(entry);
+            } else {
+                queue.push_back(entry);
+            }
         }
+        queue.append(&mut self.offline_queue);
+        self.offline_queue = queue;
+    }
+
+    /// Send unconfirmed deletions first, so that no held write of a deleted document reaches the
+    /// server before the deletion. Then replay the other queued writes.
+    pub(super) fn replay_pending_writes(&mut self, now_ms: i64) {
+        self.replay_shelved_deletes(now_ms);
+        self.replay_offline_queue(now_ms);
     }
 
     /// Replay only queued writes belonging to the active `account_id`, keeping other accounts'

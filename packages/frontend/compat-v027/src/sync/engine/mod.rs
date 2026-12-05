@@ -131,6 +131,24 @@ pub struct OfflinePendingUpdate {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SyncEngineSnapshot {
     pub offline_queue: Vec<OfflinePendingUpdate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_deletes: Vec<PendingDelete>,
+}
+
+/// Persisted document deletion that the server has not confirmed yet.
+///
+/// The engine sends the deletion again on the next join and holds `updates` until the server
+/// confirms or rejects the deletion.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PendingDelete {
+    pub doc_id: String,
+    pub protocol: DeleteProtocol,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub desired: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<OfflinePendingUpdate>,
 }
 
 /// Connection and join lifecycle state of [`SpaceSyncEngine`].
@@ -242,9 +260,13 @@ pub(super) enum DeferredAfterJoin {
     },
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum DeleteProtocol {
+/// Socket event that carries a document deletion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeleteProtocol {
+    /// `space:delete-doc`.
     V1,
+    /// `space:doc-lifecycle` with the `delete` lifecycle.
     V2,
 }
 
@@ -294,7 +316,7 @@ pub struct SpaceSyncEngine {
     pub(super) desired_doc_ids: BTreeSet<String>,
     pub(super) left_doc_ids: BTreeSet<String>,
     subscription_retries: BTreeMap<String, subscriptions::SubscriptionRetry>,
-    shelved_deletes: BTreeMap<String, deletes::ShelvedDelete>,
+    shelved_deletes: BTreeMap<deletes::DeleteKey, deletes::ShelvedDelete>,
     pub(super) offline_queue: VecDeque<OfflinePendingUpdate>,
     pub(super) rejected_updates: Vec<OfflinePendingUpdate>,
     pub(super) in_flight: BTreeMap<u64, PendingAck>,
@@ -368,7 +390,7 @@ impl SpaceSyncEngine {
         self.id_converter = converter;
         self.waiting_for_id_converter = false;
         if self.state == SpaceSyncState::Ready {
-            self.replay_offline_queue(now_ms);
+            self.replay_pending_writes(now_ms);
         }
     }
 
@@ -597,7 +619,7 @@ impl SpaceSyncEngine {
                 .next_offline_retry_at_ms
                 .is_some_and(|retry_at| now_ms >= retry_at)
         {
-            self.replay_offline_queue(now_ms);
+            self.replay_pending_writes(now_ms);
         }
 
         let timed_out_ids: Vec<u64> = self
@@ -652,6 +674,11 @@ mod tests {
     use super::*;
 
     fn connect_and_join_ws(engine: &mut SpaceSyncEngine) {
+        join_ws_frames(engine);
+    }
+
+    /// Join over WebSocket and return the text frames sent after the join reply.
+    fn join_ws_frames(engine: &mut SpaceSyncEngine) -> Vec<String> {
         engine.connect(1_000);
         let _ = engine.drain_outbound();
         let open =
@@ -671,7 +698,266 @@ mod tests {
             )
             .unwrap();
         let _ = engine.drain_events();
-        let _ = engine.drain_outbound();
+        ws_texts(engine.drain_outbound())
+    }
+
+    #[test]
+    fn snapshot_restores_unconfirmed_delete_and_sends_it_before_other_writes() {
+        let mut config = SpaceSyncConfig::workspace("ws", true);
+        config.account_id = Some("acct-A".into());
+        let mut engine = SpaceSyncEngine::new(config.clone(), IdConverter::new("ws"));
+        connect_and_join_ws(&mut engine);
+        for (seq, doc_id) in [(1, "removed"), (2, "kept")] {
+            engine
+                .push_doc_update_with_seq(
+                    doc_id,
+                    vec![0, seq as u8],
+                    PushDocIntent::Update,
+                    Some(seq),
+                    1_350,
+                )
+                .unwrap();
+        }
+        engine.delete_doc("removed", 1_400).unwrap();
+        engine.disconnect(1_500);
+
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.offline_queue.len(), 1);
+        assert_eq!(snapshot.offline_queue[0].doc_id, "kept");
+        assert_eq!(snapshot.pending_deletes.len(), 1);
+        let pending = &snapshot.pending_deletes[0];
+        assert_eq!(pending.doc_id, "removed");
+        assert_eq!(pending.protocol, DeleteProtocol::V1);
+        assert_eq!(pending.account_id.as_deref(), Some("acct-A"));
+        assert_eq!(pending.updates.len(), 1);
+        let restored: SyncEngineSnapshot =
+            serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        assert_eq!(restored, snapshot);
+        let previous_format: SyncEngineSnapshot =
+            serde_json::from_str(r#"{"offline_queue":[]}"#).unwrap();
+        assert!(previous_format.pending_deletes.is_empty());
+
+        let mut recovered = SpaceSyncEngine::new(config, IdConverter::new("ws"));
+        recovered.restore_snapshot(restored);
+        recovered
+            .push_doc_update_with_seq("removed", vec![0, 1], PushDocIntent::Update, Some(1), 1_600)
+            .unwrap();
+        assert_eq!(recovered.pending_pushes(), 2);
+        let sent = join_ws_frames(&mut recovered);
+        let delete = sent
+            .iter()
+            .position(|text| {
+                text.contains(SPACE_DELETE_DOC) && text.contains(r#""docId":"removed""#)
+            })
+            .unwrap();
+        let push = sent
+            .iter()
+            .position(|text| text.contains(SPACE_PUSH_DOC_UPDATE))
+            .unwrap();
+        assert!(delete < push);
+        assert!(sent[push].contains(r#""docId":"kept""#));
+        assert_eq!(
+            sent.iter()
+                .filter(|text| text.contains(SPACE_PUSH_DOC_UPDATE))
+                .count(),
+            1
+        );
+    }
+
+    fn ack_id(frame: &str) -> u64 {
+        frame[2..].split('[').next().unwrap().parse().unwrap()
+    }
+
+    /// Finish the handshake of the WebSocket connection that `connect` or `resume_with_account`
+    /// opened, and return the text frames sent after the join reply.
+    fn finish_ws_join(engine: &mut SpaceSyncEngine, now_ms: i64) -> Vec<String> {
+        let open = r#"0{"sid":"e","upgrades":[],"pingInterval":25000,"pingTimeout":20000}"#;
+        engine.on_ws_text(open, now_ms).unwrap();
+        engine.on_ws_text(r#"40{"sid":"s"}"#, now_ms).unwrap();
+        let join = ws_texts(engine.drain_outbound())
+            .into_iter()
+            .find(|text| text.contains(SPACE_JOIN_BATCH))
+            .unwrap();
+        let reply = format!(
+            r#"43{}[{{"data":{{"clientId":"c","success":true,"protocolVersion":1}}}}]"#,
+            ack_id(&join)
+        );
+        engine.on_ws_text(&reply, now_ms).unwrap();
+        let _ = engine.drain_events();
+        ws_texts(engine.drain_outbound())
+    }
+
+    #[test]
+    fn unconfirmed_delete_of_one_account_never_holds_writes_of_another_account() {
+        let account = |name: &str| Some(name.to_owned());
+        let pushes = |frames: &[String]| {
+            frames
+                .iter()
+                .filter(|text| {
+                    text.contains(SPACE_PUSH_DOC_UPDATE) && text.contains(r#""docId":"doc-1""#)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let deletes = |frames: &[String]| {
+            frames
+                .iter()
+                .filter(|text| text.contains(SPACE_DELETE_DOC))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for (from_snapshot, write_online) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut config = SpaceSyncConfig::workspace("ws", false);
+            config.account_id = account("acct-A");
+            let mut engine = SpaceSyncEngine::new(config.clone(), IdConverter::new("ws"));
+            engine.connect(1_000);
+            finish_ws_join(&mut engine, 1_100);
+            engine.delete_doc("doc-1", 1_200).unwrap();
+            engine.disconnect(1_300);
+            if from_snapshot {
+                let snapshot = engine.snapshot();
+                config.account_id = account("acct-B");
+                engine = SpaceSyncEngine::new(config.clone(), IdConverter::new("ws"));
+                engine.restore_snapshot(snapshot);
+            }
+
+            engine.resume_with_account(account("acct-B"), 2_000);
+            if write_online {
+                assert!(deletes(&finish_ws_join(&mut engine, 2_100)).is_empty());
+            }
+            engine
+                .push_doc_update("doc-1", vec![0, 2], PushDocIntent::Update, 2_200)
+                .unwrap();
+            let sent = ws_texts(engine.drain_outbound());
+            assert_eq!(pushes(&sent).len(), usize::from(write_online));
+            assert_eq!(engine.pending_pushes(), 1);
+
+            engine.resume_with_account(account("acct-A"), 3_000);
+            let sent = finish_ws_join(&mut engine, 3_100);
+            assert!(pushes(&sent).is_empty());
+            let resent = deletes(&sent);
+            assert_eq!(resent.len(), 1);
+            assert!(resent[0].contains(r#""docId":"doc-1""#));
+            let reply = format!(r#"43{}[{{"data":{{"success":true}}}}]"#, ack_id(&resent[0]));
+            engine.on_ws_text(&reply, 3_200).unwrap();
+            assert_eq!(
+                engine.drain_events(),
+                [SpaceSyncEvent::DocDeleted {
+                    doc_id: "doc-1".into()
+                }]
+            );
+            assert_eq!(engine.pending_pushes(), 1);
+            assert!(engine.snapshot().pending_deletes.is_empty());
+
+            engine.resume_with_account(account("acct-B"), 4_000);
+            let sent = finish_ws_join(&mut engine, 4_100);
+            assert!(deletes(&sent).is_empty());
+            let pushed = pushes(&sent);
+            assert_eq!(pushed.len(), 1, "{sent:?}");
+            assert!(pushed[0].contains(r#""update":"AAI=""#));
+        }
+    }
+
+    #[test]
+    fn discarding_a_document_for_one_account_keeps_writes_and_deletes_of_another_account() {
+        let account = |name: &str| Some(name.to_owned());
+        let naming = |frames: &[String], op: &str| {
+            frames
+                .iter()
+                .filter(|text| text.contains(op) && text.contains(r#""docId":"doc-1""#))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for held_by_delete in [false, true] {
+            let mut config = SpaceSyncConfig::workspace("ws", false);
+            config.account_id = account("acct-B");
+            let mut engine = SpaceSyncEngine::new(config, IdConverter::new("ws"));
+            engine.connect(1_000);
+            finish_ws_join(&mut engine, 1_100);
+            if held_by_delete {
+                engine
+                    .push_doc_update("doc-1", vec![0, 2], PushDocIntent::Update, 1_200)
+                    .unwrap();
+                engine.delete_doc("doc-1", 1_200).unwrap();
+                engine.disconnect(1_300);
+            } else {
+                engine.disconnect(1_200);
+                engine
+                    .push_doc_update("doc-1", vec![0, 2], PushDocIntent::Update, 1_300)
+                    .unwrap();
+            }
+
+            engine.resume_with_account(account("acct-A"), 2_000);
+            engine
+                .push_doc_update("doc-1", vec![0, 3], PushDocIntent::Update, 2_000)
+                .unwrap();
+            assert_eq!(engine.discard_offline_writes_for_doc("doc-1"), 1);
+            assert_eq!(engine.pending_pushes(), 1);
+            let sent = finish_ws_join(&mut engine, 2_100);
+            assert!(naming(&sent, SPACE_PUSH_DOC_UPDATE).is_empty());
+            assert!(naming(&sent, SPACE_DELETE_DOC).is_empty());
+
+            engine.resume_with_account(account("acct-B"), 3_000);
+            let mut sent = finish_ws_join(&mut engine, 3_100);
+            if held_by_delete {
+                assert!(naming(&sent, SPACE_PUSH_DOC_UPDATE).is_empty());
+                let resent = naming(&sent, SPACE_DELETE_DOC);
+                assert_eq!(resent.len(), 1);
+                let reply = format!(
+                    r#"43{}[{{"data":{{"success":false}}}}]"#,
+                    ack_id(&resent[0])
+                );
+                engine.on_ws_text(&reply, 3_200).unwrap();
+                sent = ws_texts(engine.drain_outbound());
+            }
+            let pushed = naming(&sent, SPACE_PUSH_DOC_UPDATE);
+            assert_eq!(pushed.len(), 1, "{sent:?}");
+            assert!(pushed[0].contains(r#""update":"AAI=""#));
+        }
+    }
+
+    #[test]
+    fn deletes_of_another_account_never_change_active_subscriptions() {
+        let account = |name: &str| Some(name.to_owned());
+        let mut config = SpaceSyncConfig::workspace("ws", false);
+        config.account_id = account("acct-B");
+        let mut engine = SpaceSyncEngine::new(config.clone(), IdConverter::new("ws"));
+        engine.connect(1_000);
+        finish_ws_join(&mut engine, 1_100);
+        engine.join_docs(&["doc-1"], 1_200).unwrap();
+        engine.delete_doc("doc-1", 1_200).unwrap();
+        engine.disconnect(1_300);
+        assert!(engine.snapshot().pending_deletes[0].desired);
+
+        engine.resume_with_account(account("acct-A"), 2_000);
+        finish_ws_join(&mut engine, 2_100);
+        engine.discard_offline_writes_for_account(Some("acct-B"));
+        assert!(engine.snapshot().pending_deletes.is_empty());
+        assert!(!engine.desired_doc_ids.contains("doc-1"));
+        assert!(
+            !ws_texts(engine.drain_outbound())
+                .iter()
+                .any(|text| text.contains(SPACE_JOIN_BATCH))
+        );
+
+        let mut engine = SpaceSyncEngine::new(config, IdConverter::new("ws"));
+        engine.connect(1_000);
+        finish_ws_join(&mut engine, 1_100);
+        engine.join_docs(&["doc-1"], 1_200).unwrap();
+        engine.restore_snapshot(SyncEngineSnapshot {
+            offline_queue: Vec::new(),
+            pending_deletes: vec![PendingDelete {
+                doc_id: "doc-1".into(),
+                protocol: DeleteProtocol::V1,
+                account_id: account("acct-A"),
+                desired: false,
+                updates: Vec::new(),
+            }],
+        });
+        assert!(engine.desired_doc_ids.contains("doc-1"));
+        assert!(!engine.snapshot().pending_deletes[0].desired);
     }
 
     #[test]

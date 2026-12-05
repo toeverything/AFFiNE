@@ -423,7 +423,7 @@ fn requests(peer: &mut LegacyDocumentPeer, op: &str) -> Vec<(u64, Value)> {
 }
 
 #[test]
-fn failed_or_interrupted_delete_restores_edits_in_sequence_and_rejoins() {
+fn rejected_delete_restores_edits_in_sequence_and_rejoins_on_same_or_next_connection() {
     let cases = [
         Some((
             json!({"error":{"status":500,"name":"INTERNAL","message":"Retry"}}),
@@ -472,21 +472,22 @@ fn failed_or_interrupted_delete_restores_edits_in_sequence_and_rejoins() {
             peer.push(push(1), 7).unwrap();
             let first = requests(&mut peer, "space:push-doc-update");
             assert_eq!(first.len(), 1);
+            let delete_op = if version == 1 {
+                "space:delete-doc"
+            } else {
+                "space:doc-lifecycle"
+            };
             peer.delete(doc.clone(), 10).unwrap();
-            let delete = requests(
-                &mut peer,
-                if version == 1 {
-                    "space:delete-doc"
-                } else {
-                    "space:doc-lifecycle"
-                },
-            );
+            let delete = requests(&mut peer, delete_op);
             assert_eq!(delete.len(), 1);
             peer.push(push(2), 11).unwrap();
             peer.subscribe(std::slice::from_ref(&doc), 12).unwrap();
             assert!(frames(&mut peer).is_empty());
             assert_eq!(peer.pending_pushes(), 2);
-            assert_eq!(peer.engine().snapshot().offline_queue.len(), 2);
+            let snapshot = peer.engine().snapshot();
+            assert!(snapshot.offline_queue.is_empty());
+            assert_eq!(snapshot.pending_deletes.len(), 1);
+            assert_eq!(snapshot.pending_deletes[0].updates.len(), 2);
             assert!(!peer.engine().joined_wire_doc_ids().contains("a"));
             ack(
                 &mut peer,
@@ -509,7 +510,22 @@ fn failed_or_interrupted_delete_restores_edits_in_sequence_and_rejoins() {
                 peer.on_connection_input(epoch, PeerInput::TransportLost("disconnect"), 20)
                     .unwrap();
                 peer.on_input(PeerInput::Tick, 1020).unwrap();
-                (join(&mut peer, version, 1021).0, 1021)
+                let next_epoch = join(&mut peer, version, 1021).0;
+                let resent = requests(&mut peer, delete_op);
+                assert_eq!(resent.len(), 1);
+                raw_ack(
+                    &mut peer,
+                    next_epoch,
+                    resent[0].0,
+                    json!({"error":{"status":500,"name":"INTERNAL","message":"Retry"}}),
+                    1021,
+                );
+                assert!(matches!(
+                    peer.drain_events().as_slice(),
+                    [PeerSyncEvent::RequestFailed { operation: PeerOperation::Delete, address: Some(address), .. }]
+                    if address == &doc
+                ));
+                (next_epoch, 1021)
             };
             let mut pushed = Vec::new();
             let mut joined = false;
@@ -746,7 +762,14 @@ fn v1_delete_requires_explicit_success_and_preserves_state_on_invalid_ack() {
                 }] if address == &doc
             ));
             assert_eq!(peer.pending_pushes(), 1);
-            assert_eq!(peer.engine().snapshot().offline_queue.len(), 1);
+            let snapshot = peer.engine().snapshot();
+            if success == Some(false) {
+                assert_eq!(snapshot.offline_queue.len(), 1);
+                assert!(snapshot.pending_deletes.is_empty());
+            } else {
+                assert!(snapshot.offline_queue.is_empty());
+                assert_eq!(snapshot.pending_deletes[0].updates.len(), 1);
+            }
             assert!(!peer.engine().joined_wire_doc_ids().contains("page-1"));
 
             let epoch = if success == Some(false) {
@@ -757,7 +780,24 @@ fn v1_delete_requires_explicit_success_and_preserves_state_on_invalid_ack() {
                     peer.on_connection_input(epoch, PeerInput::TransportLost("disconnect"), 14)
                         .unwrap();
                     peer.on_input(PeerInput::Tick, 1014).unwrap();
-                    join(&mut peer, 1, 1015).0
+                    let epoch = join(&mut peer, 1, 1015).0;
+                    let resent = requests(&mut peer, "space:delete-doc");
+                    assert_eq!(resent.len(), 1);
+                    ack(
+                        &mut peer,
+                        epoch,
+                        resent[0].0,
+                        json!({"success":false}),
+                        1015,
+                    );
+                    assert!(matches!(
+                        peer.drain_events().as_slice(),
+                        [PeerSyncEvent::RequestFailed {
+                            operation: PeerOperation::Delete,
+                            ..
+                        }]
+                    ));
+                    epoch
                 } else {
                     peer.delete(doc.clone(), 14).unwrap();
                     let retry = requests(&mut peer, "space:delete-doc")[0].0;
@@ -909,5 +949,110 @@ fn late_delete_rejection_replays_writes_only_when_other_attempts_are_resolved() 
         assert!(matches!(peer.drain_events().as_slice(),
             [PeerSyncEvent::Committed { receipt, .. }] if receipt.address == doc && receipt.seq == LocalSeq(1)
         ));
+    }
+}
+
+#[test]
+fn unconfirmed_delete_survives_reconnect_and_is_sent_before_other_edits() {
+    let rejected = json!({"data":{"success":false}});
+    let cases = [
+        (false, None),
+        (true, Some(json!({"data":{"success":true}}))),
+        (
+            true,
+            Some(json!({"error":{
+                "status":404,"code":"DOC_NOT_FOUND","name":"DOC_NOT_FOUND","message":"Missing"
+            }})),
+        ),
+        (true, Some(rejected.clone())),
+    ];
+    for (lose_reply, resent_result) in cases {
+        let mut peer = LegacyDocumentPeer::new(
+            scope(),
+            SpaceKind::Workspace("ws".into()),
+            IdConverter::new("ws"),
+        );
+        peer.on_input(PeerInput::Connect(ConnectionAuth::Browser), 0)
+            .unwrap();
+        let (epoch, _) = join(&mut peer, 1, 1);
+        let removed = page(WorkspaceResource::Page("removed".into()));
+        let kept = page(WorkspaceResource::Page("kept".into()));
+        for (seq, doc) in [(1, &removed), (2, &kept)] {
+            peer.push(
+                PushUpdate {
+                    address: doc.clone(),
+                    seq: LocalSeq(seq),
+                    update_v1: vec![0, seq as u8],
+                    intent: PushIntent::Update,
+                },
+                5,
+            )
+            .unwrap();
+        }
+        assert_eq!(requests(&mut peer, "space:push-doc-update").len(), 2);
+        peer.delete(removed.clone(), 10).unwrap();
+        let delete = requests(&mut peer, "space:delete-doc");
+        assert_eq!(delete.len(), 1);
+        if !lose_reply {
+            ack(&mut peer, epoch, delete[0].0, json!({"success":true}), 11);
+            assert_eq!(
+                peer.drain_events(),
+                [PeerSyncEvent::Deleted {
+                    addresses: vec![removed.clone()]
+                }]
+            );
+        }
+        peer.on_connection_input(epoch, PeerInput::TransportLost("disconnect"), 20)
+            .unwrap();
+        peer.drain_events();
+        peer.on_input(PeerInput::Tick, 1020).unwrap();
+        let epoch = join(&mut peer, 1, 1021).0;
+        let sent: Vec<_> = frames(&mut peer)
+            .iter()
+            .filter(|frame| frame.starts_with("42") && !frame.starts_with("42["))
+            .map(|frame| request(frame))
+            .collect();
+        let operations: Vec<_> = sent
+            .iter()
+            .map(|(_, body)| {
+                (
+                    body[0].as_str().unwrap().to_owned(),
+                    body[1]["docId"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let pushed = ("space:push-doc-update".to_owned(), "kept".to_owned());
+        let resent = ("space:delete-doc".to_owned(), "removed".to_owned());
+        if lose_reply {
+            assert_eq!(operations, [resent, pushed]);
+        } else {
+            assert_eq!(operations, [pushed]);
+        }
+        let Some(result) = resent_result else {
+            continue;
+        };
+        raw_ack(&mut peer, epoch, sent[0].0, result.clone(), 1022);
+        let pushes = requests(&mut peer, "space:push-doc-update");
+        if result == rejected {
+            assert!(matches!(
+                peer.drain_events().as_slice(),
+                [PeerSyncEvent::RequestFailed { operation: PeerOperation::Delete, address: Some(address), .. }]
+                if address == &removed
+            ));
+            assert_eq!(pushes.len(), 1);
+            assert_eq!(pushes[0].1[1]["docId"], "removed");
+            assert_eq!(pushes[0].1[1]["update"], "AAE=");
+            assert_eq!(peer.pending_pushes(), 2);
+        } else {
+            assert_eq!(
+                peer.drain_events(),
+                [PeerSyncEvent::Deleted {
+                    addresses: vec![removed.clone()]
+                }]
+            );
+            assert!(pushes.is_empty());
+            assert_eq!(peer.pending_pushes(), 1);
+            assert!(peer.engine().snapshot().pending_deletes.is_empty());
+        }
     }
 }

@@ -4,8 +4,9 @@ pub mod protocol;
 pub mod socket_io;
 
 pub use engine::{
-    OfflinePendingUpdate, ReconnectPolicy, SocketAuthMode, SpaceSyncConfig, SpaceSyncEngine,
-    SpaceSyncEvent, SpaceSyncOutbound, SpaceSyncState, SyncEngineSnapshot,
+    DeleteProtocol, OfflinePendingUpdate, PendingDelete, ReconnectPolicy, SocketAuthMode,
+    SpaceSyncConfig, SpaceSyncEngine, SpaceSyncEvent, SpaceSyncOutbound, SpaceSyncState,
+    SyncEngineSnapshot,
 };
 pub use engine_io::{
     DEFAULT_CONNECTING_TIMEOUT_MS, ENGINE_IO_RS, EngineIoClient, EngineIoConfig, EngineIoHandshake,

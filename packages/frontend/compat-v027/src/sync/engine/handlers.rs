@@ -63,7 +63,7 @@ impl SpaceSyncEngine {
         now_ms: i64,
     ) -> StoreResult<u64> {
         let wire_doc_id = self.id_converter.legacy_storage_key(&doc_id);
-        if self.delete_for_wire_mut(&wire_doc_id).is_some() {
+        if self.active_delete_for_wire_mut(&wire_doc_id).is_some() {
             return Err(crate::error::StoreError::InvalidProtocol(
                 "Document deletion is pending".into(),
             ));

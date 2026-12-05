@@ -1191,6 +1191,59 @@ async fn offline_permanent_delete_replays_until_acked_and_clears_tombstone_on_fl
 }
 
 #[tokio::test]
+async fn unacknowledged_permanent_delete_is_sent_again_without_page_edits_after_reconnect() {
+    let dir = temp_dir("delete-reconnect");
+    let store = open_store(&dir, "ws-proto").await;
+    let mut session = open_session(&store, 761, 1_000).await;
+    let mut host = MemoryHostBridge::new(HostKind::Native, "inst-delete-reconnect");
+    assert!(join_room(&mut session, &mut host, 1_100));
+    let (doc, pending) = session
+        .create_document("Local page", EditorDocMode::Page, None, 1_400)
+        .unwrap();
+    store
+        .persist_pending_updates(&pending, None, 1_400)
+        .await
+        .unwrap();
+    let id = doc.id.as_str().to_string();
+    session.on_tick(&mut host, WS_URL, 1_500).unwrap();
+    assert!(count_naming(&sent_frames(&host), "space:push-doc-update", &id) > 0);
+
+    assert!(session.delete_document_permanently(&id, 1_600).unwrap());
+    session.on_tick(&mut host, WS_URL, 1_700).unwrap();
+    assert_eq!(
+        count_naming(&sent_frames(&host), "space:delete-doc", &id),
+        1
+    );
+    session
+        .on_ws_error(&mut host, WS_URL, "transport gone", 1_800)
+        .unwrap();
+
+    let before = sent_frames(&host).len();
+    assert!(join_room(&mut session, &mut host, 3_000));
+    session.on_tick(&mut host, WS_URL, 3_300).unwrap();
+    let messages: Vec<(String, String)> = sent_frames(&host)[before..]
+        .iter()
+        .filter(|frame| frame.contains(&format!("\"docId\":\"{id}\"")))
+        .map(|frame| {
+            let body: serde_json::Value =
+                serde_json::from_str(&frame[frame.find('[').unwrap()..]).unwrap();
+            (body[0].as_str().unwrap().to_owned(), frame.clone())
+        })
+        .collect();
+    assert!(
+        messages.iter().any(|(op, _)| op == "space:delete-doc"),
+        "{messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|(op, _)| op == "space:push-doc-update"),
+        "{messages:?}"
+    );
+
+    store.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn fresh_empty_workspace_does_not_push_empty_root_on_join() {
     let dir = temp_dir("stage-empty-root");
     let store = open_store(&dir, "ws-empty").await;
