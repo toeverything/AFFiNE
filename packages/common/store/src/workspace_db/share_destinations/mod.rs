@@ -6,8 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use y_octo::{Any, DocSession, SessionReadValue, SessionValue, TypePath, TypeTarget};
 
+mod collection_members;
 mod records;
 
+use self::collection_members::collection_with_added_member;
 use self::records::{
     CollectionChange, ListEdit, ListInit, collection_record, edit_list, merge_collection,
     prepare_list_init, tag_record,
@@ -58,6 +60,10 @@ pub enum NavigationEdit {
     },
     /// Replace the name, `allowList` and `rules.filters` of the collection with the same ID.
     UpdateCollection(WorkspaceCollection),
+    AddDocToCollection {
+        collection_id: String,
+        doc_id: String,
+    },
     DeleteCollection(String),
 }
 
@@ -212,6 +218,12 @@ impl WorkspaceRootDoc {
         now_ms: i64,
     ) -> StoreResult<Option<Vec<u8>>> {
         let (name, path, id) = match edit {
+            NavigationEdit::AddDocToCollection {
+                collection_id,
+                doc_id,
+            } => {
+                return self.add_doc_to_collection_allow_list(collection_id, doc_id);
+            }
             NavigationEdit::CreateTag(tag) => ("meta", TAGS, &tag.id),
             NavigationEdit::RenameTag { id, .. } | NavigationEdit::DeleteTag(id) => {
                 ("meta", TAGS, id)
@@ -233,6 +245,7 @@ impl WorkspaceRootDoc {
             .unwrap_or_default();
         let matches = matching_items(&self.root, &items, id);
         let operation = match edit {
+            NavigationEdit::AddDocToCollection { .. } => return Ok(None),
             NavigationEdit::CreateTag(tag) => ListEdit::Insert(tag_record(tag, now_ms)),
             NavigationEdit::RenameTag { name, .. } => ListEdit::RenameTag(name, now_ms),
             NavigationEdit::CreateCollection(collection) => {
@@ -360,24 +373,15 @@ impl WorkspaceRootDoc {
             .flatten()
             .unwrap_or_default();
         let matches = clean_col.map_or_else(Vec::new, |id| matching_items(&self.root, &items, id));
-        let mut col_mutation = None;
-        if let Some(col_id) = clean_col {
-            if let Some(mut record) =
-                merge_collection(&self.root, matches.iter().map(|(_, item)| *item))
-            {
-                let missing_page = !record.allow_list.iter().any(|id| id == page_id);
-                if missing_page {
-                    record.allow_list.push(page_id.to_string());
-                }
-                if missing_page || matches.len() > 1 {
-                    col_mutation = Some(ListEdit::Replace(record.into_value(&self.root, None)?));
-                }
-            } else if require_destinations_exist {
-                return Err(StoreError::InvalidProtocol(format!(
-                    "destination-not-found: missing collection {col_id:?}"
-                )));
-            }
+        if let Some(col_id) = clean_col
+            && matches.is_empty()
+            && require_destinations_exist
+        {
+            return Err(StoreError::InvalidProtocol(format!(
+                "destination-not-found: missing collection {col_id:?}"
+            )));
         }
+        let col_mutation = collection_with_added_member(&self.root, &matches, page_id)?;
 
         let Some(page_target) = self
             .find_page_map_target(page_id)?
@@ -426,7 +430,14 @@ impl WorkspaceRootDoc {
                 }
             }
             if let Some(mutation) = col_mutation {
-                edit_list(root, "setting", COLLECTIONS, list, &matches, mutation)?;
+                edit_list(
+                    root,
+                    "setting",
+                    COLLECTIONS,
+                    list,
+                    &matches,
+                    ListEdit::Replace(mutation),
+                )?;
             }
             Ok(())
         })

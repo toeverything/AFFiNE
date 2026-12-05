@@ -1,4 +1,8 @@
 mod cache;
+mod collection_create;
+mod collection_create_copy;
+#[cfg(test)]
+mod collection_create_tests;
 mod collection_editor;
 mod confirm;
 mod controls;
@@ -116,6 +120,7 @@ impl RenderOnce for DocsExplorer {
             .read(app)
             .clone();
         let prompt = TrashPrompt::keyed(location.key("desktop.explorer.trash_prompt"), window, app);
+        let collection_create = collection_create::CollectionCreate::keyed(&location, window, app);
         let controls = Controls {
             shell: self.shell.clone(),
             location,
@@ -128,6 +133,7 @@ impl RenderOnce for DocsExplorer {
             pinned_add_focus,
             pinned_menu_focus,
             prompt,
+            collection_create,
         };
         let palette = self.palette;
         let on_route = controls.location.route.clone();
@@ -535,7 +541,13 @@ impl RenderOnce for DocsExplorer {
         let mut content = div().flex().flex_col().pb(px(20.0)).w_full();
         if overview {
             let store = &self.shell.read(app).state.store;
-            content = render_overview(destination, store, &controls, (palette, theme), content);
+            content = render_overview(
+                destination,
+                store,
+                &controls,
+                (palette, theme, writable),
+                content,
+            );
         } else if cached
             .as_ref()
             .is_some_and(|cached| cached.order_ids.is_empty())
@@ -543,7 +555,7 @@ impl RenderOnce for DocsExplorer {
             content = content
                 .child(empty("No documents", palette))
                 .children(collection_actions(
-                    &on_route, &controls, palette, writable, true,
+                    &on_route, &controls, palette, writable, true, app,
                 ));
         }
 
@@ -617,6 +629,12 @@ impl RenderOnce for DocsExplorer {
         ) {
             root = root.child(prompt);
         }
-        root.into_any_element()
+        root.children(collection_create::render(
+            &controls,
+            (palette, theme, writable),
+            window,
+            app,
+        ))
+        .into_any_element()
     }
 }

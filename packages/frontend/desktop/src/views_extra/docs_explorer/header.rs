@@ -1,10 +1,9 @@
 //! The `New doc` button of All Docs and the `Tags / <tag>` breadcrumb of a tag page.
 
 use affine_client::i18n::find_language;
-use affine_store::directory::DocMode;
 use ui::{
-    App, AppContext as _, ClickEvent, Div, InteractiveElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, AppContext as _, Div, InteractiveElement, ParentElement, StatefulInteractiveElement,
+    Styled, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::{ThemeMode, icons::ARROW_DOWN_SMALL};
 
@@ -37,12 +36,18 @@ pub(super) fn new_doc_button(
                     .hover(move |style| style.bg(palette.hover_overlay))
             })
     };
+    let label_text = if matches!(controls.location.route, DesktopRoute::Collection(_)) {
+        super::collection_create_copy::copy(&controls.shell.read(app).state.display_language)
+            .new_page
+    } else {
+        "New doc"
+    };
     let label = segment("desktop.explorer.new_doc")
         .px(px(8.0))
         .text_size(px(12.0))
         .font_weight(ui::FontWeight::MEDIUM)
-        .snapshot_text("New doc")
-        .child("New doc")
+        .snapshot_text(label_text)
+        .child(label_text)
         .when(writable, |label| label.on_click(controls.new_doc(None)));
     let arrow = segment("desktop.explorer.new_doc.menu")
         .w(px(24.0))
@@ -270,13 +275,21 @@ pub(super) fn collection_header(
                         ),
                 ),
         )
-        .children(collection_actions(
-            &controls.location.route,
-            controls,
-            palette,
-            writable,
-            false,
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .children(collection_actions(
+                    &controls.location.route,
+                    controls,
+                    palette,
+                    writable,
+                    false,
+                    app,
+                ))
+                .child(new_doc_button(controls, palette, writable, app)),
+        )
 }
 
 /// `Edit` on the header of a collection (`CollectionListHeader`), or `Add docs` and
@@ -288,6 +301,7 @@ pub(super) fn collection_actions(
     palette: DesktopPalette,
     writable: bool,
     empty: bool,
+    app: &App,
 ) -> Option<Div> {
     let DesktopRoute::Collection(id) = route else {
         return None;
@@ -322,33 +336,11 @@ pub(super) fn collection_actions(
             Some(true),
         ))
     } else {
-        row.child(action("desktop.explorer.collection.edit", "Edit", None))
+        row.child(action(
+            "desktop.explorer.collection.edit",
+            super::collection_create_copy::copy(&controls.shell.read(app).state.display_language)
+                .edit,
+            None,
+        ))
     })
-}
-
-impl Controls {
-    pub(super) fn new_doc(
-        &self,
-        mode: Option<DocMode>,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        let this = self.clone();
-        move |_, _, app| {
-            app.stop_propagation();
-            this.state.update(app, |state, cx| {
-                state.popup = None;
-                cx.notify();
-            });
-            this.shell.update(app, |shell, cx| {
-                let Some(index) = this.location.pane_index(shell) else {
-                    return;
-                };
-                shell.sync_editors(cx);
-                shell.state.split.focus_pane(index);
-                let mode = mode
-                    .unwrap_or_else(|| crate::settings_modal::new_doc_default_mode(&shell.state));
-                shell.state.create_new_doc(mode);
-                cx.notify();
-            });
-        }
-    }
 }

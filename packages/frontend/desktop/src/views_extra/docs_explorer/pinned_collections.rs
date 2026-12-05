@@ -192,6 +192,13 @@ pub(super) fn render_pinned_collections(
     // Edit active pinned collection rules
     if let Some(active_col_id) = active_id.filter(|_| writable) {
         let shell = controls.shell.clone();
+        row = row.child(super::collection_create::add_doc_button(
+            "desktop.explorer.pinned.add_doc",
+            ui::snap_id!("desktop.explorer.pinned.add_doc"),
+            controls,
+            &active_col_id,
+            palette,
+        ));
         row = row.child(
             div()
                 .id("desktop.explorer.pinned.edit")

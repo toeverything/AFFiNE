@@ -670,8 +670,8 @@ fn render_explorer_display_and_pinned_light_and_dark_frames() {
 }
 
 #[derive(Default)]
-struct ExplorerTestLocalStore {
-    docs: std::cell::RefCell<crate::StoredWorkspaces>,
+pub(super) struct ExplorerTestLocalStore {
+    pub(super) docs: std::cell::RefCell<crate::StoredWorkspaces>,
     explorer_prefs: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
     explorer_reads: std::cell::Cell<usize>,
 }
@@ -1361,7 +1361,7 @@ mod explorer_interactions {
     }
 
     #[test]
-    fn collection_breadcrumb_returns_to_the_overview() {
+    fn collection_header_places_actions_after_the_breadcrumb_and_returns_to_the_overview() {
         for (theme, label) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
             let shell = ExplorerShell::open(
                 1280,
@@ -1378,8 +1378,9 @@ mod explorer_interactions {
             let breadcrumb = "desktop.explorer.breadcrumb.collections";
             let edit = "desktop.explorer.collection.edit";
             assert!(shell.bounds(breadcrumb).x < shell.bounds(edit).x);
-            assert!(!shell.contains("desktop.explorer.new_doc"));
-            assert!(!shell.contains("desktop.explorer.new_doc.menu"));
+            let new_doc = shell.bounds("desktop.explorer.new_doc");
+            let modes = shell.bounds("desktop.explorer.new_doc.menu");
+            assert!(shell.bounds(edit).x < new_doc.x && new_doc.x < modes.x);
             save_pinned_frame(
                 &shell,
                 &format!("after-collection-breadcrumb-{label}.png"),

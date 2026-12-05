@@ -5,9 +5,12 @@ use std::{
     sync::{Arc, TryLockError, Weak},
 };
 
-use affine_client::domain::{
-    CivilDate, CollectionRule, CompiledFilter, DocFacts, FilterParams, FilterRule, FilterScope,
-    LocalCalendar, filters_match, property_table_revisions, read_property_columns,
+use affine_client::{
+    ClientError, ClientResult,
+    domain::{
+        CivilDate, CollectionRule, CompiledFilter, DocFacts, FilterParams, FilterRule, FilterScope,
+        LocalCalendar, filters_match, property_table_revisions, read_property_columns,
+    },
 };
 use affine_store::{
     StoreResult,
@@ -269,6 +272,74 @@ impl DesktopDocStore {
     /// Replace the name, documents, and filters of a collection.
     pub(crate) fn update_collection(&mut self, collection: WorkspaceCollection) -> bool {
         self.edit_navigation(NavigationEdit::UpdateCollection(collection))
+    }
+
+    /// Add a document to a collection. Return `Ok(false)` if the collection no longer exists.
+    pub(crate) fn add_doc_to_collection(
+        &mut self,
+        collection_id: &str,
+        doc_id: &str,
+    ) -> ClientResult<bool> {
+        if self.is_readonly_sqlite() {
+            return Err(ClientError::Store("The workspace is read-only.".into()));
+        }
+        let edit = NavigationEdit::AddDocToCollection {
+            collection_id: collection_id.to_owned(),
+            doc_id: doc_id.to_owned(),
+        };
+        let included = |root: &WorkspaceRootDoc| match root.collection_allow_list(collection_id)? {
+            Some(ids) if ids.iter().any(|id| id == doc_id) => Ok(true),
+            Some(_) => Err(ClientError::Store(
+                "The collection did not accept the document.".into(),
+            )),
+            None => Ok(false),
+        };
+        let now = self.writer_now();
+        let accepted = match self.with_session(now, |session| {
+            if session.edit_workspace_navigation(&edit, now)? {
+                return Ok(true);
+            }
+            let directory = session.directory().lock_directory();
+            included(directory.db().root())
+        }) {
+            Some(result) => result?,
+            None => {
+                let db = self.directory.db_mut();
+                if db.root().has_navigation_collections() {
+                    db.edit_navigation(&edit, now)?.is_some() || included(db.root())?
+                } else {
+                    self.collections.iter().any(|slot| slot.id == collection_id)
+                }
+            }
+        };
+        if accepted {
+            self.touch_collection_member(collection_id, doc_id);
+        }
+        Ok(accepted)
+    }
+
+    fn touch_collection_member(&mut self, collection_id: &str, doc_id: &str) {
+        let Some(collection) = self
+            .collections
+            .iter_mut()
+            .find(|slot| slot.id == collection_id)
+        else {
+            return;
+        };
+        if let Some(members) = collection.rules.iter_mut().find_map(|rule| match rule {
+            CollectionRule::IncludeDocIds(members) => Some(members),
+            _ => None,
+        }) {
+            if members.iter().any(|id| id == doc_id) {
+                return;
+            }
+            members.push(doc_id.to_owned());
+        } else {
+            collection
+                .rules
+                .push(CollectionRule::IncludeDocIds(vec![doc_id.to_owned()]));
+        }
+        self.touch_meta();
     }
 
     pub(crate) fn tag_label(&self, id: &str) -> String {

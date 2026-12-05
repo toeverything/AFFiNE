@@ -134,6 +134,7 @@ pub(super) struct Controls {
     pub(super) pinned_add_focus: FocusHandle,
     pub(super) pinned_menu_focus: FocusHandle,
     pub(super) prompt: Entity<TrashPrompt>,
+    pub(super) collection_create: Entity<super::collection_create::CollectionCreate>,
 }
 
 impl Controls {
@@ -627,7 +628,7 @@ pub(super) fn render_overview(
     destination: Destination,
     store: &DesktopDocStore,
     controls: &Controls,
-    (palette, theme): (DesktopPalette, ThemeMode),
+    (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
     mut content: Div,
 ) -> Div {
     let rows = match destination {
@@ -691,6 +692,18 @@ pub(super) fn render_overview(
                 )
                 .into_any_element(),
         };
+        let add = match &route {
+            DesktopRoute::Collection(id) if writable => {
+                Some(super::collection_create::add_doc_button(
+                    ("desktop.explorer.collection.add_doc", index),
+                    ui::snap_id!("desktop.explorer.collection.add_doc.{id}"),
+                    controls,
+                    id,
+                    palette,
+                ))
+            }
+            _ => None,
+        };
         content = content.child(
             div()
                 .id(("desktop.explorer.group", index))
@@ -713,6 +726,7 @@ pub(super) fn render_overview(
                         .text_color(palette.text_muted)
                         .child(count.to_string()),
                 )
+                .children(add)
                 .on_click(controls.navigate(route, None)),
         );
     }

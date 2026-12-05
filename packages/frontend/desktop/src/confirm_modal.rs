@@ -1,4 +1,4 @@
-//! The Web `ConfirmModal` that every desktop delete confirmation renders: the card, the close
+//! The Web `ConfirmModal` that desktop confirmations render: the card, the close
 //! button, the scrolling body, the `Cancel` and confirm buttons, and their keys.
 
 use std::{cell::Cell, rc::Rc};
@@ -186,6 +186,23 @@ fn click(action: &ConfirmAction) -> impl Fn(&ui::ClickEvent, &mut Window, &mut A
 impl ConfirmModal<'_> {
     /// Renders the card. `window` marks the focused button in snapshots when it is given.
     pub(crate) fn render(self, window: Option<&Window>) -> Stateful<Div> {
+        self.render_with_fill(None, window)
+    }
+
+    /// Renders the card with the primary button fill.
+    pub(crate) fn render_primary(
+        self,
+        cancel_label: &'static str,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
+        self.render_with_fill(Some(cancel_label), window)
+    }
+
+    fn render_with_fill(
+        self,
+        primary_cancel: Option<&'static str>,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
         let Self {
             ids,
             palette,
@@ -194,8 +211,9 @@ impl ConfirmModal<'_> {
             ..
         } = self;
         let focused = |handle: &FocusHandle| window.is_some_and(|window| handle.is_focused(window));
-        let (cancel_label, close_label) =
+        let (fallback_cancel, close_label) =
             crate::settings_modal::i18n::confirmation_labels(self.language);
+        let cancel_label = primary_cancel.unwrap_or(fallback_cancel);
         let tokens = theme_tokens_for(self.theme);
         let token = |name, fallback| theme_color(tokens, name, fallback);
         let panel_bg = token(
@@ -210,7 +228,11 @@ impl ConfirmModal<'_> {
             "--affine-v2-button-secondary",
             Rgba::new(255, 255, 255, 255),
         );
-        let error = token("--affine-v2-button-error", Rgba::new(237, 63, 63, 255));
+        let confirm_fill = if primary_cancel.is_some() {
+            token("--affine-v2-button-primary", Rgba::new(30, 150, 235, 255))
+        } else {
+            token("--affine-v2-button-error", Rgba::new(237, 63, 63, 255))
+        };
         let primary_border = token(
             "--affine-v2-layer-insideBorder-primaryBorder",
             Rgba::new(30, 150, 235, 255),
@@ -255,6 +277,7 @@ impl ConfirmModal<'_> {
             );
         let heading = div()
             .snapshot(ids.title, Some(ids.dialog))
+            .snapshot_text(self.title.clone())
             .flex_shrink(0.0)
             .mr(px(24.0))
             .mb(px(12.0))
@@ -306,13 +329,13 @@ impl ConfirmModal<'_> {
         // The confirm button keeps its focus handle in a read-only workspace, so the keys stay
         // inside a confirmation whose workspace turns read-only while it is open.
         let confirm = footer_button(ids.confirm, self.confirm_label, &focus.confirm)
-            .bg(error)
+            .bg(confirm_fill)
             .text_color(ui::white());
         let confirm = if writable {
             confirm
                 .tab_index(0)
                 .cursor_pointer()
-                .hover(move |style| style.bg(error.blend(palette.hover_overlay)))
+                .hover(move |style| style.bg(confirm_fill.blend(palette.hover_overlay)))
                 .focus(ring)
                 .on_click(click(&self.confirm))
         } else {
