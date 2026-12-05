@@ -1,7 +1,8 @@
 import { installPlaygroundPreviewBridge } from '../preview-workers.js';
+import { prepareWebAuth } from '../src/auth-host.js';
 import { desktopFontUrls, flushDesktopOnHide, startDesktop } from './start.js';
 
-try {
+async function bootDesktop() {
   const manifest = JSON.parse(
     document.getElementById('affine-desktop-manifest')?.textContent || '{}'
   );
@@ -33,10 +34,14 @@ try {
     window.__playgroundPreview
   );
   flushDesktopOnHide(wasm, store, window);
-} catch (error) {
-  console.error(error);
-  const notice = document.createElement('p');
-  notice.setAttribute('role', 'alert');
-  notice.textContent = `AFFiNE Desktop could not start: ${error.message}`;
-  document.body.append(notice);
+}
+
+if (prepareWebAuth(window, '/desktop/')) {
+  await bootDesktop().catch(error => {
+    console.error(error);
+    const notice = document.createElement('p');
+    notice.setAttribute('role', 'alert');
+    notice.textContent = `AFFiNE Desktop could not start: ${error.message}`;
+    document.body.append(notice);
+  });
 }

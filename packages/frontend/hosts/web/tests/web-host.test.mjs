@@ -50,14 +50,6 @@ import {
   SELECTION_MENU_FONT,
 } from '../src/selection-overlay.js';
 import {
-  bootSignInPage,
-  classifyAuthRoute,
-  isAllowedRedirectTarget,
-  maybeLoadTurnstile,
-  submitSignInForm,
-  TURNSTILE_SCRIPT_URL,
-} from '../src/sign-in.js';
-import {
   buildWorkerBootstrapSource,
   createWorkerLoader,
 } from '../src/worker-loader.js';
@@ -99,7 +91,7 @@ void test('static gate: zero package.json, wasm-safe CSP, and DOM whitelist', ()
 
   const importRe = /^\s*import\s+[^'"]*from\s+['"]([^'"]+)['"]/gm;
   const createElRe = /createElement\(\s*['"]([^'"]+)['"]\s*\)/g;
-  const allowedTags = new Set(['canvas', 'iframe', 'script', 'div', 'button']);
+  const allowedTags = new Set(['canvas', 'iframe', 'div', 'button']);
 
   for (const file of srcFiles) {
     const text = readFileSync(file, 'utf8');
@@ -113,16 +105,10 @@ void test('static gate: zero package.json, wasm-safe CSP, and DOM whitelist', ()
     for (const match of text.matchAll(createElRe)) {
       const tag = match[1].toLowerCase();
       assert.ok(allowedTags.has(tag), `${file}: unexpected created tag ${tag}`);
-      if (tag === 'script') {
-        assert.ok(
-          file.endsWith('/sign-in.js'),
-          `script creation is only allowed in sign-in.js, found in ${file}`
-        );
-      }
       if (tag === 'button') {
         assert.ok(
-          file.endsWith('/sign-in.js') || file.endsWith('/host.js'),
-          `button creation is only allowed in sign-in.js or host.js, found in ${file}`
+          file.endsWith('/host.js'),
+          `button creation is only allowed in host.js, found in ${file}`
         );
       }
       if (tag === 'div') {
@@ -171,16 +157,13 @@ void test('static gate: zero package.json, wasm-safe CSP, and DOM whitelist', ()
     'https://app.affine.pro/src/host.js'
   );
 
-  const signInHtml = readFileSync(join(WEB_ROOT, 'sign-in.html'), 'utf8');
-  assert.ok(signInHtml.includes('autocomplete="username"'));
-  assert.ok(signInHtml.includes('autocomplete="current-password"'));
-  assert.ok(signInHtml.includes('autocomplete="one-time-code"'));
-  assert.ok(
-    signInHtml.includes('<script type="module" src="/src/sign-in.js"></script>')
+  const callbackHtml = readFileSync(
+    join(WEB_ROOT, 'auth-callback.html'),
+    'utf8'
   );
-  assert.ok(
-    !signInHtml.includes('<script src="https://challenges.cloudflare.com')
-  );
+  assert.ok(callbackHtml.includes('src="/src/auth-trampoline.js"'));
+  assert.ok(callbackHtml.includes('<body></body>'));
+  assert.ok(!callbackHtml.includes('challenges.cloudflare.com'));
   assert.ok(existsSync(join(WEB_ROOT, 'AGENTS.md')));
   assert.equal(
     readFileSync(join(WEB_ROOT, 'CLAUDE.md'), 'utf8').trim(),
@@ -422,142 +405,6 @@ void test('offscreen GPU probe, OAuth fallback loop guard, and strict embed CSP'
   );
   assert.equal(appended.length, 1);
   assert.equal(attrs.get('sandbox'), 'allow-scripts');
-});
-
-void test('sign-in real /api/auth/captcha contract and JSON submit with captcha headers', async () => {
-  const routes = [
-    ['/sign-in', 'sign-in'],
-    ['/magic-link', 'magic-link'],
-    ['/oauth/callback', 'oauth'],
-    ['/redirect-proxy', 'redirect-proxy'],
-    ['/open-app/doc/123', 'open-app'],
-  ];
-  for (const [pathname, expected] of routes) {
-    assert.equal(classifyAuthRoute(pathname), expected);
-  }
-
-  const injected = [];
-  const fakeDoc = {
-    head: { append: node => injected.push(node) },
-    querySelectorAll: () => injected,
-    createElement: tag => ({ tag, src: '', async: false, defer: false }),
-  };
-  const container = { dataset: {} };
-
-  // No challenge (empty siteKey / 404).
-  const skipped = await maybeLoadTurnstile({
-    fetchImpl: async () => ({
-      ok: true,
-      json: async () => ({}),
-    }),
-    documentRef: fakeDoc,
-    container,
-  });
-  assert.equal(skipped.loaded, false);
-  assert.equal(injected.length, 0);
-
-  // Real backend contract: { provider: 'turnstile', siteKey, action }.
-  let capturedToken = null;
-  const fakeWin = {
-    turnstile: {
-      render(_el, opts) {
-        assert.equal(opts.sitekey, '0x4AAAAAA-real');
-        assert.equal(opts.action, 'auth-sign-in');
-        opts.callback('turnstile-token-xyz');
-      },
-    },
-  };
-  const loaded = await maybeLoadTurnstile({
-    fetchImpl: async () => ({
-      ok: true,
-      json: async () => ({
-        provider: 'turnstile',
-        siteKey: '0x4AAAAAA-real',
-        action: 'auth-sign-in',
-      }),
-    }),
-    documentRef: fakeDoc,
-    windowRef: fakeWin,
-    container,
-    onToken: tok => {
-      capturedToken = tok;
-    },
-  });
-  assert.deepEqual(loaded, {
-    loaded: true,
-    provider: 'turnstile',
-    siteKey: '0x4AAAAAA-real',
-    action: 'auth-sign-in',
-  });
-  assert.equal(capturedToken, 'turnstile-token-xyz');
-  assert.equal(injected.length, 1);
-  assert.equal(injected[0].src, TURNSTILE_SCRIPT_URL);
-
-  // JSON submit with captcha headers.
-  const requests = [];
-  const res = await submitSignInForm({
-    fetchImpl: async (url, init) => {
-      requests.push({ url, init });
-      return { ok: true, status: 200 };
-    },
-    email: 'user@example.com',
-    password: 'secret',
-    captchaProvider: 'turnstile',
-    captchaToken: capturedToken,
-  });
-  assert.deepEqual(res, { ok: true, status: 200, method: 'password' });
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].init.headers['content-type'], 'application/json');
-  assert.equal(requests[0].init.headers['x-affine-client-kind'], 'web');
-  assert.equal(requests[0].init.headers['x-captcha-provider'], 'turnstile');
-  assert.equal(
-    requests[0].init.headers['x-captcha-token'],
-    'turnstile-token-xyz'
-  );
-
-  // Full bootSignInPage submit interception without challenge.
-  const formListeners = new Map();
-  const signInPosts = [];
-  const pageDoc = {
-    head: { append() {} },
-    querySelectorAll: () => [],
-    createElement: tag => ({ tag }),
-    getElementById(id) {
-      if (id === 'sign-in-form') {
-        return {
-          getAttribute: () => '/api/auth/sign-in',
-          addEventListener: (ev, fn) => formListeners.set(ev, fn),
-        };
-      }
-      if (id === 'email') return { value: 'a@b.com' };
-      if (id === 'password') return { value: 'pw' };
-      if (id === 'auth-status') return { textContent: '' };
-      return null;
-    },
-  };
-  await bootSignInPage({
-    win: {
-      location: { pathname: '/sign-in' },
-      fetch: async () => ({ ok: false }),
-    },
-    doc: pageDoc,
-    fetchImpl: async (url, init) => {
-      if (url === '/api/auth/captcha') {
-        return { ok: false, status: 404, json: async () => ({}) };
-      }
-      signInPosts.push({ url, init });
-      return { ok: true, status: 200 };
-    },
-  });
-  let prevented = false;
-  await formListeners.get('submit')({
-    preventDefault() {
-      prevented = true;
-    },
-  });
-  assert.equal(prevented, true);
-  assert.equal(signInPosts.length, 1);
-  assert.equal(signInPosts[0].init.headers['x-captcha-token'], undefined);
 });
 
 void test('worker loader spawns 4 independent workers via blob bootstrap anchored to site root', async () => {
@@ -993,83 +840,6 @@ void test('default-app-entry falls back to legacy or fatal when navigator.gpu ad
   );
   assert.equal(caseB.assigned.length, 0);
   assert.equal(caseB.bootEl.dataset.state, 'fatal');
-});
-
-void test('sign-in cold-start Turnstile renders on async script load event and submits token', async () => {
-  const scriptListeners = new Map();
-  const injected = [];
-  const formListeners = new Map();
-  const posts = [];
-  const fakeWin = {
-    location: { pathname: '/sign-in' },
-    fetch: async () => ({ ok: false }),
-  };
-  const fakeDoc = {
-    head: { append: node => injected.push(node) },
-    querySelectorAll: () => injected,
-    createElement: tag => ({
-      tag,
-      src: '',
-      async: false,
-      defer: false,
-      addEventListener: (ev, fn) => scriptListeners.set(ev, fn),
-    }),
-    getElementById(id) {
-      if (id === 'turnstile-container') return { dataset: {} };
-      if (id === 'sign-in-form') {
-        return {
-          getAttribute: () => '/api/auth/sign-in',
-          addEventListener: (ev, fn) => formListeners.set(ev, fn),
-        };
-      }
-      if (id === 'email') return { value: 'cold@affine.pro' };
-      if (id === 'password') return { value: 'pw' };
-      if (id === 'auth-status') return { textContent: '' };
-      return null;
-    },
-  };
-
-  const page = await bootSignInPage({
-    win: fakeWin,
-    doc: fakeDoc,
-    fetchImpl: async (url, init) => {
-      if (url === '/api/auth/captcha') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            provider: 'turnstile',
-            siteKey: '0x4AAAAAA-cold',
-            action: 'sign-in',
-          }),
-        };
-      }
-      posts.push({ url, init });
-      return { ok: true, status: 200 };
-    },
-  });
-
-  // Before script finishes loading, token is still null and load listener is attached.
-  assert.equal(page.getCaptchaToken(), null);
-  assert.ok(scriptListeners.has('load'));
-
-  // Simulate Cloudflare script finishing load and defining window.turnstile.
-  fakeWin.turnstile = {
-    render(_el, opts) {
-      assert.equal(opts.sitekey, '0x4AAAAAA-cold');
-      opts.callback('async-turnstile-token');
-    },
-  };
-  scriptListeners.get('load')();
-  assert.equal(page.getCaptchaToken(), 'async-turnstile-token');
-
-  await formListeners.get('submit')({ preventDefault() {} });
-  assert.equal(posts.length, 1);
-  assert.equal(
-    posts[0].init.headers['x-captcha-token'],
-    'async-turnstile-token'
-  );
-  assert.equal(posts[0].init.headers['x-captcha-provider'], 'turnstile');
 });
 
 void test('gpu recovery controller restores WebGL2 context and trips IDB-flushed fallback on timeout, threshold, or WebGPU failure', async () => {
@@ -3575,297 +3345,6 @@ void test('double WebGPU crash circuit breaker rebuilds on crash 1 and flushes b
   assert.equal(flushPendingBeforeRedirect, flushBeforeNavigation);
 });
 
-void test('sign-in safety, single-flight lock, Turnstile error recovery, step focus, session probe, and password toggle', async () => {
-  // Synchronous submit preventDefault BEFORE slow/throwing captcha + safe storage getter.
-  const makeEl = (id, extra = {}) => {
-    const listeners = new Map();
-    const attrs = new Map();
-    const children = [];
-    return {
-      id,
-      value: '',
-      type: 'text',
-      hidden: false,
-      disabled: false,
-      textContent: '',
-      dataset: {},
-      focused: 0,
-      children,
-      focus() {
-        this.focused += 1;
-      },
-      append(node) {
-        children.push(node);
-      },
-      remove() {
-        this.removed = true;
-      },
-      getAttribute: k => attrs.get(k) ?? null,
-      setAttribute: (k, v) => attrs.set(k, v),
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type).push(fn);
-      },
-      dispatch(type, ev = {}) {
-        for (const fn of listeners.get(type) || []) {
-          fn(ev);
-        }
-      },
-      ...extra,
-    };
-  };
-
-  // /oauth/callback?error=access_denied hides form, sets tone=error, reveals return link.
-  const oauthEls = new Map([
-    ['auth-status', makeEl('auth-status')],
-    ['sign-in-form', makeEl('sign-in-form')],
-    ['return-to-sign-in', makeEl('return-to-sign-in', { hidden: true })],
-  ]);
-  const blockedStorageWin = {
-    location: {
-      href: 'https://app.affine.pro/oauth/callback?error=access_denied&error_description=User+cancelled+login',
-      pathname: '/oauth/callback',
-      search: '?error=access_denied&error_description=User+cancelled+login',
-      origin: 'https://app.affine.pro',
-      replace() {},
-    },
-    get sessionStorage() {
-      throw new DOMException('Denied', 'SecurityError');
-    },
-    get localStorage() {
-      throw new DOMException('Denied', 'SecurityError');
-    },
-    fetch: async () => ({ ok: false, status: 404 }),
-  };
-  const oauthErrRes = await bootSignInPage({
-    win: blockedStorageWin,
-    doc: { getElementById: id => oauthEls.get(id) ?? null },
-  });
-  assert.equal(oauthErrRes?.ok, false);
-  assert.equal(oauthErrRes?.error, 'access_denied');
-  assert.equal(oauthEls.get('sign-in-form').hidden, true);
-  assert.equal(oauthEls.get('return-to-sign-in').hidden, false);
-  assert.equal(oauthEls.get('auth-status').dataset.tone, 'error');
-  assert.equal(oauthEls.get('auth-status').textContent, 'User cancelled login');
-
-  // Sign-in form synchronous submit guard, single-flight OTP lock, Turnstile error retry, and session probe:
-  let releaseCaptcha;
-  const captchaPending = new Promise(r => {
-    releaseCaptcha = r;
-  });
-  let releaseOtpSubmit;
-  const otpPending = new Promise(r => {
-    releaseOtpSubmit = r;
-  });
-  let otpPostCount = 0;
-  let preflightCount = 0;
-  const docListeners = new Map();
-  const createdButtons = [];
-  const signInEls = new Map([
-    ['auth-card', makeEl('auth-card')],
-    ['auth-status', makeEl('auth-status')],
-    ['sign-in-form', makeEl('sign-in-form')],
-    ['step-email', makeEl('step-email')],
-    ['step-password', makeEl('step-password', { hidden: true })],
-    ['step-otp', makeEl('step-otp', { hidden: true })],
-    ['email', makeEl('email', { value: 'alice@example.com' })],
-    ['password', makeEl('password', { type: 'password' })],
-    ['otp', makeEl('otp')],
-    ['submit-button', makeEl('submit-button')],
-    ['password-submit-button', makeEl('password-submit-button')],
-    ['otp-submit-button', makeEl('otp-submit-button')],
-    ['toggle-password-btn', makeEl('toggle-password-btn')],
-    ['turnstile-container', makeEl('turnstile-container')],
-    ['session-continue', makeEl('session-continue', { hidden: true })],
-    ['continue-session-btn', makeEl('continue-session-btn')],
-  ]);
-  const signInDoc = {
-    head: { append() {} },
-    querySelectorAll: () => [],
-    createElement: tag => {
-      const el = makeEl(`created-${tag}-${createdButtons.length}`);
-      createdButtons.push(el);
-      return el;
-    },
-    getElementById: id =>
-      signInEls.get(id) ?? createdButtons.find(b => b.id === id) ?? null,
-    addEventListener: (type, fn) => docListeners.set(type, fn),
-    removeEventListener: type => docListeners.delete(type),
-  };
-
-  const bootPromise = bootSignInPage({
-    win: {
-      location: {
-        href: 'https://app.affine.pro/sign-in',
-        pathname: '/sign-in',
-        search: '',
-        origin: 'https://app.affine.pro',
-        replace() {},
-      },
-      fetch: async () => ({ ok: false, status: 404 }),
-    },
-    doc: signInDoc,
-    fetchImpl: async url => {
-      if (url === '/api/auth/captcha') {
-        await captchaPending;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ provider: 'turnstile', siteKey: '0xTest' }),
-        };
-      }
-      if (url === '/api/auth/session') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ user: { email: 'signed@example.com' } }),
-        };
-      }
-      if (url === '/api/auth/preflight') {
-        preflightCount += 1;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            methods: {
-              password: { available: true },
-              magicLink: { available: true },
-            },
-          }),
-        };
-      }
-      if (url === '/api/auth/sign-in') {
-        return {
-          ok: false,
-          status: 400,
-          json: async () => ({ name: 'WRONG_SIGN_IN_CREDENTIALS' }),
-        };
-      }
-      if (url === '/api/auth/magic-link') {
-        otpPostCount += 1;
-        await otpPending;
-        return { ok: true, status: 201 };
-      }
-      return { ok: false, status: 404, json: async () => ({}) };
-    },
-  });
-
-  // Submit listener MUST already be bound synchronously before captcha resolves!
-  let preventedEarly = false;
-  signInEls.get('sign-in-form').dispatch('submit', {
-    preventDefault() {
-      preventedEarly = true;
-    },
-  });
-  assert.equal(preventedEarly, true);
-  assert.equal(preflightCount, 1);
-
-  // Release captcha -> Turnstile script injected -> simulate script error.
-  releaseCaptcha();
-  const page = await bootPromise;
-  await drainMicrotasks();
-
-  // Existing session banner rendered with "Continue as signed@example.com".
-  assert.equal(signInEls.get('session-continue').hidden, false);
-  assert.equal(
-    signInEls.get('continue-session-btn').textContent,
-    'Continue as signed@example.com'
-  );
-
-  // Script error shows readable error and mounts #retry-captcha-btn.
-  const injectedScript = createdButtons.find(
-    b => b.src === TURNSTILE_SCRIPT_URL
-  );
-  assert.ok(injectedScript);
-  injectedScript.dispatch('error');
-  assert.ok(
-    signInEls
-      .get('auth-status')
-      .textContent.includes('Verification unavailable')
-  );
-  assert.ok(signInDoc.getElementById('retry-captcha-btn'));
-
-  // Password step auto-focused #password, toggle button switches Show/Hide, Escape returns to email.
-  assert.equal(page.getStep(), 'password');
-  assert.ok(signInEls.get('password').focused >= 1);
-  signInEls.get('toggle-password-btn').dispatch('click');
-  assert.equal(signInEls.get('password').type, 'text');
-  assert.equal(signInEls.get('toggle-password-btn').textContent, 'Hide');
-  docListeners.get('keydown')?.({ key: 'Escape', preventDefault() {} });
-  assert.equal(page.getStep(), 'email');
-  assert.equal(signInEls.get('password').type, 'password');
-
-  // 400 WRONG_SIGN_IN_CREDENTIALS maps to human-readable message.
-  const badPwd = await submitSignInForm({
-    fetchImpl: async () => ({
-      ok: false,
-      status: 400,
-      json: async () => ({ name: 'WRONG_SIGN_IN_CREDENTIALS' }),
-    }),
-    email: 'a@b.com',
-    password: 'wrong',
-  });
-  assert.equal(badPwd.ok, false);
-  assert.equal(badPwd.errorCode, 'WRONG_SIGN_IN_CREDENTIALS');
-
-  // Double-submit on OTP step is blocked by single-flight lock (only 1 POST).
-  const otpPageEls = new Map([
-    ['auth-card', makeEl('auth-card')],
-    ['auth-status', makeEl('auth-status')],
-    ['sign-in-form', makeEl('sign-in-form')],
-    ['email', makeEl('email', { value: 'otp@example.com' })],
-    ['otp', makeEl('otp', { value: '654321' })],
-    ['otp-submit-button', makeEl('otp-submit-button')],
-  ]);
-  const otpPage = await bootSignInPage({
-    win: {
-      location: {
-        href: 'https://app.affine.pro/sign-in',
-        pathname: '/sign-in',
-        search: '',
-        origin: 'https://app.affine.pro',
-        replace() {},
-      },
-      fetch: async () => ({ ok: false, status: 404 }),
-    },
-    doc: {
-      getElementById: id => otpPageEls.get(id) ?? null,
-      addEventListener() {},
-      removeEventListener() {},
-    },
-    fetchImpl: async url => {
-      if (url === '/api/auth/captcha') return { ok: false, status: 404 };
-      if (url === '/api/auth/preflight') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ methods: { magicLink: { available: true } } }),
-        };
-      }
-      if (url === '/api/auth/sign-in') return { ok: true, status: 200 };
-      if (url === '/api/auth/magic-link') {
-        otpPostCount += 1;
-        await otpPending;
-        return { ok: true, status: 201 };
-      }
-      return { ok: false, status: 404 };
-    },
-  });
-  // Step 1 -> transitions to otp step
-  otpPageEls.get('sign-in-form').dispatch('submit', { preventDefault() {} });
-  await drainMicrotasks();
-  otpPageEls.get('otp').value = '654321';
-  // Double-click OTP submit while first is in-flight
-  otpPageEls.get('sign-in-form').dispatch('submit', { preventDefault() {} });
-  otpPageEls.get('sign-in-form').dispatch('submit', { preventDefault() {} });
-  assert.equal(otpPageEls.get('otp-submit-button').disabled, true);
-  assert.equal(otpPostCount, 1);
-  releaseOtpSubmit();
-  await drainMicrotasks();
-  otpPage.dispose();
-  page.dispose();
-});
-
 void test('boot module fallback, flush timeout & location.replace, collapsed caret menu, NaN clock self-heal, and sandbox/redirect/CSP/a11y', async () => {
   // Dynamic import failure triggers fallback via location.replace instead of hanging on #boot.
   const replacedUrls = [];
@@ -3950,37 +3429,8 @@ void test('boot module fallback, flush timeout & location.replace, collapsed car
   assert.equal(sanitizeEmbedSandbox(null), 'allow-scripts');
   assert.equal(sanitizeEmbedSandbox(undefined), 'allow-scripts');
 
-  // isAllowedRedirectTarget blocks same-hostname http: downgrade and different port from https:.
-  assert.equal(
-    isAllowedRedirectTarget(
-      'http://app.affine.pro:8080/downgrade',
-      'https://app.affine.pro'
-    ),
-    false
-  );
-  assert.equal(
-    isAllowedRedirectTarget(
-      'http://app.affine.pro/downgrade',
-      'https://app.affine.pro'
-    ),
-    false
-  );
-  assert.equal(
-    isAllowedRedirectTarget(
-      'https://app.affine.pro/workspace/ws-1',
-      'https://app.affine.pro'
-    ),
-    true
-  );
-
-  // index.html and sign-in.html CSP include form-action 'self'.
   assert.ok(
     readFileSync(join(WEB_ROOT, 'index.html'), 'utf8').includes(
-      "form-action 'self'"
-    )
-  );
-  assert.ok(
-    readFileSync(join(WEB_ROOT, 'sign-in.html'), 'utf8').includes(
       "form-action 'self'"
     )
   );
@@ -4220,137 +3670,6 @@ void test('bootWebHost import failure preserves flush-guarded retryFallback inst
   assert.equal(flushAttempts, 3);
   assert.equal(replacedUrls.length, 1);
   assert.equal(new URL(replacedUrls[0]).searchParams.get('shell'), 'legacy');
-});
-
-void test('Turnstile-enabled sign-in allows step-otp 6-digit code submit after token reset', async () => {
-  const makeEl = (id, extra = {}) => {
-    const listeners = new Map();
-    return {
-      id,
-      value: '',
-      type: 'text',
-      hidden: false,
-      disabled: false,
-      textContent: '',
-      dataset: {},
-      children: [],
-      focus() {},
-      append(node) {
-        this.children.push(node);
-      },
-      remove() {},
-      getAttribute: () => null,
-      setAttribute() {},
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type).push(fn);
-      },
-      dispatch(type, ev = {}) {
-        const handlers = listeners.get(type) || [];
-        return Promise.all(handlers.map(fn => fn(ev)));
-      },
-      ...extra,
-    };
-  };
-
-  let resetCalls = 0;
-  let magicLinkPostCalls = 0;
-  let sendCodeCalls = 0;
-  const redirected = [];
-  const els = new Map([
-    ['auth-card', makeEl('auth-card')],
-    ['auth-status', makeEl('auth-status')],
-    ['sign-in-form', makeEl('sign-in-form')],
-    ['step-email', makeEl('step-email')],
-    ['step-password', makeEl('step-password', { hidden: true })],
-    ['step-otp', makeEl('step-otp', { hidden: true })],
-    ['email', makeEl('email', { value: 'otp-turnstile@example.com' })],
-    ['password', makeEl('password', { type: 'password' })],
-    ['otp', makeEl('otp', { value: '123456' })],
-    ['submit-button', makeEl('submit-button')],
-    ['password-submit-button', makeEl('password-submit-button')],
-    ['otp-submit-button', makeEl('otp-submit-button')],
-    ['turnstile-container', makeEl('turnstile-container')],
-  ]);
-
-  let turnstileCallback = null;
-  const page = await bootSignInPage({
-    win: {
-      location: {
-        href: 'https://app.affine.pro/sign-in',
-        pathname: '/sign-in',
-        search: '',
-        origin: 'https://app.affine.pro',
-        replace: url => redirected.push(url),
-      },
-      turnstile: {
-        render: (_container, opts) => {
-          turnstileCallback = opts.callback;
-          return 'widget-1';
-        },
-        reset: () => {
-          resetCalls += 1;
-        },
-      },
-      fetch: async () => ({ ok: false, status: 404 }),
-    },
-    doc: {
-      head: { append() {} },
-      querySelectorAll: () => [],
-      createElement: tag => makeEl(`el-${tag}`),
-      getElementById: id => els.get(id) ?? null,
-      addEventListener() {},
-      removeEventListener() {},
-    },
-    fetchImpl: async url => {
-      if (url === '/api/auth/captcha') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ provider: 'turnstile', siteKey: '0xSiteKey' }),
-        };
-      }
-      if (url === '/api/auth/session') {
-        return { ok: true, status: 200, json: async () => ({}) };
-      }
-      if (url === '/api/auth/preflight') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            methods: {
-              password: { available: false },
-              magicLink: { available: true },
-            },
-          }),
-        };
-      }
-      if (url === '/api/auth/sign-in') {
-        sendCodeCalls += 1;
-        return { ok: true, status: 201, json: async () => ({}) };
-      }
-      if (url === '/api/auth/magic-link') {
-        magicLinkPostCalls += 1;
-        return { ok: true, status: 201, json: async () => ({}) };
-      }
-      return { ok: false, status: 404, json: async () => ({}) };
-    },
-  });
-
-  // Step 1: Turnstile solves -> submit email -> preflight -> magic-link send resets Turnstile -> enters step-otp.
-  assert.ok(turnstileCallback, 'Turnstile widget must render');
-  turnstileCallback('tok-123');
-  await els.get('sign-in-form').dispatch('submit', { preventDefault() {} });
-  assert.equal(sendCodeCalls, 1);
-  assert.equal(resetCalls, 1);
-  assert.equal(page.getStep(), 'otp');
-
-  // Step 2: With captchaToken now null on step-otp, submitting 6-digit OTP MUST succeed!
-  els.get('otp').value = '123456';
-  await els.get('sign-in-form').dispatch('submit', { preventDefault() {} });
-  assert.equal(magicLinkPostCalls, 1);
-  assert.equal(redirected.length, 1);
-  assert.equal(els.get('auth-status').textContent, 'Signed in.');
 });
 
 void test('openDoc and appendParagraph share pendingWrites barrier, retry failed deltas, and guard stale/disposed Wasm sessions', async () => {

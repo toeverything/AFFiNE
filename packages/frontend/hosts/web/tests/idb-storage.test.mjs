@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BroadcastChannel as NodeBroadcastChannel } from 'node:worker_threads';
 
 import { openDesktopStore } from '../desktop/start.js';
 import { bootWebHost, flushBeforeNavigation } from '../src/host.js';
@@ -3243,40 +3242,9 @@ void test('each committed write tells the other connections which documents, blo
   assert.deepEqual(seen, []);
 });
 
-/** Timers that run only when a test advances the clock. */
-function createFakeTimers() {
-  let now = 0;
-  let nextId = 1;
-  const timers = new Map();
-  return {
-    now: () => now,
-    setTimeout: (fn, ms) => {
-      const id = nextId++;
-      timers.set(id, { at: now + ms, fn });
-      return id;
-    },
-    clearTimeout: id => timers.delete(id),
-    pending: () => timers.size,
-    advance(ms) {
-      const end = now + ms;
-      for (;;) {
-        const due = [...timers]
-          .filter(([, t]) => t.at <= end)
-          .sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
-        if (!due) break;
-        timers.delete(due[0]);
-        now = due[1].at;
-        due[1].fn();
-      }
-      now = end;
-    },
-  };
-}
-
 /**
  * A Web Locks API double: one exclusive lock per name, granted in request
- * order. `crash(name)` frees a held lock without the holder, as when its tab
- * dies.
+ * order.
  */
 function createFakeWebLocks() {
   const held = new Map();
@@ -3293,7 +3261,6 @@ function createFakeWebLocks() {
       held.delete(name);
       queueMicrotask(() => grant(name));
     };
-    holder.free = free;
     Promise.resolve()
       .then(() => next.callback({ name, mode: 'exclusive' }))
       .then(
@@ -3323,9 +3290,6 @@ function createFakeWebLocks() {
         grant(name);
       });
     },
-    crash(name) {
-      held.get(name)?.free();
-    },
     isHeld: name => held.has(name),
     waiting: name => queues.get(name)?.length ?? 0,
   };
@@ -3335,343 +3299,76 @@ const settle = async () => {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
 };
 
-void test('Web Locks elect one replicator tab per database and hand the role over on release or crash', async () => {
+void test('exclusive Web Locks grant replication and hand it over after release', async () => {
   const locks = createFakeWebLocks();
-  const timers = createFakeTimers();
   const dbName = 'local:workspace:ws';
   const lockName = formatReplicatorLockName(dbName);
   assert.equal(lockName, 'affine:replicator:local:workspace:ws');
-  const changes = [];
-  const Bus = createBroadcastBus();
-  const tab = (id, name = dbName) =>
+  const events = [];
+  const tab = id =>
     createReplicatorLease({
-      dbName: name,
+      dbName,
       locks,
-      BroadcastChannelImpl: Bus,
-      tabId: id,
-      ...timers,
-      onLeadershipChange: leader => changes.push(`${id}:${leader}`),
+      onLeadershipChange: active =>
+        events.push([id, active, locks.isHeld(lockName)]),
     });
-  // A holder leads after it waits `min(20, heartbeatMs)` for a lease tab.
-  const step = async () => {
-    await settle();
-    timers.advance(20);
-    await settle();
-  };
   const a = tab('a');
+  const canceled = tab('canceled');
   const b = tab('b');
-  const c = tab('c');
-  const other = tab('o', 'local:workspace:other');
-  await step();
-  assert.deepEqual(
-    [a.isLeader(), b.isLeader(), c.isLeader(), other.isLeader()],
-    [true, false, false, true]
-  );
-  assert.deepEqual([a.mode, b.mode], ['locks', 'locks']);
-
-  a.release();
-  await step();
-  assert.deepEqual(
-    [a.isLeader(), b.isLeader(), c.isLeader()],
-    [false, true, false]
-  );
-
-  locks.crash(lockName);
-  await step();
-  assert.equal(c.isLeader(), true);
-  assert.deepEqual(changes, [
-    'a:true',
-    'o:true',
-    'a:false',
-    'b:true',
-    'c:true',
-  ]);
-
-  // A waiting tab that leaves never becomes the replicator.
-  const d = tab('d');
-  await step();
+  canceled.release();
+  await settle();
   assert.equal(locks.waiting(lockName), 1);
-  d.release();
-  await step();
-  assert.equal(locks.waiting(lockName), 0);
-  c.release();
-  await step();
-  assert.equal(d.isLeader(), false);
-  assert.deepEqual(changes.slice(5), ['c:false']);
-  // `b` lost its lock in the crash; its page is gone in a browser.
-  b.release();
-  other.release();
-  assert.equal(timers.pending(), 0);
-});
-
-void test('a failed or missing Web Locks API falls back to a broadcast lease, then to a single replicator tab', async t => {
-  t.mock.method(console, 'warn', () => {});
-  const Bus = createBroadcastBus();
-  for (const [locks, mode] of [
-    [
-      {
-        request: () => {
-          throw new Error('SecurityError');
-        },
-      },
-      'broadcast',
-    ],
-    [
-      { request: () => Promise.reject(new Error('SecurityError')) },
-      'broadcast',
-    ],
-    [null, 'broadcast'],
-    [{}, 'broadcast'],
-  ]) {
-    const timers = createFakeTimers();
-    const lease = createReplicatorLease({
-      dbName: 'ws',
-      locks,
-      BroadcastChannelImpl: Bus,
-      tabId: 'x',
-      ...timers,
-    });
-    await settle();
-    assert.equal(lease.mode, mode);
-    timers.advance(1000);
-    assert.equal(lease.isLeader(), true);
-    lease.release();
-  }
-  const listener = t.mock.fn(() => {
-    throw new Error('listener');
-  });
-  t.mock.method(console, 'error', () => {});
-  const solo = createReplicatorLease({
-    dbName: 'ws',
-    locks: null,
-    BroadcastChannelImpl: null,
-    onLeadershipChange: listener,
-  });
-  assert.equal(solo.mode, 'solo');
-  assert.equal(solo.isLeader(), true);
-  solo.release();
-  assert.equal(solo.isLeader(), false);
   assert.deepEqual(
-    listener.mock.calls.map(call => call.arguments[0]),
+    [a.canReplicateWrites(), b.canReplicateWrites()],
     [true, false]
   );
-});
-
-void test('the broadcast lease keeps one replicator tab, hands over to the lowest candidate on release, and takes over after a crash', () => {
-  const Bus = createBroadcastBus();
-  const timers = createFakeTimers();
-  const tabs = new Map();
-  const tab = id => {
-    const channels = [];
-    class TabChannel extends Bus {
-      constructor(name) {
-        super(name);
-        channels.push(this);
-      }
-    }
-    const ownTimers = new Map();
-    let nextId = 1;
-    let crashed = false;
-    const lease = createReplicatorLease({
-      dbName: 'ws',
-      locks: null,
-      BroadcastChannelImpl: TabChannel,
-      tabId: id,
-      now: timers.now,
-      heartbeatMs: 1000,
-      leaseMs: 3000,
-      setTimeout: (fn, ms) => {
-        const key = nextId++;
-        ownTimers.set(
-          key,
-          timers.setTimeout(() => crashed || fn(), ms)
-        );
-        return key;
-      },
-      clearTimeout: key => timers.clearTimeout(ownTimers.get(key)),
-    });
-    tabs.set(id, lease);
-    return {
-      lease,
-      crash() {
-        crashed = true;
-        for (const channel of channels) channel.close();
-      },
-    };
-  };
-  const leaders = () =>
-    [...tabs].filter(([, l]) => l.isLeader()).map(([id]) => id);
-
-  const b = tab('b');
-  const c = tab('c');
-  timers.advance(1000);
-  assert.deepEqual(leaders(), ['b']);
-  // A later tab with a lower ID joins while a replicator holds the lease.
-  const a = tab('a');
-  timers.advance(10_000);
-  assert.deepEqual(leaders(), ['b']);
-
-  // Both followers stand after the resignation, and `c` withdraws for `a`.
-  b.lease.release();
-  assert.deepEqual(leaders(), []);
-  timers.advance(1000);
-  assert.deepEqual(leaders(), ['a']);
-
-  // After the lease runs out, `c` probes once and claims the lease when no
-  // heartbeat answers within one heartbeat interval.
-  a.crash();
-  tabs.delete('a');
-  timers.advance(4000);
-  assert.deepEqual(leaders(), []);
-  timers.advance(1000);
-  assert.deepEqual(leaders(), ['c']);
-  c.lease.release();
-});
-
-void test('with an asynchronous BroadcastChannel, three lease tabs never have two replicators, also after the replicator resigns', async () => {
-  const timers = createFakeTimers();
-  const leaders = new Set();
-  const atClaim = [];
-  const turn = () => new Promise(resolve => setImmediate(resolve));
-  // Node delivers `BroadcastChannel` messages in later event loop turns.
-  const deliver = async () => {
-    for (let i = 0; i < 20; i += 1) await turn();
-  };
-  const tabs = ['a', 'b', 'c'].map(id =>
-    createReplicatorLease({
-      dbName: `async-${process.pid}`,
-      locks: null,
-      BroadcastChannelImpl: NodeBroadcastChannel,
-      tabId: id,
-      ...timers,
-      onLeadershipChange: leader => {
-        if (leader) {
-          leaders.add(id);
-          atClaim.push([...leaders]);
-        } else {
-          leaders.delete(id);
-        }
-      },
-    })
-  );
-  const [a, b, c] = tabs;
-  await deliver();
-  timers.advance(1000);
-  await deliver();
-  assert.deepEqual([...leaders], ['a']);
-
+  assert.equal(a.mode, 'locks');
   a.release();
-  await deliver();
-  for (let i = 0; i < 3; i += 1) {
-    timers.advance(1000);
-    await deliver();
-  }
-  assert.deepEqual([...leaders], ['b']);
-  assert.deepEqual(atClaim, [['a'], ['b']]);
+  assert.equal(a.isLeader(), false);
+  await settle();
+  assert.equal(b.isLeader(), true);
   b.release();
-  c.release();
-  await deliver();
-  assert.equal(timers.pending(), 0);
+  await settle();
+  assert.deepEqual(events, [
+    ['a', true, true],
+    ['a', false, true],
+    ['b', true, true],
+    ['b', false, true],
+  ]);
 });
 
-void test('a replicator that releases inside its leadership callback leaves no lock, timer, or second leader, and the next tab takes over', async () => {
-  const locks = createFakeWebLocks();
-  const Bus = createBroadcastBus();
-  for (const mode of ['locks', 'broadcast']) {
-    const timers = createFakeTimers();
-    const events = [];
-    const tab = (id, onLeadershipChange) =>
-      createReplicatorLease({
-        dbName: `ws-${mode}`,
-        locks: mode === 'locks' ? locks : null,
-        BroadcastChannelImpl: Bus,
-        tabId: id,
-        ...timers,
-        onLeadershipChange,
-      });
-    const a = tab('a', leader => {
-      events.push(`a:${leader}`);
-      if (leader) a.release();
+void test('unavailable or rejected Web Locks leave outbound replication disabled', async () => {
+  for (const locks of [
+    null,
+    { request: () => Promise.reject(new Error('Unavailable')) },
+  ]) {
+    const lease = createReplicatorLease({
+      dbName: 'workspace',
+      locks,
+      onLeadershipChange: () => assert.fail('Unexpected replication grant'),
     });
-    const b = tab('b', leader => events.push(`b:${leader}`));
-    for (let i = 0; i < 3; i += 1) {
-      await settle();
-      timers.advance(1000);
-    }
     await settle();
-    assert.deepEqual(events, ['a:true', 'a:false', 'b:true'], mode);
-    assert.deepEqual([a.isLeader(), b.isLeader()], [false, true], mode);
-    b.release();
-    await settle();
-    assert.equal(timers.pending(), 0, mode);
-    assert.equal(locks.isHeld(`affine:replicator:ws-${mode}`), false, mode);
+    assert.equal(lease.mode, 'readonly');
+    assert.equal(lease.canReplicateWrites(), false);
+    assert.equal(lease.isLeader(), false);
+    lease.release();
   }
 });
 
-void test('a lease tab follows a tab that holds the Web Lock until it releases the lock, and yields before the holder leads', async t => {
-  t.mock.method(console, 'warn', () => {});
-  const locks = createFakeWebLocks();
-  const failing = {
-    request: () => Promise.reject(new Error('SecurityError')),
-  };
-  const Bus = createBroadcastBus();
-  for (const order of ['lock first', 'lease first']) {
-    const timers = createFakeTimers();
-    const events = [];
-    let lease;
-    let atGrant = null;
-    const tab = (id, tabLocks) => {
-      return createReplicatorLease({
-        dbName: 'ws-mixed',
-        locks: tabLocks,
-        BroadcastChannelImpl: Bus,
-        tabId: id,
-        ...timers,
-        onLeadershipChange: leader => {
-          events.push(`${id}:${leader}`);
-          if (id === 'z' && leader) atGrant = lease ? lease.isLeader() : false;
-        },
-      });
-    };
-    let holder;
-    if (order === 'lock first') {
-      // The lease tab has the lower ID, so only the lock decides.
-      holder = tab('z', locks);
-      await settle();
-      timers.advance(20);
-      lease = tab('a', failing);
-      await settle();
-    } else {
-      lease = tab('a', failing);
-      await settle();
-      timers.advance(1000);
-      assert.equal(lease.isLeader(), true, order);
-      holder = tab('z', locks);
-      await settle();
-    }
-    assert.equal(lease.mode, 'broadcast', order);
-    for (let i = 0; i < 12; i += 1) {
-      timers.advance(1000);
-      await settle();
-      assert.deepEqual(
-        [holder.isLeader(), lease.isLeader()],
-        [true, false],
-        `${order} ${i}`
-      );
-    }
-    assert.equal(atGrant, false, order);
-    assert.deepEqual(
-      events,
-      order === 'lock first' ? ['z:true'] : ['a:true', 'a:false', 'z:true'],
-      order
-    );
-    holder.release();
-    await settle();
-    timers.advance(2000);
-    assert.deepEqual([holder.isLeader(), lease.isLeader()], [false, true]);
-    lease.release();
-    assert.equal(timers.pending(), 0);
-  }
+void test('a synchronous Web Locks SecurityError leaves the lease read-only', () => {
+  const lease = createReplicatorLease({
+    dbName: 'workspace',
+    locks: {
+      request() {
+        throw new DOMException('Access denied', 'SecurityError');
+      },
+    },
+    onLeadershipChange: () => assert.fail('Unexpected replication grant'),
+  });
+  assert.equal(lease.mode, 'readonly');
+  assert.equal(lease.canReplicateWrites(), false);
+  assert.equal(lease.isLeader(), false);
+  lease.release();
 });
 
 void test('frame reads return each requested document once', async () => {

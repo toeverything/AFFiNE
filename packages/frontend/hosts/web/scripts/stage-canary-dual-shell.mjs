@@ -7,7 +7,7 @@
  *
  * Output layout under `<out>/`:
  *   - `index.html`, `assets/desktop.js` (desktop fallback shell unless `--desktop-dir` is given)
- *   - `mobile/index.html`, `mobile/sign-in.html` (cookie-immune `/mobile/...` asset URLs)
+ *   - `mobile/index.html` and auth frame assets (cookie-immune `/mobile/...` asset URLs)
  *   - `mobile/src/**` (zero-build ES module thin host)
  *   - `mobile/wasm/{mermaid,math,typst,pdf}-worker.<shell_build_id>.wasm`
  *   - `mobile/pkg/{playground.js,playground_bg.wasm}`
@@ -31,6 +31,8 @@ import {
 } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { parseCaptchaOrigin } from '../src/auth-host.js';
 
 const WEB_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const FRONTEND_ROOT = resolve(WEB_ROOT, '../..');
@@ -1279,6 +1281,17 @@ if (document.readyState === 'loading') {
   );
 }
 
+/** Add the isolated CAPTCHA origin to the shell configuration and frame policy. */
+export function configureCaptchaOrigin(html, value) {
+  const { origin } = parseCaptchaOrigin(value);
+  return html
+    .replace(
+      '<html lang="en">',
+      `<html lang="en" data-auth-captcha-origin="${origin}">`
+    )
+    .replace('frame-src blob: about:', `frame-src blob: about: ${origin}`);
+}
+
 /**
  * Assembles the full hosted canary dual-shell `<static_root>/` directory.
  * Strictly requires real compiled Wasm binaries for all 4 preview workers and
@@ -1292,6 +1305,7 @@ if (document.readyState === 'loading') {
  * @param {boolean} [options.allowSyntheticLegacy]
  * @param {string | null} [options.yjsBundle]
  * @param {string | null} [options.desktopDir]
+ * @param {string | null} [options.captchaOrigin]
  */
 export function stageCanaryDualShell(options) {
   const outDir = resolve(options.outDir);
@@ -1300,6 +1314,9 @@ export function stageCanaryDualShell(options) {
   const yjsBundlePath = options.yjsBundle ? resolve(options.yjsBundle) : null;
   const desktopSrcDir = options.desktopDir ? resolve(options.desktopDir) : null;
 
+  const captchaOrigin = options.captchaOrigin
+    ? parseCaptchaOrigin(options.captchaOrigin).origin
+    : null;
   const mobileDir = join(outDir, 'mobile');
   const mobileSrcDir = join(mobileDir, 'src');
   const mobileWasmDir = join(mobileDir, 'wasm');
@@ -1308,12 +1325,24 @@ export function stageCanaryDualShell(options) {
   const mobileLegacyDir = join(outDir, 'mobile-legacy');
 
   // Collect source files & binary inputs for deterministic shell_build_id hashing.
-  const srcFiles = listFilesSorted(join(WEB_ROOT, 'src'));
+  const srcFiles = [
+    ...listFilesSorted(join(WEB_ROOT, 'src')),
+    ...['index.html', 'auth-callback.html', 'auth-captcha-frame.html'].map(
+      file => join(WEB_ROOT, file)
+    ),
+  ];
   /** @type {Array<{ name: string, bytes: Buffer }>} */
   const hashInputs = srcFiles.map(file => ({
-    name: `src/${relative(join(WEB_ROOT, 'src'), file)}`,
+    name: relative(WEB_ROOT, file),
     bytes: readFileSync(file),
   }));
+
+  if (captchaOrigin) {
+    hashInputs.push({
+      name: 'captcha-origin',
+      bytes: Buffer.from(captchaOrigin),
+    });
+  }
 
   /** @type {Record<string, { src: string, bytes: Buffer }>} */
   const workerBins = {};
@@ -1384,6 +1413,13 @@ export function stageCanaryDualShell(options) {
   // 1. Copy desktop shell or create a minimal desktop placeholder.
   if (desktopSrcDir && existsSync(desktopSrcDir)) {
     cpSync(desktopSrcDir, outDir, { recursive: true });
+    const desktop = join(outDir, 'desktop/index.html');
+    if (captchaOrigin && existsSync(desktop)) {
+      writeFileSync(
+        desktop,
+        configureCaptchaOrigin(readFileSync(desktop, 'utf8'), captchaOrigin)
+      );
+    }
   } else if (!existsSync(join(outDir, 'index.html'))) {
     mkdirSync(join(outDir, 'assets'), { recursive: true });
     writeFileSync(
@@ -1446,7 +1482,10 @@ export function stageCanaryDualShell(options) {
   }
 
   // 6. Rewrite mobile/index.html with locked shell_build_id and cookie-immune /mobile/ assetBaseUrl.
-  const rawIndexHtml = readFileSync(join(WEB_ROOT, 'index.html'), 'utf8');
+  const mobileHtml = readFileSync(join(WEB_ROOT, 'index.html'), 'utf8');
+  const rawIndexHtml = captchaOrigin
+    ? configureCaptchaOrigin(mobileHtml, captchaOrigin)
+    : mobileHtml;
   const embeddedManifest = {
     shellVersion: 'mobile-v1',
     shell_build_id: shellBuildId,
@@ -1473,13 +1512,17 @@ export function stageCanaryDualShell(options) {
     );
   writeFileSync(join(mobileDir, 'index.html'), stagedIndexHtml);
 
-  // 7. Rewrite mobile/sign-in.html with cookie-immune /mobile/src/sign-in.js.
-  const rawSignInHtml = readFileSync(join(WEB_ROOT, 'sign-in.html'), 'utf8');
-  const stagedSignInHtml = rawSignInHtml.replace(
-    '<script type="module" src="/src/sign-in.js"></script>',
-    '<script type="module" src="/mobile/src/sign-in.js"></script>'
+  const callbackHtml = readFileSync(
+    join(WEB_ROOT, 'auth-callback.html'),
+    'utf8'
+  )
+    .replace('<html lang="en">', '<html lang="en" data-shell="/">')
+    .replace('/src/auth-trampoline.js', '/mobile/src/auth-trampoline.js');
+  writeFileSync(join(mobileDir, 'auth-callback.html'), callbackHtml);
+  copyFileSync(
+    join(WEB_ROOT, 'auth-captcha-frame.html'),
+    join(mobileDir, 'auth-captcha-frame.html')
   );
-  writeFileSync(join(mobileDir, 'sign-in.html'), stagedSignInHtml);
 
   // 8. Stage mobile-legacy/ fallback shell.
   if (legacySrcDir) {
@@ -1545,7 +1588,8 @@ function parseCliArgs(argv) {
       token === '--build-id' ||
       token === '--legacy-dir' ||
       token === '--yjs-bundle' ||
-      token === '--desktop-dir'
+      token === '--desktop-dir' ||
+      token === '--captcha-origin'
     ) {
       const next = argv[i + 1];
       if (!next || next.startsWith('--')) {
@@ -1567,7 +1611,7 @@ if (
   const cli = parseCliArgs(process.argv.slice(2));
   if (typeof cli.out !== 'string' || !cli.out.trim()) {
     console.error(
-      'Usage: node stage-canary-dual-shell.mjs --out <static_root> --wasm-dir <dir> --legacy-dir <mobile_dist> [--build-id <id>] [--desktop-dir <dir>] [--synthetic-legacy-fixture]'
+      'Usage: node stage-canary-dual-shell.mjs --out <static_root> --wasm-dir <dir> --legacy-dir <mobile_dist> [--build-id <id>] [--desktop-dir <dir>] [--captcha-origin <origin>] [--synthetic-legacy-fixture]'
     );
     process.exit(1);
   }
@@ -1578,6 +1622,8 @@ if (
     legacyDir: typeof cli['legacy-dir'] === 'string' ? cli['legacy-dir'] : null,
     allowSyntheticLegacy: Boolean(cli['synthetic-legacy-fixture']),
     yjsBundle: typeof cli['yjs-bundle'] === 'string' ? cli['yjs-bundle'] : null,
+    captchaOrigin:
+      typeof cli['captcha-origin'] === 'string' ? cli['captcha-origin'] : null,
     desktopDir:
       typeof cli['desktop-dir'] === 'string' ? cli['desktop-dir'] : null,
   });

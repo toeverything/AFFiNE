@@ -56,7 +56,12 @@ void test('both desktop URLs load the same boot module and imports', async () =>
     assert.equal(bootUrl.pathname, '/desktop/boot.js');
     assert.deepEqual(
       imports.map(specifier => new URL(specifier, bootUrl).pathname),
-      ['/preview-workers.js', '/desktop/start.js', '/pkg/affine_desktop.js']
+      [
+        '/preview-workers.js',
+        '/src/auth-host.js',
+        '/desktop/start.js',
+        '/pkg/affine_desktop.js',
+      ]
     );
   }
 });
@@ -229,6 +234,7 @@ void test('desktop boot loads the configured fonts and workers before mount', as
         export { desktopFontUrls } from ${desktopStart};
         export const calls = [];
         export const window = {
+          location: { pathname: '/desktop/' },
           __AFFINE_FONT_ASSETS__: ${JSON.stringify(entry.legacyFonts)},
           __AFFINE_WORKER_ASSETS__: ${JSON.stringify(entry.legacyWorkers)},
           __playgroundPreview: {
@@ -263,6 +269,10 @@ void test('desktop boot loads the configured fonts and workers before mount', as
       const source =
         `import { window, document, location, matchMedia } from ${JSON.stringify(fixtures)};\n` +
         boot
+          .replace(
+            "'../src/auth-host.js'",
+            JSON.stringify(new URL('../src/auth-host.js', import.meta.url).href)
+          )
           .replace("'../preview-workers.js'", JSON.stringify(fixtures))
           .replace("'./start.js'", JSON.stringify(fixtures))
           .replace("'/pkg/affine_desktop.js'", JSON.stringify(fixtures));

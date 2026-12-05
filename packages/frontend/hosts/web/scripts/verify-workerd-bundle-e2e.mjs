@@ -1,26 +1,30 @@
 #!/usr/bin/env node
 // Real-browser Headless Chromium E2E against the exact `affine-release web bundle`
-// served by `wrangler@4.168.0 dev` (`workerd`) + local mock upstream auth server:
+// served by `wrangler@4.168.0 dev` (`workerd`):
 //   1) `/`     : editable first frame + text readback + RaTeX RGBA light/dark + in-document
 //                2-page Hayro PDF attachment card rendered live by `pdf-worker.<hash>.wasm`.
 //   2) `/host/`: production default `bootWebHost()` binding (`window.__AFFINE_WEB_HOST__`
 //                `attachWorkspace(...).v1Reader`, ZERO manual Wasm import or `setCrdtCodecs`
 //                override!) reading 2-frame Yjs v1 `affine-local` IndexedDB + `'live-guid'`.
-//   3) `/sign-in`: cross-origin hidden OAuth + password + 6-digit OTP -> `/api/auth/session`.
+//   3) Shell sign-in intent, isolated CAPTCHA asset, and one-use magic-link callback.
 // The harness stops the Chromium process group in `finally`.
 
 import assert from 'node:assert/strict';
-import { on } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import {
+  verifyAuthAssets,
+  verifyColdAuthRoutes,
+} from './auth-verification.mjs';
 import {
   closeBrowserResources,
   createChromiumHarness,
   openPageTarget,
   SWIFTSHADER_OPTIONS,
 } from './chromium-harness.mjs';
+import { waitForCondition } from './verify-canary-dual-shell-e2e.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -77,98 +81,6 @@ function buildTwoPagePdfBytes() {
   }
   out += `trailer << /Size ${rawObjs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
   return Array.from(Buffer.from(out, 'ascii'));
-}
-
-// Both provider render paths set the container's hidden attribute. Subscribe
-// after the parser creates the form and before the sign-in module executes.
-function observeProviderRender() {
-  if (window !== window.top) return;
-  document.addEventListener('readystatechange', () => {
-    if (document.readyState !== 'interactive') return;
-    const container = document.getElementById('oauth-providers');
-    if (!container) return;
-    const observer = new MutationObserver(() => {
-      observer.disconnect();
-      window.reportProviderRender('');
-    });
-    observer.observe(container, { attributeFilter: ['hidden'] });
-  });
-}
-
-export async function openSignIn({ ws, send, evalJs }, baseUrl) {
-  await send('Network.clearBrowserCookies');
-  await send('Runtime.addBinding', { name: 'reportProviderRender' });
-  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', {
-    source: '(' + observeProviderRender.toString() + ')()',
-  });
-  const events = on(ws, 'message', { signal: AbortSignal.timeout(15000) });
-  try {
-    const signIn = new URL('/sign-in', baseUrl);
-    const nav = await send('Page.navigate', { url: signIn.href });
-    assert.ok(nav.loaderId && !nav.errorText, nav.errorText);
-    let configRequest;
-    let configComplete = false;
-    let rendered = false;
-    for await (const [event] of events) {
-      const { method, params } = JSON.parse(event.data);
-      if (
-        method === 'Network.requestWillBeSent' &&
-        params.loaderId === nav.loaderId
-      ) {
-        const request = params.request;
-        if (
-          request.url === new URL('/graphql', signIn).href &&
-          request.method === 'POST' &&
-          request.postData?.includes('serverConfig')
-        ) {
-          configRequest = params.requestId;
-        }
-      }
-      if (
-        method === 'Runtime.bindingCalled' &&
-        params.name === 'reportProviderRender'
-      ) {
-        rendered = true;
-      }
-      if (configRequest && params?.requestId === configRequest) {
-        if (method === 'Network.responseReceived')
-          assert.equal(
-            params.response.status,
-            200,
-            'OAuth configuration HTTP status'
-          );
-        if (method === 'Network.loadingFailed')
-          throw new Error(params.errorText);
-        if (method === 'Network.loadingFinished') configComplete = true;
-      }
-      if (configComplete && rendered) break;
-    }
-    const { body, base64Encoded } = await send('Network.getResponseBody', {
-      requestId: configRequest,
-    });
-    const config = JSON.parse(
-      base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body
-    ).data?.serverConfig;
-    assert.ok(
-      config?.baseUrl && Array.isArray(config.oauthProviders),
-      'Missing OAuth server configuration'
-    );
-    const ui = await evalJs(`(() => {
-      const container = document.querySelector('#oauth-providers');
-      if (!container) throw new Error('Missing OAuth provider container');
-      return {
-        hidden: !container.checkVisibility(),
-        providers: Array.from(container.querySelectorAll('button[data-provider]'))
-          .filter(button => button.checkVisibility())
-          .map(button => button.dataset.provider),
-      };
-    })()`);
-    return { config, ui };
-  } finally {
-    await events.return();
-    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
-    await send('Runtime.removeBinding', { name: 'reportProviderRender' });
-  }
 }
 
 async function verifyWorkerd(workerdBaseUrl, outDir) {
@@ -518,108 +430,16 @@ async function verifyWorkerd(workerdBaseUrl, outDir) {
     assert.deepEqual(hostResult.listedDocIds, ['ws-v1-workerd', 'live-guid']);
 
     // =========================================================================
-    // 3. `/sign-in` — Cross-Origin Proxy: Hidden OAuth + Password + 6-Digit OTP
-    // =========================================================================
+    // 3. Shell sign-in and callback routes.
     console.log(
-      '=== [3/3] Verifying `/sign-in` password & 6-digit OTP sign-in via workerd proxy ==='
+      '=== [3/3] Verifying shell authentication routes via workerd ==='
     );
-    const tab = { ws, send, evalJs };
-    const { config, ui } = await openSignIn(tab, workerdBaseUrl);
-    assert.notEqual(
-      new URL(config.baseUrl).origin,
-      new URL(workerdBaseUrl).origin
+    await verifyAuthAssets(workerdBaseUrl);
+    await verifyColdAuthRoutes(
+      { send, evalJs },
+      workerdBaseUrl,
+      waitForCondition
     );
-    assert.ok(
-      config.oauthProviders.length,
-      'Expected a configured OAuth provider'
-    );
-    assert.equal(ui.hidden, true);
-    assert.deepEqual(ui.providers, []);
-    console.log('[3/3] cross-origin OAuth check:', JSON.stringify(ui));
-    await saveShot('workerd-03-signin-email-step.png');
-
-    await evalJs(`(() => {
-    const el = document.querySelector('#email');
-    el.focus();
-    el.value = 'pw@affine.fail';
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    document.querySelector('#sign-in-form').requestSubmit();
-  })()`);
-    for (let i = 0; i < 40; i++) {
-      const step = await evalJs(
-        "document.querySelector('#auth-card')?.dataset?.step || ''"
-      );
-      if (step === 'password') break;
-      await sleep(100);
-    }
-    assert.equal(
-      await evalJs("document.querySelector('#auth-card')?.dataset?.step || ''"),
-      'password'
-    );
-    await evalJs(`(() => {
-    const pw = document.querySelector('#password');
-    pw.focus();
-    pw.value = 'correct-horse-battery';
-    pw.dispatchEvent(new Event('input', { bubbles: true }));
-    document.querySelector('#sign-in-form').requestSubmit();
-  })()`);
-    for (let i = 0; i < 60; i++) {
-      if ((await evalJs('window.location.pathname')) === '/') break;
-      await sleep(150);
-    }
-    assert.equal(await evalJs('window.location.pathname'), '/');
-    const pwSession = await evalJs(
-      "fetch('/api/auth/session', { credentials: 'same-origin' }).then(r => r.json())"
-    );
-    console.log(
-      '[3/3] password /api/auth/session readback:',
-      JSON.stringify(pwSession)
-    );
-    assert.equal(pwSession?.user?.email, 'pw@affine.fail');
-
-    await openSignIn(tab, workerdBaseUrl);
-    await evalJs(`(() => {
-    const el = document.querySelector('#email');
-    el.focus();
-    el.value = 'otp@affine.fail';
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    document.querySelector('#sign-in-form').requestSubmit();
-  })()`);
-    for (let i = 0; i < 40; i++) {
-      if (
-        (await evalJs(
-          "document.querySelector('#auth-card')?.dataset?.step || ''"
-        )) === 'otp'
-      ) {
-        break;
-      }
-      await sleep(100);
-    }
-    assert.equal(
-      await evalJs("document.querySelector('#auth-card')?.dataset?.step || ''"),
-      'otp'
-    );
-    await sleep(300);
-    await evalJs(`(() => {
-    const otp = document.querySelector('#otp');
-    otp.focus();
-    otp.value = '654321';
-    otp.dispatchEvent(new Event('input', { bubbles: true }));
-    document.querySelector('#sign-in-form').requestSubmit();
-  })()`);
-    for (let i = 0; i < 60; i++) {
-      if ((await evalJs('window.location.pathname')) === '/') break;
-      await sleep(150);
-    }
-    assert.equal(await evalJs('window.location.pathname'), '/');
-    const otpSession = await evalJs(
-      "fetch('/api/auth/session', { credentials: 'same-origin' }).then(r => r.json())"
-    );
-    console.log(
-      '[3/3] OTP /api/auth/session readback:',
-      JSON.stringify(otpSession)
-    );
-    assert.equal(otpSession?.user?.email, 'otp@affine.fail');
 
     assert.deepEqual(
       uncaughtErrors,

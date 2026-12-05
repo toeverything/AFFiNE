@@ -2740,73 +2740,24 @@ export function createIdbWorkspaceStorage(options) {
 }
 
 /**
- * Elects one replicator tab for a database among the same-origin tabs that
- * open it. Only the replicator tab syncs the database with the server. The
- * other tabs read what it writes and learn about each change from the
- * `changes` messages of the `idb:${dbName}` channel.
- *
- * With the Web Locks API, the tab that holds the lock
- * `affine:replicator:${dbName}` is the replicator. When it releases the lock,
- * closes, or crashes, the browser gives the lock to the next waiting tab.
- *
- * Without the Web Locks API, or when a lock request fails, the tab uses a
- * lease on the `BroadcastChannel` of the same name. The replicator posts a
- * heartbeat every `heartbeatMs`. A tab that sees no heartbeat for `leaseMs`,
- * or a resignation of the replicator, becomes a candidate: it posts a probe
- * and claims the lease when no heartbeat answers within `heartbeatMs`. A
- * candidate withdraws when it gets the probe of a tab with a lower ID, so
- * one tab claims even when messages arrive late.
- *
- * The holder of the lock also listens on the channel, without a timer. When
- * it gets the lock, it posts a heartbeat that wins over the lease, and it
- * leads after the lease replicator answers that it yielded, or after
- * `min(20, heartbeatMs)` when no tab answers. It answers each probe and each
- * lease heartbeat, and it posts a resignation when it releases the lock.
- * Without either API, the tab is the replicator at once. No path throws or
- * waits forever.
+ * Grants outbound cloud writes while this tab holds the exclusive Web Lock.
+ * Local storage and its change notifications work independently of this lease.
  *
  * @param {{
  *   dbName: string,
  *   onLeadershipChange?: (isLeader: boolean) => void,
  *   locks?: Pick<LockManager, 'request'> | null,
- *   BroadcastChannelImpl?: typeof BroadcastChannel | null,
- *   now?: () => number,
- *   setTimeout?: typeof globalThis.setTimeout,
- *   clearTimeout?: typeof globalThis.clearTimeout,
- *   tabId?: string,
- *   heartbeatMs?: number,
- *   leaseMs?: number,
  * }} options
  */
 export function createReplicatorLease(options) {
-  const name = formatReplicatorLockName(options.dbName);
   const locks =
     options.locks !== undefined ? options.locks : globalThis.navigator?.locks;
-  const BroadcastChannelCtor =
-    options.BroadcastChannelImpl !== undefined
-      ? options.BroadcastChannelImpl
-      : globalThis.BroadcastChannel;
-  const now = options.now ?? (() => Date.now());
-  const setTimer = options.setTimeout ?? globalThis.setTimeout;
-  const clearTimer = options.clearTimeout ?? globalThis.clearTimeout;
-  const heartbeatMs = options.heartbeatMs ?? 1000;
-  const leaseMs = options.leaseMs ?? 5000;
-  const tabId =
-    options.tabId ??
-    globalThis.crypto?.randomUUID?.() ??
-    `${now()}-${Math.random()}`;
-
-  /** @type {'locks' | 'broadcast' | 'solo'} */
-  let mode = 'solo';
+  const controller = new AbortController();
+  /** @type {'locks' | 'readonly'} */
+  let mode = typeof locks?.request === 'function' ? 'locks' : 'readonly';
   let leader = false;
-  let released = false;
-  /** @type {(() => void) | null} */
-  let releaseLock = null;
-  /** @type {AbortController | null} */
-  let abortRequest = null;
-  /** Stops the timers and the channel of this tab, and resigns when it leads. */
-  /** @type {(() => void) | null} */
-  let stop = null;
+  /** @type {(() => void) | undefined} */
+  let unlock;
 
   /** @param {boolean} next */
   const setLeader = next => {
@@ -2819,218 +2770,44 @@ export function createReplicatorLease(options) {
     }
   };
 
-  /** @returns {BroadcastChannel | null} */
-  const openChannel = () => {
-    if (typeof BroadcastChannelCtor !== 'function') return null;
+  const canReplicateWrites = () => mode === 'locks' && leader;
+  if (mode === 'locks') {
     try {
-      return new BroadcastChannelCtor(name);
+      void locks
+        .request(
+          formatReplicatorLockName(options.dbName),
+          { mode: 'exclusive', signal: controller.signal },
+          lock => {
+            if (!lock || controller.signal.aborted) return;
+            const held = new Promise(resolve => {
+              unlock = () => resolve(undefined);
+            });
+            setLeader(true);
+            return held;
+          }
+        )
+        .catch(() => {
+          mode = 'readonly';
+          setLeader(false);
+        });
     } catch {
-      return null;
+      mode = 'readonly';
+      setLeader(false);
     }
-  };
-
-  /**
-   * @param {BroadcastChannel} channel
-   * @param {Record<string, unknown>} message
-   */
-  const post = (channel, message) => {
-    try {
-      channel.postMessage({ ...message, tabId });
-    } catch {
-      // A lost message only delays the election by one lease.
-    }
-  };
-
-  /** Leads after the lease replicator yields, while this tab holds the lock. */
-  const leadWithLock = () => {
-    const channel = openChannel();
-    if (!channel) {
-      setLeader(true);
-      return;
-    }
-    /** @type {ReturnType<typeof setTimeout> | null} */
-    let grantTimer = null;
-    const grant = () => {
-      if (grantTimer !== null) clearTimer(grantTimer);
-      grantTimer = null;
-      if (!released) setLeader(true);
-    };
-    /** @param {MessageEvent} event */
-    const onMessage = event => {
-      const data = event?.data;
-      if (!data || data.tabId === tabId || data.lockHeld) return;
-      if (data.type === 'yielded') {
-        if (grantTimer !== null) grant();
-      } else if (data.type === 'probe' || data.type === 'heartbeat') {
-        post(channel, { type: 'heartbeat', lockHeld: true });
-      }
-    };
-    channel.addEventListener('message', onMessage);
-    stop = () => {
-      if (grantTimer !== null) clearTimer(grantTimer);
-      grantTimer = null;
-      channel.removeEventListener('message', onMessage);
-      post(channel, { type: 'resign' });
-      channel.close();
-    };
-    post(channel, { type: 'heartbeat', lockHeld: true });
-    grantTimer = setTimer(grant, Math.min(20, heartbeatMs));
-  };
-
-  /** @returns {boolean} False when the lock request throws at once. */
-  const requestLock = () => {
-    abortRequest =
-      typeof AbortController === 'function' ? new AbortController() : null;
-    let request;
-    try {
-      request = /** @type {Pick<LockManager, 'request'>} */ (locks).request(
-        name,
-        abortRequest ? { signal: abortRequest.signal } : {},
-        () => {
-          if (released) return undefined;
-          const held = new Promise(resolve => {
-            releaseLock = () => resolve(undefined);
-          });
-          leadWithLock();
-          // A listener can call `release()` from `onLeadershipChange`.
-          return released ? undefined : held;
-        }
-      );
-    } catch (error) {
-      console.warn(
-        'Web Locks failed, so the tabs elect a replicator by broadcast',
-        error
-      );
-      return false;
-    }
-    mode = 'locks';
-    Promise.resolve(request).then(
-      () => {},
-      error => {
-        if (released || leader || error?.name === 'AbortError') return;
-        console.warn(
-          'Web Locks failed, so the tabs elect a replicator by broadcast',
-          error
-        );
-        startLease();
-      }
-    );
-    return true;
-  };
-
-  const startLease = () => {
-    const channel = openChannel();
-    if (!channel) {
-      mode = 'solo';
-      setLeader(true);
-      return;
-    }
-    const leaseChannel = channel;
-    mode = 'broadcast';
-    /** @type {string | null} */
-    let leaderId = null;
-    let seenAt = -Infinity;
-    /** Time of the probe of this candidate, or `null` when it is not one. */
-    /** @type {number | null} */
-    let probedAt = null;
-    /** @type {ReturnType<typeof setTimeout> | null} */
-    let timer = null;
-
-    /** @param {'probe' | 'heartbeat' | 'resign' | 'yielded'} type */
-    const send = type => post(leaseChannel, { type });
-    const stand = () => {
-      probedAt = now();
-      send('probe');
-    };
-    const claim = () => {
-      leaderId = tabId;
-      probedAt = null;
-      setLeader(true);
-      if (!released) send('heartbeat');
-    };
-    /** @param {MessageEvent} event */
-    const onMessage = event => {
-      const data = event?.data;
-      if (!data || typeof data.tabId !== 'string' || data.tabId === tabId) {
-        return;
-      }
-      if (data.type === 'heartbeat') {
-        if (leader && !data.lockHeld && data.tabId > tabId) {
-          // Answer at once, so the other tab yields.
-          send('heartbeat');
-          return;
-        }
-        const yielded = leader;
-        leaderId = data.tabId;
-        seenAt = now();
-        probedAt = null;
-        setLeader(false);
-        if (yielded && data.lockHeld && !released) send('yielded');
-      } else if (data.type === 'probe') {
-        if (leader) {
-          send('heartbeat');
-        } else if (data.tabId < tabId) {
-          // A tab with a lower ID stands: withdraw for one lease.
-          probedAt = null;
-          seenAt = now();
-        } else if (probedAt !== null) {
-          send('probe');
-        }
-      } else if (
-        data.type === 'resign' &&
-        !leader &&
-        (leaderId === null || data.tabId === leaderId)
-      ) {
-        leaderId = null;
-        seenAt = -Infinity;
-        stand();
-      }
-    };
-    const tick = () => {
-      timer = null;
-      if (released) return;
-      const t = now();
-      if (leader) {
-        send('heartbeat');
-      } else if (t - seenAt > leaseMs) {
-        if (probedAt === null) stand();
-        else if (t - probedAt >= heartbeatMs) claim();
-      }
-      if (!released) timer = setTimer(tick, heartbeatMs);
-    };
-    leaseChannel.addEventListener('message', onMessage);
-    stand();
-    timer = setTimer(tick, heartbeatMs);
-    stop = () => {
-      if (timer !== null) clearTimer(timer);
-      timer = null;
-      leaseChannel.removeEventListener('message', onMessage);
-      if (leader) send('resign');
-      leaseChannel.close();
-    };
-  };
-
-  if (!(locks && typeof locks.request === 'function' && requestLock())) {
-    startLease();
   }
 
   return {
-    tabId,
-    /** `locks`, `broadcast`, or `solo`: how this tab takes part in the election. */
     get mode() {
       return mode;
     },
-    isLeader: () => leader,
-    /** Leaves the election. A replicator tab hands the role to the next tab. */
+    isLeader: canReplicateWrites,
+    canReplicateWrites,
     release() {
-      if (released) return;
-      released = true;
-      abortRequest?.abort();
-      releaseLock?.();
-      releaseLock = null;
-      stop?.();
-      stop = null;
+      if (controller.signal.aborted) return;
+      controller.abort();
       setLeader(false);
+      unlock?.();
+      unlock = undefined;
     },
   };
 }

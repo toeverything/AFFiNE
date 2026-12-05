@@ -23,6 +23,10 @@ import {
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 
+import {
+  verifyAuthAssets,
+  verifyColdAuthRoutes,
+} from './auth-verification.mjs';
 import { createChromiumHarness, openPageTarget } from './chromium-harness.mjs';
 import { stageCanaryDualShell } from './stage-canary-dual-shell.mjs';
 import { verifyZeroThirdPartyJs } from './verify-zero-third-party-js.mjs';
@@ -411,6 +415,9 @@ try {
   const debugPort = await harness.launchChromium();
   const tabAInfo = await openPageTarget(debugPort);
   const tabA = await connectTab(tabAInfo.webSocketDebuggerUrl);
+
+  await verifyAuthAssets(baseUrl, '/mobile');
+  await verifyColdAuthRoutes(tabA, baseUrl, waitFor);
 
   // 1. Navigating to an unknown/cloud workspace URL on Native Shell MUST NOT create an empty IndexedDB.
   console.log(

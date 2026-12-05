@@ -1,0 +1,265 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  createWebCredentialVault,
+  createWebHttpTransport,
+  createWebSocketDriver,
+  GenerationConflict,
+} from '../src/cloud-transport.js';
+import { createMemoryIdbFactory } from './memory-idb.mjs';
+
+const origin = 'https://example.com';
+
+void test('HTTP forwards raw bytes and headers using only same-origin requests', async () => {
+  const calls = [];
+  const transport = createWebHttpTransport({
+    origin,
+    document: { cookie: 'other=2; csrf=a%3Db; malformed=%Q' },
+    async fetchImpl(url, init) {
+      calls.push({ url: url.href, ...init });
+      return new Response(Uint8Array.of(0, 255), {
+        status: 409,
+        headers: { 'x-returned': 'value' },
+      });
+    },
+  });
+  const body = Uint8Array.of(6, 7, 8).subarray(1);
+  const response = await transport.request({
+    url: '/bytes',
+    method: 'PUT',
+    body,
+    headers: { 'x-sent': 'value' },
+    credentials: 'omit',
+  });
+  assert.deepEqual(response, {
+    status: 409,
+    headers: [['x-returned', 'value']],
+    body: Uint8Array.of(0, 255),
+  });
+  assert.deepEqual(calls, [
+    {
+      url: origin + '/bytes',
+      method: 'PUT',
+      headers: { 'x-sent': 'value' },
+      body,
+      credentials: 'omit',
+      mode: 'same-origin',
+      redirect: 'error',
+      signal: undefined,
+    },
+  ]);
+  for (const url of [
+    '//other.example/bytes',
+    'http://example.com/bytes',
+    'https://user@example.com/bytes',
+  ]) {
+    await assert.rejects(transport.request({ url }), /same-origin/);
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(transport.readCookie('csrf'), 'a=b');
+  assert.equal(transport.readCookie('malformed'), '%Q');
+  assert.equal(transport.readCookie('missing'), null);
+});
+
+void test('WebSocket sends and receives text and byte frames without protocol handling', () => {
+  const events = [];
+  let socket;
+  class TestSocket extends EventTarget {
+    static OPEN = 1;
+    readyState = TestSocket.OPEN;
+    sent = [];
+    constructor(url) {
+      super();
+      this.url = url.href;
+      socket = this;
+    }
+    send(data) {
+      this.sent.push(data);
+    }
+    close(code, reason) {
+      events.push([code, reason]);
+    }
+  }
+  const driver = createWebSocketDriver({ origin, WebSocketImpl: TestSocket });
+  assert.throws(() => driver.connect('ws://example.com/bytes'), /same-origin/);
+  assert.throws(
+    () => driver.connect('wss://other.example/bytes'),
+    /same-origin/
+  );
+  const connection = driver.connect('/bytes', {
+    onOpen: () => events.push('open'),
+    onText: data => events.push(data),
+    onBinary: data => events.push(data),
+  });
+  const bytes = Uint8Array.of(0, 255);
+  assert.equal(socket.binaryType, 'arraybuffer');
+  assert.equal(socket.url, 'wss://example.com/bytes');
+  socket.dispatchEvent(new Event('open'));
+  socket.dispatchEvent(new MessageEvent('message', { data: 'received' }));
+  socket.dispatchEvent(new MessageEvent('message', { data: bytes.buffer }));
+  connection.sendText('sent');
+  connection.sendBinary(bytes);
+  connection.close(1000, 'done');
+  assert.deepEqual(events, ['open', 'received', bytes, [1000, 'done']]);
+  assert.deepEqual(socket.sent, ['sent', bytes]);
+});
+
+void test('vault commits cookie metadata and refresh intent with a scoped generation check', async () => {
+  const indexedDB = createMemoryIdbFactory();
+  const requests = [];
+  const create = () =>
+    createWebCredentialVault({
+      indexedDB,
+      origin,
+      locks: {
+        request(name, callback) {
+          requests.push(name);
+          return callback();
+        },
+      },
+    });
+  const vault = create();
+  const scope = { origin, userId: 'alice@example.com' };
+  const other = { origin, userId: 'bob@example.com' };
+  const initial = {
+    scope,
+    generation: 1,
+    sessionEpoch: 'epoch-1',
+    session: { label: 'Session' },
+    credential: { kind: 'cookie' },
+    pendingRefresh: null,
+    sessionExpired: false,
+  };
+  assert.equal(await vault.load(scope), null);
+  await vault.compareAndSwap(null, initial);
+  await vault.compareAndSwap(null, { ...initial, scope: other });
+  const pending = {
+    ...initial,
+    generation: 2,
+    sessionExpired: true,
+    pendingRefresh: {
+      expectedGeneration: 1,
+      sessionEpoch: 'epoch-1',
+      attemptId: 'attempt-1',
+    },
+  };
+  await vault.compareAndSwap(1, pending);
+  const reopened = create();
+  assert.deepEqual(await reopened.load(scope), pending);
+  assert.deepEqual(await reopened.accounts(), [scope, other]);
+  const conflict = generation => error =>
+    error instanceof GenerationConflict && error.current === generation;
+  await assert.rejects(reopened.remove(scope, 1), conflict(2));
+  await reopened.remove(scope, 2);
+  assert.equal(await vault.load(scope), null);
+  assert.deepEqual(await vault.accounts(), [other]);
+  await assert.rejects(
+    vault.compareAndSwap(2, { ...pending, generation: 3 }),
+    conflict(null)
+  );
+  await assert.rejects(reopened.remove(scope, null), conflict(null));
+  await vault.compareAndSwap(null, {
+    ...initial,
+    sessionEpoch: 'epoch-2',
+  });
+  await assert.rejects(reopened.remove(scope, 2), conflict(1));
+  assert.equal(
+    requests[0],
+    'affine:vault:https%3A%2F%2Fexample.com@alice%40example.com'
+  );
+  const relogged = await reopened.load(scope);
+  assert.equal(relogged.sessionEpoch, 'epoch-2');
+  await assert.rejects(reopened.compareAndSwap(1, pending), conflict(1));
+  await vault.compareAndSwap(1, { ...relogged, generation: 2 });
+  assert.equal((await reopened.load(scope)).generation, 2);
+});
+
+void test('a reused generation and epoch cannot authorize a stale snapshot after logout', async () => {
+  const indexedDB = createMemoryIdbFactory();
+  const options = { indexedDB, origin };
+  const first = createWebCredentialVault(options);
+  const stale = createWebCredentialVault(options);
+  const scope = { origin, userId: 'alice@example.com' };
+  const record = {
+    scope,
+    generation: 1,
+    sessionEpoch: 1,
+    session: { label: 'first' },
+    credential: { kind: 'cookie' },
+    pendingRefresh: null,
+  };
+  await first.compareAndSwap(null, record);
+  assert.equal((await first.load(scope)).generation, 1);
+  assert.equal((await stale.load(scope)).sessionEpoch, 1);
+  await first.remove(scope, 1);
+  assert.equal(await first.load(scope), null);
+  assert.deepEqual(await first.accounts(), []);
+  const store = indexedDB
+    .getMeta('affine:credential-vault')
+    .stores.get('records');
+  assert.deepEqual(
+    [...store.records.values()].map(row => row.value),
+    [{ revision: 2, retiredEpochs: [1], record: null }]
+  );
+
+  await first.compareAndSwap(null, { ...record, session: { label: 'new' } });
+  const conflict = error =>
+    error instanceof GenerationConflict && error.current === 1;
+  const [removed, written] = await Promise.allSettled([
+    stale.remove(scope, 1),
+    stale.compareAndSwap(1, { ...record, generation: 2 }),
+  ]);
+  for (const result of [removed, written]) {
+    assert.equal(result.status, 'rejected');
+    assert.ok(conflict(result.reason));
+  }
+  const current = await first.load(scope);
+  assert.equal(current.session.label, 'new');
+  await first.compareAndSwap(1, { ...current, generation: 2 });
+  await first.remove(scope, 2);
+  assert.equal(await first.load(scope), null);
+});
+
+void test('an expired session can be replaced and a retired epoch cannot refresh it', async () => {
+  const indexedDB = createMemoryIdbFactory();
+  const first = createWebCredentialVault({ indexedDB, origin });
+  const scope = { origin, userId: 'alice@example.com' };
+  const expired = {
+    scope,
+    generation: 2,
+    sessionEpoch: 1,
+    session: {},
+    credential: { kind: 'cookie' },
+    pendingRefresh: null,
+    sessionExpired: true,
+  };
+  await first.compareAndSwap(null, expired);
+  await first.compareAndSwap(2, {
+    ...expired,
+    generation: 3,
+    sessionEpoch: 2,
+    sessionExpired: false,
+  });
+  const current = await first.load(scope);
+  assert.equal(current.sessionEpoch, 2);
+  assert.equal(current.sessionExpired, false);
+
+  const unopened = createWebCredentialVault({ indexedDB, origin });
+  for (const fields of [
+    { sessionEpoch: 1, pendingRefresh: { attemptId: 'old' } },
+    { sessionEpoch: 1 },
+    { sessionEpoch: 3, sessionExpired: true },
+  ]) {
+    await assert.rejects(
+      unopened.compareAndSwap(3, { ...current, generation: 4, ...fields }),
+      error => error instanceof GenerationConflict && error.current === 3
+    );
+  }
+  await first.compareAndSwap(3, {
+    ...current,
+    generation: 4,
+    pendingRefresh: { attemptId: 'current' },
+  });
+  assert.equal((await first.load(scope)).generation, 4);
+});

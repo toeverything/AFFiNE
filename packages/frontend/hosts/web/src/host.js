@@ -1,6 +1,7 @@
 // @ts-check
 
 import { createA11yTree } from './a11y.js';
+import { prepareWebAuth } from './auth-host.js';
 import {
   createIdbV1ReadonlyReader,
   createIdbWorkspaceStorage,
@@ -2264,7 +2265,8 @@ function resolvePreferredLocale(win) {
 if (
   globalThis.window !== undefined &&
   globalThis.document !== undefined &&
-  !globalThis.__AFFINE_WEB_HOST_TEST__
+  !globalThis.__AFFINE_WEB_HOST_TEST__ &&
+  prepareWebAuth(globalThis.window, '/')
 ) {
   void bootWebHost().catch(() => {
     showBootFatal(

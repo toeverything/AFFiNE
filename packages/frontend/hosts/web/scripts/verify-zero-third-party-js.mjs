@@ -20,7 +20,7 @@ const PREVIEW_BRIDGE = new URL(
   import.meta.url
 );
 const TURNSTILE_ALLOWLIST_URL =
-  'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=renderChallenge&amp;render=explicit';
 
 /**
  * Recursively walks a directory tree and returns all file paths and matching
@@ -121,7 +121,6 @@ export function verifyZeroThirdPartyJs(options = {}) {
     /(?:^|[;\n])\s*(?:import|export)\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]/g;
   const dynamicImportRe = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
   const createScriptRe = /createElement\(\s*['"]script['"]\s*\)/g;
-  const externalUrlRe = /https?:\/\/[^\s'"`<>)]+/g;
 
   for (const file of jsFiles) {
     checkedFiles += 1;
@@ -129,7 +128,6 @@ export function verifyZeroThirdPartyJs(options = {}) {
     const code = stripComments(raw);
     const rel = relative(webRoot, file);
     const stageRel = stageDir ? relative(stageDir, file) : '';
-    const isSignIn = rel === 'src/sign-in.js' || stageRel === 'src/sign-in.js';
 
     for (const match of code.matchAll(staticImportRe)) {
       const specifier = match[1];
@@ -160,33 +158,11 @@ export function verifyZeroThirdPartyJs(options = {}) {
 
     const createsScript = createScriptRe.test(code);
     createScriptRe.lastIndex = 0;
-    if (createsScript && !isSignIn) {
-      violations.push(
-        `${rel}: dynamic <script> creation is only allowed in src/sign-in.js`
-      );
+    if (createsScript) {
+      violations.push(`${rel}: dynamic script creation is forbidden`);
     }
 
-    if (isSignIn) {
-      const urls = [...code.matchAll(externalUrlRe)].map(m => m[0]);
-      for (const url of urls) {
-        if (
-          url !== TURNSTILE_ALLOWLIST_URL &&
-          !url.startsWith('https://app.affine.pro')
-        ) {
-          violations.push(
-            `${rel}: unexpected external URL "${url}" outside Turnstile allowlist`
-          );
-        }
-      }
-      if (
-        !code.includes("'/api/auth/captcha'") &&
-        !code.includes('"/api/auth/captcha"')
-      ) {
-        violations.push(
-          `${rel}: Turnstile must be gated behind /api/auth/captcha`
-        );
-      }
-    } else if (/\bsrc\s*=\s*['"]https?:\/\//.test(code)) {
+    if (/\bsrc\s*=\s*['"]https?:\/\//.test(code)) {
       violations.push(
         `${rel}: external http(s) script/resource assignment is forbidden`
       );
@@ -196,7 +172,7 @@ export function verifyZeroThirdPartyJs(options = {}) {
   // 3. Scan HTML files for external <script src="http..."> tags.
   const htmlRoots = [webRoot];
   if (stageDir && existsSync(stageDir)) {
-    htmlRoots.push(stageDir);
+    htmlRoots.push(stageDir, join(stageDir, 'mobile'));
   }
   const externalScriptTagRe =
     /<script\b[^>]*\bsrc\s*=\s*['"]https?:\/\/[^'"]+['"][^>]*>/gi;
@@ -210,9 +186,34 @@ export function verifyZeroThirdPartyJs(options = {}) {
       checkedFiles += 1;
       const html = readFileSync(full, 'utf8');
       for (const match of html.matchAll(externalScriptTagRe)) {
+        if (
+          entry.name === 'auth-captcha-frame.html' &&
+          match[0].match(/\bsrc="([^"]+)"/)?.[1] === TURNSTILE_ALLOWLIST_URL
+        ) {
+          continue;
+        }
         violations.push(
           `${entry.name}: static external script tag is forbidden (${match[0]})`
         );
+      }
+      if (entry.name === 'auth-captcha-frame.html') {
+        const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+        const hash = createHash('sha256')
+          .update(inline[0]?.[1] ?? '')
+          .digest('base64');
+        const csp = html.match(
+          /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i
+        )?.[1];
+        const turnstile = 'https://challenges.cloudflare.com';
+        if (
+          inline.length !== 1 ||
+          csp !==
+            `default-src 'none'; script-src 'sha256-${hash}' ${turnstile}; frame-src ${turnstile}; connect-src ${turnstile}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`
+        ) {
+          violations.push(
+            'auth-captcha-frame.html: invalid challenge CSP or script hash'
+          );
+        }
       }
     }
   }

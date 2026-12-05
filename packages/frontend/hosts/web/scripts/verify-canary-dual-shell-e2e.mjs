@@ -34,6 +34,11 @@ import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import {
+  callbackPaths,
+  verifyAuthAssets,
+  verifyColdAuthRoutes,
+} from './auth-verification.mjs';
 import { createChromiumHarness, openPageTarget } from './chromium-harness.mjs';
 import {
   listLegacyWorkspaceDatabases,
@@ -633,38 +638,23 @@ async function verify(cli, outDir, harness, openTabs) {
     'Tab B (legacy) must never receive /mobile/* assets'
   );
 
-  // --- Scenario B: Auth routes (/sign-in, /magic-link, /oauth/callback) & strict CSP ---
-  for (const authPath of ['/sign-in', '/magic-link', '/oauth/callback']) {
-    const authRes = await fetch(`${baseUrl}${authPath}`, {
-      headers: {
-        'user-agent': MOBILE_UA,
-        cookie: 'affine_shell=native',
-      },
-    });
-    assert.equal(authRes.status, 200, `${authPath} must return 200`);
-    const html = await authRes.text();
-    assert.ok(
-      html.includes('id="auth-card"'),
-      `${authPath} must serve mobile sign-in.html`
-    );
-    assert.ok(
-      html.includes('/mobile/src/sign-in.js'),
-      `${authPath} must load cookie-immune /mobile/src/sign-in.js`
-    );
-    assert.ok(
-      html.includes('https://challenges.cloudflare.com'),
-      `${authPath} CSP allows Turnstile isolation`
-    );
-  }
-  const mainIndexRes = await fetch(`${baseUrl}/?shell=native`, {
-    headers: { 'user-agent': MOBILE_UA },
+  // --- Scenario B: Shell sign-in, callback routes, and isolated CAPTCHA ---
+  await verifyAuthAssets(baseUrl, '/mobile', {
+    'user-agent': MOBILE_UA,
+    cookie: 'affine_shell=native',
   });
-  const mainIndexHtml = await mainIndexRes.text();
-  assert.equal(
-    mainIndexHtml.includes('challenges.cloudflare.com'),
-    false,
-    'Main mobile shell CSP must never include Turnstile domain'
-  );
+  const authTarget = await openPageTarget(debugPort);
+  const authTab = await connectCdpTarget(authTarget.webSocketDebuggerUrl);
+  try {
+    await verifyColdAuthRoutes(
+      authTab,
+      baseUrl,
+      waitForCondition,
+      'shell=native&'
+    );
+  } finally {
+    authTab.close();
+  }
 
   // --- Scenario C: Public share / crawler SSR OpenGraph verification ---
   const publicDocPath =
@@ -2056,7 +2046,7 @@ async function verify(cli, outDir, harness, openTabs) {
       crossShellLeaks: 0,
     },
     authRoutes: {
-      verified: ['/sign-in', '/magic-link', '/oauth/callback'],
+      verified: ['/sign-in', ...callbackPaths],
       mainShellTurnstileIsolated: true,
     },
     ssrOpenGraph: {

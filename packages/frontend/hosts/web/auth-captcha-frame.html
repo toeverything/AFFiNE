@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'sha256-bQF6c4mgsIbf7a7dByDQs1jGPKAoYIC4APLg4uMc+/U=' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+  />
+  <title>Security check</title>
+  <div id="challenge"></div>
+  <script>
+    const params = new URLSearchParams(location.hash.slice(1));
+    const nonce = params.get('nonce');
+    const sitekey = params.get('sitekey');
+    window.renderChallenge = () => {
+      const origin = params.get('parentOrigin');
+      const url = URL.canParse(origin) && new URL(origin);
+      if (!nonce || !sitekey || parent === window) return;
+      if (url?.origin !== origin || !/^https?:$/.test(url.protocol)) return;
+      const send = result =>
+        parent.postMessage(
+          { type: 'affine:turnstile', nonce, ...result },
+          origin
+        );
+      turnstile.render('#challenge', {
+        sitekey,
+        action: params.get('action') ?? undefined,
+        callback: token => send({ token }),
+        'error-callback': error => send({ error }),
+        'expired-callback': () => send({ error: 'expired' }),
+        'timeout-callback': () => send({ error: 'timeout' }),
+      });
+    };
+  </script>
+  <script
+    defer
+    src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=renderChallenge&amp;render=explicit"
+  ></script>
+</html>

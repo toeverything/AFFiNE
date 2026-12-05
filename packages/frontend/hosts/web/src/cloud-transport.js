@@ -1,0 +1,285 @@
+import { formatAccountScope } from './idb-storage.js';
+
+/** Resolve URLs against the Web deployment and reject credentials and foreign origins. */
+function sameOriginUrl(input, origin, socket = false) {
+  const base = new URL(origin);
+  if (socket) base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = new URL(input, base);
+  if (socket && (url.protocol === 'https:' || url.protocol === 'http:')) {
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  }
+  if (url.origin !== base.origin || url.username || url.password) {
+    throw new TypeError('Cloud transport requires a same-origin URL');
+  }
+  return url;
+}
+
+export function readCookieValue(name, doc = globalThis.document) {
+  for (const part of (doc?.cookie ?? '').split(';')) {
+    const entry = part.trim();
+    const eq = entry.indexOf('=');
+    if (eq < 0 || entry.slice(0, eq) !== name) continue;
+    const value = entry.slice(eq + 1);
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+  return null;
+}
+
+export function createWebHttpTransport({
+  origin = globalThis.location.origin,
+  fetchImpl = globalThis.fetch.bind(globalThis),
+  document = globalThis.document,
+} = {}) {
+  return {
+    async request({
+      url,
+      method = 'GET',
+      headers,
+      body,
+      credentials = 'same-origin',
+      signal,
+    }) {
+      if (!['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'].includes(method)) {
+        throw new TypeError('Unsupported HTTP method');
+      }
+      if (credentials !== 'same-origin' && credentials !== 'omit') {
+        throw new TypeError('Unsupported HTTP credentials mode');
+      }
+      if (
+        body != null &&
+        !(body instanceof ArrayBuffer || body instanceof Uint8Array)
+      ) {
+        throw new TypeError('Expected a byte buffer');
+      }
+      const response = await fetchImpl(sameOriginUrl(url, origin), {
+        method,
+        headers,
+        body,
+        credentials,
+        mode: 'same-origin',
+        redirect: 'error',
+        signal,
+      });
+      return {
+        status: response.status,
+        headers: [...response.headers],
+        body: new Uint8Array(await response.arrayBuffer()),
+      };
+    },
+    readCookie: name => readCookieValue(name, document),
+  };
+}
+
+export function createWebSocketDriver({
+  origin = globalThis.location.origin,
+  WebSocketImpl = globalThis.WebSocket,
+} = {}) {
+  return {
+    connect(input, { onOpen, onText, onBinary, onClose, onError } = {}) {
+      const socket = new WebSocketImpl(sameOriginUrl(input, origin, true));
+      socket.binaryType = 'arraybuffer';
+      socket.addEventListener('open', () => onOpen?.());
+      socket.addEventListener('message', ({ data }) => {
+        if (typeof data === 'string') onText?.(data);
+        else onBinary?.(new Uint8Array(data));
+      });
+      socket.addEventListener('close', ({ code, reason, wasClean }) =>
+        onClose?.({ code, reason, wasClean })
+      );
+      socket.addEventListener('error', () => onError?.());
+      const send = data => {
+        if (socket.readyState !== WebSocketImpl.OPEN) {
+          throw new Error('WebSocket is not open');
+        }
+        socket.send(data);
+      };
+      return {
+        sendText(text) {
+          if (typeof text !== 'string') throw new TypeError('Expected text');
+          send(text);
+        },
+        sendBinary(bytes) {
+          if (!(bytes instanceof Uint8Array))
+            throw new TypeError('Expected a byte buffer');
+          send(bytes);
+        },
+        close: (code, reason) => socket.close(code, reason),
+      };
+    },
+  };
+}
+
+export class GenerationConflict extends Error {
+  constructor(current) {
+    super('Credential generation changed');
+    this.name = 'GenerationConflict';
+    this.current = current;
+  }
+}
+
+const records = 'records';
+const retiredEpochLimit = 32;
+
+/** Store only session metadata. The browser owns the HTTP-only cookies. */
+export function createWebCredentialVault({
+  indexedDB = globalThis.indexedDB,
+  locks = globalThis.navigator?.locks,
+  origin = globalThis.location.origin,
+  dbName = 'affine:credential-vault',
+} = {}) {
+  const observedRevision = new Map();
+  let opening;
+  const open = () =>
+    (opening ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open(dbName, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(records);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          opening = undefined;
+        };
+        resolve(db);
+      };
+      request.onerror = () => reject(request.error);
+    }).catch(error => {
+      opening = undefined;
+      throw error;
+    }));
+
+  const keyFor = scope => {
+    sameOriginUrl(scope.origin, origin);
+    return formatAccountScope(scope);
+  };
+
+  async function read(key) {
+    const db = await open();
+    const store = db.transaction(records).objectStore(records);
+    return new Promise((resolve, reject) => {
+      const request = key === undefined ? store.getAll() : store.get(key);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  async function mutate(scope, expectedGeneration, next) {
+    const key = keyFor(scope);
+    const expectedRevision = observedRevision.get(key);
+    const transaction = async () => {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(records, 'readwrite');
+        const store = tx.objectStore(records);
+        const request = store.get(key);
+        let conflict;
+        let revision;
+        tx.oncomplete = () => {
+          if (conflict) {
+            reject(conflict);
+            return;
+          }
+          if (next) observedRevision.set(key, revision);
+          else observedRevision.delete(key);
+          resolve();
+        };
+        tx.onabort = () => reject(tx.error);
+        request.onsuccess = () => {
+          const entry = request.result;
+          const currentRecord = entry?.record ?? null;
+          const current = currentRecord?.generation ?? null;
+          const currentRevision = entry?.revision ?? 0;
+          let retiredEpochs = entry?.retiredEpochs ?? [];
+          const oldEpoch = currentRecord?.sessionEpoch;
+          const newEpoch = next?.sessionEpoch;
+          const staleRevision =
+            expectedGeneration !== null &&
+            expectedRevision !== undefined &&
+            expectedRevision !== currentRevision;
+          const staleEpoch =
+            next &&
+            currentRecord &&
+            ((newEpoch != null && retiredEpochs.includes(newEpoch)) ||
+              (oldEpoch !== newEpoch &&
+                (next.pendingRefresh || next.sessionExpired)));
+          if (
+            current !== expectedGeneration ||
+            staleRevision ||
+            staleEpoch ||
+            (next
+              ? current !== null && next.generation <= current
+              : current === null)
+          ) {
+            conflict = new GenerationConflict(current);
+          } else {
+            const sessionChanged =
+              !currentRecord || !next || oldEpoch !== newEpoch;
+            revision = currentRevision + Number(sessionChanged);
+            if (!currentRecord) {
+              // A new login can reuse an epoch. The revision distinguishes its snapshots.
+              retiredEpochs = retiredEpochs.filter(epoch => epoch !== newEpoch);
+            } else if (sessionChanged && oldEpoch != null) {
+              retiredEpochs = [
+                ...retiredEpochs
+                  .filter(epoch => epoch !== oldEpoch)
+                  .slice(1 - retiredEpochLimit),
+                oldEpoch,
+              ];
+            }
+            store.put({ revision, retiredEpochs, record: next }, key);
+          }
+          tx.commit?.();
+        };
+      });
+    };
+    if (typeof locks?.request === 'function') {
+      return locks.request(`affine:vault:${key}`, transaction);
+    }
+    return transaction();
+  }
+
+  return {
+    async accounts() {
+      return (await read()).flatMap(({ record }) =>
+        record ? [record.scope] : []
+      );
+    },
+    async load(scope) {
+      const key = keyFor(scope);
+      const entry = await read(key);
+      if (entry?.record) observedRevision.set(key, entry.revision ?? 0);
+      else observedRevision.delete(key);
+      return entry?.record ?? null;
+    },
+    async compareAndSwap(expectedGeneration, record) {
+      if (
+        !Number.isSafeInteger(record.generation) ||
+        record.generation < 0 ||
+        record.credential?.kind !== 'cookie'
+      ) {
+        throw new TypeError('Invalid cookie credential record');
+      }
+      const { scope, generation, sessionEpoch, session, pendingRefresh } =
+        record;
+      await mutate(
+        scope,
+        expectedGeneration,
+        structuredClone({
+          scope: { origin: new URL(scope.origin).origin, userId: scope.userId },
+          generation,
+          sessionEpoch,
+          session,
+          credential: { kind: 'cookie' },
+          pendingRefresh,
+          sessionExpired: Boolean(record.sessionExpired),
+        })
+      );
+    },
+    remove(scope, expectedGeneration) {
+      return mutate(scope, expectedGeneration, null);
+    },
+  };
+}

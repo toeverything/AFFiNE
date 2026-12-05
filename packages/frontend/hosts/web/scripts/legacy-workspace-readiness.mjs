@@ -47,6 +47,10 @@ const RESERVED_DOC_SEGMENTS = new Set([
   'sign-in',
   'magic-link',
   'oauth',
+  'redirect-proxy',
+  'open-app',
+  'auth-callback.html',
+  'auth-captcha-frame.html',
 ]);
 
 /**
