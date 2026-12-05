@@ -15,6 +15,32 @@ pub(super) enum ShareUrlBase<'a> {
     Native(&'a str),
 }
 
+pub(crate) fn build_doc_link_url(
+    origin: &str,
+    workspace_id: &str,
+    doc_id: &str,
+    mode: Option<DocViewMode>,
+    selection: Option<&PeekSelection>,
+    web: bool,
+) -> String {
+    let mode = mode.map(|mode| match mode {
+        DocViewMode::Page => "page",
+        DocViewMode::Edgeless => "edgeless",
+    });
+    let (block_ids, element_ids) = selection.map_or((&[][..], &[][..]), |sel| {
+        (sel.block_ids.as_slice(), sel.element_ids.as_slice())
+    });
+    playground::BlockLink::document_url(
+        origin,
+        workspace_id,
+        doc_id,
+        mode,
+        block_ids,
+        element_ids,
+        web,
+    )
+}
+
 pub(super) fn build_share_doc_url(
     base: ShareUrlBase<'_>,
     target: &DocTarget,
@@ -24,19 +50,7 @@ pub(super) fn build_share_doc_url(
         ShareUrlBase::Web(origin) => (origin, true),
         ShareUrlBase::Native(origin) => (origin, false),
     };
-    let mode = mode.map(|mode| match mode {
-        DocViewMode::Page => "page",
-        DocViewMode::Edgeless => "edgeless",
-    });
-    playground::BlockLink::document_url(
-        origin,
-        &target.workspace,
-        &target.doc,
-        mode,
-        &[] as &[&str],
-        &[] as &[&str],
-        web,
-    )
+    build_doc_link_url(origin, &target.workspace, &target.doc, mode, None, web)
 }
 
 impl DesktopShellView {
@@ -150,6 +164,40 @@ impl DesktopShellView {
             .get(workspace_id)
             .cloned()
             .unwrap_or_else(playground::default_block_link_origin)
+    }
+
+    /// Builds the shareable document URL for the open Center Peek document, preserving mode and selection.
+    pub(crate) fn peek_doc_url(&self, doc_id: &str) -> Option<String> {
+        if !self.state.is_openable_doc(doc_id) {
+            return None;
+        }
+        let ws_id = &self.state.store.active_workspace().id;
+        let origin = if self.state.web_chrome {
+            playground::default_block_link_origin()
+        } else {
+            self.workspace_link_origin(ws_id)
+        };
+        let mode = self
+            .state
+            .peek_view
+            .mode
+            .or_else(|| self.state.openable_doc_mode(doc_id));
+        let selection = self.state.peek_view.retained_selection();
+        Some(build_doc_link_url(
+            &origin,
+            ws_id,
+            doc_id,
+            mode,
+            selection.as_ref(),
+            self.state.web_chrome,
+        ))
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn peek_new_tab_url(&self, doc_id: &str, mode: DocViewMode) -> String {
+        let ws_id = &self.state.store.active_workspace().id;
+        let selection = self.state.peek_view.retained_selection();
+        build_doc_link_url("", ws_id, doc_id, Some(mode), selection.as_ref(), true)
     }
 
     pub(crate) fn open_block_link(&mut self, target: BlockLink, cx: &mut Context<Self>) -> bool {

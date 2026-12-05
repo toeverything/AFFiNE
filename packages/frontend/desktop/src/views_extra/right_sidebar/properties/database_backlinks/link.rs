@@ -111,10 +111,15 @@ impl Panel<'_> {
                             if shell.state.store.active_workspace().id != workspace {
                                 return;
                             }
-                            if in_dialog {
-                                shell.close_header_overlay(window, cx);
-                            }
-                            shell.open_cell_link(&target, cx);
+                            shell.navigate_from_doc_info(
+                                in_dialog,
+                                false,
+                                window,
+                                cx,
+                                |shell, cx| {
+                                    shell.open_cell_link(&target, cx);
+                                },
+                            );
                         });
                     }),
             );

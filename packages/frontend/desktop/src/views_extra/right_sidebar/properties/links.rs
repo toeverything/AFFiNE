@@ -116,17 +116,21 @@ impl Properties {
                     if shell.state.store.active_workspace().id != workspace {
                         return;
                     }
-                    if in_dialog {
-                        shell.close_header_overlay(window, cx);
-                    }
-                    if modifiers.shift {
-                        shell.state.open_peek_view_with_mode(&id, None);
-                    } else if modifiers.platform || modifiers.control {
-                        shell.state.open_header_doc_in_new_tab(&id);
-                    } else {
-                        shell.state.open_doc_in_active_pane(&id);
-                    }
-                    cx.notify();
+                    shell.navigate_from_doc_info(
+                        in_dialog,
+                        modifiers.shift,
+                        window,
+                        cx,
+                        |shell, _| {
+                            if modifiers.shift {
+                                shell.state.open_peek_view_with_mode(&id, None);
+                            } else if modifiers.platform || modifiers.control {
+                                shell.state.open_header_doc_in_new_tab(&id);
+                            } else {
+                                shell.state.open_doc_in_active_pane(&id);
+                            }
+                        },
+                    );
                 });
             });
         let prefix = match (&self.location, direction) {

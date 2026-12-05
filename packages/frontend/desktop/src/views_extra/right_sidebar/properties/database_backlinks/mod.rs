@@ -283,10 +283,15 @@ impl Panel<'_> {
                     if shell.state.store.active_workspace().id != workspace {
                         return;
                     }
-                    if in_dialog {
-                        shell.close_header_overlay(window, cx);
-                    }
-                    shell.open_doc_block(&doc, &database, modifiers, cx);
+                    shell.navigate_from_doc_info(
+                        in_dialog,
+                        modifiers.shift,
+                        window,
+                        cx,
+                        |shell, cx| {
+                            shell.open_doc_block(&doc, &database, modifiers, cx);
+                        },
+                    );
                 });
             },
         );

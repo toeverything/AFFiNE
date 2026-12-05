@@ -1,0 +1,311 @@
+//! Center Peek side/compact control bar and control actions.
+
+use std::{cell::Cell, rc::Rc};
+
+use ui::{
+    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Div, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, anchored,
+    canvas, div, point, px, svg,
+};
+
+use crate::{
+    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, INFO_ICON_SVG, SPLIT_ICON_SVG,
+    split_view::DocViewMode,
+    workbench::{BlockReveal, DesktopShellView},
+};
+
+use super::{
+    COMPACT_CONTROLS_OFFSET, CONTROL_GAP, CONTROL_SIZE, PeekAction, PeekLayout, overlay_over,
+};
+
+#[derive(Clone, Copy)]
+enum ControlAction {
+    Peek(PeekAction),
+    CopyLink,
+    OpenInfo,
+}
+
+pub(super) fn render_controls(
+    shell: &Entity<DesktopShellView>,
+    layout: PeekLayout,
+    palette: DesktopPalette,
+    theme: ui_tokens::ThemeMode,
+    button_bg: Hsla,
+    window: &mut Window,
+    app: &mut App,
+) -> Div {
+    let mut make = |id: &'static str, label: &'static str, icon: &'static [u8], action| {
+        let anchor = window.use_keyed_state(
+            (ui::ElementId::from("peek-control-anchor"), id),
+            app,
+            |_, _| Rc::new(Cell::new(Bounds::default())),
+        );
+        control(
+            shell,
+            id,
+            icon,
+            action,
+            palette,
+            button_bg,
+            ControlTooltip {
+                label,
+                theme,
+                anchor: anchor.read(app).clone(),
+            },
+        )
+    };
+    let close = make(
+        "desktop.peek.close",
+        "Close",
+        CLOSE_ICON_SVG,
+        ControlAction::Peek(PeekAction::Close),
+    );
+    let expand = make(
+        "desktop.peek.open_current",
+        "Expand to full page",
+        ui_tokens::icons::EXPAND_FULL.svg.as_bytes(),
+        ControlAction::Peek(PeekAction::OpenInCurrentPane),
+    );
+    let new_tab = make(
+        "desktop.peek.open_new_tab",
+        "Open in new tab",
+        ui_tokens::icons::OPEN_IN_NEW.svg.as_bytes(),
+        ControlAction::Peek(PeekAction::OpenInNewTab),
+    );
+    let split = (!layout.compact).then(|| {
+        make(
+            "desktop.peek.open_split",
+            "Open in split view",
+            SPLIT_ICON_SVG,
+            ControlAction::Peek(PeekAction::OpenInSplitView),
+        )
+    });
+    let copy_link = make(
+        "desktop.peek.copy_link",
+        "Copy link",
+        ui_tokens::icons::LINK.svg.as_bytes(),
+        ControlAction::CopyLink,
+    );
+    let open_info = make(
+        "desktop.peek.open_info",
+        "Open doc info",
+        INFO_ICON_SVG,
+        ControlAction::OpenInfo,
+    );
+
+    if layout.compact {
+        div()
+            .absolute()
+            .left(px(layout.controls_left))
+            .top(px(layout.controls_top))
+            .w(px(layout.controls_width))
+            .h(px(COMPACT_CONTROLS_OFFSET))
+            .p(px(CONTROL_GAP))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(CONTROL_GAP))
+                    .child(expand)
+                    .child(new_tab)
+                    .child(copy_link)
+                    .child(open_info),
+            )
+            .child(close)
+    } else {
+        let mut column = div()
+            .absolute()
+            .left(px(layout.controls_left))
+            .top(px(layout.controls_top))
+            .flex()
+            .flex_col()
+            .gap(px(layout.control_gap))
+            .child(close)
+            .child(expand)
+            .child(new_tab)
+            .children(split)
+            .child(copy_link)
+            .child(open_info);
+        if layout.scroll_controls {
+            column.style().overflow.y = Some(ui::Overflow::Scroll);
+            column.style().max_size.height = Some(px(layout.controls_max_height).into());
+        }
+        column
+    }
+}
+
+fn control(
+    shell: &Entity<DesktopShellView>,
+    id: &'static str,
+    icon: &'static [u8],
+    action: ControlAction,
+    palette: DesktopPalette,
+    background: Hsla,
+    tooltip: ControlTooltip,
+) -> impl IntoElement + use<> {
+    let shell = shell.clone();
+    let hover_bg = overlay_over(background, palette.hover_overlay);
+    let anchor = tooltip.anchor.clone();
+    let mut button = div()
+        .id(id)
+        .snapshot(id, Some("desktop.peek.modal"))
+        .relative()
+        .w(px(CONTROL_SIZE))
+        .h(px(CONTROL_SIZE))
+        .flex_shrink(0.0)
+        .rounded(px(8.0))
+        .bg(background)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, window, app| {
+            app.stop_propagation();
+            shell.update(app, |shell, cx| {
+                dispatch_control_action(shell, action, window, cx);
+            });
+        })
+        .child(
+            svg()
+                .data(icon)
+                .size(px(20.0))
+                .text_color(palette.text_secondary),
+        );
+    // Use the button bounds with the native tooltip timer.
+    button = button.child(
+        canvas(move |bounds, _, _| anchor.set(bounds), |_, (), _, _| {})
+            .absolute()
+            .inset_0(),
+    );
+    button
+        .interactivity()
+        .tooltip(move |_, app| app.new(|_| tooltip.clone()).into());
+    button
+}
+
+fn dispatch_control_action(
+    shell: &mut DesktopShellView,
+    action: ControlAction,
+    window: &mut Window,
+    cx: &mut Context<DesktopShellView>,
+) {
+    match action {
+        ControlAction::Peek(PeekAction::OpenInNewTab) => {
+            #[cfg(target_arch = "wasm32")]
+            if shell.state.web_chrome
+                && let Some(doc_id) = shell.state.peek_view.doc_id.clone()
+                && shell.state.is_openable_doc(&doc_id)
+                && let Some(mode) = shell
+                    .state
+                    .peek_view
+                    .mode
+                    .or_else(|| shell.state.openable_doc_mode(&doc_id))
+            {
+                shell.sync_editors(cx);
+                let url = shell.peek_new_tab_url(&doc_id, mode);
+                shell.save_local_workspaces();
+                crate::wasm_entry::open_document_tab(&url, "_blank", "noopener");
+                shell.state.peek_view.close();
+                cx.notify();
+                return;
+            }
+            promote_peek(shell, PeekAction::OpenInNewTab, cx);
+        }
+        ControlAction::Peek(peek_action) => {
+            promote_peek(shell, peek_action, cx);
+        }
+        ControlAction::CopyLink => {
+            if let Some(doc_id) = shell.state.peek_view.doc_id.clone()
+                && let Some(link) = shell.peek_doc_url(&doc_id)
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(link));
+                DesktopShellView::show_copied_link_toast(cx);
+            }
+        }
+        ControlAction::OpenInfo => {
+            if shell
+                .state
+                .peek_view
+                .doc_id
+                .as_deref()
+                .is_some_and(|id| shell.state.is_openable_doc(id))
+            {
+                shell.open_peek_info(window, cx);
+            }
+        }
+    }
+}
+
+fn promote_peek(
+    shell: &mut DesktopShellView,
+    action: PeekAction,
+    cx: &mut Context<DesktopShellView>,
+) {
+    shell.sync_editors(cx);
+    if let Some(promotion) = shell.state.promote_peek(action)
+        && let Some(selection) = promotion.selection
+        && (!selection.block_ids.is_empty() || !selection.element_ids.is_empty())
+    {
+        let reveal = if promotion.mode == DocViewMode::Edgeless || !selection.element_ids.is_empty()
+        {
+            BlockReveal::Edgeless {
+                block_ids: selection.block_ids,
+                element_ids: selection.element_ids,
+            }
+        } else {
+            BlockReveal::Page(selection.block_ids)
+        };
+        shell.queue_block_reveal(promotion.workspace_id, promotion.doc_id, reveal);
+    }
+    cx.notify();
+}
+
+#[derive(Clone)]
+struct ControlTooltip {
+    label: &'static str,
+    theme: ui_tokens::ThemeMode,
+    anchor: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl ui::Render for ControlTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        anchored()
+            .anchor(Anchor::BottomCenter)
+            .attach(self.anchor.get(), Anchor::TopCenter)
+            .offset(point(px(0.0), px(-TOOLTIP_GAP)))
+            .child(
+                tooltip_bubble(self.label, self.theme)
+                    .snapshot("desktop.peek.control.tooltip", Some("desktop.peek.modal"))
+                    .snapshot_text(self.label),
+            )
+    }
+}
+
+pub(crate) const TOOLTIP_GAP: f32 = 5.0;
+
+pub(crate) fn tooltip_bubble(label: &'static str, theme: ui_tokens::ThemeMode) -> Div {
+    let tokens = crate::theme_tokens_for(theme);
+    div()
+        .px(px(12.0))
+        .py(px(5.0))
+        .rounded(px(4.0))
+        .bg(crate::theme_color(
+            tokens,
+            "--affine-v2-tooltips-background",
+            tokens.background_primary,
+        ))
+        .text_color(crate::theme_color(
+            tokens,
+            "--affine-v2-tooltips-foreground",
+            tokens.text_primary,
+        ))
+        .font_family(ui_tokens::FONT_SANS)
+        .text_size(px(14.0))
+        .line_height(px(22.0))
+        .whitespace_nowrap()
+        .child(label)
+}

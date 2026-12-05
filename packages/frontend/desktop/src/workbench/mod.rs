@@ -26,6 +26,21 @@ pub(crate) use search_input::search_input_handler;
 pub(crate) fn show_workspace_move_complete(cx: &mut Context<DesktopShellView>) {
     search_input::show_shell_toast("Workspace is now on AFFiNE Cloud", cx);
 }
+
+impl DesktopShellView {
+    pub(crate) fn show_copied_link_toast(cx: &mut Context<Self>) {
+        search_input::show_shell_toast("Copied link to clipboard", cx);
+    }
+
+    pub(crate) fn set_modal_focus(
+        &mut self,
+        modal: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_shell_focus(modal, window, cx);
+    }
+}
 use topbar::{
     APP_TABS_HEIGHT, HEADER_HEIGHT, HeaderOverlay, HeaderPosition, SPLIT_BREAKPOINT, ThreePaneDrag,
     TitleEdit, render_app_tabs, render_detail_header, render_header_overlay, render_split_dividers,
@@ -43,7 +58,7 @@ use crate::{
     editor_host::{DesktopEditorHost, reference_modifiers},
     palette_for,
     pane_render::render_pane_content,
-    peek_view::{PeekFocus, peek_body_size, render_peek_view_modal},
+    peek_view::PeekFocus,
     quick_search::{QUICK_SEARCH_HEIGHT, render_quick_search_modal},
     settings_modal::render_settings_modal,
     sidebar_tree::SidebarRowIndex,
@@ -73,10 +88,10 @@ pub struct DesktopShellView {
     pub(crate) cloud_focus: FocusHandle,
     pub(crate) cloud_clock: (ui::BackgroundExecutor, ui::scheduler::Instant),
     pub(crate) explorer_prefs: ui::Entity<crate::doc_store::ExplorerPrefsStore>,
-    editor_host: DesktopEditorHost,
+    pub(crate) editor_host: DesktopEditorHost,
     pending_block: Option<PendingBlockLink>,
     pub(crate) sidebar_rows: SidebarRowIndex,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     quick_search_focus: FocusHandle,
     settings_focus: FocusHandle,
     collection_editor_focus: FocusHandle,
@@ -89,7 +104,7 @@ pub struct DesktopShellView {
     #[cfg(target_arch = "wasm32")]
     was_split: bool,
     modal_return_focus: Option<FocusHandle>,
-    peek_focus: PeekFocus,
+    pub(crate) peek_focus: PeekFocus,
     search_input: Utf16ImeBuffer,
     resize: Option<ResizeDrag>,
     docked_sidebar_open: Option<bool>,
@@ -164,6 +179,8 @@ impl DesktopShellView {
                 window.prevent_default();
                 cx.stop_propagation();
             }
+        } else if self.state.peek_view.is_open() && self.state.peek_view.info_open {
+            self.capture_peek_info_key(event, window, cx);
         } else {
             self.capture_modal_key(event, window, cx);
             if key == "escape" && !window.default_prevented() && self.state.peek_view.is_open() {
@@ -203,6 +220,12 @@ impl DesktopShellView {
         if self.header_overlay.is_some() {
             if event.keystroke.key == "escape" {
                 self.close_header_overlay(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        } else if self.state.peek_view.is_open() && self.state.peek_view.info_open {
+            if event.keystroke.key == "escape" {
+                self.close_peek_info(window, cx);
                 window.prevent_default();
                 cx.stop_propagation();
             }
@@ -355,6 +378,7 @@ impl Render for DesktopShellView {
         let settings_open =
             !quick_search_open && matches!(self.state.modal, Some(DesktopModal::Settings));
         let peek_open = !quick_search_open && !settings_open && self.state.peek_view.is_open();
+        let peek_info_open = peek_open && self.state.peek_view.info_open;
 
         let editor_open = self.state.collection_editor.is_some();
         if quick_search_open || peek_open || settings_open || editor_open {
@@ -370,12 +394,18 @@ impl Render for DesktopShellView {
             Some(self.settings_focus.clone())
         } else if editor_open {
             Some(self.collection_editor_focus.clone())
+        } else if peek_info_open {
+            Some(self.peek_focus.info_focus.clone())
         } else if self.header_overlay.is_some() {
             Some(self.header_focus.clone())
         } else {
             None
         };
-        if self.header_overlay.is_none() || !self.header_focus.contains_focused(window, cx) {
+        if (!peek_info_open && self.header_overlay.is_none())
+            || !modal_focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
+        {
             self.update_shell_focus(modal_focus, window, cx);
         }
         self.sync_search_input();
@@ -653,11 +683,6 @@ impl Render for DesktopShellView {
             let handle = self.resize_handle(ResizeTarget::FloatingSidebar, edge, top, palette, cx);
             root = root.child(sidebar).child(handle);
         }
-        root = root.child(pointer_capture(
-            self.resize.is_some(),
-            native_tabs_h + HEADER_HEIGHT,
-            cx,
-        ));
 
         if drawer_open {
             let sidebar = self.render_sidebar_panel(
@@ -705,22 +730,7 @@ impl Render for DesktopShellView {
                 cx,
             ));
         } else if peek_open {
-            let peek_entity = self.peek_focus.mount(
-                &mut self.state,
-                &mut self.editor_host,
-                peek_body_size(vp_w, vp_h),
-                window,
-                cx,
-            );
-            if peek_entity.is_none() {
-                window.focus(&self.focus_handle, cx);
-            }
-            root = root.child(render_peek_view_modal(
-                peek_entity,
-                self.peek_focus.editor_scope.clone(),
-                palette,
-                cx,
-            ));
+            root = root.child(self.render_peek_layer((vp_w, vp_h), palette, window, cx));
         } else if settings_open {
             root = root.child(render_settings_modal(
                 self.state.theme_preference,
@@ -741,10 +751,16 @@ impl Render for DesktopShellView {
         if cloud_open {
             root = root.child(crate::cloud::view::modal(palette, cx));
         }
+        root = root.child(pointer_capture(
+            self.resize.is_some(),
+            native_tabs_h + HEADER_HEIGHT,
+            cx,
+        ));
         if cloud_open
             || quick_search_open
             || settings_open
             || editor_open
+            || peek_info_open
             || self.header_overlay.is_some()
         {
             self.peek_focus.cover(&self.editor_host, window, cx);

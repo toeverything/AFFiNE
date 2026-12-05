@@ -1,26 +1,30 @@
 //! Center Peek shell for the live document preview.
 
-use std::{cell::Cell, rc::Rc};
+mod controls;
 
 use playground::PlaygroundView;
 use ui::{
-    Anchor, App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled,
-    WeakFocusHandle, Window, anchored, canvas, div, point, px, svg,
+    AnyElement, App, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement, Styled, WeakFocusHandle,
+    Window, div, px, svg,
 };
 
+use crate::editor_host::DesktopEditorHost;
 use crate::{
-    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, SPLIT_ICON_SVG,
-    editor_host::DesktopEditorHost,
+    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette,
     split_view::{DocViewMode, PaneId},
     state::DesktopAppState,
+    views_extra::render_doc_info_body,
     workbench::{DesktopShellView, backdrop},
 };
+
+pub(crate) use controls::{TOOLTIP_GAP, tooltip_bubble};
 
 /// Actions that promote or dismiss [`PeekViewState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeekAction {
     OpenInCurrentPane,
+    OpenInNewTab,
     OpenInSplitView,
     Close,
 }
@@ -40,9 +44,12 @@ pub struct PeekViewState {
     pub source_doc_id: Option<String>,
     pub mode: Option<DocViewMode>,
     pub scroll_y: f32,
+    pub info_open: bool,
     pub(crate) focus_pane: Option<PaneId>,
     /// Selection to apply when the peek editor mounts the target.
     pub(crate) pending_selection: Option<PeekSelection>,
+    /// Selection retained after mount for Copy link and promotion into the workbench.
+    pub(crate) selection: Option<PeekSelection>,
 }
 
 impl PeekViewState {
@@ -64,8 +71,10 @@ impl PeekViewState {
         self.source_doc_id = source_doc_id;
         self.mode = mode;
         self.scroll_y = 0.0;
+        self.info_open = false;
         self.focus_pane = None;
         self.pending_selection = None;
+        self.selection = None;
     }
 
     pub fn close(&mut self) {
@@ -73,14 +82,23 @@ impl PeekViewState {
         self.source_doc_id = None;
         self.mode = None;
         self.scroll_y = 0.0;
+        self.info_open = false;
         self.focus_pane = None;
         self.pending_selection = None;
+        self.selection = None;
+    }
+
+    pub(crate) fn retained_selection(&self) -> Option<PeekSelection> {
+        self.selection
+            .clone()
+            .or_else(|| self.pending_selection.clone())
     }
 }
 
 pub(crate) struct PeekFocus {
     pub(crate) active_pane_focus: FocusHandle,
     pub(crate) editor_scope: FocusHandle,
+    pub(crate) info_focus: FocusHandle,
     pub(crate) last_active_pane: Option<PaneId>,
     session: Option<PeekFocusSession>,
 }
@@ -98,6 +116,7 @@ impl PeekFocus {
         Self {
             active_pane_focus: cx.focus_handle(),
             editor_scope: cx.focus_handle(),
+            info_focus: cx.focus_handle(),
             last_active_pane: None,
             session: None,
         }
@@ -165,11 +184,12 @@ impl PeekFocus {
                 cx.notify();
             });
         }
-        if changed {
+        if changed && !state.peek_view.info_open {
             focus_editor(&editor, window, cx);
             session.target = Some(doc_id.to_owned());
         }
         if let Some(selection) = state.peek_view.pending_selection.take() {
+            state.peek_view.selection = Some(selection.clone());
             editor.update(cx, |view, cx| match mode {
                 DocViewMode::Page => view.reveal_linked_blocks(selection.block_ids, cx),
                 DocViewMode::Edgeless => view.reveal_linked_edgeless_selection(
@@ -263,6 +283,8 @@ const COMPACT_CONTROLS_OFFSET: f32 = 48.0;
 const MEDIUM_PADDING_RIGHT: f32 = 12.0;
 const WIDE_CONTROL_GAP: f32 = 16.0;
 const MAX_FIT_WIDTH: f32 = 1248.0;
+const WIDE_CONTROL_COUNT: f32 = 6.0;
+const DOC_INFO_MAX_WIDTH: f32 = 504.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PeekLayout {
@@ -274,6 +296,9 @@ struct PeekLayout {
     controls_left: f32,
     controls_top: f32,
     controls_width: f32,
+    control_gap: f32,
+    controls_max_height: f32,
+    scroll_controls: bool,
 }
 
 fn peek_layout(vw: f32, vh: f32) -> PeekLayout {
@@ -291,8 +316,11 @@ fn peek_layout(vw: f32, vh: f32) -> PeekLayout {
             card_width,
             card_height,
             controls_left: card_left,
-            controls_top: card_top - COMPACT_CONTROLS_OFFSET,
+            controls_top: (card_top - COMPACT_CONTROLS_OFFSET).max(0.0),
             controls_width: card_width,
+            control_gap: CONTROL_GAP,
+            controls_max_height: COMPACT_CONTROLS_OFFSET,
+            scroll_controls: false,
         };
     }
 
@@ -312,6 +340,28 @@ fn peek_layout(vw: f32, vh: f32) -> PeekLayout {
             card_left + card_width + WIDE_CONTROL_GAP,
         )
     };
+    let preferred_top = card_top + CONTROL_GAP;
+    let full_height = WIDE_CONTROL_COUNT * CONTROL_SIZE + (WIDE_CONTROL_COUNT - 1.0) * CONTROL_GAP;
+    let min_height = WIDE_CONTROL_COUNT * CONTROL_SIZE;
+    let (controls_top, control_gap, scroll_controls) = if preferred_top + full_height <= vh {
+        (preferred_top, CONTROL_GAP, false)
+    } else if vh >= min_height {
+        let gap = if vh >= full_height {
+            CONTROL_GAP
+        } else {
+            ((vh - min_height) / (WIDE_CONTROL_COUNT - 1.0))
+                .floor()
+                .clamp(0.0, CONTROL_GAP)
+        };
+        let total_height = min_height + (WIDE_CONTROL_COUNT - 1.0) * gap;
+        (
+            preferred_top.min((vh - total_height).max(0.0)).floor(),
+            gap,
+            false,
+        )
+    } else {
+        (0.0, 0.0, true)
+    };
     PeekLayout {
         compact,
         card_left,
@@ -319,8 +369,11 @@ fn peek_layout(vw: f32, vh: f32) -> PeekLayout {
         card_width,
         card_height,
         controls_left,
-        controls_top: card_top + CONTROL_GAP,
+        controls_top,
         controls_width: CONTROL_SIZE,
+        control_gap,
+        controls_max_height: vh.max(0.0),
+        scroll_controls,
     }
 }
 
@@ -346,18 +399,221 @@ fn overlay_over(backdrop: Hsla, overlay: Hsla) -> Hsla {
     .into()
 }
 
+impl DesktopShellView {
+    pub(crate) fn open_peek_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.peek_view.info_open = true;
+        self.set_modal_focus(Some(self.peek_focus.info_focus.clone()), window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_peek_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.peek_view.info_open {
+            self.state.peek_view.info_open = false;
+            self.set_modal_focus(None, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes whichever doc-info modal is open (`header_overlay` or Center Peek's `DocInfoModal`)
+    /// before navigating from a link inside it.
+    pub(crate) fn navigate_from_doc_info(
+        &mut self,
+        in_dialog: bool,
+        keep_peek: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        navigate: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        if !in_dialog {
+            navigate(self, cx);
+            cx.notify();
+            return;
+        }
+        self.close_header_overlay(window, cx);
+        let from_peek = self.state.peek_view.info_open;
+        if from_peek {
+            self.close_peek_info(window, cx);
+            if !keep_peek {
+                self.state.peek_view.close();
+            }
+        }
+        navigate(self, cx);
+        if from_peek && !keep_peek && !self.state.peek_view.is_open() {
+            self.state.peek_view.focus_pane = Some(self.state.split.active().id);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn capture_peek_info_key(
+        &mut self,
+        event: &ui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if key == "tab"
+            && modifiers.number_of_modifiers() == u8::from(modifiers.shift)
+            && self.move_properties_focus(
+                &self.peek_focus.info_focus,
+                true,
+                modifiers.shift,
+                window,
+                cx,
+            )
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if self.peek_focus.info_focus.contains_focused(window, cx)
+            && !self.peek_focus.info_focus.is_focused(window)
+        {
+            return;
+        }
+        match key {
+            "escape" => self.close_peek_info(window, cx),
+            "tab" | "enter" | "space" => return,
+            _ => {}
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    pub(crate) fn render_peek_layer(
+        &mut self,
+        viewport: (f32, f32),
+        palette: DesktopPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let peek_entity = self.peek_focus.mount(
+            &mut self.state,
+            &mut self.editor_host,
+            peek_body_size(viewport.0, viewport.1),
+            window,
+            cx,
+        );
+        if peek_entity.is_none() {
+            window.focus(&self.focus_handle, cx);
+        }
+        let peek = render_peek_view_modal(
+            peek_entity,
+            self.peek_focus.editor_scope.clone(),
+            palette,
+            cx,
+        );
+        let info = render_peek_doc_info_modal(self, viewport, palette, cx);
+        div()
+            .absolute()
+            .inset_0()
+            .child(peek)
+            .children(info)
+            .into_any_element()
+    }
+}
+
 pub(crate) fn render_peek_view_modal(
     peek_entity: Option<Entity<PlaygroundView>>,
     editor_scope: FocusHandle,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     ui::ViewElement::new(PeekModal {
         editor: peek_entity,
         editor_scope,
         palette,
         shell: cx.entity(),
     })
+}
+
+pub(crate) fn render_peek_doc_info_modal(
+    shell: &DesktopShellView,
+    viewport: (f32, f32),
+    palette: DesktopPalette,
+    cx: &mut Context<DesktopShellView>,
+) -> Option<AnyElement> {
+    if !shell.state.peek_view.info_open {
+        return None;
+    }
+    let doc_id = shell.state.peek_view.doc_id.as_deref()?;
+    shell.state.store.get_doc(doc_id)?;
+    let (width, height) = viewport;
+    let workspace = shell.state.store.active_workspace().id.clone();
+    let heading = div()
+        .flex()
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_between()
+        .text_size(px(18.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child("Page information")
+        .child(
+            div()
+                .id("desktop.header.dialog.close")
+                .snapshot("desktop.header.dialog.close", Some("desktop.header.dialog"))
+                .w(px(32.0))
+                .h(px(32.0))
+                .flex_shrink(0.0)
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover_overlay))
+                .focus_visible(move |s| s.bg(palette.bg_active))
+                .on_click(cx.listener(|this, _, window, cx| this.close_peek_info(window, cx)))
+                .child(
+                    svg()
+                        .data(CLOSE_ICON_SVG)
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .text_color(palette.text_secondary),
+                ),
+        );
+    let mut card = div()
+        .id("desktop.header.dialog")
+        .snapshot("desktop.header.dialog", Some("desktop.shell.root"))
+        .track_focus(&shell.peek_focus.info_focus)
+        .w(px((width - 32.0).clamp(0.0, DOC_INFO_MAX_WIDTH)))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .p(px(20.0))
+        .rounded(px(12.0))
+        .bg(palette.bg_elevated)
+        .shadow(crate::theme_shadow(
+            shell.state.theme,
+            "--affine-popover-shadow",
+        ))
+        .text_color(palette.text_primary)
+        .occlude()
+        .child(heading)
+        .child(render_doc_info_body(
+            cx.entity(),
+            doc_id.to_owned(),
+            workspace,
+            shell.peek_focus.info_focus.clone(),
+            palette,
+        ));
+    card.style().max_size.height = Some(px((height - 32.0).max(0.0)).into());
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(backdrop(
+                "desktop.header.dialog.backdrop",
+                palette,
+                cx.listener(|this, _, window, cx| this.close_peek_info(window, cx)),
+            ))
+            .child(card)
+            .into_any_element(),
+    )
 }
 
 struct PeekModal {
@@ -415,69 +671,8 @@ impl RenderOnce for PeekModal {
                 .into_any_element()
         };
 
-        let mut control = |id: &'static str, label, icon: &'static [u8], action| {
-            let anchor = window.use_keyed_state(
-                (ui::ElementId::from("peek-control-anchor"), id),
-                app,
-                |_, _| Rc::new(Cell::new(Bounds::default())),
-            );
-            control(
-                &self.shell,
-                id,
-                icon,
-                action,
-                palette,
-                button_bg,
-                ControlTooltip {
-                    label,
-                    theme,
-                    anchor: anchor.read(app).clone(),
-                },
-            )
-        };
-        let close = control(
-            "desktop.peek.close",
-            "Close",
-            CLOSE_ICON_SVG,
-            PeekAction::Close,
-        );
-        let expand = control(
-            "desktop.peek.open_current",
-            "Expand to full page",
-            ui_tokens::icons::EXPAND_FULL.svg.as_bytes(),
-            PeekAction::OpenInCurrentPane,
-        );
-        let controls = if layout.compact {
-            div()
-                .absolute()
-                .left(px(layout.controls_left))
-                .top(px(layout.controls_top))
-                .w(px(layout.controls_width))
-                .h(px(COMPACT_CONTROLS_OFFSET))
-                .p(px(CONTROL_GAP))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(expand)
-                .child(close)
-        } else {
-            div()
-                .absolute()
-                .left(px(layout.controls_left))
-                .top(px(layout.controls_top))
-                .flex()
-                .flex_col()
-                .gap(px(CONTROL_GAP))
-                .child(close)
-                .child(expand)
-                .child(control(
-                    "desktop.peek.open_split",
-                    "Open in split view",
-                    SPLIT_ICON_SVG,
-                    PeekAction::OpenInSplitView,
-                ))
-        };
-
+        let controls =
+            controls::render_controls(&self.shell, layout, palette, theme, button_bg, window, app);
         let shell = self.shell;
         div()
             .absolute()
@@ -521,109 +716,12 @@ impl RenderOnce for PeekModal {
     }
 }
 
-fn control(
-    shell: &Entity<DesktopShellView>,
-    id: &'static str,
-    icon: &'static [u8],
-    action: PeekAction,
-    palette: DesktopPalette,
-    background: Hsla,
-    tooltip: ControlTooltip,
-) -> impl IntoElement + use<> {
-    let shell = shell.clone();
-    let hover_bg = overlay_over(background, palette.hover_overlay);
-    let anchor = tooltip.anchor.clone();
-    let mut button = div()
-        .id(id)
-        .snapshot(id, Some("desktop.peek.modal"))
-        .relative()
-        .w(px(CONTROL_SIZE))
-        .h(px(CONTROL_SIZE))
-        .rounded(px(8.0))
-        .bg(background)
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(move |_, _, app| {
-            app.stop_propagation();
-            shell.update(app, |shell, cx| {
-                shell.sync_editors(cx);
-                shell.state.apply_peek_action(action);
-                cx.notify();
-            });
-        })
-        .child(
-            svg()
-                .data(icon)
-                .size(px(20.0))
-                .text_color(palette.text_secondary),
-        );
-    // Use the button bounds with the native tooltip timer.
-    button = button.child(
-        canvas(move |bounds, _, _| anchor.set(bounds), |_, (), _, _| {})
-            .absolute()
-            .inset_0(),
-    );
-    button
-        .interactivity()
-        .tooltip(move |_, app| app.new(|_| tooltip.clone()).into());
-    button
-}
-
-#[derive(Clone)]
-struct ControlTooltip {
-    label: &'static str,
-    theme: ui_tokens::ThemeMode,
-    anchor: Rc<Cell<Bounds<Pixels>>>,
-}
-
-impl ui::Render for ControlTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        anchored()
-            .anchor(Anchor::BottomCenter)
-            .attach(self.anchor.get(), Anchor::TopCenter)
-            .offset(point(px(0.0), px(-TOOLTIP_GAP)))
-            .child(
-                tooltip_bubble(self.label, self.theme)
-                    .snapshot("desktop.peek.control.tooltip", Some("desktop.peek.modal"))
-                    .snapshot_text(self.label),
-            )
-    }
-}
-
-pub(crate) const TOOLTIP_GAP: f32 = 5.0;
-
-pub(crate) fn tooltip_bubble(label: &'static str, theme: ui_tokens::ThemeMode) -> Div {
-    let tokens = crate::theme_tokens_for(theme);
-    div()
-        .px(px(12.0))
-        .py(px(5.0))
-        .rounded(px(4.0))
-        .bg(crate::theme_color(
-            tokens,
-            "--affine-v2-tooltips-background",
-            tokens.background_primary,
-        ))
-        .text_color(crate::theme_color(
-            tokens,
-            "--affine-v2-tooltips-foreground",
-            tokens.text_primary,
-        ))
-        .font_family(ui_tokens::FONT_SANS)
-        .text_size(px(14.0))
-        .line_height(px(22.0))
-        .whitespace_nowrap()
-        .child(label)
-}
-
 #[cfg(test)]
 mod tests {
     use anyhow::{Context as _, Result};
     use ui::{
-        Application, ApplicationHandle, Background, Bounds, HeadlessPlatform, HeadlessWindow,
-        WindowBounds, WindowHandle, WindowOptions, point, size,
+        AppContext, Application, ApplicationHandle, Background, Bounds, HeadlessPlatform,
+        HeadlessWindow, WindowBounds, WindowHandle, WindowOptions, point, size,
     };
     use ui_tokens::ThemeMode;
 
@@ -788,7 +886,10 @@ mod tests {
                     for id in [
                         "desktop.peek.close",
                         "desktop.peek.open_current",
+                        "desktop.peek.open_new_tab",
                         "desktop.peek.open_split",
+                        "desktop.peek.copy_link",
+                        "desktop.peek.open_info",
                     ] {
                         control_bounds.push((id, frame.elements[id].bounds));
                     }
@@ -827,7 +928,13 @@ mod tests {
             }
 
             // Compact controls sit above the card and use the same button background.
-            let compact_ids = ["desktop.peek.close", "desktop.peek.open_current"];
+            let compact_ids = [
+                "desktop.peek.close",
+                "desktop.peek.open_current",
+                "desktop.peek.open_new_tab",
+                "desktop.peek.copy_link",
+                "desktop.peek.open_info",
+            ];
             let (compact_img, compact_bounds) = render(
                 (390, 844),
                 theme,
@@ -854,17 +961,25 @@ mod tests {
         for (theme, scrim_alpha) in [(ThemeMode::Light, 178.0), (ThemeMode::Dark, 133.0)] {
             for (vw, vh) in [(1440, 900), (640, 800)] {
                 let (shell, _) = render((vw, vh), theme, |_| {}, &[])?;
+                let mut ids = vec![
+                    "desktop.peek.card",
+                    "desktop.peek.close",
+                    "desktop.peek.open_current",
+                    "desktop.peek.open_new_tab",
+                    "desktop.peek.copy_link",
+                    "desktop.peek.open_info",
+                ];
+                if vw > 640 {
+                    ids.push("desktop.peek.open_split");
+                }
                 let (peek, bounds) = render(
                     (vw, vh),
                     theme,
                     |state| state.open_peek_view("doc-sync"),
-                    &[
-                        "desktop.peek.card",
-                        "desktop.peek.close",
-                        "desktop.peek.open_current",
-                    ],
+                    &ids,
                 )?;
-                let (card, close, expand) = (bounds[0], bounds[1], bounds[2]);
+                let card = bounds[0];
+                let controls = &bounds[1..];
                 let in_rect = |r: ui::harness::SnapshotRect, fx: f32, fy: f32| {
                     fx >= r.x && fx < r.x + r.width && fy >= r.y && fy < r.y + r.height
                 };
@@ -872,11 +987,7 @@ mod tests {
                     .enumerate_pixels()
                     .filter(|&(x, y, pixel)| {
                         let (fx, fy) = (x as f32, y as f32);
-                        let in_controls = if vw > 640 {
-                            fx >= close.x - CONTROL_GAP
-                        } else {
-                            in_rect(close, fx, fy) || in_rect(expand, fx, fy)
-                        };
+                        let in_controls = controls.iter().any(|r| in_rect(*r, fx, fy));
                         !in_rect(card, fx, fy)
                             && !in_controls
                             && pixel.0[..3].iter().zip(&shell.get_pixel(x, y).0[..3]).any(
@@ -930,14 +1041,17 @@ mod tests {
                 "{label}"
             );
         };
-        for (vw, vh, exp_card, exp_close, exp_expand, exp_split) in [
+        for (vw, vh, exp_card, exp_close, exp_expand, exp_new_tab, exp_split, exp_copy, exp_info) in [
             (
                 390,
                 800,
                 (16.0, 160.0, 358.0, 608.0),
                 (334.0, 120.0, 32.0, 32.0),
                 (24.0, 120.0, 32.0, 32.0),
+                (64.0, 120.0, 32.0, 32.0),
                 None,
+                (104.0, 120.0, 32.0, 32.0),
+                (144.0, 120.0, 32.0, 32.0),
             ),
             (
                 639,
@@ -945,7 +1059,10 @@ mod tests {
                 (16.0, 160.0, 607.0, 608.0),
                 (583.0, 120.0, 32.0, 32.0),
                 (24.0, 120.0, 32.0, 32.0),
+                (64.0, 120.0, 32.0, 32.0),
                 None,
+                (104.0, 120.0, 32.0, 32.0),
+                (144.0, 120.0, 32.0, 32.0),
             ),
             (
                 640,
@@ -953,7 +1070,10 @@ mod tests {
                 (16.0, 160.0, 608.0, 608.0),
                 (584.0, 120.0, 32.0, 32.0),
                 (24.0, 120.0, 32.0, 32.0),
+                (64.0, 120.0, 32.0, 32.0),
                 None,
+                (104.0, 120.0, 32.0, 32.0),
+                (144.0, 120.0, 32.0, 32.0),
             ),
             (
                 641,
@@ -961,7 +1081,10 @@ mod tests {
                 (32.0, 40.0, 565.0, 720.0),
                 (609.0, 48.0, 32.0, 32.0),
                 (609.0, 88.0, 32.0, 32.0),
-                Some((609.0, 128.0, 32.0, 32.0)),
+                (609.0, 128.0, 32.0, 32.0),
+                Some((609.0, 168.0, 32.0, 32.0)),
+                (609.0, 208.0, 32.0, 32.0),
+                (609.0, 248.0, 32.0, 32.0),
             ),
             (
                 900,
@@ -969,7 +1092,10 @@ mod tests {
                 (45.0, 40.0, 798.0, 720.0),
                 (855.0, 48.0, 32.0, 32.0),
                 (855.0, 88.0, 32.0, 32.0),
-                Some((855.0, 128.0, 32.0, 32.0)),
+                (855.0, 128.0, 32.0, 32.0),
+                Some((855.0, 168.0, 32.0, 32.0)),
+                (855.0, 208.0, 32.0, 32.0),
+                (855.0, 248.0, 32.0, 32.0),
             ),
             (
                 1440,
@@ -977,7 +1103,10 @@ mod tests {
                 (96.0, 40.0, 1248.0, 720.0),
                 (1360.0, 48.0, 32.0, 32.0),
                 (1360.0, 88.0, 32.0, 32.0),
-                Some((1360.0, 128.0, 32.0, 32.0)),
+                (1360.0, 128.0, 32.0, 32.0),
+                Some((1360.0, 168.0, 32.0, 32.0)),
+                (1360.0, 208.0, 32.0, 32.0),
+                (1360.0, 248.0, 32.0, 32.0),
             ),
             (
                 1920,
@@ -985,7 +1114,10 @@ mod tests {
                 (336.0, 40.0, 1248.0, 720.0),
                 (1600.0, 48.0, 32.0, 32.0),
                 (1600.0, 88.0, 32.0, 32.0),
-                Some((1600.0, 128.0, 32.0, 32.0)),
+                (1600.0, 128.0, 32.0, 32.0),
+                Some((1600.0, 168.0, 32.0, 32.0)),
+                (1600.0, 208.0, 32.0, 32.0),
+                (1600.0, 248.0, 32.0, 32.0),
             ),
         ] {
             let (app, handle, window) = open_peek(vw, vh, ThemeMode::Light)?;
@@ -996,12 +1128,19 @@ mod tests {
                     let modal = els["desktop.peek.modal"].bounds;
                     let close = els["desktop.peek.close"].bounds;
                     let expand = els["desktop.peek.open_current"].bounds;
+                    let new_tab = els["desktop.peek.open_new_tab"].bounds;
+                    let copy_link = els["desktop.peek.copy_link"].bounds;
+                    let open_info = els["desktop.peek.open_info"].bounds;
                     assert_eq!(card, modal, "{vw}x{vh}: modal == card");
                     assert_rect(card, exp_card, format!("{vw}x{vh}: card"));
                     assert_rect(close, exp_close, format!("{vw}x{vh}: close"));
                     assert_rect(expand, exp_expand, format!("{vw}x{vh}: open_current"));
-                    assert!(close.x + close.width <= vw as f32);
-                    assert!(expand.x + expand.width <= vw as f32);
+                    assert_rect(new_tab, exp_new_tab, format!("{vw}x{vh}: open_new_tab"));
+                    assert_rect(copy_link, exp_copy, format!("{vw}x{vh}: copy_link"));
+                    assert_rect(open_info, exp_info, format!("{vw}x{vh}: open_info"));
+                    for b in [close, expand, new_tab, copy_link, open_info] {
+                        assert!(b.x + b.width <= vw as f32 && b.y + b.height <= vh as f32);
+                    }
                     if let Some(split) = exp_split {
                         let actual_split = els["desktop.peek.open_split"].bounds;
                         assert_rect(actual_split, split, format!("{vw}x{vh}: open_split"));
@@ -1024,12 +1163,14 @@ mod tests {
             })?;
         }
 
-        for (vw, vh, control_id, expect_split) in [
-            (640, 800, "desktop.peek.open_current", false),
-            (900, 800, "desktop.peek.open_current", false),
-            (1440, 800, "desktop.peek.open_current", false),
-            (641, 800, "desktop.peek.open_split", true),
-            (1440, 800, "desktop.peek.open_split", true),
+        for (vw, vh, control_id, expect_split, expect_tabs) in [
+            (640, 800, "desktop.peek.open_current", false, 1),
+            (900, 800, "desktop.peek.open_current", false, 1),
+            (1440, 800, "desktop.peek.open_current", false, 1),
+            (640, 800, "desktop.peek.open_new_tab", false, 2),
+            (1440, 800, "desktop.peek.open_new_tab", false, 2),
+            (641, 800, "desktop.peek.open_split", true, 1),
+            (1440, 800, "desktop.peek.open_split", true, 1),
         ] {
             let (app, handle, window) = open_peek(vw, vh, ThemeMode::Dark)?;
             let pt = app.update(|cx| {
@@ -1044,10 +1185,65 @@ mod tests {
                 handle.update(cx, |shell, _, _| {
                     assert!(!shell.state.peek_view.is_open());
                     assert_eq!(shell.state.split.is_split(), expect_split);
+                    assert_eq!(shell.state.split.panes[0].tabs.len(), expect_tabs);
                     assert_eq!(
                         shell.state.split.active().active_route().doc_id(),
                         Some("doc-sync")
                     );
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn peek_view_short_viewports_keep_all_controls_unclipped_and_audit_clean() -> Result<()> {
+        for (vw, vh, ids) in [
+            (
+                640_u32,
+                204_u32,
+                &[
+                    "desktop.peek.close",
+                    "desktop.peek.open_current",
+                    "desktop.peek.open_new_tab",
+                    "desktop.peek.copy_link",
+                    "desktop.peek.open_info",
+                ][..],
+            ),
+            (
+                900_u32,
+                204_u32,
+                &[
+                    "desktop.peek.close",
+                    "desktop.peek.open_current",
+                    "desktop.peek.open_new_tab",
+                    "desktop.peek.open_split",
+                    "desktop.peek.copy_link",
+                    "desktop.peek.open_info",
+                ][..],
+            ),
+        ] {
+            let (app, handle, _) = open_shell(vw, vh, ThemeMode::Light, |state| {
+                if vw >= 700 {
+                    state.sidebar.open = false;
+                }
+                state.open_peek_view("doc-sync");
+            })?;
+            app.update(|cx| {
+                handle.update(cx, |_, window, _| {
+                    let snap = window.frame_snapshot();
+                    let violations = ui::audit_frame_snapshot(snap);
+                    assert!(violations.is_empty(), "{vw}x{vh}: {violations:?}");
+                    for id in ids {
+                        let b = snap.elements[*id].bounds;
+                        assert!(
+                            b.x >= 0.0
+                                && b.y >= 0.0
+                                && b.x + b.width <= vw as f32
+                                && b.y + b.height <= vh as f32,
+                            "{vw}x{vh}: {id} clipped at {b:?}"
+                        );
+                    }
                 })
             })?;
         }

@@ -12,13 +12,14 @@ use ui_tokens::ThemeMode;
 use crate::{
     doc_store::DesktopDocStore,
     draft_store::{ComposerDraftStore, DesktopDraftBackend, MemoryDraftBackend},
-    peek_view::{PeekAction, PeekViewState},
+    peek_view::PeekViewState,
     quick_search::{QuickCommandId, QuickSearchItem, QuickSearchState},
     sidebar::SidebarState,
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
 };
 
 mod doc_width;
+mod peek;
 
 /// Active tab of the right inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -613,48 +614,6 @@ impl DesktopAppState {
         self.quick_search.color_mode = self.theme_preference;
     }
 
-    pub fn open_peek_view(&mut self, target_doc_id: &str) {
-        self.open_peek_view_with_mode(target_doc_id, None);
-    }
-
-    pub fn open_peek_view_with_mode(&mut self, target_doc_id: &str, mode: Option<DocViewMode>) {
-        if !self.is_openable_doc(target_doc_id) {
-            return;
-        }
-        self.modal = None;
-        self.quick_search.close();
-        let source = self
-            .split
-            .active()
-            .active_route()
-            .doc_id()
-            .map(ToOwned::to_owned);
-        self.peek_view.open_with_mode(target_doc_id, source, mode);
-    }
-
-    pub fn apply_peek_action(&mut self, action: PeekAction) {
-        let target = self.peek_view.doc_id.clone();
-        let prefer_mode = self.peek_view.mode;
-        self.peek_view.close();
-        if let Some(doc_id) = target.filter(|id| self.is_openable_doc(id)) {
-            match action {
-                PeekAction::OpenInCurrentPane => {
-                    self.open_doc_in_active_pane_with_mode(&doc_id, prefer_mode);
-                }
-                PeekAction::OpenInSplitView => {
-                    if let Some(default_mode) = self.openable_doc_mode(&doc_id) {
-                        self.open_doc_in_split_with_mode(
-                            doc_id,
-                            prefer_mode.unwrap_or(default_mode),
-                        );
-                    }
-                }
-                PeekAction::Close => return,
-            }
-            self.peek_view.focus_pane = Some(self.split.active().id);
-        }
-    }
-
     pub fn open_settings(&mut self) {
         self.quick_search.close();
         self.peek_view.close();
@@ -795,6 +754,7 @@ fn initial_route(store: &DesktopDocStore) -> DesktopRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PeekAction;
 
     #[tokio::test]
     async fn duplicate_queues_the_workspace_root_and_survives_local_reopen() {
