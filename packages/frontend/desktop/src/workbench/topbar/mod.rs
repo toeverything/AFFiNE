@@ -694,6 +694,13 @@ pub(super) fn render_detail_header(
             ),
         );
     }
+    if !narrow {
+        header = header.children(crate::cloud::chrome::collaborators(
+            shell,
+            route.doc_id(),
+            palette,
+        ));
+    }
     if !hide_share {
         header = header.child(
             share_button(id("share"), target, palette, cx)

@@ -926,7 +926,6 @@ mod tests {
             id: "ws-second".into(),
             name: "Second Space".into(),
             kind: crate::doc_store::WorkspaceKind::Local,
-            synced: true,
         });
         let second_idx = store.workspaces.len() - 1;
         store.workspace_buckets.insert(second_idx, second_bucket);

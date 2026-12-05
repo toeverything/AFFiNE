@@ -1,0 +1,58 @@
+//! Translate one-use Web navigation into the desktop sign-in intent.
+
+use crate::WebDesktopSignInIntent;
+
+// Peek at the intent kind before claiming it. Only the host that can exchange a callback
+// may consume its payload. Navigation intents carry no session credentials.
+pub(crate) fn sign_in_intent() -> (
+    Option<WebDesktopSignInIntent>,
+    Option<String>,
+    Option<String>,
+) {
+    use wasm_bindgen::{JsCast as _, JsValue};
+
+    fn read() -> Option<(WebDesktopSignInIntent, Option<String>, Option<String>)> {
+        let global = js_sys::global();
+        let property =
+            |value: &JsValue, key: &str| js_sys::Reflect::get(value, &JsValue::from_str(key)).ok();
+        let storage = property(&global, "sessionStorage")?;
+        let get = property(&storage, "getItem")?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        let raw = get
+            .call1(&storage, &JsValue::from_str("affine:auth-intent"))
+            .ok()?
+            .as_string()?;
+        let envelope = js_sys::JSON::parse(&raw).ok()?;
+        let pending = property(&envelope, "payload")?;
+        if !matches!(
+            property(&pending, "kind")?.as_string()?.as_str(),
+            "sign-in" | "oauth-login"
+        ) {
+            return None;
+        }
+        let bridge = property(&global, "__AFFINE_WEB_AUTH__")?;
+        let take = property(&bridge, "takeIntent")?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        let intent = take.call0(&bridge).ok()?;
+        if intent.is_null() || intent.is_undefined() {
+            return None;
+        }
+        let field = |key| property(&intent, key).and_then(|value| value.as_string());
+        Some((
+            WebDesktopSignInIntent {
+                email: field("email"),
+                provider: field("provider"),
+                redirect_path: field("redirectUri"),
+            },
+            field("error"),
+            field("client"),
+        ))
+    }
+
+    match read() {
+        Some((intent, error, client)) => (Some(intent), error, client),
+        None => (None, None, None),
+    }
+}

@@ -146,7 +146,13 @@ impl DesktopAppState {
                 continue;
             };
             let openable = |id: &str| docs.get(id).is_some_and(|entry| !entry.meta.trashed);
-            let scope = Scope::new("local-user", "https://app.affine.pro", &workspace.id);
+            // The saved format has routes but no account ID. Rebuild both old and new
+            // layouts with the canonical local account when reading those routes.
+            let scope = Scope::new(
+                affine_store::LOCAL_USER_ID,
+                "https://app.affine.pro",
+                &workspace.id,
+            );
             if let Some(layout) = tabs(&workspace.id)
                 .and_then(|json| serde_json::from_str::<SavedTabs>(&json).ok())
                 .and_then(|saved| saved.into_layout(scope, &openable))

@@ -246,7 +246,7 @@ impl DesktopAppState {
         today_date: &str,
     ) -> Self {
         let scope = Scope::new(
-            "local-user",
+            affine_store::LOCAL_USER_ID,
             "https://app.affine.pro",
             &store.active_workspace().id,
         );
@@ -335,7 +335,7 @@ impl DesktopAppState {
 
     pub(crate) fn current_scope(&self) -> Scope {
         Scope::new(
-            "local-user",
+            affine_store::LOCAL_USER_ID,
             "https://app.affine.pro",
             &self.store.active_workspace().id,
         )
@@ -1236,7 +1236,7 @@ mod tests {
             storage.connect().await.unwrap();
             let mut ws_db = affine_store::workspace_db::WorkspaceDb::new(
                 "ws-ro-test",
-                "local-user",
+                affine_store::LOCAL_USER_ID,
                 blocksuite_playground_doc::client_id_from_seed(11),
             );
             ws_db.initialize_meta().unwrap();

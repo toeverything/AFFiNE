@@ -49,7 +49,7 @@ async fn read_userdata_table(
                 .cloned()
         })
         .flatten();
-    let candidates = [LOCAL_DESKTOP_USER, LOCAL_USER_ID, "u-demo"]
+    let candidates = [LOCAL_USER_ID, LOCAL_DESKTOP_USER, "u-demo"]
         .map(|user| table.local_doc_id(user))
         .into_iter()
         .chain(other_user);
@@ -538,7 +538,7 @@ pub fn open_sqlite_workspace(path: impl AsRef<Path>) -> Result<(DesktopDocStore,
     let mut db = if !root_bytes.is_empty() {
         WorkspaceDb::from_root_update_v1(
             space_id.clone(),
-            LOCAL_DESKTOP_USER,
+            LOCAL_USER_ID,
             client_id,
             &root_bytes,
             &[],
@@ -547,7 +547,7 @@ pub fn open_sqlite_workspace(path: impl AsRef<Path>) -> Result<(DesktopDocStore,
             format!("failed to decode SQLite snapshots/updates for workspace root `{space_id}`")
         })?
     } else {
-        WorkspaceDb::new(space_id.clone(), LOCAL_DESKTOP_USER, client_id)
+        WorkspaceDb::new(space_id.clone(), LOCAL_USER_ID, client_id)
     };
     for (table, bytes) in &db_tables {
         db.load_db_table(*table, bytes).with_context(|| {
@@ -577,7 +577,6 @@ pub fn open_sqlite_workspace(path: impl AsRef<Path>) -> Result<(DesktopDocStore,
             id: space_id.clone(),
             name: "Local SQLite Workspace".to_string(),
             kind: WorkspaceKind::Local,
-            synced: true,
         }],
         active_workspace_idx: 0,
         default_full_width: false,

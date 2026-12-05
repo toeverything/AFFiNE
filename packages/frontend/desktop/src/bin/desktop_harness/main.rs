@@ -14,6 +14,10 @@
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
+#[path = "../../../tests/cloud_shell.rs"]
+mod cloud_fixture;
+
+use affine_client::remote::RemoteError;
 use affine_desktop::{
     ContentHash, DesktopAppState, DesktopDocStore, DesktopRoute, DesktopShellView, DocInspectorTab,
     register_desktop_fonts,
@@ -260,6 +264,208 @@ fn run_gallery(out_dir: PathBuf) -> Result<()> {
     Ok(())
 }
 
+// The gallery feeds real awareness frames to the shell without a network connection.
+pub(crate) struct PresencePeer;
+
+impl affine_client::remote::DocumentPeer for PresencePeer {
+    fn state(&self) -> affine_store::PeerSyncState {
+        affine_store::PeerSyncState::Ready
+    }
+
+    fn pending_pushes(&self) -> usize {
+        0
+    }
+
+    fn load(&mut self, _: affine_store::DocAddress, _: i64) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn diff(&mut self, _: affine_store::DocAddress, _: Vec<u8>, _: i64) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn push(&mut self, _: affine_client::remote::PushUpdate, _: i64) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn subscribe(&mut self, _: &[affine_store::DocAddress], _: i64) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn unsubscribe(&mut self, _: &[affine_store::DocAddress], _: i64) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn delete(&mut self, _: affine_store::DocAddress, _: i64) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn discard(&mut self, _: &affine_store::DocAddress) {}
+
+    fn request_inventory(&mut self, _: i64) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn request_awareness(
+        &mut self,
+        _: affine_store::DocAddress,
+        _: i64,
+    ) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn publish_awareness(
+        &mut self,
+        _: affine_store::DocAddress,
+        _: Vec<u8>,
+        _: i64,
+    ) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn drain_events(&mut self) -> Vec<affine_store::PeerSyncEvent> {
+        Vec::new()
+    }
+
+    fn on_input(
+        &mut self,
+        _: affine_client::remote::PeerInput<'_>,
+        _: i64,
+    ) -> Result<(), RemoteError> {
+        Ok(())
+    }
+
+    fn next_transport_action(&mut self) -> Option<affine_client::remote::PeerTransportAction> {
+        None
+    }
+}
+
+fn run_cloud_gallery(out: PathBuf) -> Result<()> {
+    use affine_client::space_sync::AwarenessBridge;
+    use affine_desktop::cloud::DesktopSignInAction;
+    use affine_store::{DocAddress, DocRoute, PeerSyncEvent, WorkspaceResource};
+    use blocksuite_playground_doc::awareness::{AwarenessPayload, RoomAwareness};
+
+    for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let state = DesktopAppState::seed_showcase(theme, "2026-11-28");
+        let session = start_session(1280, 800, 1.0, state)?;
+        let host = cloud_fixture::PendingOnceCloudHost::new();
+        let act = |action: DesktopSignInAction| -> Result<()> {
+            session.app.update(|app| {
+                session
+                    .window_handle
+                    .update(app, |shell, _, cx| shell.submit_cloud_sign_in(action, cx))
+            })?;
+            session.platform.run_until_parked();
+            Ok(())
+        };
+        let save = |name| {
+            session
+                .render_png(&out.join(format!("after-{name}-{tag}.png")))
+                .map(|_| ())
+        };
+        let click = |id: &str| -> Result<()> {
+            let frame = session.frame()?;
+            let bounds = &frame
+                .elements
+                .get(id)
+                .with_context(|| format!("missing cloud control {id}"))?
+                .bounds;
+            session.headless_win.simulate_click(point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            ));
+            session.platform.run_until_parked();
+            Ok(())
+        };
+
+        session.app.update(|app| {
+            session.window_handle.update(app, |shell, _, cx| {
+                shell.attach_cloud(host.controller(), cx)
+            })
+        })?;
+        session.platform.run_until_parked();
+        session.update_state(|state| state.sidebar.workspace_menu_open = true)?;
+        save("workspace-switcher")?;
+        click("desktop.sidebar.enable_cloud")?;
+        save("sign-in-email")?;
+        act(DesktopSignInAction::Email("alice@example.com".to_owned()))?;
+        save("sign-in-code")?;
+        act(DesktopSignInAction::Code("123456".to_owned()))?;
+        save("enable-cloud")?;
+        click("desktop.shell.cloud_close")?;
+
+        session.update_state(DesktopAppState::open_settings)?;
+        click("desktop.settings.account")?;
+        save("settings-account")?;
+        click("desktop.settings.account.action")?;
+        save("confirm-sign-out")?;
+        click("desktop.shell.cloud_close")?;
+        click("desktop.settings.close")?;
+
+        session.update_state(|state| state.sidebar.workspace_menu_open = true)?;
+        let cloud_id = ui::hash(&(&host.account, &"cloud-project".to_owned()));
+        click(&format!("desktop.sidebar.cloud_workspace.{cloud_id}"))?;
+        let doc = session
+            .update_state(|state| {
+                state
+                    .split
+                    .active()
+                    .active_route()
+                    .doc_id()
+                    .map(str::to_owned)
+            })?
+            .context("cloud fixture opened no page")?;
+        let address = DocAddress {
+            scope: host.account.clone(),
+            route: DocRoute::Workspace {
+                id: "cloud-project".into(),
+                resource: WorkspaceResource::Page(doc),
+            },
+        };
+        let mut peer = PresencePeer;
+        let mut bridge = AwarenessBridge::new(15);
+        bridge.open(&mut peer, address.clone(), 0)?;
+        for (id, name) in [(32, "Alice"), (33, "Bob"), (34, "Carol"), (35, "Dan")] {
+            let mut room = RoomAwareness::new(id)?;
+            let update = room.set_local_payload(&AwarenessPayload::new(name, "#176b98"), 1)?;
+            bridge.on_event(
+                &mut peer,
+                &PeerSyncEvent::Awareness {
+                    address: address.clone(),
+                    update_v1: update,
+                },
+                1,
+            )?;
+        }
+        session.app.update(|app| {
+            session.window_handle.update(app, |shell, _, cx| {
+                shell.update_cloud_presence(&bridge, cx);
+                shell.cloud_remote_error(
+                    host.account.clone(),
+                    Some("cloud-project".into()),
+                    RemoteError::SessionExpired,
+                    cx,
+                );
+            })
+        })?;
+        session.platform.run_until_parked();
+        save("reauth-collaborators")?;
+
+        let frame = session.frame()?;
+        for id in [
+            "desktop.shell.session_expired",
+            "desktop.shell.collaborators",
+        ] {
+            anyhow::ensure!(
+                frame.elements.contains_key(id),
+                "missing cloud evidence element {id}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn run_stress_sqlite(db_path: PathBuf) -> Result<()> {
     let bytes_before = std::fs::read(&db_path)
         .with_context(|| format!("reading sqlite file {}", db_path.display()))?;
@@ -364,7 +570,7 @@ fn write_scale_sqlite(path: &std::path::Path, docs: usize) -> Result<Vec<String>
         storage.connect().await?;
         let mut db = affine_store::workspace_db::WorkspaceDb::new(
             "ws-scale",
-            "local-user",
+            affine_store::LOCAL_USER_ID,
             client_id_from_seed(7),
         );
         db.initialize_meta()?;
@@ -523,7 +729,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         bail!(
-            "usage: desktop-harness <audit | gallery --out <dir> | stress-sqlite --db <path> | scale>"
+            "usage: desktop-harness <audit | gallery --out <dir> | stress-sqlite --db <path> | scale | cloud-gallery <dir>>"
         );
     };
     match cmd.as_str() {
@@ -538,6 +744,10 @@ fn main() -> Result<()> {
             }
             run_gallery(out_dir)
         }
+        "cloud-gallery" => run_cloud_gallery(PathBuf::from(
+            args.next()
+                .context("cloud-gallery needs an output directory")?,
+        )),
         "stress-sqlite" => {
             let mut db_path: Option<PathBuf> = None;
             while let Some(arg) = args.next() {

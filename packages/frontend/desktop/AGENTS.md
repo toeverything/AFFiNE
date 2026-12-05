@@ -14,6 +14,14 @@ Web Desktop (`wasm_desktop_main`) opens each showcase workspace from the documen
 
 The workbench drives the connected session every second on the UI scheduler clock. SQLite runs on the host runtime. When the workbench switches workspaces or disconnects, it commits the bound session to its original SQLite store before it stops the timer.
 
+## Cloud accounts
+
+The desktop shell starts in a local workspace. The composition root attaches a `DesktopCloud` with semantic session, catalog, probe, and vault ports. It supplies the account-scoped workspace session and the same editor queue that it drains for sync. The shell runs account operations with the UI executor and reads sync status from the bound session. A revoked workspace leaves the workbench before the shell waits for host I/O.
+
+The host stores the workspace move snapshot before the create request. It applies a durable, idempotent workspace registry switch before the shell releases the source write fence. It stores a local copy before completing a sign-out that keeps unsynced changes.
+
+On native desktop the file vault serializes generation checks with one file lock. The host supplies a cipher backed by the system credential store. The vault keeps retired epochs apart from active ciphertext. The OAuth receiver accepts one loopback callback with the expected path, host and state.
+
 ## Domain boundaries and invariants
 
 - Keep `#![forbid(unsafe_code)]` at the crate root.

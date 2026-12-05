@@ -20,6 +20,7 @@ use crate::{DesktopFlexExt, DesktopPalette, state::ThemePreference};
 pub(super) enum Page {
     #[default]
     Appearance,
+    Account,
     Editor,
     Shortcuts,
     Preference,
@@ -29,7 +30,8 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 8] = [
+        Self::Account,
         Self::Appearance,
         Self::Editor,
         Self::Shortcuts,
@@ -38,11 +40,17 @@ impl Page {
         Self::Storage,
         Self::About,
     ];
-    pub(super) const GENERAL: [Self; 3] = [Self::Appearance, Self::Editor, Self::Shortcuts];
+    pub(super) const GENERAL: [Self; 4] = [
+        Self::Account,
+        Self::Appearance,
+        Self::Editor,
+        Self::Shortcuts,
+    ];
     pub(super) const WORKSPACE: [Self; 3] = [Self::Preference, Self::Properties, Self::Storage];
 
     pub(super) fn labels(self) -> (&'static str, &'static str) {
         match self {
+            Self::Account => ("Account", "desktop.settings.account"),
             Self::Appearance => ("Appearance", "desktop.settings.appearance"),
             Self::Editor => ("Editor", "desktop.settings.editor"),
             Self::Shortcuts => ("Shortcuts", "desktop.settings.shortcuts"),
@@ -59,6 +67,7 @@ impl Page {
 
     pub(super) fn nav_label(self, t: &SettingsStrings) -> &'static str {
         match self {
+            Self::Account => t.account[0],
             Self::Appearance => t.nav_appearance,
             Self::Editor => t.nav_editor,
             Self::Shortcuts => t.nav_shortcuts,
@@ -76,6 +85,7 @@ impl Page {
 
     pub(super) fn icon(self) -> &'static icons::IconDef {
         match self {
+            Self::Account => &icons::INFORMATION,
             Self::Appearance => &icons::BRUSH,
             Self::Editor => &icons::PEN,
             Self::Shortcuts => &icons::KEYBOARD,
@@ -100,6 +110,11 @@ impl SettingsModal {
         let palette = self.palette;
         let t = strings_for(&self.shell.read(app).state().display_language);
         let (title, description, sections) = match page {
+            Page::Account => (
+                t.account[0],
+                t.account[1],
+                self.account_sections(t, stops, window, app),
+            ),
             Page::Appearance => (
                 t.appearance_title,
                 t.appearance_desc,

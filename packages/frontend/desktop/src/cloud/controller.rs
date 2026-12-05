@@ -1,0 +1,512 @@
+//! Drive client account operations through host ports.
+
+use affine_client::{
+    ClientError, ClientResult,
+    auth::{
+        AccountAccess, AuthCoordinator, AuthEffect, AuthError, CredentialVault, SignInFlow,
+        SignInStep, SignOutChoice, SignOutProgress,
+    },
+    host::PlatformKind,
+    remote::{
+        CaptchaProof, CatalogPort, RemoteError, RemoteWorkspace, ServerProbe, ServerProbePort,
+        SessionGrant, SessionPort,
+    },
+    server::ServerRegistry,
+};
+use affine_store::{AccountScope, CanonicalOrigin};
+
+use super::{
+    DesktopCloudAccount, DesktopCloudState, DesktopCloudWorkspace, DesktopMigration,
+    DesktopReleaseChannel, deployment::require_supported_version,
+};
+
+/// Services supplied by the composition root. These ports carry domain types.
+pub trait DesktopCloudServices: SessionPort + CatalogPort + ServerProbePort {}
+impl<T: SessionPort + CatalogPort + ServerProbePort> DesktopCloudServices for T {}
+
+/// Host work that applies account changes to storage and the running transports.
+pub trait DesktopCloudHost {
+    fn apply_account_effect<'a>(
+        &'a mut self,
+        effect: AuthEffect,
+        now_ms: i64,
+    ) -> affine_client::enable_cloud::SourceFuture<'a, ()>;
+
+    /// Count unsynced documents and blobs across all workspaces of this account.
+    fn pending_changes<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+    ) -> affine_client::enable_cloud::SourceFuture<'a, usize>;
+
+    fn open_workspace<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+    ) -> affine_client::enable_cloud::SourceFuture<'a, super::DesktopCloudWorkspace>;
+
+    fn prepare_migration<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        local_workspace_id: &'a str,
+        name: &'a str,
+    ) -> affine_client::enable_cloud::SourceFuture<'a, DesktopMigration>;
+
+    fn oauth_redirect_uri<'a>(
+        &'a mut self,
+    ) -> affine_client::enable_cloud::SourceFuture<'a, String>;
+
+    fn open_authorization_url<'a>(
+        &'a mut self,
+        url: &'a str,
+        expected_state: &'a str,
+    ) -> affine_client::enable_cloud::SourceFuture<'a, ()>;
+}
+
+pub enum DesktopSignInAction {
+    Email(String),
+    Password(String),
+    Code(String),
+    SendCode,
+    MagicLink,
+    Captcha(CaptchaProof),
+    OAuth(String),
+    OAuthCallback { code: String, state: String },
+    MagicLinkCallback { email: String, code: String },
+}
+
+pub struct DesktopCloud {
+    pub(crate) registry: ServerRegistry,
+    services: Box<dyn DesktopCloudServices>,
+    vault: Box<dyn CredentialVault>,
+    host: Box<dyn DesktopCloudHost>,
+    coordinator: AuthCoordinator,
+    flow: Option<SignInFlow>,
+    pub(crate) migration: Option<DesktopMigration>,
+    required_scope: Option<AccountScope>,
+    accounts: std::collections::BTreeMap<AccountScope, DesktopCloudAccount>,
+    // A server can require a captcha before it sends a code or link.
+    checked_flow: bool,
+    pub(crate) notice: Option<String>,
+    committed_workspace: Option<affine_client::enable_cloud::SwitchCommit>,
+}
+
+impl DesktopCloud {
+    pub fn new(
+        platform: PlatformKind,
+        official_origin: CanonicalOrigin,
+        services: Box<dyn DesktopCloudServices>,
+        vault: Box<dyn CredentialVault>,
+        host: Box<dyn DesktopCloudHost>,
+    ) -> Self {
+        Self {
+            registry: ServerRegistry::new(platform, official_origin.to_string()),
+            services,
+            vault,
+            host,
+            coordinator: AuthCoordinator::new(),
+            flow: None,
+            migration: None,
+            required_scope: None,
+            accounts: Default::default(),
+            checked_flow: false,
+            committed_workspace: None,
+            notice: None,
+        }
+    }
+
+    pub fn for_release(
+        platform: PlatformKind,
+        channel: DesktopReleaseChannel,
+        web_origin: Option<CanonicalOrigin>,
+        services: Box<dyn DesktopCloudServices>,
+        vault: Box<dyn CredentialVault>,
+        host: Box<dyn DesktopCloudHost>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self::new(
+            platform,
+            channel.origin(platform, web_origin)?,
+            services,
+            vault,
+            host,
+        ))
+    }
+
+    pub(crate) fn publish(&self, state: &mut DesktopCloudState) {
+        state.native = self.registry.can_add_self_hosted();
+        state.servers = self.registry.list().to_vec();
+        state.accounts.clone_from(&self.accounts);
+        state.access = self
+            .coordinator
+            .visible_accounts()
+            .into_iter()
+            .chain(self.accounts.keys().cloned())
+            .chain(state.binding.iter().map(|binding| binding.scope.clone()))
+            .map(|scope| {
+                let access = self.coordinator.access(&scope);
+                (scope, access)
+            })
+            .collect();
+        state.workspace_access = self
+            .accounts
+            .iter()
+            .flat_map(|(scope, account)| {
+                account.workspaces.iter().map(|workspace| {
+                    let access = self.coordinator.workspace_access(scope, &workspace.id);
+                    ((scope.clone(), workspace.id.clone()), access)
+                })
+            })
+            .collect();
+        let visible = self.coordinator.visible_accounts();
+        if state
+            .active_scope
+            .as_ref()
+            .is_none_or(|scope| !visible.contains(scope))
+        {
+            state.active_scope = visible.into_iter().next();
+        }
+        state.migration_phase = self.migration.as_ref().map(|move_| move_.phase().clone());
+        state.migration_candidates = self
+            .migration
+            .as_ref()
+            .map_or_else(Vec::new, DesktopMigration::candidates);
+        state.migration_cancel = self
+            .migration
+            .as_ref()
+            .is_some_and(DesktopMigration::requires_cancel);
+    }
+
+    pub async fn restore(&mut self, now_ms: i64) -> anyhow::Result<()> {
+        let effects = self.coordinator.restore(self.vault.as_mut()).await?;
+        self.apply_effects(effects, now_ms).await?;
+        for scope in self.coordinator.visible_accounts() {
+            if self.coordinator.access(&scope) != AccountAccess::Active {
+                continue;
+            }
+            match self.load_catalog(&scope).await {
+                Ok(()) => {}
+                Err(
+                    error @ (RemoteError::SessionExpired
+                    | RemoteError::PermissionRevoked
+                    | RemoteError::AccountDeleted),
+                ) => {
+                    if let Err(error) = self.on_remote_error(&scope, None, error, now_ms).await {
+                        self.notice = Some(error.to_string());
+                    }
+                }
+                Err(error) => self.notice = Some(error.to_string()),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn probe_server(
+        &mut self,
+        origin: &CanonicalOrigin,
+    ) -> anyhow::Result<ServerProbe> {
+        let probe = self.services.probe(origin).await?;
+        require_supported_version(&probe.version)?;
+        Ok(probe)
+    }
+
+    pub(crate) fn register_server(
+        &mut self,
+        origin: &CanonicalOrigin,
+        probe: ServerProbe,
+    ) -> ClientResult<()> {
+        self.registry
+            .add_self_hosted_server(origin.to_string(), origin.as_str(), probe.config)?;
+        Ok(())
+    }
+
+    pub fn begin_sign_in(
+        &mut self,
+        origin: CanonicalOrigin,
+        required_scope: Option<AccountScope>,
+    ) -> ClientResult<()> {
+        let registered = self
+            .registry
+            .list()
+            .iter()
+            .any(|entry| origin.as_str() == entry.base_url);
+        if !registered
+            || required_scope
+                .as_ref()
+                .is_some_and(|scope| scope.origin != origin)
+        {
+            return Err(ClientError::ServerNotFound(origin.to_string()));
+        }
+        self.checked_flow = false;
+        self.flow = Some(SignInFlow::new(origin, false));
+        self.required_scope = required_scope;
+        Ok(())
+    }
+
+    pub fn sign_in_step(&self) -> Option<(&SignInStep, &[affine_client::remote::LoginMethod])> {
+        self.flow.as_ref().map(|flow| (flow.step(), flow.methods()))
+    }
+
+    pub async fn sign_in(
+        &mut self,
+        action: DesktopSignInAction,
+        now_ms: i64,
+    ) -> anyhow::Result<Option<AccountScope>> {
+        use DesktopSignInAction as Action;
+        if !self.checked_flow {
+            if !matches!(action, Action::Email(_) | Action::OAuth(_)) {
+                return Err(AuthError::InvalidStep.into());
+            }
+            let origin = self
+                .flow
+                .as_ref()
+                .ok_or(AuthError::InvalidStep)?
+                .origin()
+                .clone();
+            let probe = self.probe_server(&origin).await?;
+            self.flow = Some(SignInFlow::new(origin, probe.captcha_required));
+            self.checked_flow = true;
+        }
+        let flow = self.flow.as_mut().ok_or(AuthError::InvalidStep)?;
+        let services = self.services.as_mut();
+        let grant = match action {
+            Action::Email(email) => {
+                flow.submit_email(services, &email, now_ms).await?;
+                None
+            }
+            Action::Password(password) => Some(flow.submit_password(services, password).await?),
+            Action::Code(code) => Some(flow.submit_code(services, code).await?),
+            Action::SendCode => {
+                flow.request_code(services, now_ms).await?;
+                None
+            }
+            Action::MagicLink => {
+                flow.request_magic_link(services, None, now_ms).await?;
+                None
+            }
+            Action::Captcha(proof) => {
+                flow.provide_captcha(services, proof, now_ms).await?;
+                None
+            }
+            Action::OAuth(provider) => {
+                let redirect = self.host.oauth_redirect_uri().await?;
+                let url = flow.start_oauth(services, &provider, &redirect).await?;
+                let SignInStep::WaitingOAuth { state, .. } = flow.step() else {
+                    return Err(AuthError::InvalidStep.into());
+                };
+                self.host.open_authorization_url(&url, state).await?;
+                None
+            }
+            Action::OAuthCallback { code, state } => {
+                Some(flow.complete_oauth(services, code, &state).await?)
+            }
+            Action::MagicLinkCallback { email, code } => {
+                Some(flow.complete_magic_link(services, &email, code).await?)
+            }
+        };
+        match grant {
+            Some(grant) => self.save_grant(grant, now_ms).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn save_grant(
+        &mut self,
+        grant: SessionGrant,
+        now_ms: i64,
+    ) -> anyhow::Result<AccountScope> {
+        let scope = grant.scope.clone();
+        if self
+            .required_scope
+            .as_ref()
+            .is_some_and(|required| *required != scope)
+        {
+            if let Some(flow) = self.flow.as_mut() {
+                flow.cancel();
+            }
+            return Err(AuthError::ScopeMismatch.into());
+        }
+        let effects = self
+            .coordinator
+            .complete_sign_in(self.vault.as_mut(), grant)
+            .await?;
+        let effects_error = self
+            .apply_effects(effects, now_ms)
+            .await
+            .err()
+            .map(|error| error.to_string());
+        let catalog_error = self
+            .load_catalog(&scope)
+            .await
+            .err()
+            .map(|error| error.to_string());
+        self.notice = effects_error.or(catalog_error);
+        Ok(scope)
+    }
+
+    async fn load_catalog(&mut self, scope: &AccountScope) -> Result<(), RemoteError> {
+        let account = self.accounts.entry(scope.clone()).or_default();
+        account.profile = Some(self.services.account_profile(scope).await?);
+        account.workspaces = self.services.list_workspaces(scope).await?;
+        Ok(())
+    }
+
+    async fn apply_effects(&mut self, effects: Vec<AuthEffect>, now_ms: i64) -> ClientResult<()> {
+        for effect in effects {
+            self.host.apply_account_effect(effect, now_ms).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn sign_out(
+        &mut self,
+        scope: &AccountScope,
+        choice: Option<SignOutChoice>,
+        now_ms: i64,
+    ) -> anyhow::Result<SignOutProgress> {
+        let pending = self.host.pending_changes(scope).await?;
+        // Drop pending changes before the coordinator removes the credential, so a failed
+        // storage operation leaves the account available to retry.
+        if pending > 0 && choice == Some(SignOutChoice::DiscardUnsyncedAndSignOut) {
+            self.host
+                .apply_account_effect(
+                    AuthEffect::DiscardUnsynced {
+                        scope: scope.clone(),
+                    },
+                    now_ms,
+                )
+                .await?;
+        }
+        let progress = self
+            .coordinator
+            .sign_out(
+                self.vault.as_mut(),
+                self.services.as_mut(),
+                scope,
+                pending,
+                choice,
+            )
+            .await?;
+        let progress = match progress {
+            SignOutProgress::SavingLocalCopy { effects } => {
+                self.apply_effects(effects, now_ms).await?;
+                self.coordinator
+                    .complete_local_copy_sign_out(
+                        self.vault.as_mut(),
+                        self.services.as_mut(),
+                        scope,
+                    )
+                    .await?
+            }
+            progress => progress,
+        };
+        if let SignOutProgress::SignedOut { effects } = &progress {
+            self.accounts.remove(scope);
+            self.apply_effects(
+                effects
+                    .iter()
+                    .filter(|effect| !matches!(effect, AuthEffect::DiscardUnsynced { .. }))
+                    .cloned()
+                    .collect(),
+                now_ms,
+            )
+            .await?;
+        }
+        Ok(progress)
+    }
+
+    pub async fn open_workspace(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: &str,
+    ) -> ClientResult<super::DesktopCloudWorkspace> {
+        if !matches!(
+            self.coordinator.workspace_access(scope, workspace_id),
+            AccountAccess::Active | AccountAccess::ReauthRequired
+        ) {
+            return Err(RemoteError::PermissionRevoked.into());
+        }
+        self.host.open_workspace(scope, workspace_id).await
+    }
+
+    pub async fn advance_migration(
+        &mut self,
+        scope: &AccountScope,
+        local_id: &str,
+        name: &str,
+        now_ms: i64,
+    ) -> ClientResult<Option<(String, DesktopCloudWorkspace)>> {
+        if self.coordinator.access(scope) != AccountAccess::Active {
+            return Err(RemoteError::SessionExpired.into());
+        }
+        if self.committed_workspace.is_none() {
+            if self.migration.is_none() {
+                self.migration = Some(self.host.prepare_migration(scope, local_id, name).await?);
+            }
+            if let Some(migration) = self.migration.as_mut() {
+                self.committed_workspace =
+                    migration.advance(self.services.as_mut(), now_ms).await?;
+            }
+        }
+        let Some(commit) = &self.committed_workspace else {
+            return Ok(None);
+        };
+        let workspace = self
+            .host
+            .open_workspace(&commit.scope, &commit.remote_workspace_id)
+            .await?;
+        let id = commit.remote_workspace_id.clone();
+        self.committed_workspace = None;
+        self.migration = None;
+        if let Err(error) = self.load_catalog(scope).await {
+            self.notice = Some(error.to_string());
+        }
+        let account = self.accounts.entry(scope.clone()).or_default();
+        if !account
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == id)
+        {
+            account.workspaces.push(RemoteWorkspace {
+                id: id.clone(),
+                name: name.to_owned(),
+                read_only: false,
+            });
+        }
+        Ok(Some((id, workspace)))
+    }
+
+    pub(crate) async fn adopt_migration(&mut self, candidate: &str) -> ClientResult<()> {
+        let migration = self
+            .migration
+            .as_mut()
+            .ok_or_else(|| ClientError::Store("There is no workspace move to resume.".into()))?;
+        migration.adopt(candidate).await
+    }
+
+    pub async fn cancel_migration(&mut self) -> ClientResult<()> {
+        if let Some(migration) = self.migration.as_mut() {
+            migration.cancel().await?;
+        }
+        self.migration = None;
+        Ok(())
+    }
+
+    pub async fn on_remote_error(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: Option<&str>,
+        error: RemoteError,
+        now_ms: i64,
+    ) -> ClientResult<()> {
+        match error {
+            RemoteError::SessionExpired => {
+                self.coordinator.on_session_expired(scope);
+            }
+            RemoteError::PermissionRevoked | RemoteError::AccountDeleted => {
+                let effects = self.coordinator.on_permission_revoked(scope, workspace_id);
+                self.apply_effects(effects, now_ms).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

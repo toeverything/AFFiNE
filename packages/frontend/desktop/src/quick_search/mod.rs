@@ -394,7 +394,7 @@ fn group_matches(
 
 fn workspace_scope(store: &DesktopDocStore) -> Scope {
     Scope::new(
-        "local-user",
+        affine_store::LOCAL_USER_ID,
         "https://app.affine.pro",
         &store.active_workspace().id,
     )
@@ -722,7 +722,7 @@ mod tests {
 
     fn test_scope(store: &DesktopDocStore) -> Scope {
         Scope::new(
-            "local-user",
+            affine_store::LOCAL_USER_ID,
             "https://app.affine.pro",
             &store.active_workspace().id,
         )
@@ -751,7 +751,7 @@ mod tests {
                     .or_insert_with(|| store.create_doc(name, DocMode::Page, None, index as i64));
             }
             let scope = Scope::new(
-                "local-user",
+                affine_store::LOCAL_USER_ID,
                 "https://app.affine.pro",
                 &store.active_workspace().id,
             );

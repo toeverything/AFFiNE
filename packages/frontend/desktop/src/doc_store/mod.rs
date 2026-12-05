@@ -38,7 +38,8 @@ pub(crate) use views::{
 };
 pub use writer::{PendingUpdates, SessionWriter, merge_pending_updates};
 
-/// The user of the `userdata$` tables of workspaces that this shell opens without an account.
+/// User table ID used by older desktop backups.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const LOCAL_DESKTOP_USER: &str = "local-user";
 
 /// Local vs Cloud workspace sync flavour.
@@ -63,7 +64,6 @@ pub struct DesktopWorkspace {
     pub id: String,
     pub name: String,
     pub kind: WorkspaceKind,
-    pub synced: bool,
 }
 
 /// Smart collection definition in the sidebar.
@@ -199,7 +199,7 @@ pub struct WorkspaceBucket {
 impl WorkspaceBucket {
     pub(crate) fn empty_for_workspace(workspace_id: &str) -> Option<Self> {
         let client_id = try_random_client_id().ok()?;
-        let mut db = WorkspaceDb::new(workspace_id, LOCAL_DESKTOP_USER, client_id);
+        let mut db = WorkspaceDb::new(workspace_id, affine_store::LOCAL_USER_ID, client_id);
         let _ = db.initialize_meta();
         let _ = db.drain_pending_updates();
         Some(Self {
@@ -264,6 +264,49 @@ impl DesktopDocStore {
         self.active_workspace_idx = index;
         self.folders_changed();
         self.sync_active_workspace_name_from_root();
+    }
+
+    pub(crate) fn append_local_workspace(&mut self, name: String) -> usize {
+        let index = self.workspaces.len();
+        let mut suffix = self.next_seq;
+        let id = loop {
+            let candidate = format!("local-{suffix}");
+            if self
+                .workspaces
+                .iter()
+                .all(|workspace| workspace.id != candidate)
+            {
+                break candidate;
+            }
+            suffix += 1;
+        };
+        self.workspaces.push(DesktopWorkspace {
+            id,
+            name,
+            kind: WorkspaceKind::Local,
+        });
+        index
+    }
+
+    pub(crate) fn remove_cloud_workspaces(&mut self, ids: &std::collections::BTreeSet<String>) {
+        let active = self.active_workspace().id.clone();
+        let mut buckets = std::mem::take(&mut self.workspace_buckets);
+        let mut prior_index = 0;
+        let mut next_index = 0;
+        self.workspaces.retain(|workspace| {
+            let keep = workspace.kind == WorkspaceKind::Local || !ids.contains(&workspace.id);
+            if keep {
+                if let Some(bucket) = buckets.remove(&prior_index) {
+                    self.workspace_buckets.insert(next_index, bucket);
+                }
+                if workspace.id == active {
+                    self.active_workspace_idx = next_index;
+                }
+                next_index += 1;
+            }
+            prior_index += 1;
+            keep
+        });
     }
 
     pub(crate) fn workspace_doc_ids(&self) -> Vec<String> {
@@ -332,7 +375,6 @@ impl DesktopDocStore {
                 id: new_id,
                 name: "Local Workspace".into(),
                 kind: WorkspaceKind::Local,
-                synced: true,
             }];
             self.active_workspace_idx = 0;
             self.directory = bucket.directory;

@@ -1,6 +1,17 @@
 use super::SettingsStrings;
 
 pub(super) const FR: SettingsStrings = SettingsStrings {
+    account: [
+        "Compte",
+        "Gérez votre compte AFFiNE Cloud.",
+        "Connectez-vous pour synchroniser vos espaces de travail.",
+        "Se connecter",
+        "Se déconnecter",
+        "Connecté",
+        "Déverrouillez le trousseau système pour reprendre la synchronisation.",
+        "Votre session a expiré. Reconnectez-vous.",
+        "Serveur",
+    ],
     settings: "Paramètres",
     general_group: "Général",
     workspace_group: "Espace de travail",
@@ -146,6 +157,17 @@ pub(super) const FR: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const DE: SettingsStrings = SettingsStrings {
+    account: [
+        "Konto",
+        "Verwalte dein AFFiNE Cloud-Konto.",
+        "Melde dich an, um deine Arbeitsbereiche zu synchronisieren.",
+        "Anmelden",
+        "Abmelden",
+        "Angemeldet",
+        "Entsperre den Anmeldedatenspeicher, um weiter zu synchronisieren.",
+        "Deine Sitzung ist abgelaufen. Melde dich erneut an.",
+        "Server",
+    ],
     settings: "Einstellungen",
     general_group: "Allgemein",
     workspace_group: "Arbeitsbereich",
@@ -291,6 +313,17 @@ pub(super) const DE: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const ES: SettingsStrings = SettingsStrings {
+    account: [
+        "Cuenta",
+        "Administra tu cuenta de AFFiNE Cloud.",
+        "Inicia sesión para sincronizar tus espacios de trabajo.",
+        "Iniciar sesión",
+        "Cerrar sesión",
+        "Sesión iniciada",
+        "Desbloquea el almacén de credenciales para volver a sincronizar.",
+        "Tu sesión caducó. Inicia sesión de nuevo.",
+        "Servidor",
+    ],
     settings: "Ajustes",
     general_group: "General",
     workspace_group: "Espacio de trabajo",
@@ -436,6 +469,17 @@ pub(super) const ES: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const PT_BR: SettingsStrings = SettingsStrings {
+    account: [
+        "Conta",
+        "Gerencie sua conta do AFFiNE Cloud.",
+        "Entre para sincronizar seus espaços de trabalho.",
+        "Entrar",
+        "Sair",
+        "Sessão iniciada",
+        "Desbloqueie o armazenamento de credenciais para retomar a sincronização.",
+        "Sua sessão expirou. Entre novamente.",
+        "Servidor",
+    ],
     settings: "Configurações",
     general_group: "Geral",
     workspace_group: "Espaço de trabalho",

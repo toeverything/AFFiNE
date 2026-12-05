@@ -50,7 +50,6 @@ pub(super) fn decode_workspace_registry(
                 } else {
                     WorkspaceKind::Local
                 },
-                synced: true,
             })
             .collect(),
     )

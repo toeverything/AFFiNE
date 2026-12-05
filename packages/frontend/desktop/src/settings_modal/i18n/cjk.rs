@@ -1,6 +1,17 @@
 use super::SettingsStrings;
 
 pub(super) const ZH_HANS: SettingsStrings = SettingsStrings {
+    account: [
+        "账户",
+        "管理 AFFiNE Cloud 账户。",
+        "登录后可在设备间同步工作区。",
+        "登录",
+        "退出登录",
+        "已登录",
+        "系统钥匙串已锁定，请解锁以恢复同步。",
+        "会话已过期，请重新登录以恢复同步。",
+        "服务器",
+    ],
     settings: "设置",
     general_group: "通用",
     workspace_group: "工作区",
@@ -153,6 +164,17 @@ pub(super) const ZH_HANS: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const ZH_HANT: SettingsStrings = SettingsStrings {
+    account: [
+        "帳戶",
+        "管理 AFFiNE Cloud 帳戶。",
+        "登入後可在裝置間同步工作區。",
+        "登入",
+        "登出",
+        "已登入",
+        "系統鑰匙圈已鎖定，請解鎖以恢復同步。",
+        "工作階段已到期，請重新登入以恢復同步。",
+        "伺服器",
+    ],
     settings: "設定",
     general_group: "一般",
     workspace_group: "工作區",
@@ -298,6 +320,17 @@ pub(super) const ZH_HANT: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const JA: SettingsStrings = SettingsStrings {
+    account: [
+        "アカウント",
+        "AFFiNE Cloud のアカウントを管理します。",
+        "サインインしてデバイス間でワークスペースを同期します。",
+        "サインイン",
+        "サインアウト",
+        "サインイン済み",
+        "システムのキーチェーンをロック解除して同期を再開してください。",
+        "セッションの有効期限が切れました。再度サインインしてください。",
+        "サーバー",
+    ],
     settings: "設定",
     general_group: "一般",
     workspace_group: "ワークスペース",
@@ -443,6 +476,17 @@ pub(super) const JA: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const KO: SettingsStrings = SettingsStrings {
+    account: [
+        "계정",
+        "AFFiNE Cloud 계정을 관리합니다.",
+        "로그인하여 기기 간 작업 공간을 동기화하세요.",
+        "로그인",
+        "로그아웃",
+        "로그인됨",
+        "시스템 자격 증명 저장소의 잠금을 해제하여 동기화를 재개하세요.",
+        "세션이 만료되었습니다. 다시 로그인하세요.",
+        "서버",
+    ],
     settings: "설정",
     general_group: "일반",
     workspace_group: "워크스페이스",

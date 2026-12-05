@@ -19,7 +19,7 @@ path = "src/bin/desktop_harness/main.rs"
 required-features = ["harness"]
 
 [dependencies]
-affine-client = { path = "../client", default-features = false }
+affine-client = { path = "../client" }
 affine-store = { path = "../../common/store", default-features = false }
 anyhow.workspace = true
 blocksuite-editor = { path = "../../../blocksuite/crates/editor", default-features = false }
@@ -35,9 +35,8 @@ unicode-normalization.workspace = true
 y-octo.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-affine-client = { path = "../client", features = ["cloud-sync"] }
 image.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true

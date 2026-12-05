@@ -1,5 +1,6 @@
 //! Desktop settings navigation and its responsive modal.
 
+mod account_page;
 mod controls;
 mod font_size;
 pub(crate) mod i18n;
@@ -263,7 +264,12 @@ impl WorkspaceStorage {
         let store = &shell.state().store;
         if store.is_readonly_sqlite() {
             Self::Backup
-        } else if syncs_active_workspace(shell) {
+        } else if shell
+            .cloud
+            .active_access(&store.active_workspace().id)
+            .is_some()
+            || syncs_active_workspace(shell)
+        {
             Self::Server
         } else if store.saves_active_workspace() {
             Self::Device
@@ -295,7 +301,16 @@ impl WorkspaceSummary {
         let state = shell.state();
         let workspace = state.store.active_workspace();
         let t = i18n::strings_for(&state.display_language);
-        Self::new_with_strings(&workspace.name, WorkspaceStorage::of(shell), t)
+        let mut summary = Self::new_with_strings(&workspace.name, WorkspaceStorage::of(shell), t);
+        if let Some(status) = shell.cloud.workspace_status(&workspace.id) {
+            use affine_client::WorkspaceSyncStatus;
+            summary.sync = match status {
+                WorkspaceSyncStatus::AuthRequired => t.account[7],
+                WorkspaceSyncStatus::PermissionRevoked => t.sync_readonly,
+                _ => t.sync_server,
+            };
+        }
+        summary
     }
 
     #[cfg(test)]
@@ -800,7 +815,7 @@ mod tests {
 
     #[test]
     fn settings_alignment_pages_and_appearance_controls() {
-        assert_eq!(Page::ALL.len(), 7);
+        assert_eq!(Page::ALL.len(), 8);
         assert!(
             Page::ALL
                 .iter()
@@ -809,7 +824,12 @@ mod tests {
         );
         assert_eq!(
             Page::GENERAL,
-            [Page::Appearance, Page::Editor, Page::Shortcuts]
+            [
+                Page::Account,
+                Page::Appearance,
+                Page::Editor,
+                Page::Shortcuts
+            ]
         );
 
         let app = Session::new(1440, 900, ThemeMode::Light);
@@ -1458,7 +1478,6 @@ mod tests {
                     id: "ws-custom-del".into(),
                     name: "Disposable".into(),
                     kind: crate::doc_store::WorkspaceKind::Local,
-                    synced: true,
                 });
             let next_idx = view.state.store.workspaces.len() - 1;
             view.state

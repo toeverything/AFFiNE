@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cloud;
 mod confirm_modal;
 pub mod doc_store;
 pub use affine_client::draft_store;
@@ -55,7 +56,7 @@ pub use sidebar::{SidebarSection, SidebarState};
 pub use sidebar_tree::SidebarRowIndex;
 pub use split_view::{DesktopRoute, DocViewMode, PaneId, PaneState, SplitLayout, TabItem};
 pub use state::ThemePreference;
-pub use wasm_entry::WebDesktopMountOptions;
+pub use wasm_entry::{WebDesktopMountOptions, WebDesktopSignInIntent};
 #[cfg(target_arch = "wasm32")]
 pub use wasm_entry::{
     WebDesktopStore, flush_web_desktop, register_web_desktop_font, wasm_desktop_main,

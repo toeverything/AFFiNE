@@ -127,7 +127,11 @@ impl DesktopDocStore {
     /// Seed a realistic multi-document AFFiNE desktop workspace with rich Page + Edgeless content.
     pub fn seed_showcase(today_date: &str) -> Self {
         let client_id = client_id_from_seed(0x4146_4649_4E45);
-        let mut db = WorkspaceDb::new(SHOWCASE_WORKSPACE_ID, "u-demo", client_id);
+        let mut db = WorkspaceDb::new(
+            SHOWCASE_WORKSPACE_ID,
+            affine_store::LOCAL_USER_ID,
+            client_id,
+        );
         let _ = db.initialize_meta();
         let tag_edits = TAG_COLORS.map(|(id, rgb)| {
             NavigationEdit::CreateTag(WorkspaceTag {
@@ -241,14 +245,12 @@ impl DesktopDocStore {
             DesktopWorkspace {
                 id: SHOWCASE_WORKSPACE_IDS[0].into(),
                 name: "AFFiNE Engineering".into(),
-                kind: WorkspaceKind::Cloud,
-                synced: true,
+                kind: WorkspaceKind::Local,
             },
             DesktopWorkspace {
                 id: SHOWCASE_WORKSPACE_IDS[1].into(),
                 name: "Local Research Vault".into(),
                 kind: WorkspaceKind::Local,
-                synced: true,
             },
         ];
 

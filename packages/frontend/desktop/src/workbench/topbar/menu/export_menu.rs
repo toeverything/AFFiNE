@@ -321,7 +321,15 @@ fn run(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
-    if !target.activate(shell) || !shell.state.is_openable_doc(&target.doc) {
+    if matches!(
+        shell.cloud.active_access(&target.workspace),
+        Some(
+            affine_client::auth::AccountAccess::Sealed
+                | affine_client::auth::AccountAccess::SignedOut
+        )
+    ) || !target.activate(shell)
+        || !shell.state.is_openable_doc(&target.doc)
+    {
         shell.close_header_overlay(window, cx);
         return;
     }

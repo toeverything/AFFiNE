@@ -31,8 +31,8 @@ mod deferred;
 use super::{DesktopAppState, DesktopShellView, registry, topbar::SavedTabs};
 use crate::{
     doc_store::{
-        DesktopDocStore, ExplorerPrefsStore, LOCAL_DESKTOP_USER, LoadedWorkspace, PendingUpdates,
-        SessionWriter, load_workspace, merge_pending_updates,
+        DesktopDocStore, ExplorerPrefsStore, LoadedWorkspace, PendingUpdates, SessionWriter,
+        load_workspace, merge_pending_updates,
     },
     split_view::DesktopRoute,
 };
@@ -309,7 +309,7 @@ impl MergedWorkspace {
         let userdata = USERDATA
             .into_iter()
             .filter_map(|table| {
-                let ids = [LOCAL_DESKTOP_USER, LOCAL_USER_ID].map(|u| table.local_doc_id(u));
+                let ids = [LOCAL_USER_ID, "local-user"].map(|u| table.local_doc_id(u));
                 let suffix = format!("${}", table.as_str());
                 let key = ids
                     .into_iter()
@@ -346,7 +346,7 @@ impl MergedWorkspace {
             if let Some(doc) = db.userdata_table(table) {
                 userdata.push((
                     table,
-                    table.local_doc_id(LOCAL_DESKTOP_USER),
+                    table.local_doc_id(LOCAL_USER_ID),
                     doc.encode_update_v1()?,
                 ));
             }
@@ -371,7 +371,7 @@ impl MergedWorkspace {
             .collect();
         let mut db = WorkspaceDb::from_root_update_v1(
             space_id,
-            LOCAL_DESKTOP_USER,
+            LOCAL_USER_ID,
             client_id,
             &self.root,
             &tables,
@@ -476,6 +476,10 @@ impl DesktopAppState {
         now_ms: i64,
     ) -> Result<(Self, Vec<(String, WorkspaceSession)>)> {
         let (mut store, seeded) = registry::init_local_store(stored, today_date)?;
+        // The old local registry labeled the showcase as cloud without an account.
+        for workspace in &mut store.workspaces {
+            workspace.kind = crate::doc_store::WorkspaceKind::Local;
+        }
         let mut sessions = Vec::new();
         for index in 0..store.workspaces.len() {
             store.switch_workspace(index);
@@ -595,6 +599,21 @@ impl DesktopShellView {
         self.save_local_workspaces_with(flush);
     }
 
+    pub(crate) fn seed_new_local_workspace(&mut self) -> Result<()> {
+        let Some(local) = &mut self.local else {
+            return Ok(());
+        };
+        let store = &mut self.state.store;
+        let workspace = store.active_workspace().id.clone();
+        let session = open_active_workspace(store, None, self.state.logical_clock_ms)?;
+        local.workspaces.sessions.borrow_mut().insert(
+            workspace,
+            LocalSession::new(session, StoredBlobs::default()),
+        );
+        local.bound = None;
+        Ok(())
+    }
+
     /// Bind the session of the active workspace as its writer, write every queued update
     /// and deletion to the store, and remember the open document.
     pub(crate) fn save_local_workspaces(&mut self) {
@@ -607,6 +626,18 @@ impl DesktopShellView {
         };
         let store = &mut self.state.store;
         let active = store.active_workspace().id.clone();
+        if self
+            .cloud
+            .binding
+            .as_ref()
+            .is_some_and(|binding| binding.shell_id == active)
+        {
+            local.bound = None;
+            if flush {
+                local.workspaces.save();
+            }
+            return;
+        }
         if local.bound.as_deref() != Some(active.as_str()) {
             match local.workspaces.writer(&active) {
                 Some(writer) => store.bind_writer(writer),
@@ -617,7 +648,12 @@ impl DesktopShellView {
         registry::sync_registry_update(
             &mut local.saved_registry,
             local.workspaces.store.as_ref(),
-            &store.workspaces,
+            &store
+                .workspaces
+                .iter()
+                .filter(|workspace| workspace.kind == crate::doc_store::WorkspaceKind::Local)
+                .cloned()
+                .collect::<Vec<_>>(),
         );
         if flush {
             local.workspaces.save();
@@ -655,7 +691,12 @@ impl DesktopShellView {
         registry::sync_registry_update(
             &mut local.saved_registry,
             local.workspaces.store.as_ref(),
-            &store.workspaces,
+            &store
+                .workspaces
+                .iter()
+                .filter(|workspace| workspace.kind == crate::doc_store::WorkspaceKind::Local)
+                .cloned()
+                .collect::<Vec<_>>(),
         );
         let route = self.state.split.active().active_route();
         let unchanged = local.saved.as_ref().is_some_and(|(id, rev, saved_route)| {
@@ -1075,32 +1116,32 @@ mod tests {
             })
         });
         assert_eq!(expected.len(), 4);
-        assert!(local.holds(SHOWCASE_WORKSPACE_ID, "userdata$local-user$favorite"));
+        assert!(local.holds(SHOWCASE_WORKSPACE_ID, "userdata$__local__$favorite"));
 
         let (reopened, _) = open(&local);
         assert_eq!(reopened.store.views().favorites, expected);
         assert!(!reopened.store.get_doc("doc-sync").unwrap().meta.is_favorite);
 
-        // A workspace that `0.27.5` saved locally keeps its favorites under `__local__`.
+        // Earlier desktop builds used a different local user key.
         let table = local
             .workspaces
             .borrow_mut()
             .get_mut(SHOWCASE_WORKSPACE_ID)
             .unwrap()
-            .remove("userdata$local-user$favorite")
+            .remove("userdata$__local__$favorite")
             .unwrap();
         local
             .workspaces
             .borrow_mut()
             .get_mut(SHOWCASE_WORKSPACE_ID)
             .unwrap()
-            .insert("userdata$__local__$favorite".into(), table);
+            .insert("userdata$local-user$favorite".into(), table);
         let (legacy, sessions) = open(&local);
         assert_eq!(legacy.store.views().favorites, expected);
         assert!(
             legacy
                 .store
-                .get_doc("userdata$__local__$favorite")
+                .get_doc("userdata$local-user$favorite")
                 .is_none()
         );
         app.update(|cx| {
@@ -1112,7 +1153,7 @@ mod tests {
                 shell
             })
         });
-        assert!(local.holds(SHOWCASE_WORKSPACE_ID, "userdata$local-user$favorite"));
+        assert!(local.holds(SHOWCASE_WORKSPACE_ID, "userdata$__local__$favorite"));
         let expected: Vec<_> = expected
             .into_iter()
             .filter(|target| target.id != "doc-arch")
@@ -1129,7 +1170,7 @@ mod tests {
         let seed = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
         let merged = MergedWorkspace::encode(&seed.store).unwrap();
         let table = UserdataTableName::Favorite;
-        let own_id = table.local_doc_id(LOCAL_DESKTOP_USER);
+        let own_id = table.local_doc_id(LOCAL_USER_ID);
         for update in merged.updates(SHOWCASE_WORKSPACE_ID) {
             if update.doc_id != own_id {
                 local.push_update(SHOWCASE_WORKSPACE_ID, &update.doc_id, update.update);

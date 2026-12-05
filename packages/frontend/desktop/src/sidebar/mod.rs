@@ -172,10 +172,57 @@ pub(crate) fn route_row(
     }))
 }
 
+impl DesktopShellView {
+    pub(crate) fn render_sidebar_panel(
+        &mut self,
+        active_route: &crate::split_view::DesktopRoute,
+        width: f32,
+        height: f32,
+        palette: crate::DesktopPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let scroll = self.state.sidebar.scroll_y;
+        let previous_rows = self.sidebar_rows.row_count();
+        let sidebar = &mut self.state.sidebar;
+        let rows = &mut self.sidebar_rows;
+        let store = &self.state.store;
+        let element = render_sidebar(
+            sidebar,
+            store,
+            &self.cloud,
+            rows,
+            active_route,
+            width,
+            height,
+            palette,
+            cx,
+        );
+        if rows.row_count() < previous_rows
+            && scroll > rows.max_scroll()
+            && rows.max_scroll() < rows.viewport_height()
+        {
+            sidebar.scroll_y = 0.0;
+            return render_sidebar(
+                sidebar,
+                store,
+                &self.cloud,
+                rows,
+                active_route,
+                width,
+                height,
+                palette,
+                cx,
+            );
+        }
+        element
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_sidebar(
     sidebar: &mut SidebarState,
     store: &DesktopDocStore,
+    cloud: &crate::cloud::DesktopCloudState,
     rows: &mut SidebarRowIndex,
     active_route: &DesktopRoute,
     width: f32,
@@ -207,7 +254,7 @@ pub(crate) fn render_sidebar(
         .flex_shrink(0.0)
         .px(px(8.0))
         .pt(px(8.0))
-        .child(workspace_header(sidebar, store, palette, cx))
+        .child(workspace_header(sidebar, store, cloud, palette, cx))
         .child(quick_actions(sidebar, store, palette, cx))
         .children(routes.map(|(route, icon, selected)| {
             let (id, label) = match route {

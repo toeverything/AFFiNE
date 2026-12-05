@@ -259,8 +259,10 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
     let desktop = Desktop::new(state);
 
     desktop.click("desktop.sidebar.settings");
-    desktop.key("tab");
-    desktop.key("tab");
+    // Account and Appearance come before Editor.
+    for _ in 0..3 {
+        desktop.key("tab");
+    }
     desktop.inspect(|_, window, _| {
         let image = window.render_to_image().unwrap();
         let elements = &window.frame_snapshot().elements;
@@ -465,9 +467,10 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
         state.open_settings();
         let desktop = Desktop::new_sized(state, w, h);
 
-        // Select Editor tab in compact header (Appearance -> Editor -> Enter), then step past 5 remaining nav tabs.
-        desktop.key("tab");
-        desktop.key("tab");
+        // Select Editor in the compact header after Account and Appearance.
+        for _ in 0..3 {
+            desktop.key("tab");
+        }
         desktop.key("enter");
         for _ in 0..5 {
             desktop.key("tab");
@@ -556,7 +559,7 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
     let mut wide_short = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03");
     wide_short.open_settings();
     let short_nav = Desktop::new_sized(wide_short, 800, 260);
-    for _ in 0..7 {
+    for _ in 0..8 {
         short_nav.key("tab");
     }
     short_nav.inspect(|_, window, _| {

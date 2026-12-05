@@ -30,9 +30,19 @@ pub struct WebDesktopMountOptions {
     pub initial_block_ids: Vec<String>,
     pub initial_element_ids: Vec<String>,
     pub split_view: bool,
+    pub initial_sign_in_intent: Option<WebDesktopSignInIntent>,
+    pub oauth_error: Option<String>,
+    pub deep_link_client: Option<String>,
     pub today_date: String,
     /// The app tabs that the local store kept, as JSON by workspace ID.
     pub saved_tabs: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebDesktopSignInIntent {
+    pub email: Option<String>,
+    pub provider: Option<String>,
+    pub redirect_path: Option<String>,
 }
 
 impl Default for WebDesktopMountOptions {
@@ -50,6 +60,9 @@ impl Default for WebDesktopMountOptions {
             initial_block_ids: Vec::new(),
             initial_element_ids: Vec::new(),
             split_view: false,
+            initial_sign_in_intent: None,
+            oauth_error: None,
+            deep_link_client: None,
             today_date: "2026-11-28".to_string(),
             saved_tabs: BTreeMap::new(),
         }
@@ -227,6 +240,9 @@ impl WebDesktopMountOptions {
         cx: &mut ui::Context<crate::DesktopShellView>,
     ) -> crate::DesktopShellView {
         let mut shell = crate::DesktopShellView::new(state, cx);
+        if let Some(intent) = &self.initial_sign_in_intent {
+            shell.apply_sign_in_intent(None, intent, self.oauth_error.as_deref(), cx);
+        }
         if let Some((workspace, doc)) = self.initial_block_target(&shell.state) {
             let reveal = if self.initial_doc_mode == Some(DocMode::Edgeless) {
                 BlockReveal::Edgeless {
@@ -613,6 +629,8 @@ pub fn wasm_desktop_main(
             .filter_map(|id| id.as_string().filter(|id| !id.is_empty()))
             .collect()
     };
+    let (initial_sign_in_intent, oauth_error, deep_link_client) =
+        crate::cloud::web::sign_in_intent();
     let options = WebDesktopMountOptions {
         editor_font: WebDesktopMountOptions::editor_font_from_storage(web_local_storage_get),
         theme: system_theme(dark),
@@ -650,6 +668,9 @@ pub fn wasm_desktop_main(
             Some("edgeless") => Some(DocMode::Edgeless),
             _ => None,
         },
+        initial_sign_in_intent,
+        oauth_error,
+        deep_link_client,
         split_view,
         today_date: format!(
             "{:04}-{:02}-{:02}",

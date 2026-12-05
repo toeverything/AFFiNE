@@ -22,6 +22,10 @@ use blocksuite_editor::inline_input::Utf16ImeBuffer;
 pub(crate) use interaction::backdrop;
 use interaction::{ResizeDrag, ResizeTarget, pointer_capture};
 pub(crate) use search_input::search_input_handler;
+
+pub(crate) fn show_workspace_move_complete(cx: &mut Context<DesktopShellView>) {
+    search_input::show_shell_toast("Workspace is now on AFFiNE Cloud", cx);
+}
 use topbar::{
     APP_TABS_HEIGHT, HEADER_HEIGHT, HeaderOverlay, HeaderPosition, SPLIT_BREAKPOINT, ThreePaneDrag,
     TitleEdit, render_app_tabs, render_detail_header, render_header_overlay, render_split_dividers,
@@ -42,7 +46,6 @@ use crate::{
     peek_view::{PeekFocus, peek_body_size, render_peek_view_modal},
     quick_search::{QUICK_SEARCH_HEIGHT, render_quick_search_modal},
     settings_modal::render_settings_modal,
-    sidebar::render_sidebar,
     sidebar_tree::SidebarRowIndex,
     views_extra::{WORKBENCH_SIDEBAR_WIDTH, render_doc_inspector},
 };
@@ -65,6 +68,10 @@ pub(crate) enum BlockReveal {
 /// Interactive GPU UI root view for AFFiNE Web Desktop & Electron shell.
 pub struct DesktopShellView {
     pub state: DesktopAppState,
+    pub(crate) cloud: crate::cloud::DesktopCloudState,
+    pub(crate) cloud_runtime: Option<crate::cloud::DesktopCloud>,
+    pub(crate) cloud_focus: FocusHandle,
+    pub(crate) cloud_clock: (ui::BackgroundExecutor, ui::scheduler::Instant),
     pub(crate) explorer_prefs: ui::Entity<crate::doc_store::ExplorerPrefsStore>,
     editor_host: DesktopEditorHost,
     pending_block: Option<PendingBlockLink>,
@@ -102,8 +109,14 @@ impl DesktopShellView {
             }
             state
         };
+        let clock = cx.background_executor().clone();
+        let started = clock.now();
         Self {
             state,
+            cloud: Default::default(),
+            cloud_runtime: None,
+            cloud_focus: cx.focus_handle(),
+            cloud_clock: (clock, started),
             explorer_prefs: Self::new_explorer_prefs(cx),
             editor_host: DesktopEditorHost::new(),
             pending_block: None,
@@ -139,6 +152,9 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
+        if self.cloud.dialog.is_some() {
+            return;
+        }
         if self.header_overlay.is_some() {
             self.capture_header_overlay_key(event, window, cx);
         } else if self.title_edit.is_some() {
@@ -181,6 +197,9 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cloud.dialog.is_some() {
+            return;
+        }
         if self.header_overlay.is_some() {
             if event.keystroke.key == "escape" {
                 self.close_header_overlay(window, cx);
@@ -190,48 +209,6 @@ impl DesktopShellView {
         } else if self.title_edit.is_none() {
             self.handle_key_down(event, window, cx);
         }
-    }
-
-    fn render_sidebar_panel(
-        &mut self,
-        active_route: &crate::split_view::DesktopRoute,
-        width: f32,
-        height: f32,
-        palette: crate::DesktopPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let scroll = self.state.sidebar.scroll_y;
-        let previous_rows = self.sidebar_rows.row_count();
-        let sidebar = &mut self.state.sidebar;
-        let rows = &mut self.sidebar_rows;
-        let store = &self.state.store;
-        let element = render_sidebar(
-            sidebar,
-            store,
-            rows,
-            active_route,
-            width,
-            height,
-            palette,
-            cx,
-        );
-        if rows.row_count() < previous_rows
-            && scroll > rows.max_scroll()
-            && rows.max_scroll() < rows.viewport_height()
-        {
-            sidebar.scroll_y = 0.0;
-            return render_sidebar(
-                sidebar,
-                store,
-                rows,
-                active_route,
-                width,
-                height,
-                palette,
-                cx,
-            );
-        }
-        element
     }
 
     pub fn state(&self) -> &DesktopAppState {
@@ -384,7 +361,10 @@ impl Render for DesktopShellView {
             self.header_overlay = None;
         }
         self.drop_stale_header_controls(cx);
-        let modal_focus = if quick_search_open {
+        let cloud_open = self.cloud.dialog.is_some();
+        let modal_focus = if cloud_open {
+            Some(self.cloud_focus.clone())
+        } else if quick_search_open {
             Some(self.quick_search_focus.clone())
         } else if settings_open {
             Some(self.settings_focus.clone())
@@ -441,7 +421,8 @@ impl Render for DesktopShellView {
             };
         let inspector_floating = inspector_w == 0.0 && self.state.inspector_tab.is_some();
         let workbench_w = (vp_w - sidebar_w - inspector_w).max(0.0);
-        let panes_shielded = quick_search_open
+        let panes_shielded = cloud_open
+            || quick_search_open
             || peek_open
             || settings_open
             || editor_open
@@ -485,6 +466,10 @@ impl Render for DesktopShellView {
                 cx,
             );
 
+            let banner = (idx == self.state.split.active_pane)
+                .then(|| crate::cloud::chrome::recovery_banner(self, palette, cx))
+                .flatten();
+            let banner_height = if banner.is_some() { 40.0 } else { 0.0 };
             let content = render_pane_content(
                 &mut self.state.split.panes[idx],
                 idx,
@@ -493,9 +478,9 @@ impl Render for DesktopShellView {
                 self.state.theme,
                 palette,
                 pane_origin_x,
-                pane_origin_y,
+                pane_origin_y + banner_height,
                 pane_w,
-                pane_body_h,
+                (pane_body_h - banner_height).max(0.0),
                 self.state.inspector_tab.is_none(),
                 cx,
             );
@@ -540,6 +525,7 @@ impl Render for DesktopShellView {
                     }
                 }))
                 .child(header)
+                .children(banner)
                 .child(
                     div()
                         .flex_1()
@@ -752,7 +738,15 @@ impl Render for DesktopShellView {
         }
         let editor_focus = self.collection_editor_focus.clone();
         root = root.children(self.render_collection_editor(&editor_focus, window, cx));
-        if quick_search_open || settings_open || editor_open || self.header_overlay.is_some() {
+        if cloud_open {
+            root = root.child(crate::cloud::view::modal(palette, cx));
+        }
+        if cloud_open
+            || quick_search_open
+            || settings_open
+            || editor_open
+            || self.header_overlay.is_some()
+        {
             self.peek_focus.cover(&self.editor_host, window, cx);
         } else if !peek_open {
             self.peek_focus.leave(

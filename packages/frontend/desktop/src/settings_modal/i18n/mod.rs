@@ -16,6 +16,7 @@ pub(super) struct SettingsStrings {
     pub nav_preference: &'static str,
     pub nav_properties: &'static str,
     pub nav_storage: &'static str,
+    pub account: [&'static str; 9],
     pub nav_about: &'static str,
 
     pub appearance_title: &'static str,
@@ -168,6 +169,17 @@ impl SettingsStrings {
 }
 
 pub(super) const EN: SettingsStrings = SettingsStrings {
+    account: [
+        "Account",
+        "Manage your AFFiNE Cloud account.",
+        "Sign in to sync your workspaces across devices.",
+        "Sign in",
+        "Sign out",
+        "Signed in",
+        "The system credential store is locked. Unlock it to resume sync.",
+        "Your session expired. Sign in to resume sync.",
+        "Server",
+    ],
     settings: "Settings",
     general_group: "General",
     workspace_group: "Workspace",

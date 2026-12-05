@@ -368,6 +368,13 @@ pub(crate) fn export(
     workspace: &str,
     images: Option<&playground::room_client::BlobMap>,
 ) -> Result<ExportFile> {
+    ensure!(
+        store.active_workspace().id == workspace
+            && store
+                .get_doc(&entry.meta.id)
+                .is_some_and(|active| std::ptr::eq(active, entry)),
+        "This document is no longer open in an accessible workspace."
+    );
     let (suffix, _mime, bytes) = match format {
         ExportFormat::Snapshot => (
             ".affine-snapshot.json",
