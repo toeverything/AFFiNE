@@ -6,7 +6,8 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
 ## Domain boundaries and invariants
 
 - Keep `#![forbid(unsafe_code)]` at the crate root.
-- Define remote session, catalog, document, and blob ports in `remote/`.
+- Define remote session, catalog, document, blob, member, publication, and history ports in `remote/`.
+  The public document reader takes a public address and reads without account credentials.
   A host supplies the document peer. Keep legacy wire formats and HTTP code out of this crate.
 - Remain strictly device-neutral: never import `ui::Window`, view elements, or mobile-only shell concepts.
 - Enforce `F3`: only `HostKind::Native` allows adding cross-origin self-hosted servers; `HostKind::Web` rejects self-hosted server addition.

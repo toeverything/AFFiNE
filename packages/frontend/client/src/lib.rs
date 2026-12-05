@@ -86,6 +86,7 @@ pub use organize::{
     FolderForest, FolderForestCache, FolderForestState, FolderPlacement, FolderSegment,
     MAX_FOLDER_DEPTH,
 };
+pub use remote::{DocHistoryPort, DocPublicationPort, PublicDocReader, WorkspaceMembersPort};
 pub use search::{SearchDocument, SearchHit, SearchWeights, WeightedSearchEngine};
 pub use server::{
     DEFAULT_CLOUD_SERVER_ID, ServerEntry, ServerRegistry, official_cloud_base_url,

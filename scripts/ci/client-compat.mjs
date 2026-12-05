@@ -4,8 +4,16 @@ import { fileURLToPath } from 'node:url';
 
 const marker =
   /\/\/ compat\(client-0275\): ([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s*--\s*\S.*)?$/;
-const forbiddenWire =
-  /"space:|\b\w*(?:SocketIo|EngineIo)\w*\b|"\/graphql|"affine_session"|"x-affine-version"|"\/api\/(?:auth|oauth)\/|"affine_csrf_token"|"x-affine-(?:client-kind|refresh-attempt)"/;
+const forbiddenWire = [
+  /"space:|\b\w*(?:SocketIo|EngineIo)\w*\b|"\/graphql|"affine_session"|"x-affine-version"|"\/api\/(?:auth|oauth)\/|"affine_csrf_token"|"x-affine-(?:client-kind|refresh-attempt)"/,
+  /"\/api\/workspaces\/|"publish-mode"/,
+  /\b(?:mutation|query)\s+(?:getInviteInfo|getInviteLink|getWorkspaceInviteLink|createInviteLink|revokeInviteLink|acceptInviteByInviteId|acceptInviteById|inviteByEmails|inviteMembers)\b/,
+  /\b(?:mutation|query)\s+(?:approveWorkspaceTeamMember|grantWorkspaceTeamMember|revokeMemberPermission|approveMember|grantMember|revokeMember|leaveWorkspace|getMemberCountByWorkspaceId|getWorkspaceRolePermissions|getWorkspaceMembers)\b/,
+  /\b(?:mutation|query)\s+(?:getWorkspacePageById|getWorkspacePublicPages|getDocRolePermissions|publishPage|publishDoc|revokePublicPage|revokePublicDoc|listHistory|listHistories|recoverDoc)\b/,
+  /\b(?:acceptInviteById|approveMember|createInviteLink|getInviteInfo|getInviteLink|grantMember|inviteMembers|leaveWorkspace|publishDoc|recoverDoc|revokeInviteLink|revokeMember|revokePublicDoc|workspaceRolePermissions)\s*\(/,
+  /\b(?:inviteLink|publicDocs)\s*\{/,
+  /\b(?:histories|members)\s*\(\s*(?:before|guid|query|skip|take)\s*:\s*[$"\d-]/,
+];
 
 const guardedRoots = [
   'packages/common/store/src',
@@ -47,7 +55,7 @@ export function checkWireSources(sources, backlog) {
       } else if (slug) {
         markers.set(slug, location);
       }
-      if (forbiddenWire.test(line) && !slug) {
+      if (!slug && forbiddenWire.some(pattern => pattern.test(line))) {
         errors.push(
           `${location}: legacy wire syntax requires a compatibility marker`
         );
