@@ -22,7 +22,8 @@ const RETRY_MAX_MS: i64 = 30_000;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BlobPassReport {
     pub uploaded: Vec<String>,
-    /// Blobs whose bytes do not hash to their key. They are never uploaded.
+    /// Blobs whose bytes do not hash to their key. They are never uploaded, and the queue
+    /// checks them again only at their retry time.
     pub corrupt: Vec<String>,
     /// Blobs that wait for their retry time.
     pub deferred: usize,
@@ -59,6 +60,8 @@ impl BlobSyncQueue {
             .filter(|(_, (record, _))| record.upload_state != BlobUploadState::Uploaded)
             .map(|(key, _)| key.clone())
             .collect();
+        // A blob that left the session or finished starts without a wait when it comes back.
+        self.retry.retain(|key, _| keys.binary_search(key).is_ok());
         for key in keys {
             if self.retry.get(&key).is_some_and(|(_, at)| now_ms < *at) {
                 report.deferred += 1;
@@ -69,6 +72,8 @@ impl BlobSyncQueue {
             };
             if compute_blob_key(bytes) != key {
                 record.upload_state = BlobUploadState::Failed;
+                let at = now_ms.saturating_add(self.backoff_ms(&key));
+                self.schedule(&key, at);
                 report.corrupt.push(key);
                 continue;
             }
@@ -232,6 +237,49 @@ mod tests {
             session.sync_status(),
             WorkspaceSyncStatus::Syncing { pending_updates: 1 }
         );
+    }
+
+    #[test]
+    fn a_corrupt_blob_waits_for_its_retry_and_a_removed_blob_drops_its_wait() {
+        let peer = RecordingPeer::default();
+        let mut session = cloud_session(&peer);
+        let key = add_blob(&mut session, b"one", true);
+        let mut port = MemoryBlobs::default();
+        let mut queue = BlobSyncQueue::new();
+        let pass = |queue: &mut BlobSyncQueue,
+                    session: &mut WorkspaceSession,
+                    port: &mut MemoryBlobs,
+                    now_ms: i64| {
+            block_on(queue.upload_pending(session, port, now_ms)).unwrap()
+        };
+
+        // The hash is checked once per retry time, not on each pass.
+        let report = pass(&mut queue, &mut session, &mut port, 0);
+        assert_eq!(report.corrupt, vec![key.clone()]);
+        let report = pass(&mut queue, &mut session, &mut port, RETRY_BASE_MS - 1);
+        assert_eq!((report.corrupt.len(), report.deferred), (0, 1));
+        let report = pass(&mut queue, &mut session, &mut port, RETRY_BASE_MS);
+        assert_eq!(report.corrupt, vec![key.clone()]);
+        assert_eq!(queue.retry.get(&key).map(|(n, _)| *n), Some(2));
+
+        // Repaired bytes go up at the retry time.
+        session.blobs.get_mut(&key).unwrap().1 = b"one".to_vec();
+        let report = pass(&mut queue, &mut session, &mut port, RETRY_BASE_MS * 3);
+        assert_eq!(report.uploaded, vec![key.clone()]);
+        assert!(queue.retry.is_empty());
+
+        // A blob removed while it waits loses its wait and goes up at once when it returns.
+        let other = add_blob(&mut session, b"two", true);
+        pass(&mut queue, &mut session, &mut port, 0);
+        assert!(queue.retry.contains_key(&other));
+        let (record, _) = session.blobs.remove(&other).unwrap();
+        pass(&mut queue, &mut session, &mut port, 1);
+        assert!(queue.retry.is_empty());
+        session
+            .blobs
+            .insert(other.clone(), (record, b"two".to_vec()));
+        let report = pass(&mut queue, &mut session, &mut port, 2);
+        assert_eq!(report.uploaded, vec![other]);
     }
 
     #[test]

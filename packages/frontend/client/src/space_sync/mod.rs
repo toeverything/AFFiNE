@@ -62,6 +62,9 @@ pub struct DualSpaceSync {
     hydrated_pages: VecDeque<String>,
     /// What the workspace peer confirmed. A subscription that failed is sent again later.
     subscribed: BTreeSet<DocAddress>,
+    /// Pages that left the window, oldest first, until a call that reaches the peer returns
+    /// them to the host. A page shown again before that stays hydrated and leaves this list.
+    pending_evictions: Vec<String>,
 }
 
 impl DualSpaceSync {
@@ -77,6 +80,7 @@ impl DualSpaceSync {
             cold: Vec::new(),
             hydrated_pages: VecDeque::new(),
             subscribed: BTreeSet::new(),
+            pending_evictions: Vec::new(),
         }
     }
 
@@ -133,7 +137,8 @@ impl DualSpaceSync {
 
     /// Mark `pages` as shown. New pages are subscribed; pages beyond the hydration window are
     /// unsubscribed and returned so that the host can release them. Without a workspace peer
-    /// the pages are kept, and the next call or [`Self::resubscribe`] subscribes them.
+    /// the pages are kept, and the next call or [`Self::resubscribe`] subscribes them and
+    /// returns the pages that left the window in the meantime.
     pub fn show_pages(
         &mut self,
         session: &mut WorkspaceSession,
@@ -153,26 +158,32 @@ impl DualSpaceSync {
             if let Some(pos) = self.hydrated_pages.iter().position(|p| p == page) {
                 self.hydrated_pages.remove(pos);
             }
+            self.pending_evictions.retain(|evicted| evicted != page);
             self.hydrated_pages.push_back(page.clone());
         }
-        let mut evicted = Vec::new();
         while self.hydrated_pages.len() > MAX_HYDRATED_PAGES {
             if let Some(page) = self.hydrated_pages.pop_front() {
-                evicted.push(page);
+                self.pending_evictions.push(page);
             }
         }
         self.sync_subscriptions(session, now_ms)?;
-        Ok(evicted)
+        Ok(std::mem::take(&mut self.pending_evictions))
     }
 
     /// Send every wanted subscription again after the workspace peer reconnected or was bound.
-    pub fn resubscribe(&mut self, session: &mut WorkspaceSession, now_ms: i64) -> ClientResult<()> {
+    /// Returns the pages that left the window while no call reached the peer.
+    pub fn resubscribe(
+        &mut self,
+        session: &mut WorkspaceSession,
+        now_ms: i64,
+    ) -> ClientResult<Vec<String>> {
         self.check_session(session)?;
         self.subscribed.clear();
         let setting = self.editor_setting_address();
         self.userspace
             .subscribe(std::slice::from_ref(&setting), now_ms)?;
-        self.sync_subscriptions(session, now_ms)
+        self.sync_subscriptions(session, now_ms)?;
+        Ok(std::mem::take(&mut self.pending_evictions))
     }
 
     /// Forget the subscriptions of a connection that ended.
@@ -235,6 +246,7 @@ impl DualSpaceSync {
     pub fn stop(&mut self, session: &mut WorkspaceSession, now_ms: i64) -> ClientResult<()> {
         let all: Vec<DocAddress> = std::mem::take(&mut self.subscribed).into_iter().collect();
         self.hydrated_pages.clear();
+        self.pending_evictions.clear();
         self.cold.clear();
         if self.check_session(session).is_ok()
             && let Some(peer) = session.sync.as_deref_mut()
@@ -422,10 +434,60 @@ mod tests {
         assert_eq!(workspace.take_calls(), expected);
         // A reconnect sends the same subscription again.
         sync.on_disconnected();
-        sync.resubscribe(&mut session, 2).unwrap();
+        assert_eq!(sync.resubscribe(&mut session, 2), Ok(Vec::new()));
         assert_eq!(workspace.take_calls(), expected);
         sync.show_pages(&mut session, &screen, 3).unwrap();
         assert!(workspace.take_calls().is_empty());
+    }
+
+    #[test]
+    fn pages_released_without_a_peer_reach_the_host_once_a_later_call_reaches_it() {
+        for retry in ["show_pages", "resubscribe"] {
+            let workspace = RecordingPeer::default();
+            let mut session = cloud_session(&workspace);
+            let mut sync =
+                DualSpaceSync::new(scope("alice"), "ws-1", Box::new(RecordingPeer::default()));
+            assert_eq!(sync.start(&mut session, &pages(0..16), 0), Ok(Vec::new()));
+
+            // The peer goes away. Two calls each change the window and fail.
+            session.sync = None;
+            sync.on_disconnected();
+            for (shown, now_ms) in [(pages(16..32), 1), (pages(3..4), 2)] {
+                assert_eq!(
+                    sync.show_pages(&mut session, &shown, now_ms),
+                    Err(ClientError::MissingDocumentPeer),
+                    "{retry}"
+                );
+            }
+            let shown_again = sync.show_pages(&mut session, &pages(5..6), 3);
+            assert_eq!(shown_again, Err(ClientError::MissingDocumentPeer));
+
+            // Pages 3 and 5 came back into the window, so pages 16 and 17 left it.
+            let mut expected = pages(0..16);
+            expected.retain(|page| page != "page-3" && page != "page-5");
+            expected.extend(pages(16..18));
+            session
+                .bind_document_peer(Box::new(workspace.handle()))
+                .unwrap();
+            let released = match retry {
+                "show_pages" => sync.show_pages(&mut session, &[], 4),
+                _ => sync.resubscribe(&mut session, 4),
+            };
+            assert_eq!(released, Ok(expected), "{retry}");
+            assert_eq!(sync.show_pages(&mut session, &[], 5), Ok(Vec::new()));
+            let hydrated: BTreeSet<DocAddress> = sync
+                .hydrated_pages()
+                .map(|page| sync.page_address(page))
+                .collect();
+            let subscribed_pages: BTreeSet<DocAddress> = sync
+                .subscribed()
+                .iter()
+                .filter(|address| !sync.cold.contains(address))
+                .cloned()
+                .collect();
+            assert_eq!(subscribed_pages, hydrated, "{retry}");
+            assert_eq!(hydrated.len(), MAX_HYDRATED_PAGES);
+        }
     }
 
     #[test]

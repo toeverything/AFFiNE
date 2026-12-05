@@ -8,6 +8,8 @@
 //! A crash or a lost response between steps leaves the attempt in the vault. The next refresh
 //! sends the same attempt ID with the same old credential. A refresh that finds a newer
 //! generation than its caller saw joins the committed result instead of sending a request.
+//! When another process writes first in step 1, the refresh reads the record again: it sends
+//! the attempt that the other process stored for the same session, or joins its result.
 //!
 //! Account state never deletes local data. An expired session keeps the workspace writable and
 //! keeps every pending update. A sign-out with unsynced changes asks the person first. A revoked
@@ -301,15 +303,21 @@ impl AuthCoordinator {
         {
             return self.join(record);
         }
-        let pending = match record
-            .pending_refresh
-            .clone()
-            .filter(|pending| pending.session_epoch == record.session_epoch)
-        {
+        let epoch = record.session_epoch;
+        let (pending, record) = match pending_of(&record, epoch) {
             Some(pending) => (pending, record),
-            None => self.persist_attempt(vault, record).await?,
+            None => match self.persist_attempt(vault, record).await {
+                Ok(stored) => stored,
+                Err(AuthError::Vault(VaultError::GenerationConflict { .. })) => {
+                    let current = vault.load(scope).await?;
+                    match pending_of(&current, epoch) {
+                        Some(pending) => (pending, current),
+                        None => return self.join(current),
+                    }
+                }
+                Err(err) => return Err(err),
+            },
         };
-        let (pending, record) = pending;
         let attempt = RefreshAttempt {
             refresh_attempt_id: pending.refresh_attempt_id.clone(),
             credential: record.credential.refresh_credential(),
@@ -664,6 +672,13 @@ impl AuthCoordinator {
     }
 }
 
+/// The stored attempt of a live session in `epoch`, if any.
+fn pending_of(record: &AccountCredentials, epoch: u64) -> Option<PendingRefreshRecord> {
+    record.pending_refresh.clone().filter(|pending| {
+        !record.session_expired && record.session_epoch == epoch && pending.session_epoch == epoch
+    })
+}
+
 /// A random nonzero epoch in the 53-bit range that JavaScript hosts read exactly.
 fn new_session_epoch() -> Result<u64, AuthError> {
     let mut bytes = [0u8; 8];
@@ -679,7 +694,10 @@ fn new_attempt_id() -> Result<String, AuthError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_ports::{MemoryVault, ScriptedSessionPort, block_on, grant, scope};
+    use crate::{
+        auth::vault::VaultFuture,
+        test_ports::{MemoryVault, ScriptedSessionPort, block_on, grant, scope},
+    };
 
     fn signed_in(user: &str) -> (AuthCoordinator, MemoryVault) {
         let mut auth = AuthCoordinator::new();
@@ -773,6 +791,140 @@ mod tests {
         let (id, token) = port.refresh_calls.last().unwrap();
         assert_ne!(id, "stale");
         assert_eq!(token.as_deref(), Some("refresh-2"));
+    }
+
+    /// A vault shared with another process, which writes once just before the first write of
+    /// this process.
+    struct RacingVault {
+        inner: MemoryVault,
+        race: Option<Box<dyn FnOnce(&mut MemoryVault)>>,
+        /// The records right after the other process wrote.
+        after_race: BTreeMap<AccountScope, AccountCredentials>,
+    }
+
+    impl CredentialVault for RacingVault {
+        fn accounts<'a>(&'a mut self) -> VaultFuture<'a, Vec<AccountScope>> {
+            self.inner.accounts()
+        }
+
+        fn load<'a>(&'a mut self, scope: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
+            self.inner.load(scope)
+        }
+
+        fn compare_and_swap<'a>(
+            &'a mut self,
+            expected_generation: Option<u64>,
+            next: AccountCredentials,
+        ) -> VaultFuture<'a, ()> {
+            if let Some(race) = self.race.take() {
+                race(&mut self.inner);
+                self.after_race = self.inner.records.clone();
+            }
+            self.inner.compare_and_swap(expected_generation, next)
+        }
+
+        fn remove<'a>(
+            &'a mut self,
+            scope: &'a AccountScope,
+            expected_generation: u64,
+        ) -> VaultFuture<'a, ()> {
+            self.inner.remove(scope, expected_generation)
+        }
+    }
+
+    #[test]
+    fn a_refresh_that_loses_the_first_write_sends_the_stored_attempt_or_joins_its_result() {
+        let alice = scope("alice");
+        // What the other process does between the load and the first write of this refresh.
+        let other_refresh = |result: Result<SessionGrant, RemoteError>| {
+            Box::new(move |vault: &mut MemoryVault| {
+                let mut port = ScriptedSessionPort::default();
+                port.refresh_results.push_back(result);
+                let _ =
+                    block_on(AuthCoordinator::new().refresh(vault, &mut port, &scope("alice"), 1));
+            }) as Box<dyn FnOnce(&mut MemoryVault)>
+        };
+        let sign_in_again: Box<dyn FnOnce(&mut MemoryVault)> = Box::new(|vault| {
+            block_on(
+                AuthCoordinator::new()
+                    .complete_sign_in(vault, grant("alice", "s-2", "access-new", "refresh-new")),
+            )
+            .unwrap();
+        });
+        let refreshed = |generation, token: &str| {
+            Ok(RefreshOutcome::Refreshed {
+                generation,
+                access_token: Some(token.into()),
+            })
+        };
+        let joined = |generation, token: &str| {
+            Ok(RefreshOutcome::Joined {
+                generation,
+                access_token: Some(token.into()),
+            })
+        };
+        let lost = other_refresh(Err(RemoteError::TransientNetwork));
+        let done = other_refresh(Ok(grant("alice", "s-1", "access-2", "refresh-2")));
+        let rejected = other_refresh(Err(RemoteError::SessionExpired));
+        for (name, race, expected, sends, access) in [
+            (
+                "stored attempt",
+                lost,
+                refreshed(3, "access-mine"),
+                true,
+                AccountAccess::Active,
+            ),
+            (
+                "committed refresh",
+                done,
+                joined(3, "access-2"),
+                false,
+                AccountAccess::Active,
+            ),
+            (
+                "rejected refresh",
+                rejected,
+                Err(AuthError::Remote(RemoteError::SessionExpired)),
+                false,
+                AccountAccess::ReauthRequired,
+            ),
+            (
+                "new sign-in",
+                sign_in_again,
+                joined(2, "access-new"),
+                false,
+                AccountAccess::Active,
+            ),
+        ] {
+            let (mut auth, inner) = signed_in("alice");
+            let mut vault = RacingVault {
+                inner,
+                race: Some(race),
+                after_race: BTreeMap::new(),
+            };
+            let mut port = ScriptedSessionPort::default();
+            port.refresh_results.push_back(Ok(grant(
+                "alice",
+                "s-1",
+                "access-mine",
+                "refresh-mine",
+            )));
+            let outcome = block_on(auth.refresh(&mut vault, &mut port, &alice, 1));
+            assert_eq!(outcome, expected, "{name}");
+            assert_eq!(auth.access(&alice), access, "{name}");
+            let record = &vault.inner.records[&alice];
+            assert_eq!(record.pending_refresh, None, "{name}");
+            if sends {
+                // One logical attempt: the ID that the other process stored and the old
+                // credential, never a second attempt.
+                let stored = vault.after_race[&alice].pending_refresh.clone().unwrap();
+                let attempt = (stored.refresh_attempt_id, Some("refresh-1".to_string()));
+                assert_eq!(port.refresh_calls, vec![attempt], "{name}");
+                assert_eq!(record.credential.access_token(), Some("access-mine"));
+            } else {
+                assert!(port.refresh_calls.is_empty(), "{name}");
+            }
+        }
     }
 
     #[test]
