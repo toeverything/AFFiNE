@@ -215,8 +215,9 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     return accepted
   }
 
-  /// `action`: 1 email, 2 password, 3 code, 4 send a code, 5 send a magic link, 6 cancel. A
-  /// cancel that Rust takes also ends the open sheet and the sheet events that are still queued.
+  /// `action`: 1 email, 2 password, 3 code, 4 send a code, 5 send a magic link, 6 cancel. An
+  /// email or a cancel that Rust takes also ends the open sheet and the sheet events that are
+  /// still queued.
   @discardableResult
   func signIn(origin: String, action: UInt32, text: String?) -> Bool {
     var replaced: CloudSignInSheet?
@@ -226,7 +227,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
           affine_ios_cloud_sign_in(runtime, o, action, $0, Self.nowMs)
         }
       }
-      if sent && action == 6 {
+      if sent && (action == 1 || action == 6) {
         oauthOrigin = nil
         signInGeneration &+= 1
         replaced = endOpenSignIn()
@@ -582,6 +583,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
   }
 
   private func handleEvent(_ type: String, _ object: [String: Any], generation: UInt64) {
+    let attempt = (object["attempt"] as? NSNumber)?.uint64Value
     lock.lock()
     let closed = isClosed
     lock.unlock()
@@ -592,11 +594,11 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     case "authorize":
       if let raw = object["url"] as? String, let url = URL(string: raw) {
         let scheme = object["callbackScheme"] as? String ?? "affine"
-        presentSignIn(.web(url, callbackScheme: scheme), state: "", generation: generation)
+        presentSignIn(.web(url, callbackScheme: scheme), state: "", generation: generation, attempt: attempt)
       }
     case "appleAuthorize":
       let state = object["state"] as? String ?? ""
-      presentSignIn(.apple(state: state), state: state, generation: generation)
+      presentSignIn(.apple(state: state), state: state, generation: generation, attempt: attempt)
     case "syncPeers":
       updateTickTimer(count: object["count"] as? Int ?? 0)
     default:
@@ -607,10 +609,15 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
 
   /// Open the sheet of `request` as the active sign-in attempt for the origin of the last
   /// `startOAuth`, and cancel the sheet that it replaces. A closed bridge opens no sheet, and
-  /// neither does an event of `generation` after a later start or cancel.
-  private func presentSignIn(_ request: CloudSignInRequest, state: String, generation: UInt64) {
+  /// neither does an event of `generation` after a later start or cancel, nor an event whose
+  /// Rust sign-in `attempt` a later step replaced, also when that step came before the event
+  /// reached the bridge.
+  private func presentSignIn(_ request: CloudSignInRequest, state: String, generation: UInt64, attempt: UInt64?) {
     lock.lock()
-    guard !isClosed, let origin = oauthOrigin, generation == signInGeneration else {
+    guard
+      !isClosed, let origin = oauthOrigin, generation == signInGeneration,
+      attempt == nil || runtime.map({ affine_ios_cloud_auth_attempt($0) }) == attempt
+    else {
       lock.unlock()
       return
     }

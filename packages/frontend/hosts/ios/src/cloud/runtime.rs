@@ -105,20 +105,24 @@ pub struct CloudConfig {
 
 pub struct CloudRuntime {
     host: Arc<HostCalls>,
-    commands: Mutex<Option<mpsc::Sender<(CloudCommand, i64)>>>,
+    /// Each command carries the sign-in attempt ([`HostCalls::auth_attempt`]) at its send
+    /// time. An OAuth start, an email, a sign-in cancel, and `close` start a new attempt, so
+    /// a sign-in step that a later one replaced opens no sign-in page.
+    commands: Mutex<Option<mpsc::Sender<(CloudCommand, i64, u64)>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl CloudRuntime {
     pub fn start(config: CloudConfig) -> std::io::Result<Self> {
         let host = Arc::new(HostCalls::default());
-        let (sender, receiver) = mpsc::channel::<(CloudCommand, i64)>();
+        let (sender, receiver) = mpsc::channel::<(CloudCommand, i64, u64)>();
         let worker_host = host.clone();
         let worker = std::thread::Builder::new()
             .name("affine-cloud".into())
             .spawn(move || {
                 let mut worker = Worker::new(worker_host, config);
-                while let Ok((command, now_ms)) = receiver.recv() {
+                while let Ok((command, now_ms, attempt)) = receiver.recv() {
+                    worker.attempt = attempt;
                     futures::executor::block_on(worker.run(command, now_ms));
                 }
             })?;
@@ -134,22 +138,42 @@ impl CloudRuntime {
     }
 
     pub fn send(&self, command: CloudCommand, now_ms: i64) -> bool {
-        self.commands
+        let commands = self
+            .commands
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .as_ref()
-            .is_some_and(|sender| sender.send((command, now_ms)).is_ok())
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(sender) = commands.as_ref() else {
+            return false;
+        };
+        // The attempt rises under the lock, so the attempts keep the order of the queue.
+        let attempt = match &command {
+            CloudCommand::StartOAuth { .. }
+            | CloudCommand::SignIn {
+                action: SignInAction::Email(_) | SignInAction::Cancel,
+                ..
+            } => self.host.raise_auth_attempt(),
+            _ => self.host.auth_attempt(),
+        };
+        sender.send((command, now_ms, attempt)).is_ok()
+    }
+
+    /// The current sign-in attempt. A host opens the page of an `authorize` or
+    /// `appleAuthorize` event only while the `attempt` of the event is still this one.
+    pub fn current_auth_attempt(&self) -> u64 {
+        self.host.auth_attempt()
     }
 
     /// Stop the worker. Calls that wait for the host fail, and the host thread leaves
     /// [`HostCalls::next`] once it took the remaining calls.
     pub fn close(&self) {
-        drop(
-            self.commands
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .take(),
-        );
+        let mut commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if commands.take().is_some() {
+            self.host.raise_auth_attempt();
+        }
+        drop(commands);
         self.host.close();
         let worker = self
             .worker
@@ -207,6 +231,8 @@ struct Worker {
     /// The account whose access token the adapter sends.
     bearer: Option<AccountScope>,
     now_ms: i64,
+    /// The sign-in attempt that came with the running command.
+    attempt: u64,
 }
 
 impl Worker {
@@ -226,6 +252,7 @@ impl Worker {
             peers: BTreeMap::new(),
             bearer: None,
             now_ms: 0,
+            attempt: 0,
             host,
         }
     }
@@ -350,11 +377,13 @@ impl Worker {
         }
     }
 
+    /// Import the legacy sessions, then load every stored account. A legacy entry out of reach
+    /// keeps the accounts of the vault: they load, and the error still reaches the host, which
+    /// sends `Restore` again after the screen lock ends.
     async fn restore(&mut self) -> Result<(), AuthError> {
-        let imports = import_legacy_sessions(&mut self.vault, &mut self.probe, new_session_epoch)
-            .await
-            .map_err(AuthError::Vault)?;
-        for import in imports {
+        let imports =
+            import_legacy_sessions(&mut self.vault, &mut self.probe, new_session_epoch).await;
+        for import in imports.iter().flatten() {
             if let LegacyImport::NeedsSignIn(origin) = import {
                 self.emit(json!({ "type": "legacyNeedsSignIn", "origin": origin.as_str() }));
             }
@@ -367,7 +396,7 @@ impl Worker {
                 self.emit_account(&scope);
             }
         }
-        Ok(())
+        imports.map(drop).map_err(AuthError::Vault)
     }
 
     fn emit_scoped(&self, kind: &str, scope: &AccountScope) {
@@ -498,20 +527,34 @@ impl Worker {
         origin: CanonicalOrigin,
         provider: &str,
     ) -> Result<(), AuthError> {
+        // A later sign-in step replaces this attempt: before the preflight, it sends nothing.
+        // After it, it opens no page and leaves the flow idle for the step that replaced it.
+        let attempt = self.attempt;
+        if self.host.auth_attempt() != attempt {
+            return Ok(());
+        }
         self.ensure_flow(origin);
         let Some(flow) = self.flow.as_mut() else {
             return Err(AuthError::InvalidStep);
         };
-        let url = flow.start_oauth(&mut self.adapter, provider, "").await?;
+        // A new attempt starts from idle, whatever step the last one reached.
+        flow.cancel();
+        let started = flow.start_oauth(&mut self.adapter, provider, "").await;
+        if self.host.auth_attempt() != attempt {
+            flow.cancel();
+            return Ok(());
+        }
+        let url = started?;
         let state = match flow.step() {
             SignInStep::WaitingOAuth { state, .. } => state.clone(),
             _ => String::new(),
         };
-        if provider.eq_ignore_ascii_case("apple") {
-            self.emit(json!({ "type": "appleAuthorize", "state": state }));
+        let event = if provider.eq_ignore_ascii_case("apple") {
+            json!({ "type": "appleAuthorize", "state": state, "attempt": attempt })
         } else {
-            self.emit(json!({ "type": "authorize", "url": url, "callbackScheme": "affine" }));
-        }
+            json!({ "type": "authorize", "url": url, "callbackScheme": "affine", "attempt": attempt })
+        };
+        self.host.post_auth(event.to_string(), attempt);
         self.emit_step();
         Ok(())
     }
@@ -522,6 +565,11 @@ impl Worker {
         action: SignInAction,
         now_ms: i64,
     ) -> Result<(), AuthError> {
+        // An email follows the same attempt rule as an OAuth start.
+        let attempt = self.attempt;
+        if matches!(action, SignInAction::Email(_)) && self.host.auth_attempt() != attempt {
+            return Ok(());
+        }
         self.ensure_flow(origin);
         let Some(flow) = self.flow.as_mut() else {
             return Err(AuthError::InvalidStep);
@@ -529,7 +577,13 @@ impl Worker {
         let port = &mut self.adapter;
         let grant = match action {
             SignInAction::Email(email) => {
-                flow.submit_email(port, &email, now_ms).await?;
+                flow.cancel();
+                let submitted = flow.submit_email(port, &email, now_ms).await;
+                if self.host.auth_attempt() != attempt {
+                    flow.cancel();
+                    return Ok(());
+                }
+                submitted?;
                 None
             }
             SignInAction::Password(password) => Some(flow.submit_password(port, password).await?),
@@ -1412,5 +1466,456 @@ mod tests {
         assert!(matches!(calls.as_slice(), [HostCallKind::WsOpen { .. }]));
         assert_eq!(worker.peers.len(), 2);
         assert!(worker.peers.contains_key(&key));
+    }
+
+    /// Take the host calls up to the HTTP request to `path` and hold it without a reply. The
+    /// events on the way go to `events`.
+    fn hold(host: &HostCalls, path: &str, events: &mut Vec<Value>) -> u64 {
+        loop {
+            match host.next() {
+                Some((id, HostCallKind::Http { url, .. })) if url.ends_with(path) => return id,
+                Some((_, HostCallKind::Event(text))) => {
+                    events.push(serde_json::from_str(&text).expect("event JSON"));
+                }
+                Some((_, call)) => panic!("unexpected call {call:?}"),
+                None => panic!("the runtime closed before {path}"),
+            }
+        }
+    }
+
+    /// The sign-in pages that the events open: the URL of an `authorize` event, and
+    /// `apple:<state>` for an `appleAuthorize` event.
+    fn pages(events: &[Value]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match kind(e) {
+                "authorize" => e["url"].as_str().map(str::to_owned),
+                "appleAuthorize" => {
+                    Some(format!("apple:{}", e["state"].as_str().unwrap_or_default()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    const OAUTH: &str = "/api/oauth/preflight";
+    const EMAIL: &str = "/api/auth/preflight";
+    const GOOGLE_URL: &str = "https://accounts.example.com/auth?state=google";
+    const APPLE_URL: &str = "https://appleid.apple.com/auth?state=%7B%22state%22%3A%22apple%22%7D";
+
+    fn password_methods() -> Value {
+        json!({ "methods": {
+            "password": { "available": true },
+            "magicLink": { "available": false },
+            "oauth": { "available": false, "providers": [] },
+        } })
+    }
+
+    #[test]
+    fn sign_in_step_replaced_during_its_preflight_opens_no_stale_page() {
+        let origin = CanonicalOrigin::parse("https://app.affine.pro").expect("origin");
+        let start = |provider: &str| CloudCommand::StartOAuth {
+            origin: origin.clone(),
+            provider: provider.into(),
+        };
+        let sign_in = |action| CloudCommand::SignIn {
+            origin: origin.clone(),
+            action,
+        };
+        let email = || sign_in(SignInAction::Email("a@example.com".into()));
+        let google = json!({ "url": GOOGLE_URL });
+        let apple = json!({ "url": APPLE_URL });
+        // (case, the held first step, its preflight and reply, the steps sent while it waits,
+        // the later preflights and replies, the pages, the final step)
+        let cases = [
+            (
+                "cancel",
+                start("Google"),
+                OAUTH,
+                google.clone(),
+                vec![sign_in(SignInAction::Cancel)],
+                vec![],
+                vec![],
+                "idle",
+            ),
+            (
+                "apple",
+                start("Google"),
+                OAUTH,
+                google.clone(),
+                vec![start("Apple")],
+                vec![(OAUTH, apple)],
+                vec!["apple:apple"],
+                "waiting_oauth",
+            ),
+            (
+                "email after oauth",
+                start("Google"),
+                OAUTH,
+                google.clone(),
+                vec![email()],
+                vec![(EMAIL, password_methods())],
+                vec![],
+                "entering_password",
+            ),
+            (
+                "oauth after email",
+                email(),
+                EMAIL,
+                password_methods(),
+                vec![start("Google")],
+                vec![(OAUTH, google.clone())],
+                vec![GOOGLE_URL],
+                "waiting_oauth",
+            ),
+            // The Apple start waits in the queue behind the Google preflight, and the cancel
+            // after it ends both: the Apple start sends no preflight.
+            (
+                "queued start",
+                start("Google"),
+                OAUTH,
+                google.clone(),
+                vec![start("Apple"), sign_in(SignInAction::Cancel)],
+                vec![],
+                vec![],
+                "idle",
+            ),
+        ];
+        for (case, first, path, reply, replacements, later, expected, step) in cases {
+            let runtime = CloudRuntime::start(CloudConfig {
+                installation_id: INSTALLATION.into(),
+                device_name: None,
+            })
+            .expect("runtime");
+            let host = runtime.host().clone();
+            let mut server = ScriptedHost {
+                keychain: Default::default(),
+                requests: Vec::new(),
+                sockets: Vec::new(),
+                refresh_status: 200,
+            };
+            let mut events = Vec::new();
+            runtime.send(first, NOW);
+            let held = hold(&host, path, &mut events);
+            for replacement in replacements {
+                runtime.send(replacement, NOW);
+            }
+            host.complete(held, json_reply(reply));
+            for (path, reply) in later {
+                let id = hold(&host, path, &mut events);
+                host.complete(id, json_reply(reply));
+            }
+            events.extend(server.serve(&host, |e| kind(e) == "signInStep"));
+            assert_eq!(pages(&events), expected, "{case}");
+            assert_eq!(
+                events.last().map(|e| e["step"].clone()),
+                Some(json!(step)),
+                "{case}"
+            );
+            assert!(
+                events.iter().all(|e| kind(e) != "error"),
+                "{case}: {events:?}"
+            );
+            assert!(
+                server.requests.is_empty(),
+                "{case}: no other preflight goes out"
+            );
+
+            // The flow takes the next start at once.
+            runtime.send(start("Google"), NOW + 1);
+            let events = server.serve(&host, |e| kind(e) == "signInStep");
+            assert_eq!(pages(&events).len(), 1, "{case}");
+            assert_eq!(
+                events.last().map(|e| e["step"].clone()),
+                Some(json!("waiting_oauth"))
+            );
+            runtime.close();
+        }
+    }
+
+    #[test]
+    fn host_takes_no_authorize_queued_before_a_cancel_or_a_new_start() {
+        let origin = CanonicalOrigin::parse("https://app.affine.pro").expect("origin");
+        for replacement in ["cancel", "apple"] {
+            let mut worker = Worker::new(
+                Arc::new(HostCalls::default()),
+                CloudConfig {
+                    installation_id: INSTALLATION.into(),
+                    device_name: None,
+                },
+            );
+            let host = worker.host.clone();
+            let mut events = Vec::new();
+            let mut run = |worker: &mut Worker, command| {
+                // `CloudRuntime::send` starts a new attempt for each of these commands.
+                worker.attempt = host.raise_auth_attempt();
+                drive(&host, worker.run(command, NOW), |call| match call {
+                    HostCallKind::Event(text) => {
+                        events.push(serde_json::from_str::<Value>(text).expect("event JSON"));
+                        None
+                    }
+                    HostCallKind::Http { body, .. } => {
+                        let apple = body
+                            .as_deref()
+                            .is_some_and(|b| String::from_utf8_lossy(b).contains("Apple"));
+                        Some(json_reply(
+                            json!({ "url": if apple { APPLE_URL } else { GOOGLE_URL } }),
+                        ))
+                    }
+                    _ => None,
+                });
+            };
+            run(
+                &mut worker,
+                CloudCommand::StartOAuth {
+                    origin: origin.clone(),
+                    provider: "Google".into(),
+                },
+            );
+            // The Google `authorize` event waits in the host queue when the next step comes.
+            let next = if replacement == "cancel" {
+                CloudCommand::SignIn {
+                    origin: origin.clone(),
+                    action: SignInAction::Cancel,
+                }
+            } else {
+                CloudCommand::StartOAuth {
+                    origin: origin.clone(),
+                    provider: "Apple".into(),
+                }
+            };
+            run(&mut worker, next);
+            events.extend(posted(&host).0);
+            let expected: Vec<String> = if replacement == "cancel" {
+                vec![]
+            } else {
+                vec!["apple:apple".to_owned()]
+            };
+            assert_eq!(pages(&events), expected, "{replacement}: {events:?}");
+            let steps: Vec<_> = events
+                .iter()
+                .filter(|e| kind(e) == "signInStep")
+                .map(|e| e["step"].clone())
+                .collect();
+            let last = if replacement == "cancel" {
+                "idle"
+            } else {
+                "waiting_oauth"
+            };
+            assert_eq!(
+                steps,
+                vec![json!("waiting_oauth"), json!(last)],
+                "{replacement}"
+            );
+        }
+    }
+
+    fn code_methods() -> Value {
+        json!({ "methods": {
+            "password": { "available": false },
+            "magicLink": { "available": true },
+            "oauth": { "available": false, "providers": [] },
+        } })
+    }
+
+    #[test]
+    fn oauth_start_or_email_after_a_finished_preflight_starts_from_idle() {
+        let origin = CanonicalOrigin::parse("https://app.affine.pro").expect("origin");
+        let google = || CloudCommand::StartOAuth {
+            origin: origin.clone(),
+            provider: "Google".into(),
+        };
+        let email = || CloudCommand::SignIn {
+            origin: origin.clone(),
+            action: SignInAction::Email("a@example.com".into()),
+        };
+        // (case, the two steps, the email preflight reply, the pages, the steps)
+        let cases = [
+            (
+                "email after the Google page",
+                [google(), email()],
+                password_methods(),
+                vec![],
+                ["waiting_oauth", "entering_password"],
+            ),
+            (
+                "oauth after the code",
+                [email(), google()],
+                code_methods(),
+                vec![GOOGLE_URL],
+                ["entering_code", "waiting_oauth"],
+            ),
+        ];
+        for (case, commands, methods, expected, steps) in cases {
+            let mut worker = Worker::new(
+                Arc::new(HostCalls::default()),
+                CloudConfig {
+                    installation_id: INSTALLATION.into(),
+                    device_name: None,
+                },
+            );
+            let host = worker.host.clone();
+            let (mut events, mut requests) = (Vec::new(), Vec::new());
+            for command in commands {
+                // `CloudRuntime::send` starts a new attempt for each of these commands.
+                worker.attempt = host.raise_auth_attempt();
+                drive(&host, worker.run(command, NOW), |call| match call {
+                    HostCallKind::Event(text) => {
+                        events.push(serde_json::from_str::<Value>(text).expect("event JSON"));
+                        None
+                    }
+                    HostCallKind::Http { url, .. } => {
+                        let path = url.trim_start_matches("https://app.affine.pro");
+                        requests.push(path.to_owned());
+                        Some(json_reply(match path {
+                            OAUTH => json!({ "url": GOOGLE_URL }),
+                            EMAIL => methods.clone(),
+                            _ => json!({ "email": "a@example.com" }),
+                        }))
+                    }
+                    _ => None,
+                });
+            }
+            events.extend(posted(&host).0);
+            assert_eq!(pages(&events), expected, "{case}");
+            let seen: Vec<_> = events
+                .iter()
+                .filter(|e| kind(e) == "signInStep")
+                .map(|e| e["step"].clone())
+                .collect();
+            assert_eq!(seen, steps.map(|step| json!(step)), "{case}");
+            assert!(
+                events.iter().all(|e| kind(e) != "error"),
+                "{case}: {events:?}"
+            );
+            assert_eq!(
+                requests.iter().filter(|path| *path == EMAIL).count(),
+                1,
+                "{case}: {requests:?}"
+            );
+        }
+    }
+
+    const LEGACY_SESSION: &str = r#"{"version":1,"tokenType":"Bearer","accessToken":"live","accessExpiresAt":817293600.0,"refreshToken":"refresh-live","refreshExpiresAt":"2027-01-01T00:00:00.000Z","session":{"id":"sess","absoluteExpiresAt":"2027-05-01T00:00:00.000Z"}}"#;
+
+    #[test]
+    fn locked_legacy_item_keeps_vault_accounts_and_imports_once_after_unlock() {
+        use crate::auth::KEYCHAIN_TOKEN_SERVICE;
+        let cloud = "https://app.affine.pro";
+        let self_hosted = AccountScope {
+            origin: CanonicalOrigin::parse("https://self.example.com").expect("origin"),
+            user_id: "a".into(),
+        };
+        let legacy = (KEYCHAIN_TOKEN_SERVICE.to_owned(), cloud.to_owned());
+        for with_vault_account in [true, false] {
+            let host = Arc::new(HostCalls::default());
+            let mut keychain = FakeKeychain::default();
+            let mut worker = Worker::new(
+                host.clone(),
+                CloudConfig {
+                    installation_id: INSTALLATION.into(),
+                    device_name: None,
+                },
+            );
+            if with_vault_account {
+                drive(
+                    &host,
+                    worker
+                        .vault
+                        .compare_and_swap(None, record(&self_hosted, 1, 7)),
+                    |call| keychain.answer(call),
+                )
+                .expect("seed");
+            }
+            keychain
+                .items
+                .insert(legacy.clone(), LEGACY_SESSION.as_bytes().to_vec());
+            let probes = std::cell::Cell::new(0);
+            let restore = |worker: &mut Worker, keychain: &mut FakeKeychain| {
+                let mut events = Vec::new();
+                drive(
+                    &host,
+                    worker.run(CloudCommand::Restore, NOW),
+                    |call| match call {
+                        HostCallKind::Event(text) => {
+                            events.push(serde_json::from_str::<Value>(text).expect("event JSON"));
+                            None
+                        }
+                        HostCallKind::Http { .. } => {
+                            probes.set(probes.get() + 1);
+                            Some(json_reply(json!({"user": {"id": "u1"}})))
+                        }
+                        call => keychain.answer(call),
+                    },
+                );
+                // `drive` takes only the events posted before its last host call.
+                events.extend(posted(&host).0);
+                events
+            };
+            let accounts = |events: &[Value]| -> Vec<(String, String)> {
+                let mut accounts: Vec<_> = events
+                    .iter()
+                    .filter(|e| kind(e) == "account")
+                    .map(|e| {
+                        (
+                            format!(
+                                "{}|{}",
+                                e["origin"].as_str().unwrap_or_default(),
+                                e["userId"].as_str().unwrap_or_default()
+                            ),
+                            e["access"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    })
+                    .collect();
+                accounts.sort();
+                accounts
+            };
+            let a = |access: &str| {
+                (
+                    format!("{}|a", self_hosted.origin.as_str()),
+                    access.to_owned(),
+                )
+            };
+            let u1 = (format!("{cloud}|u1"), "active".to_owned());
+
+            // Locked: the vault account still reports its state, and the error reaches the host.
+            keychain.locked = true;
+            let before = keychain.items.clone();
+            let events = restore(&mut worker, &mut keychain);
+            let expected = if with_vault_account {
+                vec![a("vault_locked")]
+            } else {
+                vec![]
+            };
+            assert_eq!(accounts(&events), expected, "{with_vault_account}");
+            assert!(
+                events
+                    .iter()
+                    .any(|e| kind(e) == "error" && e["command"] == "restore"),
+                "{events:?}"
+            );
+            assert_eq!(probes.get(), 0);
+            assert_eq!(keychain.items, before);
+
+            // Without the lock: one import, and each account resumes once.
+            keychain.locked = false;
+            let events = restore(&mut worker, &mut keychain);
+            let mut expected = vec![u1.clone()];
+            if with_vault_account {
+                expected.push(a("active"));
+            }
+            expected.sort();
+            assert_eq!(accounts(&events), expected, "{with_vault_account}");
+            assert!(events.iter().all(|e| kind(e) != "error"), "{events:?}");
+            assert_eq!(probes.get(), 1);
+
+            // A later launch imports nothing again and keeps the legacy item.
+            restore(&mut worker, &mut keychain);
+            assert_eq!(probes.get(), 1);
+            assert_eq!(
+                keychain.items.get(&legacy).map(Vec::as_slice),
+                Some(LEGACY_SESSION.as_bytes())
+            );
+        }
     }
 }

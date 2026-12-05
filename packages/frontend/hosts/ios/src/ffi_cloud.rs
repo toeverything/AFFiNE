@@ -513,6 +513,16 @@ pub unsafe extern "C" fn affine_ios_cloud_disconnect_workspace(
     send(unsafe { runtime(handle) }, command, now_ms)
 }
 
+/// The current sign-in attempt, or `0` for a null handle. The host opens the sheet of an
+/// `authorize` or `appleAuthorize` event only while its `attempt` is still this one.
+///
+/// # Safety
+/// `handle` must be null or a live runtime handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_cloud_auth_attempt(handle: *const AffineCloudRuntime) -> u64 {
+    unsafe { runtime(handle) }.map_or(0, CloudRuntime::current_auth_attempt)
+}
+
 /// Advance the timers of the connected workspaces. The host calls it about once a second
 /// while the last `syncPeers` event reported a nonzero count.
 ///

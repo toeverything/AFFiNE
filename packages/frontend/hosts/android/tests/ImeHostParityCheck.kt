@@ -840,6 +840,7 @@ fun main() {
             requests.put(path to (headers + ("body" to String(body, StandardCharsets.UTF_8))))
             val reply = when {
               path == "/api/auth/session" -> """{"user":{"id":"u1"}}"""
+              path == "/api/oauth/preflight" -> """{"url":"https://accounts.example.com/auth?state=s1"}"""
               path == "/api/auth/session/refresh" -> """{"tokenType":"Bearer","accessToken":"acc-rotated","refreshToken":"ref-rotated","expiresIn":3600,"session":{"id":"sess-legacy","absoluteExpiresAt":"2027-06-01T00:00:00Z"}}"""
               else -> "{}"
             }
@@ -853,7 +854,9 @@ fun main() {
       }.apply { isDaemon = true; start() }
 
       val events = java.util.concurrent.LinkedBlockingQueue<Pair<String, String>>()
-      val opened = java.util.concurrent.LinkedBlockingQueue<String>()
+      // Each page that `openBrowser` posts to the main thread, with the check that the main
+      // thread runs before it opens the page.
+      val opened = java.util.concurrent.LinkedBlockingQueue<Pair<String, () -> Boolean>>()
       val faultAfter = AtomicInteger(-1)
       val bridgeCipher = AuthTokenCipher(
         keyProvider = object : SecretKeyProvider {
@@ -869,7 +872,7 @@ fun main() {
         installationId = "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d",
         deviceName = "Parity JVM",
         cipher = bridgeCipher,
-        openBrowser = { opened.put(it) },
+        openBrowser = { url, current -> opened.put(url to current) },
         onEvent = { type, json -> events.put(type to json) },
       )!!
       fun nextEvent(type: String): String {
@@ -934,6 +937,28 @@ fun main() {
       checkEq(NativeBridge.nativeExtractJsonStringField(refused, "command"), "openUrl", "seq16 callback without sign-in refused")
       checkEq(refused.contains("secret-code"), false, "seq16 refusal never echoes the callback")
       checkEq(opened.isEmpty(), true, "seq16 no browser opened without a started sign-in")
+
+      // A sign-in page that waits for the main thread when a cancel or a new start replaces its
+      // attempt never opens. The page of the new start opens.
+      for (replacement in listOf("cancel", "start")) {
+        checkEq(bridge.startOAuth(origin, "Google"), true, "seq16 $replacement: start accepted")
+        checkEq(requests.take().first, "/api/oauth/preflight", "seq16 $replacement: preflight")
+        val (_, stale) = checkNotNull(opened.poll(10, TimeUnit.SECONDS)) { "Missing authorize before the $replacement" }
+        if (replacement == "cancel") {
+          checkEq(bridge.signIn(origin, 6, null), true, "seq16 cancel accepted")
+        } else {
+          checkEq(bridge.startOAuth(origin, "Google"), true, "seq16 new start accepted")
+        }
+        checkEq(stale(), false, "seq16 $replacement: the main thread opens no replaced page")
+        if (replacement == "start") {
+          checkEq(requests.take().first, "/api/oauth/preflight", "seq16 new start: preflight")
+          val (_, fresh) = checkNotNull(opened.poll(10, TimeUnit.SECONDS)) { "Missing authorize of the new start" }
+          checkEq(fresh(), true, "seq16 new start: the main thread opens the new page")
+          checkEq(bridge.signIn(origin, 6, null), true, "seq16 cancel after the new start accepted")
+        }
+        while (NativeBridge.nativeExtractJsonStringField(nextEvent("signInStep"), "step") != "idle") {}
+        checkEq(opened.isEmpty(), true, "seq16 $replacement: no other page")
+      }
       bridge.close()
       bridge.join()
       checkEq(bridge.restore(), false, "seq16 closed runtime refuses commands")

@@ -674,6 +674,17 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudTick(
     JBoolean::from(cloud_send(handle, Some(CloudCommand::Tick), now_ms))
 }
 
+/// The current sign-in attempt, or `-1` for a destroyed runtime. The host opens the page of
+/// an `authorize` event only while its `attempt` is still this one.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudAuthAttempt(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+) -> JLong {
+    self::handle(handle).map_or(-1, |handle| handle.runtime.current_auth_attempt() as JLong)
+}
+
 /// `kind`: 1 opened, 2 text frame, 3 binary frame, 4 closed (`data` holds the reason).
 ///
 /// # Safety

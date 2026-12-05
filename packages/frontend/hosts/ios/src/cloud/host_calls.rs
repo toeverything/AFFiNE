@@ -7,7 +7,10 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Condvar, Mutex, MutexGuard},
+    sync::{
+        Condvar, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use futures::channel::oneshot;
@@ -78,7 +81,8 @@ pub struct HostGone;
 #[derive(Default)]
 struct QueueState {
     next_id: u64,
-    queue: VecDeque<(u64, HostCallKind)>,
+    /// Each call, and the sign-in attempt of an event that opens a sign-in page.
+    queue: VecDeque<(u64, HostCallKind, Option<u64>)>,
     waiting: BTreeMap<u64, oneshot::Sender<HostReply>>,
     closed: bool,
 }
@@ -87,6 +91,9 @@ struct QueueState {
 pub struct HostCalls {
     state: Mutex<QueueState>,
     ready: Condvar,
+    /// The current sign-in attempt. An OAuth start, an email, a sign-in cancel, and a close
+    /// start a new one.
+    auth_attempt: AtomicU64,
 }
 
 impl HostCalls {
@@ -96,7 +103,11 @@ impl HostCalls {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn push(&self, kind: HostCallKind) -> Result<Option<oneshot::Receiver<HostReply>>, HostGone> {
+    fn push(
+        &self,
+        kind: HostCallKind,
+        attempt: Option<u64>,
+    ) -> Result<Option<oneshot::Receiver<HostReply>>, HostGone> {
         let mut state = self.lock();
         if state.closed {
             return Err(HostGone);
@@ -108,7 +119,7 @@ impl HostCalls {
             state.waiting.insert(id, sender);
             receiver
         });
-        state.queue.push_back((id, kind));
+        state.queue.push_back((id, kind, attempt));
         drop(state);
         self.ready.notify_one();
         Ok(receiver)
@@ -119,20 +130,45 @@ impl HostCalls {
         if !kind.expects_reply() {
             return Err(HostGone);
         }
-        let receiver = self.push(kind)?.ok_or(HostGone)?;
+        let receiver = self.push(kind, None)?.ok_or(HostGone)?;
         receiver.await.map_err(|_| HostGone)
     }
 
     /// Send a call that has no answer.
     pub fn post(&self, kind: HostCallKind) {
-        let _ = self.push(kind);
+        let _ = self.push(kind, None);
+    }
+
+    pub fn auth_attempt(&self) -> u64 {
+        self.auth_attempt.load(Ordering::Acquire)
+    }
+
+    /// Start a new sign-in attempt and return it.
+    pub fn raise_auth_attempt(&self) -> u64 {
+        self.auth_attempt.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Send an event that opens the sign-in page of `attempt`. The host never takes it after a
+    /// newer attempt started.
+    pub fn post_auth(&self, event: String, attempt: u64) {
+        let _ = self.push(HostCallKind::Event(event), Some(attempt));
+    }
+
+    /// Take the next call, and drop each sign-in page event of an attempt that ended.
+    fn pop(&self, state: &mut QueueState) -> Option<(u64, HostCallKind)> {
+        while let Some((id, kind, attempt)) = state.queue.pop_front() {
+            if attempt.is_none_or(|attempt| attempt == self.auth_attempt()) {
+                return Some((id, kind));
+            }
+        }
+        None
     }
 
     /// The host thread waits here for the next call. `None` means that the runtime closed.
     pub fn next(&self) -> Option<(u64, HostCallKind)> {
         let mut state = self.lock();
         loop {
-            if let Some(call) = state.queue.pop_front() {
+            if let Some(call) = self.pop(&mut state) {
                 return Some(call);
             }
             if state.closed {
@@ -147,7 +183,7 @@ impl HostCalls {
 
     /// Take the next call without a wait.
     pub fn try_next(&self) -> Option<(u64, HostCallKind)> {
-        self.lock().queue.pop_front()
+        self.pop(&mut self.lock())
     }
 
     /// Answer call `id`. Returns `false` when no call waits for this ID.
@@ -220,6 +256,26 @@ mod tests {
         assert_eq!(
             pool.run_until(calls.call(HostCallKind::Event("{}".into()))),
             Err(HostGone)
+        );
+    }
+
+    #[test]
+    fn host_takes_no_sign_in_page_event_of_an_ended_attempt() {
+        let calls = HostCalls::default();
+        let first = calls.raise_auth_attempt();
+        calls.post_auth("old".into(), first);
+        calls.post(HostCallKind::Event("step".into()));
+        let second = calls.raise_auth_attempt();
+        calls.post_auth("new".into(), second);
+        let taken: Vec<_> = std::iter::from_fn(|| calls.try_next())
+            .map(|(_, kind)| kind)
+            .collect();
+        assert_eq!(
+            taken,
+            vec![
+                HostCallKind::Event("step".into()),
+                HostCallKind::Event("new".into())
+            ]
         );
     }
 }

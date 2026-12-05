@@ -975,6 +975,10 @@ bool affine_ios_cloud_disconnect_workspace(
     const char *workspace_id,
     int64_t now_ms);
 
+/* The current sign-in attempt. An `authorize` or `appleAuthorize` event opens its sheet only
+ * while its `attempt` is still this one. */
+uint64_t affine_ios_cloud_auth_attempt(const AffineCloudRuntime *runtime);
+
 /* Call about once a second while the last `syncPeers` event reported a nonzero count. */
 bool affine_ios_cloud_tick(const AffineCloudRuntime *runtime, int64_t now_ms);
 

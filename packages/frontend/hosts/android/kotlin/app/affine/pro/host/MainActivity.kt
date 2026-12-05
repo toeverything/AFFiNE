@@ -260,6 +260,7 @@ object NativeBridge {
     nowMs: Long,
 ): Boolean
   external fun nativeCloudTick(handle: Long, nowMs: Long): Boolean
+  external fun nativeCloudAuthAttempt(handle: Long): Long
   external fun nativeCloudSocketEvent(
     handle: Long,
     connection: Long,
@@ -3468,7 +3469,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       installationId = installationId,
       deviceName = Build.MODEL,
       cipher = AuthTokenCipher(),
-      openBrowser = { url -> mainHandler.post { openCustomTab(url) } },
+      openBrowser = { url, current -> mainHandler.post { if (current()) openCustomTab(url) } },
       onEvent = { type, json ->
         if (needsCloudRestore(type, json, NativeBridge::nativeExtractJsonStringField)) {
           cloudNeedsRestore.set(true)

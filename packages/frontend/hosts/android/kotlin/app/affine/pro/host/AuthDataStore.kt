@@ -604,12 +604,15 @@ class OrderedSocket(private val socket: MiniWebSocket) {
  * `AndroidCredentialVault`, `HttpURLConnection` requests with binary bodies, and WebSocket
  * sockets. It also opens the sign-in page that the runtime asks for in a Custom Tab
  * (`openBrowser`) and passes `affine://authentication` callbacks back without logging them.
+ * `openBrowser` gets the page URL and a check that it calls right before the page opens: the
+ * check fails once a later sign-in step (an OAuth start, an email, or a cancel) replaced the
+ * attempt of the page.
  * Rust `AuthCoordinator` owns every sign-in and refresh; this class never reads a token.
  */
 class CloudHostBridge private constructor(
   private val handle: Long,
   private val cipher: AuthTokenCipher,
-  private val openBrowser: (String) -> Unit,
+  private val openBrowser: (url: String, current: () -> Boolean) -> Unit,
   private val onEvent: (type: String, json: String) -> Unit,
 ) {
   private val sockets = ConcurrentHashMap<Long, OrderedSocket>()
@@ -652,6 +655,9 @@ class CloudHostBridge private constructor(
 
   fun disconnectWorkspace(origin: String, userId: String, workspaceId: String): Boolean =
     NativeBridge.nativeCloudDisconnectWorkspace(handle, origin, userId, workspaceId, nowMs())
+
+  /** The current sign-in attempt of Rust, or `-1` after the runtime was freed. */
+  fun currentAuthAttempt(): Long = NativeBridge.nativeCloudAuthAttempt(handle)
 
   /** Advance heartbeats, timeouts, and the reconnect backoff of the connected workspaces. */
   fun tick(): Boolean = NativeBridge.nativeCloudTick(handle, nowMs())
@@ -770,7 +776,10 @@ class CloudHostBridge private constructor(
         val json = String(NativeBridge.nativeCloudCallBody(handle, call) ?: ByteArray(0), StandardCharsets.UTF_8)
         val type = NativeBridge.nativeExtractJsonStringField(json, "type") ?: return
         if (type == "authorize") {
-          NativeBridge.nativeExtractJsonStringField(json, "url")?.let(openBrowser)
+          val attempt = authAttempt(json)
+          NativeBridge.nativeExtractJsonStringField(json, "url")?.let { url ->
+            openBrowser(url) { attempt == null || attempt == currentAuthAttempt() }
+          }
         }
         if (type == "syncPeers") {
           updateTicks(peerCount(json))
@@ -810,7 +819,7 @@ class CloudHostBridge private constructor(
       installationId: String,
       deviceName: String?,
       cipher: AuthTokenCipher,
-      openBrowser: (String) -> Unit,
+      openBrowser: (url: String, current: () -> Boolean) -> Unit,
       onEvent: (type: String, json: String) -> Unit,
     ): CloudHostBridge? {
       val handle = NativeBridge.nativeCloudCreate(filesDir, installationId, deviceName)
@@ -819,6 +828,10 @@ class CloudHostBridge private constructor(
     }
 
     fun nowMs(): Long = System.currentTimeMillis()
+
+    /** The sign-in `attempt` of an `authorize` event, or `null` for an event without one. */
+    fun authAttempt(json: String): Long? =
+      Regex("\"attempt\"\\s*:\\s*(\\d+)").find(json)?.groupValues?.get(1)?.toLongOrNull()
 
     /** The `count` of a `syncPeers` event. */
     fun peerCount(json: String): Int =

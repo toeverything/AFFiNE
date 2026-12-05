@@ -288,6 +288,17 @@ impl AndroidCredentialVault {
         String::from_utf8(plaintext).map_err(|_| storage("the Keystore returned invalid UTF-8"))
     }
 
+    /// The accounts whose entry does not parse. [`CredentialVault::accounts`] skips them, so
+    /// one damaged entry never hides the other accounts. The entries stay in place.
+    pub(crate) fn unreadable_accounts(&self) -> VaultResult<Vec<AccountScope>> {
+        let store = self.datastore()?;
+        Ok(store
+            .keys()
+            .filter_map(scope_for)
+            .filter(|scope| Self::meta(&store, scope).is_err())
+            .collect())
+    }
+
     /// Mark the legacy entry of `origin` as imported, so later launches skip it.
     pub(crate) fn mark_legacy_imported(&self, origin: &CanonicalOrigin) -> VaultResult<()> {
         let key = format!("{LEGACY_MARKER_PREFIX}{}", origin.as_str());
@@ -639,5 +650,33 @@ pub(crate) mod tests {
         assert_eq!(meta.retired_epochs.len(), RETIRED_EPOCH_LIMIT);
         assert_eq!(meta.retired_epochs.first(), Some(&9));
         assert_eq!(meta.retired_epochs.last(), Some(&40));
+    }
+
+    #[test]
+    fn damaged_entry_is_kept_reported_and_skipped_by_accounts() {
+        let files = temp_files_dir("damaged");
+        let host = Arc::new(HostCalls::default());
+        let keystore = FakeKeystore::default();
+        let mut vault = AndroidCredentialVault::new(host.clone(), &files);
+        let healthy = scope("https://app.affine.pro", "healthy");
+        drive(
+            &host,
+            vault.compare_and_swap(None, record(&healthy, 1, 7)),
+            |kind| keystore.answer(kind),
+        )
+        .expect("seed");
+        let damaged = scope("https://app.affine.pro", "damaged");
+        update_file_string(
+            &auth_datastore_path(&files),
+            &key_for(&damaged),
+            "{not json",
+        )
+        .expect("seed damaged");
+        let accounts = drive(&host, vault.accounts(), |kind| keystore.answer(kind));
+        assert_eq!(accounts, Ok(vec![healthy]));
+        assert_eq!(vault.unreadable_accounts(), Ok(vec![damaged.clone()]));
+        let store = vault.datastore().expect("datastore");
+        assert_eq!(store.get_string(&key_for(&damaged)), Some("{not json"));
+        let _ = std::fs::remove_dir_all(&files);
     }
 }

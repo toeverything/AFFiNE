@@ -2645,6 +2645,28 @@ extension IosHostS3SmokeTest {
       }
     }
 
+    // The host thread took the Google authorize event before the Apple start, but the event
+    // reaches the bridge only after it. Its Rust sign-in attempt ended, so it opens no sheet.
+    requireS3(bridge.startOAuth(origin: origin, provider: "Google"), "startOAuth must reach the cloud runtime")
+    let replacedSheet = sheets.next()
+    let staleAuthorize = inbox.next("authorize")
+    requireS3(staleAuthorize["attempt"] is NSNumber, "an authorize event must carry its sign-in attempt")
+    requireS3(step() == "waiting_oauth", "the Google sign-in must wait for its callback")
+    requireS3(bridge.startOAuth(origin: origin, provider: "Apple"), "startOAuth must reach the cloud runtime")
+    let appleSheet = sheets.next()
+    requireS3(step() == "waiting_oauth", "the Apple sign-in must wait for its credential")
+    let sheetsBefore = sheets.count
+    bridge.deliverEvent(try JSONSerialization.data(withJSONObject: staleAuthorize))
+    bridge.decodeQueue.sync {}
+    events.sync {}
+    requireS3(sheets.count == sheetsBefore, "an authorize event of an ended attempt must open no sheet")
+    requireS3(
+      { if case .apple = appleSheet.request { true } else { false } }() && replacedSheet.cancels == 1 && appleSheet.cancels == 0,
+      "only the Apple sheet must stay open"
+    )
+    requireS3(bridge.signIn(origin: origin, action: 6, text: nil), "cancel must reach the cloud runtime")
+    _ = eventsUntilMarker()
+
     // Events that wait on the event queue when the bridge closes start no timer and no sheet.
     bridge.deliverEvent(Data(#"{"type":"syncPeers","count":1}"#.utf8))
     bridge.decodeQueue.sync {}
@@ -2669,6 +2691,6 @@ extension IosHostS3SmokeTest {
     requireS3(sheets.count == opened, "a closed bridge must open no sheet")
     requireS3(open.cancels == 1 && bridge.finishSignIn(open.token, cancelled: true) == nil, "close must end the open sheet")
     requireS3(!bridge.restore(), "a closed bridge must refuse commands")
-    smokeLog("PASS [11/11]: CloudHostBridge kept the event order, cancelled only the active sign-in, opened no sheet for a stale authorize event, and dropped queued events after close")
+    smokeLog("PASS [11/11]: CloudHostBridge kept the event order, cancelled only the active sign-in, opened no sheet for a stale authorize event or an ended Rust attempt, and dropped queued events after close")
   }
 }
