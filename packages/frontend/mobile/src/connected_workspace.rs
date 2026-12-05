@@ -3,7 +3,7 @@
 use crate::{MobileShellView, MobileWorkspaceBridge};
 use affine_client::{ClientError, ClientResult, SqliteSyncHost};
 use affine_store::PeerSyncEvent;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use ui::Context;
 
 pub(crate) struct ConnectedWorkspace {
@@ -11,6 +11,23 @@ pub(crate) struct ConnectedWorkspace {
     pub(crate) host: SqliteSyncHost,
     pub(crate) now_ms: Box<dyn Fn() -> i64>,
     _timer: ui::Task<()>,
+}
+
+impl ConnectedWorkspace {
+    pub(crate) fn save_before_detach(
+        &self,
+        bridge: Arc<Mutex<MobileWorkspaceBridge>>,
+        now_ms: i64,
+    ) -> ClientResult<()> {
+        ui::block_on(
+            self.host
+                .run_tick(bridge, move |bridge, runtime, store, _, _| {
+                    runtime.block_on(bridge.commit_to_store(store, now_ms))?;
+                    Ok(Vec::new())
+                }),
+        )?;
+        Ok(())
+    }
 }
 
 impl MobileShellView {

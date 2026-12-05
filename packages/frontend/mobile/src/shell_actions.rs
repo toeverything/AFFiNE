@@ -26,7 +26,6 @@ impl MobileShellView {
         let Some(shared) = &self.workspace_bridge else {
             return Ok(());
         };
-        let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(not(target_family = "wasm"))]
         if let Some(connection) = &self.connection {
             let now_ms = (connection.now_ms)();
@@ -36,11 +35,17 @@ impl MobileShellView {
                 .iter()
                 .find(|ws| ws.scope.workspace_id == connection.workspace_id)
             {
-                bridge.sync_from_workspace(ws, now_ms)?;
+                shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .sync_from_workspace(ws, now_ms)?;
             }
-            return connection.host.save_local(bridge.session_mut(), now_ms);
+            return connection.save_before_detach(Arc::clone(shared), now_ms);
         }
-        bridge.sync_from_state(&self.state, now_ms)?;
+        shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sync_from_state(&self.state, now_ms)?;
         Ok(())
     }
 
@@ -80,7 +85,7 @@ impl MobileShellView {
 
     /// Detach the mounted [`MobileWorkspaceBridge`] after merging the live shell edits into its
     /// session, so the host can flush it through `SqliteWorkspaceStore::flush_session_mutations`.
-    /// The bridge stays mounted when the merge fails.
+    /// The bridge stays mounted if the merge or store write fails.
     pub fn take_workspace_bridge(
         &mut self,
         now_ms: i64,

@@ -3371,14 +3371,14 @@ async fn pump(platform: &HeadlessPlatform, mut done: impl FnMut() -> bool) {
 
 #[cfg(not(target_family = "wasm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn enable_cloud_copies_unopened_sqlite_pages_and_their_files() {
+async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect() {
     use affine_client::{
         HostKind, MemoryHostBridge, PickedMediaInput, SqliteSyncHost, SqliteWorkspaceStore,
     };
     use affine_mobile::MobileWorkspaceBridge;
     const SERVER: &str = "affine-cloud";
     const WS_URL: &str = "https://app.affine.pro";
-    let file = b"%PDF-1.4 cold attachment".to_vec();
+    let file = ONE_PIXEL_PNG.to_vec();
     for upload_fails in [true, false] {
         let dir = std::env::temp_dir().join(format!(
             "mobile-enable-cloud-cold-{}-{upload_fails}",
@@ -3386,14 +3386,20 @@ async fn enable_cloud_copies_unopened_sqlite_pages_and_their_files() {
         ));
         let _ = std::fs::remove_dir_all(&dir);
 
-        // Offline: a page with an attachment goes to SQLite, and the process stops.
         let (cold_id, media_id, key) = {
-            let store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, "ws-mobile-rust")
-                .await
-                .unwrap();
-            let session = store
+            let store = Arc::new(
+                SqliteWorkspaceStore::open(&dir, "workspace", SERVER, "ws-mobile-rust")
+                    .await
+                    .unwrap(),
+            );
+            let mut session = store
                 .load_workspace_session("alice", 41, HostKind::Native, SERVER, WS_URL, 1_000)
                 .await
+                .unwrap();
+            session
+                .bind_document_peer(Box::new(
+                    memory_peer::MemoryDocumentPeer::with_empty_server(),
+                ))
                 .unwrap();
             let mut bridge = MobileWorkspaceBridge::new(session);
             let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
@@ -3402,34 +3408,48 @@ async fn enable_cloud_copies_unopened_sqlite_pages_and_their_files() {
                 .create_and_open_document_in_folder(&mut state, "Cold page", None, None, 1_100)
                 .unwrap();
             let id = summary.id.as_str().to_string();
-            let snapshot = bridge.session().doc_snapshot(&id).unwrap();
-            let note = snapshot
-                .root
-                .as_ref()
-                .and_then(|root| root.children.iter().find(|n| n.is_page_visible_note()))
-                .map(|n| n.id.clone())
-                .unwrap();
-            let input = PickedMediaInput {
-                filename: "cold.pdf".into(),
-                mime_type: "application/pdf".into(),
-                bytes: file.clone(),
-                dimensions: None,
-                caption: String::new(),
-            };
-            let inserted = bridge
-                .session_mut()
-                .ingest_picked_media(&id, &note, None, &input, 1_200)
-                .unwrap();
-            store
-                .persist_ingested_blob("local", &inserted.blob, &file)
-                .await
-                .unwrap();
-            bridge
-                .flush_session_mutations(&state, &store, 1_300)
-                .await
+            let host = SqliteSyncHost::new(
+                store.clone(),
+                Arc::new(Mutex::new(MemoryHostBridge::new(
+                    HostKind::Native,
+                    "mobile",
+                ))),
+                WS_URL.into(),
+                tokio::runtime::Handle::current(),
+            );
+            let (platform, app, view, _) = spawn_test_shell(state, None);
+            app.update(|cx| {
+                view.update(cx, |v, _, cx| {
+                    v.connect_workspace(bridge, host, 1_150, |_| {}, cx)
+                        .unwrap();
+                    v.state.open_document(&id, 2.0);
+                    cx.notify();
+                })
+            })
+            .unwrap();
+            platform.windows()[0].request_frame();
+            platform.run_until_parked();
+            let media_id = "close-image";
+            let key = app
+                .update(|cx| {
+                    view.update(cx, |v, _, cx| {
+                        let input = PickedMediaInput {
+                            filename: "one-pixel.png".into(),
+                            mime_type: "image/png".into(),
+                            bytes: file.clone(),
+                            dimensions: Some((1, 1)),
+                            caption: String::new(),
+                        };
+                        let inserted = v
+                            .ingest_media_into_active_page(&input, media_id, 1_200, cx)
+                            .expect("import the PNG through the shell");
+                        v.disconnect_workspace(1_300).unwrap();
+                        inserted.blob.key
+                    })
+                })
                 .unwrap();
             store.close().await;
-            (id, inserted.block_id, inserted.blob.key)
+            (id, media_id.to_string(), key)
         };
 
         // Restart and connect. No page view opens the page.
@@ -3559,6 +3579,93 @@ async fn enable_cloud_copies_unopened_sqlite_pages_and_their_files() {
         store.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnect_returns_a_blob_write_error_and_keeps_the_blob_for_retry() {
+    use affine_client::{MemoryHostBridge, PickedMediaInput, SqliteSyncHost, SqliteWorkspaceStore};
+    use affine_mobile::MobileWorkspaceBridge;
+
+    const SERVER: &str = "affine-cloud";
+    const WS_URL: &str = "https://app.affine.pro";
+    const WORKSPACE: &str = "ws-mobile-rust";
+    let dir = std::env::temp_dir().join(format!(
+        "mobile-detach-write-failure-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Arc::new(
+        SqliteWorkspaceStore::open(&dir, "workspace", SERVER, WORKSPACE)
+            .await
+            .unwrap(),
+    );
+    let mut session = store
+        .load_workspace_session("alice", 61, HostKind::Native, SERVER, WS_URL, 1_000)
+        .await
+        .unwrap();
+    session
+        .bind_document_peer(Box::new(
+            memory_peer::MemoryDocumentPeer::with_empty_server(),
+        ))
+        .unwrap();
+    let host = SqliteSyncHost::new(
+        store.clone(),
+        Arc::new(Mutex::new(MemoryHostBridge::new(
+            HostKind::Native,
+            "mobile",
+        ))),
+        WS_URL.into(),
+        tokio::runtime::Handle::current(),
+    );
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    state.open_document("doc-arch", 1.0);
+    let (platform, app, view, _) = spawn_test_shell(state, None);
+    app.update(|cx| {
+        view.update(cx, |v, _, cx| {
+            v.connect_workspace(MobileWorkspaceBridge::new(session), host, 1_100, |_| {}, cx)
+                .unwrap();
+            cx.notify();
+        })
+    })
+    .unwrap();
+    platform.windows()[0].request_frame();
+    platform.run_until_parked();
+
+    store.close().await;
+    let retry_store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, WORKSPACE)
+        .await
+        .unwrap();
+    let key = app
+        .update(|cx| {
+            view.update(cx, |v, _, cx| {
+                let input = PickedMediaInput {
+                    filename: "one-pixel.png".into(),
+                    mime_type: "image/png".into(),
+                    bytes: ONE_PIXEL_PNG.to_vec(),
+                    dimensions: Some((1, 1)),
+                    caption: String::new(),
+                };
+                let key = v
+                    .ingest_media_into_active_page(&input, "retry-image", 1_200, cx)
+                    .expect("import the PNG through the shell")
+                    .blob
+                    .key;
+                assert!(v.disconnect_workspace(1_300).is_err());
+                let mut bridge = v.workspace_bridge_mut().expect("the bridge stays mounted");
+
+                // Retry with a shell state that cannot queue the blob again.
+                let clean = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+                assert!(clean.active_workspace().local_blobs().is_empty());
+                ui::block_on(bridge.flush_session_mutations(&clean, &retry_store, 1_400)).unwrap();
+                key
+            })
+        })
+        .unwrap();
+    let blob = retry_store.storage().get_blob(&key).await.unwrap().unwrap();
+    assert_eq!(blob.data, ONE_PIXEL_PNG);
+    retry_store.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(not(target_family = "wasm"))]
