@@ -138,6 +138,8 @@ export function createWebCredentialVault({
   dbName = 'affine:credential-vault',
 } = {}) {
   const observedRevision = new Map();
+  /** @type {IDBDatabase | undefined} */
+  let connection;
   let opening;
   const open = () =>
     (opening ??= new Promise((resolve, reject) => {
@@ -145,9 +147,17 @@ export function createWebCredentialVault({
       request.onupgradeneeded = () => request.result.createObjectStore(records);
       request.onsuccess = () => {
         const db = request.result;
+        connection = db;
+        const invalidate = () => {
+          if (connection === db) {
+            connection = undefined;
+            opening = undefined;
+          }
+        };
+        db.onclose = invalidate;
         db.onversionchange = () => {
           db.close();
-          opening = undefined;
+          invalidate();
         };
         resolve(db);
       };
@@ -164,10 +174,13 @@ export function createWebCredentialVault({
 
   async function read(key) {
     const db = await open();
-    const store = db.transaction(records).objectStore(records);
+    const tx = db.transaction(records);
+    const store = tx.objectStore(records);
     return new Promise((resolve, reject) => {
       const request = key === undefined ? store.getAll() : store.get(key);
-      request.onsuccess = () => resolve(request.result);
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () =>
+        reject(tx.error ?? new Error('Credential vault read aborted'));
       request.onerror = () => reject(request.error);
     });
   }
@@ -196,7 +209,8 @@ export function createWebCredentialVault({
           observedRevision.set(key, revision);
           resolve();
         };
-        tx.onabort = () => reject(tx.error);
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Credential vault write aborted'));
         request.onsuccess = () => {
           const entry = request.result;
           const currentRecord = entry?.record ?? null;

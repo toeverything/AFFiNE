@@ -2091,6 +2091,61 @@ void test('the desktop store reads a change that a quota failure holds back unti
   assert.deepEqual(await cold.loadBlob('ws', 'img'), Uint8Array.of(2));
 });
 
+void test('reads of a deleted workspace return empty results even after the same ID is registered again', async () => {
+  let memory = createMemoryIdbFactory();
+  const indexedDB = {
+    open: (...args) => memory.open(...args),
+    deleteDatabase: () => {
+      memory = createMemoryIdbFactory();
+    },
+  };
+  const store = await openDesktopStore(['ws'], { indexedDB });
+  store.pushUpdate('ws', 'page', Uint8Array.of(1));
+  store.putBlob('ws', 'img', Uint8Array.of(2));
+  await store.flush();
+  const reads = [
+    store.loadDocFrames('ws', 'page'),
+    store.loadBlob('ws', 'img'),
+    store.listStoredDocIds('ws'),
+  ];
+  await Promise.resolve();
+  store.deleteWorkspace('ws');
+  store.registerWorkspace('ws');
+  store.pushUpdate('ws', 'page', Uint8Array.of(3));
+  store.putBlob('ws', 'img', Uint8Array.of(4));
+  await store.flush();
+
+  assert.deepEqual(await Promise.all(reads), [[], null, []]);
+  assert.deepEqual(await store.loadDocFrames('ws', 'page'), [Uint8Array.of(3)]);
+  assert.deepEqual(await store.loadBlob('ws', 'img'), Uint8Array.of(4));
+  assert.deepEqual(await store.listStoredDocIds('ws'), ['page']);
+});
+
+void test('a flush writes every distinct blob and the last same-task replacement', async () => {
+  const indexedDB = createMemoryIdbFactory();
+  const store = await openDesktopStore(['ws'], { indexedDB });
+  for (let index = 0; index < 4096; index++) {
+    store.putBlob('ws', String(index), Uint8Array.of(index & 0xff));
+  }
+  store.putBlob('ws', '0', Uint8Array.of(255));
+  await store.flush();
+  const storage = createIdbWorkspaceStorage({
+    flavour: 'local',
+    type: 'workspace',
+    id: 'ws',
+    indexedDB,
+  });
+  const blobs = await storage.getAllBlobsRaw();
+  storage.close();
+  assert.equal(blobs.size, 4096);
+  for (let index = 0; index < 4096; index++) {
+    assert.deepEqual(
+      blobs.get(String(index)),
+      Uint8Array.of(index ? index & 0xff : 255)
+    );
+  }
+});
+
 void test('a deletion that commits before a read does not erase the frames that another connection writes after it', async () => {
   const memory = createMemoryIdbFactory();
   const indexedDB = orderTransactions(memory);

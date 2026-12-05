@@ -3,7 +3,7 @@
   <meta charset="utf-8" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'none'; script-src 'sha256-bQF6c4mgsIbf7a7dByDQs1jGPKAoYIC4APLg4uMc+/U=' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    content="default-src 'none'; script-src 'sha256-A7RGsKwO7MCMfVWioLppaWeITorrkp/O+MTd0h2GHpE=' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
   />
   <title>Security check</title>
   <div id="challenge"></div>
@@ -29,6 +29,7 @@
         'expired-callback': () => send({ error: 'expired' }),
         'timeout-callback': () => send({ error: 'timeout' }),
       });
+      send({ ready: true });
     };
   </script>
   <script

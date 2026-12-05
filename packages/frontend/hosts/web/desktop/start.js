@@ -261,19 +261,19 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
    */
   const commitPending = (slot, ops) => {
     const sent = new Set(ops);
-    for (const [index, change] of slot.pending.entries()) {
-      if (!sent.has(change.op)) continue;
-      change.committed = true;
+    const blobs = new Set();
+    const deletedDocs = new Set();
+    for (let index = slot.pending.length - 1; index >= 0; index--) {
+      const change = slot.pending[index];
       const { op } = change;
-      if (!('delete' in op) && !('blobKey' in op)) continue;
-      for (const earlier of slot.pending.slice(0, index)) {
-        if (
-          'blobKey' in op
-            ? 'blobKey' in earlier.op && earlier.op.blobKey === op.blobKey
-            : 'docId' in earlier.op && earlier.op.docId === op.docId
-        ) {
-          earlier.committed = true;
-        }
+      if (sent.has(op)) {
+        change.committed = true;
+        if ('blobKey' in op) blobs.add(op.blobKey);
+        if ('delete' in op) deletedDocs.add(op.docId);
+      } else if (
+        'blobKey' in op ? blobs.has(op.blobKey) : deletedDocs.has(op.docId)
+      ) {
+        change.committed = true;
       }
     }
     let start = 0;
@@ -297,8 +297,13 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
   const readWithPending = async (workspaceId, read) => {
     const slot = slots.get(workspaceId);
     if (!slot) return { stored: null, pending: [] };
-    const stored = await read(slot.storage);
-    return { stored, pending: slot.pending.slice() };
+    try {
+      const stored = await read(slot.storage);
+      if (isCurrent(slot)) return { stored, pending: slot.pending.slice() };
+    } catch (error) {
+      if (isCurrent(slot)) throw error;
+    }
+    return { stored: null, pending: [] };
   };
 
   /**
@@ -481,8 +486,10 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
       const op = { blobKey: blobId, data: bytes };
       slot.blobs.set(blobId, op);
       // The replaced bytes were never sent, so they never commit.
-      const stale = slot.pending.find(change => change.op === replaced);
-      if (stale) stale.committed = true;
+      if (replaced !== undefined) {
+        const index = slot.pending.findIndex(change => change.op === replaced);
+        if (index >= 0) slot.pending.splice(index, 1);
+      }
       slot.pending.push({ op, committed: false });
       changed(slot);
     },
@@ -530,18 +537,24 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
       const { stored, pending } = await readWithPending(workspaceId, storage =>
         storage.listDocIds()
       );
-      const storedIds = new Set(stored);
       const ids = new Set(stored);
-      const marker = [new Uint8Array(0)];
-      for (const { op } of pending) {
+      /** @type {Map<string, { present: boolean, replay: boolean }>} */
+      const changes = new Map();
+      for (const { op, committed } of pending) {
         if (!('docId' in op)) continue;
-        const frames = applyPending(
-          pending,
-          op.docId,
-          storedIds.has(op.docId) ? marker : []
-        );
-        if (frames.length) ids.add(op.docId);
-        else ids.delete(op.docId);
+        let state = changes.get(op.docId);
+        if (!state) {
+          state = { present: ids.has(op.docId), replay: false };
+          changes.set(op.docId, state);
+        }
+        // After an uncommitted deletion, replay later changes from empty.
+        if (committed && !state.replay) continue;
+        state.present = !('delete' in op);
+        if ('delete' in op) state.replay = true;
+      }
+      for (const [docId, { present }] of changes) {
+        if (present) ids.add(docId);
+        else ids.delete(docId);
       }
       return [...ids];
     },

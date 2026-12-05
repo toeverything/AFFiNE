@@ -340,8 +340,18 @@ export function createMemoryIdbFactory() {
             return {
               get: key =>
                 track(() => storeMeta.records.get(serializeKey(key))?.value),
-              getAll: () =>
-                track(() => [...storeMeta.records.values()].map(r => r.value)),
+              getAll: query =>
+                track(() => {
+                  const all = [...storeMeta.records.values()];
+                  if (query == null) return all.map(record => record.value);
+                  const matches = isKeyRange(query)
+                    ? record => matchesRange(record.key, query)
+                    : record => cmpVal(record.key, query) === 0;
+                  return all
+                    .filter(matches)
+                    .sort((a, b) => cmpVal(a.key, b.key))
+                    .map(record => record.value);
+                }),
               getAllKeys: () =>
                 track(() => [...storeMeta.records.values()].map(r => r.key)),
               add: (value, explicitKey) =>

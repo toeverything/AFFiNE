@@ -222,6 +222,57 @@ void test('a reused generation and epoch cannot authorize a stale snapshot after
   assert.equal(await first.load(scope), null);
 });
 
+void test('the credential vault reopens after a connection closes and reports read and write aborts', async () => {
+  const connections = [];
+  let abortMode;
+  const indexedDB = {
+    open() {
+      const db = {
+        transaction(_names, mode = 'readonly') {
+          const request = { result: undefined };
+          const tx = {
+            error: null,
+            objectStore: () => ({
+              get: () => request,
+              getAll: () => request,
+            }),
+          };
+          queueMicrotask(() => {
+            if (abortMode === mode) tx.onabort();
+            else tx.oncomplete();
+          });
+          return tx;
+        },
+      };
+      connections.push(db);
+      const request = { result: db };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  };
+  const vault = createWebCredentialVault({ indexedDB, origin, locks: null });
+  const scope = { origin, userId: 'alice@example.com' };
+  assert.equal(await vault.load(scope), null);
+  connections[0].onclose();
+  assert.equal(await vault.load(scope), null);
+  assert.equal(connections.length, 2);
+  connections[0].onclose();
+  abortMode = 'readonly';
+  await assert.rejects(vault.load(scope), /Credential vault read aborted/);
+  abortMode = 'readwrite';
+  await assert.rejects(
+    vault.compareAndSwap(null, {
+      scope,
+      generation: 1,
+      sessionEpoch: 'epoch',
+      session: {},
+      credential: { kind: 'cookie' },
+    }),
+    /Credential vault write aborted/
+  );
+  assert.equal(connections.length, 2);
+});
+
 void test('vault changes require the loaded revision after the same instance sees a new login', async () => {
   const options = { indexedDB: createMemoryIdbFactory(), origin };
   const writer = createWebCredentialVault(options);

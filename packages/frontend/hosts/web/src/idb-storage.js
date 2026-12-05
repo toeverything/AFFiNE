@@ -1772,9 +1772,9 @@ export function createIdbWorkspaceStorage(options) {
 
   /**
    * Reads the frames of the documents in `docIds` and of the documents whose
-   * ID starts with a prefix in `prefixes`, in one read-only transaction. Key
-   * cursors find the stored records, and the transaction reads the value of
-   * those records only, so the frames of other documents stay on disk.
+   * ID starts with a prefix in `prefixes`, in one read-only transaction.
+   * Read updates of each specified document in one batch. Startup reads
+   * with prefixes use key cursors so each request reads one update value.
    * Each read document gets a known time, 0 when nothing is stored for it.
    *
    * With `prefixes`, the transaction also reads the newest stored time of
@@ -1881,7 +1881,15 @@ export function createIdbWorkspaceStorage(options) {
       // A prefix range below reads a document with that prefix.
       if (prefixes.some(prefix => docId.startsWith(prefix))) continue;
       readDoc(docId);
-      readUpdates(docKeys(docId));
+      if (readAllClocks) {
+        readUpdates(docKeys(docId));
+        continue;
+      }
+      const batch = updatesStore.getAll(docKeys(docId));
+      batch.onsuccess = () => {
+        const [first] = batch.result;
+        if (first) updates.set(first.docId, batch.result);
+      };
     }
     for (const prefix of prefixes) {
       const upper = `${prefix}\uffff`;

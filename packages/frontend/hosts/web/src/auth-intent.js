@@ -118,6 +118,14 @@ function flowLocator({ kind, state, email }) {
   );
 }
 
+function parseHistoryRecord(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 function findRegisteredFlow(win, hint) {
   try {
     const storage = win.localStorage;
@@ -126,7 +134,8 @@ function findRegisteredFlow(win, hint) {
     for (let index = storage.length - 1; index >= 0; index--) {
       const key = storage.key(index);
       if (!key?.startsWith(locator)) continue;
-      const flow = JSON.parse(storage.getItem(key));
+      const flow = parseHistoryRecord(storage.getItem(key));
+      if (flow === undefined) return null;
       if (
         !flow?.publicKeyJwk ||
         !(flow.expiresAt > Date.now()) ||
@@ -189,10 +198,17 @@ function pruneReceipt(storage, key, locks) {
 }
 
 function pruneReceipts(storage, locks) {
-  for (let index = storage.length - 1; index >= 0; index--) {
-    const key = storage.key(index);
-    if (key?.startsWith(receiptPrefix) && !readReceipt(storage, key))
-      pruneReceipt(storage, key, locks);
+  try {
+    for (let index = storage.length - 1; index >= 0; index--) {
+      const key = storage.key(index);
+      if (!key?.startsWith(receiptPrefix)) continue;
+      const record = parseHistoryRecord(storage.getItem(key));
+      if (record === undefined) continue;
+      const expiresAt = typeof record === 'number' ? record : record?.expiresAt;
+      if (!(expiresAt > Date.now())) pruneReceipt(storage, key, locks);
+    }
+  } catch {
+    // Storage can become unavailable during cleanup.
   }
 }
 
@@ -376,7 +392,13 @@ export function createAuthIntentBridge(win, initialIntent = null) {
           const storage = win.localStorage;
           const locks = win.navigator?.locks;
           const key = receiptPrefix + callbackId;
-          const receipt = loadReceipt(storage, key);
+          let receipt;
+          try {
+            receipt = loadReceipt(storage, key);
+          } catch (error) {
+            if (error instanceof SyntaxError) return null;
+            throw error;
+          }
           if (receipt?.state === 'inflight') {
             if (receipt.expiresAt > Date.now()) return null;
             if (locks) {
@@ -389,8 +411,8 @@ export function createAuthIntentBridge(win, initialIntent = null) {
             discardIntent();
             return null;
           }
-          pruneReceipts(storage, locks);
           writeReceipt(storage, key, 'done', 'local');
+          pruneReceipts(storage, locks);
         } catch {
           // A restricted tab can still consume its local intent.
         }
@@ -409,7 +431,8 @@ export function createAuthIntentBridge(win, initialIntent = null) {
         for (let index = storage.length - 1; index >= 0; index--) {
           const key = storage.key(index);
           if (!key?.startsWith(flowPrefix)) continue;
-          const flow = JSON.parse(storage.getItem(key));
+          const flow = parseHistoryRecord(storage.getItem(key));
+          if (flow === undefined) continue;
           if (flow?.expiresAt > now) continue;
           removeFlow(key);
         }
@@ -520,8 +543,8 @@ export function createAuthIntentBridge(win, initialIntent = null) {
                 return false;
               const storage = win.localStorage;
               if (readReceipt(storage, key)) return false;
-              pruneReceipts(storage, locks);
               writeReceipt(storage, key, 'inflight', receiver);
+              pruneReceipts(storage, locks);
               const heartbeat = win.setInterval(() => {
                 try {
                   writeReceipt(storage, key, 'inflight', receiver);

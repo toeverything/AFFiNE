@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -336,12 +337,109 @@ void test('mounted CAPTCHA requires the dedicated origin, exact frame and nonce,
   assert.equal(layer.child, null);
 });
 
-void test('the CAPTCHA frame only renders and replies for a canonical HTTP or HTTPS parent origin', () => {
+void test('CAPTCHA waits for a verified ready message and reports missing or failed frames once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const win = new EventTarget();
+  let child = null;
+  const errors = [];
+  const tokens = [];
+  const layer = {
+    inert: true,
+    append(iframe) {
+      child = iframe;
+    },
+  };
+  const frame = Object.assign(new EventTarget(), {
+    contentWindow: {},
+    onload: null,
+    style: {},
+    setAttribute() {},
+    remove() {
+      child = null;
+    },
+  });
+  frame.addEventListener('load', () => frame.onload?.());
+  let mountLayer = null;
+  win.document = {
+    getElementById: () => mountLayer,
+    createElement: () => frame,
+  };
+  win.crypto = { randomUUID: () => 'nonce' };
+  win.location = { origin: 'https://example.com' };
+  const start = () =>
+    mountTurnstile({
+      win,
+      sitekey: 'site-key',
+      frameOrigin: 'https://captcha.example.net',
+      onToken: token => tokens.push(token),
+      onError: error => errors.push(error),
+    });
+  const origin = 'https://captcha.example.net';
+  const send = (result, overrides = {}) => {
+    const event = new Event('message');
+    Object.assign(event, {
+      origin,
+      source: frame.contentWindow,
+      data: { type: 'affine:turnstile', nonce: 'nonce', ...result },
+      ...overrides,
+    });
+    win.dispatchEvent(event);
+  };
+
+  start();
+  start()();
+  await Promise.resolve();
+  assert.deepEqual(errors, ['missing-layer']);
+
+  mountLayer = layer;
+  start();
+  const fail = frame.onerror;
+  fail();
+  fail();
+  assert.equal(child, null);
+  assert.equal(layer.inert, true);
+  assert.equal(frame.onerror, null);
+  assert.deepEqual(errors, ['missing-layer', 'load-failed']);
+
+  start()();
+  t.mock.timers.runAll();
+  assert.equal(errors.length, 2);
+
+  start();
+  send({ ready: true });
+  t.mock.timers.tick(60_001);
+  assert.equal(child, frame);
+  assert.equal(layer.inert, false);
+  assert.equal(errors.length, 2);
+  send({ token: 'fixture-token' });
+  assert.deepEqual(tokens, ['fixture-token']);
+  assert.equal(child, null);
+  assert.equal(layer.inert, true);
+
+  start();
+  frame.dispatchEvent(new Event('load'));
+  send({ ready: true }, { origin: win.location.origin });
+  send({ ready: true }, { source: {} });
+  send({ ready: true, type: 'other' });
+  send({ ready: true, nonce: 'other' });
+  t.mock.timers.tick(59_999);
+  assert.equal(child, frame);
+  t.mock.timers.tick(1);
+  assert.equal(child, null);
+  assert.equal(layer.inert, true);
+  assert.equal(frame.onerror, null);
+  t.mock.timers.tick(60_001);
+  assert.deepEqual(errors, ['missing-layer', 'load-failed', 'timeout']);
+});
+
+void test('the CAPTCHA frame has an exact CSP hash and replies only to a canonical HTTP or HTTPS parent origin', () => {
   const html = readFileSync(
     new URL('../auth-captcha-frame.html', import.meta.url),
     'utf8'
   );
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const hash = createHash('sha256').update(script).digest('base64');
+  assert.ok(html.includes(`script-src 'sha256-${hash}' `));
   for (const [parentOrigin, allowed] of [
     [null, false],
     ['*', false],
@@ -357,23 +455,45 @@ void test('the CAPTCHA frame only renders and replies for a canonical HTTP or HT
     });
     if (parentOrigin !== null) params.set('parentOrigin', parentOrigin);
     const window = {};
-    const targets = [];
+    const messages = [];
     let renders = 0;
     runInNewContext(script, {
       window,
       URL,
       URLSearchParams,
       location: { hash: '#' + params },
-      parent: { postMessage: (_message, origin) => targets.push(origin) },
+      parent: {
+        postMessage: (message, origin) =>
+          messages.push([origin, { ...message }]),
+      },
       turnstile: {
         render(_selector, options) {
           renders++;
-          options.callback('fixture-token');
+          window.complete = () => options.callback('fixture-token');
         },
       },
     });
     window.renderChallenge();
     assert.equal(renders, Number(allowed), parentOrigin);
-    assert.deepEqual(targets, allowed ? [parentOrigin] : []);
+    window.complete?.();
+    assert.deepEqual(
+      messages,
+      allowed
+        ? [
+            [
+              parentOrigin,
+              { type: 'affine:turnstile', nonce: 'one', ready: true },
+            ],
+            [
+              parentOrigin,
+              {
+                type: 'affine:turnstile',
+                nonce: 'one',
+                token: 'fixture-token',
+              },
+            ],
+          ]
+        : []
+    );
   }
 });

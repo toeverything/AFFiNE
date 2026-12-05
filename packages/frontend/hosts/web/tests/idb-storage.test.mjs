@@ -3073,7 +3073,7 @@ void test('tier-1 cold reads of a 1,000-page workspace with 50 blobs read only t
     Uint8Array.of(12),
   ]);
   const docOf = ({ store, key }) =>
-    store === 'updates' ? key[0] : String(key);
+    store === 'updates' ? (key.lower ?? key)[0] : String(key);
   const valueReads = reads.filter(
     read => read.store === 'updates' || read.store === 'snapshots'
   );
@@ -3113,6 +3113,13 @@ void test('tier-1 cold reads of a 1,000-page workspace with 50 blobs read only t
   const some = await storage.getDocsByIdsRaw(['page-900', 'page-8', 'missing']);
   assert.deepEqual([...some.keys()].sort(), ['page-8', 'page-900']);
   assert.deepEqual(some.get('page-900'), all.get('page-900'));
+  assert.deepEqual(some.get('page-8'), all.get('page-8'));
+  assert.deepEqual(
+    reads
+      .filter(read => read.store === 'updates')
+      .map(({ method, key }) => [method, key.lower, key.upper]),
+    ['page-900', 'page-8', 'missing'].map(id => ['getAll', [id], [id, []]])
+  );
   assert.deepEqual([...new Set(reads.map(docOf))].sort(), [
     'missing',
     'page-8',

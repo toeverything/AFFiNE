@@ -216,9 +216,12 @@ void test('an external callback leaves the trampoline after a receipt or unavail
   assert.equal(unknown.navigation, '/');
 });
 
-void test('a completed lease suppresses local recovery when the receipt is lost', async () => {
+void test('a completed lease suppresses local recovery despite corrupt history and a lost reply', async () => {
   const { Channel, seen, received } = createCallbackBus({ dropReceipt: true });
-  const localStorage = createMemoryStorage();
+  const localStorage = createMemoryStorage({
+    'affine:auth-flow:old': '{',
+    'affine:auth-receipt:old': '{',
+  });
   const sender = windowForCallback('/magic-link?token=one-use', {
     BroadcastChannel: Channel,
     localStorage,
@@ -249,6 +252,21 @@ void test('a completed lease suppresses local recovery when the receipt is lost'
     stop();
     sender.deadline?.();
   }
+});
+
+void test('local recovery records consumption despite corrupt history and defers an unreadable active receipt', () => {
+  const win = windowForCallback('/');
+  const payload = { kind: 'magic-link', callbackId: 'current', token: 'once' };
+  const intent = { payload, expiresAt: Date.now() + intentTtlMs };
+  const key = 'affine:auth-receipt:current';
+  win.localStorage.setItem('affine:auth-receipt:old', '{');
+  win.localStorage.setItem(key, '{');
+  const local = createAuthIntentBridge(win, intent);
+  assert.equal(local.takeIntent(), null);
+  win.localStorage.removeItem(key);
+  assert.deepEqual(local.takeIntent(), payload);
+  assert.equal(JSON.parse(win.localStorage.getItem(key)).state, 'done');
+  assert.equal(createAuthIntentBridge(win, intent).takeIntent(), null);
 });
 
 void test('a waiting tab that leaves after accepting cannot suppress the local callback intent', async () => {
@@ -486,8 +504,14 @@ void test('callback handlers consume one intent when they throw, succeed, or out
   assert.deepEqual(counts, [1, 1, 1, 1, 1]);
 });
 
-void test('absent, expired, ambiguous, and unavailable flow registrations use local recovery', async () => {
-  for (const condition of ['absent', 'expired', 'ambiguous', 'unavailable']) {
+void test('absent, expired, ambiguous, corrupt, and unavailable flow registrations use local recovery', async () => {
+  for (const condition of [
+    'absent',
+    'expired',
+    'ambiguous',
+    'corrupt',
+    'unavailable',
+  ]) {
     const localStorage = createMemoryStorage();
     const win = windowForCallback(
       '/magic-link?token=local&email=alice%40example.com',
@@ -504,9 +528,9 @@ void test('absent, expired, ambiguous, and unavailable flow registrations use lo
     const first = createAuthIntentBridge(
       windowForCallback('/', { localStorage })
     );
-    if (condition === 'ambiguous' || condition === 'expired')
+    if (['ambiguous', 'expired', 'corrupt'].includes(condition))
       await first.registerFlow(hint);
-    if (condition === 'ambiguous') {
+    if (['ambiguous', 'corrupt'].includes(condition)) {
       await createAuthIntentBridge(
         windowForCallback('/', { localStorage })
       ).registerFlow(hint);
@@ -516,6 +540,7 @@ void test('absent, expired, ambiguous, and unavailable flow registrations use lo
       const flow = JSON.parse(localStorage.getItem(key));
       localStorage.setItem(key, JSON.stringify({ ...flow, expiresAt: 1 }));
     }
+    if (condition === 'corrupt') localStorage.setItem(localStorage.key(0), '{');
     if (condition === 'unavailable') {
       Object.defineProperty(win, 'localStorage', {
         get() {
