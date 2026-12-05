@@ -30,6 +30,7 @@ export const CORS_ALLOWED_HEADERS = [
   'content-type',
   'x-affine-version',
   'x-affine-client-kind',
+  'x-affine-refresh-attempt',
   'x-operation-name',
   'x-request-id',
   'x-captcha-token',

@@ -1,7 +1,11 @@
 import ava, { TestFn } from 'ava';
 import Sinon from 'sinon';
 
-import { buildCorsAllowedOrigins, isCorsOriginAllowed } from '../../cors';
+import {
+  buildCorsAllowedOrigins,
+  CORS_ALLOWED_HEADERS,
+  isCorsOriginAllowed,
+} from '../../cors';
 import { ActionForbidden } from '../../error';
 import { URLHelper } from '../url';
 
@@ -219,4 +223,8 @@ test('should allow desktop file origin', t => {
   } as any);
 
   t.true(isCorsOriginAllowed('file://', allowedOrigins));
+});
+
+test('should allow x-affine-refresh-attempt in CORS allowed headers', t => {
+  t.true(CORS_ALLOWED_HEADERS.includes('x-affine-refresh-attempt'));
 });

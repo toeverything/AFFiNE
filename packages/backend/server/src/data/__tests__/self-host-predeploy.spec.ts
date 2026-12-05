@@ -14,7 +14,7 @@ type RunSelfHostPredeploy = (options?: {
   exec?: (command: string, options?: unknown) => string;
 }) => void;
 
-test('self-host-predeploy runs all package.json predeploy steps in order', async t => {
+test('self-host-predeploy resolves failed migrations and runs package.json predeploy steps in order', async t => {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(serverRoot, 'package.json'), 'utf-8')
   ) as { scripts: { predeploy: string } };
@@ -42,10 +42,18 @@ test('self-host-predeploy runs all package.json predeploy steps in order', async
     },
   });
 
+  const expectedResolveSteps = [
+    'yarn prisma migrate resolve --rolled-back 20250521083048_fix_workspace_embedding_chunk_primary_key',
+    'yarn prisma migrate resolve --rolled-back 20261124060000_bound_snapshot_transaction_idle_time',
+  ];
+
   t.true(prepared);
-  t.is(
-    executed[0],
-    'yarn prisma migrate resolve --rolled-back 20250521083048_fix_workspace_embedding_chunk_primary_key'
+  t.deepEqual(
+    executed.slice(0, expectedResolveSteps.length),
+    expectedResolveSteps
   );
-  t.deepEqual(executed.slice(1), expectedPredeploySteps);
+  t.deepEqual(
+    executed.slice(expectedResolveSteps.length),
+    expectedPredeploySteps
+  );
 });
