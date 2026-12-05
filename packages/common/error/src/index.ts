@@ -56,7 +56,7 @@ export class UserFriendlyError
   readonly data = this.response.data;
   readonly stacktrace = this.response.stacktrace;
 
-  static fromAny(anything: any) {
+  static fromAny(anything: any): UserFriendlyError {
     if (anything instanceof UserFriendlyError) {
       return anything;
     }
@@ -67,6 +67,17 @@ export class UserFriendlyError
       case 'object': {
         if (anything) {
           if (anything instanceof GraphQLError) {
+            return new UserFriendlyError(anything.extensions);
+          } else if (
+            Array.isArray(anything.errors) &&
+            anything.errors.length > 0
+          ) {
+            return UserFriendlyError.fromAny(anything.errors[0]);
+          } else if (
+            anything.extensions?.type &&
+            anything.extensions.name &&
+            anything.extensions.message
+          ) {
             return new UserFriendlyError(anything.extensions);
           } else if (anything.type && anything.name && anything.message) {
             return new UserFriendlyError(anything);

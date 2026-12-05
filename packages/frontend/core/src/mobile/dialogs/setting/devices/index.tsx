@@ -3,12 +3,13 @@ import {
   AuthService,
   type DeviceAuthSession,
 } from '@affine/core/modules/cloud';
-import { useI18n } from '@affine/i18n';
+import { i18nTime, useI18n } from '@affine/i18n';
 import { useLiveData, useService } from '@toeverything/infra';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { SettingGroup } from '../group';
 import { RowLayout } from '../row.layout';
+import * as styles from './style.css';
 
 const loadFailedToastId = 'mobile-settings-devices-load-failed';
 
@@ -87,15 +88,22 @@ export const DevicesGroup = () => {
         <RowLayout
           key={session.id}
           label={
-            <div>
-              <div>{`${session.deviceName ?? session.platform}${session.current ? ` (${t['com.affine.settings.devices.current']()})` : ''}`}</div>
-              <div>
-                {t['com.affine.settings.devices.last-used']({
-                  time: new Date(session.lastSeenAt).toLocaleString(),
-                })}
-              </div>
-            </div>
+            <span className={styles.deviceName}>
+              <span className={styles.deviceNameText}>
+                {session.deviceName ?? session.platform}
+              </span>
+              {session.current ? (
+                <span className={styles.currentBadge}>
+                  {t['com.affine.settings.devices.current']()}
+                </span>
+              ) : null}
+            </span>
           }
+          description={t['com.affine.settings.devices.last-used']({
+            time: i18nTime(session.lastSeenAt, {
+              absolute: { accuracy: 'minute' },
+            }),
+          })}
           onClick={() => void revoke(session)}
         >
           {t['com.affine.settings.devices.sign-out']()}
@@ -103,7 +111,11 @@ export const DevicesGroup = () => {
       ))}
       {sessions.length > 1 ? (
         <RowLayout
-          label={t['com.affine.settings.devices.sign-out-all']()}
+          label={
+            <span className={styles.signOutAllLabel}>
+              {t['com.affine.settings.devices.sign-out-all']()}
+            </span>
+          }
           onClick={() => {
             if (
               window.confirm(t['com.affine.settings.devices.confirm-all']())

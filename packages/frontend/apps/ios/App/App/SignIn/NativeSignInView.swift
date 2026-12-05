@@ -47,11 +47,6 @@ struct NativeSignInView: View {
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .zIndex(1)
-        } else {
-          LoginRedGridOverlay()
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .zIndex(10)
         }
 
         Button(action: viewModel.close) {
@@ -68,19 +63,6 @@ struct NativeSignInView: View {
         .padding(.trailing, layout.closeButtonTrailingPadding)
         .frame(maxWidth: .infinity, alignment: .topTrailing)
         .zIndex(11)
-
-        if viewModel.isLoading || viewModel.isSuccessFeedback {
-          NativeSignInHUDView(
-            message: viewModel.isSuccessFeedback
-              ? String(localized: "Sign in Success")
-              : String(localized: "Logging in..."),
-            isSuccess: viewModel.isSuccessFeedback,
-            palette: palette
-          )
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-          .transition(.opacity.combined(with: .scale(scale: 0.96)))
-          .zIndex(12)
-        }
       }
       .animation(.easeInOut(duration: 0.16), value: viewModel.isLoading)
       .animation(.easeInOut(duration: 0.16), value: viewModel.isSuccessFeedback)
@@ -317,16 +299,10 @@ struct NativeSignInView: View {
         .foregroundStyle(.red)
         .frame(maxWidth: .infinity, alignment: .leading)
     } else if let statusMessage = viewModel.statusMessage {
-      HStack(spacing: 8) {
-        if viewModel.isLoading {
-          ProgressView()
-            .tint(palette.accent)
-        }
-        Text(statusMessage)
-          .font(.system(size: 13, weight: .medium))
-      }
-      .foregroundStyle(viewModel.isSuccessFeedback ? palette.successText : palette.tertiaryText)
-      .frame(maxWidth: .infinity, alignment: .leading)
+      Text(statusMessage)
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(viewModel.isSuccessFeedback ? palette.successText : palette.tertiaryText)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 

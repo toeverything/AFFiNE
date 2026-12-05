@@ -19,11 +19,13 @@ describe('server config version guard', () => {
   });
 
   test.each([
-    ['0.27.0', true],
-    ['0.27.0-beta.5', true],
-    ['0.27.0-rc.1', true],
+    ['0.27.5', true],
+    ['0.27.5-beta.5', true],
+    ['0.27.5-rc.1', true],
     ['0.28.0', true],
-    ['0.26.9', false],
+    ['2026.11.30-canary.907', true],
+    ['0.27.4', false],
+    ['0.27.0', false],
     ['0.26.9-beta.5', false],
     [undefined, false],
     [null, false],

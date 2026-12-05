@@ -23,6 +23,29 @@ describe('user friendly error', () => {
     expect(error.message).toBe('test');
   });
 
+  const serializedGraphQLError = {
+    message: 'Cannot query field "foo" on type "UserType".',
+    extensions: {
+      status: 400,
+      code: 'Bad Request',
+      type: 'BAD_REQUEST',
+      name: 'GRAPHQL_BAD_REQUEST',
+      message: 'Cannot query field "foo" on type "UserType".',
+    },
+  };
+
+  it.each([
+    ['a serialized graphql error', serializedGraphQLError],
+    ['a graphql response body', { errors: [serializedGraphQLError] }],
+  ])('should keep the server error from %s', (_, body) => {
+    const error = UserFriendlyError.fromAny(body);
+
+    expect(error.name).toBe('GRAPHQL_BAD_REQUEST');
+    expect(error.status).toBe(400);
+    expect(error.type).toBe('BAD_REQUEST');
+    expect(error.message).toBe('Cannot query field "foo" on type "UserType".');
+  });
+
   it('should create from any error', () => {
     const error = UserFriendlyError.fromAny(new Error('test'));
     expect(error.message).toBe('test');

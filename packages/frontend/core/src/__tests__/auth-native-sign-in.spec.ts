@@ -49,7 +49,7 @@ describe('AuthService native password sign-in', () => {
           ['config$']: {
             value: {
               type: ServerDeploymentType.Selfhosted,
-              version: '0.27.2',
+              version: '0.27.5',
             },
           },
         },

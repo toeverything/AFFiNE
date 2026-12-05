@@ -48,7 +48,7 @@ describe('AuthService oauthPreflight', () => {
         ['config$']: {
           value: {
             type: ServerDeploymentType.Selfhosted,
-            version: '0.27.0',
+            version: '0.27.5',
           },
         },
       },

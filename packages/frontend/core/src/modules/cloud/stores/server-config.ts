@@ -14,7 +14,7 @@ export type ServerConfigType = ServerConfigQuery['serverConfig'] &
   OauthProvidersQuery['serverConfig'];
 
 export const BATCH_SYNC_SERVER_VERSION = '0.27.0';
-export const MIN_SUPPORTED_SERVER_VERSION = BATCH_SYNC_SERVER_VERSION;
+export const MIN_SUPPORTED_SERVER_VERSION = '0.27.5';
 
 const NETWORK_ERROR_PATTERNS = [
   /failed to fetch/i,
