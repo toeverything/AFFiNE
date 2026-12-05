@@ -245,7 +245,7 @@ impl Render for CloudTextInput {
         let disabled = self.disabled;
         let mut root = div()
             .id(self.id.clone())
-            .snapshot(self.snapshot.clone(), Some(MODAL_ID))
+            .snapshot(self.snapshot.to_owned(), Some(MODAL_ID))
             .snapshot_focused(focused)
             .relative()
             .h(px(32.0))

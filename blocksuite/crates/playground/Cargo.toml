@@ -13,9 +13,10 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["preview-typst"]
+default = ["preview-typst", "standalone-web"]
 harness = ["ui/harness", "blocksuite-editor/harness"]
 preview-typst = ["blocksuite-editor/preview-typst"]
+standalone-web = []
 
 [[bin]]
 name = "native-playground"

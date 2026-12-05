@@ -35,7 +35,7 @@ mod showcase;
 mod touch_interaction;
 mod touch_selection;
 mod view_room;
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 pub mod wasm_crdt;
 mod wasm_crdt_core;
 #[cfg(any(target_family = "wasm", test))]
