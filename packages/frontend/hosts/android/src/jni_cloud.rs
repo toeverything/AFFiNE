@@ -321,8 +321,39 @@ unsafe fn text(env: JniEnvPtr, value: JString) -> Option<String> {
     unsafe { read_jstring_utf8(env, value) }
 }
 
-unsafe fn body(env: JniEnvPtr, value: JObject) -> Vec<u8> {
-    unsafe { read_jbyte_array_bounded(env, value, MAX_BODY_BYTES) }.unwrap_or_default()
+unsafe fn body(env: JniEnvPtr, value: JObject) -> Option<Vec<u8>> {
+    unsafe { read_jbyte_array_bounded(env, value, MAX_BODY_BYTES) }
+}
+
+unsafe fn host_reply(
+    env: JniEnvPtr,
+    status: JLong,
+    headers: JString,
+    response: JObject,
+) -> HostReply {
+    if let Some(body) = unsafe { body(env, response) } {
+        let headers = if headers.is_null() {
+            Some(Vec::new())
+        } else {
+            unsafe { text(env, headers) }.map(|text| parse_header_lines(&text))
+        };
+        if let Some(headers) = headers {
+            return HostReply {
+                status,
+                headers,
+                body,
+            };
+        }
+    }
+    // Keystore statuses occupy 0 through 2. HTTP uses negative or three-digit statuses.
+    HostReply {
+        status: match status {
+            ..=-1 | 1 | 2 => status,
+            0 => 2,
+            _ => -1,
+        },
+        ..HostReply::default()
+    }
 }
 
 /// # Safety
@@ -438,8 +469,8 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudCallRelease(
 /// call (the status, or a negative value for a transport failure).
 ///
 /// # Safety
-/// `env` must be a valid `JNIEnv*`; `headers` null or a `jstring`; `body` null or a
-/// `jbyteArray`.
+/// Pass a valid `JNIEnv*` as `env`. Pass null or a `jstring` as `headers`.
+/// Pass a `jbyteArray` as `response`. Null reports a read failure.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudComplete(
     env: JniEnvPtr,
@@ -450,13 +481,7 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudComple
     headers: JString,
     response: JObject,
 ) -> JBoolean {
-    let reply = HostReply {
-        status,
-        headers: unsafe { text(env, headers) }
-            .map(|text| parse_header_lines(&text))
-            .unwrap_or_default(),
-        body: unsafe { body(env, response) },
-    };
+    let reply = unsafe { host_reply(env, status, headers, response) };
     JBoolean::from(cloud_complete(handle, call as u64, reply))
 }
 
@@ -663,8 +688,14 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudSocket
     data: JObject,
     now_ms: JLong,
 ) -> JBoolean {
-    let command =
-        socket_frame(kind, unsafe { body(env, data) }).map(|frame| CloudCommand::Socket {
+    let bytes = if data.is_null() && matches!(kind, 1 | 4) {
+        Some(Vec::new())
+    } else {
+        unsafe { body(env, data) }
+    };
+    let command = bytes
+        .and_then(|bytes| socket_frame(kind, bytes))
+        .map(|frame| CloudCommand::Socket {
             connection: connection as u64,
             frame,
         });
@@ -674,6 +705,52 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCloudSocket
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_bodies_keep_empty_arrays_and_report_read_errors() {
+        thread_local! {
+            static EXCEPTION_PENDING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        }
+
+        unsafe extern "C" fn array_len(_env: JniEnvPtr, array: JObject) -> JSize {
+            EXCEPTION_PENDING.set(false);
+            (array as usize - 1) as JSize
+        }
+
+        unsafe extern "C" fn read_region(
+            _env: JniEnvPtr,
+            _array: JObject,
+            _start: JSize,
+            _len: JSize,
+            _out: *mut i8,
+        ) {
+            EXCEPTION_PENDING.set(true);
+        }
+
+        unsafe extern "C" fn exception_pending(_env: JniEnvPtr) -> JBoolean {
+            JBoolean::from(EXCEPTION_PENDING.get())
+        }
+
+        let mut vtable = [core::ptr::null::<c_void>(); JNI_EXCEPTION_CHECK_INDEX + 1];
+        vtable[171] = array_len as *const c_void;
+        vtable[200] = read_region as *const c_void;
+        vtable[JNI_EXCEPTION_CHECK_INDEX] = exception_pending as *const c_void;
+        let table = vtable.as_ptr();
+        let env = (&raw const table).cast_mut().cast();
+        let array = |len| core::ptr::without_provenance_mut(len + 1);
+        let empty = array(0);
+        let headers = core::ptr::null_mut();
+        assert_eq!(unsafe { body(env, empty) }, Some(Vec::new()));
+        assert_eq!(unsafe { host_reply(env, 200, headers, empty) }.status, 200);
+        for unreadable in [array(MAX_BODY_BYTES + 1), array(1), core::ptr::null_mut()] {
+            assert_eq!(unsafe { body(env, unreadable) }, None);
+            assert_eq!(
+                unsafe { host_reply(env, 200, headers, unreadable) }.status,
+                -1
+            );
+            assert_eq!(unsafe { host_reply(env, 0, headers, unreadable) }.status, 2);
+        }
+    }
 
     #[test]
     fn registry_hands_out_calls_until_close_and_refuses_bad_input() {
@@ -735,7 +812,33 @@ mod tests {
             vec![("a".into(), "1".into()), ("b".into(), "x: y".into())]
         );
 
-        cloud_close(id);
+        let runtime = handle(id).expect("runtime");
+        let host = runtime.runtime.host();
+        futures::executor::block_on(async {
+            let mut http = Box::pin(host.call(HostCallKind::Http {
+                method: "GET",
+                url: "https://example.com".into(),
+                headers: Vec::new(),
+                body: None,
+            }));
+            let mut open = Box::pin(host.call(HostCallKind::Open {
+                endpoint: "https://example.com".into(),
+                envelope: String::new(),
+            }));
+            assert!(futures::poll!(http.as_mut()).is_pending());
+            assert!(futures::poll!(open.as_mut()).is_pending());
+            let http_call = cloud_next_call(id);
+            let open_call = cloud_next_call(id);
+            assert_eq!(with_call(id, http_call, call_kind), Some(CLOUD_CALL_HTTP));
+            assert_eq!(with_call(id, open_call, call_kind), Some(CLOUD_CALL_OPEN));
+            cloud_release(id, http_call);
+            cloud_close(id);
+            assert!(http.await.is_err());
+            assert!(open.await.is_err());
+            assert!(!cloud_complete(id, http_call, HostReply::default()));
+            assert!(!cloud_complete(id, open_call, HostReply::default()));
+            cloud_release(id, open_call);
+        });
         assert_eq!(cloud_next_call(id), 0);
         cloud_destroy(id);
         assert!(!cloud_send(id, Some(CloudCommand::Restore), 3));

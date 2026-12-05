@@ -3120,6 +3120,16 @@ class AutofillVirtualInputConnection(
   ): Boolean = false
 }
 
+internal inline fun needsCloudRestore(
+  type: String,
+  json: String,
+  extract: (String, String) -> String?,
+): Boolean = when (type) {
+  "account", "accessChanged" -> extract(json, "access") == "vault_locked"
+  "error" -> extract(json, "command") == "restore"
+  else -> false
+}
+
 class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCallback {
   companion object {
     private val bootstrapRetryExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
@@ -3460,10 +3470,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       cipher = AuthTokenCipher(),
       openBrowser = { url -> mainHandler.post { openCustomTab(url) } },
       onEvent = { type, json ->
-        val locked = NativeBridge.nativeExtractJsonStringField(json, "access") == "vault_locked"
-        val failedRestore = type == "error" &&
-          NativeBridge.nativeExtractJsonStringField(json, "command") == "restore"
-        if (locked || failedRestore) cloudNeedsRestore.set(true)
+        if (needsCloudRestore(type, json, NativeBridge::nativeExtractJsonStringField)) {
+          cloudNeedsRestore.set(true)
+        }
       },
     )
     cloudBridge?.restore()
@@ -3490,7 +3499,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     val data = intent?.dataString ?: return false
     if (!CloudHostBridge.isAuthCallback(data)) return false
     val handled = cloudBridge?.handleOpenUrl(data) == true
-    intent.data = null
+    if (handled) intent.data = null
     return handled
   }
 

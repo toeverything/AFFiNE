@@ -34,11 +34,19 @@ import app.affine.pro.host.SecretKeyProvider
 import app.affine.pro.host.SelectionGestureController
 import app.affine.pro.host.ShellBootstrapState
 import app.affine.pro.host.TextLayoutAuthority
+import app.affine.pro.host.needsCloudRestore
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.File
+import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -57,6 +65,180 @@ private fun withHost(block: (InputConnection, AffineImeController) -> Unit) {
     block(ic, ime)
   } finally {
     NativeBridge.nativeDestroyHost(handle)
+  }
+}
+
+private fun websocketUpgradeChecks() {
+  for ((scheme, cancel) in listOf("ws" to false, "wss" to false, "ws" to true)) {
+    ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+      val connected = CountDownLatch(1)
+      val finished = CountDownLatch(1)
+      val serverTask = FutureTask {
+        server.accept().use { socket ->
+          if (scheme == "ws") {
+            val input = BufferedInputStream(socket.getInputStream())
+            while (MiniWebSocket.readLine(input).isNotEmpty()) Unit
+          }
+          connected.countDown()
+          while (socket.getInputStream().read() != -1) Unit
+        }
+      }
+      Thread(serverTask, "parity-ws-stall").apply { isDaemon = true; start() }
+      val events = mutableListOf<String>()
+      val client = MiniWebSocket(
+        URI("$scheme://127.0.0.1:${server.localPort}"), emptyList(),
+        object : MiniWebSocket.Listener {
+          override fun onOpen() { events.add("open") }
+          override fun onText(text: String) { events.add("text") }
+          override fun onBinary(bytes: ByteArray) { events.add("binary") }
+          override fun onClosed(reason: String) { events.add(reason) }
+        },
+        handshakeTimeoutMs = if (cancel) 30_000 else 1_000,
+      )
+      val reader = Thread {
+        try {
+          client.run()
+          client.run()
+        } finally {
+          finished.countDown()
+        }
+      }.apply { isDaemon = true; start() }
+      try {
+        check(connected.await(10, TimeUnit.SECONDS)) { "WebSocket reached $scheme server" }
+        if (cancel) client.close()
+        check(finished.await(10, TimeUnit.SECONDS)) { "WebSocket reader stopped" }
+        serverTask.get(10, TimeUnit.SECONDS)
+        val expected = if (cancel) "WebSocket closed" else "WebSocket handshake timed out"
+        checkEq(events, listOf(expected), "$scheme handshake reports one terminal event")
+      } finally {
+        client.close()
+        reader.join(10_000)
+      }
+    }
+  }
+}
+
+private fun maskedWebSocketFrameChecks() {
+  val mask = byteArrayOf(0x12, 0xA0.toByte(), 0x34, 0x8D.toByte())
+  fun before(payload: ByteArray): ByteArray {
+    val frame = ByteArrayOutputStream(payload.size + 14)
+    frame.write(0x82)
+    when {
+      payload.size < 126 -> frame.write(0x80 or payload.size)
+      payload.size <= 0xFFFF -> {
+        frame.write(0x80 or 126)
+        frame.write(payload.size ushr 8)
+        frame.write(payload.size and 0xFF)
+      }
+      else -> {
+        frame.write(0x80 or 127)
+        for (shift in 56 downTo 0 step 8) {
+          frame.write(((payload.size.toLong() ushr shift) and 0xFF).toInt())
+        }
+      }
+    }
+    frame.write(mask)
+    for (i in payload.indices) frame.write(payload[i].toInt() xor mask[i % 4].toInt())
+    return frame.toByteArray()
+  }
+
+  fun after(payload: ByteArray) = MiniWebSocket.maskedFrame(MiniWebSocket.OP_BINARY, payload, mask)
+  fun measure(payload: ByteArray, count: Int, encode: (ByteArray) -> ByteArray): Pair<Long, Int> {
+    var check = 0
+    val start = System.nanoTime()
+    repeat(count) { check += encode(payload).last().toInt() }
+    return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) to check
+  }
+
+  val large = 4 * 1024 * 1024
+  for (size in listOf(0, 1, 125, 126, 65_536, large)) {
+    val payload = ByteArray(size) { it.toByte() }
+    val frame = after(payload)
+    check(before(payload).contentEquals(frame)) { "Masked frame bytes match for $size B" }
+    val input = DataInputStream(frame.inputStream())
+    checkEq(input.readUnsignedByte(), 0x82, "WebSocket binary opcode and FIN")
+    val lengthByte = input.readUnsignedByte()
+    checkEq(lengthByte and 0x80, 0x80, "Client mask bit")
+    val length = when (val marker = lengthByte and 0x7F) {
+      126 -> input.readUnsignedShort().toLong()
+      127 -> input.readLong()
+      else -> marker.toLong()
+    }
+    checkEq(length, size.toLong(), "WebSocket length")
+    val key = ByteArray(4).also(input::readFully)
+    val decoded = ByteArray(size).also(input::readFully)
+    for (i in decoded.indices) decoded[i] = (decoded[i].toInt() xor key[i and 3].toInt()).toByte()
+    check(decoded.contentEquals(payload)) { "Decoded payload matches for $size B" }
+    checkEq(input.read(), -1, "WebSocket frame ends after payload")
+
+    val count = (12 * large / size.coerceAtLeast(1)).coerceAtMost(100_000)
+    repeat(2) { before(payload); after(payload) }
+    repeat(3) {
+      val (oldMs, oldCheck) = measure(payload, count, ::before)
+      val (newMs, newCheck) = measure(payload, count, ::after)
+      checkEq(newCheck, oldCheck, "WebSocket benchmark output")
+      println("$count x $size B WebSocket frames (ms) old=$oldMs new=$newMs")
+    }
+  }
+}
+
+private fun boundedCloudHttpChecks() {
+  val limit = CloudHostBridge.MAX_HTTP_BODY_BYTES
+  for ((size, chunked) in listOf(0 to false, limit to true, (limit + 1) to true, (limit + 1) to false)) {
+    ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+      val request = FutureTask {
+        server.accept().use { socket ->
+          val input = BufferedInputStream(socket.getInputStream())
+          while (MiniWebSocket.readLine(input).isNotEmpty()) Unit
+          val framing = if (chunked) "Transfer-Encoding: chunked" else "Content-Length: $size"
+          val out = socket.getOutputStream()
+          out.write("HTTP/1.1 200 OK\r\n$framing\r\nConnection: close\r\n\r\n".toByteArray())
+          val block = ByteArray(64 * 1024) { 0x53 }
+          var remaining = size
+          while (remaining > 0) {
+            val count = minOf(block.size, remaining)
+            if (chunked) out.write("${count.toString(16)}\r\n".toByteArray())
+            out.write(block, 0, count)
+            if (chunked) out.write("\r\n".toByteArray())
+            remaining -= count
+          }
+          if (chunked && size <= limit) out.write("0\r\n\r\n".toByteArray())
+        }
+      }
+      Thread(request, "parity-http-body").apply { isDaemon = true; start() }
+      val (status, _, body) = CloudHostBridge.http("GET", "http://127.0.0.1:${server.localPort}", emptyList(), null)
+      val tooLarge = size > limit
+      checkEq(status, if (tooLarge) CloudHostBridge.HTTP_BODY_TOO_LARGE else 200L, "HTTP body status")
+      checkEq(body.size, if (tooLarge) 0 else size, "HTTP body size")
+      if (body.isNotEmpty()) checkEq(body.last(), 0x53.toByte(), "HTTP body tail")
+      request.get(10, TimeUnit.SECONDS)
+    }
+  }
+  checkEq(
+    CloudHostBridge.http("GET", "file:/unused", emptyList(), null).first,
+    CloudHostBridge.HTTP_TRANSPORT_FAILURE,
+    "Recoverable HTTP setup exception",
+  )
+}
+
+private fun cloudEventDispatchChecks() {
+  val largePeerJson = """{"type":"peerEvent","payload":"${"a".repeat(4 * 1024 * 1024)}"}"""
+  for ((type, json, field) in listOf(
+    Triple("account", """{"access":"vault_locked"}""", "access"),
+    Triple("accessChanged", """{"access":"vault_locked"}""", "access"),
+    Triple("error", """{"command":"restore"}""", "command"),
+    Triple("error", """{"command":"authorize"}""", "command"),
+    Triple("account", """{"access":"active"}""", "access"),
+    Triple("authorize", """{"url":"https://example.com"}""", null),
+    Triple("peerEvent", largePeerJson, null),
+  )) {
+    val fields = mutableListOf<String>()
+    val needsRestore = needsCloudRestore(type, json) { data, key ->
+      fields.add(key)
+      NativeBridge.nativeExtractJsonStringField(data, key)
+    }
+    checkEq(fields, listOfNotNull(field), "$type JSON fields")
+    checkEq(needsRestore, json.contains("vault_locked") || json.contains("restore"), "$type restore decision")
   }
 }
 
@@ -672,20 +854,38 @@ fun main() {
 
       val events = java.util.concurrent.LinkedBlockingQueue<Pair<String, String>>()
       val opened = java.util.concurrent.LinkedBlockingQueue<String>()
+      val faultAfter = AtomicInteger(-1)
+      val bridgeCipher = AuthTokenCipher(
+        keyProvider = object : SecretKeyProvider {
+          override fun getOrCreateKey(alias: String): javax.crypto.SecretKey {
+            if (faultAfter.getAndDecrement() == 0) throw SecurityException("Keystore provider failed")
+            return sharedKeys.getOrCreateKey(alias)
+          }
+        },
+        explicitIvForJvm = true,
+      )
       val bridge = CloudHostBridge.start(
         filesDir = cloudDir.absolutePath,
         installationId = "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d",
         deviceName = "Parity JVM",
-        cipher = cipher,
+        cipher = bridgeCipher,
         openBrowser = { opened.put(it) },
         onEvent = { type, json -> events.put(type to json) },
       )!!
       fun nextEvent(type: String): String {
         while (true) {
-          val (seen, json) = events.take()
+          val (seen, json) = checkNotNull(events.poll(10, TimeUnit.SECONDS)) { "Missing cloud event $type" }
           if (seen == type) return json
         }
       }
+      for ((successfulKeyReads, call) in listOf(0 to "open", 1 to "seal")) {
+        faultAfter.set(successfulKeyReads)
+        checkEq(bridge.restore(), true, "seq15 restore before Keystore $call failure")
+        val error = nextEvent("error")
+        checkEq(NativeBridge.nativeExtractJsonStringField(error, "command"), "restore", "seq15 $call failure completes")
+        if (call == "seal") checkEq(requests.take().first, "/api/auth/session", "seq15 seal follows HTTP")
+      }
+      faultAfter.set(-1)
       checkEq(bridge.restore(), true, "seq15 restore accepted")
       val restored = nextEvent("account")
       checkEq(NativeBridge.nativeExtractJsonStringField(restored, "access"), "active", "seq15 imported account is active")
@@ -741,50 +941,55 @@ fun main() {
       serverThread.join()
 
       // The WebSocket client completes the RFC 6455 handshake, unmasks server frames, joins
-      // fragments, answers pings, and reports the close.
-      val wsServer = ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
-      val wsFrames = java.util.concurrent.LinkedBlockingQueue<String>()
-      val wsThread = Thread {
-        wsServer.accept().use { socket ->
-          val input = java.io.DataInputStream(java.io.BufferedInputStream(socket.getInputStream()))
-          MiniWebSocket.readLine(input)
-          var key = ""
-          while (true) {
-            val line = MiniWebSocket.readLine(input)
-            if (line.isEmpty()) break
-            if (line.startsWith("Sec-WebSocket-Key:")) key = line.substringAfter(':').trim()
+      // fragments, answers pings, and reports the close or a stray continuation.
+      for (orphan in listOf(false, true)) {
+        val wsServer = ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+        val wsFrames = java.util.concurrent.LinkedBlockingQueue<String>()
+        val wsThread = Thread {
+          wsServer.accept().use { socket ->
+            val input = java.io.DataInputStream(java.io.BufferedInputStream(socket.getInputStream()))
+            MiniWebSocket.readLine(input)
+            var key = ""
+            while (true) {
+              val line = MiniWebSocket.readLine(input)
+              if (line.isEmpty()) break
+              if (line.startsWith("Sec-WebSocket-Key:")) key = line.substringAfter(':').trim()
+            }
+            val out = socket.getOutputStream()
+            out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${MiniWebSocket.acceptFor(key)}\r\n\r\n".toByteArray())
+            out.write(byteArrayOf(0x01, 0x03) + "40{".toByteArray())
+            out.write(byteArrayOf(0x80.toByte(), 0x01) + "}".toByteArray())
+            out.write(byteArrayOf(0x89.toByte(), 0x01, 0x70))
+            out.write(byteArrayOf(0x82.toByte(), 0x02, 0x00, 0x7F))
+            out.flush()
+            val pong = input.readUnsignedByte()
+            val pongLen = input.readUnsignedByte() and 0x7F
+            val mask = ByteArray(4).also(input::readFully)
+            val payload = ByteArray(pongLen).also(input::readFully)
+            wsFrames.put("pong=${pong and 0x0F} masked=${mask.size} payload=${(payload[0].toInt() xor mask[0].toInt()).toChar()}")
+            val terminal = if (orphan) byteArrayOf(0x80.toByte(), 0x00)
+              else byteArrayOf(0x88.toByte(), 0x02, 0x03, 0xE8.toByte())
+            out.write(terminal)
+            out.flush()
           }
-          val out = socket.getOutputStream()
-          out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${MiniWebSocket.acceptFor(key)}\r\n\r\n".toByteArray())
-          out.write(byteArrayOf(0x01, 0x03) + "40{".toByteArray())
-          out.write(byteArrayOf(0x80.toByte(), 0x01) + "}".toByteArray())
-          out.write(byteArrayOf(0x89.toByte(), 0x01, 0x70))
-          out.write(byteArrayOf(0x82.toByte(), 0x02, 0x00, 0x7F))
-          out.flush()
-          val pong = input.readUnsignedByte()
-          val pongLen = input.readUnsignedByte() and 0x7F
-          val mask = ByteArray(4).also(input::readFully)
-          val payload = ByteArray(pongLen).also(input::readFully)
-          wsFrames.put("pong=${pong and 0x0F} masked=${mask.size} payload=${(payload[0].toInt() xor mask[0].toInt()).toChar()}")
-          out.write(byteArrayOf(0x88.toByte(), 0x02, 0x03, 0xE8.toByte()))
-          out.flush()
-        }
-      }.apply { isDaemon = true; start() }
-      val socketEvents = java.util.concurrent.LinkedBlockingQueue<String>()
-      MiniWebSocket(
-        java.net.URI("ws://127.0.0.1:${wsServer.localPort}/socket.io/?EIO=4&transport=websocket"),
-        listOf("authorization" to "Bearer token"),
-        object : MiniWebSocket.Listener {
-          override fun onOpen() { socketEvents.put("open") }
-          override fun onText(text: String) { socketEvents.put("text:$text") }
-          override fun onBinary(bytes: ByteArray) { socketEvents.put("binary:${bytes.joinToString(",")}") }
-          override fun onClosed(reason: String) { socketEvents.put("closed:$reason") }
-        },
-      ).run()
-      wsThread.join()
-      wsServer.close()
-      checkEq(socketEvents.toList(), listOf("open", "text:40{}", "binary:0,127", "closed:closed by server"), "seq16 WebSocket frames")
-      checkEq(wsFrames.take(), "pong=10 masked=4 payload=p", "seq16 WebSocket answers ping with a masked pong")
+        }.apply { isDaemon = true; start() }
+        val socketEvents = java.util.concurrent.LinkedBlockingQueue<String>()
+        MiniWebSocket(
+          java.net.URI("ws://127.0.0.1:${wsServer.localPort}/socket.io/?EIO=4&transport=websocket"),
+          listOf("authorization" to "Bearer token"),
+          object : MiniWebSocket.Listener {
+            override fun onOpen() { socketEvents.put("open") }
+            override fun onText(text: String) { socketEvents.put("text:$text") }
+            override fun onBinary(bytes: ByteArray) { socketEvents.put("binary:${bytes.joinToString(",")}") }
+            override fun onClosed(reason: String) { socketEvents.put("closed:$reason") }
+          },
+        ).run()
+        wsThread.join()
+        wsServer.close()
+        val closed = if (orphan) "unexpected WebSocket continuation" else "closed by server"
+        checkEq(socketEvents.toList(), listOf("open", "text:40{}", "binary:0,127", "closed:$closed"), "seq16 WebSocket frames")
+        checkEq(wsFrames.take(), "pong=10 masked=4 payload=p", "seq16 WebSocket answers ping with a masked pong")
+      }
 
       // The writer of a socket keeps the order of alternating text and binary frames. When the
       // server closes the socket, the bridge stops its writer, and the next socket writes in order.
@@ -3637,5 +3842,9 @@ fun main() {
     shellBase.deleteRecursively()
   }
 
-  println("Kotlin JNI Android host parity check passed (33/33 sequences)")
+  websocketUpgradeChecks()
+  maskedWebSocketFrameChecks()
+  boundedCloudHttpChecks()
+  cloudEventDispatchChecks()
+  println("Kotlin JNI Android host parity check passed (33/33 sequences and cloud transport checks)")
 }

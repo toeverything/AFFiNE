@@ -11,6 +11,7 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -20,12 +21,17 @@ import java.security.MessageDigest
 import java.security.ProviderException
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -216,9 +222,11 @@ class AuthTokenCipher(
   fun open(endpoint: String, encoded: String): OpenResult {
     if (!NativeBridge.nativeValidateV1Ciphertext(encoded)) return OpenResult.Corrupt
     val parts = encoded.split(":")
-    val iv = runCatching { Rfc4648Base64.decode(parts[1]) }.getOrNull() ?: return OpenResult.Corrupt
-    val ciphertext = runCatching { Rfc4648Base64.decode(parts[2]) }.getOrNull()
-      ?: return OpenResult.Corrupt
+    val (iv, ciphertext) = try {
+      Rfc4648Base64.decode(parts[1]) to Rfc4648Base64.decode(parts[2])
+    } catch (_: IllegalArgumentException) {
+      return OpenResult.Corrupt
+    }
     return try {
       val cipher = Cipher.getInstance(TRANSFORMATION)
       val key = keyProvider.getOrCreateKey(NativeBridge.nativeKeystoreAlias(endpoint))
@@ -284,6 +292,7 @@ class MiniWebSocket(
   private val url: URI,
   private val headers: List<Pair<String, String>>,
   private val listener: Listener,
+  private val handshakeTimeoutMs: Int = CONNECT_TIMEOUT_MS,
 ) {
   interface Listener {
     fun onOpen()
@@ -294,42 +303,76 @@ class MiniWebSocket(
 
   private val random = SecureRandom()
   private val writeLock = Any()
-  @Volatile private var socket: Socket? = null
+  private val stateLock = Any()
+  private var socket: Socket? = null
+  private var upgrade: FutureTask<Pair<DataInputStream, OutputStream>>? = null
+  private var started = false
+  private var closed = false
   @Volatile private var output: OutputStream? = null
-  @Volatile private var closed = false
 
   /** Connect and read frames until the socket closes. Blocks the calling thread. */
   fun run() {
+    val task = synchronized(stateLock) {
+      if (started) return
+      started = true
+      FutureTask(::handshake).also {
+        if (closed) it.cancel(false) else upgrade = it
+      }
+    }
     val reason = try {
-      val input = handshake()
+      // A total timeout also covers DNS and I/O that has no socket timeout.
+      if (!task.isCancelled) {
+        Thread(task, "affine-cloud-upgrade").apply { isDaemon = true; start() }
+      }
+      val (input, out) = task.get(handshakeTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+      synchronized(stateLock) {
+        if (closed) throw CancellationException()
+        upgrade = null
+        output = out
+      }
       listener.onOpen()
       readFrames(input)
+    } catch (_: TimeoutException) {
+      "WebSocket handshake timed out"
+    } catch (_: CancellationException) {
+      "WebSocket closed"
+    } catch (error: ExecutionException) {
+      val cause = error.cause
+      if (cause is Error) throw cause
+      if (cause is SocketTimeoutException) "WebSocket handshake timed out" else cause?.message ?: "socket error"
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      "WebSocket interrupted"
     } catch (error: Exception) {
       error.message ?: "socket error"
+    } finally {
+      close()
     }
-    close()
     listener.onClosed(reason)
   }
 
-  private fun handshake(): DataInputStream {
+  private fun handshake(): Pair<DataInputStream, OutputStream> {
     val secure = url.scheme.equals("wss", ignoreCase = true)
     val host = url.host?.removePrefix("[")?.removeSuffix("]") ?: throw IOException("missing host")
     val port = if (url.port > 0) url.port else if (secure) 443 else 80
-    val raw = if (secure) {
-      val tls = SSLSocketFactory.getDefault().createSocket() as SSLSocket
-      tls.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-      tls.startHandshake()
-      if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.session)) {
-        tls.close()
+    val raw = if (secure) SSLSocketFactory.getDefault().createSocket() as SSLSocket else Socket()
+    synchronized(stateLock) {
+      if (closed) {
+        raw.close()
+        throw CancellationException()
+      }
+      socket = raw
+    }
+    val idleReadTimeout = raw.soTimeout
+    raw.soTimeout = handshakeTimeoutMs
+    raw.connect(InetSocketAddress(host, port), handshakeTimeoutMs)
+    if (raw is SSLSocket) {
+      raw.startHandshake()
+      if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, raw.session)) {
         throw IOException("certificate does not match the host")
       }
-      tls
-    } else {
-      Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
     }
-    socket = raw
     val out = raw.getOutputStream()
-    output = out
     val keyBytes = ByteArray(16).also(random::nextBytes)
     val key = Rfc4648Base64.encode(keyBytes)
     val path = (url.rawPath?.takeIf { it.isNotEmpty() } ?: "/") +
@@ -345,10 +388,8 @@ class MiniWebSocket(
       request.append("$name: $value\r\n")
     }
     request.append("\r\n")
-    synchronized(writeLock) {
-      out.write(request.toString().toByteArray(StandardCharsets.UTF_8))
-      out.flush()
-    }
+    out.write(request.toString().toByteArray(StandardCharsets.UTF_8))
+    out.flush()
     val input = DataInputStream(BufferedInputStream(raw.getInputStream()))
     val status = readLine(input)
     if (!status.startsWith("HTTP/1.1 101")) throw IOException("upgrade refused: $status")
@@ -362,7 +403,8 @@ class MiniWebSocket(
       }
     }
     if (accept != acceptFor(key)) throw IOException("invalid Sec-WebSocket-Accept")
-    return input
+    raw.soTimeout = idleReadTimeout
+    return input to out
   }
 
   private fun readFrames(input: DataInputStream): String {
@@ -373,6 +415,7 @@ class MiniWebSocket(
       if (b0 < 0) return "end of stream"
       val b1 = input.readUnsignedByte()
       val opcode = b0 and 0x0F
+      if (opcode == OP_CONTINUATION && messageOpcode == 0) throw IOException("unexpected WebSocket continuation")
       val fin = (b0 and 0x80) != 0
       var length = (b1 and 0x7F).toLong()
       if (length == 126L) length = input.readUnsignedShort().toLong()
@@ -399,10 +442,14 @@ class MiniWebSocket(
             } else {
               listener.onBinary(bytes)
             }
+            messageOpcode = 0
           }
         }
         OP_CLOSE -> {
-          runCatching { sendFrame(OP_CLOSE, payload.copyOf(minOf(payload.size, 2))) }
+          try {
+            sendFrame(OP_CLOSE, payload.copyOf(minOf(payload.size, 2)))
+          } catch (_: IOException) {
+          }
           return "closed by server"
         }
         OP_PING -> sendFrame(OP_PONG, payload)
@@ -418,33 +465,35 @@ class MiniWebSocket(
   private fun sendFrame(opcode: Int, payload: ByteArray) {
     val out = output ?: throw IOException("socket is not open")
     val mask = ByteArray(4).also(random::nextBytes)
-    val frame = ByteArrayOutputStream(payload.size + 14)
-    frame.write(0x80 or opcode)
-    when {
-      payload.size < 126 -> frame.write(0x80 or payload.size)
-      payload.size <= 0xFFFF -> {
-        frame.write(0x80 or 126)
-        frame.write(payload.size ushr 8)
-        frame.write(payload.size and 0xFF)
-      }
-      else -> {
-        frame.write(0x80 or 127)
-        for (shift in 56 downTo 0 step 8) frame.write(((payload.size.toLong() ushr shift) and 0xFF).toInt())
-      }
-    }
-    frame.write(mask)
-    for (i in payload.indices) frame.write(payload[i].toInt() xor mask[i % 4].toInt())
+    val frame = maskedFrame(opcode, payload, mask)
     synchronized(writeLock) {
-      out.write(frame.toByteArray())
+      out.write(frame)
       out.flush()
     }
   }
 
+  internal fun closeAfterWrites() {
+    try {
+      if (output != null) sendFrame(OP_CLOSE, byteArrayOf(0x03, 0xE8.toByte()))
+    } catch (_: IOException) {
+    } finally {
+      close()
+    }
+  }
+
   fun close() {
-    if (closed) return
-    closed = true
-    runCatching { sendFrame(OP_CLOSE, byteArrayOf(0x03, 0xE8.toByte())) }
-    runCatching { socket?.close() }
+    val raw = synchronized(stateLock) {
+      if (closed) return
+      closed = true
+      upgrade?.cancel(true)
+      upgrade = null
+      output = null
+      socket.also { socket = null }
+    }
+    try {
+      raw?.close()
+    } catch (_: IOException) {
+    }
   }
 
   companion object {
@@ -457,6 +506,32 @@ class MiniWebSocket(
     const val MAX_MESSAGE_BYTES = 64L * 1024 * 1024
     private const val CONNECT_TIMEOUT_MS = 30_000
     private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    internal fun maskedFrame(opcode: Int, payload: ByteArray, mask: ByteArray): ByteArray {
+      val size = payload.size
+      val extendedLength = when {
+        size < 126 -> 0
+        size <= 0xFFFF -> 2
+        else -> 8
+      }
+      val maskOffset = 2 + extendedLength
+      val payloadOffset = maskOffset + mask.size
+      val frame = ByteArray(payloadOffset + size)
+      frame[0] = (0x80 or opcode).toByte()
+      frame[1] = (0x80 or when (extendedLength) {
+        0 -> size
+        2 -> 126
+        else -> 127
+      }).toByte()
+      for (i in 0 until extendedLength) {
+        frame[maskOffset - 1 - i] = (size.toLong() ushr (8 * i)).toByte()
+      }
+      mask.copyInto(frame, maskOffset)
+      for (i in payload.indices) {
+        frame[payloadOffset + i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+      }
+      return frame
+    }
 
     fun acceptFor(key: String): String = Rfc4648Base64.encode(
       MessageDigest.getInstance("SHA-1").digest((key + GUID).toByteArray(StandardCharsets.UTF_8)),
@@ -492,12 +567,19 @@ class OrderedSocket(private val socket: MiniWebSocket) {
 
   /** Close after the frames that are already queued. */
   fun close() {
-    if (runCatching { writer.execute(socket::close) }.isFailure) socket.close()
-    writer.shutdown()
+    if (writer.isShutdown) return
+    try {
+      writer.execute(socket::closeAfterWrites)
+    } catch (_: RejectedExecutionException) {
+      socket.close()
+    } finally {
+      writer.shutdown()
+    }
   }
 
-  /** Stop the writer of a socket that is already closed, and drop its queued frames. */
+  /** Close the socket and stop its writer. */
   fun shutdown() {
+    socket.close()
     writer.shutdownNow()
   }
 
@@ -598,47 +680,63 @@ class CloudHostBridge private constructor(
   }
 
   private fun runLoop() {
-    while (true) {
-      val call = NativeBridge.nativeCloudNextCall(handle)
-      if (call == 0L) break
-      try {
-        dispatch(call)
-      } finally {
-        NativeBridge.nativeCloudCallRelease(handle, call)
+    try {
+      while (true) {
+        val call = NativeBridge.nativeCloudNextCall(handle)
+        if (call == 0L) break
+        try {
+          dispatch(call)
+        } finally {
+          NativeBridge.nativeCloudCallRelease(handle, call)
+        }
       }
+    } finally {
+      NativeBridge.nativeCloudClose(handle)
+      sockets.values.forEach(OrderedSocket::shutdown)
+      sockets.clear()
+      updateTicks(0)
+      ticker.shutdown()
+      io.shutdown()
+      NativeBridge.nativeCloudDestroy(handle)
     }
-    sockets.values.forEach(OrderedSocket::close)
-    sockets.clear()
-    updateTicks(0)
-    ticker.shutdown()
-    io.shutdown()
-    NativeBridge.nativeCloudDestroy(handle)
   }
 
   private fun text(call: Long, field: Int): String = NativeBridge.nativeCloudCallText(handle, call, field) ?: ""
 
+  private inline fun completeKeystore(call: Long, result: () -> Pair<Int, ByteArray>) {
+    val (status, body) = try {
+      result()
+    } catch (_: Exception) {
+      AuthTokenCipher.KEYSTORE_UNAVAILABLE to ByteArray(0)
+    }
+    NativeBridge.nativeCloudComplete(handle, call, status.toLong(), null, body)
+  }
+
   private fun dispatch(call: Long) {
     when (NativeBridge.nativeCloudCallKind(handle, call)) {
-      CALL_SEAL -> {
-        val (status, envelope) = cipher.seal(text(call, FIELD_ENDPOINT), NativeBridge.nativeCloudCallBody(handle, call) ?: ByteArray(0))
-        NativeBridge.nativeCloudComplete(handle, call, status.toLong(), null, envelope)
+      CALL_SEAL -> completeKeystore(call) {
+        val plaintext = checkNotNull(NativeBridge.nativeCloudCallBody(handle, call))
+        cipher.seal(text(call, FIELD_ENDPOINT), plaintext)
       }
-      CALL_OPEN -> {
-        val (status, body) = when (val result = cipher.open(text(call, FIELD_ENDPOINT), text(call, FIELD_ENVELOPE))) {
+      CALL_OPEN -> completeKeystore(call) {
+        when (val result = cipher.open(text(call, FIELD_ENDPOINT), text(call, FIELD_ENVELOPE))) {
           is OpenResult.Plaintext -> AuthTokenCipher.KEYSTORE_OK to result.text.toByteArray(StandardCharsets.UTF_8)
           OpenResult.Corrupt -> AuthTokenCipher.KEYSTORE_CORRUPT to ByteArray(0)
           OpenResult.Unavailable -> AuthTokenCipher.KEYSTORE_UNAVAILABLE to ByteArray(0)
         }
-        NativeBridge.nativeCloudComplete(handle, call, status.toLong(), null, body)
       }
       CALL_HTTP -> {
-        val method = text(call, FIELD_METHOD)
-        val url = text(call, FIELD_URL)
-        val headers = parseHeaders(text(call, FIELD_HEADERS))
-        val body = NativeBridge.nativeCloudCallBody(handle, call)
-        io.execute {
-          val (status, responseHeaders, response) = http(method, url, headers, body)
-          NativeBridge.nativeCloudComplete(handle, call, status, responseHeaders, response)
+        try {
+          val method = text(call, FIELD_METHOD)
+          val url = text(call, FIELD_URL)
+          val headers = parseHeaders(text(call, FIELD_HEADERS))
+          val body = NativeBridge.nativeCloudCallBody(handle, call)
+          io.execute {
+            val (status, responseHeaders, response) = http(method, url, headers, body)
+            NativeBridge.nativeCloudComplete(handle, call, status, responseHeaders, response)
+          }
+        } catch (_: Exception) {
+          NativeBridge.nativeCloudComplete(handle, call, HTTP_TRANSPORT_FAILURE, null, ByteArray(0))
         }
       }
       CALL_WS_OPEN -> {
@@ -667,7 +765,7 @@ class CloudHostBridge private constructor(
         val socket = sockets[connection] ?: return
         if (binary) socket.sendBinary(body) else socket.sendText(String(body, StandardCharsets.UTF_8))
       }
-      CALL_WS_CLOSE -> sockets.remove(NativeBridge.nativeCloudCallConnection(handle, call))?.close()
+      CALL_WS_CLOSE -> sockets[NativeBridge.nativeCloudCallConnection(handle, call)]?.close()
       CALL_EVENT -> {
         val json = String(NativeBridge.nativeCloudCallBody(handle, call) ?: ByteArray(0), StandardCharsets.UTF_8)
         val type = NativeBridge.nativeExtractJsonStringField(json, "type") ?: return
@@ -737,7 +835,25 @@ class CloudHostBridge private constructor(
       if (colon <= 0) null else line.substring(0, colon).trim() to line.substring(colon + 1).trim()
     }
 
-    /** Send one request without redirects or cookies. A transport failure answers `-1`. */
+    internal const val HTTP_TRANSPORT_FAILURE = -1L
+    internal const val HTTP_BODY_TOO_LARGE = -2L
+    internal const val MAX_HTTP_BODY_BYTES = 64 * 1024 * 1024
+
+    private class HttpBodyTooLarge : IOException()
+
+    private fun readHttpBody(stream: InputStream): ByteArray {
+      val buffer = ByteArray(8192)
+      val bytes = ByteArrayOutputStream(buffer.size)
+      while (true) {
+        val remaining = MAX_HTTP_BODY_BYTES - bytes.size()
+        val count = stream.read(buffer, 0, minOf(buffer.size, remaining + 1))
+        if (count < 0) return bytes.toByteArray()
+        if (count > remaining) throw HttpBodyTooLarge()
+        bytes.write(buffer, 0, count)
+      }
+    }
+
+    /** Send one request without redirects or cookies. Negative statuses report transport failures. */
     fun http(
       method: String,
       url: String,
@@ -759,7 +875,7 @@ class CloudHostBridge private constructor(
         }
         val status = connection.responseCode
         val stream = if (status >= 400) connection.errorStream else connection.inputStream
-        val response = stream?.use { it.readBytes() } ?: ByteArray(0)
+        val response = stream?.use(::readHttpBody) ?: ByteArray(0)
         val responseHeaders = connection.headerFields.entries
           .filter { it.key != null }
           .joinToString("") { (name, values) -> values.joinToString("") { "$name: $it\n" } }
@@ -767,8 +883,10 @@ class CloudHostBridge private constructor(
       } finally {
         connection.disconnect()
       }
-    } catch (_: IOException) {
-      Triple(-1L, "", ByteArray(0))
+    } catch (_: HttpBodyTooLarge) {
+      Triple(HTTP_BODY_TOO_LARGE, "", ByteArray(0))
+    } catch (_: Exception) {
+      Triple(HTTP_TRANSPORT_FAILURE, "", ByteArray(0))
     }
   }
 }
