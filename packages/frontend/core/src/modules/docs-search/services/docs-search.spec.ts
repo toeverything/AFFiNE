@@ -132,6 +132,56 @@ describe('DocsSearchService', () => {
     });
   });
 
+  it('ignores self links and normalizes multi-valued fields in watchDatabasesTo', async () => {
+    const indexer = {
+      state$: of({ indexing: 0, errorMessage: null }),
+      search$: vi.fn().mockReturnValue(
+        of({
+          nodes: [
+            {
+              // Self link stored with a multi-valued docId field: the
+              // native indexer maps multi-valued fields to arrays.
+              fields: {
+                docId: ['current'],
+                blockId: 'row-self',
+                parentBlockId: 'db-self',
+                additional: '',
+              },
+            },
+            {
+              fields: {
+                docId: ['other'],
+                blockId: ['row-other'],
+                parentBlockId: 'db-other',
+                additional: JSON.stringify({ databaseName: 'Rows' }),
+              },
+            },
+          ],
+        })
+      ),
+    };
+    const framework = new Framework();
+    framework.service(
+      DocsSearchService,
+      () =>
+        new DocsSearchService(
+          { workspace: { engine: { indexer } } } as never,
+          {} as never
+        )
+    );
+    const service = framework.provider().get(DocsSearchService);
+
+    const databases = await firstValueFrom(service.watchDatabasesTo('current'));
+    expect(databases).toEqual([
+      {
+        docId: 'other',
+        rowId: 'row-other',
+        databaseBlockId: 'db-other',
+        databaseName: 'Rows',
+      },
+    ]);
+  });
+
   it.each(['offset', 'cursor'] as const)(
     'finds linked database rows by current visible titles with %s pagination',
     async pagination => {
