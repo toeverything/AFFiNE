@@ -1,9 +1,11 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 import { clickView, moveView } from '../../utils/actions/click.js';
 import {
   autoFit,
+  createEdgelessText,
   createFrame as _createFrame,
+  createNote,
   createShapeElement,
   deleteAll,
   dragBetweenViewCoords,
@@ -21,7 +23,11 @@ import {
   pasteByKeyboard,
   pressBackspace,
   pressEscape,
+  redoByKeyboard,
+  selectAllByKeyboard,
+  undoByKeyboard,
 } from '../../utils/actions/keyboard.js';
+import { captureHistory, waitNextFrame } from '../../utils/actions/misc.js';
 import { assertContainerOfElements } from '../../utils/asserts.js';
 import { test } from '../../utils/playwright.js';
 
@@ -98,6 +104,74 @@ test.describe('frame copy and paste', () => {
     await assertContainerOfElements(page, [shapeIds[1]], groupId);
     await assertContainerOfElements(page, [shapeIds[2]], groupId);
   });
+
+  const getContainers = (page: Page) =>
+    page.evaluate(() => {
+      const container = document.querySelector('affine-edgeless-root');
+      if (!container) throw new Error('container not found');
+      const { frames, crud } = container.service;
+      const groups = crud.getElementsByType('group');
+      return [...frames, ...groups].map(({ childIds }) => childIds);
+    });
+
+  const altDragFrame = async (page: Page) => {
+    await page.locator('affine-frame-title').last().click();
+    await page.keyboard.down('Alt');
+    await dragBetweenViewCoords(page, [60, 60], [860, 60]);
+    await page.keyboard.up('Alt');
+    await waitNextFrame(page, 300);
+  };
+
+  const contents: [string, number[], (page: Page) => Promise<unknown>][] = [
+    ['note', [1, 1], page => createNote(page, [100, 100])],
+    ['edgeless text', [1, 1], page => createEdgelessText(page, [150, 150])],
+    [
+      'group of notes',
+      [1, 1, 2, 2],
+      async page => {
+        await createNote(page, [100, 100]);
+        await createNote(page, [100, 250]);
+        await pressEscape(page, 3);
+        await selectAllByKeyboard(page);
+        await triggerComponentToolbarAction(page, 'addGroup');
+      },
+    ],
+    [
+      'note in a nested frame',
+      [1, 1, 1, 1],
+      async page => {
+        await createNote(page, [150, 150]);
+        await pressEscape(page, 3);
+        await _createFrame(page, [100, 100], [700, 350]);
+      },
+    ],
+  ];
+
+  for (const [name, childCounts, createContent] of contents) {
+    test(`copy of frame by alt/option dragging should not share its ${name} with the original`, async ({
+      page,
+    }) => {
+      await createContent(page);
+      await pressEscape(page, 3);
+      await _createFrame(page, [50, 50], [750, 450]);
+      await pressEscape(page);
+      const original = await getContainers(page);
+      await captureHistory(page);
+
+      await altDragFrame(page);
+
+      const copied = await getContainers(page);
+      const childIds = copied.flat();
+      expect(new Set(childIds).size).toBe(childIds.length);
+      expect(copied.map(ids => ids.length).sort()).toEqual(childCounts);
+
+      await undoByKeyboard(page);
+      expect(await getContainers(page)).toEqual(original);
+
+      await redoByKeyboard(page);
+      expect(await getContainers(page)).toEqual(copied);
+    });
+  }
 
   test('duplicate element in frame', async ({ page }) => {
     await createFrame(page, [50, 50], [450, 450]);
