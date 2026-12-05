@@ -33,6 +33,7 @@ impl EnableCloud {
         catalog: &mut dyn CatalogPort,
         source: &mut dyn CloudCopySource,
     ) -> ClientResult<EnableCloudSnapshot> {
+        self.ensure_not_failed()?;
         self.require(&[EnableCloudPhase::Local, EnableCloudPhase::Preparing])?;
         if self.phase == EnableCloudPhase::Local {
             self.known_workspaces = catalog
@@ -56,23 +57,26 @@ impl EnableCloud {
         Ok(self.snapshot())
     }
 
-    /// Send the prepared create request. A move that is not prepared yet prepares first,
-    /// without a chance to store the snapshot in between.
+    /// Send the request on the instance that prepared it. Store the snapshot from
+    /// [`Self::prepare_create`] before this call.
     pub async fn create_remote(
         &mut self,
         catalog: &mut dyn CatalogPort,
-        source: &mut dyn CloudCopySource,
+        _source: &mut dyn CloudCopySource,
     ) -> ClientResult<()> {
+        self.ensure_not_failed()?;
         if matches!(
             self.phase,
             EnableCloudPhase::Local | EnableCloudPhase::Preparing
         ) {
-            self.prepare_create(catalog, source).await?;
+            return Err(ClientError::Store(
+                "prepare the create request and store its snapshot first".into(),
+            ));
         }
         self.require(&[EnableCloudPhase::PendingConfirmation])?;
         if !self.create_armed {
             return Err(ClientError::Store(
-                "confirm the earlier create request before a new one".into(),
+                "confirm the result of the earlier create request".into(),
             ));
         }
         let seed = self
@@ -90,7 +94,9 @@ impl EnableCloud {
                 self.phase = EnableCloudPhase::Copying;
                 Ok(())
             }
-            Err(RemoteError::TransientNetwork) => Err(RemoteError::TransientNetwork.into()),
+            Err(err @ (RemoteError::TransientNetwork | RemoteError::Protocol(_))) => {
+                Err(err.into())
+            }
             Err(err @ RemoteError::RateLimited { .. }) => {
                 self.phase = EnableCloudPhase::Preparing;
                 Err(err.into())
@@ -109,7 +115,9 @@ impl EnableCloud {
         &mut self,
         catalog: &mut dyn CatalogPort,
     ) -> ClientResult<Confirmation> {
+        self.ensure_not_failed()?;
         self.require(&[EnableCloudPhase::PendingConfirmation])?;
+        self.create_armed = false;
         let new_writable: BTreeSet<String> = catalog
             .list_workspaces(&self.scope)
             .await?
@@ -119,10 +127,8 @@ impl EnableCloud {
             })
             .map(|workspace| workspace.id)
             .collect();
-        self.create_armed = false;
         if new_writable.is_empty() {
             self.candidates.clear();
-            self.phase = EnableCloudPhase::Preparing;
             return Ok(Confirmation::NotCreated);
         }
         self.candidates = new_writable;
@@ -132,14 +138,14 @@ impl EnableCloud {
     }
 
     /// Check the root of a candidate. A root that holds the seed makes the candidate the
-    /// target. A root with other content proves that another device made it; when no
-    /// candidate is left, a new create is safe. An empty root keeps the candidate: the server
-    /// may still write it.
+    /// target. A foreign root rules out that candidate only. An empty root keeps the
+    /// candidate because the server can still write it.
     pub fn verify_candidate_root(
         &mut self,
         workspace_id: &str,
         root_update_v1: &[u8],
     ) -> ClientResult<RootCheck> {
+        self.ensure_not_failed()?;
         self.require(&[EnableCloudPhase::PendingConfirmation])?;
         if !self.candidates.contains(workspace_id) {
             return Err(ClientError::Store(format!(
@@ -156,9 +162,6 @@ impl EnableCloud {
             RootCheck::Foreign => {
                 self.candidates.remove(workspace_id);
                 self.known_workspaces.insert(workspace_id.to_string());
-                if self.candidates.is_empty() {
-                    self.phase = EnableCloudPhase::Preparing;
-                }
             }
             RootCheck::PendingRoot => {}
         }
@@ -167,6 +170,7 @@ impl EnableCloud {
 
     /// Continue with a workspace that the person picked, without a root check.
     pub fn adopt(&mut self, remote_workspace_id: &str) -> ClientResult<()> {
+        self.ensure_not_failed()?;
         self.require(&[EnableCloudPhase::PendingConfirmation])?;
         if self.known_workspaces.contains(remote_workspace_id) {
             return Err(ClientError::Store(

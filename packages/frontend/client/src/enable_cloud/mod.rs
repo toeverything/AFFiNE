@@ -1,12 +1,12 @@
 //! A resumable move of a local workspace into a new cloud workspace.
 //!
-//! `Local -> Preparing -> Copying -> CatchingUp -> Switching -> Cloud`
+//! `Local -> PendingConfirmation -> Copying -> CatchingUp -> Switching -> Cloud`
 //!
-//! - `Preparing` records the workspaces that the account already has, then creates the cloud
-//!   workspace with the local root as its initial state. When the result of the create request
-//!   is unknown, the move stops in `PendingConfirmation`. Each new writable workspace is a
-//!   candidate until its root proves or disproves that it holds that seed. The move creates
-//!   again only after it disproves every candidate.
+//! - `prepare_create` records the workspaces that the account already has and the initial
+//!   root. The host stores that snapshot before it sends the create request. An unknown result
+//!   keeps the move in `PendingConfirmation`. Each new writable workspace is a
+//!   candidate until its root proves or disproves that it holds that seed. After an unknown
+//!   result, the person can cancel the move and prepare a new request.
 //! - `Copying` pushes the complete state of every document to its cloud address. Pages keep
 //!   their IDs, so block IDs, connectors, and blob keys stay the same.
 //! - `CatchingUp` pushes the documents that changed locally after their copy. The local
@@ -26,7 +26,7 @@ mod snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 
 use affine_store::{
-    AccountScope, DocAddress, LocalSeq, PeerFailureReason, PeerSyncEvent, PushIntent,
+    AccountScope, DocAddress, LocalSeq, PeerFailureReason, PeerOperation, PeerSyncEvent, PushIntent,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,7 @@ pub use plan::{
     CloudCopySource, NoReferences, ReferenceRewriter, SourceBlob, SourceDoc, SourceFuture,
     target_address,
 };
+use root_proof::target_covers_local;
 pub use root_proof::{RootCheck, check_root, seed_root_update};
 pub use snapshot::EnableCloudSnapshot;
 
@@ -57,10 +58,10 @@ pub enum EnableCloudPhase {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Confirmation {
-    /// No new writable workspace exists. A new create is safe.
+    /// The catalog has no new writable workspace yet. The create result is still unknown.
     NotCreated,
     /// New writable workspaces exist. Read the root of each one and pass it to
-    /// [`EnableCloud::verify_candidate_root`]. No create is possible until they are settled.
+    /// [`EnableCloud::verify_candidate_root`].
     UnverifiedCandidates(Vec<String>),
 }
 
@@ -71,6 +72,8 @@ pub struct TargetView {
     pub docs: BTreeSet<DocAddress>,
     /// The current cloud root.
     pub root_update_v1: Vec<u8>,
+    /// Full read-back updates for live documents other than the root, when available.
+    pub doc_updates_v1: BTreeMap<DocAddress, Vec<u8>>,
 }
 
 /// The instruction to replace the local workspace entry with the cloud workspace.
@@ -84,6 +87,7 @@ pub struct SwitchCommit {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MigrationError {
     Push(String),
+    Delete(PeerFailureReason),
     Blob(String),
     Account(RemoteError),
 }
@@ -95,8 +99,7 @@ pub struct EnableCloud {
     name: String,
     /// The initial root that the create request carries. It proves the origin of a candidate.
     seed_root_v1: Option<Vec<u8>>,
-    /// The prepared create request may go out. A restarted process never sends it again
-    /// before a confirmation.
+    /// Only the instance that prepared the request can send it once.
     create_armed: bool,
     known_workspaces: BTreeSet<String>,
     /// New workspaces that a lost create request may have made.
@@ -112,16 +115,15 @@ pub struct EnableCloud {
     unconfirmed: BTreeSet<(String, u64)>,
     /// The source key of each target address that a push used.
     address_keys: BTreeMap<DocAddress, String>,
-    /// Copied documents that the local workspace deleted since, by source key, until the
-    /// target confirms the delete.
-    pending_deletes: BTreeSet<String>,
+    /// Deletes that await a receipt, with the last push sequence each delete replaces.
+    pending_deletes: BTreeMap<String, u64>,
     /// The deletes that went to the current peer.
     sent_deletes: BTreeSet<String>,
     uploaded_blobs: BTreeSet<String>,
     skipped_keys: BTreeSet<String>,
     /// A failure that stops the move until a cancel.
     failure: Option<MigrationError>,
-    /// A failure that the peer retries. A later receipt clears it.
+    /// A failure that permits a retry. A later receipt clears it.
     retrying: Option<MigrationError>,
 }
 
@@ -145,7 +147,7 @@ impl EnableCloud {
             copied: BTreeMap::new(),
             unconfirmed: BTreeSet::new(),
             address_keys: BTreeMap::new(),
-            pending_deletes: BTreeSet::new(),
+            pending_deletes: BTreeMap::new(),
             sent_deletes: BTreeSet::new(),
             uploaded_blobs: BTreeSet::new(),
             skipped_keys: BTreeSet::new(),
@@ -180,7 +182,7 @@ impl EnableCloud {
         self.failure.as_ref()
     }
 
-    /// A failure that the peer retries. It never blocks the switch.
+    /// A failure that permits a retry. It never blocks the switch.
     pub fn retrying(&self) -> Option<&MigrationError> {
         self.retrying.as_ref()
     }
@@ -193,6 +195,16 @@ impl EnableCloud {
                 "workspace upload cannot continue from {:?}",
                 self.phase
             )))
+        }
+    }
+
+    pub(super) fn ensure_not_failed(&self) -> ClientResult<()> {
+        match &self.failure {
+            None => Ok(()),
+            Some(MigrationError::Account(err)) => Err(err.clone().into()),
+            Some(failure) => Err(ClientError::Store(format!(
+                "workspace upload stopped after a failure: {failure:?}"
+            ))),
         }
     }
 
@@ -212,6 +224,7 @@ impl EnableCloud {
         rewriter: &mut dyn ReferenceRewriter,
         now_ms: i64,
     ) -> ClientResult<usize> {
+        self.ensure_not_failed()?;
         self.require(&[
             EnableCloudPhase::Copying,
             EnableCloudPhase::CatchingUp,
@@ -225,6 +238,10 @@ impl EnableCloud {
         self.delete_removed(peer, &live, &remote_id, now_ms)?;
         let mut pushed = 0;
         for (key, version) in versions {
+            // A delete can discard queued pushes for the same address.
+            if self.pending_deletes.contains_key(&key) {
+                continue;
+            }
             if self
                 .copied
                 .get(&key)
@@ -250,6 +267,7 @@ impl EnableCloud {
                 rewriter.rewrite(&key, &doc.update_v1, &self.local_workspace_id, &remote_id)?;
             self.push(peer, &key, address.clone(), doc.update_v1, intent, now_ms)?;
             if let Some(update) = rewrite {
+                self.copied.insert(key.clone(), None);
                 self.push(peer, &key, address, update, PushIntent::Update, now_ms)?;
             }
             self.copied.insert(key, Some(doc.version));
@@ -278,23 +296,21 @@ impl EnableCloud {
             .collect();
         for key in removed {
             self.copied.remove(&key);
-            self.pending_deletes.insert(key);
+            let bound = self.last_seq.get(&key).copied().unwrap_or_default();
+            self.pending_deletes.insert(key, bound);
         }
-        let unsent: Vec<String> = self
-            .pending_deletes
-            .difference(&self.sent_deletes)
-            .cloned()
-            .collect();
-        for key in unsent {
+        for key in self.pending_deletes.keys() {
+            if self.sent_deletes.contains(key) {
+                continue;
+            }
             let Some(address) =
-                target_address(&key, &self.local_workspace_id, &self.scope, remote_id)
+                target_address(key, &self.local_workspace_id, &self.scope, remote_id)
             else {
-                self.pending_deletes.remove(&key);
                 continue;
             };
             peer.delete(address.clone(), now_ms)?;
             self.address_keys.insert(address, key.clone());
-            self.sent_deletes.insert(key);
+            self.sent_deletes.insert(key.clone());
         }
         Ok(())
     }
@@ -336,6 +352,7 @@ impl EnableCloud {
         source: &mut dyn CloudCopySource,
         blobs: &mut dyn BlobPort,
     ) -> ClientResult<usize> {
+        self.ensure_not_failed()?;
         self.require(&[EnableCloudPhase::CatchingUp, EnableCloudPhase::Switching])?;
         let remote_id = self.remote_id()?;
         let mut uploaded = 0;
@@ -380,16 +397,15 @@ impl EnableCloud {
                     if let Some(key) = self.address_keys.get(&receipt.address) {
                         self.unconfirmed.remove(&(key.clone(), receipt.seq.0));
                     }
-                    if self.unconfirmed.is_empty() {
-                        self.retrying = None;
-                    }
                 }
                 PeerSyncEvent::Deleted { addresses } => {
                     for address in addresses {
                         if let Some(key) = self.address_keys.get(address)
-                            && self.pending_deletes.remove(key)
+                            && let Some(bound) = self.pending_deletes.remove(key)
                         {
                             self.sent_deletes.remove(key);
+                            self.unconfirmed
+                                .retain(|(pushed, seq)| pushed != key || *seq > bound);
                         }
                     }
                 }
@@ -400,25 +416,47 @@ impl EnableCloud {
                     self.failure = Some(MigrationError::Account(RemoteError::SessionExpired));
                 }
                 PeerSyncEvent::RequestFailed {
+                    operation,
                     address: Some(address),
                     reason,
-                    ..
-                } if self.address_keys.get(address).is_some_and(|key| {
-                    self.unconfirmed.iter().any(|(pushed, _)| pushed == key)
-                }) =>
-                {
-                    let err = MigrationError::Push(format!("{reason:?}"));
-                    // The peer sends a push again after a network error or a rate limit.
+                } => {
+                    let Some(key) = self.address_keys.get(address) else {
+                        continue;
+                    };
+                    let err = match operation {
+                        PeerOperation::Delete if self.pending_deletes.contains_key(key) => {
+                            MigrationError::Delete(reason.clone())
+                        }
+                        PeerOperation::Push
+                            if self.unconfirmed.iter().any(|(pushed, _)| pushed == key) =>
+                        {
+                            MigrationError::Push(format!("{reason:?}"))
+                        }
+                        _ => continue,
+                    };
                     match reason {
                         PeerFailureReason::TransientNetwork
-                        | PeerFailureReason::RateLimited { .. } => self.retrying = Some(err),
+                        | PeerFailureReason::RateLimited { .. } => {
+                            if self.failure.is_none() {
+                                if *operation == PeerOperation::Delete {
+                                    self.sent_deletes.remove(key);
+                                }
+                                self.retrying = Some(err);
+                            }
+                        }
                         PeerFailureReason::QuotaExceeded
                         | PeerFailureReason::ReadOnly
-                        | PeerFailureReason::Protocol => self.failure = Some(err),
+                        | PeerFailureReason::Protocol => {
+                            self.retrying = None;
+                            self.failure = Some(err);
+                        }
                     }
                 }
                 _ => {}
             }
+        }
+        if self.unconfirmed.is_empty() && self.pending_deletes.is_empty() {
+            self.retrying = None;
         }
     }
 
@@ -431,6 +469,7 @@ impl EnableCloud {
         rewriter: &mut dyn ReferenceRewriter,
         now_ms: i64,
     ) -> ClientResult<()> {
+        self.ensure_not_failed()?;
         self.require(&[EnableCloudPhase::CatchingUp])?;
         source.set_write_fence(true).await?;
         self.phase = EnableCloudPhase::Switching;
@@ -472,12 +511,22 @@ impl EnableCloud {
             {
                 return Ok(None);
             }
-            // The read-back must show every live document.
             if let Some(address) =
                 target_address(&key, &self.local_workspace_id, &self.scope, &remote_id)
-                && !target.docs.contains(&address)
             {
-                return Ok(None);
+                if !target.docs.contains(&address) {
+                    return Ok(None);
+                }
+                if key != self.local_workspace_id
+                    && let Some(update) = target.doc_updates_v1.get(&address)
+                {
+                    let Some(local) = source.read_doc(&key).await? else {
+                        return Ok(None);
+                    };
+                    if !target_covers_local(update, &local.update_v1)? {
+                        return Ok(None);
+                    }
+                }
             }
         }
         // A deleted document must stay deleted in the target.
@@ -494,11 +543,7 @@ impl EnableCloud {
             .await?
             .map(|doc| doc.update_v1)
             .unwrap_or_default();
-        // A local root without items has nothing to show.
-        if matches!(
-            check_root(&local_root, &target.root_update_v1),
-            Ok(RootCheck::Foreign | RootCheck::PendingRoot)
-        ) {
+        if !target_covers_local(&target.root_update_v1, &local_root)? {
             return Ok(None);
         }
         for key in source.blob_keys().await? {
@@ -653,6 +698,7 @@ mod tests {
         TargetView {
             docs: pushed.iter().map(|(address, _)| address.clone()).collect(),
             root_update_v1: source.docs["local-ws"].update_v1.clone(),
+            ..TargetView::default()
         }
     }
 
@@ -676,6 +722,7 @@ mod tests {
         let mut peer = recorder.handle();
         let mut blobs = MemoryBlobs::default();
         let mut migration = EnableCloud::new(alice.clone(), "local-ws", "Notes");
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
 
         block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
         assert_eq!(migration.phase(), &EnableCloudPhase::Copying);
@@ -767,6 +814,7 @@ mod tests {
         };
         let mut source = source();
         let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
         assert_eq!(
             block_on(migration.create_remote(&mut catalog, &mut source)),
             Err(ClientError::Remote(RemoteError::TransientNetwork))
@@ -801,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_of_another_device_is_disproved_before_a_new_create() {
+    fn a_workspace_of_another_device_does_not_match_the_create_seed() {
         // Two devices restored the same backup and move it at the same time.
         let mut catalog = MemoryCatalog {
             create_results: vec![CreateOutcome::CreatedButLost, CreateOutcome::Created].into(),
@@ -835,14 +883,201 @@ mod tests {
             Ok(RootCheck::Matched)
         );
         assert_eq!(device_a.remote_workspace_id(), Some("cloud-1"));
+    }
 
-        // When every candidate is foreign, a new create is safe.
+    #[test]
+    fn a_terminal_create_failure_requires_cancel_before_another_request() {
+        for (error, terminal) in [
+            (RemoteError::QuotaExceeded, true),
+            (
+                RemoteError::RateLimited {
+                    retry_after_ms: Some(100),
+                },
+                false,
+            ),
+        ] {
+            let mut catalog = MemoryCatalog {
+                create_results: vec![CreateOutcome::Fail(error.clone())].into(),
+                ..Default::default()
+            };
+            let mut source = source();
+            let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+            block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+            assert_eq!(
+                block_on(migration.create_remote(&mut catalog, &mut source)),
+                Err(ClientError::Remote(error.clone()))
+            );
+            assert_eq!(migration.phase(), &EnableCloudPhase::Preparing);
+            let failure = MigrationError::Account(error.clone());
+            assert_eq!(migration.failure(), terminal.then_some(&failure));
+            assert_eq!(catalog.creates, 1);
+
+            if terminal {
+                let expected = ClientError::Remote(error);
+                assert_eq!(
+                    block_on(migration.prepare_create(&mut catalog, &mut source)).as_ref(),
+                    Err(&expected)
+                );
+                assert_eq!(
+                    block_on(migration.create_remote(&mut catalog, &mut source)).as_ref(),
+                    Err(&expected)
+                );
+                assert_eq!(
+                    block_on(migration.confirm_pending(&mut catalog)).as_ref(),
+                    Err(&expected)
+                );
+                assert_eq!(
+                    migration.verify_candidate_root("cloud-1", &[]).as_ref(),
+                    Err(&expected)
+                );
+                assert_eq!(migration.adopt("cloud-1").as_ref(), Err(&expected));
+                assert_eq!(catalog.creates, 1);
+                assert_eq!(block_on(migration.cancel(&mut source)), Ok(None));
+            }
+
+            block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+            block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
+            assert_eq!(catalog.creates, 2);
+            let peer = RecordingPeer::default();
+            assert_eq!(
+                block_on(migration.copy(&mut source, &mut peer.handle(), &mut NoReferences, 101)),
+                Ok(4)
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_local_move_cannot_send_a_create_request() {
+        let mut catalog = MemoryCatalog::default();
+        let mut source = source();
+        let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        let saved = migration.snapshot();
+        let mut resumed = EnableCloud::resume(saved, &source).unwrap();
+
+        for flow in [&mut migration, &mut resumed] {
+            assert!(matches!(
+                block_on(flow.create_remote(&mut catalog, &mut source)),
+                Err(ClientError::Store(_))
+            ));
+            assert_eq!(flow.phase(), &EnableCloudPhase::Local);
+        }
+        assert_eq!(catalog.creates, 0);
+        assert!(catalog.workspaces.is_empty());
+    }
+
+    #[test]
+    fn a_restarted_move_confirms_a_lost_create_even_when_the_catalog_lags() {
+        for visibility_lags in [false, true] {
+            let mut catalog = MemoryCatalog {
+                create_results: vec![CreateOutcome::CreatedButLost].into(),
+                ..Default::default()
+            };
+            let mut source = source();
+            let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+            let saved = block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+            assert_eq!(saved.phase, EnableCloudPhase::PendingConfirmation);
+            let saved = serde_json::to_vec(&saved).unwrap();
+            assert_eq!(
+                block_on(migration.create_remote(&mut catalog, &mut source)),
+                Err(ClientError::Remote(RemoteError::TransientNetwork))
+            );
+            drop(migration);
+
+            let mut resumed =
+                EnableCloud::resume(serde_json::from_slice(&saved).unwrap(), &source).unwrap();
+            let hidden = visibility_lags.then(|| catalog.workspaces.pop().unwrap());
+            let expected = if visibility_lags {
+                Confirmation::NotCreated
+            } else {
+                Confirmation::UnverifiedCandidates(vec!["cloud-1".into()])
+            };
+            assert_eq!(
+                block_on(resumed.confirm_pending(&mut catalog)),
+                Ok(expected)
+            );
+            assert_eq!(resumed.phase(), &EnableCloudPhase::PendingConfirmation);
+            assert!(block_on(resumed.create_remote(&mut catalog, &mut source)).is_err());
+            assert!(block_on(resumed.prepare_create(&mut catalog, &mut source)).is_err());
+            assert_eq!(catalog.creates, 1);
+
+            catalog.workspaces.extend(hidden);
+            assert_eq!(
+                block_on(resumed.confirm_pending(&mut catalog)),
+                Ok(Confirmation::UnverifiedCandidates(vec!["cloud-1".into()]))
+            );
+            assert_eq!(
+                resumed.verify_candidate_root("cloud-1", &catalog.roots["cloud-1"]),
+                Ok(RootCheck::Matched)
+            );
+            assert_eq!(resumed.remote_workspace_id(), Some("cloud-1"));
+        }
+    }
+
+    #[test]
+    fn a_legacy_preparing_snapshot_requires_confirmation_or_cancel() {
+        for cancel_first in [false, true] {
+            let mut catalog = MemoryCatalog {
+                create_results: vec![CreateOutcome::CreatedButLost].into(),
+                ..Default::default()
+            };
+            let mut source = source();
+            let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+            block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+            assert_eq!(
+                block_on(migration.create_remote(&mut catalog, &mut source)),
+                Err(ClientError::Remote(RemoteError::TransientNetwork))
+            );
+
+            // The old host stored this phase when the catalog did not list the new workspace.
+            let mut legacy = serde_json::to_value(migration.snapshot()).unwrap();
+            legacy["phase"] = "preparing".into();
+            legacy
+                .as_object_mut()
+                .unwrap()
+                .remove("pendingDeleteBounds");
+            assert!(legacy["seedRootV1"].is_array());
+            assert!(legacy["remoteWorkspaceId"].is_null());
+
+            let legacy_json = serde_json::to_vec(&legacy).unwrap();
+            let snapshot = serde_json::from_slice(&legacy_json).unwrap();
+            let mut resumed = EnableCloud::resume(snapshot, &source).unwrap();
+            assert_eq!(resumed.phase(), &EnableCloudPhase::PendingConfirmation);
+            assert!(block_on(resumed.prepare_create(&mut catalog, &mut source)).is_err());
+            assert!(block_on(resumed.create_remote(&mut catalog, &mut source)).is_err());
+            assert_eq!(catalog.creates, 1);
+
+            if cancel_first {
+                assert_eq!(block_on(resumed.cancel(&mut source)), Ok(None));
+                assert_eq!(resumed.phase(), &EnableCloudPhase::Local);
+                block_on(resumed.prepare_create(&mut catalog, &mut source)).unwrap();
+                block_on(resumed.create_remote(&mut catalog, &mut source)).unwrap();
+                assert_eq!(resumed.remote_workspace_id(), Some("cloud-2"));
+                assert_eq!(catalog.creates, 2);
+            } else {
+                assert_eq!(
+                    block_on(resumed.confirm_pending(&mut catalog)),
+                    Ok(Confirmation::UnverifiedCandidates(vec!["cloud-1".into()]))
+                );
+                assert_eq!(
+                    resumed.verify_candidate_root("cloud-1", &catalog.roots["cloud-1"]),
+                    Ok(RootCheck::Matched)
+                );
+                assert_eq!(resumed.phase(), &EnableCloudPhase::Copying);
+                assert_eq!(resumed.remote_workspace_id(), Some("cloud-1"));
+                assert_eq!(catalog.creates, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn ruling_out_a_foreign_workspace_does_not_allow_a_new_create_until_cancel() {
         let mut catalog = MemoryCatalog {
             create_results: vec![CreateOutcome::Fail(RemoteError::TransientNetwork)].into(),
             ..Default::default()
         };
         let mut source = source();
         let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
         assert!(block_on(migration.create_remote(&mut catalog, &mut source)).is_err());
         catalog.workspaces.push(workspace("other", false));
         block_on(migration.confirm_pending(&mut catalog)).unwrap();
@@ -850,49 +1085,14 @@ mod tests {
             migration.verify_candidate_root("other", &root_of("other", 99)),
             Ok(RootCheck::Foreign)
         );
-        assert_eq!(migration.phase(), &EnableCloudPhase::Preparing);
+        assert_eq!(migration.phase(), &EnableCloudPhase::PendingConfirmation);
+        assert!(block_on(migration.create_remote(&mut catalog, &mut source)).is_err());
+        assert_eq!(catalog.creates, 1);
+
+        assert_eq!(block_on(migration.cancel(&mut source)), Ok(None));
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
         block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
         assert_eq!(migration.remote_workspace_id(), Some("cloud-2"));
-
-        // With no new workspace at all, a new create is safe at once.
-        let mut catalog = MemoryCatalog {
-            create_results: vec![CreateOutcome::Fail(RemoteError::TransientNetwork)].into(),
-            ..Default::default()
-        };
-        let mut migration = EnableCloud::new(scope("bob"), "local-ws", "Notes");
-        assert!(block_on(migration.create_remote(&mut catalog, &mut source)).is_err());
-        assert_eq!(
-            block_on(migration.confirm_pending(&mut catalog)),
-            Ok(Confirmation::NotCreated)
-        );
-        block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
-        assert_eq!(catalog.creates, 2);
-    }
-
-    #[test]
-    fn a_crash_after_the_create_request_confirms_instead_of_creating_again() {
-        let mut catalog = MemoryCatalog::default();
-        let mut source = source();
-        let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
-        let saved = block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
-        assert_eq!(saved.phase, EnableCloudPhase::PendingConfirmation);
-        assert!(saved.seed_root_v1.is_some());
-        // The server created the workspace, and the process ended before the answer.
-        block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
-        drop(migration);
-
-        let mut resumed = EnableCloud::resume(saved, &source).unwrap();
-        assert!(block_on(resumed.create_remote(&mut catalog, &mut source)).is_err());
-        assert_eq!(
-            block_on(resumed.confirm_pending(&mut catalog)),
-            Ok(Confirmation::UnverifiedCandidates(vec!["cloud-1".into()]))
-        );
-        let root = catalog.roots["cloud-1"].clone();
-        assert_eq!(
-            resumed.verify_candidate_root("cloud-1", &root),
-            Ok(RootCheck::Matched)
-        );
-        assert_eq!(catalog.creates, 1);
     }
 
     #[test]
@@ -902,6 +1102,7 @@ mod tests {
         let old_peer = RecordingPeer::default();
         let mut blobs = MemoryBlobs::default();
         let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
         block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
         block_on(migration.copy(&mut source, &mut old_peer.handle(), &mut NoReferences, 1))
             .unwrap();
@@ -958,31 +1159,47 @@ mod tests {
         let mut peer = recorder.handle();
         let mut blobs = MemoryBlobs::default();
         let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
         block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
         block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
         let first = pushes(&recorder);
-        migration.on_peer_events(&committed(&first));
+        let deleted = page("cloud-1", "page-1");
+        migration.on_peer_events(&committed(
+            &first
+                .iter()
+                .filter(|(address, _)| address != &deleted)
+                .cloned()
+                .collect::<Vec<_>>(),
+        ));
+        assert_eq!(migration.unconfirmed_pushes(), 1);
 
         source.docs.remove("page-1");
-        let snapshot = migration.snapshot();
         block_on(migration.begin_switch(&mut source, &mut peer, &mut blobs, &mut NoReferences, 2))
             .unwrap();
-        let deleted = page("cloud-1", "page-1");
         assert_eq!(calls(&recorder), (Vec::new(), vec![deleted.clone()]));
         assert_eq!(migration.pending_deletes(), 1);
         let mut view = target(&first, &source);
         assert_eq!(block_on(migration.try_commit(&mut source, &view)), Ok(None));
 
         // A restart before the receipt sends the delete again to the new peer.
-        let mut resumed = EnableCloud::resume(snapshot, &source).unwrap();
-        let new_peer = RecordingPeer::default();
-        block_on(resumed.copy(&mut source, &mut new_peer.handle(), &mut NoReferences, 3)).unwrap();
-        assert_eq!(calls(&new_peer).1, vec![deleted.clone()]);
+        for old_snapshot in [false, true] {
+            let mut saved = serde_json::to_value(migration.snapshot()).unwrap();
+            if old_snapshot {
+                saved.as_object_mut().unwrap().remove("pendingDeleteBounds");
+            }
+            let mut resumed =
+                EnableCloud::resume(serde_json::from_value(saved).unwrap(), &source).unwrap();
+            let new_peer = RecordingPeer::default();
+            block_on(resumed.copy(&mut source, &mut new_peer.handle(), &mut NoReferences, 3))
+                .unwrap();
+            assert_eq!(calls(&new_peer), (Vec::new(), vec![deleted.clone()]));
+        }
 
         migration.on_peer_events(&[PeerSyncEvent::Deleted {
             addresses: vec![deleted.clone()],
         }]);
         assert_eq!(migration.pending_deletes(), 0);
+        assert_eq!(migration.unconfirmed_pushes(), 0);
         // A read-back that still shows the deleted page holds the switch.
         assert_eq!(block_on(migration.try_commit(&mut source, &view)), Ok(None));
         view.docs.remove(&deleted);
@@ -994,6 +1211,302 @@ mod tests {
     }
 
     #[test]
+    fn a_transient_delete_failure_sends_the_delete_again() {
+        for reason in [
+            PeerFailureReason::TransientNetwork,
+            PeerFailureReason::RateLimited {
+                retry_after_ms: Some(100),
+            },
+        ] {
+            let mut source = source();
+            let mut catalog = MemoryCatalog::default();
+            let recorder = RecordingPeer::default();
+            let mut peer = recorder.handle();
+            let mut blobs = MemoryBlobs::default();
+            let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+            block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+            block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
+            block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
+            let first = pushes(&recorder);
+            let deleted = page("cloud-1", "page-1");
+            migration.on_peer_events(&committed(&first));
+            source.docs.remove("page-1");
+
+            block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 2)).unwrap();
+            assert_eq!(calls(&recorder), (Vec::new(), vec![deleted.clone()]));
+            migration.on_peer_events(&[PeerSyncEvent::RequestFailed {
+                operation: PeerOperation::Delete,
+                address: Some(deleted.clone()),
+                reason: reason.clone(),
+            }]);
+            assert_eq!(migration.retrying(), Some(&MigrationError::Delete(reason)));
+            assert_eq!(migration.failure(), None);
+            assert!(!migration.sent_deletes.contains("page-1"));
+
+            assert_eq!(
+                block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 102)),
+                Ok(0)
+            );
+            assert_eq!(calls(&recorder), (Vec::new(), vec![deleted.clone()]));
+            block_on(migration.begin_switch(
+                &mut source,
+                &mut peer,
+                &mut blobs,
+                &mut NoReferences,
+                103,
+            ))
+            .unwrap();
+            assert_eq!(calls(&recorder), (Vec::new(), Vec::new()));
+
+            let mut view = target(&first, &source);
+            view.docs.remove(&deleted);
+            assert_eq!(block_on(migration.try_commit(&mut source, &view)), Ok(None));
+            migration.on_peer_events(&[PeerSyncEvent::Deleted {
+                addresses: vec![deleted],
+            }]);
+            assert_eq!(migration.retrying(), None);
+            assert!(
+                block_on(migration.try_commit(&mut source, &view))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_delete_and_permission_failures_stop_all_writes_until_cancel() {
+        let deleted = page("cloud-1", "page-1");
+        let delete_failures = [
+            PeerFailureReason::QuotaExceeded,
+            PeerFailureReason::ReadOnly,
+            PeerFailureReason::Protocol,
+        ]
+        .into_iter()
+        .map(|reason| {
+            (
+                PeerSyncEvent::RequestFailed {
+                    operation: PeerOperation::Delete,
+                    address: Some(deleted.clone()),
+                    reason: reason.clone(),
+                },
+                MigrationError::Delete(reason),
+            )
+        });
+        let permission_failure = (
+            PeerSyncEvent::PermissionRevoked {
+                address: Some(deleted.clone()),
+            },
+            MigrationError::Account(RemoteError::PermissionRevoked),
+        );
+        for (event, failure) in delete_failures.chain([permission_failure]) {
+            let mut source = source();
+            let mut catalog = MemoryCatalog::default();
+            let recorder = RecordingPeer::default();
+            let mut peer = recorder.handle();
+            let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+            block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+            block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
+            block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
+            let first = pushes(&recorder);
+            migration.on_peer_events(&committed(&first));
+            source.docs.remove("page-1");
+            block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 2)).unwrap();
+            assert_eq!(calls(&recorder), (Vec::new(), vec![deleted.clone()]));
+
+            migration.on_peer_events(&[event]);
+            assert_eq!(migration.failure(), Some(&failure));
+            assert_eq!(migration.retrying(), None);
+            assert!(migration.sent_deletes.contains("page-1"));
+
+            let saved = serde_json::to_vec(&migration.snapshot()).unwrap();
+            let snapshot = serde_json::from_slice(&saved).unwrap();
+            let resumed = EnableCloud::resume(snapshot, &source).unwrap();
+            source.write("page-2", b"new page");
+            let expected = match &failure {
+                MigrationError::Account(err) => ClientError::Remote(err.clone()),
+                failure => ClientError::Store(format!(
+                    "workspace upload stopped after a failure: {failure:?}"
+                )),
+            };
+            for (mut migration, recorder) in
+                [(migration, recorder), (resumed, RecordingPeer::default())]
+            {
+                assert_eq!(migration.failure(), Some(&failure));
+                let mut peer = recorder.handle();
+                let mut blobs = MemoryBlobs::default();
+                assert_eq!(
+                    block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 3)).as_ref(),
+                    Err(&expected)
+                );
+                assert_eq!(
+                    block_on(migration.upload_blobs(&mut source, &mut blobs)).as_ref(),
+                    Err(&expected)
+                );
+                assert_eq!(
+                    block_on(migration.begin_switch(
+                        &mut source,
+                        &mut peer,
+                        &mut blobs,
+                        &mut NoReferences,
+                        4,
+                    ))
+                    .as_ref(),
+                    Err(&expected)
+                );
+                assert_eq!(calls(&recorder), (Vec::new(), Vec::new()));
+                assert!(blobs.stored.is_empty());
+                assert!(!source.fenced);
+                assert_eq!(migration.phase(), &EnableCloudPhase::CatchingUp);
+
+                let local_docs = source.docs.clone();
+                assert_eq!(
+                    block_on(migration.cancel(&mut source)),
+                    Ok(Some("cloud-1".into()))
+                );
+                assert_eq!(migration.phase(), &EnableCloudPhase::Local);
+                assert_eq!(migration.failure(), None);
+                assert_eq!(migration.pending_deletes(), 0);
+                assert!(!source.fenced);
+                assert_eq!(source.docs, local_docs);
+            }
+        }
+    }
+
+    #[test]
+    fn a_delete_receipt_settles_only_earlier_pushes_for_that_page() {
+        let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        let deleted = page("cloud-1", "page-1");
+        migration
+            .address_keys
+            .insert(deleted.clone(), "page-1".into());
+        migration.pending_deletes.insert("page-1".into(), 2);
+        migration.sent_deletes.insert("page-1".into());
+        migration.unconfirmed = [
+            ("page-1".into(), 1),
+            ("page-1".into(), 2),
+            ("page-1".into(), 3),
+            ("page-2".into(), 1),
+        ]
+        .into();
+
+        migration.on_peer_events(&[PeerSyncEvent::Deleted {
+            addresses: vec![deleted],
+        }]);
+        assert_eq!(
+            migration.unconfirmed,
+            [("page-1".into(), 3), ("page-2".into(), 1)].into()
+        );
+    }
+
+    #[test]
+    fn the_switch_waits_for_pure_deletions_in_the_root_and_live_page() {
+        use y_octo::{Any, DocOptions};
+
+        for kind in ["map", "text", "array"] {
+            for key in ["local-ws", "page-1"] {
+                let mut source = source();
+                let mut catalog = MemoryCatalog::default();
+                let recorder = RecordingPeer::default();
+                let mut peer = recorder.handle();
+                let mut blobs = MemoryBlobs::default();
+                let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+
+                let mut local = DocOptions::from_identity(55, "local".into()).build();
+                if key == "local-ws" {
+                    local
+                        .apply_update_from_binary_v1(&source.docs[key].update_v1)
+                        .unwrap();
+                }
+                match kind {
+                    "map" => local
+                        .get_or_create_map("meta")
+                        .unwrap()
+                        .insert("name".into(), Any::String("Before".into()))
+                        .unwrap(),
+                    "text" => local
+                        .get_or_create_text("plain")
+                        .unwrap()
+                        .insert(0, "Before")
+                        .unwrap(),
+                    "array" => local
+                        .get_or_create_array("items")
+                        .unwrap()
+                        .insert(0, Any::String("Before".into()))
+                        .unwrap(),
+                    _ => unreachable!(),
+                }
+                let before = local.encode_update_v1().unwrap();
+                source.docs.remove(key);
+                source.write(key, &before);
+                block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+                block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
+                block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
+                let first = pushes(&recorder);
+                migration.on_peer_events(&committed(&first));
+
+                let clocks = local.get_state_vector();
+                match kind {
+                    "map" => local.get_or_create_map("meta").unwrap().remove("name"),
+                    "text" => local
+                        .get_or_create_text("plain")
+                        .unwrap()
+                        .remove(0, 6)
+                        .unwrap(),
+                    "array" => local
+                        .get_or_create_array("items")
+                        .unwrap()
+                        .remove(0, 1)
+                        .unwrap(),
+                    _ => unreachable!(),
+                }
+                assert_eq!(local.get_state_vector(), clocks, "{kind} in {key}");
+                let after = local.encode_update_v1().unwrap();
+                let doc = source.docs.get_mut(key).unwrap();
+                doc.update_v1 = after.clone();
+                doc.version += 1;
+                block_on(migration.begin_switch(
+                    &mut source,
+                    &mut peer,
+                    &mut blobs,
+                    &mut NoReferences,
+                    2,
+                ))
+                .unwrap();
+                migration.on_peer_events(&committed(&pushes(&recorder)));
+
+                let addr = page("cloud-1", "page-1");
+                let mut view = target(&first, &source);
+                view.root_update_v1 = catalog.roots["cloud-1"].clone();
+                if key == "page-1" {
+                    view.doc_updates_v1.insert(addr.clone(), before);
+                }
+                assert_eq!(
+                    block_on(migration.try_commit(&mut source, &view)),
+                    Ok(None),
+                    "{kind} in {key}"
+                );
+
+                if key == "local-ws" {
+                    let mut remote = DocOptions::from_identity(88, "target".into()).build();
+                    remote
+                        .apply_update_from_binary_v1(&view.root_update_v1)
+                        .unwrap();
+                    remote.apply_update_from_binary_v1(&after).unwrap();
+                    view.root_update_v1 = remote.encode_update_v1().unwrap();
+                } else {
+                    view.doc_updates_v1.insert(addr, after);
+                }
+                assert!(
+                    block_on(migration.try_commit(&mut source, &view))
+                        .unwrap()
+                        .is_some(),
+                    "{kind} in {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_retried_push_never_blocks_the_switch_once_its_receipt_arrives() {
         let mut source = source();
         let mut catalog = MemoryCatalog::default();
@@ -1001,6 +1514,7 @@ mod tests {
         let mut peer = recorder.handle();
         let mut blobs = MemoryBlobs::default();
         let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
         block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
         block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
         block_on(migration.begin_switch(&mut source, &mut peer, &mut blobs, &mut NoReferences, 2))
@@ -1040,6 +1554,7 @@ mod tests {
         let mut peer = recorder.handle();
         let mut blobs = MemoryBlobs::default();
         let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
         block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
         block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
 

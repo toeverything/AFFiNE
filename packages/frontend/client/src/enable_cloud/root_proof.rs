@@ -99,6 +99,31 @@ pub fn check_root(seed_v1: &[u8], root_update_v1: &[u8]) -> ClientResult<RootChe
     })
 }
 
+/// Check the clocks and deletions that the target read-back covers.
+pub(super) fn target_covers_local(target_v1: &[u8], local_v1: &[u8]) -> ClientResult<bool> {
+    let local = WorkspaceRootDoc::from_update_v1("local", 1, local_v1)?;
+    let Ok(mut target) = WorkspaceRootDoc::from_update_v1("target", 2, target_v1) else {
+        return Ok(false);
+    };
+    let target_sv_v1 = target.encode_state_vector_v1()?;
+    let target_sv = state_vector(&target_sv_v1)?;
+    let local_sv = state_vector(&local.encode_state_vector_v1()?)?;
+    if !local_sv
+        .iter()
+        .all(|(client, clock)| target_sv.get(client).is_some_and(|have| have >= clock))
+    {
+        return Ok(false);
+    }
+    if local_v1.is_empty() || local_v1 == [0, 0] {
+        return Ok(true);
+    }
+    // A diff at the target's own clocks includes its canonical delete set. Merging
+    // the local update must add no new clocks or deletions.
+    let before = target.encode_diff_v1(&target_sv_v1)?;
+    target.apply_remote_update(local_v1)?;
+    Ok(before == target.encode_diff_v1(&target_sv_v1)?)
+}
+
 /// Read a Yjs V1 state vector: a count, then a client ID and its next clock for each client.
 fn state_vector(bytes: &[u8]) -> ClientResult<BTreeMap<u64, u64>> {
     let invalid = || ClientError::Store("invalid state vector".into());

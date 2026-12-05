@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use affine_store::{AccountScope, CanonicalOrigin};
 use serde::{Deserialize, Serialize};
 
-use super::{CloudCopySource, EnableCloud, EnableCloudPhase, target_address};
+use super::{CloudCopySource, EnableCloud, EnableCloudPhase, MigrationError, target_address};
 use crate::{ClientError, ClientResult};
 
 /// Everything a restarted process needs to continue the same move with the same cloud
-/// workspace. Failures are left out: the restarted peer reports them again.
+/// workspace. A terminal failure still blocks the move after a restart. Transient failures
+/// can go again with the new peer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnableCloudSnapshot {
@@ -29,8 +30,18 @@ pub struct EnableCloudSnapshot {
     pub unconfirmed: BTreeSet<(String, u64)>,
     /// Source keys of copied documents whose delete the target has not confirmed.
     pub pending_deletes: BTreeSet<String>,
+    /// The last push sequence that each pending delete replaces.
+    #[serde(default)]
+    pub pending_delete_bounds: BTreeMap<String, u64>,
     pub uploaded_blobs: BTreeSet<String>,
     pub skipped_keys: BTreeSet<String>,
+    /// A failure that stops the move until a cancel.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "snapshot_failure"
+    )]
+    pub failure: Option<MigrationError>,
 }
 
 impl EnableCloud {
@@ -48,9 +59,11 @@ impl EnableCloud {
             last_seq: self.last_seq.clone(),
             copied: self.copied.clone(),
             unconfirmed: self.unconfirmed.clone(),
-            pending_deletes: self.pending_deletes.clone(),
+            pending_deletes: self.pending_deletes.keys().cloned().collect(),
+            pending_delete_bounds: self.pending_deletes.clone(),
             uploaded_blobs: self.uploaded_blobs.clone(),
             skipped_keys: self.skipped_keys.clone(),
+            failure: self.failure.clone(),
         }
     }
 
@@ -74,19 +87,40 @@ impl EnableCloud {
         };
         let phase = match snapshot.phase {
             EnableCloudPhase::Switching => EnableCloudPhase::CatchingUp,
+            // An older host could store this phase after a create with an unknown result.
+            EnableCloudPhase::Preparing
+                if snapshot.seed_root_v1.is_some() && snapshot.remote_workspace_id.is_none() =>
+            {
+                EnableCloudPhase::PendingConfirmation
+            }
             phase => phase,
         };
         // A copy without a receipt may not have arrived: the next copy sends it again, and a
         // local delete still reaches the target.
+        let pending_deletes: BTreeMap<String, u64> = snapshot
+            .pending_deletes
+            .into_iter()
+            .map(|key| {
+                let bound = snapshot
+                    .pending_delete_bounds
+                    .get(&key)
+                    .or_else(|| snapshot.last_seq.get(&key))
+                    .copied()
+                    .unwrap_or_default();
+                (key, bound)
+            })
+            .collect();
         let mut copied = snapshot.copied;
-        for (key, _) in &snapshot.unconfirmed {
-            copied.insert(key.clone(), None);
+        for (key, seq) in &snapshot.unconfirmed {
+            if pending_deletes.get(key).is_none_or(|bound| seq > bound) {
+                copied.insert(key.clone(), None);
+            }
         }
         let address_keys = match &snapshot.remote_workspace_id {
             Some(remote) => snapshot
                 .last_seq
                 .keys()
-                .chain(&snapshot.pending_deletes)
+                .chain(pending_deletes.keys())
                 .filter_map(|key| {
                     target_address(key, &snapshot.local_workspace_id, &scope, remote)
                         .map(|address| (address, key.clone()))
@@ -108,12 +142,133 @@ impl EnableCloud {
             copied,
             unconfirmed: BTreeSet::new(),
             address_keys,
-            pending_deletes: snapshot.pending_deletes,
+            pending_deletes,
             sent_deletes: BTreeSet::new(),
             uploaded_blobs: snapshot.uploaded_blobs,
             skipped_keys: snapshot.skipped_keys,
-            failure: None,
+            failure: snapshot.failure,
             retrying: None,
         })
+    }
+}
+
+mod snapshot_failure {
+    use affine_store::PeerFailureReason;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::{enable_cloud::MigrationError, remote::RemoteError};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "MigrationError", rename_all = "camelCase")]
+    enum Failure {
+        Push(String),
+        Delete(#[serde(with = "PeerReason")] PeerFailureReason),
+        Blob(String),
+        Account(#[serde(with = "AccountError")] RemoteError),
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "PeerFailureReason", rename_all = "camelCase")]
+    enum PeerReason {
+        TransientNetwork,
+        RateLimited { retry_after_ms: Option<u64> },
+        QuotaExceeded,
+        ReadOnly,
+        Protocol,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "RemoteError", rename_all = "camelCase")]
+    enum AccountError {
+        TransientNetwork,
+        RateLimited { retry_after_ms: Option<u64> },
+        SessionExpired,
+        PermissionRevoked,
+        ReadOnly,
+        QuotaExceeded,
+        AccountDeleted,
+        UnsupportedServerVersion,
+        Protocol(String),
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        failure: &Option<MigrationError>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(transparent)]
+        struct BorrowedFailure<'a>(#[serde(with = "Failure")] &'a MigrationError);
+
+        failure.as_ref().map(BorrowedFailure).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<MigrationError>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(transparent)]
+        struct OwnedFailure(#[serde(with = "Failure")] MigrationError);
+
+        Option::<OwnedFailure>::deserialize(deserializer)
+            .map(|value| value.map(|failure| failure.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_store::PeerFailureReason;
+
+    use super::*;
+    use crate::{remote::RemoteError, test_ports::scope};
+
+    #[test]
+    fn a_snapshot_preserves_each_failure_and_loads_without_one() {
+        let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        let accounts = [
+            RemoteError::TransientNetwork,
+            RemoteError::RateLimited {
+                retry_after_ms: None,
+            },
+            RemoteError::RateLimited {
+                retry_after_ms: Some(50),
+            },
+            RemoteError::SessionExpired,
+            RemoteError::PermissionRevoked,
+            RemoteError::ReadOnly,
+            RemoteError::QuotaExceeded,
+            RemoteError::AccountDeleted,
+            RemoteError::UnsupportedServerVersion,
+            RemoteError::Protocol("invalid response".into()),
+        ];
+        let deletes = [
+            PeerFailureReason::TransientNetwork,
+            PeerFailureReason::RateLimited {
+                retry_after_ms: None,
+            },
+            PeerFailureReason::RateLimited {
+                retry_after_ms: Some(50),
+            },
+            PeerFailureReason::QuotaExceeded,
+            PeerFailureReason::ReadOnly,
+            PeerFailureReason::Protocol,
+        ];
+        let failures = accounts
+            .into_iter()
+            .map(MigrationError::Account)
+            .chain(deletes.into_iter().map(MigrationError::Delete))
+            .chain([
+                MigrationError::Push("push error".into()),
+                MigrationError::Blob("blob key".into()),
+            ]);
+        for failure in std::iter::once(None).chain(failures.map(Some)) {
+            migration.failure = failure;
+            let expected = migration.snapshot();
+            let json = serde_json::to_value(&expected).unwrap();
+            assert_eq!(json.get("failure").is_some(), expected.failure.is_some());
+            assert_eq!(
+                serde_json::from_value::<EnableCloudSnapshot>(json).unwrap(),
+                expected
+            );
+        }
     }
 }
