@@ -1,9 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import {
-  getConnectorEndpointPoint,
-  resolveConnectorDragPoint,
-} from '../connector-snap';
+import { resolveConnectorDragPoint } from '../connector-snap';
 
 describe('resolveConnectorDragPoint', () => {
   test('leaves the point untouched and reports not snapped without shift', () => {
@@ -140,70 +137,5 @@ describe('resolveConnectorDragPoint diagonal tie break', () => {
     });
 
     expect(point).toEqual([5, 5]);
-  });
-});
-
-describe('getConnectorEndpointPoint', () => {
-  test('uses the free endpoint position when it is not bound', () => {
-    const connector = {
-      source: { position: [12, 34] as [number, number] },
-      target: { position: [56, 78] as [number, number] },
-      absolutePath: [
-        [99, 99],
-        [88, 88],
-      ] as [number, number][],
-    };
-
-    expect(getConnectorEndpointPoint(connector, 'source', [0, 0])).toEqual([
-      12, 34,
-    ]);
-    expect(getConnectorEndpointPoint(connector, 'target', [0, 0])).toEqual([
-      56, 78,
-    ]);
-  });
-
-  test('uses the first / last absolute path point when the endpoint is bound', () => {
-    // for a bound endpoint, `position` is relative to the element
-    const connector = {
-      source: { id: 'a', position: [1, 0.5] as [number, number] },
-      target: { id: 'b', position: [0, 0.5] as [number, number] },
-      absolutePath: [
-        [200, 150],
-        [250, 150],
-        [300, 180],
-      ] as [number, number][],
-    };
-
-    expect(getConnectorEndpointPoint(connector, 'source', [0, 0])).toEqual([
-      200, 150,
-    ]);
-    expect(getConnectorEndpointPoint(connector, 'target', [0, 0])).toEqual([
-      300, 180,
-    ]);
-  });
-
-  test('falls back to the given point, never [0, 0], when the path is empty', () => {
-    const connector = {
-      source: { id: 'a' },
-      target: { id: 'b' },
-      absolutePath: [] as [number, number][],
-    };
-
-    expect(getConnectorEndpointPoint(connector, 'source', [5, 6])).toEqual([
-      5, 6,
-    ]);
-    expect(getConnectorEndpointPoint(connector, 'target', [7, 8])).toEqual([
-      7, 8,
-    ]);
-  });
-
-  test('returns undefined when the path is empty and no fallback is given', () => {
-    const connector = {
-      source: { id: 'a' },
-      target: { id: 'b' },
-      absolutePath: [] as [number, number][],
-    };
-
-    expect(getConnectorEndpointPoint(connector, 'target')).toBeUndefined();
   });
 });

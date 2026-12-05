@@ -22,11 +22,9 @@ import {
   type ConnectionOverlay,
   ConnectorEndpointLocations,
   ConnectorEndpointLocationsOnTriangle,
+  getConnectorSnapOrigin,
 } from './connector-manager';
-import {
-  getConnectorEndpointPoint,
-  resolveConnectorDragPoint,
-} from './connector-snap';
+import { resolveConnectorDragPoint } from './connector-snap';
 
 enum ConnectorToolMode {
   // Dragging connect
@@ -140,7 +138,12 @@ export class ConnectorTool extends BaseTool<ConnectorToolOptions> {
   }
 
   override dragMove(e: PointerEventState) {
-    this.findTargetByPoint([e.x, e.y], e.keys.shift);
+    // quick connect follows the pointer without a drag of its own and keeps
+    // binding to the shape under it, so shift only snaps when dragging
+    this.findTargetByPoint(
+      [e.x, e.y],
+      e.keys.shift && this._mode === ConnectorToolMode.Dragging
+    );
   }
 
   override dragStart() {
@@ -157,13 +160,17 @@ export class ConnectorTool extends BaseTool<ConnectorToolOptions> {
     point = this.gfx.viewport.toModelCoord(point[0], point[1]);
 
     // Holding shift snaps the angle and keeps the target free, so no element
-    // is highlighted or bound.
+    // is highlighted or bound. The angle is measured from where the source
+    // will be once the target is free, which for a source bound to an element
+    // without a fixed anchor depends on the snapped point itself.
     const snap = resolveConnectorDragPoint({
-      origin: getConnectorEndpointPoint(
-        _connector,
-        'source',
-        this._startPoint ?? point
-      ),
+      origin: shift
+        ? (getConnectorSnapOrigin(_connector, 'source', id =>
+            this.gfx.getElementById(id)
+          ) ??
+          this._startPoint ??
+          point)
+        : undefined,
       point,
       shift,
     });
