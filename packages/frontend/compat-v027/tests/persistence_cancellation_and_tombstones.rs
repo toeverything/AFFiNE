@@ -1135,7 +1135,7 @@ async fn online_delete_acked_before_flush_leaves_no_orphan_pending_remote_delete
         .on_ws_text(
             &mut host,
             ws_url,
-            &format!(r#"43{del_ack_id}[{{"data":{{}}}}]"#),
+            &format!(r#"43{del_ack_id}[{{"data":{{"success":true}}}}]"#),
             1_550,
         )
         .unwrap();

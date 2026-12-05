@@ -21,27 +21,52 @@ use crate::{
     },
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyncProtocol {
+    V1,
+    V2,
+}
+
 pub struct LegacyDocumentPeer {
     scope: AccountScope,
     space: SpaceKind,
     engine: SpaceSyncEngine,
     signed_out: bool,
+    protocol: SyncProtocol,
+    connection_epoch: u64,
+    connection_active: bool,
 }
 
 impl LegacyDocumentPeer {
     pub fn new(scope: AccountScope, space: SpaceKind, converter: IdConverter) -> Self {
+        Self::with_protocol(scope, space, converter, SyncProtocol::V1)
+    }
+
+    pub fn with_protocol(
+        scope: AccountScope,
+        space: SpaceKind,
+        converter: IdConverter,
+        protocol: SyncProtocol,
+    ) -> Self {
         let (space_type, id) = match &space {
             SpaceKind::Workspace(id) => (SpaceType::Workspace, id),
             SpaceKind::Userspace(id) => (SpaceType::Userspace, id),
         };
         let mut config = SpaceSyncConfig::workspace(id, false);
         config.space_type = space_type;
+        config.protocol_version = match protocol {
+            SyncProtocol::V1 => 1,
+            SyncProtocol::V2 => 2,
+        };
         config.account_id = Some(scope.user_id.clone());
         Self {
             scope,
             space,
             engine: SpaceSyncEngine::new(config, converter),
             signed_out: false,
+            protocol,
+            connection_epoch: 0,
+            connection_active: false,
         }
     }
 
@@ -69,6 +94,40 @@ impl LegacyDocumentPeer {
 
     pub fn engine(&self) -> &SpaceSyncEngine {
         &self.engine
+    }
+
+    /// Read the connection epoch after the host gets an open action.
+    pub fn connection_epoch(&self) -> u64 {
+        self.connection_epoch
+    }
+
+    /// The host passes transport callbacks with the epoch from their open action.
+    pub fn on_connection_input(
+        &mut self,
+        epoch: u64,
+        input: PeerInput<'_>,
+        now_ms: i64,
+    ) -> RemoteResult<()> {
+        if self.connection_active && self.connection_epoch == epoch {
+            self.on_input(input, now_ms)?;
+        }
+        Ok(())
+    }
+
+    pub fn apply_lifecycle(
+        &mut self,
+        address: &DocAddress,
+        action: DocLifecycleAction,
+        now_ms: i64,
+    ) -> RemoteResult<()> {
+        let id = self.local_id(address)?;
+        if !matches!(address.route, DocRoute::Workspace { .. }) {
+            return Err(RemoteError::PermissionRevoked);
+        }
+        self.engine
+            .apply_doc_lifecycle(&id, action, now_ms)
+            .map(|_| ())
+            .map_err(convert_error)
     }
 
     fn local_id(&self, address: &DocAddress) -> RemoteResult<String> {
@@ -162,13 +221,24 @@ impl LegacyDocumentPeer {
                 lifecycle: DocLifecycleAction::Delete,
                 deleted_doc_ids,
                 ..
-            } => PeerSyncEvent::Deleted {
-                addresses: std::iter::once(doc_id)
-                    .chain(deleted_doc_ids.into_iter().flatten())
+            } => {
+                let converter = self.engine.id_converter();
+                let mut seen = std::collections::BTreeSet::new();
+                let addresses = std::iter::once(doc_id)
+                    .chain(
+                        deleted_doc_ids
+                            .into_iter()
+                            .flatten()
+                            .map(|id| converter.local_storage_key(&id)),
+                    )
+                    .filter(|id| seen.insert(id.clone()))
                     .filter_map(|id| self.address(id))
-                    .collect(),
+                    .collect();
+                PeerSyncEvent::Deleted { addresses }
+            }
+            SpaceSyncEvent::DocLifecycleApplied { .. } => PeerSyncEvent::Invalidated {
+                inventory_changed: true,
             },
-            SpaceSyncEvent::DocLifecycleApplied { .. } => return None,
             SpaceSyncEvent::RemoteDocUpdates {
                 doc_id,
                 updates,
@@ -293,6 +363,10 @@ impl DocumentPeer for LegacyDocumentPeer {
 
     fn delete(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
         let id = self.local_id(&address)?;
+        if self.protocol == SyncProtocol::V2 && matches!(address.route, DocRoute::Workspace { .. })
+        {
+            return self.apply_lifecycle(&address, DocLifecycleAction::Delete, now_ms);
+        }
         self.engine
             .delete_doc(&id, now_ms)
             .map(|_| ())
@@ -344,6 +418,7 @@ impl DocumentPeer for LegacyDocumentPeer {
             PeerInput::Connect(auth) | PeerInput::CredentialsChanged(auth) => {
                 if matches!(auth, ConnectionAuth::SignedOut) {
                     self.signed_out = true;
+                    self.connection_active = false;
                     self.engine.set_auth_mode(SocketAuthMode::Unauthenticated);
                     self.engine.drain_outbound();
                     self.engine.disconnect(now_ms);
@@ -390,7 +465,9 @@ impl DocumentPeer for LegacyDocumentPeer {
                 .engine
                 .on_ws_binary(bytes.to_vec(), now_ms)
                 .map_err(convert_error)?,
+            PeerInput::TransportLost(_) if !self.connection_active => {}
             PeerInput::TransportLost(reason) => {
+                self.connection_active = false;
                 // Frames from the old connection must not escape after a reconnect.
                 self.engine.drain_outbound();
                 self.engine.on_ws_error(reason, now_ms);
@@ -414,9 +491,11 @@ impl DocumentPeer for LegacyDocumentPeer {
 }
 
 impl LegacyDocumentPeer {
-    fn transport_action(&self, output: EngineIoOutput) -> Option<PeerTransportAction> {
+    fn transport_action(&mut self, output: EngineIoOutput) -> Option<PeerTransportAction> {
         Some(match output {
             EngineIoOutput::OpenWebsocket { .. } => {
+                self.connection_epoch = self.connection_epoch.checked_add(1)?;
+                self.connection_active = true;
                 let mut headers = vec![(
                     HEADER_AFFINE_VERSION.to_owned(),
                     DEFAULT_CLIENT_VERSION.to_owned(),
@@ -428,7 +507,10 @@ impl LegacyDocumentPeer {
             }
             EngineIoOutput::SendWsText(text) => PeerTransportAction::SendText(text),
             EngineIoOutput::SendWsBinary(bytes) => PeerTransportAction::SendBinary(bytes),
-            EngineIoOutput::CloseTransport => PeerTransportAction::Close,
+            EngineIoOutput::CloseTransport => {
+                self.connection_active = false;
+                PeerTransportAction::Close
+            }
             _ => return None,
         })
     }

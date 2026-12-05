@@ -5,10 +5,9 @@ use super::awareness::{BROADCAST_AWARENESS, COLLECT_AWARENESS};
 use super::{
     BroadcastDocInvalidationMessage, BroadcastDocUpdatesMessage, DeferredAfterJoin, EngineIoOutput,
     InFlightRequest, JoinSpaceBatchEntry, JoinSpaceBatchMessage, LoadDocMessage,
-    OfflinePendingUpdate, PendingAck, PushDocIntent, PushDocUpdateMessage,
-    SPACE_BROADCAST_DOC_INVALIDATION, SPACE_BROADCAST_DOC_UPDATES, SPACE_DELETE_DOC,
-    SPACE_DOC_LIFECYCLE, SPACE_JOIN_BATCH, SPACE_LOAD_DOC, SPACE_LOAD_DOC_TIMESTAMPS,
-    SPACE_PUSH_DOC_UPDATE, SocketIoEvent, SpaceSyncEngine, SpaceSyncEvent, SpaceSyncOutbound,
+    OfflinePendingUpdate, PendingAck, SPACE_BROADCAST_DOC_INVALIDATION,
+    SPACE_BROADCAST_DOC_UPDATES, SPACE_DOC_LIFECYCLE, SPACE_JOIN_BATCH, SPACE_LOAD_DOC,
+    SPACE_LOAD_DOC_TIMESTAMPS, SocketIoEvent, SpaceSyncEngine, SpaceSyncEvent, SpaceSyncOutbound,
     SpaceSyncState, SpaceType,
 };
 use crate::error::StoreResult;
@@ -36,6 +35,12 @@ impl SpaceSyncEngine {
         let (ack_id, pkt) = self
             .socket_io
             .encode_event_with_ack(SPACE_JOIN_BATCH, serde_json::to_value(join)?)?;
+        self.engine_io.send_message(&pkt)?;
+        for id in &wire_doc_ids {
+            if let Some(retry) = self.subscription_retries.get_mut(id) {
+                retry.at_ms = None;
+            }
+        }
         self.in_flight.insert(
             ack_id,
             PendingAck {
@@ -46,7 +51,6 @@ impl SpaceSyncEngine {
                 },
             },
         );
-        self.engine_io.send_message(&pkt)?;
         self.flush_engine_io_outputs(now_ms);
         Ok(ack_id)
     }
@@ -59,6 +63,11 @@ impl SpaceSyncEngine {
         now_ms: i64,
     ) -> StoreResult<u64> {
         let wire_doc_id = self.id_converter.legacy_storage_key(&doc_id);
+        if self.delete_for_wire_mut(&wire_doc_id).is_some() {
+            return Err(crate::error::StoreError::InvalidProtocol(
+                "Document deletion is pending".into(),
+            ));
+        }
         if !self.joined_doc_ids.contains(&wire_doc_id) {
             return self.send_join_docs_batch(
                 vec![wire_doc_id],
@@ -94,65 +103,6 @@ impl SpaceSyncEngine {
         self.engine_io.send_message(&packet)?;
         self.flush_engine_io_outputs(now_ms);
         Ok(ack_id)
-    }
-
-    pub(super) fn dispatch_push_doc_update(
-        &mut self,
-        entry: OfflinePendingUpdate,
-        retried_not_in_space: bool,
-        now_ms: i64,
-    ) -> StoreResult<()> {
-        if self
-            .next_offline_retry_at_ms
-            .is_some_and(|retry_at| now_ms < retry_at)
-        {
-            self.offline_queue.push_back(entry);
-            return Ok(());
-        }
-        let wire_doc_id = self.id_converter.legacy_storage_key(&entry.doc_id);
-        let needs_join = (retried_not_in_space
-            || (self.config.protocol_version != 1 && entry.intent == PushDocIntent::Update))
-            && !self.joined_doc_ids.contains(&wire_doc_id);
-        if needs_join {
-            self.send_join_docs_batch(
-                vec![wire_doc_id],
-                Some(DeferredAfterJoin::PushDocUpdate {
-                    entry,
-                    retried_not_in_space,
-                }),
-                now_ms,
-            )?;
-            return Ok(());
-        }
-        let intent = if self.config.protocol_version == 1 {
-            PushDocIntent::Create
-        } else {
-            entry.intent
-        };
-        let msg = PushDocUpdateMessage {
-            space_type: self.config.space_type,
-            space_id: self.config.space_id.clone(),
-            doc_id: wire_doc_id.clone(),
-            update: BASE64.encode(&entry.update),
-            intent,
-        };
-        let (ack_id, pkt) = self
-            .socket_io
-            .encode_event_with_ack(SPACE_PUSH_DOC_UPDATE, serde_json::to_value(msg)?)?;
-        self.in_flight.insert(
-            ack_id,
-            PendingAck {
-                sent_at_ms: now_ms,
-                request: InFlightRequest::PushDocUpdate {
-                    entry,
-                    wire_doc_id,
-                    retried_not_in_space,
-                },
-            },
-        );
-        self.engine_io.send_message(&pkt)?;
-        self.flush_engine_io_outputs(now_ms);
-        Ok(())
     }
 
     pub(super) fn flush_engine_io_outputs(&mut self, now_ms: i64) {
@@ -323,7 +273,11 @@ impl SpaceSyncEngine {
             InFlightRequest::InitialJoin { .. } => {
                 self.handle_disconnect("join ACK timeout", now_ms);
             }
-            InFlightRequest::JoinDocs { deferred, .. } => {
+            InFlightRequest::JoinDocs {
+                wire_doc_ids,
+                deferred,
+            } => {
+                self.schedule_subscription_retry(&wire_doc_ids, now_ms, None);
                 let doc_id = deferred_doc_id(deferred.as_ref());
                 if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
                     self.shelve_push_for_retry(entry, None, now_ms);
@@ -347,17 +301,14 @@ impl SpaceSyncEngine {
                 "ACK_TIMEOUT".into(),
                 "space:load-doc-timestamps ACK timed out".into(),
             ),
-            InFlightRequest::DeleteDoc { doc_id } => self.emit_request_failed(
-                SPACE_DELETE_DOC,
-                Some(doc_id),
-                "ACK_TIMEOUT".into(),
-                "space:delete-doc ACK timed out".into(),
-            ),
+            InFlightRequest::DeleteDoc { doc_id, protocol } => {
+                self.fail_delete_timeout(protocol.op(), doc_id);
+            }
             InFlightRequest::DocLifecycle { doc_id, .. } => self.emit_request_failed(
                 SPACE_DOC_LIFECYCLE,
                 Some(doc_id),
                 "ACK_TIMEOUT".into(),
-                "space:doc-lifecycle ACK timed out".into(),
+                "Document lifecycle ACK timed out".into(),
             ),
         }
         Ok(())
@@ -417,59 +368,6 @@ impl SpaceSyncEngine {
         });
     }
 
-    pub(super) fn shelve_push_for_retry(
-        &mut self,
-        entry: OfflinePendingUpdate,
-        retry_after_ms: Option<u64>,
-        now_ms: i64,
-    ) {
-        self.offline_queue.push_front(entry);
-        if self.state == SpaceSyncState::Ready {
-            let delay = self
-                .config
-                .reconnect
-                .backoff_ms(self.offline_retry_attempts);
-            self.offline_retry_attempts = self.offline_retry_attempts.saturating_add(1);
-            let server_delay =
-                i64::try_from(retry_after_ms.unwrap_or_default()).unwrap_or(i64::MAX);
-            let retry_at = now_ms.saturating_add(delay.max(server_delay));
-            let retry_at = self
-                .next_offline_retry_at_ms
-                .map_or(retry_at, |scheduled| scheduled.max(retry_at));
-            self.next_offline_retry_at_ms = Some(retry_at);
-            self.outbound
-                .push_back(SpaceSyncOutbound::ScheduleTimerAtMs(retry_at));
-        }
-    }
-
-    /// Requeue all unacknowledged `PushDocUpdate` requests (and optional currently-failing entry)
-    /// back to the front of `offline_queue` in their original ACK-ID order.
-    pub(super) fn requeue_in_flight_pushes(
-        &mut self,
-        extra_failed: Option<(u64, OfflinePendingUpdate)>,
-    ) {
-        let mut requeue: Vec<(u64, OfflinePendingUpdate)> = Vec::new();
-        if let Some(extra) = extra_failed {
-            requeue.push(extra);
-        }
-        for (ack_id, pending) in std::mem::take(&mut self.in_flight) {
-            match pending.request {
-                InFlightRequest::PushDocUpdate { entry, .. }
-                | InFlightRequest::JoinDocs {
-                    deferred: Some(DeferredAfterJoin::PushDocUpdate { entry, .. }),
-                    ..
-                } => {
-                    requeue.push((ack_id, entry));
-                }
-                _ => {}
-            }
-        }
-        requeue.sort_by_key(|(ack_id, _)| *ack_id);
-        for (_, entry) in requeue.into_iter().rev() {
-            self.offline_queue.push_front(entry);
-        }
-    }
-
     /// Pause syncing on auth/permission error while preserving all unacknowledged and queued writes
     /// in `offline_queue` (isolated by `account_id`) so re-authentication never loses local data.
     pub(super) fn handle_auth_or_permission_pause(
@@ -520,37 +418,6 @@ impl SpaceSyncEngine {
                 message,
             });
         }
-    }
-
-    /// Replay only queued writes belonging to the active `account_id`, keeping other accounts'
-    /// writes isolated and frozen in `offline_queue`.
-    pub(super) fn replay_offline_queue(&mut self, now_ms: i64) {
-        if self
-            .next_offline_retry_at_ms
-            .is_some_and(|retry_at| now_ms < retry_at)
-        {
-            return;
-        }
-        self.next_offline_retry_at_ms = None;
-        let active_account = self.config.account_id.clone();
-        let existing = std::mem::take(&mut self.offline_queue);
-        let mut frozen_or_remaining = std::collections::VecDeque::new();
-        let mut stopped = false;
-
-        for entry in existing {
-            if stopped || entry.account_id != active_account {
-                frozen_or_remaining.push_back(entry);
-                continue;
-            }
-            if self
-                .dispatch_push_doc_update(entry.clone(), false, now_ms)
-                .is_err()
-            {
-                frozen_or_remaining.push_back(entry);
-                stopped = true;
-            }
-        }
-        self.offline_queue = frozen_or_remaining;
     }
 
     pub(super) fn clear_stale_ws_outbound(&mut self) {

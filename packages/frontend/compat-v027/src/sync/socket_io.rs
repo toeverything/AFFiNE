@@ -332,16 +332,16 @@ impl SocketIoClient {
 
     /// Feed an inbound binary attachment for an in-progress `BINARY_EVENT`.
     pub fn on_binary_attachment(&mut self, bytes: Vec<u8>) -> StoreResult<Option<SocketIoEvent>> {
-        let Some(pending) = self.pending_binary.as_mut() else {
+        let Some(mut completed) = self.pending_binary.take() else {
             return Err(StoreError::InvalidProtocol(
                 "unexpected binary attachment without pending BINARY_EVENT".into(),
             ));
         };
-        pending.attachments.push(Some(bytes));
-        if pending.attachments.len() < pending.expected {
+        completed.attachments.push(Some(bytes));
+        if completed.attachments.len() < completed.expected {
+            self.pending_binary = Some(completed);
             return Ok(None);
         }
-        let mut completed = self.pending_binary.take().expect("pending exists");
         replace_binary_placeholders(&mut completed.payload, &mut completed.attachments)?;
         if !completed.attachments.iter().all(Option::is_none) {
             return Err(StoreError::InvalidProtocol(
