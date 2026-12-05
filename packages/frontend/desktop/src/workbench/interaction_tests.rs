@@ -10,6 +10,7 @@ use ui::{
 use ui_tokens::ThemeMode;
 
 use super::DesktopShellView;
+use super::interaction::is_primary_cmd;
 use crate::{DesktopAppState, DesktopModal, register_desktop_fonts, sidebar::SidebarState};
 
 struct Workbench {
@@ -957,6 +958,670 @@ mod web_parity {
                 DocViewMode::Page
             };
             assert_eq!(mode(), expected, "{keystroke}");
+        }
+    }
+
+    #[test]
+    fn app_tab_shortcuts_copy_link_toast_and_web_chrome_gating() {
+        let app = Workbench::new(1280, 800);
+        let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+        let primary = |mac_k: &'static str, win_k: &'static str| if is_mac { mac_k } else { win_k };
+        let non_primary =
+            |mac_k: &'static str, win_k: &'static str| if is_mac { win_k } else { mac_k };
+
+        // Pure platform CommandOrControl assertions for both macOS and non-macOS branches.
+        let mac_cmd = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        let linux_ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let both_mods = Modifiers {
+            platform: true,
+            control: true,
+            ..Default::default()
+        };
+        assert!(super::is_primary_cmd(mac_cmd, true));
+        assert!(!super::is_primary_cmd(linux_ctrl, true));
+        assert!(!super::is_primary_cmd(both_mods, true));
+        assert!(super::is_primary_cmd(linux_ctrl, false));
+        assert!(!super::is_primary_cmd(mac_cmd, false));
+        assert!(!super::is_primary_cmd(both_mods, false));
+        let key_evt = |spec: &'static str| ui::KeyDownEvent {
+            keystroke: Keystroke::parse(spec).expect("key"),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert_eq!(
+            DesktopShellView::app_tab_shortcut_action(&key_evt("ctrl-w"), true, false),
+            None
+        );
+        assert_eq!(
+            DesktopShellView::app_tab_shortcut_action(&key_evt("ctrl-t"), true, false),
+            None
+        );
+        assert_eq!(
+            DesktopShellView::app_tab_shortcut_action(&key_evt("cmd-t"), true, false),
+            Some(1)
+        );
+        assert_eq!(
+            DesktopShellView::app_tab_shortcut_action(&key_evt("cmd-w"), true, false),
+            Some(2)
+        );
+        assert_eq!(
+            DesktopShellView::app_tab_shortcut_action(&key_evt("cmd-alt-]"), true, false),
+            Some(5)
+        );
+        assert_eq!(
+            DesktopShellView::app_tab_shortcut_action(&key_evt("cmd-alt-]"), false, false),
+            None
+        );
+        assert_eq!(
+            DesktopShellView::app_tab_shortcut_action(&key_evt("ctrl-w"), false, false),
+            Some(2)
+        );
+        assert_eq!(
+            DesktopShellView::app_tab_shortcut_action(&key_evt("cmd-w"), false, false),
+            None
+        );
+
+        // Primary+Shift+C copies doc link and shows toast.
+        app.shell(|view, window, cx| {
+            view.state.open_doc_in_active_pane("doc-sync");
+            window.focus(&view.focus_handle, cx);
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.key(primary("cmd-shift-c", "ctrl-shift-c"));
+        app.shell(|view, window, cx| {
+            let clip = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .expect("clipboard link");
+            assert!(clip.contains("/doc-sync"), "unexpected link: {clip}");
+            let toast = &window.frame_snapshot().elements["desktop.workbench.toast"];
+            assert_eq!(toast.text.as_deref(), Some("Copied link to clipboard"));
+            assert!(view.state.split.panes[0].tabs.len() >= 1);
+        });
+
+        // In editor body focus, non-primary Ctrl+T/W (macOS) or Cmd+T/W (non-Mac) must NOT open/close tabs.
+        app.focus_paragraph(false);
+        let initial_tabs = app.shell(|view, _, _| view.state.split.panes[0].tabs.len());
+        app.key(non_primary("cmd-t", "ctrl-t"));
+        app.key(non_primary("cmd-w", "ctrl-w"));
+        app.shell(|view, _, _| assert_eq!(view.state.split.panes[0].tabs.len(), initial_tabs));
+
+        // Primary+T opens new AllDocs tab; Ctrl+Tab / (macOS Cmd+Alt+[/]) cycle; Primary+1..9 select; Alt/Shift+1 do NOT switch tabs.
+        app.key(primary("cmd-t", "ctrl-t"));
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.split.panes[0].tabs.len(), initial_tabs + 1);
+            assert_eq!(
+                view.state.split.active().active_route(),
+                &crate::DesktopRoute::AllDocs
+            );
+        });
+        app.key(primary("cmd-1", "ctrl-1"));
+        let first_route = app.shell(|view, _, _| view.state.split.panes[0].tabs[0].route.clone());
+        app.shell(|view, _, _| assert_eq!(view.state.split.active().active_route(), &first_route));
+        app.key("ctrl-tab");
+        app.shell(|view, _, _| assert_ne!(view.state.split.active().active_route(), &first_route));
+        app.key("ctrl-shift-tab");
+        app.shell(|view, _, _| assert_eq!(view.state.split.active().active_route(), &first_route));
+        if is_mac {
+            app.key("cmd-alt-]");
+            app.shell(|view, _, _| {
+                assert_ne!(view.state.split.active().active_route(), &first_route)
+            });
+            app.key("cmd-alt-[");
+            app.shell(|view, _, _| {
+                assert_eq!(view.state.split.active().active_route(), &first_route)
+            });
+        } else {
+            app.key("cmd-alt-]");
+            app.shell(|view, _, _| {
+                assert_eq!(view.state.split.active().active_route(), &first_route)
+            });
+        }
+
+        // Primary+9 jumps to last tab; Primary+Alt+1 and Primary+Shift+1 must NOT jump back to tab 1.
+        app.key(primary("cmd-9", "ctrl-9"));
+        let last_route = app.shell(|view, _, _| view.state.split.active().active_route().clone());
+        assert_eq!(last_route, crate::DesktopRoute::AllDocs);
+        app.key(primary("cmd-alt-1", "ctrl-alt-1"));
+        app.shell(|view, _, _| assert_eq!(view.state.split.active().active_route(), &last_route));
+        app.key(primary("cmd-shift-1", "ctrl-shift-1"));
+        app.shell(|view, _, _| assert_eq!(view.state.split.active().active_route(), &last_route));
+
+        // Primary+W priority: PeekView -> split pane -> unpinned tab -> reopen with Primary+Shift+T.
+        app.shell(|view, _, cx| {
+            view.state.open_peek_view("doc-arch");
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.key(primary("cmd-w", "ctrl-w"));
+        app.shell(|view, _, _| assert!(!view.state.peek_view.is_open()));
+
+        app.shell(|view, _, cx| {
+            view.state.open_doc_in_split("doc-sync");
+            cx.notify();
+        });
+        app.window.request_frame();
+        assert!(app.shell(|view, _, _| view.state.split.is_split()));
+        app.key(primary("cmd-w", "ctrl-w"));
+        app.shell(|view, _, _| {
+            assert!(!view.state.split.is_split());
+            assert_eq!(view.state.split.panes[0].tabs.len(), initial_tabs + 1);
+        });
+
+        app.shell(|view, _, cx| {
+            view.state.open_doc_in_active_pane("doc-sync");
+            cx.notify();
+        });
+        app.window.request_frame();
+        let before_close = app.shell(|view, _, _| view.state.split.panes[0].tabs.len());
+        app.key(primary("cmd-w", "ctrl-w"));
+        app.shell(|view, _, _| assert_eq!(view.state.split.panes[0].tabs.len(), before_close - 1));
+        app.key(primary("cmd-shift-t", "ctrl-shift-t"));
+        app.shell(|view, _, _| assert_eq!(view.state.split.panes[0].tabs.len(), before_close));
+
+        // Under web_chrome = true, Primary+T and Primary+W do NOT run native tab shortcuts.
+        app.shell(|view, _, cx| {
+            view.state.web_chrome = true;
+            cx.notify();
+        });
+        app.window.request_frame();
+        let tabs_web = app.shell(|view, _, _| view.state.split.panes[0].tabs.len());
+        app.key(primary("cmd-t", "ctrl-t"));
+        app.key(primary("cmd-w", "ctrl-w"));
+        app.shell(|view, _, _| assert_eq!(view.state.split.panes[0].tabs.len(), tabs_web));
+        // Primary+Shift+C still copies link under web_chrome.
+        app.key(primary("cmd-shift-c", "ctrl-shift-c"));
+        app.shell(|_, window, _| {
+            assert_eq!(
+                window.frame_snapshot().elements["desktop.workbench.toast"]
+                    .text
+                    .as_deref(),
+                Some("Copied link to clipboard")
+            );
+        });
+    }
+
+    #[test]
+    fn app_tab_shortcut_opens_new_tab_from_all_five_focus_contexts() {
+        use ui::PlatformWindow;
+
+        for context_name in ["shell", "editor", "title_edit", "quick_search", "settings"] {
+            let mut app = Workbench::new(1280, 800);
+            let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+            let new_tab = if is_mac { "cmd-t" } else { "ctrl-t" };
+
+            app.shell(|view, window, cx| {
+                view.state.open_doc_in_active_pane("doc-sync");
+                window.focus(&view.focus_handle, cx);
+                cx.notify();
+            });
+            app.window.request_frame();
+            assert_eq!(
+                app.shell(|view, _, _| view.state.split.panes[0].tabs.len()),
+                1,
+                "{context_name}: expected 1 initial tab"
+            );
+
+            match context_name {
+                "shell" => {}
+                "editor" => app.focus_paragraph(false),
+                "title_edit" => {
+                    app.click("desktop.topbar.title");
+                    app.shell(|view, _, _| assert!(view.title_edit.is_some()));
+                    app.key(if is_mac { "cmd-a" } else { "ctrl-a" });
+                    let mut input = app.window.take_input_handler().expect("title input");
+                    input.replace_text_in_range(None, "Edited Title");
+                    app.window.set_input_handler(input);
+                    app.window.request_frame();
+                }
+                "quick_search" => {
+                    app.shell(|view, window, cx| view.open_search(window, cx));
+                    app.window.request_frame();
+                    assert!(app.shell(|view, _, _| view.state.quick_search.open));
+                }
+                "settings" => {
+                    app.shell(|view, window, cx| view.open_settings(window, cx));
+                    app.window.request_frame();
+                    assert!(app.shell(|view, _, _| view.state.modal.is_some()));
+                }
+                _ => unreachable!(),
+            }
+
+            app.key(new_tab);
+            app.shell(|view, _, _| {
+                assert_eq!(
+                    view.state.split.panes[0].tabs.len(),
+                    2,
+                    "{context_name}: shortcut should open 2nd tab"
+                );
+                assert_eq!(
+                    view.state.split.active().active_route(),
+                    &crate::DesktopRoute::AllDocs,
+                    "{context_name}: new tab should route to AllDocs"
+                );
+                assert!(
+                    !view.state.quick_search.open,
+                    "{context_name}: quick_search closed"
+                );
+                assert!(view.state.modal.is_none(), "{context_name}: modal closed");
+                assert!(
+                    view.title_edit.is_none(),
+                    "{context_name}: title_edit closed"
+                );
+                if context_name == "title_edit" {
+                    assert_eq!(
+                        view.state
+                            .store
+                            .get_doc("doc-sync")
+                            .expect("doc-sync")
+                            .meta
+                            .title,
+                        "Edited Title"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn no_op_app_tab_shortcuts_preserve_title_draft_and_quick_search() {
+        use ui::PlatformWindow;
+
+        // 1. TitleEdit with 1 tab & empty closed history: no-op shortcuts preserve draft until Escape.
+        let mut app = Workbench::new(1280, 800);
+        let is_mac = app.shell(|_, _, cx| cx.platform_info().is_mac());
+        let primary = |mac_k: &'static str, win_k: &'static str| if is_mac { mac_k } else { win_k };
+        let original_title = app.shell(|view, window, cx| {
+            view.state.open_doc_in_active_pane("doc-sync");
+            window.focus(&view.focus_handle, cx);
+            cx.notify();
+            view.state
+                .store
+                .get_doc("doc-sync")
+                .expect("doc-sync")
+                .meta
+                .title
+                .clone()
+        });
+        app.window.request_frame();
+        assert_eq!(
+            app.shell(|view, _, _| view.state.split.panes[0].tabs.len()),
+            1
+        );
+
+        let pin_single_tab = |app: &Workbench| {
+            app.shell(|view, _, cx| {
+                let id = view.state.split.panes[0].tabs[0].id;
+                view.state.split.set_app_tab_pinned(id, true);
+                cx.notify();
+            });
+            app.window.request_frame();
+        };
+        let enter_title_draft = |app: &mut Workbench, draft: &str| {
+            app.click("desktop.topbar.title");
+            app.shell(|view, _, _| assert!(view.title_edit.is_some()));
+            app.key(primary("cmd-a", "ctrl-a"));
+            let mut input = app.window.take_input_handler().expect("title input");
+            input.replace_text_in_range(None, draft);
+            app.window.set_input_handler(input);
+            app.window.request_frame();
+        };
+
+        enter_title_draft(&mut app, "Unconfirmed draft");
+        for noop in [
+            primary("cmd-8", "ctrl-8"),
+            primary("cmd-shift-t", "ctrl-shift-t"),
+            primary("cmd-1", "ctrl-1"),
+            primary("cmd-9", "ctrl-9"),
+        ] {
+            app.key(noop);
+            app.shell(|view, _, _| {
+                assert_eq!(view.state.split.panes[0].tabs.len(), 1, "{noop}");
+                assert!(
+                    view.title_edit.is_some(),
+                    "{noop} must keep title_edit open"
+                );
+                assert_eq!(
+                    view.state
+                        .store
+                        .get_doc("doc-sync")
+                        .expect("doc-sync")
+                        .meta
+                        .title,
+                    original_title,
+                    "{noop} must not commit draft"
+                );
+            });
+        }
+        pin_single_tab(&app);
+        app.key(primary("cmd-w", "ctrl-w"));
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.split.panes[0].tabs.len(), 1);
+            assert!(view.title_edit.is_some());
+            assert_eq!(
+                view.state
+                    .store
+                    .get_doc("doc-sync")
+                    .expect("doc-sync")
+                    .meta
+                    .title,
+                original_title
+            );
+        });
+        app.key("escape");
+        app.shell(|view, _, _| {
+            assert!(view.title_edit.is_none());
+            assert_eq!(
+                view.state
+                    .store
+                    .get_doc("doc-sync")
+                    .expect("doc-sync")
+                    .meta
+                    .title,
+                original_title
+            );
+        });
+
+        // Pressing actionable Primary+T commits the draft and opens tab 2.
+        enter_title_draft(&mut app, "Confirmed draft");
+        app.key(primary("cmd-t", "ctrl-t"));
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.split.panes[0].tabs.len(), 2);
+            assert!(view.title_edit.is_none());
+            assert_eq!(
+                view.state
+                    .store
+                    .get_doc("doc-sync")
+                    .expect("doc-sync")
+                    .meta
+                    .title,
+                "Confirmed draft"
+            );
+        });
+
+        // 2. QuickSearch with 1 tab & empty closed history: no-op shortcuts preserve open modal and query.
+        let mut qs_app = Workbench::new(1280, 800);
+        let qs_mac = qs_app.shell(|_, _, cx| cx.platform_info().is_mac());
+        let qs_primary =
+            |mac_k: &'static str, win_k: &'static str| if qs_mac { mac_k } else { win_k };
+        qs_app.shell(|view, window, cx| {
+            view.state.open_doc_in_active_pane("doc-sync");
+            view.open_search(window, cx);
+        });
+        qs_app.window.request_frame();
+        let mut qs_input = qs_app.window.take_input_handler().expect("search input");
+        qs_input.replace_text_in_range(None, "Unconfirmed draft");
+        qs_app.window.set_input_handler(qs_input);
+        qs_app.window.request_frame();
+
+        for noop in [
+            qs_primary("cmd-8", "ctrl-8"),
+            qs_primary("cmd-shift-t", "ctrl-shift-t"),
+            qs_primary("cmd-1", "ctrl-1"),
+            qs_primary("cmd-9", "ctrl-9"),
+        ] {
+            qs_app.key(noop);
+            qs_app.shell(|view, _, _| {
+                assert_eq!(view.state.split.panes[0].tabs.len(), 1, "{noop}");
+                assert!(
+                    view.state.quick_search.open,
+                    "{noop} must keep QuickSearch open"
+                );
+                assert_eq!(view.state.quick_search.query, "Unconfirmed draft", "{noop}");
+            });
+        }
+        pin_single_tab(&qs_app);
+        qs_app.key(qs_primary("cmd-w", "ctrl-w"));
+        qs_app.shell(|view, _, _| {
+            assert_eq!(view.state.split.panes[0].tabs.len(), 1);
+            assert!(view.state.quick_search.open);
+            assert_eq!(view.state.quick_search.query, "Unconfirmed draft");
+        });
+        qs_app.key("escape");
+        qs_app.shell(|view, _, _| assert!(!view.state.quick_search.open));
+
+        // Pressing actionable Primary+T dismisses QuickSearch and opens tab 2.
+        qs_app.shell(|view, window, cx| view.open_search(window, cx));
+        qs_app.window.request_frame();
+        qs_app.key(qs_primary("cmd-t", "ctrl-t"));
+        qs_app.shell(|view, _, _| {
+            assert!(!view.state.quick_search.open);
+            assert_eq!(view.state.split.panes[0].tabs.len(), 2);
+            assert_eq!(
+                view.state.split.active().active_route(),
+                &crate::DesktopRoute::AllDocs
+            );
+        });
+    }
+
+    #[test]
+    fn trash_links_untitled_fallback_links_icons_and_single_line_word_delete() {
+        use ui::PlatformWindow;
+
+        let mut app = Workbench::new(1280, 800);
+        // and Links preserves Journal/Edgeless/Page icons.
+        let untitled_id = app.shell(|view, _, cx| {
+            let store = &mut view.state.store;
+            let trashed = store.create_doc("   ", DocMode::Page, None, 1_764_320_000_000);
+            let linked_empty = store.create_doc("", DocMode::Edgeless, None, 1_764_320_000_000);
+            let linked_journal = store.create_doc(
+                "Daily Note",
+                DocMode::Edgeless,
+                Some("2026-12-05".into()),
+                1_764_320_000_000,
+            );
+            let host = store.create_doc("Host Doc", DocMode::Page, None, 1_764_320_000_000);
+            store.trash_doc(&trashed, 1_764_320_000_000);
+            if let Some(entry) = store.docs.get_mut(&host) {
+                entry.meta.outgoing_refs = vec![linked_empty.clone(), linked_journal.clone()];
+            }
+            view.state.open_doc_in_active_pane(&host);
+            view.state.inspector_tab = Some(crate::DocInspectorTab::Info);
+            cx.notify();
+            (trashed, linked_empty, linked_journal)
+        });
+        app.window.request_frame();
+        app.shell(|_, window, _| {
+            let snap = window.frame_snapshot();
+            assert_eq!(
+                snap.elements[&format!("desktop.inspector.outgoing.{}", untitled_id.1)]
+                    .text
+                    .as_deref(),
+                Some("Untitled")
+            );
+            assert_eq!(
+                snap.elements[&format!("desktop.inspector.outgoing.{}", untitled_id.2)]
+                    .text
+                    .as_deref(),
+                Some("Daily Note")
+            );
+        });
+        app.shell(|view, _, cx| {
+            let scope = view.state.current_scope();
+            view.state
+                .split
+                .active_mut()
+                .navigate(scope, crate::DesktopRoute::Trash, None);
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.shell(|_, window, _| {
+            let row =
+                &window.frame_snapshot().elements[&format!("desktop.trash.open.{}", untitled_id.0)];
+            assert_eq!(row.text.as_deref(), Some("Untitled"));
+        });
+
+        // Title edit single-line word deletion: Alt+Backspace and Ctrl+Backspace (when !platform) delete word;
+        // Cmd+Backspace deletes to line start.
+        app.shell(|view, _, cx| {
+            view.state.open_doc_in_active_pane("doc-sync");
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.click("desktop.topbar.title");
+        app.shell(|view, _, _| assert!(view.title_edit.is_some()));
+        let set_title = |app: &mut Workbench, text: &str| {
+            app.key("cmd-a");
+            let mut input = app.window.take_input_handler().expect("title input");
+            input.replace_text_in_range(None, text);
+            app.window.set_input_handler(input);
+            app.window.request_frame();
+        };
+        set_title(&mut app, "alpha beta");
+        app.key("alt-backspace");
+        app.shell(|view, _, cx| {
+            assert_eq!(view.title_edit.as_ref().expect("edit").text(cx), "alpha ");
+        });
+        set_title(&mut app, "alpha beta");
+        app.key("ctrl-backspace");
+        app.shell(|view, _, cx| {
+            assert_eq!(view.title_edit.as_ref().expect("edit").text(cx), "alpha ");
+        });
+        set_title(&mut app, "alpha beta");
+        app.key("cmd-backspace");
+        app.shell(|view, _, cx| {
+            assert_eq!(view.title_edit.as_ref().expect("edit").text(cx), "");
+        });
+    }
+
+    #[test]
+    fn r38d_capture_evidence() {
+        let Some(dir) = std::env::var_os("AFFINE_38D_EVIDENCE_DIR") else {
+            return;
+        };
+        let phase = std::env::var("AFFINE_38D_PHASE").unwrap_or_else(|_| "after".into());
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("evidence dir");
+
+        for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            // 1. QuickSearch in tag-filter mode with mouse hover onto another row.
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let handle = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| {
+                            DesktopShellView::new(
+                                DesktopAppState::seed_showcase(theme, "2026-12-02"),
+                                cx,
+                            )
+                        })
+                    },
+                )
+                .expect("desktop window")
+            });
+            let window = platform.windows().into_iter().next().expect("window");
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, window, cx| {
+                        view.open_search(window, cx);
+                        view.enter_tag_filter_mode(window, cx);
+                    })
+                    .expect("view");
+            });
+            window.request_frame();
+            let row2 = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .iter()
+                            .filter(|(id, _)| id.starts_with("desktop.qs.tag."))
+                            .nth(1)
+                            .map(|(_, el)| {
+                                point(
+                                    px(el.bounds.x + el.bounds.width * 0.5),
+                                    px(el.bounds.y + el.bounds.height * 0.5),
+                                )
+                            })
+                    })
+                    .expect("view")
+            });
+            if let Some(pos) = row2 {
+                window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: pos,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }));
+                window.request_frame();
+            }
+            let qs_img = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.render_to_image().expect("render"))
+                    .expect("view")
+            });
+            qs_img
+                .save(dir.join(format!("{phase}-qs-{tag}.png")))
+                .expect("save qs");
+
+            // 2. Settings -> Shortcuts modal.
+            let platform2 = HeadlessPlatform::new(1280, 800, 1.0);
+            let app2 = Application::with_platform(platform2.clone()).run_embedded(|_| {});
+            let handle2 = app2.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| {
+                            DesktopShellView::new(
+                                DesktopAppState::seed_showcase(theme, "2026-12-02"),
+                                cx,
+                            )
+                        })
+                    },
+                )
+                .expect("desktop window")
+            });
+            let window2 = platform2.windows().into_iter().next().expect("window");
+            app2.update(|cx| {
+                handle2
+                    .update(cx, |view, window, cx| {
+                        view.open_settings(window, cx);
+                    })
+                    .expect("view");
+            });
+            window2.request_frame();
+            let nav_center = app2.update(|cx| {
+                handle2
+                    .update(cx, |_, window, _| {
+                        let b =
+                            window.frame_snapshot().elements["desktop.settings.shortcuts"].bounds;
+                        point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+                    })
+                    .expect("view")
+            });
+            window2.simulate_click(nav_center);
+            window2.request_frame();
+            let settings_img = app2.update(|cx| {
+                handle2
+                    .update(cx, |_, window, _| window.render_to_image().expect("render"))
+                    .expect("view")
+            });
+            settings_img
+                .save(dir.join(format!("{phase}-shortcuts-{tag}.png")))
+                .expect("save settings");
         }
     }
 }

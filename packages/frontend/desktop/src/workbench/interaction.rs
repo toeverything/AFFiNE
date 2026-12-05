@@ -1,17 +1,29 @@
 use ui::{
-    ClickEvent, Context, CursorStyle, DispatchPhase, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    ClickEvent, ClipboardItem, Context, CursorStyle, DispatchPhase, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, StatefulInteractiveElement, Styled, ViewElement, Window, canvas,
+    div, px,
 };
 
 use crate::{
-    DesktopFlexExt, DesktopModal, DesktopPalette, DocInspectorTab, quick_search::QuickCommandId,
-    split_view::DocViewMode, views_extra::capture_trash_confirm_key,
+    DesktopFlexExt, DesktopModal, DesktopPalette, DocInspectorTab, split_view::DocViewMode,
+    theme_shadow, views_extra::capture_trash_confirm_key,
 };
 
-use super::DesktopShellView;
+use super::{
+    DesktopShellView,
+    search_input::{ShellToastOverlay, show_shell_toast},
+};
 
 const SIDEBAR_HOVER_MIN_WIDTH: f32 = 768.0;
+
+pub(in crate::workbench) fn is_primary_cmd(m: Modifiers, is_mac: bool) -> bool {
+    if is_mac {
+        m.platform && !m.control
+    } else {
+        m.control && !m.platform
+    }
+}
 
 fn tab_direction(event: &KeyDownEvent) -> Option<bool> {
     let key = &event.keystroke;
@@ -27,11 +39,12 @@ impl DesktopShellView {
     }
 
     fn sidebar_can_float(&self, width: f32) -> bool {
+        let s = &self.state;
         width >= SIDEBAR_HOVER_MIN_WIDTH
-            && !self.state.sidebar.open
-            && !self.state.quick_search.open
-            && !matches!(self.state.modal, Some(DesktopModal::Settings))
-            && !self.state.peek_view.is_open()
+            && !s.sidebar.open
+            && !s.quick_search.open
+            && !matches!(s.modal, Some(DesktopModal::Settings))
+            && !s.peek_view.is_open()
     }
 
     pub(super) fn update_sidebar_hover_availability(&mut self, width: f32) {
@@ -68,19 +81,19 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let position = event.position;
-        if position.x > px(56.0) || position.y > px(top) {
+        let pos = event.position;
+        if pos.x > px(56.0) || pos.y > px(top) {
             self.sidebar_prevent_hover = false;
         }
         let sidebar = &mut self.state.sidebar;
         if sidebar.hover_floating
             && !sidebar.workspace_menu_open
             && sidebar.popup.is_none()
-            && position.x > px(sidebar.width + 20.0)
+            && pos.x > px(sidebar.width + 20.0)
         {
             sidebar.hover_floating = false;
             cx.notify();
-        } else if position.x <= px(6.0) && position.y >= px(top) {
+        } else if pos.x <= px(6.0) && pos.y >= px(top) {
             self.hover_sidebar(event, window, cx);
         }
     }
@@ -108,21 +121,9 @@ impl DesktopShellView {
             .bg(palette.bg_elevated)
             .border(px(0.5))
             .border_color(palette.border)
-            .shadow(crate::theme_shadow(
-                self.state.theme,
-                "--affine-popover-shadow",
-            ))
+            .shadow(theme_shadow(self.state.theme, "--affine-popover-shadow"))
             .occlude()
             .child(panel)
-    }
-
-    fn focus_modal(&mut self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal_return_focus.is_none() {
-            self.modal_return_focus = window
-                .focused(cx)
-                .or_else(|| Some(self.focus_handle.clone()));
-        }
-        window.focus(focus, cx);
     }
 
     pub(super) fn update_shell_focus(
@@ -133,7 +134,12 @@ impl DesktopShellView {
     ) {
         if let Some(focus) = modal {
             if !focus.contains_focused(window, cx) {
-                self.focus_modal(&focus, window, cx);
+                if self.modal_return_focus.is_none() {
+                    self.modal_return_focus = window
+                        .focused(cx)
+                        .or_else(|| Some(self.focus_handle.clone()));
+                }
+                window.focus(&focus, cx);
             }
         } else if let Some(restore) = self.modal_return_focus.take() {
             window.focus(&restore, cx);
@@ -142,16 +148,9 @@ impl DesktopShellView {
         }
     }
 
-    pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.open_quick_search();
-        self.sync_search_input();
-        self.focus_modal(&self.quick_search_focus.clone(), window, cx);
-        cx.notify();
-    }
-
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.open_settings();
-        self.focus_modal(&self.settings_focus.clone(), window, cx);
+        self.update_shell_focus(Some(self.settings_focus.clone()), window, cx);
         cx.notify();
     }
 
@@ -160,66 +159,6 @@ impl DesktopShellView {
         self.state.close_modal();
         self.update_shell_focus(None, window, cx);
         cx.notify();
-    }
-
-    pub(crate) fn open_search_result(
-        &mut self,
-        doc_id: &str,
-        split: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if split {
-            self.state.open_doc_in_split(doc_id);
-        } else {
-            self.state.open_doc_in_active_pane(doc_id);
-        }
-        self.finish_search(true, window, cx);
-    }
-
-    pub(crate) fn run_search_command(
-        &mut self,
-        command: QuickCommandId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use affine_store::directory::DocMode;
-
-        let navigated = match command {
-            QuickCommandId::NewPage => !self.state.create_new_doc(DocMode::Page).is_empty(),
-            QuickCommandId::NewEdgeless => !self.state.create_new_doc(DocMode::Edgeless).is_empty(),
-            QuickCommandId::OpenTodayJournal => !self.state.open_today_journal().is_empty(),
-            QuickCommandId::ColorMode(mode) => {
-                let before = (self.state.default_doc_mode, self.state.theme_preference);
-                self.state.set_theme_preference(mode);
-                self.save_preferences(before);
-                false
-            }
-            QuickCommandId::FilterDocsByTag => {
-                self.enter_tag_filter_mode(window, cx);
-                return;
-            }
-            QuickCommandId::SetPageWidth(width) => {
-                if let Some(doc_id) = self.state.split.active().active_route().doc_id() {
-                    let doc_id = doc_id.to_owned();
-                    self.apply_doc_page_width(&doc_id, width, cx);
-                }
-                false
-            }
-            QuickCommandId::ToggleSidebar => {
-                self.state.sidebar.toggle_open();
-                false
-            }
-        };
-        self.finish_search(navigated, window, cx);
-    }
-
-    fn finish_search(&mut self, close_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if close_drawer && self.docked_sidebar_open.is_some() {
-            self.state.sidebar.open = false;
-        }
-        self.modal_return_focus = Some(self.focus_handle.clone());
-        self.dismiss_modal(window, cx);
     }
 
     fn move_organize_pointer(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
@@ -320,6 +259,14 @@ impl DesktopShellView {
         if capture_trash_confirm_key(self, event, window, cx) {
             return;
         }
+        if self.state.collection_editor.is_none()
+            && !(self.state.quick_search.open && self.search_input.composing())
+            && self.handle_app_tab_shortcut(event, window, cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.state.quick_search.open {
             if self.handle_search_key(event, window, cx) {
                 window.prevent_default();
@@ -332,6 +279,11 @@ impl DesktopShellView {
             if event.keystroke.key == "escape" {
                 self.dismiss_modal(window, cx);
             }
+            window.prevent_default();
+            cx.stop_propagation();
+        } else if self.state.collection_editor.is_none()
+            && self.handle_capture_shortcut(event, window, cx)
+        {
             window.prevent_default();
             cx.stop_propagation();
         } else if let Some(reverse) = tab_direction(event)
@@ -399,6 +351,123 @@ impl DesktopShellView {
         true
     }
 
+    pub(in crate::workbench) fn app_tab_shortcut_action(
+        event: &KeyDownEvent,
+        is_mac: bool,
+        peek_open: bool,
+    ) -> Option<u8> {
+        let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let cmd = is_primary_cmd(m, is_mac);
+        if peek_open {
+            return (cmd && !m.alt && !m.shift && key.eq_ignore_ascii_case("w")).then_some(0);
+        }
+        let digit = (key.len() == 1 && matches!(key.as_bytes()[0], b'1'..=b'9'))
+            .then(|| key.as_bytes()[0] - b'0');
+        match (cmd, m.control, m.alt, m.shift, key) {
+            (true, _, false, false, "t" | "T") => Some(1),
+            (true, _, false, false, "w" | "W") => Some(2),
+            (true, _, false, true, "t" | "T") => Some(3),
+            (_, true, false, _, "tab") if !m.platform => Some(4),
+            (_, false, true, false, "[" | "]") if is_mac && m.platform => Some(5),
+            (true, _, false, false, _) => digit.map(|n| 10 + n),
+            _ => None,
+        }
+    }
+
+    pub(in crate::workbench) fn can_apply_app_tab_shortcut(&self, action: u8) -> bool {
+        let store = &self.state.store;
+        self.state.split.can_apply_app_tab_action(action, |id| {
+            store.get_doc(id).is_some_and(|e| !e.meta.trashed)
+        })
+    }
+
+    pub(in crate::workbench) fn handle_app_tab_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if cfg!(target_arch = "wasm32") || self.state.web_chrome {
+            return false;
+        }
+        let is_mac = cx.platform_info().is_mac();
+        let Some(action) =
+            Self::app_tab_shortcut_action(event, is_mac, self.state.peek_view.is_open())
+        else {
+            return false;
+        };
+        if action == 0 {
+            self.state.peek_view.close();
+            cx.notify();
+            return true;
+        }
+        if !self.can_apply_app_tab_shortcut(action) {
+            return false;
+        }
+        if self.state.quick_search.open || self.state.modal.is_some() {
+            self.dismiss_modal(window, cx);
+        }
+        self.sync_editors(cx);
+        let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let scope = self.state.current_scope();
+        let store = &self.state.store;
+        let changed = match action {
+            1 => {
+                self.state.open_app_tab(DocViewMode::Page);
+                true
+            }
+            2 => self.state.split.close_active_view_or_tab(scope),
+            3 => self.state.split.reopen_closed_tab(scope, |id| {
+                store.get_doc(id).is_some_and(|e| !e.meta.trashed)
+            }),
+            4 => self.state.split.cycle_app_tab(!m.shift),
+            5 => self.state.split.cycle_app_tab(key == "]"),
+            n => self
+                .state
+                .split
+                .select_app_tab_shortcut(usize::from(n - 10)),
+        };
+        if changed {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    fn handle_capture_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.state.peek_view.is_open() {
+            return false;
+        }
+        let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let cmd = is_primary_cmd(m, cx.platform_info().is_mac());
+        if !(cmd && !m.alt && m.shift && key.eq_ignore_ascii_case("c")) {
+            return false;
+        }
+        let ws_id = &self.state.store.active_workspace().id;
+        let origin = (!self.state.web_chrome)
+            .then(|| self.editor_host.workspace_origins.get(ws_id).cloned())
+            .flatten()
+            .unwrap_or_else(playground::default_block_link_origin);
+        let Some(link) = self
+            .state
+            .split
+            .active_doc_link(ws_id, &origin, self.state.web_chrome)
+        else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        show_shell_toast("Copied link to clipboard", cx);
+        true
+    }
+
     pub(super) fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -422,7 +491,6 @@ impl DesktopShellView {
             }
             return;
         }
-
         if let Some(reverse) = tab_direction(event)
             && self.state.modal.is_none()
             && self.state.inspector_tab == Some(DocInspectorTab::Info)
@@ -433,7 +501,6 @@ impl DesktopShellView {
             cx.stop_propagation();
             return;
         }
-
         let modifiers = event.keystroke.modifiers;
         // Like Web, let Alt+S type a non-ASCII character such as `ß` or `ś`.
         let typed = event.keystroke.key_char.as_deref().unwrap_or("");
@@ -449,10 +516,7 @@ impl DesktopShellView {
                 return;
             }
             if !event.is_held {
-                let mode = match pane.active_mode() {
-                    DocViewMode::Page => DocViewMode::Edgeless,
-                    DocViewMode::Edgeless => DocViewMode::Page,
-                };
+                let mode = pane.active_mode().toggle();
                 self.sync_editors(cx);
                 self.state.split.active_mut().set_mode(mode);
                 cx.notify();
@@ -461,48 +525,37 @@ impl DesktopShellView {
             cx.stop_propagation();
             return;
         }
-
-        if !(modifiers.platform || modifiers.control) || modifiers.alt {
+        if !(modifiers.platform || modifiers.control) || modifiers.alt || modifiers.shift {
             return;
         }
-        match (key, modifiers.shift) {
-            ("n", false) => {
+        match key {
+            "n" => {
                 self.editor_host.sync_all(&mut self.state.store, cx);
                 self.state
                     .create_new_doc(crate::settings_modal::new_doc_default_mode(&self.state));
             }
-            ("/", false) => self.toggle_sidebar(cx),
-            (",", false) => self.open_settings(window, cx),
-            ("k", false) => {
+            "/" => self.toggle_sidebar(cx),
+            "," => self.open_settings(window, cx),
+            "k" => {
                 self.open_search(window, cx);
                 window.prevent_default();
                 cx.stop_propagation();
                 return;
             }
-            ("[" | "]", false) => {
-                let pane = self.state.split.active_mut();
-                if key == "[" {
-                    pane.go_back();
-                } else {
-                    pane.go_forward();
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
+            "[" => drop(self.state.split.active_mut().go_back()),
+            "]" => drop(self.state.split.active_mut().go_forward()),
             _ => return,
         }
+        cx.notify();
         window.prevent_default();
         cx.stop_propagation();
-        cx.notify();
     }
 }
 
-pub(crate) fn modal_size(viewport_w: f32, viewport_h: f32, height: f32) -> (f32, f32) {
+pub(crate) fn modal_size(vw: f32, vh: f32, height: f32) -> (f32, f32) {
     (
-        (viewport_w - 32.0).clamp(0.0, 640.0),
-        (viewport_h - 32.0).clamp(0.0, height),
+        (vw - 32.0).clamp(0.0, 640.0),
+        (vh - 32.0).clamp(0.0, height),
     )
 }
 
@@ -531,15 +584,6 @@ pub(super) enum ResizeTarget {
     Split(f32),
 }
 
-impl ResizeTarget {
-    fn is_same_sidebar(self, other: Self) -> bool {
-        matches!(
-            (self, other),
-            (Self::Sidebar, Self::Sidebar) | (Self::FloatingSidebar, Self::FloatingSidebar)
-        )
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct ResizeDrag {
     pub(super) target: ResizeTarget,
@@ -548,25 +592,25 @@ pub(super) struct ResizeDrag {
 }
 
 impl ResizeDrag {
-    fn save(self, shell: &DesktopShellView) {
-        if matches!(
+    fn finish(self, position: Option<f32>, shell: &mut DesktopShellView) {
+        if let Some(pos) = position {
+            let delta = pos - self.pointer_x;
+            match self.target {
+                ResizeTarget::Sidebar | ResizeTarget::FloatingSidebar => {
+                    shell.state.sidebar.set_width(self.start + delta);
+                }
+                ResizeTarget::Split(width) => {
+                    shell
+                        .state
+                        .split
+                        .set_split_ratio(self.start + delta / width);
+                }
+            }
+        } else if matches!(
             self.target,
             ResizeTarget::Sidebar | ResizeTarget::FloatingSidebar
         ) {
             sidebar_width_preference::save(shell.state.sidebar.width);
-        }
-    }
-
-    fn apply(self, position: f32, shell: &mut DesktopShellView) {
-        let delta = position - self.pointer_x;
-        match self.target {
-            ResizeTarget::Sidebar | ResizeTarget::FloatingSidebar => {
-                shell.state.sidebar.set_width(self.start + delta);
-            }
-            ResizeTarget::Split(width) => shell
-                .state
-                .split
-                .set_split_ratio(self.start + delta / width),
         }
     }
 }
@@ -601,9 +645,13 @@ impl DesktopShellView {
         palette: DesktopPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let resizing = self
-            .resize
-            .is_some_and(|drag| drag.target.is_same_sidebar(target));
+        let resizing = self.resize.is_some_and(|drag| {
+            matches!(
+                (drag.target, target),
+                (ResizeTarget::Sidebar, ResizeTarget::Sidebar)
+                    | (ResizeTarget::FloatingSidebar, ResizeTarget::FloatingSidebar)
+            )
+        });
         resize_handle_with_state(target, x, top, resizing, palette, cx)
     }
 }
@@ -618,7 +666,6 @@ fn resize_handle_with_state(
 ) -> impl IntoElement + use<> {
     const GROUP: &str = "sidebar-resize";
     const HIT_WIDTH: f32 = 8.0;
-
     let accent = palette.accent;
     let line_width = if resizing { 4.0 } else { 2.0 };
     let line = div()
@@ -631,7 +678,12 @@ fn resize_handle_with_state(
     let line = if resizing {
         line.bg(accent)
     } else {
-        line.group_hover(GROUP, move |style| style.bg(accent))
+        line.group_hover(GROUP, move |s| s.bg(accent))
+    };
+    let bottom = if matches!(target, ResizeTarget::FloatingSidebar) {
+        8.0
+    } else {
+        0.0
     };
     div()
         .id(0x5349_4445_4241_5201u64)
@@ -642,11 +694,7 @@ fn resize_handle_with_state(
         .group(GROUP)
         .absolute()
         .top(px(top))
-        .bottom(px(if matches!(target, ResizeTarget::FloatingSidebar) {
-            8.0
-        } else {
-            0.0
-        }))
+        .bottom(px(bottom))
         .left(px((x - HIT_WIDTH / 2.0).max(0.0)))
         .w(px(HIT_WIDTH))
         .occlude()
@@ -654,8 +702,8 @@ fn resize_handle_with_state(
         .child(line)
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, event: &ui::MouseDownEvent, _, cx| {
-                this.start_resize(target, x, event, cx);
+            cx.listener(move |this, e: &ui::MouseDownEvent, _, cx| {
+                this.start_resize(target, x, e, cx);
             }),
         )
 }
@@ -668,10 +716,10 @@ pub(super) fn pointer_capture(
     let on_move = cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
         if let Some(drag) = this.resize {
             if event.pressed_button == Some(MouseButton::Left) {
-                drag.apply(event.position.x.into(), this);
+                drag.finish(Some(event.position.x.into()), this);
             } else {
                 this.resize = None;
-                drag.save(this);
+                drag.finish(None, this);
             }
             cx.stop_propagation();
             cx.notify();
@@ -683,8 +731,8 @@ pub(super) fn pointer_capture(
     });
     let on_up = cx.listener(|this, event: &MouseUpEvent, _, cx| {
         if let Some(drag) = this.resize.take() {
-            drag.apply(event.position.x.into(), this);
-            drag.save(this);
+            drag.finish(Some(event.position.x.into()), this);
+            drag.finish(None, this);
             cx.stop_propagation();
             cx.notify();
         } else if this.drop_organize_pointer(event, cx) {
@@ -693,17 +741,11 @@ pub(super) fn pointer_capture(
     });
     div()
         .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h_full()
+        .inset_0()
         .children(active.then(|| {
             div()
                 .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h_full()
+                .inset_0()
                 .occlude()
                 .cursor(CursorStyle::ResizeColumn)
         }))
@@ -711,20 +753,21 @@ pub(super) fn pointer_capture(
             canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                         if phase == DispatchPhase::Capture {
-                            on_move(event, window, cx);
+                            on_move(e, w, cx);
                         }
                     });
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                            on_up(event, window, cx);
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                        if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                            on_up(e, w, cx);
                         }
                     });
                 },
             )
             .absolute(),
         )
+        .child(ViewElement::new(ShellToastOverlay(cx.entity())))
 }
 
 #[cfg(target_arch = "wasm32")]

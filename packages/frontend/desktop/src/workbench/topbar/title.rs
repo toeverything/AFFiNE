@@ -17,6 +17,13 @@ pub(in crate::workbench) struct TitleEdit {
     _blur: Subscription,
 }
 
+#[cfg(test)]
+impl TitleEdit {
+    pub(in crate::workbench) fn text(&self, app: &ui::App) -> String {
+        self.input.read(app).text()
+    }
+}
+
 impl DesktopShellView {
     pub(super) fn begin_title_edit(
         &mut self,
@@ -34,11 +41,13 @@ impl DesktopShellView {
         let focus = cx.focus_handle();
         let mut buffer = Utf16ImeBuffer::new(original.clone(), false);
         buffer.select_all();
+        let shell = cx.weak_entity();
         let input = cx.new(|_| TitleInput {
             buffer,
             bounds: None,
             focus: focus.clone(),
             palette,
+            shell,
         });
         let blur = cx.on_focus_out(&focus, window, |shell, _, _, cx| {
             shell.finish_title_edit(true, cx);
@@ -60,11 +69,25 @@ impl DesktopShellView {
     }
 
     pub(in crate::workbench) fn finish_title_edit(&mut self, commit: bool, cx: &mut Context<Self>) {
+        self.finish_title_edit_inner(commit, None, cx);
+    }
+
+    fn commit_title_edit_with_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.finish_title_edit_inner(true, Some(text), cx);
+    }
+
+    fn finish_title_edit_inner(
+        &mut self,
+        commit: bool,
+        committed_text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(edit) = self.title_edit.take() else {
             return;
         };
         if commit && edit.target.workspace == self.state.store.active_workspace().id {
-            let text = edit.input.read(cx).buffer.clone().into_committed_text();
+            let text = committed_text
+                .unwrap_or_else(|| edit.input.read(cx).buffer.clone().into_committed_text());
             if text != edit.original {
                 self.sync_editors(cx);
                 self.state.rename_header_doc(&edit.target.doc, &text);
@@ -79,6 +102,7 @@ pub(super) struct TitleInput {
     bounds: Option<Bounds<Pixels>>,
     focus: FocusHandle,
     palette: DesktopPalette,
+    shell: ui::WeakEntity<DesktopShellView>,
 }
 
 impl TitleInput {
@@ -118,6 +142,37 @@ impl TitleInput {
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
+        let is_mac = cx.platform_info().is_mac();
+        if !self.buffer.composing() && (mods.platform || mods.control) {
+            let text = self.buffer.clone().into_committed_text();
+            if self
+                .shell
+                .update(cx, |shell, cx| {
+                    let Some(action) = (!cfg!(target_arch = "wasm32") && !shell.state.web_chrome)
+                        .then(|| {
+                            DesktopShellView::app_tab_shortcut_action(
+                                event,
+                                is_mac,
+                                shell.state.peek_view.is_open(),
+                            )
+                        })
+                        .flatten()
+                    else {
+                        return false;
+                    };
+                    if !shell.can_apply_app_tab_shortcut(action) {
+                        return false;
+                    }
+                    shell.commit_title_edit_with_text(text, cx);
+                    shell.handle_app_tab_shortcut(event, window, cx)
+                })
+                .unwrap_or(false)
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.buffer.composing() {
             if key == "escape" {
                 self.buffer.cancel_preedit();
@@ -138,7 +193,12 @@ impl TitleInput {
             }
         } else if self
             .buffer
-            .key(key, mods.shift, mods.alt || mods.control)
+            .key_with_word(
+                key,
+                mods.shift,
+                mods.platform || mods.control,
+                mods.alt || (mods.control && !mods.platform),
+            )
             .is_none()
         {
             cx.stop_propagation();
@@ -147,6 +207,11 @@ impl TitleInput {
         window.prevent_default();
         cx.stop_propagation();
         self.changed(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn text(&self) -> String {
+        self.buffer.display_text()
     }
 
     fn changed(&self, window: &Window, cx: &mut Context<Self>) {

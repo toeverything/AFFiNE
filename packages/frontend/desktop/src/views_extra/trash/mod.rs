@@ -590,17 +590,23 @@ fn trash_row(
     };
     // As on the web, a click on the title in the select mode toggles the document, even
     // when `Clear` emptied the selection.
+    let title_text = if doc.title.trim().is_empty() {
+        "Untitled".to_owned()
+    } else {
+        doc.title.clone()
+    };
     let title = div()
         .id(("DesktopTrashOpen", identity))
         .snapshot(
             ui::snap_id!("desktop.trash.open.{}", doc.id),
             Some("desktop.trash.view"),
         )
+        .snapshot_text(title_text.clone())
         .flex_1()
         .min_w(px(100.0))
         .truncate()
         .cursor_pointer()
-        .child(doc.title.clone());
+        .child(title_text);
     let title = match toggle.filter(|_| state.select_mode) {
         Some(toggle) => title.on_click(toggle),
         None => title.on_click(controls.open(doc.id.clone())),

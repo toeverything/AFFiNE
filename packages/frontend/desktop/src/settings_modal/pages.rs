@@ -343,13 +343,160 @@ pub(super) fn setting_row(
         )
 }
 
-fn shortcuts(mac: bool, t: &SettingsStrings, palette: DesktopPalette) -> Vec<Div> {
+fn shortcut_groups(mac: bool, t: &SettingsStrings) -> Vec<(&'static str, Vec<(String, String)>)> {
     let (command, shift, alt) = if mac {
         ("⌘", "⇧", "⌥")
     } else {
         ("Ctrl+", "Shift+", "Alt+")
     };
-    let shortcut = |label, chord: String| {
+    let block_mod = if mac { alt } else { shift };
+    let (next_tab, prev_tab) = if mac {
+        ("⌃Tab / ⌘⌥]".to_owned(), "⌃⇧Tab / ⌘⌥[".to_owned())
+    } else {
+        ("Ctrl+Tab".to_owned(), "Ctrl+Shift+Tab".to_owned())
+    };
+    let heading = |n: u8| {
+        t.shortcut_heading_template
+            .replace("{{number}}", &n.to_string())
+    };
+    let mut general = vec![
+        (t.cancel.to_owned(), "ESC".to_owned()),
+        (t.shortcut_quick_search.to_owned(), format!("{command}K")),
+        (t.shortcut_new_page.to_owned(), format!("{command}N")),
+        (t.shortcut_toggle_sidebar.to_owned(), format!("{command}/")),
+        (t.shortcut_go_back.to_owned(), format!("{command}[")),
+        (t.shortcut_go_forward.to_owned(), format!("{command}]")),
+        (
+            t.shortcut_copy_private_link.to_owned(),
+            format!("{command}{shift}C"),
+        ),
+    ];
+    if !cfg!(target_arch = "wasm32") {
+        general.extend([
+            (t.shortcut_new_tab.to_owned(), format!("{command}T")),
+            (t.shortcut_close_view.to_owned(), format!("{command}W")),
+            (
+                t.shortcut_reopen_closed_tab.to_owned(),
+                format!("{command}{shift}T"),
+            ),
+            (t.shortcut_next_tab.to_owned(), next_tab),
+            (t.shortcut_previous_tab.to_owned(), prev_tab),
+            (t.shortcut_switch_to_tab.to_owned(), format!("{command}1–9")),
+        ]);
+    }
+    let redo = if mac {
+        format!("{command}{shift}Z")
+    } else {
+        format!("{command}Y")
+    };
+    let page = vec![
+        (t.shortcut_undo.to_owned(), format!("{command}Z")),
+        (t.shortcut_redo.to_owned(), redo.clone()),
+        (t.shortcut_bold.to_owned(), format!("{command}B")),
+        (t.shortcut_italic.to_owned(), format!("{command}I")),
+        (t.shortcut_underline.to_owned(), format!("{command}U")),
+        (
+            t.shortcut_strikethrough.to_owned(),
+            format!("{command}{shift}S"),
+        ),
+        (t.shortcut_inline_code.to_owned(), format!("{command}E")),
+        (t.shortcut_code_block.to_owned(), format!("{command}{alt}C")),
+        (t.shortcut_link.to_owned(), format!("{command}K")),
+        (t.shortcut_quick_search.to_owned(), format!("{command}K")),
+        (
+            t.shortcut_body_text.to_owned(),
+            format!("{command}{block_mod}0"),
+        ),
+        (heading(1), format!("{command}{block_mod}1")),
+        (heading(2), format!("{command}{block_mod}2")),
+        (heading(3), format!("{command}{block_mod}3")),
+        (heading(4), format!("{command}{block_mod}4")),
+        (heading(5), format!("{command}{block_mod}5")),
+        (heading(6), format!("{command}{block_mod}6")),
+        (
+            t.shortcut_bulleted_list.to_owned(),
+            format!("{command}{block_mod}8"),
+        ),
+        (
+            t.shortcut_numbered_list.to_owned(),
+            format!("{command}{block_mod}9"),
+        ),
+        (
+            t.shortcut_divider.to_owned(),
+            format!("{command}{block_mod}D"),
+        ),
+        (t.shortcut_increase_indent.to_owned(), "Tab".to_owned()),
+        (t.shortcut_reduce_indent.to_owned(), format!("{shift}Tab")),
+        (
+            t.shortcut_align_left.to_owned(),
+            format!("{command}{shift}L"),
+        ),
+        (
+            t.shortcut_align_center.to_owned(),
+            format!("{command}{shift}E"),
+        ),
+        (
+            t.shortcut_align_right.to_owned(),
+            format!("{command}{shift}R"),
+        ),
+        (
+            t.shortcut_move_block_up.to_owned(),
+            format!("{command}{alt}↑"),
+        ),
+        (
+            t.shortcut_move_block_down.to_owned(),
+            format!("{command}{alt}↓"),
+        ),
+        (t.shortcut_switch_to_edgeless.to_owned(), format!("{alt}S")),
+    ];
+    let edgeless = vec![
+        (t.shortcut_select_all.to_owned(), format!("{command}A")),
+        (t.shortcut_undo.to_owned(), format!("{command}Z")),
+        (t.shortcut_redo.to_owned(), redo),
+        (t.shortcut_zoom_in.to_owned(), format!("{command}+")),
+        (t.shortcut_zoom_out.to_owned(), format!("{command}-")),
+        (t.shortcut_zoom_100.to_owned(), format!("{alt}0")),
+        (t.shortcut_zoom_fit.to_owned(), format!("{alt}1")),
+        (t.shortcut_zoom_selection.to_owned(), format!("{alt}2")),
+        (t.shortcut_select.to_owned(), "V".to_owned()),
+        (t.shortcut_text.to_owned(), "T".to_owned()),
+        (t.shortcut_shape.to_owned(), "S".to_owned()),
+        (t.shortcut_connector.to_owned(), "C".to_owned()),
+        (t.shortcut_pen.to_owned(), "P".to_owned()),
+        (t.shortcut_hand.to_owned(), "H".to_owned()),
+        (t.shortcut_note.to_owned(), "N".to_owned()),
+        (t.shortcut_frame.to_owned(), "F".to_owned()),
+        (t.shortcut_bring_forward.to_owned(), "]".to_owned()),
+        (t.shortcut_send_backward.to_owned(), "[".to_owned()),
+        (t.shortcut_switch_to_page.to_owned(), format!("{alt}S")),
+        (t.shortcut_group.to_owned(), format!("{command}G")),
+        (t.shortcut_ungroup.to_owned(), format!("{command}{shift}G")),
+    ];
+    let markdown = vec![
+        (t.shortcut_bold.to_owned(), "**Text**".to_owned()),
+        (t.shortcut_italic.to_owned(), "*Text*".to_owned()),
+        (t.shortcut_underline.to_owned(), "~Text~".to_owned()),
+        (t.shortcut_strikethrough.to_owned(), "~~Text~~".to_owned()),
+        (t.shortcut_divider.to_owned(), "***".to_owned()),
+        (t.shortcut_inline_code.to_owned(), "`Text`".to_owned()),
+        (t.shortcut_code_block.to_owned(), "``` Space".to_owned()),
+        (heading(1), "# Text".to_owned()),
+        (heading(2), "## Text".to_owned()),
+        (heading(3), "### Text".to_owned()),
+        (heading(4), "#### Text".to_owned()),
+        (heading(5), "##### Text".to_owned()),
+        (heading(6), "###### Text".to_owned()),
+    ];
+    vec![
+        (t.editor_general_section, general),
+        (t.mode_page, page),
+        (t.mode_edgeless, edgeless),
+        (t.shortcuts_markdown_section, markdown),
+    ]
+}
+
+fn shortcuts(mac: bool, t: &SettingsStrings, palette: DesktopPalette) -> Vec<Div> {
+    let shortcut = |(label, chord): (String, String)| {
         div()
             .flex()
             .items_start()
@@ -366,26 +513,69 @@ fn shortcuts(mac: bool, t: &SettingsStrings, palette: DesktopPalette) -> Vec<Div
                     .child(chord),
             )
     };
-    vec![
-        section(
-            Some(t.editor_general_section),
-            [shortcut(t.shortcut_quick_search, format!("{command}K"))],
-            palette,
-        ),
-        section(
-            Some(t.shortcuts_editor_section),
-            [
-                shortcut("Undo", format!("{command}Z")),
-                shortcut("Redo", format!("{command}{shift}Z")),
-                shortcut("Bold", format!("{command}B")),
-                shortcut("Italic", format!("{command}I")),
-                shortcut("Underline", format!("{command}U")),
-                shortcut("Heading 1–6", format!("{command}{alt}1–6")),
-                shortcut("Bulleted list", format!("{command}{alt}8")),
-                shortcut("Numbered list", format!("{command}{alt}9")),
-                shortcut("Code block", format!("{command}{alt}C")),
-            ],
-            palette,
-        ),
-    ]
+    shortcut_groups(mac, t)
+        .into_iter()
+        .map(|(title, rows)| section(Some(title), rows.into_iter().map(shortcut), palette))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcut_groups;
+    use crate::settings_modal::i18n::strings_for;
+
+    #[test]
+    fn shortcuts_table_covers_four_groups_with_platform_modifiers() {
+        let t = strings_for("en");
+        let mac = shortcut_groups(true, t);
+        let non_mac = shortcut_groups(false, t);
+        let titles: Vec<_> = mac.iter().map(|(title, _)| *title).collect();
+        assert_eq!(titles, ["General", "Page", "Edgeless", "Markdown syntax"]);
+        assert_eq!(
+            non_mac.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
+            titles
+        );
+
+        let find = |groups: &[(&str, Vec<(String, String)>)], group: &str, label: &str| {
+            groups
+                .iter()
+                .find(|(g, _)| *g == group)
+                .and_then(|(_, rows)| rows.iter().find(|(l, _)| l == label))
+                .map(|(_, key)| key.clone())
+                .unwrap_or_else(|| panic!("missing {group}/{label}"))
+        };
+        assert_eq!(find(&mac, "General", "Copy private link"), "⌘⇧C");
+        assert_eq!(
+            find(&non_mac, "General", "Copy private link"),
+            "Ctrl+Shift+C"
+        );
+        assert_eq!(find(&mac, "General", "New tab"), "⌘T");
+        assert_eq!(find(&non_mac, "General", "New tab"), "Ctrl+T");
+        assert_eq!(find(&mac, "General", "Next tab"), "⌃Tab / ⌘⌥]");
+        assert_eq!(find(&non_mac, "General", "Next tab"), "Ctrl+Tab");
+        assert_eq!(find(&mac, "Page", "Redo"), "⌘⇧Z");
+        assert_eq!(find(&non_mac, "Page", "Redo"), "Ctrl+Y");
+        assert_eq!(find(&mac, "Page", "Heading 1"), "⌘⌥1");
+        assert_eq!(find(&non_mac, "Page", "Heading 1"), "Ctrl+Shift+1");
+        assert_eq!(find(&mac, "Page", "Divider"), "⌘⌥D");
+        assert_eq!(find(&non_mac, "Page", "Divider"), "Ctrl+Shift+D");
+        assert_eq!(find(&mac, "Edgeless", "Redo"), "⌘⇧Z");
+        assert_eq!(find(&non_mac, "Edgeless", "Redo"), "Ctrl+Y");
+        assert_eq!(find(&mac, "Markdown syntax", "Heading 1"), "# Text");
+
+        // Ensure zh-Hans translates every group title and shortcut label without English leftovers.
+        let zh = shortcut_groups(true, strings_for("zh-Hans"));
+        let zh_titles: Vec<_> = zh.iter().map(|(title, _)| *title).collect();
+        assert_eq!(zh_titles, ["通用", "页面", "无界画布", "Markdown 语法"]);
+        for ((en_title, en_rows), (zh_title, zh_rows)) in mac.iter().zip(zh.iter()) {
+            assert_ne!(zh_title, en_title);
+            assert_eq!(zh_rows.len(), en_rows.len());
+            for ((en_label, _), (zh_label, _)) in en_rows.iter().zip(zh_rows.iter()) {
+                assert_ne!(
+                    zh_label, en_label,
+                    "untranslated shortcut label under zh-Hans/{zh_title}: {en_label}"
+                );
+            }
+        }
+    }
 }

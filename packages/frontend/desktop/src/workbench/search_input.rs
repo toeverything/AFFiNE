@@ -1,15 +1,17 @@
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range, time::Duration};
 
 use blocksuite_editor::inline_input::{Utf16ImeBuffer, sanitize_input, utf16_len, utf16_to_byte};
 use ui::{
-    Bounds, ClipboardItem, Context, ElementInputHandler, FocusHandle, Hsla, IntoElement,
-    KeyDownEvent, Modifiers, MouseDownEvent, Pixels, Point, ShapedLine, SharedString, Styled,
-    TextAlign, TextRun, UTF16Selection, Window, canvas, fill, point, px, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityId, FocusHandle,
+    FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, ShapedLine, SharedString, Styled,
+    Task, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, px, size,
 };
 
 use crate::{
-    DesktopPalette, DesktopRoute,
-    quick_search::{QUICK_SEARCH_HEIGHT, QuickSearchItem},
+    DesktopPalette, DesktopRoute, palette_for,
+    quick_search::{QUICK_SEARCH_HEIGHT, QuickCommandId, QuickSearchItem},
+    theme_shadow,
 };
 
 use super::{DesktopShellView, SPLIT_BREAKPOINT, interaction::modal_size};
@@ -81,6 +83,73 @@ impl SearchLine {
 }
 
 impl DesktopShellView {
+    pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.open_quick_search();
+        self.sync_search_input();
+        self.update_shell_focus(Some(self.quick_search_focus.clone()), window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_search_result(
+        &mut self,
+        doc_id: &str,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if split {
+            self.state.open_doc_in_split(doc_id);
+        } else {
+            self.state.open_doc_in_active_pane(doc_id);
+        }
+        self.finish_search(true, window, cx);
+    }
+
+    pub(crate) fn run_search_command(
+        &mut self,
+        command: QuickCommandId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use affine_store::directory::DocMode;
+
+        let navigated = match command {
+            QuickCommandId::NewPage => !self.state.create_new_doc(DocMode::Page).is_empty(),
+            QuickCommandId::NewEdgeless => !self.state.create_new_doc(DocMode::Edgeless).is_empty(),
+            QuickCommandId::OpenTodayJournal => !self.state.open_today_journal().is_empty(),
+            QuickCommandId::ColorMode(mode) => {
+                let before = (self.state.default_doc_mode, self.state.theme_preference);
+                self.state.set_theme_preference(mode);
+                self.save_preferences(before);
+                false
+            }
+            QuickCommandId::FilterDocsByTag => {
+                self.enter_tag_filter_mode(window, cx);
+                return;
+            }
+            QuickCommandId::SetPageWidth(width) => {
+                if let Some(doc_id) = self.state.split.active().active_route().doc_id() {
+                    let doc_id = doc_id.to_owned();
+                    self.apply_doc_page_width(&doc_id, width, cx);
+                }
+                false
+            }
+            QuickCommandId::ToggleSidebar => {
+                self.state.sidebar.toggle_open();
+                false
+            }
+        };
+        self.finish_search(navigated, window, cx);
+    }
+
+    fn finish_search(&mut self, close_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if close_drawer && self.docked_sidebar_open.is_some() {
+            self.state.sidebar.open = false;
+        }
+        self.modal_return_focus = Some(self.focus_handle.clone());
+        self.dismiss_modal(window, cx);
+    }
+
     pub(super) fn sync_search_input(&mut self) {
         let qs = &mut self.state.quick_search;
         if qs.open && self.search_input.display_text() != qs.query {
@@ -222,7 +291,12 @@ impl DesktopShellView {
             _ => {
                 if self
                     .search_input
-                    .key(key, modifiers.shift, command)
+                    .key_with_word(
+                        key,
+                        modifiers.shift,
+                        command,
+                        modifiers.alt || (modifiers.control && !modifiers.platform),
+                    )
                     .is_some()
                 {
                     self.search_input_changed(window, cx);
@@ -434,6 +508,94 @@ impl ui::EntityInputHandler for DesktopShellView {
         let bounds = self.state.quick_search.text_bounds?;
         (self.state.quick_search.open && bounds.contains(&point))
             .then(|| self.search_line(bounds, window).index_at_x(point.x))
+    }
+}
+
+struct ShellToast {
+    generation: u64,
+    message: &'static str,
+    _timer: Task<()>,
+}
+
+#[derive(Default)]
+struct ShellToasts(HashMap<EntityId, ShellToast>);
+
+impl Global for ShellToasts {}
+
+pub(super) fn show_shell_toast(message: &'static str, cx: &mut Context<DesktopShellView>) {
+    let entity = cx.entity_id();
+    let generation = cx
+        .has_global::<ShellToasts>()
+        .then(|| cx.global::<ShellToasts>().0.get(&entity))
+        .flatten()
+        .map_or(1, |t| t.generation + 1);
+    let _timer = cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(2_200))
+            .await;
+        let _ = this.update(cx, |_, cx| {
+            let toasts = &mut cx.default_global::<ShellToasts>().0;
+            if toasts
+                .get(&entity)
+                .is_some_and(|t| t.generation == generation)
+            {
+                toasts.remove(&entity);
+                cx.notify();
+            }
+        });
+    });
+    cx.default_global::<ShellToasts>().0.insert(
+        entity,
+        ShellToast {
+            generation,
+            message,
+            _timer,
+        },
+    );
+    cx.notify();
+}
+
+pub(super) struct ShellToastOverlay(pub(super) Entity<DesktopShellView>);
+
+impl RenderOnce for ShellToastOverlay {
+    fn render(self, _: &mut Window, app: &mut App) -> impl IntoElement {
+        let Some(message) = app
+            .has_global::<ShellToasts>()
+            .then(|| app.global::<ShellToasts>())
+            .and_then(|t| t.0.get(&self.0.entity_id()))
+            .map(|t| t.message)
+        else {
+            return div().into_any_element();
+        };
+        let theme = self.0.read(app).state.theme;
+        let palette = palette_for(theme);
+        let toast = div()
+            .id("workbench-toast")
+            .snapshot("desktop.workbench.toast", Some("desktop.shell.root"))
+            .snapshot_text(message)
+            .h(px(34.0))
+            .px(px(12.0))
+            .rounded(px(8.0))
+            .bg(palette.bg_elevated)
+            .border_1()
+            .border_color(palette.border)
+            .shadow(theme_shadow(theme, "--affine-toolbar-shadow"))
+            .flex()
+            .items_center()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.text_primary)
+            .occlude()
+            .child(message);
+        div()
+            .absolute()
+            .bottom(px(16.0))
+            .left_0()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(toast)
+            .into_any_element()
     }
 }
 
@@ -1171,6 +1333,7 @@ mod tests {
                     title: "Issue #123".into(),
                     summary: issue_summary.clone(),
                     is_edgeless: false,
+                    is_journal: false,
                     recent: false,
                 })
             );
