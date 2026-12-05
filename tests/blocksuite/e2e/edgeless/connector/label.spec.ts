@@ -77,6 +77,24 @@ test.describe('connector label with straight shape', () => {
     await expect(addTextBtn).toBeVisible();
   });
 
+  test('should insert text after clicking inside the empty editor', async ({
+    page,
+  }) => {
+    await commonSetup(page);
+    const start = { x: 100, y: 200 };
+    const end = { x: 300, y: 300 };
+    await addBasicConnectorElement(page, start, end);
+    await page.mouse.click(105, 200);
+
+    await triggerComponentToolbarAction(page, 'addText');
+    const [cx, cy] = await getEditorCenter(page);
+    await page.mouse.click(cx, cy);
+    await waitNextFrame(page);
+
+    await type(page, 'a');
+    await assertEdgelessCanvasText(page, 'a');
+  });
+
   test('should insert at the place when double clicking on the path', async ({
     page,
   }) => {

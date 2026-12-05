@@ -76,6 +76,19 @@ test.describe('edgeless canvas text', () => {
     await assertEdgelessCanvasText(page, 'hddd\nhelloello');
   });
 
+  test('type after clicking inside the empty text editor', async ({ page }) => {
+    await setEdgelessTool(page, 'default');
+    await page.mouse.dblclick(130, 140);
+    await waitForInlineEditorStateUpdated(page);
+    await waitNextFrame(page);
+
+    await page.locator('edgeless-text-editor rich-text').click();
+    await waitNextFrame(page);
+
+    await type(page, 'hello');
+    await assertEdgelessCanvasText(page, 'hello');
+  });
+
   test('should not trigger linked doc popover in canvas text', async ({
     page,
   }) => {

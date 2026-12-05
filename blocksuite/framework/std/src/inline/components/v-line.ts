@@ -89,9 +89,9 @@ export class VLine extends LitElement {
   renderVElements() {
     if (this.elements.length === 0) {
       // don't use v-element because it not correspond to the actual delta
-      return html`
-        <div><v-text .str=${ZERO_WIDTH_FOR_EMPTY_LINE}></v-text></div>
-      `;
+      // prettier will generate \n and make the caret land outside of v-text
+      // prettier-ignore
+      return html`<div><v-text .str=${ZERO_WIDTH_FOR_EMPTY_LINE}></v-text></div>`;
     }
 
     const inlineEditor = this.inlineEditor;
