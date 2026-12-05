@@ -73,7 +73,7 @@ pub use domain::{
     WorkspaceDomainService, WorkspaceModel,
 };
 pub use enable_cloud::{EnableCloud, EnableCloudPhase, SwitchCommit};
-pub use host::{HostBridge, HostKind, MemoryHostBridge, PlatformKind, WsHandle};
+pub use host::{BuildChannel, HostBridge, HostKind, MemoryHostBridge, PlatformKind, WsHandle};
 pub use i18n::{I18nCatalog, LanguageMeta, SUPPORTED_LANGUAGES, resolve_fallback_chain};
 pub use links::{BacklinkCompleteness, BacklinkItem, BacklinksResult, CloudBacklinkHit, LinkGraph};
 pub use nav::{
@@ -87,7 +87,10 @@ pub use organize::{
     MAX_FOLDER_DEPTH,
 };
 pub use search::{SearchDocument, SearchHit, SearchWeights, WeightedSearchEngine};
-pub use server::{DEFAULT_CLOUD_SERVER_ID, ServerEntry, ServerRegistry, validate_server_endpoint};
+pub use server::{
+    DEFAULT_CLOUD_SERVER_ID, ServerEntry, ServerRegistry, official_cloud_base_url,
+    validate_server_endpoint,
+};
 pub use session::{WorkspaceSession, WorkspaceSyncStatus};
 #[cfg(not(target_family = "wasm"))]
 pub use sqlite_session::SqliteWorkspaceStore;

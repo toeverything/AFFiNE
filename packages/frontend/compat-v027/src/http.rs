@@ -189,7 +189,10 @@ pub(crate) fn check_status(response: &RawHttpResponse, now_ms: i64) -> RemoteRes
     Err(normalize_error(error, response.status, response, now_ms))
 }
 
-fn decode_graphql<D: DeserializeOwned>(response: &RawHttpResponse, now_ms: i64) -> RemoteResult<D> {
+pub(crate) fn decode_graphql<D: DeserializeOwned>(
+    response: &RawHttpResponse,
+    now_ms: i64,
+) -> RemoteResult<D> {
     let envelope: GraphqlResponse<Value> = decode_json(&response.body)?;
     if let Some(error) = envelope.errors.first() {
         return Err(normalize_error(

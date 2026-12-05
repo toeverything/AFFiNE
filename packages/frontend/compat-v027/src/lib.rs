@@ -8,6 +8,7 @@ pub mod client_auth;
 pub mod http;
 pub mod migration;
 pub mod peer;
+mod probe_api;
 mod session_api;
 pub mod sync;
 

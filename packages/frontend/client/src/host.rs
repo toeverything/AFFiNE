@@ -46,6 +46,35 @@ impl PlatformKind {
     }
 }
 
+/// The release channel of a client build. It selects the official cloud server.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BuildChannel {
+    #[default]
+    Stable,
+    Beta,
+    Internal,
+    Canary,
+}
+
+impl BuildChannel {
+    /// Parse a channel name such as `stable` or `Beta`, ignoring case.
+    pub fn parse(raw: &str) -> Option<Self> {
+        [Self::Stable, Self::Beta, Self::Internal, Self::Canary]
+            .into_iter()
+            .find(|channel| raw.trim().eq_ignore_ascii_case(channel.as_str()))
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+            Self::Internal => "internal",
+            Self::Canary => "canary",
+        }
+    }
+}
+
 /// Opaque handle to a host-managed WebSocket connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct WsHandle(pub u64);

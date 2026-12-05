@@ -13,7 +13,10 @@ use thiserror::Error;
 pub use blob::{AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind};
 pub use catalog::{AccountProfile, CatalogPort, Quota, RemoteWorkspace};
 pub use document::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate};
-pub use probe::{ServerProbe, ServerProbePort};
+pub use probe::{
+    MIN_SUPPORTED_SERVER_VERSION, ServerProbe, ServerProbePort, ensure_supported_server_version,
+    is_supported_server_version,
+};
 pub use session::{
     CaptchaProof, LoginExchange, LoginMethod, LoginPreflight, OAuthStart, RefreshAttempt,
     RefreshCredential, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
@@ -38,7 +41,10 @@ pub enum RemoteError {
     QuotaExceeded,
     #[error("account deleted")]
     AccountDeleted,
-    #[error("server version is unsupported")]
+    #[error(
+        "the server version is not supported; the server must run version {} or later",
+        MIN_SUPPORTED_SERVER_VERSION
+    )]
     UnsupportedServerVersion,
     #[error("invalid remote protocol response: {0}")]
     Protocol(String),
