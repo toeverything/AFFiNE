@@ -23,6 +23,10 @@ import {
   ConnectorEndpointLocations,
   ConnectorEndpointLocationsOnTriangle,
 } from './connector-manager';
+import {
+  getConnectorSourcePoint,
+  resolveConnectorDragPoint,
+} from './connector-snap';
 
 enum ConnectorToolMode {
   // Dragging connect
@@ -136,7 +140,7 @@ export class ConnectorTool extends BaseTool<ConnectorToolOptions> {
   }
 
   override dragMove(e: PointerEventState) {
-    this.findTargetByPoint([e.x, e.y]);
+    this.findTargetByPoint([e.x, e.y], e.keys.shift);
   }
 
   override dragStart() {
@@ -145,12 +149,25 @@ export class ConnectorTool extends BaseTool<ConnectorToolOptions> {
     this._createConnector();
   }
 
-  findTargetByPoint(point: IVec) {
+  findTargetByPoint(point: IVec, shift = false) {
     if (!this._connector || !this.gfx.surface) return;
 
     const { _connector } = this;
 
     point = this.gfx.viewport.toModelCoord(point[0], point[1]);
+
+    // Holding shift snaps the angle and keeps the target free, so no element
+    // is highlighted or bound.
+    const snap = resolveConnectorDragPoint({
+      origin: getConnectorSourcePoint(_connector, this._startPoint ?? point),
+      point,
+      shift,
+    });
+    if (snap.snapped) {
+      this._overlay?.clear();
+      this.gfx.updateElement(_connector, { target: { position: snap.point } });
+      return;
+    }
 
     const excludedIds = [];
     if (_connector.source?.id) {
