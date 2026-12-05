@@ -220,6 +220,12 @@ impl MobileAppState {
     /// The field that typed text goes to: the drawer filter while the drawer is open, else the
     /// query of the `Search` route.
     pub(crate) fn active_text_field(&mut self) -> Option<TextFieldMut<'_>> {
+        if matches!(
+            self.active_sheet,
+            MobileSheet::SignIn | MobileSheet::AddServer
+        ) {
+            return self.active_cloud_text_field();
+        }
         if self.active_sheet == MobileSheet::WorkspaceDrawer {
             return Some(TextFieldMut {
                 text: &mut self.drawer_filter,

@@ -16,7 +16,9 @@ pub(super) fn perform_sheet_a11y_action(
         "mobile.sheet.done_btn" => {
             if matches!(
                 state.active_sheet,
-                MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc
+                MobileSheet::ConfirmDeleteDoc
+                    | MobileSheet::ConfirmTrashDoc
+                    | MobileSheet::AddServer
             ) {
                 return false;
             }
@@ -27,20 +29,51 @@ pub(super) fn perform_sheet_a11y_action(
     }
 
     match state.active_sheet {
-        MobileSheet::WorkspaceSelector => {
-            let Some(ws_id) = node_id.strip_prefix("mobile.sheet.ws.") else {
-                return false;
-            };
-            let Some(idx) = state
-                .workspace_store
-                .iter()
-                .position(|w| w.summary.id == ws_id)
-            else {
-                return false;
-            };
-            state.select_workspace(idx, now_ms);
-            true
-        }
+        MobileSheet::WorkspaceSelector => match node_id {
+            "mobile.sheet.ws.enable_cloud_btn" => {
+                let ws_id = state.active_workspace_id().to_string();
+                state.start_enable_cloud_for_workspace(
+                    &ws_id,
+                    Some("mobile.sheet.ws.enable_cloud_btn"),
+                    now_ms,
+                );
+                true
+            }
+            "mobile.sheet.ws.add_server_btn" => {
+                state.open_add_server_sheet(Some("mobile.sheet.ws.add_server_btn"), now_ms)
+            }
+            "mobile.sheet.ws.sign_in_btn" => {
+                if state.cloud.active_account_info().is_some() {
+                    state.open_sheet_from(
+                        MobileSheet::Account,
+                        Some("mobile.sheet.ws.sign_in_btn"),
+                        now_ms,
+                    );
+                } else {
+                    state.open_sign_in_sheet(
+                        None,
+                        Some(MobileSheet::WorkspaceSelector),
+                        Some("mobile.sheet.ws.sign_in_btn"),
+                        now_ms,
+                    );
+                }
+                true
+            }
+            _ => {
+                let Some(ws_id) = node_id.strip_prefix("mobile.sheet.ws.") else {
+                    return false;
+                };
+                let Some(idx) = state
+                    .workspace_store
+                    .iter()
+                    .position(|w| w.summary.id == ws_id)
+                else {
+                    return false;
+                };
+                state.select_workspace(idx, now_ms);
+                true
+            }
+        },
         MobileSheet::LocationAndTrail => {
             if node_id == "mobile.sheet.use_trail_btn" {
                 let cur_seq = state
@@ -308,6 +341,32 @@ pub(super) fn perform_sheet_a11y_action(
                 state.close_sheet(now_ms);
                 true
             }
+            "mobile.drawer.account_btn" => {
+                if state.cloud.active_account_info().is_some() {
+                    state.open_sheet_from(
+                        MobileSheet::Account,
+                        Some("mobile.drawer.account_btn"),
+                        now_ms,
+                    );
+                } else {
+                    state.open_sign_in_sheet(
+                        None,
+                        Some(MobileSheet::WorkspaceDrawer),
+                        Some("mobile.drawer.account_btn"),
+                        now_ms,
+                    );
+                }
+                true
+            }
+            "mobile.drawer.enable_cloud_btn" => {
+                let ws_id = state.active_workspace_id().to_string();
+                state.start_enable_cloud_for_workspace(
+                    &ws_id,
+                    Some("mobile.drawer.enable_cloud_btn"),
+                    now_ms,
+                );
+                true
+            }
             "mobile.drawer.switch_ws_btn" => {
                 state.open_sheet_from(
                     MobileSheet::WorkspaceSelector,
@@ -342,6 +401,144 @@ pub(super) fn perform_sheet_a11y_action(
                 true
             }
         },
+        MobileSheet::SignIn => {
+            if node_id == "mobile.sheet.sign_in.add_server_btn" {
+                return state
+                    .open_add_server_sheet(Some("mobile.sheet.sign_in.add_server_btn"), now_ms);
+            }
+            if node_id == "mobile.sheet.sign_in.change_email_btn" {
+                state.cloud.bump_cloud_generation();
+                if let Some(flow) = state.cloud.sign_in_flow.as_mut() {
+                    flow.cancel();
+                }
+                state.cloud.sign_in_error = None;
+                state.cloud.sign_in_focused_field = crate::state::SignInField::Email;
+                return true;
+            }
+            if let Some(server_id) = node_id.strip_prefix("mobile.sheet.sign_in.server.") {
+                state.cloud.select_server(server_id);
+                state.cloud.ensure_sign_in_flow();
+                return true;
+            }
+            matches!(
+                node_id,
+                "mobile.sheet.sign_in.email_field"
+                    | "mobile.sheet.sign_in.password_field"
+                    | "mobile.sheet.sign_in.code_field"
+                    | "mobile.sheet.sign_in.captcha_field"
+            )
+        }
+        MobileSheet::AddServer => match node_id {
+            "mobile.sheet.add_server.back_btn" => {
+                state.open_sign_in_sheet(None, None, None, now_ms);
+                true
+            }
+            "mobile.sheet.add_server.connect_btn" => state.submit_add_server_local(now_ms).is_ok(),
+            "mobile.sheet.add_server.url_field" => true,
+            _ => false,
+        },
+        MobileSheet::Account => match node_id {
+            "mobile.sheet.account.sign_in_btn" => {
+                state.open_sign_in_sheet(
+                    None,
+                    Some(MobileSheet::Account),
+                    Some("mobile.sheet.account.sign_in_btn"),
+                    now_ms,
+                );
+                true
+            }
+            "mobile.sheet.account.reauth_btn" => {
+                if let Some(info) = state.cloud.active_account_info().cloned() {
+                    state.open_sign_in_sheet(
+                        Some(&info.scope),
+                        Some(MobileSheet::Account),
+                        Some("mobile.sheet.account.reauth_btn"),
+                        now_ms,
+                    );
+                    true
+                } else {
+                    false
+                }
+            }
+            "mobile.sheet.account.enable_cloud_btn" => {
+                let ws_id = state.active_workspace_id().to_string();
+                state.start_enable_cloud_for_workspace(
+                    &ws_id,
+                    Some("mobile.sheet.account.enable_cloud_btn"),
+                    now_ms,
+                );
+                true
+            }
+            "mobile.sheet.account.sign_out_btn" => {
+                if let Some(info) = state.cloud.active_account_info().cloned() {
+                    let pending = state.pending_updates_for_scope(&info.scope);
+                    state.request_sign_out(&info.scope, pending, now_ms);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        },
+        MobileSheet::ConfirmSignOut => match node_id {
+            "mobile.sheet.sign_out.wait_btn" => {
+                state
+                    .resolve_sign_out_choice(affine_client::SignOutChoice::WaitUntilSynced, now_ms);
+                true
+            }
+            "mobile.sheet.sign_out.save_local_btn" => {
+                state.resolve_sign_out_choice(
+                    affine_client::SignOutChoice::SaveLocalCopyThenSignOut,
+                    now_ms,
+                );
+                true
+            }
+            "mobile.sheet.sign_out.discard_btn" => {
+                state.resolve_sign_out_choice(
+                    affine_client::SignOutChoice::DiscardUnsyncedAndSignOut,
+                    now_ms,
+                );
+                true
+            }
+            _ => false,
+        },
+        MobileSheet::EnableCloud => {
+            if node_id == "mobile.sheet.enable_cloud.cancel_btn" {
+                state.cloud.bump_cloud_generation();
+                state.cloud.clear_enable_cloud_state();
+                state.close_sheet(now_ms);
+                return true;
+            }
+            if let Some(rest) = node_id.strip_prefix("mobile.sheet.enable_cloud.candidate.")
+                && let Ok(idx) = rest.parse::<usize>()
+                && let Some(cand) = state.cloud.enable_cloud_candidates.get(idx).cloned()
+            {
+                state.cloud.enable_cloud_selected_candidate = Some(cand);
+                return true;
+            }
+            if node_id == "mobile.sheet.enable_cloud.adopt_btn" {
+                let locale = state.locale();
+                let cand = state
+                    .cloud
+                    .enable_cloud_selected_candidate
+                    .clone()
+                    .or_else(|| state.cloud.enable_cloud_candidates.first().cloned());
+                if let (Some(c), Some(ec)) = (cand, state.cloud.enable_cloud.as_mut()) {
+                    match ec.adopt(&c) {
+                        Ok(()) => {
+                            state.cloud.enable_cloud_candidates.clear();
+                            state.cloud.enable_cloud_error = None;
+                        }
+                        Err(err) => {
+                            state.cloud.enable_cloud_error =
+                                Some(crate::state::format_client_error(&err, locale));
+                        }
+                    }
+                    return true;
+                }
+            }
+            false
+        }
         MobileSheet::None => false,
     }
 }

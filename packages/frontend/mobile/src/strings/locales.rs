@@ -1,293 +1,6 @@
-//! Localized UI strings for `en`, `zh-Hans`, and `ar` (RTL) mobile shell views.
+use super::MobileStrings;
 
-use affine_client::WorkspaceSyncStatus;
-use ui::Direction;
-
-/// Supported showcase and audit locales for the mobile shell.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum MobileLocale {
-    En,
-    ZhHans,
-    Ar,
-    /// RTL languages without a dedicated catalog (e.g. `fa`, `ur`): keep RTL layout with English copy.
-    RtlFallback,
-}
-
-impl MobileLocale {
-    pub const ALL: [Self; 3] = [Self::En, Self::ZhHans, Self::Ar];
-
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::ZhHans => "zh-Hans",
-            Self::Ar => "ar",
-            Self::RtlFallback => "fa",
-        }
-    }
-
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::En => "English",
-            Self::ZhHans => "简体中文",
-            Self::Ar => "العربية",
-            Self::RtlFallback => "English (RTL)",
-        }
-    }
-
-    pub const fn direction(self) -> Direction {
-        match self {
-            Self::Ar | Self::RtlFallback => Direction::Rtl,
-            Self::En | Self::ZhHans => Direction::Ltr,
-        }
-    }
-
-    pub fn parse(code: &str) -> Self {
-        let lower = code.trim().to_ascii_lowercase();
-        let primary = lower.split(['-', '_']).next().unwrap_or("");
-        match primary {
-            "zh" => Self::ZhHans,
-            "ar" => Self::Ar,
-            "fa" | "ur" | "he" | "iw" => Self::RtlFallback,
-            _ => Self::En,
-        }
-    }
-
-    pub const fn strings(self) -> &'static MobileStrings {
-        match self {
-            Self::En | Self::RtlFallback => &EN_STRINGS,
-            Self::ZhHans => &ZH_STRINGS,
-            Self::Ar => &AR_STRINGS,
-        }
-    }
-}
-
-/// Static localized copy for all mobile shell routes and sheets.
-#[derive(Clone, Copy, Debug)]
-pub struct MobileStrings {
-    pub tab_home: &'static str,
-    pub tab_explorer: &'static str,
-    pub tab_journals: &'static str,
-    pub tab_search: &'static str,
-    pub recent_docs: &'static str,
-    pub favorites: &'static str,
-    pub folders: &'static str,
-    pub documents_heading: &'static str,
-    pub new_doc_label: &'static str,
-    pub untitled_doc: &'static str,
-    pub page_title_placeholder: &'static str,
-    pub page_body_placeholder: &'static str,
-    pub collections: &'static str,
-    pub tags: &'static str,
-    pub trash: &'static str,
-    pub today_journal: &'static str,
-    pub open_journal: &'static str,
-    pub create_journal: &'static str,
-    pub no_journal_for_date: &'static str,
-    pub search_placeholder: &'static str,
-    pub search_no_results: &'static str,
-    pub exact_match_badge: &'static str,
-    pub settings_title: &'static str,
-    pub back_label: &'static str,
-    pub switch_workspace: &'static str,
-    pub location_trail_title: &'static str,
-    pub current_trail_heading: &'static str,
-    pub doc_locations_heading: &'static str,
-    pub use_trail_action: &'static str,
-    pub backlinks_label: &'static str,
-    pub backlinks_ready_zero: &'static str,
-    pub backlinks_partial_suffix: &'static str,
-    pub in_trash_badge: &'static str,
-    pub restore_doc_label: &'static str,
-    pub delete_permanently_label: &'static str,
-    pub confirm_delete_title: &'static str,
-    pub confirm_delete_body: &'static str,
-    pub cancel_label: &'static str,
-    pub doc_not_found_title: &'static str,
-    pub doc_not_found_body: &'static str,
-    pub toggle_on: &'static str,
-    pub toggle_off: &'static str,
-    pub weekday_short: [&'static str; 7],
-    pub close_label: &'static str,
-    pub settings_groups: [&'static str; 10],
-    pub theme_light: &'static str,
-    pub theme_dark: &'static str,
-    pub theme_system: &'static str,
-    pub about_version_label: &'static str,
-    pub drawer_title: &'static str,
-    pub drawer_filter_placeholder: &'static str,
-    pub all_docs_heading: &'static str,
-    pub sync_synced: &'static str,
-    pub sync_syncing: &'static str,
-    pub sync_connecting: &'static str,
-    pub sync_offline: &'static str,
-    pub sync_auth_required: &'static str,
-    pub media_image_label: &'static str,
-    pub media_attachment_label: &'static str,
-    pub upload_queued: &'static str,
-    pub upload_uploaded: &'static str,
-    pub open_drawer_label: &'static str,
-    pub doc_actions_title: &'static str,
-    pub add_to_favorites: &'static str,
-    pub remove_from_favorites: &'static str,
-    pub move_to_trash: &'static str,
-    pub readonly_toggle_read_only: &'static str,
-    pub readonly_toggle_editing: &'static str,
-    pub mode_page: &'static str,
-    pub mode_edgeless: &'static str,
-    pub default_to_edgeless: &'static str,
-    pub default_to_page: &'static str,
-    pub view_toc: &'static str,
-    pub toc_title: &'static str,
-    pub journal_conflicts: &'static str,
-    pub journal_remove_mark: &'static str,
-    pub journal_duplicated: &'static str,
-    pub confirm_trash_title: &'static str,
-    pub confirm_trash_body: &'static str,
-    pub confirm_trash_action: &'static str,
-    pub empty_list_label: &'static str,
-    pub empty_trash_label: &'static str,
-    pub no_locations_label: &'static str,
-    pub today_btn_label: &'static str,
-    pub sign_in_label: &'static str,
-    pub experimental_features: &'static str,
-    pub edgeless_editing_name: &'static str,
-    pub edgeless_editing_description: &'static str,
-    pub view_info: &'static str,
-    pub doc_info_created: &'static str,
-    pub doc_info_updated: &'static str,
-    pub outgoing_links: &'static str,
-    pub storage_local: &'static str,
-    pub storage_cloud: &'static str,
-    pub clear_label: &'static str,
-    pub prev_week_label: &'static str,
-    pub next_week_label: &'static str,
-}
-
-impl MobileStrings {
-    pub fn journal_title(&self, locale: MobileLocale, date: &str) -> String {
-        match locale {
-            MobileLocale::En | MobileLocale::RtlFallback => format!("Journal {date}"),
-            MobileLocale::ZhHans => format!("日记 {date}"),
-            MobileLocale::Ar => format!("يومية {date}"),
-        }
-    }
-
-    pub fn flags_enabled(&self, locale: MobileLocale, enabled: usize, total: usize) -> String {
-        match locale {
-            MobileLocale::En | MobileLocale::RtlFallback => format!("{enabled} of {total} on"),
-            MobileLocale::ZhHans => format!("已开启 {enabled}/{total}"),
-            MobileLocale::Ar => format!("{enabled} من {total} مفعّلة"),
-        }
-    }
-
-    /// Label of a workspace sync status, with the count of local updates still to push.
-    pub fn sync_status_label(&self, status: WorkspaceSyncStatus) -> String {
-        let (label, pending) = match status {
-            WorkspaceSyncStatus::Synced => (self.sync_synced, 0),
-            WorkspaceSyncStatus::Syncing { pending_updates } => {
-                (self.sync_syncing, pending_updates)
-            }
-            WorkspaceSyncStatus::Connecting => (self.sync_connecting, 0),
-            WorkspaceSyncStatus::ReconnectScheduled {
-                pending_updates, ..
-            } => (self.sync_offline, pending_updates),
-            WorkspaceSyncStatus::Offline => (self.sync_offline, 0),
-            WorkspaceSyncStatus::AuthRequired | WorkspaceSyncStatus::PermissionRevoked => {
-                (self.sync_auth_required, 0)
-            }
-        };
-        if pending > 0 {
-            format!("{label} ({pending})")
-        } else {
-            label.to_string()
-        }
-    }
-
-    pub fn multi_location_label(&self, locale: MobileLocale, count: usize) -> String {
-        match locale {
-            MobileLocale::En | MobileLocale::RtlFallback => format!("In {count} locations"),
-            MobileLocale::ZhHans => format!("位于 {count} 个位置"),
-            MobileLocale::Ar => format!("في {count} مواقع"),
-        }
-    }
-
-    pub fn owner_multi_location_label(
-        &self,
-        locale: MobileLocale,
-        owner_title: &str,
-        count: usize,
-    ) -> String {
-        match locale {
-            MobileLocale::En | MobileLocale::RtlFallback => {
-                format!("{owner_title} · In {count} locations")
-            }
-            MobileLocale::ZhHans => format!("{owner_title} · 位于 {count} 个位置"),
-            MobileLocale::Ar => format!("{owner_title} · في {count} مواقع"),
-        }
-    }
-
-    pub fn compact_owner_multi_location_label(
-        &self,
-        locale: MobileLocale,
-        owner_title: &str,
-        count: usize,
-    ) -> String {
-        let short = truncate_display_width(owner_title, 28);
-        match locale {
-            MobileLocale::En | MobileLocale::RtlFallback => format!("{short} · {count} places"),
-            MobileLocale::ZhHans => format!("{short} · {count} 处"),
-            MobileLocale::Ar => format!("{short} · {count} مواقع"),
-        }
-    }
-
-    pub fn backlinks_pill_label(
-        &self,
-        locale: MobileLocale,
-        count: usize,
-        is_ready: bool,
-    ) -> String {
-        match (locale, is_ready) {
-            (MobileLocale::En | MobileLocale::RtlFallback, true) if count == 0 => {
-                self.backlinks_ready_zero.to_string()
-            }
-            (MobileLocale::En | MobileLocale::RtlFallback, true) => format!("{count} Backlinks"),
-            (MobileLocale::En | MobileLocale::RtlFallback, false) => {
-                format!("At least {count} Backlinks (Indexing)")
-            }
-            (MobileLocale::ZhHans, true) if count == 0 => self.backlinks_ready_zero.to_string(),
-            (MobileLocale::ZhHans, true) => format!("{count} 处反向链接"),
-            (MobileLocale::ZhHans, false) => format!("已发现 {count} 处（索引中）"),
-            (MobileLocale::Ar, true) if count == 0 => self.backlinks_ready_zero.to_string(),
-            (MobileLocale::Ar, true) => format!("روابط خلفية ({count})"),
-            (MobileLocale::Ar, false) => format!("روابط خلفية ({count}+ · جارٍ الفهرسة)"),
-        }
-    }
-}
-
-fn char_display_width(ch: char) -> usize {
-    if ch.is_ascii() { 1 } else { 2 }
-}
-
-fn truncate_display_width(text: &str, max_units: usize) -> String {
-    let total: usize = text.chars().map(char_display_width).sum();
-    if total <= max_units {
-        return text.to_string();
-    }
-    let budget = max_units.saturating_sub(2);
-    let mut used = 0usize;
-    let mut prefix = String::new();
-    for ch in text.chars() {
-        let w = char_display_width(ch);
-        if used + w > budget {
-            break;
-        }
-        prefix.push(ch);
-        used += w;
-    }
-    format!("{}…", prefix.trim_end())
-}
-
-const EN_STRINGS: MobileStrings = MobileStrings {
+pub(super) const EN_STRINGS: MobileStrings = MobileStrings {
     tab_home: "Home",
     tab_explorer: "All Docs",
     tab_journals: "Journals",
@@ -396,9 +109,64 @@ const EN_STRINGS: MobileStrings = MobileStrings {
     clear_label: "Clear",
     prev_week_label: "Previous week",
     next_week_label: "Next week",
+    official_cloud_name: "AFFiNE Cloud",
+    local_workspaces_heading: "Local Workspaces",
+    add_self_hosted_server: "Add Self-Hosted Server",
+    add_server_title: "Add Server",
+    server_label: "Server",
+    server_url_placeholder: "https://affine.example.com",
+    server_add_action: "Connect Server",
+    self_hosted_web_forbidden: "Self-hosted servers can only be added on native apps.",
+    server_https_required: "Android requires HTTPS for public hosts (plain HTTP is allowed only on LAN/localhost).",
+    server_duplicate_error: "This server URL is already added.",
+    server_invalid_url_error: "Enter a valid HTTP or HTTPS server URL without credentials.",
+    server_unsupported_version_error: "Server version must be 0.27.5 or later.",
+    sign_in_title: "Sign in",
+    oauth_heading: "Continue with",
+    email_placeholder: "alice@example.com",
+    password_placeholder: "Password",
+    verification_code_placeholder: "6-digit verification code",
+    captcha_placeholder: "Verification token",
+    continue_with_email: "Continue with email",
+    sign_in_submit: "Sign in",
+    verify_code_submit: "Verify & Sign in",
+    resend_code_action: "Resend code",
+    magic_link_sent_hint: "Check your inbox for the sign-in link.",
+    captcha_required_hint: "Complete security check before requesting an email code.",
+    use_another_email: "Change email",
+    invalid_email_error: "Enter a valid email address.",
+    new_cloud_workspace: "New Cloud Workspace",
+    enable_cloud_title: "Enable Cloud",
+    enable_cloud_description: "Copy this local workspace into your AFFiNE Cloud account without interrupting editing.",
+    enable_cloud_start: "Enable AFFiNE Cloud",
+    enable_cloud_resume: "Retry Migration",
+    enable_cloud_cancel: "Cancel Migration",
+    enable_cloud_conflict_hint: "Select the matching remote workspace to adopt, or cancel to keep working locally.",
+    enable_cloud_adopt_action: "Adopt Workspace",
+    enable_cloud_done: "Cloud sync active",
+    account_title: "Account",
+    account_signed_out: "Signed out",
+    account_status_active: "Active session",
+    account_status_reauth: "Re-authentication needed",
+    account_status_vault_locked: "Credential vault locked",
+    vault_locked_detail: "Unlock your device keychain to resume syncing while staying signed in.",
+    vault_locked_short: "Locked",
+    reauth_required_short: "Expired",
+    session_expired_banner: "Session expired",
+    sign_in_to_resume: "Sign in to resume sync",
+    sign_out_label: "Sign Out",
+    confirm_sign_out_title: "Sign out?",
+    sign_out_wait_sync: "Wait until synced",
+    sign_out_save_local: "Save local copy then sign out",
+    sign_out_discard: "Discard unsynced changes",
+    local_copy_suffix: "Local Copy",
+    collaborators_label: "Online collaborators",
+    devices_heading: "Devices",
+    device_fallback_name: "Mobile Device",
+    device_current_label: "Active",
 };
 
-const ZH_STRINGS: MobileStrings = MobileStrings {
+pub(super) const ZH_STRINGS: MobileStrings = MobileStrings {
     tab_home: "首页",
     tab_explorer: "全部文档",
     tab_journals: "日记",
@@ -507,9 +275,64 @@ const ZH_STRINGS: MobileStrings = MobileStrings {
     clear_label: "清除",
     prev_week_label: "上一周",
     next_week_label: "下一周",
+    official_cloud_name: "AFFiNE 官方云",
+    local_workspaces_heading: "本地工作区",
+    add_self_hosted_server: "添加自托管服务器",
+    add_server_title: "添加服务器",
+    server_label: "服务器",
+    server_url_placeholder: "https://affine.example.com",
+    server_add_action: "连接服务器",
+    self_hosted_web_forbidden: "仅原生应用支持添加跨源自托管服务器。",
+    server_https_required: "Android 仅允许内网 HTTP，公网服务器必须使用 HTTPS。",
+    server_duplicate_error: "该服务器地址已添加。",
+    server_invalid_url_error: "请输入不含用户名密码的有效 HTTP/HTTPS 地址。",
+    server_unsupported_version_error: "服务器版本过低，请升级至 0.27.5 或更高版本。",
+    sign_in_title: "登录",
+    oauth_heading: "第三方快捷登录",
+    email_placeholder: "alice@example.com",
+    password_placeholder: "密码",
+    verification_code_placeholder: "6 位验证码",
+    captcha_placeholder: "安全验证凭据",
+    continue_with_email: "使用邮箱继续",
+    sign_in_submit: "登录",
+    verify_code_submit: "验证并登录",
+    resend_code_action: "重新发送",
+    magic_link_sent_hint: "登录链接已发送至您的邮箱，请查收。",
+    captcha_required_hint: "发送邮件验证码前请先完成人机校验。",
+    use_another_email: "更换邮箱",
+    invalid_email_error: "请输入有效的邮箱地址。",
+    new_cloud_workspace: "新建云端工作区",
+    enable_cloud_title: "开启云同步",
+    enable_cloud_description: "将当前本地工作区无损迁移至 AFFiNE Cloud，迁移期间可继续编辑。",
+    enable_cloud_start: "开启 AFFiNE Cloud",
+    enable_cloud_resume: "重试迁移",
+    enable_cloud_cancel: "取消迁移",
+    enable_cloud_conflict_hint: "请选择要认领的同名远程工作区，或取消以留在本地工作。",
+    enable_cloud_adopt_action: "认领该工作区",
+    enable_cloud_done: "云端同步已就绪",
+    account_title: "账户",
+    account_signed_out: "未登录",
+    account_status_active: "会话正常",
+    account_status_reauth: "会话已过期",
+    account_status_vault_locked: "凭据保险箱已锁定",
+    vault_locked_detail: "解锁系统钥匙串后即可恢复同步，您的登录状态仍已保留。",
+    vault_locked_short: "已锁",
+    reauth_required_short: "已过期",
+    session_expired_banner: "会话已过期",
+    sign_in_to_resume: "点击登录以恢复同步",
+    sign_out_label: "退出登录",
+    confirm_sign_out_title: "确认退出登录？",
+    sign_out_wait_sync: "等待同步完成",
+    sign_out_save_local: "另存为本地工作区副本后退出",
+    sign_out_discard: "丢弃未同步修改",
+    local_copy_suffix: "本地副本",
+    collaborators_label: "在线协作者",
+    devices_heading: "已登录设备",
+    device_fallback_name: "移动设备",
+    device_current_label: "当前",
 };
 
-const AR_STRINGS: MobileStrings = MobileStrings {
+pub(super) const AR_STRINGS: MobileStrings = MobileStrings {
     tab_home: "الرئيسية",
     tab_explorer: "المستندات",
     tab_journals: "اليوميات",
@@ -618,4 +441,59 @@ const AR_STRINGS: MobileStrings = MobileStrings {
     clear_label: "مسح",
     prev_week_label: "الأسبوع السابق",
     next_week_label: "الأسبوع التالي",
+    official_cloud_name: "سحابة AFFiNE",
+    local_workspaces_heading: "مساحات العمل المحلية",
+    add_self_hosted_server: "إضافة خادم مستضاف ذاتياً",
+    add_server_title: "إضافة خادم",
+    server_label: "الخادم",
+    server_url_placeholder: "https://affine.example.com",
+    server_add_action: "اتصال بالخادم",
+    self_hosted_web_forbidden: "تتوفر إضافة الخوادم المستضافة ذاتياً في التطبيقات الأصلية فقط.",
+    server_https_required: "يتطلب أندرويد HTTPS للنطاقات العامة.",
+    server_duplicate_error: "هذا الخادم مضاف بالفعل.",
+    server_invalid_url_error: "أدخل رابط HTTP أو HTTPS صالحاً بدون بيانات دخول.",
+    server_unsupported_version_error: "يجب أن يكون إصدار الخادم 0.27.5 أو أحدث.",
+    sign_in_title: "تسجيل الدخول",
+    oauth_heading: "المتابعة باستخدام",
+    email_placeholder: "alice@example.com",
+    password_placeholder: "كلمة المرور",
+    verification_code_placeholder: "رمز التحقق (6 أرقام)",
+    captcha_placeholder: "رمز التحقق الأمني",
+    continue_with_email: "المتابعة بالبريد الإلكتروني",
+    sign_in_submit: "تسجيل الدخول",
+    verify_code_submit: "تحقق وسجل الدخول",
+    resend_code_action: "إعادة الإرسال",
+    magic_link_sent_hint: "تحقق من بريدك للحصول على رابط الدخول.",
+    captcha_required_hint: "أكمل الفحص الأمني قبل طلب رمز البريد.",
+    use_another_email: "تغيير البريد",
+    invalid_email_error: "أدخل عنوان بريد إلكتروني صالحاً.",
+    new_cloud_workspace: "مساحة عمل سحابية جديدة",
+    enable_cloud_title: "تفعيل السحابة",
+    enable_cloud_description: "انسخ مساحة العمل المحلية إلى سحابة AFFiNE دون إيقاف التحرير.",
+    enable_cloud_start: "تفعيل سحابة AFFiNE",
+    enable_cloud_resume: "إعادة المحاولة",
+    enable_cloud_cancel: "إلغاء الترحيل",
+    enable_cloud_conflict_hint: "اختر مساحة العمل البعيدة المطابقة لاعتمادها أو ألغِ الترحيل.",
+    enable_cloud_adopt_action: "اعتماد مساحة العمل",
+    enable_cloud_done: "المزامنة السحابية مفعّلة",
+    account_title: "الحساب",
+    account_signed_out: "تم تسجيل الخروج",
+    account_status_active: "الجلسة نشطة",
+    account_status_reauth: "يلزم إعادة المصادقة",
+    account_status_vault_locked: "خزنة المفاتيح مقفلة",
+    vault_locked_detail: "افتح قفل الجهاز لاستئناف المزامنة مع بقاء الجلسة مسجلة.",
+    vault_locked_short: "مقفل",
+    reauth_required_short: "منتهي",
+    session_expired_banner: "انتهت الجلسة",
+    sign_in_to_resume: "سجل الدخول لاستئناف المزامنة",
+    sign_out_label: "تسجيل الخروج",
+    confirm_sign_out_title: "تسجيل الخروج؟",
+    sign_out_wait_sync: "انتظار اكتمال المزامنة",
+    sign_out_save_local: "حفظ نسخة محلية ثم الخروج",
+    sign_out_discard: "تجاهل التغييرات غير المتزامنة",
+    local_copy_suffix: "نسخة محلية",
+    collaborators_label: "المتعاونون المتصلون",
+    devices_heading: "الأجهزة",
+    device_fallback_name: "جهاز محمول",
+    device_current_label: "نشط",
 };

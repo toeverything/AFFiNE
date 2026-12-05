@@ -14,7 +14,14 @@ use ui::{Direction, FrameSnapshot, audit_frame_snapshot};
 use ui_kit::{BreadcrumbBarConfig, BreadcrumbItem, BreadcrumbItemKind, layout_breadcrumb_bar};
 use ui_tokens::ThemeMode;
 
-use super::{VIEWPORTS, open_doclink_multi, run_in_order, select_only, start_session};
+use super::{
+    VIEWPORTS,
+    cloud_fixtures::{
+        setup_account_sheet, setup_confirm_sign_out, setup_enable_cloud, setup_multi_server_drawer,
+        setup_reauth_collaborators, setup_sign_in_code, setup_sign_in_email,
+    },
+    open_doclink_multi, run_in_order, select_only, start_session,
+};
 
 fn check_snapshot_bounds(
     snapshot: &FrameSnapshot,
@@ -218,7 +225,7 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
             let state = seed_showcase_state(locale, theme, "2026-11-25");
             let session = start_session(vp_w, vp_h, 1.0, state)?;
 
-            let routes: [(&str, Box<dyn Fn(&mut MobileAppState)>); 13] = [
+            let routes: [(&str, Box<dyn Fn(&mut MobileAppState)>); 20] = [
                 ("home", Box::new(|s| s.switch_tab(MobileTab::Home, 0.0))),
                 (
                     "explorer",
@@ -292,6 +299,55 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
                         s.settle_animations(3800.0);
                     }),
                 ),
+                (
+                    "cloud_sign_in_email",
+                    Box::new(move |s| {
+                        *s = seed_showcase_state(locale, theme, "2026-11-25");
+                        setup_sign_in_email(s);
+                    }),
+                ),
+                (
+                    "cloud_sign_in_code",
+                    Box::new(move |s| {
+                        *s = seed_showcase_state(locale, theme, "2026-11-25");
+                        setup_sign_in_code(s);
+                    }),
+                ),
+                (
+                    "cloud_multi_server_drawer",
+                    Box::new(move |s| {
+                        *s = seed_showcase_state(locale, theme, "2026-11-25");
+                        setup_multi_server_drawer(s);
+                    }),
+                ),
+                (
+                    "cloud_account_sheet",
+                    Box::new(move |s| {
+                        *s = seed_showcase_state(locale, theme, "2026-11-25");
+                        setup_account_sheet(s);
+                    }),
+                ),
+                (
+                    "cloud_confirm_sign_out",
+                    Box::new(move |s| {
+                        *s = seed_showcase_state(locale, theme, "2026-11-25");
+                        setup_confirm_sign_out(s);
+                    }),
+                ),
+                (
+                    "cloud_enable_cloud",
+                    Box::new(move |s| {
+                        *s = seed_showcase_state(locale, theme, "2026-11-25");
+                        setup_enable_cloud(s);
+                    }),
+                ),
+                (
+                    "cloud_reauth_collaborators",
+                    Box::new(move |s| {
+                        *s = seed_showcase_state(locale, theme, "2026-11-25");
+                        setup_reauth_collaborators(s);
+                    }),
+                ),
             ];
 
             for (route_name, setup) in &routes {
@@ -326,13 +382,52 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
             let mut state = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
             state.font_scale = 1.35;
             let session = start_session(320, 568, 1.0, state)?;
-            for route_name in ["page_multi", "page_doclink_multi", "location_sheet"] {
+            for route_name in [
+                "page_multi",
+                "page_doclink_multi",
+                "location_sheet",
+                "cloud_sign_in_email",
+                "cloud_multi_server_drawer",
+                "cloud_confirm_sign_out",
+                "cloud_enable_cloud",
+                "cloud_reauth_collaborators",
+            ] {
                 session.update_state(|s| match route_name {
                     "page_doclink_multi" => open_doclink_multi(s),
                     "location_sheet" => {
                         s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
                         s.open_sheet(MobileSheet::LocationAndTrail, 100.0);
                         s.settle_animations(500.0);
+                    }
+                    "cloud_sign_in_email" => {
+                        let mut fresh = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
+                        fresh.font_scale = 1.35;
+                        setup_sign_in_email(&mut fresh);
+                        *s = fresh;
+                    }
+                    "cloud_multi_server_drawer" => {
+                        let mut fresh = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
+                        fresh.font_scale = 1.35;
+                        setup_multi_server_drawer(&mut fresh);
+                        *s = fresh;
+                    }
+                    "cloud_confirm_sign_out" => {
+                        let mut fresh = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
+                        fresh.font_scale = 1.35;
+                        setup_confirm_sign_out(&mut fresh);
+                        *s = fresh;
+                    }
+                    "cloud_enable_cloud" => {
+                        let mut fresh = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
+                        fresh.font_scale = 1.35;
+                        setup_enable_cloud(&mut fresh);
+                        *s = fresh;
+                    }
+                    "cloud_reauth_collaborators" => {
+                        let mut fresh = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
+                        fresh.font_scale = 1.35;
+                        setup_reauth_collaborators(&mut fresh);
+                        *s = fresh;
                     }
                     _ => s.open_doc("doc-arch", Origin::Direct(DirectKind::Home)),
                 })?;

@@ -138,18 +138,31 @@ impl MobileAppState {
         self.close_sheet(now_ms);
     }
 
-    /// Whether the header shows the `Read-only` / `Editing` toggle: an untrashed document in Page
-    /// mode, or in Edgeless mode with `enable_mobile_edgeless_editing` (Edgeless is read-only
-    /// on mobile without it).
+    /// Whether the header shows the `Read-only` / `Editing` toggle: an untrashed document outside a
+    /// write fence in Page mode, or in Edgeless mode with `enable_mobile_edgeless_editing`
+    /// (Edgeless is read-only on mobile without it).
     pub fn page_toggles_readonly(&self, doc_id: &str) -> bool {
-        self.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
+        !self.is_active_workspace_write_fenced()
+            && self.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
             && (self.page_view_mode(doc_id) == DocMode::Page
                 || self.settings.enable_mobile_edgeless_editing)
     }
 
+    /// Whether a cloud switch holds the write fence of workspace `ws_id`. The fence keeps the
+    /// local workspace equal to the copy that the switch checks against its cloud target.
+    pub fn is_workspace_write_fenced(&self, ws_id: &str) -> bool {
+        self.cloud.local_write_fenced_ws_id.as_deref() == Some(ws_id)
+    }
+
+    /// Whether a cloud switch holds the write fence of the active workspace.
+    pub fn is_active_workspace_write_fenced(&self) -> bool {
+        self.is_workspace_write_fenced(self.active_workspace_id())
+    }
+
     /// Whether the editor gates Page-mode edits of `doc_id`.
     pub fn page_readonly(&self, doc_id: &str) -> bool {
-        self.doc_by_id(doc_id).is_none_or(|d| d.trashed)
+        self.is_active_workspace_write_fenced()
+            || self.doc_by_id(doc_id).is_none_or(|d| d.trashed)
             || (self.page_toggles_readonly(doc_id)
                 && self.page_session.readonly_doc.as_deref() == Some(doc_id))
     }
@@ -178,6 +191,9 @@ impl MobileAppState {
         doc_id: &str,
         mode: DocMode,
     ) -> bool {
+        if self.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         let ws = self.active_workspace_mut();
         if ws.scope.workspace_id != ws_id || !ws.doc(doc_id).is_some_and(|d| !d.trashed) {
             return false;
@@ -263,6 +279,9 @@ impl MobileAppState {
 
     /// Remove the journal date of `doc_id` (`removeJournalDate`).
     pub fn remove_journal_date_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
+        if self.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         let ws = self.active_workspace_mut();
         if ws.scope.workspace_id != ws_id
             || !ws.doc(doc_id).is_some_and(|d| d.journal_date.is_some())
@@ -402,6 +421,9 @@ impl MobileAppState {
 
     /// Set the tag IDs of an untrashed document of the active workspace.
     pub fn set_doc_tags_scoped(&mut self, ws_id: &str, doc_id: &str, tags: Vec<String>) -> bool {
+        if self.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         let ws = self.active_workspace_mut();
         if ws.scope.workspace_id != ws_id
             || !ws.doc(doc_id).is_some_and(|d| !d.trashed && d.tags != tags)

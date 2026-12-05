@@ -108,7 +108,66 @@ pub(super) fn render_workspace_drawer(
         }));
     }
 
-    // Header: fixed short centered Semibold title + concentric 44pt liquid-glass close control.
+    // Header: fixed short centered Semibold title + concentric 44pt liquid-glass close & account controls.
+    let account_info = state.cloud.active_account_info();
+    let mut account_btn = div()
+        .id("mobile.drawer.account_btn")
+        .snapshot("mobile.drawer.account_btn", Some("mobile.sheet.panel"))
+        .relative()
+        .w(px(44.0))
+        .h(px(44.0))
+        .flex_shrink(0.0)
+        .rounded(px(22.0))
+        .bg(if account_info.is_some() {
+            palette.accent_soft
+        } else {
+            glass_bg
+        })
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(a11y_bounds_probe(
+            "mobile.drawer.account_btn",
+            a11y_bounds.clone(),
+        ))
+        .child(if let Some(info) = account_info {
+            div()
+                .text_size(px(13.0))
+                .font_weight(ui::FontWeight::SEMIBOLD)
+                .text_color(palette.accent)
+                .child(info.initials())
+                .into_any_element()
+        } else {
+            svg()
+                .data(icons::SETTINGS.svg.as_bytes())
+                .w(px(16.0))
+                .h(px(16.0))
+                .text_color(palette.text_primary)
+                .into_any_element()
+        });
+    if accepts_input {
+        account_btn = account_btn.on_click(cx.listener(|this, _, _, cx| {
+            let t = this.now_ms(cx);
+            if this.state.cloud.active_account_info().is_some() {
+                this.state.open_sheet_from(
+                    MobileSheet::Account,
+                    Some("mobile.drawer.account_btn"),
+                    t,
+                );
+            } else {
+                this.state.open_sign_in_sheet(
+                    None,
+                    Some(MobileSheet::WorkspaceDrawer),
+                    Some("mobile.drawer.account_btn"),
+                    t,
+                );
+            }
+            cx.notify();
+        }));
+    }
+
     let header_row = row_dir(dir)
         .w_full()
         .h(px(44.0))
@@ -125,7 +184,7 @@ pub(super) fn render_workspace_drawer(
                 .text_color(palette.text_primary)
                 .child(strings.drawer_title),
         )
-        .child(div().w(px(44.0)).h(px(44.0)).flex_shrink(0.0));
+        .child(account_btn);
 
     // Top concentric workspace identity & live sync status card (`r = 22pt`, `38 - 16 = 22`).
     let mut switch_ws_btn = div()
@@ -346,8 +405,58 @@ pub(super) fn render_workspace_drawer(
         .flex_col()
         .gap(px(if compact { 8.0 } else { 10.0 }))
         .overflow_hidden()
-        .child(ws_card)
-        .child(action_row);
+        .child(ws_card);
+
+    if !compact && !ws.summary.is_cloud {
+        let local_ws_id = ws.summary.id.clone();
+        let mut enable_cloud_btn = row_dir(dir)
+            .id("mobile.drawer.enable_cloud_btn")
+            .snapshot("mobile.drawer.enable_cloud_btn", Some("mobile.sheet.panel"))
+            .relative()
+            .w_full()
+            .h(px(44.0))
+            .flex_shrink(0.0)
+            .px(px(12.0))
+            .rounded(px(14.0))
+            .bg(palette.accent_soft)
+            .gap(px(8.0))
+            .child(a11y_bounds_probe(
+                "mobile.drawer.enable_cloud_btn",
+                a11y_bounds.clone(),
+            ))
+            .child(
+                svg()
+                    .data(icons::PLUS.svg.as_bytes())
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .text_color(palette.accent),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(13.0))
+                    .font_weight(ui::FontWeight::MEDIUM)
+                    .text_color(palette.accent)
+                    .align_start_for(dir)
+                    .child(strings.enable_cloud_start),
+            );
+        if accepts_input {
+            enable_cloud_btn = enable_cloud_btn.on_click(cx.listener(move |this, _, _, cx| {
+                let t = this.now_ms(cx);
+                this.state.start_enable_cloud_for_workspace(
+                    &local_ws_id,
+                    Some("mobile.drawer.enable_cloud_btn"),
+                    t,
+                );
+                cx.notify();
+            }));
+        }
+        body = body.child(enable_cloud_btn);
+    }
+
+    body = body.child(action_row);
 
     if compact {
         if !all_docs.is_empty() {
@@ -483,6 +592,7 @@ fn render_filter_field(
                 preedit: state.drawer_filter_preedit.clone(),
                 focused,
                 text_size: DRAWER_FILTER_TEXT_SIZE,
+                masked: false,
             },
             placeholder: strings.drawer_filter_placeholder,
             scroll: state.drawer_filter_scroll,

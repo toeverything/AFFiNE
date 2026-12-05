@@ -22,6 +22,41 @@ use super::{
     a11y_bounds_probe_border, journal_date_strip::render_journal_date_strip, row_dir,
 };
 
+fn collaborator_color(hex: &str, client_id: u64, idx: usize, fallback: Hsla) -> Hsla {
+    let trimmed = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if trimmed.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&trimmed[0..2], 16),
+            u8::from_str_radix(&trimmed[2..4], 16),
+            u8::from_str_radix(&trimmed[4..6], 16),
+        )
+    {
+        return ui::Rgba {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: 1.0,
+        }
+        .into();
+    }
+    const PALETTE: [(u8, u8, u8); 4] = [
+        (37, 99, 235),  // blue
+        (5, 150, 105),  // emerald
+        (217, 119, 6),  // amber
+        (124, 58, 237), // violet
+    ];
+    let slot = ((client_id as usize).wrapping_add(idx)) % PALETTE.len();
+    let (r, g, b) = PALETTE[slot];
+    let _ = fallback;
+    ui::Rgba {
+        r: f32::from(r) / 255.0,
+        g: f32::from(g) / 255.0,
+        b: f32::from(b) / 255.0,
+        a: 1.0,
+    }
+    .into()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_page(
     state: &mut MobileAppState,
@@ -92,6 +127,51 @@ pub(super) fn render_page(
         )
         .child({
             let mut trailing = row_dir(dir).flex_shrink(0.0).gap(px(4.0));
+            if !state.cloud.page_collaborators.is_empty() {
+                let mut pill = row_dir(dir)
+                    .id("mobile.page.collaborators")
+                    .snapshot("mobile.page.collaborators", Some("mobile.shell.root"))
+                    .h(px(30.0))
+                    .px(px(5.0))
+                    .rounded(px(15.0))
+                    .bg(palette.bg_pill)
+                    .border_1()
+                    .border_color(palette.border)
+                    .gap(px(3.0))
+                    .child(a11y_bounds_probe(
+                        "mobile.page.collaborators",
+                        a11y_bounds.clone(),
+                    ));
+                for (idx, collab) in state.cloud.page_collaborators.iter().take(2).enumerate() {
+                    let bg =
+                        collaborator_color(&collab.color, collab.client_id, idx, palette.accent);
+                    pill = pill.child(
+                        div()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(11.0))
+                            .bg(bg)
+                            .border_1()
+                            .border_color(palette.bg_surface)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.0))
+                            .font_weight(ui::FontWeight::SEMIBOLD)
+                            .text_color(ui::white())
+                            .child(collab.initials.clone()),
+                    );
+                }
+                if state.cloud.page_collaborators.len() > 2 {
+                    pill = pill.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(palette.text_secondary)
+                            .child(format!("+{}", state.cloud.page_collaborators.len() - 2)),
+                    );
+                }
+                trailing = trailing.child(pill);
+            }
             trailing = trailing.child(
                 div()
                     .id("mobile.page.drawer_btn")

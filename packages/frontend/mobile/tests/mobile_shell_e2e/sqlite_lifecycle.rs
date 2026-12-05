@@ -338,7 +338,7 @@ async fn mobile_shell_soft_trash_then_permanent_delete_purges_root_doc_across_re
         .expect("open sqlite store");
     let session = store
         .load_workspace_session(
-            "u-demo",
+            affine_store::LOCAL_USER_ID,
             9701,
             HostKind::Native,
             "local",
@@ -393,7 +393,7 @@ async fn mobile_shell_soft_trash_then_permanent_delete_purges_root_doc_across_re
         .expect("reopen sqlite store");
     let reloaded = reopened
         .load_workspace_session(
-            "u-demo",
+            affine_store::LOCAL_USER_ID,
             9702,
             HostKind::Native,
             "local",
@@ -444,7 +444,7 @@ async fn mobile_shell_favorite_and_folder_subtree_persist_across_sqlite_reopen()
         .expect("open sqlite store");
     let session = store
         .load_workspace_session(
-            "u-demo",
+            affine_store::LOCAL_USER_ID,
             9801,
             HostKind::Native,
             "local",
@@ -503,7 +503,7 @@ async fn mobile_shell_favorite_and_folder_subtree_persist_across_sqlite_reopen()
         .expect("reopen sqlite store");
     let reloaded_session = reopened
         .load_workspace_session(
-            "u-demo",
+            affine_store::LOCAL_USER_ID,
             9802,
             HostKind::Native,
             "local",
@@ -547,7 +547,7 @@ async fn mobile_shell_favorite_and_folder_subtree_persist_across_sqlite_reopen()
         .unwrap();
     let session = reopened
         .load_workspace_session(
-            "u-demo",
+            affine_store::LOCAL_USER_ID,
             9803,
             HostKind::Native,
             "local",

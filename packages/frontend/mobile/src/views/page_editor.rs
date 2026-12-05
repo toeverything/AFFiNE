@@ -273,12 +273,16 @@ pub(super) fn create_mobile_playground(
 /// Reflect edits made inside `PlaygroundView` back into `MobileAppState`:
 /// persists the authoritative Yjs V1 CRDT update bytes in `WorkspaceData::doc_crdt_updates`,
 /// and updates `MobileDocRecord` title/preview/blocks purely as derived read-only projections.
-/// Returns the CRDT cache revision that now matches the editor.
+/// Returns the CRDT cache revision that now matches the editor. A workspace that a cloud switch
+/// fences keeps its bytes.
 pub(super) fn sync_playground_edits_back(
     state: &mut MobileAppState,
     doc_id: &str,
     pv: &PlaygroundView,
 ) -> Option<u64> {
+    if state.is_active_workspace_write_fenced() {
+        return state.active_workspace().doc_crdt_revision(doc_id);
+    }
     let crdt_rev = pv
         .document()
         .workspace
@@ -483,7 +487,9 @@ impl EmbeddedPageEditor {
                         return;
                     };
                     let pv = editor.read(cx);
-                    if pv.active_page_id() != Some(active_doc_id.as_str()) {
+                    if pv.active_page_id() != Some(active_doc_id.as_str())
+                        || shell.state.is_active_workspace_write_fenced()
+                    {
                         return;
                     }
                     let rev = pv.doc_rev();
@@ -512,16 +518,11 @@ impl EmbeddedPageEditor {
                     let now_ms = shell.now_ms(cx).max(1.0) as i64;
                     if let Some(shared) = &shell.workspace_bridge {
                         let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-                        let merge_res = if let Some(diff) = maybe_diff.as_deref() {
+                        let _ = if let Some(diff) = maybe_diff.as_deref() {
                             bridge.merge_local_doc_diff(&active_doc_id, diff, now_ms)
                         } else {
                             bridge.sync_from_state(&shell.state, now_ms).map(|n| n > 0)
                         };
-                        if merge_res.is_err() {
-                            shell
-                                .state
-                                .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                        }
                     }
                     shell.page_editor.synced_crdt_rev = crdt_rev;
                     shell.page_editor.last_doc_rev = rev;
@@ -538,11 +539,16 @@ impl EmbeddedPageEditor {
             ThemeMode::Light => PlaygroundTheme::Light,
             ThemeMode::Dark => PlaygroundTheme::Dark,
         };
+        // A fenced workspace keeps its bytes, so the editor reloads them over an edit that
+        // reached it anyway.
+        let reverted = state.is_active_workspace_write_fenced()
+            && entity.read(cx).doc_rev() != self.last_doc_rev;
         let ws = state.active_workspace();
-        let switched_doc = self
-            .loaded_doc
-            .as_ref()
-            .is_none_or(|(ws_id, id)| *ws_id != ws.scope.workspace_id || id != doc_id);
+        let switched_doc = reverted
+            || self
+                .loaded_doc
+                .as_ref()
+                .is_none_or(|(ws_id, id)| *ws_id != ws.scope.workspace_id || id != doc_id);
         let crdt_rev = ws.doc_crdt_revision(doc_id);
         let remote_changed =
             !switched_doc && crdt_rev.is_some() && crdt_rev != self.synced_crdt_rev;
@@ -639,12 +645,23 @@ impl EmbeddedPageEditor {
         let crate::state::MobileRoute::Page(doc_id) = state.route.clone() else {
             return None;
         };
+        if state.is_active_workspace_write_fenced() {
+            return None;
+        }
         let editor = self.entity.clone()?;
         self.syncing.set(true);
         let res = editor.update(cx, |pv, cx| {
             ingest_media_into_playground(pv, &doc_id, input, block_id, now_ms, cx)
         });
-        if res.is_some() {
+        if let Some(inserted) = &res {
+            // The workspace keeps the bytes, so a move to the cloud uploads them.
+            if !input.bytes.is_empty() {
+                state.active_workspace_mut().put_local_blob(
+                    &inserted.blob.key,
+                    &inserted.blob.mime_type,
+                    input.bytes.clone(),
+                );
+            }
             let pv = editor.read(cx);
             let doc_rev = pv.doc_rev();
             self.synced_crdt_rev = sync_playground_edits_back(state, &doc_id, pv);

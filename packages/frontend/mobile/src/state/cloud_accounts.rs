@@ -1,0 +1,426 @@
+//! Account lifecycle synchronization, revocation, two-phase sign-out local copies,
+//! EnableCloud switch commit handling, and stable workspace index tracking.
+
+use affine_client::{AccountAccess, DirectKind, Origin, Scope, SwitchCommit, WorkspaceSyncStatus};
+use affine_store::{AccountScope, LOCAL_USER_ID};
+
+use super::{
+    MobileAppState, MobileRoute, MobileSheet, PageSession, WorkspaceData, WorkspaceSummary,
+    cloud::{PendingAuthMutation, workspace_account_scope},
+};
+use crate::strings::MobileLocale;
+
+fn fallback_local_workspace(locale: MobileLocale) -> WorkspaceData {
+    WorkspaceData::empty(
+        Scope::new(LOCAL_USER_ID, "", "ws-local-fallback"),
+        WorkspaceSummary {
+            id: "ws-local-fallback".into(),
+            name: locale.strings().local_workspaces_heading.into(),
+            doc_count: 0,
+            is_cloud: false,
+        },
+        locale,
+    )
+}
+
+type StableWorkspaceKey = (String, String, bool, String);
+
+fn stable_workspace_key(ws: &WorkspaceData) -> StableWorkspaceKey {
+    (
+        ws.scope.account_id.clone(),
+        ws.scope.server_endpoint.clone(),
+        ws.summary.is_cloud,
+        ws.summary.id.clone(),
+    )
+}
+
+/// Pending unsynced update count of one workspace.
+pub(crate) fn workspace_pending_updates(ws: &WorkspaceData) -> usize {
+    match ws.sync_status {
+        WorkspaceSyncStatus::Syncing { pending_updates }
+        | WorkspaceSyncStatus::ReconnectScheduled {
+            pending_updates, ..
+        } => pending_updates,
+        _ => 0,
+    }
+}
+
+impl MobileAppState {
+    /// Total pending unsynced updates across every cloud workspace owned by `scope`.
+    pub fn pending_updates_for_scope(&self, scope: &AccountScope) -> usize {
+        self.workspace_store
+            .iter()
+            .filter(|ws| workspace_account_scope(ws).as_ref() == Some(scope))
+            .map(workspace_pending_updates)
+            .fold(0_usize, usize::saturating_add)
+    }
+
+    pub fn mark_account_reauth_required(&mut self, scope: &AccountScope) {
+        if self.cloud.auth_in_flight {
+            self.cloud
+                .pending_auth_mutations
+                .push(PendingAuthMutation::SessionExpired(scope.clone()));
+        } else {
+            let _ = self.cloud.auth.on_session_expired(scope);
+        }
+        if let Some(info) = self.cloud.accounts.get_mut(scope)
+            && info.access != AccountAccess::Sealed
+        {
+            info.access = AccountAccess::ReauthRequired;
+        }
+        for ws in &mut self.workspace_store {
+            if workspace_account_scope(ws).as_ref() == Some(scope) && ws.summary.is_cloud {
+                ws.sync_status = WorkspaceSyncStatus::AuthRequired;
+            }
+        }
+    }
+
+    pub fn mark_vault_locked(&mut self, scope: &AccountScope) {
+        if let Some(info) = self.cloud.accounts.get_mut(scope)
+            && info.access != AccountAccess::Sealed
+        {
+            info.access = AccountAccess::VaultLocked;
+        }
+        for ws in &mut self.workspace_store {
+            if workspace_account_scope(ws).as_ref() == Some(scope) && ws.summary.is_cloud {
+                ws.sync_status = WorkspaceSyncStatus::Offline;
+            }
+        }
+        self.sync_account_settings();
+    }
+
+    /// Server revoked permission for `(scope, workspace_id)`: stop sync, close active page/exports,
+    /// evacuate to an unsealed local fallback workspace without shifting surviving indices,
+    /// and seal data from cross-account views.
+    pub fn revoke_access(&mut self, scope: &AccountScope, workspace_id: Option<&str>, now_ms: f64) {
+        let prev_active_key = self
+            .workspace_store
+            .get(self.active_workspace_idx)
+            .map(stable_workspace_key);
+        if self.cloud.auth_in_flight {
+            self.cloud
+                .pending_auth_mutations
+                .push(PendingAuthMutation::PermissionRevoked {
+                    scope: scope.clone(),
+                    workspace_id: workspace_id.map(str::to_string),
+                });
+        } else {
+            let _effects = self.cloud.auth.on_permission_revoked(scope, workspace_id);
+        }
+        self.cloud
+            .shadow_sealed
+            .insert((scope.clone(), workspace_id.map(str::to_string)));
+        if workspace_id.is_none()
+            && let Some(info) = self.cloud.accounts.get_mut(scope)
+        {
+            info.access = AccountAccess::Sealed;
+        }
+        let active_revoked = workspace_account_scope(self.active_workspace()).as_ref()
+            == Some(scope)
+            && workspace_id.is_none_or(|id| id == self.active_workspace().summary.id);
+        if active_revoked {
+            let revoked_name = self.active_workspace().summary.name.clone();
+            self.page_overlay_active = false;
+            self.pending_delete_target = None;
+            self.close_sheet(now_ms);
+            self.cloud.sealed_notice = Some(revoked_name);
+        }
+        // Drop sealed cloud workspaces from `workspace_store` so cross-account exposure is impossible.
+        self.workspace_store.retain(|ws| {
+            let same_scope = workspace_account_scope(ws).as_ref() == Some(scope);
+            let same_ws = workspace_id.is_none_or(|id| id == ws.summary.id);
+            !(same_scope && same_ws)
+        });
+        if active_revoked {
+            self.switch_away_from_sealed_workspace(now_ms);
+        } else if let Some(key) = prev_active_key
+            && let Some(idx) = self
+                .workspace_store
+                .iter()
+                .position(|ws| stable_workspace_key(ws) == key)
+        {
+            self.active_workspace_idx = idx;
+        } else {
+            self.switch_away_from_sealed_workspace(now_ms);
+        }
+        if workspace_id.is_none() && self.cloud.active_account.as_ref() == Some(scope) {
+            self.cloud.active_account = self
+                .cloud
+                .accounts
+                .values()
+                .find(|a| a.access != AccountAccess::Sealed)
+                .map(|a| a.scope.clone());
+        }
+        self.sync_account_settings();
+    }
+
+    pub fn apply_enable_cloud_commit(&mut self, commit: SwitchCommit) {
+        if let Some(ws) = self
+            .workspace_store
+            .iter_mut()
+            .find(|w| w.summary.id == commit.local_workspace_id)
+        {
+            ws.summary.id = commit.remote_workspace_id.clone();
+            ws.summary.is_cloud = true;
+            ws.scope = Scope::new(
+                &commit.scope.user_id,
+                commit.scope.origin.as_str(),
+                &commit.remote_workspace_id,
+            );
+            ws.sync_status = WorkspaceSyncStatus::Synced;
+        }
+        self.cloud.clear_enable_cloud_state();
+    }
+
+    /// Commit `SwitchCommit`, closing `EnableCloud` and switching only if the source workspace is still active.
+    pub(crate) fn apply_enable_cloud_commit_and_select(
+        &mut self,
+        commit: SwitchCommit,
+        now_ms: f64,
+    ) {
+        let still_on_source = {
+            let active = &self.active_workspace().summary;
+            !active.is_cloud && active.id == commit.local_workspace_id
+        };
+        let target_id = commit.remote_workspace_id.clone();
+        self.apply_enable_cloud_commit(commit);
+        if still_on_source {
+            if let Some(idx) = self
+                .workspace_store
+                .iter()
+                .position(|w| w.summary.id == target_id && w.summary.is_cloud)
+            {
+                self.select_workspace(idx, now_ms);
+            } else if self.active_sheet == MobileSheet::EnableCloud {
+                self.close_sheet(now_ms);
+            }
+        } else if self.active_sheet == MobileSheet::EnableCloud {
+            self.close_sheet(now_ms);
+        }
+    }
+
+    pub(crate) fn apply_bridge_sync_status(&mut self, status: WorkspaceSyncStatus, now_ms: f64) {
+        let Some(scope) = workspace_account_scope(self.active_workspace()) else {
+            return;
+        };
+        let ws_id = self.active_workspace().summary.id.clone();
+        match status {
+            WorkspaceSyncStatus::AuthRequired => self.mark_account_reauth_required(&scope),
+            WorkspaceSyncStatus::PermissionRevoked => {
+                self.revoke_access(&scope, Some(&ws_id), now_ms);
+            }
+            WorkspaceSyncStatus::Synced => {
+                if let Some(info) = self.cloud.accounts.get_mut(&scope)
+                    && info.access == AccountAccess::ReauthRequired
+                {
+                    info.access = AccountAccess::Active;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Build decoupled offline local copies of every cloud workspace owned by `scope` without mutating store.
+    pub fn build_local_copies_for_scope(&self, scope: &AccountScope) -> Vec<WorkspaceData> {
+        let locale = self.locale();
+        let mut local_copies = Vec::new();
+        for ws in &self.workspace_store {
+            if workspace_account_scope(ws).as_ref() == Some(scope) {
+                let mut copy = ws.clone();
+                let local_id = format!("{}-local", ws.summary.id);
+                copy.summary.id = local_id.clone();
+                copy.summary.is_cloud = false;
+                copy.summary.name = format!(
+                    "{} ({})",
+                    ws.summary.name,
+                    locale.strings().local_copy_suffix
+                );
+                copy.scope = Scope::new(LOCAL_USER_ID, "", &local_id);
+                copy.sync_status = WorkspaceSyncStatus::Offline;
+                local_copies.push(copy);
+            }
+        }
+        local_copies
+    }
+
+    pub(crate) fn insert_local_copies(&mut self, copies: Vec<WorkspaceData>) {
+        for copy in copies {
+            if !self.workspace_store.iter().any(|existing| {
+                existing.summary.id == copy.summary.id && !existing.summary.is_cloud
+            }) {
+                self.workspace_store.push(copy);
+            }
+        }
+    }
+
+    /// Persist a decoupled offline local copy of every cloud workspace owned by `scope`.
+    pub(crate) fn save_local_copy_for_scope(&mut self, scope: &AccountScope) {
+        let copies = self.build_local_copies_for_scope(scope);
+        self.insert_local_copies(copies);
+    }
+
+    pub(crate) fn remove_account_and_cloud_workspaces(
+        &mut self,
+        scope: &AccountScope,
+        save_local_copy: bool,
+        now_ms: f64,
+    ) {
+        let locale = self.locale();
+        let prev_active_key = self
+            .workspace_store
+            .get(self.active_workspace_idx)
+            .map(stable_workspace_key);
+        let active_was_removed =
+            workspace_account_scope(self.active_workspace()).as_ref() == Some(scope);
+        if save_local_copy {
+            self.save_local_copy_for_scope(scope);
+        }
+        self.workspace_store
+            .retain(|ws| workspace_account_scope(ws).as_ref() != Some(scope));
+        self.cloud.accounts.remove(scope);
+        self.cloud.active_sessions.remove(scope);
+        self.cloud.sign_out_error = None;
+        if self.cloud.active_account.as_ref() == Some(scope) {
+            self.cloud.active_account = self
+                .cloud
+                .accounts
+                .values()
+                .find(|a| a.access != AccountAccess::Sealed)
+                .map(|a| a.scope.clone());
+        }
+        if self.workspace_store.is_empty() {
+            self.workspace_store.push(fallback_local_workspace(locale));
+        }
+        if !active_was_removed
+            && let Some(key) = prev_active_key
+            && let Some(idx) = self
+                .workspace_store
+                .iter()
+                .position(|ws| stable_workspace_key(ws) == key)
+        {
+            self.active_workspace_idx = idx;
+        } else {
+            let target_idx = self
+                .workspace_store
+                .iter()
+                .position(|ws| {
+                    !ws.summary.is_cloud
+                        && workspace_account_scope(ws)
+                            .is_none_or(|s| !self.cloud.is_workspace_sealed(&s, &ws.summary.id))
+                })
+                .unwrap_or(0);
+            self.active_workspace_idx = target_idx;
+            self.page_session = PageSession::default();
+            self.cloud.clear_collaborators();
+            self.active_workspace_mut().history = Default::default();
+            let ws_scope = self.active_workspace().scope.clone();
+            self.active_workspace_mut().history.push(
+                ws_scope,
+                affine_client::NavTarget::Home,
+                Origin::Direct(DirectKind::Home),
+                None,
+            );
+            self.route = MobileRoute::Home;
+            self.tab_anim_start_ms = now_ms;
+            self.sync_route_from_history();
+        }
+        self.sync_account_settings();
+    }
+
+    fn switch_away_from_sealed_workspace(&mut self, now_ms: f64) {
+        let locale = self.locale();
+        let next_idx = self
+            .workspace_store
+            .iter()
+            .position(|ws| {
+                workspace_account_scope(ws)
+                    .is_none_or(|scope| !self.cloud.is_workspace_sealed(&scope, &ws.summary.id))
+                    && !ws.summary.is_cloud
+            })
+            .or_else(|| {
+                self.workspace_store.iter().position(|ws| {
+                    workspace_account_scope(ws)
+                        .is_none_or(|scope| !self.cloud.is_workspace_sealed(&scope, &ws.summary.id))
+                })
+            });
+        let idx = match next_idx {
+            Some(idx) => idx,
+            None => {
+                self.workspace_store.push(fallback_local_workspace(locale));
+                self.workspace_store.len() - 1
+            }
+        };
+        self.active_workspace_idx = idx;
+        self.page_session = PageSession::default();
+        self.cloud.clear_collaborators();
+        self.active_workspace_mut().history = Default::default();
+        let scope = self.active_workspace().scope.clone();
+        self.active_workspace_mut().history.push(
+            scope,
+            affine_client::NavTarget::Home,
+            Origin::Direct(DirectKind::Home),
+            None,
+        );
+        self.route = MobileRoute::Home;
+        self.tab_anim_start_ms = now_ms;
+        self.sync_route_from_history();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::SwitchCommit;
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui_tokens::ThemeMode;
+
+    use crate::{MobileLocale, MobileSheet, WorkspaceData, WorkspaceSummary, seed_showcase_state};
+
+    #[test]
+    fn enable_cloud_commit_in_background_keeps_switched_workspace_active() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
+        let source_id = state.active_workspace_id().to_string();
+        let other = WorkspaceData::empty(
+            affine_client::Scope::new("local", "", "ws-local-other"),
+            WorkspaceSummary {
+                id: "ws-local-other".into(),
+                name: "Workspace B".into(),
+                doc_count: 1,
+                is_cloud: false,
+            },
+            MobileLocale::En,
+        );
+        state.workspace_store.push(other);
+        let other_idx = state.workspace_store.len() - 1;
+
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
+            user_id: "alice".into(),
+        };
+        state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+        state.start_enable_cloud_for_workspace(&source_id, None, 10.0);
+        assert_eq!(state.active_sheet, MobileSheet::EnableCloud);
+
+        // User closes EnableCloud and switches to workspace B before background commit finishes.
+        state.close_sheet(20.0);
+        state.select_workspace(other_idx, 30.0);
+        assert_eq!(state.active_workspace_id(), "ws-local-other");
+
+        state.apply_enable_cloud_commit_and_select(
+            SwitchCommit {
+                scope,
+                local_workspace_id: source_id,
+                remote_workspace_id: "ws-migrated-cloud".into(),
+            },
+            40.0,
+        );
+
+        assert_eq!(state.active_workspace_id(), "ws-local-other");
+        assert_eq!(state.active_sheet, MobileSheet::None);
+        assert!(
+            state
+                .workspace_store
+                .iter()
+                .any(|w| w.summary.id == "ws-migrated-cloud" && w.summary.is_cloud)
+        );
+    }
+}

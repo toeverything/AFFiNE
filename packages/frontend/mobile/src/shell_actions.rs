@@ -1,4 +1,5 @@
-//! Authoritative workspace-bridged document lifecycle actions on [`MobileShellView`].
+//! Authoritative workspace-bridged document lifecycle actions on [`MobileShellView`]. Each
+//! action that writes refuses a workspace that a cloud switch fences.
 
 use affine_client::ClientResult;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -121,6 +122,9 @@ impl MobileShellView {
     /// When a live [`MobileWorkspaceBridge`] is mounted, errors never fall back to ephemeral
     /// in-memory UI state.
     pub fn create_doc_action(&mut self, folder_id: Option<&str>, now_ms: f64) -> String {
+        if self.state.is_active_workspace_write_fenced() {
+            return String::new();
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return match bridge.create_and_open_document_in_folder(
@@ -131,11 +135,7 @@ impl MobileShellView {
                 now_ms.max(1.0) as i64,
             ) {
                 Ok(summary) => summary.id.as_str().to_string(),
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    String::new()
-                }
+                Err(_) => String::new(),
             };
         }
         self.state.create_doc(folder_id, now_ms)
@@ -143,16 +143,14 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for renaming a document.
     pub fn rename_doc_action(&mut self, doc_id: &str, new_title: &str, now_ms: i64) -> bool {
+        if self.state.is_active_workspace_write_fenced() {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.rename_document(&mut self.state, doc_id, new_title, now_ms) {
-                Ok(changed) => changed,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .rename_document(&mut self.state, doc_id, new_title, now_ms)
+                .unwrap_or_default();
         }
         if let Some(doc) = self.state.active_workspace_mut().doc_mut(doc_id) {
             doc.title = new_title.to_string();
@@ -164,43 +162,41 @@ impl MobileShellView {
     /// Single authoritative UI entry point for opening or creating a journal document.
     ///
     /// When a live [`MobileWorkspaceBridge`] is mounted, errors never fall back to ephemeral
-    /// in-memory UI state.
+    /// in-memory UI state. While a cloud switch fences the active workspace, it only opens the
+    /// existing journal of `date`.
     pub fn open_or_create_journal_action(&mut self, date: &str, now_ms: f64) -> String {
+        if self.state.is_active_workspace_write_fenced() {
+            let existing = self
+                .state
+                .active_workspace()
+                .docs()
+                .iter()
+                .find(|d| !d.trashed && d.journal_date.as_deref() == Some(date))
+                .map(|d| d.id.clone());
+            return match existing {
+                Some(id) if self.open_doc_action(&id, now_ms as i64) => id,
+                _ => String::new(),
+            };
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.open_or_create_journal(
-                &mut self.state,
-                date,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(doc_id) => doc_id,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    String::new()
-                }
-            };
+            return bridge
+                .open_or_create_journal(&mut self.state, date, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.open_or_create_journal_for_date(date, now_ms)
     }
 
     /// Single authoritative UI entry point for toggling a document's favorite state.
     pub fn toggle_favorite_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
+        if self.state.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.toggle_favorite(
-                &mut self.state,
-                ws_id,
-                doc_id,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(changed) => changed,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .toggle_favorite(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.toggle_favorite_scoped(ws_id, doc_id)
     }
@@ -212,48 +208,37 @@ impl MobileShellView {
         name: &str,
         now_ms: f64,
     ) -> String {
+        if self.state.is_active_workspace_write_fenced() {
+            return String::new();
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.create_folder(
-                &mut self.state,
-                parent_id,
-                name,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(fid) => fid,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    String::new()
-                }
-            };
+            return bridge
+                .create_folder(&mut self.state, parent_id, name, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.create_folder(parent_id, name)
     }
 
     /// Single authoritative UI entry point for renaming a folder.
     pub fn rename_folder_action(&mut self, folder_id: &str, new_name: &str, now_ms: f64) -> bool {
+        if self.state.is_active_workspace_write_fenced() {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.rename_folder(
-                &mut self.state,
-                folder_id,
-                new_name,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(changed) => changed,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .rename_folder(&mut self.state, folder_id, new_name, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.rename_folder(folder_id, new_name)
     }
 
     /// Single authoritative UI entry point for recursively deleting a folder subtree.
     pub fn delete_folder_action(&mut self, folder_id: &str, now_ms: f64) -> bool {
+        if self.state.is_active_workspace_write_fenced() {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return match bridge.delete_folder_subtree(
@@ -262,11 +247,7 @@ impl MobileShellView {
                 now_ms.max(1.0) as i64,
             ) {
                 Ok(deleted) => !deleted.is_empty(),
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
+                Err(_) => false,
             };
         }
         self.state.delete_folder(folder_id)
@@ -274,42 +255,28 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for restoring a trashed document.
     pub fn restore_doc_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
+        if self.state.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.restore_document(
-                &mut self.state,
-                ws_id,
-                doc_id,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(restored) => restored,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .restore_document(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.restore_doc_scoped(ws_id, doc_id)
     }
 
     /// Single authoritative UI entry point for soft-deleting a document into Trash.
     pub fn move_doc_to_trash_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
+        if self.state.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.trash_document(
-                &mut self.state,
-                ws_id,
-                doc_id,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(trashed) => trashed,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .trash_document(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.move_doc_to_trash_scoped(ws_id, doc_id, now_ms)
     }
@@ -321,21 +288,14 @@ impl MobileShellView {
         doc_id: &str,
         now_ms: f64,
     ) -> bool {
+        if self.state.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.delete_document_permanently(
-                &mut self.state,
-                ws_id,
-                doc_id,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(deleted) => deleted,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .delete_document_permanently(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state
             .delete_doc_permanently_scoped(ws_id, doc_id, now_ms)
@@ -349,22 +309,14 @@ impl MobileShellView {
         mode: crate::state::DocMode,
         now_ms: f64,
     ) -> bool {
+        if self.state.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.set_doc_primary_mode(
-                &mut self.state,
-                ws_id,
-                doc_id,
-                mode,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(changed) => changed,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .set_doc_primary_mode(&mut self.state, ws_id, doc_id, mode, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.set_doc_primary_mode_scoped(ws_id, doc_id, mode)
     }
@@ -378,46 +330,31 @@ impl MobileShellView {
         tag_id: &str,
         now_ms: f64,
     ) -> bool {
+        if self.state.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         let Some(tags) = self.state.toggled_doc_tags(doc_id, tag_id) else {
             return false;
         };
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.set_doc_tags(
-                &mut self.state,
-                ws_id,
-                doc_id,
-                tags,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(changed) => changed,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .set_doc_tags(&mut self.state, ws_id, doc_id, tags, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.set_doc_tags_scoped(ws_id, doc_id, tags)
     }
 
     /// Single authoritative UI entry point for removing a document's journal date.
     pub fn remove_journal_date_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
+        if self.state.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.remove_journal_date(
-                &mut self.state,
-                ws_id,
-                doc_id,
-                now_ms.max(1.0) as i64,
-            ) {
-                Ok(changed) => changed,
-                Err(_) => {
-                    self.state
-                        .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-                    false
-                }
-            };
+            return bridge
+                .remove_journal_date(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .unwrap_or_default();
         }
         self.state.remove_journal_date_scoped(ws_id, doc_id)
     }

@@ -31,6 +31,7 @@ impl MobileShellView {
         self.prepare_workspace_detach(now_ms)?;
         host.connect(bridge.session_mut(), now_ms)?;
         self.mount_workspace_bridge(bridge, now_ms);
+        self.state.active_workspace_mut().store_backed = true;
         let clock = cx.background_executor().clone();
         let start = clock.now();
         let sync_time = {
@@ -103,6 +104,36 @@ impl MobileShellView {
         Ok(())
     }
 
+    /// Write the media that the shell imported into the connected workspace to SQLite now,
+    /// instead of at the next tick. A failed write stays queued for the tick.
+    pub(crate) fn store_imported_media(&self, cx: &mut Context<Self>) {
+        let (Some(connection), Some(bridge)) = (&self.connection, &self.workspace_bridge) else {
+            return;
+        };
+        let Some(ws) = self
+            .state
+            .workspace_store
+            .iter()
+            .find(|ws| ws.scope.workspace_id == connection.workspace_id)
+        else {
+            return;
+        };
+        bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue_local_blobs(ws);
+        let (host, bridge) = (connection.host.clone(), Arc::clone(bridge));
+        cx.spawn(async move |_, _| {
+            let _ = host
+                .run_tick(bridge, |bridge, runtime, store, _, _| {
+                    runtime.block_on(bridge.store_pending_blobs(store))?;
+                    Ok(Vec::new())
+                })
+                .await;
+        })
+        .detach();
+    }
+
     pub fn disconnect_workspace(&mut self, now_ms: i64) -> ClientResult<()> {
         self.prepare_workspace_detach(now_ms)?;
         self.connection = None;
@@ -129,8 +160,6 @@ impl MobileShellView {
         if let Some(index) = index {
             self.state.select_workspace(index, now_ms);
         }
-        self.state
-            .set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
         false
     }
 }

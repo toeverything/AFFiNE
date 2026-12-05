@@ -22,7 +22,13 @@ use affine_mobile::{
 use anyhow::{Context as _, Result};
 use ui_tokens::ThemeMode;
 
-use super::{default_jobs, open_doclink_multi, parse_jobs, run_in_order, start_session};
+use super::{
+    cloud_fixtures::{
+        setup_account_sheet, setup_confirm_sign_out, setup_enable_cloud, setup_multi_server_drawer,
+        setup_reauth_collaborators, setup_sign_in_code, setup_sign_in_email,
+    },
+    default_jobs, open_doclink_multi, parse_jobs, run_in_order, start_session,
+};
 
 /// Options of `gallery` and `shell-gallery`.
 pub(crate) struct GalleryArgs {
@@ -97,7 +103,7 @@ struct ShellShot {
 const PHONE: (u32, u32) = (390, 844);
 const TABLET: (u32, u32) = (1024, 768);
 
-static SHELL_SHOTS: [ShellShot; 19] = [
+static SHELL_SHOTS: [ShellShot; 33] = [
     ShellShot {
         filename: "mobile-phone-drawer-light.png",
         size: PHONE,
@@ -218,6 +224,90 @@ static SHELL_SHOTS: [ShellShot; 19] = [
         size: TABLET,
         theme: ThemeMode::Dark,
         setup: attach_sample_media_blocks,
+    },
+    ShellShot {
+        filename: "cloud-sign-in-email-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: setup_sign_in_email,
+    },
+    ShellShot {
+        filename: "cloud-sign-in-email-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: setup_sign_in_email,
+    },
+    ShellShot {
+        filename: "cloud-sign-in-code-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: setup_sign_in_code,
+    },
+    ShellShot {
+        filename: "cloud-sign-in-code-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: setup_sign_in_code,
+    },
+    ShellShot {
+        filename: "cloud-multi-server-drawer-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: setup_multi_server_drawer,
+    },
+    ShellShot {
+        filename: "cloud-multi-server-drawer-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: setup_multi_server_drawer,
+    },
+    ShellShot {
+        filename: "cloud-account-settings-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: setup_account_sheet,
+    },
+    ShellShot {
+        filename: "cloud-account-settings-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: setup_account_sheet,
+    },
+    ShellShot {
+        filename: "cloud-confirm-sign-out-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: setup_confirm_sign_out,
+    },
+    ShellShot {
+        filename: "cloud-confirm-sign-out-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: setup_confirm_sign_out,
+    },
+    ShellShot {
+        filename: "cloud-enable-cloud-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: setup_enable_cloud,
+    },
+    ShellShot {
+        filename: "cloud-enable-cloud-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: setup_enable_cloud,
+    },
+    ShellShot {
+        filename: "cloud-reauth-collaborators-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: setup_reauth_collaborators,
+    },
+    ShellShot {
+        filename: "cloud-reauth-collaborators-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: setup_reauth_collaborators,
     },
 ];
 

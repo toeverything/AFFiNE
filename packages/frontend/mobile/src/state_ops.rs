@@ -76,6 +76,9 @@ impl MobileAppState {
     /// Create a new document in the active workspace, optionally placing a folder link under
     /// `folder_id`, and immediately open it.
     pub fn create_doc(&mut self, folder_id: Option<&str>, now_ms: f64) -> String {
+        if self.is_active_workspace_write_fenced() {
+            return String::new();
+        }
         let (doc_id, origin) = {
             let ws = self.active_workspace_mut();
             let seq = ws.next_doc_seq;
@@ -149,6 +152,9 @@ impl MobileAppState {
             self.open_doc(&existing_id, Origin::Journal);
             return existing_id;
         }
+        if self.is_active_workspace_write_fenced() {
+            return String::new();
+        }
         if let Some(trashed_id) = self
             .active_workspace()
             .docs()
@@ -203,6 +209,9 @@ impl MobileAppState {
         trigger_a11y_id: Option<&str>,
         now_ms: f64,
     ) -> bool {
+        if self.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         let ws = self.active_workspace();
         if ws.scope.workspace_id != ws_id {
             return false;
@@ -218,6 +227,9 @@ impl MobileAppState {
     /// Restore a trashed document scoped to `(ws_id, doc_id)`, synchronizing its `link_graph`
     /// clock so workspace backlinks stay `Ready`.
     pub fn restore_doc_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
+        if self.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         let ws = self.active_workspace_mut();
         if ws.scope.workspace_id != ws_id {
             return false;
@@ -244,6 +256,9 @@ impl MobileAppState {
         doc_id: &str,
         now_ms: f64,
     ) -> bool {
+        if self.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         let ws = self.active_workspace();
         if ws.scope.workspace_id != ws_id || !ws.doc(doc_id).is_some_and(|d| d.trashed) {
             return false;
@@ -309,6 +324,9 @@ impl MobileAppState {
 
     /// Toggle `is_favorite` on a non-trashed document scoped to `(ws_id, doc_id)`.
     pub fn toggle_favorite_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
+        if self.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         let ws = self.active_workspace_mut();
         if ws.scope.workspace_id != ws_id {
             return false;
@@ -327,6 +345,9 @@ impl MobileAppState {
     /// Move an active document into Trash scoped to `(ws_id, doc_id)`, updating `link_graph`,
     /// closing any open sheet, and navigating back to Home if currently viewing that document.
     pub fn move_doc_to_trash_scoped(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
+        if self.is_workspace_write_fenced(ws_id) {
+            return false;
+        }
         {
             let ws = self.active_workspace_mut();
             if ws.scope.workspace_id != ws_id {
@@ -366,6 +387,9 @@ impl MobileAppState {
 
     /// Create a new folder under `parent_id` (or root) and bump `folder_revision`.
     pub fn create_folder(&mut self, parent_id: Option<&str>, name: &str) -> String {
+        if self.is_active_workspace_write_fenced() {
+            return String::new();
+        }
         let ws = self.active_workspace_mut();
         let seq = ws.next_doc_seq;
         ws.next_doc_seq += 1;
@@ -391,6 +415,9 @@ impl MobileAppState {
 
     /// Rename an existing folder by ID.
     pub fn rename_folder(&mut self, folder_id: &str, new_name: &str) -> bool {
+        if self.is_active_workspace_write_fenced() {
+            return false;
+        }
         let ws = self.active_workspace_mut();
         let Some(row) = ws
             .folder_rows
@@ -406,6 +433,9 @@ impl MobileAppState {
 
     /// Recursively delete a folder, all descendant subfolders, and all doc links under them.
     pub fn delete_folder(&mut self, folder_id: &str) -> bool {
+        if self.is_active_workspace_write_fenced() {
+            return false;
+        }
         let ws = self.active_workspace_mut();
         let before = ws.folder_rows.len();
         let mut folders = std::collections::BTreeSet::new();
@@ -478,6 +508,18 @@ impl MobileAppState {
                 self.font_scale = f32::from(next_pct) / 100.0;
                 true
             }
+            SettingsGroupId::Account => {
+                let trigger = group.a11y_id();
+                if let Some(info) = self.cloud.active_account_info().cloned()
+                    && self.cloud.effective_access(&info.scope)
+                        != affine_client::AccountAccess::Sealed
+                {
+                    self.open_sheet_from(MobileSheet::Account, Some(&trigger), now_ms);
+                } else {
+                    self.open_sign_in_sheet(None, None, Some(&trigger), now_ms);
+                }
+                true
+            }
             _ => match group.interaction() {
                 SettingRowInteraction::Sheet(sheet) => {
                     self.open_sheet_from(sheet, Some(&group.a11y_id()), now_ms);
@@ -495,10 +537,25 @@ impl MobileAppState {
         let strings = locale.strings();
         let ws = self.active_workspace();
         match group {
-            SettingsGroupId::Account if self.settings.account_email.trim().is_empty() => {
-                strings.sign_in_label.to_string()
+            SettingsGroupId::Account => {
+                if let Some(info) = self.cloud.active_account_info() {
+                    let access = self.cloud.effective_access(&info.scope);
+                    if access == affine_client::AccountAccess::VaultLocked {
+                        return format!("{} ({})", info.email, strings.vault_locked_short);
+                    }
+                    if access == affine_client::AccountAccess::ReauthRequired {
+                        return format!("{} ({})", info.email, strings.reauth_required_short);
+                    }
+                    if access != affine_client::AccountAccess::Sealed {
+                        return info.email.clone();
+                    }
+                }
+                if !self.settings.account_email.trim().is_empty() {
+                    self.settings.account_email.clone()
+                } else {
+                    strings.sign_in_label.to_string()
+                }
             }
-            SettingsGroupId::Account => self.settings.account_email.clone(),
             SettingsGroupId::Workspace => ws.summary.name.clone(),
             SettingsGroupId::Appearance => match self.settings.theme_preference {
                 ThemePreference::Light => strings.theme_light,
@@ -519,10 +576,7 @@ impl MobileAppState {
                     .count();
                 strings.flags_enabled(locale, enabled, ExperimentalFlag::ALL.len())
             }
-            SettingsGroupId::About => format!(
-                "{} v{}",
-                strings.about_version_label, self.settings.app_version
-            ),
+            SettingsGroupId::About => strings.about_version_label.to_string(),
         }
     }
 

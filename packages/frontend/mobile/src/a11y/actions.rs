@@ -383,6 +383,19 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.open_settings();
             true
         }
+        "mobile.banner.reauth_btn" => {
+            if let Some(info) = state.cloud.first_reauth_account().cloned() {
+                state.open_sign_in_sheet(
+                    Some(&info.scope),
+                    None,
+                    Some("mobile.banner.reauth_btn"),
+                    now_ms,
+                );
+                true
+            } else {
+                false
+            }
+        }
         "mobile.search.clear_btn" => {
             state.search_query.clear();
             state.search_preedit = None;

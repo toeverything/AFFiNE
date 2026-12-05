@@ -8,6 +8,9 @@
 #![forbid(unsafe_code)]
 
 pub mod a11y;
+mod cloud_actions;
+mod cloud_migration_actions;
+mod cloud_source;
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;
 mod explorer_model;

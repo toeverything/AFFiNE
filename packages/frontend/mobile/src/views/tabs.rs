@@ -325,20 +325,37 @@ pub(super) fn render_home(
         );
     }
 
-    let fav_section = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
+    if model.recent.is_empty() {
+        recent_list = recent_list.child(
             div()
                 .w_full()
-                .text_size(px(12.0))
+                .h(px(64.0))
+                .px(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .align_start_for(dir)
-                .child(strings.favorites),
-        )
-        .child(fav_row);
+                .child(strings.empty_list_label),
+        );
+    }
+
+    let fav_section = (!model.favorites.is_empty() || !model.recent.is_empty()).then(|| {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(12.0))
+                    .text_color(palette.text_secondary)
+                    .align_start_for(dir)
+                    .child(strings.favorites),
+            )
+            .child(fav_row)
+    });
 
     let recent_section = div()
         .w_full()
@@ -357,24 +374,22 @@ pub(super) fn render_home(
 
     let max_scroll = g.max_scroll;
     let inner: ui::AnyElement = if g.compact {
-        row_dir(dir)
+        let mut row = row_dir(dir)
             .w_full()
             .p(px(g.pad))
             .gap(px(10.0))
-            .items_start()
-            .child(div().flex_1().min_w(px(0.0)).child(fav_section))
-            .child(div().flex_1().min_w(px(0.0)).child(recent_section))
+            .items_start();
+        if let Some(fav) = fav_section {
+            row = row.child(div().flex_1().min_w(px(0.0)).child(fav));
+        }
+        row.child(div().flex_1().min_w(px(0.0)).child(recent_section))
             .into_any_element()
     } else {
-        div()
-            .w_full()
-            .p(px(g.pad))
-            .flex()
-            .flex_col()
-            .gap(px(g.gap))
-            .child(fav_section)
-            .child(recent_section)
-            .into_any_element()
+        let mut col = div().w_full().p(px(g.pad)).flex().flex_col().gap(px(g.gap));
+        if let Some(fav) = fav_section {
+            col = col.child(fav);
+        }
+        col.child(recent_section).into_any_element()
     };
 
     let body = div()

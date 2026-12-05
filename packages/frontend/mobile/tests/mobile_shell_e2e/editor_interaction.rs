@@ -37,7 +37,7 @@ fn workspace_drawer_doc_switch_media_undo_and_production_a11y_tree() {
     let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
     let ws_session = WorkspaceSession::new(
         "ws-mobile-rust",
-        "u-demo",
+        affine_store::LOCAL_USER_ID,
         42,
         HostKind::Native,
         "affine-cloud",
@@ -417,15 +417,19 @@ fn mobile_shell_locale_back_doc_actions_journals_settings_search_and_backlinks()
     assert!(!state.activate_setting(SettingsGroupId::SyncOffline, 115.0));
     assert_eq!(
         state.active_workspace().sync_status,
-        WorkspaceSyncStatus::Synced
+        WorkspaceSyncStatus::Offline
     );
     let settings_tree = build_accessibility_tree(&mut state, 390.0, 844.0);
-    assert!(settings_tree.nodes.contains_key("mobile.settings.group.0"));
+    assert!(
+        settings_tree
+            .nodes
+            .contains_key("mobile.settings.row.account")
+    );
     assert_eq!(
         settings_tree.nodes["mobile.settings.group.5"]
             .value
             .as_deref(),
-        Some("Synced")
+        Some("Offline")
     );
     assert!(
         settings_tree

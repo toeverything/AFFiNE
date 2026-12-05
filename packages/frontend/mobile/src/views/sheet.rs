@@ -4,7 +4,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use affine_client::{BreadcrumbAction, ContextState, LocationChoice, Origin};
+use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
 use ui::{
     Context, Direction, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, canvas, div, px,
@@ -26,6 +26,7 @@ pub(super) fn render_active_sheet(
     sheet_kind: MobileSheet,
     viewport_w: f32,
     viewport_h: f32,
+    now_ms: f64,
     progress: f32,
     accepts_input: bool,
     text_focus: (&FocusHandle, bool),
@@ -388,55 +389,18 @@ pub(super) fn render_active_sheet(
             }
         }
         MobileSheet::WorkspaceSelector => {
-            let mut ws_box = div()
-                .w_full()
-                .rounded(px(10.0))
-                .bg(palette.bg_canvas)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .flex_col()
-                .overflow_hidden();
-            for (idx, ws) in state.workspace_store.iter().enumerate() {
-                let selected = idx == state.active_workspace_idx;
-                let ws_row_id = format!("mobile.sheet.ws.{}", ws.summary.id);
-                let mut row = row_dir(dir)
-                    .id(ws_row_id.clone())
-                    .snapshot(ws_row_id.clone(), Some("mobile.sheet.panel"))
-                    .relative()
-                    .h(px(48.0))
-                    .flex_shrink(0.0)
-                    .ps(px(12.0), dir)
-                    .pe(px(12.0), dir)
-                    .justify_between()
-                    .child(a11y_bounds_probe(ws_row_id, a11y_bounds.clone()))
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .text_color(palette.text_primary)
-                            .child(ws.summary.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(palette.accent)
-                            .child(if selected { "✓" } else { "" }),
-                    );
-                if accepts_input {
-                    row = row.on_click(cx.listener(move |this, _, _, cx| {
-                        let t = this.now_ms(cx);
-                        this.state.select_workspace(idx, t);
-                        #[cfg(not(target_family = "wasm"))]
-                        this.detach_inactive_workspace(t);
-                        cx.notify();
-                    }));
-                }
-                if idx > 0 {
-                    row = row.border_t(px(1.0)).border_color(palette.border);
-                }
-                ws_box = ws_box.child(row);
-            }
-            content = content.child(ws_box);
+            content = content.child(
+                super::workspace_selector::render_workspace_selector_content(
+                    state,
+                    compact,
+                    accepts_input,
+                    palette,
+                    dir,
+                    strings,
+                    a11y_bounds,
+                    cx,
+                ),
+            );
         }
         MobileSheet::DocActions => {
             content = content.child(super::sheet_actions::render_doc_actions_content(
@@ -450,80 +414,15 @@ pub(super) fn render_active_sheet(
             ));
         }
         MobileSheet::Backlinks => {
-            let doc_id = match &state.route {
-                MobileRoute::Page(id) => id.clone(),
-                _ => String::new(),
-            };
-            let bl = state.backlinks_for(&doc_id);
-            if bl.items.is_empty() {
-                content = content.child(
-                    div()
-                        .w_full()
-                        .p(px(14.0))
-                        .rounded(px(10.0))
-                        .bg(palette.bg_canvas)
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_size(px(13.0))
-                        .text_color(palette.text_secondary)
-                        .align_start_for(dir)
-                        .child(strings.empty_list_label),
-                );
-            } else {
-                let mut bl_box = div()
-                    .w_full()
-                    .rounded(px(10.0))
-                    .bg(palette.bg_canvas)
-                    .border_1()
-                    .border_color(palette.border)
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden();
-                for (idx, item) in bl.items.iter().enumerate() {
-                    let src_id = item.source_doc_id.clone();
-                    let origin_doc_id = doc_id.clone();
-                    let block_id = item.source_block_id.clone();
-                    let src_title = state
-                        .doc_by_id(&src_id)
-                        .map(|d| d.display_title(state.locale()))
-                        .unwrap_or_else(|| src_id.clone());
-                    let bl_id = format!("mobile.sheet.backlink.{idx}");
-                    let mut row = row_dir(dir)
-                        .id(bl_id.clone())
-                        .snapshot(bl_id.clone(), Some("mobile.sheet.panel"))
-                        .relative()
-                        .h(px(46.0))
-                        .flex_shrink(0.0)
-                        .ps(px(12.0), dir)
-                        .pe(px(12.0), dir)
-                        .child(a11y_bounds_probe(bl_id, a11y_bounds.clone()))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(palette.text_primary)
-                                .child(src_title),
-                        );
-                    if accepts_input {
-                        row = row.on_click(cx.listener(move |this, _, _, cx| {
-                            let t = this.now_ms(cx);
-                            this.state.close_sheet(t);
-                            this.state.open_doc(
-                                &src_id,
-                                Origin::Backlink {
-                                    source_doc_id: origin_doc_id.clone(),
-                                    block_id: Some(block_id.clone()),
-                                },
-                            );
-                            cx.notify();
-                        }));
-                    }
-                    if idx > 0 {
-                        row = row.border_t(px(1.0)).border_color(palette.border);
-                    }
-                    bl_box = bl_box.child(row);
-                }
-                content = content.child(bl_box);
-            }
+            content = content.child(super::toc_sheet::render_backlinks_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
         }
         MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc => {
             content = content.child(super::sheet_actions::render_confirm_delete_content(
@@ -600,6 +499,69 @@ pub(super) fn render_active_sheet(
                 cx,
             ));
         }
+        MobileSheet::SignIn => {
+            content = content.child(super::sign_in_sheet::render_sign_in_content(
+                state,
+                compact,
+                now_ms,
+                accepts_input,
+                text_focus,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+        }
+        MobileSheet::AddServer => {
+            content = content.child(super::workspace_selector::render_add_server_content(
+                state,
+                accepts_input,
+                text_focus,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+        }
+        MobileSheet::Account => {
+            content = content.child(super::cloud_sheets::render_account_content(
+                state,
+                compact,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::ConfirmSignOut => {
+            content = content.child(super::cloud_sheets::render_confirm_sign_out_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::EnableCloud => {
+            content = content.child(super::cloud_sheets::render_enable_cloud_content(
+                state,
+                compact,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
         MobileSheet::WorkspaceDrawer | MobileSheet::None => {}
     }
 
@@ -628,8 +590,13 @@ pub(super) fn render_active_sheet(
 
     if !matches!(
         sheet_kind,
-        MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc
+        MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc | MobileSheet::AddServer
     ) {
+        let done_label = if sheet_kind == MobileSheet::ConfirmSignOut {
+            strings.cancel_label
+        } else {
+            strings.close_label
+        };
         let mut done_btn = div()
             .id("mobile.sheet.done_btn")
             .snapshot("mobile.sheet.done_btn", Some("mobile.sheet.panel"))
@@ -648,7 +615,7 @@ pub(super) fn render_active_sheet(
                 "mobile.sheet.done_btn",
                 a11y_bounds.clone(),
             ))
-            .child(strings.close_label);
+            .child(done_label);
         if accepts_input {
             done_btn = done_btn.on_click(cx.listener(|this, _, _, cx| {
                 let t = this.now_ms(cx);

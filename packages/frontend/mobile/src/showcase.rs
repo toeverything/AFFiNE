@@ -21,7 +21,7 @@ use crate::{
 };
 
 fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceData {
-    let scope = Scope::new("u-demo", "https://app.affine.pro", "ws-mobile-rust");
+    let scope = Scope::new(affine_store::LOCAL_USER_ID, "", "ws-mobile-rust");
     let folder_rows = vec![
         FolderRow {
             id: "f-eng".into(),
@@ -210,7 +210,7 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
                 MobileLocale::Ar => "نواة AFFiNE".into(),
             },
             doc_count: 3,
-            is_cloud: true,
+            is_cloud: false,
         },
         scope,
         folders_resolved: true,
@@ -246,9 +246,11 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
         workspace_index_seeded: true,
         history,
         next_doc_seq: 1,
-        sync_status: WorkspaceSyncStatus::Synced,
+        sync_status: WorkspaceSyncStatus::Offline,
         collapsed_folders: BTreeSet::new(),
         doc_crdt_updates: std::collections::BTreeMap::new(),
+        local_blobs: std::collections::BTreeMap::new(),
+        store_backed: false,
         doc_created_ms: std::collections::BTreeMap::new(),
         revisions: Default::default(),
         derived: Default::default(),
@@ -256,7 +258,7 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
 }
 
 fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
-    let scope = Scope::new("u-demo", "https://app.affine.pro", "ws-personal");
+    let scope = Scope::new(affine_store::LOCAL_USER_ID, "", "ws-personal");
     let folder_rows = vec![
         FolderRow {
             id: "f-reading".into(),
@@ -364,6 +366,8 @@ fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
         sync_status: WorkspaceSyncStatus::Offline,
         collapsed_folders: BTreeSet::new(),
         doc_crdt_updates: std::collections::BTreeMap::new(),
+        local_blobs: std::collections::BTreeMap::new(),
+        store_backed: false,
         doc_created_ms: std::collections::BTreeMap::new(),
         revisions: Default::default(),
         derived: Default::default(),
@@ -381,8 +385,6 @@ pub fn seed_showcase_state(
     let personal = build_personal_workspace(locale);
 
     let mut settings = SettingsState::default();
-    settings.account_email = "lin@example.com".to_string();
-    settings.account_plan = "Pro Cloud".to_string();
     settings.locale = locale;
     settings.theme_preference = match theme {
         ThemeMode::Light => ThemePreference::Light,
@@ -431,6 +433,7 @@ pub fn seed_showcase_state(
         drawer_filter_scroll: Default::default(),
         page_session: Default::default(),
         sheet_extent: Default::default(),
+        cloud: Default::default(),
     };
     // The seeded query reads as typed: the caret sits after it.
     let end = state.search_query.encode_utf16().count();

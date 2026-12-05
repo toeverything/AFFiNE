@@ -110,11 +110,31 @@ pub(super) fn render_settings(
                 .child(display_value)
                 .into_any_element(),
             SettingRowInteraction::Sheet(_) => row_dir(dir)
+                .min_w(px(0.0))
                 .gap(px(2.0))
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .truncate()
                         .text_size(px(12.0))
-                        .text_color(palette.text_secondary)
+                        .text_color(
+                            if group == SettingsGroupId::Account
+                                && matches!(
+                                    state
+                                        .cloud
+                                        .active_account_info()
+                                        .map(|a| state.cloud.effective_access(&a.scope)),
+                                    Some(
+                                        affine_client::AccountAccess::ReauthRequired
+                                            | affine_client::AccountAccess::VaultLocked
+                                    )
+                                )
+                            {
+                                palette.danger
+                            } else {
+                                palette.text_secondary
+                            },
+                        )
                         .child(display_value),
                 )
                 .child(
@@ -123,6 +143,7 @@ pub(super) fn render_settings(
                         .mirror_in_rtl(true)
                         .w(px(16.0))
                         .h(px(16.0))
+                        .flex_shrink(0.0)
                         .text_color(palette.text_muted),
                 )
                 .into_any_element(),
@@ -157,6 +178,11 @@ pub(super) fn render_settings(
             row = row.on_click(cx.listener(move |this, _, _, cx| {
                 let t = this.now_ms(cx);
                 this.state.activate_setting(group, t);
+                if group == SettingsGroupId::Account
+                    && let Some(scope) = this.state.cloud.active_account.clone()
+                {
+                    this.refresh_account_sessions_action(scope, cx);
+                }
                 cx.notify();
             }));
         }

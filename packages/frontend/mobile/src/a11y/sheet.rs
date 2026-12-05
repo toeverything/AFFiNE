@@ -31,7 +31,10 @@ pub(super) fn insert_sheet_a11y_nodes(
     let gap = if compact { 8.0 } else { 12.0 };
     let is_confirm_sheet = matches!(
         state.active_sheet,
-        MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc
+        MobileSheet::ConfirmDeleteDoc
+            | MobileSheet::ConfirmTrashDoc
+            | MobileSheet::ConfirmSignOut
+            | MobileSheet::AddServer
     );
     let header_block = if is_confirm_sheet {
         55.0 + 2.0 * gap
@@ -120,21 +123,66 @@ pub(super) fn insert_sheet_a11y_nodes(
             }
         }
         MobileSheet::WorkspaceSelector => {
-            cols.push(
-                state
-                    .workspace_store
-                    .iter()
-                    .enumerate()
-                    .map(|(i, ws)| {
-                        (
-                            format!("mobile.sheet.ws.{}", ws.summary.id),
-                            ws.summary.name.clone(),
-                            i == state.active_workspace_idx,
-                            48.0,
-                        )
-                    })
-                    .collect(),
-            );
+            let mut rows = Vec::new();
+            for group in state.workspace_groups() {
+                let (indices, scope_id_opt) = match group {
+                    crate::state::WorkspaceDrawerGroup::Local { workspaces } => (workspaces, None),
+                    crate::state::WorkspaceDrawerGroup::Account {
+                        server_id,
+                        access,
+                        workspaces,
+                        ..
+                    } => (
+                        workspaces,
+                        (access == affine_client::AccountAccess::Active).then_some(server_id),
+                    ),
+                };
+                for i in indices {
+                    let ws = &state.workspace_store[i];
+                    rows.push((
+                        format!("mobile.sheet.ws.{}", ws.summary.id),
+                        ws.summary.name.clone(),
+                        i == state.active_workspace_idx,
+                        48.0,
+                    ));
+                }
+                if let Some(server_id) = scope_id_opt {
+                    rows.push((
+                        format!("mobile.sheet.ws.new_cloud.{server_id}"),
+                        strings.new_cloud_workspace.to_string(),
+                        false,
+                        44.0,
+                    ));
+                }
+            }
+            if !state.active_workspace().summary.is_cloud {
+                rows.push((
+                    "mobile.sheet.ws.enable_cloud_btn".to_string(),
+                    strings.enable_cloud_start.to_string(),
+                    false,
+                    44.0,
+                ));
+            }
+            if state.cloud.can_add_self_hosted() {
+                rows.push((
+                    "mobile.sheet.ws.add_server_btn".to_string(),
+                    strings.add_self_hosted_server.to_string(),
+                    false,
+                    44.0,
+                ));
+            }
+            rows.push((
+                "mobile.sheet.ws.sign_in_btn".to_string(),
+                if state.cloud.active_account_info().is_some() {
+                    strings.account_title
+                } else {
+                    strings.sign_in_label
+                }
+                .to_string(),
+                false,
+                44.0,
+            ));
+            cols.push(rows);
         }
         MobileSheet::Backlinks => {
             let doc_id = match &state.route {
@@ -352,6 +400,17 @@ pub(super) fn insert_sheet_a11y_nodes(
                     44.0,
                 ),
                 (
+                    "mobile.drawer.account_btn".to_string(),
+                    if state.cloud.active_account_info().is_some() {
+                        strings.account_title
+                    } else {
+                        strings.sign_in_label
+                    }
+                    .to_string(),
+                    false,
+                    44.0,
+                ),
+                (
                     "mobile.drawer.switch_ws_btn".to_string(),
                     strings.switch_workspace.to_string(),
                     false,
@@ -364,6 +423,14 @@ pub(super) fn insert_sheet_a11y_nodes(
                     44.0,
                 ),
             ];
+            if !compact && !state.active_workspace().summary.is_cloud {
+                items.push((
+                    "mobile.drawer.enable_cloud_btn".to_string(),
+                    strings.enable_cloud_start.to_string(),
+                    false,
+                    44.0,
+                ));
+            }
             if !state.drawer_filter.is_empty() {
                 items.push((
                     "mobile.drawer.filter_clear_btn".to_string(),
@@ -411,6 +478,18 @@ pub(super) fn insert_sheet_a11y_nodes(
             }
             cols.push(items);
         }
+        MobileSheet::SignIn
+        | MobileSheet::AddServer
+        | MobileSheet::Account
+        | MobileSheet::ConfirmSignOut
+        | MobileSheet::EnableCloud => {
+            super::cloud_sheet::append_cloud_sheet_a11y_nodes(
+                state,
+                strings,
+                &mut intro_nodes,
+                &mut cols,
+            );
+        }
         MobileSheet::None => {}
     }
 
@@ -430,7 +509,10 @@ pub(super) fn insert_sheet_a11y_nodes(
     let mut sheet_children = Vec::new();
     if !matches!(
         state.active_sheet,
-        MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc | MobileSheet::WorkspaceDrawer
+        MobileSheet::ConfirmDeleteDoc
+            | MobileSheet::ConfirmTrashDoc
+            | MobileSheet::AddServer
+            | MobileSheet::WorkspaceDrawer
     ) {
         let done_w = 56.0_f32;
         let done_x = if is_rtl {
@@ -444,7 +526,11 @@ pub(super) fn insert_sheet_a11y_nodes(
             AccessibilityNode {
                 id: done_id.clone(),
                 role: AccessibilityRole::Button,
-                name: strings.close_label.to_string(),
+                name: if state.active_sheet == MobileSheet::ConfirmSignOut {
+                    strings.cancel_label.to_string()
+                } else {
+                    strings.close_label.to_string()
+                },
                 value: None,
                 state: AccessibilityState::default(),
                 focused: false,

@@ -125,6 +125,10 @@ pub struct MobileWorkspaceBridge {
     session_doc_ids: HashSet<String>,
     projected_workspace: Option<String>,
     merged_crdt_bytes: u64,
+    /// Imported media bytes that the shell keeps and SQLite does not hold yet, by blob key.
+    pending_blobs: BTreeMap<String, affine_client::enable_cloud::SourceBlob>,
+    /// Blob keys that SQLite already holds.
+    stored_blobs: HashSet<String>,
 }
 
 impl MobileWorkspaceBridge {
@@ -144,6 +148,8 @@ impl MobileWorkspaceBridge {
             session_doc_ids: HashSet::new(),
             projected_workspace: None,
             merged_crdt_bytes: 0,
+            pending_blobs: BTreeMap::new(),
+            stored_blobs: HashSet::new(),
         }
     }
 
@@ -186,6 +192,7 @@ impl MobileWorkspaceBridge {
         ws: &crate::state::WorkspaceData,
         now_ms: i64,
     ) -> ClientResult<usize> {
+        self.queue_local_blobs(ws);
         let mut merged = 0usize;
         let generation = ws.crdt_generation();
         if self.synced_crdt_generation != Some(generation) {
@@ -280,9 +287,7 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<usize> {
         self.sync_from_state(state, now_ms)?;
-        store
-            .flush_session_mutations(&mut self.session, None, now_ms)
-            .await
+        self.commit_to_store(store, now_ms).await
     }
 
     /// Flush the mounted session and send its pending frames on the bound transport.
@@ -294,6 +299,7 @@ impl MobileWorkspaceBridge {
         ws_url: &str,
         now_ms: i64,
     ) -> ClientResult<Vec<PeerSyncEvent>> {
+        self.store_pending_blobs(store).await?;
         store
             .on_sync_tick(&mut self.session, host, ws_url, now_ms)
             .await
@@ -585,12 +591,10 @@ impl MobileWorkspaceBridge {
     /// shows changed (sync status, documents, cached bytes, folders, route, or sheet).
     pub fn sync_into_state(&mut self, state: &mut MobileAppState, now_ms: i64) -> bool {
         let before = VisibleStamp::of(state);
-        if self.sync_from_state(state, now_ms).is_err() {
-            state.set_sync_status(affine_client::WorkspaceSyncStatus::Offline);
-        } else {
-            let status = self.session.sync_status();
-            state.set_sync_status(status);
-        }
+        let _ = self.sync_from_state(state, now_ms);
+        let status = self.session.sync_status();
+        state.set_sync_status(status);
+        state.apply_bridge_sync_status(status, now_ms as f64);
         self.sync_root_and_folders_into_state(state, now_ms);
 
         let dirty_docs: Vec<(String, u64)> = self
@@ -741,4 +745,5 @@ impl VisibleStamp {
     }
 }
 
+mod blobs;
 mod ops;

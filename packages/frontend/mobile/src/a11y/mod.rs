@@ -2,6 +2,7 @@
 //! semantic action dispatcher, and structural validator.
 
 mod actions;
+mod cloud_sheet;
 mod explorer;
 mod page;
 mod routes;
@@ -128,6 +129,34 @@ pub fn build_accessibility_tree_with_layout(
 
     let main_id = "app.main".to_string();
     let mut main_children: Vec<String> = Vec::new();
+    let mut safe_top = safe_top;
+    if let Some(reauth) = state.cloud.first_reauth_account() {
+        let btn_id = "mobile.banner.reauth_btn".to_string();
+        nodes.insert(
+            btn_id.clone(),
+            AccessibilityNode {
+                id: btn_id.clone(),
+                role: AccessibilityRole::Button,
+                name: format!("{} ({})", strings.session_expired_banner, reauth.email),
+                value: Some(strings.sign_in_label.to_string()),
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: if is_rtl {
+                        content_left + 8.0
+                    } else {
+                        content_left + (content_w - 84.0).max(0.0)
+                    },
+                    y: safe_top + 1.0,
+                    width: 76.0_f32.min(content_w).max(44.0),
+                    height: 44.0,
+                },
+                children: Vec::new(),
+            },
+        );
+        main_children.push(btn_id);
+        safe_top += 46.0;
+    }
 
     if let MobileRoute::Home = state.route {
         let ws_btn_id = "mobile.home.workspace_btn".to_string();

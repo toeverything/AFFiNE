@@ -26,6 +26,7 @@ pub(super) struct LineText<'a> {
     pub preedit: Option<Range<usize>>,
     pub focused: bool,
     pub text_size: f32,
+    pub masked: bool,
 }
 
 impl<'a> LineText<'a> {
@@ -38,6 +39,24 @@ impl<'a> LineText<'a> {
             preedit: field.preedit.clone(),
             focused: true,
             text_size: field.text_size,
+            masked: false,
+        }
+    }
+
+    pub(super) fn from_field_state(
+        field: &'a crate::state::TextFieldState,
+        text_size: f32,
+        focused: bool,
+        masked: bool,
+    ) -> Self {
+        Self {
+            text: field.text.as_str(),
+            selection: field.selection.clone(),
+            reversed: field.reversed,
+            preedit: field.preedit.clone(),
+            focused,
+            text_size,
+            masked,
         }
     }
 }
@@ -188,23 +207,29 @@ pub(super) struct FieldLine {
 
 impl FieldLine {
     pub(super) fn layout(line: &LineText<'_>, color: Hsla, window: &Window) -> Self {
+        let display: std::borrow::Cow<'_, str> = if line.masked {
+            let bullets: String = line
+                .text
+                .chars()
+                .flat_map(|ch| std::iter::repeat_n('•', ch.len_utf16()))
+                .collect();
+            std::borrow::Cow::Owned(bullets)
+        } else if line.text.contains(['\r', '\n']) {
+            std::borrow::Cow::Owned(line.text.replace(['\r', '\n'], " "))
+        } else {
+            std::borrow::Cow::Borrowed(line.text)
+        };
         let bytes = |range: &Range<usize>| {
-            let start = utf16_to_byte(line.text, range.start);
-            start..utf16_to_byte(line.text, range.end).max(start)
+            let start = utf16_to_byte(&display, range.start);
+            start..utf16_to_byte(&display, range.end).max(start)
         };
         let selected = bytes(&line.selection);
         let marked = line.preedit.as_ref().map(bytes);
-        let shaped = if line.text.is_empty() {
+        let shaped = if display.is_empty() {
             ShapedLine::default()
         } else {
-            // Display pasted line breaks as spaces with the same UTF-8 and UTF-16 offsets.
-            let text = if line.text.contains(['\r', '\n']) {
-                line.text.replace(['\r', '\n'], " ").into()
-            } else {
-                line.text.into()
-            };
             let style = TextRun {
-                len: line.text.len(),
+                len: display.len(),
                 font: Font {
                     family: FONT_SANS.into(),
                     ..Font::default()
@@ -214,15 +239,26 @@ impl FieldLine {
                 underline: None,
                 strikethrough: None,
             };
+            let text_shared: ui::SharedString = match &display {
+                std::borrow::Cow::Borrowed(s) => (*s).into(),
+                std::borrow::Cow::Owned(s) => s.clone().into(),
+            };
             window.text_system().shape_line_with_direction(
-                text,
+                text_shared,
                 px(line.text_size),
                 &[style],
                 None,
                 BaseDirection::AutoFirstStrong,
             )
         };
-        let subclusters = visual_subclusters(&shaped, line.text);
+        let subclusters = visual_subclusters(
+            &shaped,
+            if line.masked {
+                display.as_ref()
+            } else {
+                line.text
+            },
+        );
         let mut field = Self {
             shaped,
             subclusters,

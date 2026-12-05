@@ -1,6 +1,10 @@
 //! Deterministic mobile shell application state, isolated multi-workspace data slices,
 //! 10-group settings, and `MobileBackCoordinator`.
 
+mod cloud;
+mod cloud_accounts;
+mod cloud_migration;
+mod cloud_ops;
 mod derived;
 mod page_session;
 mod text_field;
@@ -18,6 +22,23 @@ use ui_kit::{MicroIconKind, Sheet};
 use ui_tokens::ThemeMode;
 
 pub use affine_store::directory::DocMode;
+pub(crate) use cloud::{
+    CLOUD_FIELD_TEXT_SIZE, enable_cloud_phase_step, format_auth_error, format_client_error,
+};
+pub use cloud::{
+    CloudShellState, CollaboratorBadge, HostFuture, MobileAccountInfo, MobileCloudHost,
+    MobileOAuthProvider, MobileReleaseChannel, SignInField, TextFieldState, WorkspaceDrawerGroup,
+    is_supported_server_version, official_cloud_url, workspace_account_scope,
+};
+pub use cloud_migration::{
+    LocalWorkspaceCopySource, StoredWorkspace, advance_enable_cloud_prepare,
+};
+pub(crate) use cloud_migration::{
+    apply_enable_cloud_prepare_outcome, build_copy_source,
+    complete_saving_local_copy_sign_out_on_host, create_remote_workspace_with_port,
+    drive_enable_cloud_fenced_switch, drive_enable_cloud_initial_copy,
+    poll_enable_cloud_switch_step, prepare_and_create_on_host,
+};
 pub use derived::WorkStats;
 pub(crate) use derived::cached;
 pub use page_session::{DocAction, PageSession, TocEntry, VIEW_MODE_SWITCH};
@@ -104,6 +125,11 @@ pub enum MobileSheet {
     JournalConflictOps,
     Experimental,
     DocInfo,
+    SignIn,
+    AddServer,
+    Account,
+    ConfirmSignOut,
+    EnableCloud,
 }
 
 impl MobileSheet {
@@ -121,6 +147,11 @@ impl MobileSheet {
             Self::JournalConflicts | Self::JournalConflictOps => strings.journal_conflicts,
             Self::Experimental => strings.experimental_features,
             Self::DocInfo => strings.view_info,
+            Self::SignIn => strings.sign_in_title,
+            Self::AddServer => strings.add_server_title,
+            Self::Account => strings.account_title,
+            Self::ConfirmSignOut => strings.confirm_sign_out_title,
+            Self::EnableCloud => strings.enable_cloud_title,
             Self::None => "",
         }
     }
@@ -199,14 +230,13 @@ impl SettingsGroupId {
 
     pub const fn interaction(self) -> SettingRowInteraction {
         match self {
+            Self::Account => SettingRowInteraction::Sheet(MobileSheet::Account),
             Self::Appearance | Self::Language | Self::Editor => SettingRowInteraction::Cycle,
             Self::Workspace => SettingRowInteraction::Sheet(MobileSheet::WorkspaceSelector),
             Self::Experimental => SettingRowInteraction::Sheet(MobileSheet::Experimental),
-            Self::Account
-            | Self::SyncOffline
-            | Self::Storage
-            | Self::Notifications
-            | Self::About => SettingRowInteraction::Info,
+            Self::SyncOffline | Self::Storage | Self::Notifications | Self::About => {
+                SettingRowInteraction::Info
+            }
         }
     }
 
@@ -392,6 +422,7 @@ pub struct MobileAppState {
     pub drawer_filter_preedit: Option<Range<usize>>,
     pub drawer_filter_scroll: FieldScroll,
     pub page_session: PageSession,
+    pub cloud: CloudShellState,
 }
 
 impl MobileAppState {
@@ -421,6 +452,7 @@ impl MobileAppState {
         }
         self.active_workspace_idx = idx;
         self.page_session = PageSession::default();
+        self.cloud.clear_collaborators();
         self.selected_journal_date = self.today_date.clone();
         self.search_query.clear();
         self.search_selection = 0..0;
@@ -795,7 +827,13 @@ mod tests {
 
         let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
         state.open_settings();
-        let rows: [(SettingsGroupId, &str, &str, Option<MobileSheet>); 5] = [
+        let rows: [(SettingsGroupId, &str, &str, Option<MobileSheet>); 6] = [
+            (
+                SettingsGroupId::Account,
+                "mobile.settings.row.account",
+                "Sign in",
+                Some(MobileSheet::SignIn),
+            ),
             (
                 SettingsGroupId::Workspace,
                 "mobile.settings.row.workspace",
@@ -805,13 +843,13 @@ mod tests {
             (
                 SettingsGroupId::SyncOffline,
                 "mobile.settings.group.5",
-                "Synced",
+                "Offline",
                 None,
             ),
             (
                 SettingsGroupId::Storage,
                 "mobile.settings.group.6",
-                "Cloud",
+                "On this device",
                 None,
             ),
             (

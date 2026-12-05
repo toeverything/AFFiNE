@@ -46,6 +46,7 @@ pub(super) fn render_search(
                 preedit: state.search_preedit.clone(),
                 focused: is_focused,
                 text_size: SEARCH_TEXT_SIZE,
+                masked: false,
             },
             placeholder: strings.search_placeholder,
             scroll: state.search_scroll,

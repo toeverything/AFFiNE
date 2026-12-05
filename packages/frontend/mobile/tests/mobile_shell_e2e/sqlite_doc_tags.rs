@@ -19,7 +19,7 @@ const WS_ID: &str = "ws-mobile-rust";
 async fn load(store: &SqliteWorkspaceStore, client_id: u64, now_ms: i64) -> WorkspaceSession {
     store
         .load_workspace_session(
-            "u-demo",
+            affine_store::LOCAL_USER_ID,
             client_id,
             HostKind::Native,
             "local",

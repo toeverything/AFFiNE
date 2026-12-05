@@ -1,6 +1,8 @@
 //! L4 mobile shell GPU UI views (`MobileShellView`, 4-TabBar, routes, modal sheets,
 //! `Focusable` + `EntityInputHandler` for Search IME, and live `AccessibilityTree` publication).
 
+mod account_sheet;
+mod cloud_sheets;
 mod doc_info_sheet;
 mod drawer;
 mod experimental_sheet;
@@ -18,8 +20,10 @@ mod search;
 mod settings;
 mod sheet;
 mod sheet_actions;
+mod sign_in_sheet;
 mod tabs;
 mod toc_sheet;
+mod workspace_selector;
 
 pub(crate) use doc_info_sheet::{doc_info_rows, doc_info_tag_id};
 pub(crate) use journals::{format_utc_ms, shift_iso_date, week_days_for_date};
@@ -105,6 +109,7 @@ pub(super) fn row_dir(dir: Direction) -> ui::Div {
 pub struct MobileShellView {
     pub state: MobileAppState,
     pub(crate) workspace_bridge: Option<Arc<Mutex<crate::workspace_bridge::MobileWorkspaceBridge>>>,
+    pub(crate) cloud_host: Option<Arc<Mutex<Option<Box<dyn crate::state::MobileCloudHost>>>>>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) connection: Option<crate::connected_workspace::ConnectedWorkspace>,
     clock_origin: Option<ui::scheduler::Instant>,
@@ -142,6 +147,7 @@ impl MobileShellView {
         Self {
             state,
             workspace_bridge: None,
+            cloud_host: None,
             #[cfg(not(target_family = "wasm"))]
             connection: None,
             clock_origin: None,
@@ -173,8 +179,12 @@ impl MobileShellView {
         now_ms: i64,
         cx: &mut Context<Self>,
     ) -> Option<affine_client::InsertedMediaBlock> {
-        self.page_editor
-            .ingest_media(&mut self.state, input, block_id, now_ms, cx)
+        let inserted =
+            self.page_editor
+                .ingest_media(&mut self.state, input, block_id, now_ms, cx)?;
+        #[cfg(not(target_family = "wasm"))]
+        self.store_imported_media(cx);
+        Some(inserted)
     }
 
     pub fn set_insets_override(&mut self, insets: Option<WindowInsets>) {
@@ -202,6 +212,11 @@ impl MobileShellView {
         cx: &mut Context<Self>,
     ) -> bool {
         let now_ms = self.now_ms(cx);
+        if action == MobileA11yAction::Activate && self.perform_async_cloud_a11y_action(node_id, cx)
+        {
+            cx.notify();
+            return true;
+        }
         if let Some(handled) = self.perform_bridged_a11y_action(node_id, action, now_ms) {
             if handled {
                 cx.notify();
@@ -236,6 +251,16 @@ impl MobileShellView {
         );
         #[cfg(not(target_family = "wasm"))]
         let handled = self.detach_inactive_workspace(now_ms) && handled;
+        if handled
+            && matches!(
+                node_id,
+                "mobile.settings.row.account" | "mobile.drawer.account_btn"
+            )
+            && self.state.active_sheet == crate::state::MobileSheet::Account
+            && let Some(scope) = self.state.cloud.active_account.clone()
+        {
+            self.refresh_account_sessions_action(scope, cx);
+        }
         if handled {
             cx.notify();
         }
@@ -408,12 +433,11 @@ impl EntityInputHandler for MobileShellView {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let dir = self.state.locale().direction();
+        let masked = self.state.is_active_field_masked();
         let field = self.state.active_text_field()?;
-        let line = field_text::FieldLine::layout(
-            &field_text::LineText::of_input(&field),
-            Hsla::default(),
-            window,
-        );
+        let mut input = field_text::LineText::of_input(&field);
+        input.masked = masked;
+        let line = field_text::FieldLine::layout(&input, Hsla::default(), window);
         let span = line.screen_span(range_utf16, field.scroll, dir);
         let height = field_text::CARET_HEIGHT;
         let top = f32::from(element_bounds.origin.y)
@@ -431,8 +455,10 @@ impl EntityInputHandler for MobileShellView {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let dir = self.state.locale().direction();
+        let masked = self.state.is_active_field_masked();
         let field = self.state.active_text_field()?;
         let mut input = field_text::LineText::of_input(&field);
+        input.masked = masked;
         input.focused = self.search_focus.is_focused(window);
         let line = field_text::FieldLine::layout(&input, Hsla::default(), window);
         Some(line.utf16_for_screen_x(f32::from(point.x), field.scroll, dir))
@@ -468,8 +494,10 @@ impl Render for MobileShellView {
             bottom: raw_insets.safe_area.bottom.into(),
             keyboard,
         };
+        let reauth_account = self.state.cloud.first_reauth_account().cloned();
+        let banner_h = if reauth_account.is_some() { 44.0 } else { 0.0 };
         let content_w = (viewport_w - safe_metrics.left - safe_metrics.right).max(44.0);
-        let avail_h = (viewport_h - safe_metrics.top - safe_metrics.bottom).max(160.0);
+        let avail_h = (viewport_h - safe_metrics.top - safe_metrics.bottom - banner_h).max(160.0);
         let a11y_bounds: A11yBoundsMap = Rc::new(RefCell::new(HashMap::new()));
         let search_focused = self.search_focus.is_focused(window);
 
@@ -605,7 +633,11 @@ impl Render for MobileShellView {
         );
         // An overlay sheet over the page takes the focus from the editor, so its keyboard goes
         // down. The drawer manages the focus of its own filter field.
-        if editor_mounted
+        if (editor_mounted
+            || matches!(
+                self.state.active_sheet,
+                MobileSheet::SignIn | MobileSheet::AddServer
+            ))
             && !matches!(
                 self.state.active_sheet,
                 MobileSheet::None | MobileSheet::WorkspaceDrawer
@@ -637,6 +669,17 @@ impl Render for MobileShellView {
         } else {
             root.dir_ltr()
         };
+        if let Some(info) = reauth_account {
+            root = root.child(cloud_sheets::render_reauth_banner(
+                &info.email,
+                info.scope,
+                palette,
+                dir,
+                strings,
+                &a11y_bounds,
+                cx,
+            ));
+        }
         root = root.child(
             div()
                 .id("mobile.shell.body")
@@ -675,6 +718,7 @@ impl Render for MobileShellView {
                 sheet_kind,
                 viewport_w,
                 viewport_h,
+                now_ms,
                 sheet_snap.progress as f32,
                 sheet_snap.accepts_input,
                 (&self.search_focus, search_focused),

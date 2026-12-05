@@ -93,6 +93,10 @@ pub struct WorkspaceData {
     pub collapsed_folders: BTreeSet<String>,
     /// Authoritative Yjs V1 CRDT state bytes per document id (single persistence/reload source of truth).
     pub(crate) doc_crdt_updates: BTreeMap<String, Vec<u8>>,
+    /// Bytes of media that the shell imported, by blob key, until a store keeps them.
+    pub(crate) local_blobs: BTreeMap<String, affine_client::enable_cloud::SourceBlob>,
+    /// The shell connected the workspace to a SQLite store, which then holds its pages.
+    pub store_backed: bool,
     /// Creation time in Unix milliseconds per document id, where the workspace records one.
     pub doc_created_ms: BTreeMap<String, i64>,
     pub(crate) revisions: DocRevisions,
@@ -100,6 +104,41 @@ pub struct WorkspaceData {
 }
 
 impl WorkspaceData {
+    /// Empty local/cloud workspace container ready for navigation and document population.
+    pub fn empty(scope: Scope, summary: WorkspaceSummary, locale: MobileLocale) -> Self {
+        let mut history = NavHistory::new();
+        history.push(
+            scope.clone(),
+            affine_client::NavTarget::Home,
+            affine_client::Origin::Direct(affine_client::DirectKind::Home),
+            None,
+        );
+        let _ = locale;
+        Self {
+            summary,
+            scope,
+            folders_resolved: true,
+            folder_rows: Vec::new(),
+            folder_revision: 1,
+            folder_cache: FolderForestCache::new(),
+            docs: Vec::new(),
+            collections: Vec::new(),
+            tags: Vec::new(),
+            link_graph: LinkGraph::default(),
+            workspace_index_seeded: true,
+            history,
+            next_doc_seq: 1,
+            sync_status: WorkspaceSyncStatus::Offline,
+            collapsed_folders: BTreeSet::new(),
+            doc_crdt_updates: BTreeMap::new(),
+            local_blobs: BTreeMap::new(),
+            store_backed: false,
+            doc_created_ms: BTreeMap::new(),
+            revisions: Default::default(),
+            derived: Default::default(),
+        }
+    }
+
     /// Count of non-trashed documents in this workspace.
     pub fn active_doc_count(&self) -> usize {
         self.docs.iter().filter(|d| !d.trashed).count()
@@ -199,6 +238,20 @@ impl WorkspaceData {
         self.revisions.crdt.insert(doc_id.to_string(), rev);
         self.revisions.crdt_generation = rev;
         rev
+    }
+
+    /// Bytes of the media that the shell imported, by blob key.
+    pub fn local_blobs(&self) -> &BTreeMap<String, affine_client::enable_cloud::SourceBlob> {
+        &self.local_blobs
+    }
+
+    /// Keep the bytes of imported media under `key`.
+    pub fn put_local_blob(&mut self, key: &str, mime: &str, bytes: Vec<u8>) {
+        let blob = affine_client::enable_cloud::SourceBlob {
+            mime: mime.to_string(),
+            bytes,
+        };
+        self.local_blobs.insert(key.to_string(), blob);
     }
 
     /// Drop the cached CRDT state bytes of `doc_id`.

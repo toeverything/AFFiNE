@@ -6,6 +6,7 @@
 //!   work counters, or 1,000-document list PNGs
 
 mod audit_matrix;
+mod cloud_fixtures;
 mod scale;
 mod shell_gallery;
 
