@@ -32,11 +32,13 @@ impl RawHttpTransport for CurlTransport {
         Box::pin(async move {
             assert_eq!(request.credentials_mode, CredentialsMode::Omit);
             let method = match request.method {
-                ApiHttpMethod::Get => "GET",
-                ApiHttpMethod::Post => "POST",
-                ApiHttpMethod::Delete => "DELETE",
-                ApiHttpMethod::Options => "OPTIONS",
-                ApiHttpMethod::Put => "PUT",
+                // `--request HEAD` waits for a body that never comes.
+                ApiHttpMethod::Head => None,
+                ApiHttpMethod::Get => Some("GET"),
+                ApiHttpMethod::Post => Some("POST"),
+                ApiHttpMethod::Delete => Some("DELETE"),
+                ApiHttpMethod::Options => Some("OPTIONS"),
+                ApiHttpMethod::Put => Some("PUT"),
             };
             let mut curl = Command::new("curl");
             curl.args([
@@ -47,11 +49,13 @@ impl RawHttpTransport for CurlTransport {
                 "20",
                 "--include",
                 "--http1.1",
-                "--request",
-                method,
                 "--url",
                 &request.url,
             ]);
+            match method {
+                Some(method) => curl.args(["--request", method]),
+                None => curl.arg("--head"),
+            };
             for (name, value) in request.headers {
                 curl.args(["--header", &format!("{name}: {value}")]);
             }

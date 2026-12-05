@@ -1,0 +1,799 @@
+#![cfg(not(target_family = "wasm"))]
+
+use std::collections::VecDeque;
+
+use affine_client::remote::{
+    DocHistoryEntry, DocHistoryPort, DocPublicationPort, DocShareState, InviteEntryStatus,
+    InviteLinkTtl, InviteToken, MemberInviteStatus, MemberQuery, MemberUserId, PublicDocAddress,
+    PublicDocReader, PublicDocViewMode, RemoteError, RemoteFuture, RemoteResult,
+    WorkspaceMembersPort, WorkspaceRole,
+};
+use affine_compat_v027::{
+    CompatV027Adapter, CompatV027PublicReader,
+    api_client::{ApiClientKind, ApiHttpMethod},
+    http::{
+        CredentialsMode, HttpClient, NativeClient, NativePlatform, RawHttpRequest, RawHttpResponse,
+        RawHttpTransport,
+    },
+};
+use affine_store::{AccountScope, blob::compute_blob_key};
+use serde_json::{Value, json};
+
+const ORIGIN: &str = "https://team.example.com";
+const NOW: i64 = 1_700_000_000_000;
+const NOW_TS: &str = "2023-11-14T22:13:20.000Z";
+const NOW_RIIR: &str = "2023-11-14T22:13:20+00:00";
+
+#[derive(Default)]
+struct Tape {
+    requests: Vec<RawHttpRequest>,
+    replies: VecDeque<RemoteResult<RawHttpResponse>>,
+}
+
+impl RawHttpTransport for Tape {
+    fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
+        self.requests.push(request);
+        Box::pin(async { self.replies.pop_front().expect("unexpected HTTP request") })
+    }
+}
+
+fn response(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> RemoteResult<RawHttpResponse> {
+    Ok(RawHttpResponse {
+        status,
+        headers: headers
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect(),
+        body,
+    })
+}
+
+fn data(value: Value) -> RemoteResult<RawHttpResponse> {
+    response(200, &[], json!({ "data": value }).to_string().into_bytes())
+}
+
+/// A GraphQL error as the TypeScript and Rust servers send it.
+fn graphql_error(name: &str, kind: &str, status: u16) -> RemoteResult<RawHttpResponse> {
+    let body = json!({
+        "data": null,
+        "errors": [{
+            "message": "failed",
+            "extensions": { "status": status, "code": "Error", "type": kind, "name": name }
+        }]
+    });
+    response(200, &[], body.to_string().into_bytes())
+}
+
+fn scope() -> AccountScope {
+    AccountScope {
+        origin: ORIGIN.parse().unwrap(),
+        user_id: "alice".into(),
+    }
+}
+
+fn adapter(
+    replies: impl IntoIterator<Item = RemoteResult<RawHttpResponse>>,
+) -> CompatV027Adapter<Tape> {
+    let mut adapter = CompatV027Adapter::new(
+        Tape {
+            replies: replies.into_iter().collect(),
+            ..Tape::default()
+        },
+        HttpClient::Native(NativeClient {
+            installation_id: "installation".into(),
+            platform: NativePlatform::Android,
+            device_name: None,
+        }),
+        NOW,
+    );
+    adapter.bind_bearer(Some((scope(), "access-fixture".into())));
+    adapter
+}
+
+fn graphql_body(request: &RawHttpRequest) -> Value {
+    serde_json::from_slice(request.body.as_deref().unwrap()).unwrap()
+}
+
+fn operations(tape: &Tape) -> Vec<String> {
+    tape.requests
+        .iter()
+        .map(|request| {
+            graphql_body(request)["operationName"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn header<'a>(request: &'a RawHttpRequest, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn doc(public: bool, mode: &str) -> Value {
+    json!({
+        "id": "doc-1",
+        "mode": mode,
+        "public": public,
+        "permissions": { "Doc_Publish": true, "Doc_Unpublish": public }
+    })
+}
+
+fn share(public: bool, mode: PublicDocViewMode) -> DocShareState {
+    DocShareState {
+        doc_id: "doc-1".into(),
+        public,
+        mode,
+        can_publish: true,
+        can_unpublish: public,
+    }
+}
+
+#[tokio::test]
+async fn capabilities_and_member_pages_read_both_server_dialects() {
+    let scope = scope();
+    let permissions = json!({
+        "Workspace_Users_Read": true,
+        "Workspace_Users_Manage": true,
+        "Workspace_Administrators_Manage": false,
+        "Workspace_TransferOwner": false
+    });
+    // The TypeScript server sends `createdAt` and `hasPassword`. The Rust server sends null.
+    // A third member in the reply tells that another page exists.
+    let members = |created: Value, password: Value, more: bool| {
+        let mut list = vec![
+            json!({ "id": "bob", "name": "Bob", "email": "bob@example.com", "avatarUrl": null,
+              "role": "Admin", "status": "Accepted", "createdAt": created, "hasPassword": password }),
+            json!({ "id": "lin", "name": null, "email": "lin@example.com", "avatarUrl": null,
+              "role": "Collaborator", "status": "UnderReview", "createdAt": null, "hasPassword": null }),
+        ];
+        if more {
+            list.push(
+                json!({ "id": "kai", "name": null, "email": null, "avatarUrl": null,
+              "role": "External", "status": "Pending", "createdAt": null, "hasPassword": null }),
+            );
+        }
+        json!({ "workspace": { "memberCount": 3, "members": list } })
+    };
+    let member = |index: usize| {
+        json!({ "id": format!("user-{index}"), "name": null, "email": null, "avatarUrl": null,
+          "role": "Collaborator", "status": "Accepted", "createdAt": null, "hasPassword": null })
+    };
+    // The Rust server returns at most 500 members for any requested page size.
+    let full_page: Vec<_> = (0..500).map(member).collect();
+    let mut adapter = adapter([
+        data(json!({
+            "serverConfig": { "type": "Selfhosted" },
+            "workspace": { "role": "Admin", "memberCount": 3, "permissions": permissions,
+                           "quota": { "memberLimit": 10 } }
+        })),
+        data(json!({
+            "serverConfig": { "type": "Affine" },
+            "workspace": { "role": "Owner", "memberCount": 3, "permissions": permissions,
+                           "quota": { "memberLimit": 3 } }
+        })),
+        data(members(json!(NOW_TS), json!(true), true)),
+        data(members(Value::Null, Value::Null, false)),
+        data(members(Value::Null, Value::Null, true)),
+        data(json!({ "workspace": { "memberCount": 501, "members": full_page } })),
+    ]);
+
+    let selfhosted = adapter.workspace_capabilities(&scope, "ws").await.unwrap();
+    assert!(selfhosted.is_selfhosted && selfhosted.is_admin && !selfhosted.is_owner);
+    assert!(selfhosted.users_read && selfhosted.users_manage);
+    assert!(!selfhosted.administrators_manage && !selfhosted.transfer_owner);
+    assert_eq!(
+        (selfhosted.seat_limit, selfhosted.member_count),
+        (Some(10), 3)
+    );
+    let cloud = adapter.workspace_capabilities(&scope, "ws").await.unwrap();
+    assert!(!cloud.is_selfhosted && cloud.is_owner);
+    assert_eq!(cloud.seat_limit, Some(3));
+
+    for (skip, search, created_at, has_password, has_more) in [
+        (0, None, Some(NOW), Some(true), true),
+        (1, None, None, None, false),
+        (0, Some("li"), None, None, true),
+    ] {
+        let page = adapter
+            .list_members(
+                &scope,
+                "ws",
+                MemberQuery {
+                    skip,
+                    take: 2,
+                    query: search.map(str::to_owned),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (page.total_count, page.has_more),
+            (3, has_more),
+            "{skip} {search:?}"
+        );
+        let bob = &page.members[0];
+        assert_eq!(bob.user_id.as_deref(), Some("bob"));
+        assert_eq!(
+            (bob.role, bob.status),
+            (WorkspaceRole::Admin, MemberInviteStatus::Accepted)
+        );
+        assert_eq!(
+            (bob.created_at_ms, bob.has_password),
+            (created_at, has_password)
+        );
+        let lin = &page.members[1];
+        assert_eq!(
+            (lin.role, lin.status),
+            (WorkspaceRole::Collaborator, MemberInviteStatus::UnderReview)
+        );
+        assert_eq!(page.members.len(), 2, "{skip} {search:?}");
+    }
+
+    let large = MemberQuery {
+        skip: 0,
+        take: 501,
+        query: None,
+    };
+    let page = adapter.list_members(&scope, "ws", large).await.unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.members.len(), 499);
+    assert_eq!(page.members[498].user_id.as_deref(), Some("user-498"));
+
+    let tape = adapter.into_transport();
+    let listed = graphql_body(&tape.requests[4])["variables"].clone();
+    assert_eq!(
+        listed,
+        json!({ "id": "ws", "skip": 0, "take": 3, "query": "li" })
+    );
+    assert_eq!(graphql_body(&tape.requests[5])["variables"]["take"], 500);
+    assert!(
+        tape.requests
+            .iter()
+            .all(|request| header(request, "authorization") == Some("Bearer access-fixture"))
+    );
+}
+
+#[tokio::test]
+async fn invites_links_and_member_changes_send_the_frozen_operations() {
+    let scope = scope();
+    let link = json!({ "link": "https://team.example.com/invite/abc", "expireTime": NOW_TS });
+    let mut adapter = adapter([
+        data(json!({ "inviteMembers": [
+            { "email": "a@example.com", "inviteId": "i-1", "error": null },
+            { "email": "b@example.com", "inviteId": null,
+              "error": { "name": "ALREADY_IN_SPACE", "type": "ACTION_FORBIDDEN", "status": 403 } },
+            { "email": "c@example.com", "inviteId": null, "error": null }
+        ]})),
+        data(json!({ "workspace": { "inviteLink": null } })),
+        data(json!({ "createInviteLink": link })),
+        data(json!({ "workspace": { "inviteLink":
+            { "link": "https://team.example.com/invite/abc", "expireTime": NOW_RIIR } } })),
+        data(json!({ "revokeInviteLink": false })),
+        data(json!({ "approveMember": true })),
+        data(json!({ "grantMember": true })),
+        data(json!({ "grantMember": true })),
+        data(json!({ "grantMember": true })),
+        data(json!({ "revokeMember": true })),
+        data(json!({ "leaveWorkspace": true })),
+    ]);
+    let emails = ["a@example.com", "b@example.com", "c@example.com"].map(String::from);
+    let outcomes = adapter
+        .invite_by_emails(&scope, "ws", &emails)
+        .await
+        .unwrap();
+    let statuses: Vec<_> = outcomes.into_iter().map(|outcome| outcome.status).collect();
+    assert_eq!(statuses[0], InviteEntryStatus::Invited);
+    assert_eq!(
+        statuses[1],
+        InviteEntryStatus::Failed(RemoteError::AlreadyMember)
+    );
+    assert!(matches!(
+        statuses[2],
+        InviteEntryStatus::Failed(RemoteError::Protocol(_))
+    ));
+
+    assert!(
+        adapter
+            .get_invite_link(&scope, "ws")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let created = adapter
+        .create_invite_link(&scope, "ws", InviteLinkTtl::ThreeDays)
+        .await
+        .unwrap();
+    assert_eq!(created.expire_at_ms, NOW);
+    let read = adapter
+        .get_invite_link(&scope, "ws")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(read.link == created.link && read.expire_at_ms == NOW);
+    adapter.revoke_invite_link(&scope, "ws").await.unwrap();
+
+    let bob = MemberUserId("bob".into());
+    adapter.approve_member(&scope, "ws", &bob).await.unwrap();
+    for role in [WorkspaceRole::Admin, WorkspaceRole::Collaborator] {
+        adapter
+            .update_member_role(&scope, "ws", &bob, role)
+            .await
+            .unwrap();
+    }
+    adapter
+        .transfer_ownership(&scope, "ws", &bob)
+        .await
+        .unwrap();
+    adapter.revoke_member(&scope, "ws", &bob).await.unwrap();
+    adapter.leave_workspace(&scope, "ws").await.unwrap();
+
+    let tape = adapter.into_transport();
+    assert_eq!(
+        operations(&tape),
+        [
+            "inviteByEmails",
+            "getInviteLink",
+            "createInviteLink",
+            "getInviteLink",
+            "revokeInviteLink",
+            "approveWorkspaceTeamMember",
+            "grantWorkspaceTeamMember",
+            "grantWorkspaceTeamMember",
+            "grantWorkspaceTeamMember",
+            "revokeMemberPermission",
+            "leaveWorkspace",
+        ]
+    );
+    let variables = |index: usize| graphql_body(&tape.requests[index])["variables"].clone();
+    assert_eq!(variables(2)["expireTime"], "ThreeDays");
+    for (index, permission) in [(6, "Admin"), (7, "Collaborator"), (8, "Owner")] {
+        assert_eq!(
+            variables(index),
+            json!({ "workspaceId": "ws", "userId": "bob", "permission": permission })
+        );
+    }
+}
+
+#[tokio::test]
+async fn member_role_update_rejects_owner_and_external_before_any_request() {
+    let mut adapter = adapter([]);
+    let bob = MemberUserId("bob".into());
+    for role in [WorkspaceRole::Owner, WorkspaceRole::External] {
+        let error = adapter
+            .update_member_role(&scope(), "ws", &bob, role)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RemoteError::Protocol(_)), "{role:?}");
+    }
+    assert!(adapter.into_transport().requests.is_empty());
+}
+
+#[tokio::test]
+async fn invite_preview_keeps_a_missing_status_and_accept_reports_the_server_status() {
+    let scope = scope();
+    let info = |status: Value| {
+        data(json!({ "getInviteInfo": {
+            "workspace": { "id": "ws", "name": "Notes" },
+            "user": { "name": "Lin" },
+            "invitee": { "email": "alice@example.com" },
+            "status": status
+        }}))
+    };
+    let token = InviteToken::new("invite-1");
+    for (wire, status) in [
+        (Value::Null, None),
+        (json!("Pending"), Some(MemberInviteStatus::Pending)),
+        (json!("UnderReview"), Some(MemberInviteStatus::UnderReview)),
+        (json!("Accepted"), Some(MemberInviteStatus::Accepted)),
+    ] {
+        let mut adapter = adapter([info(wire)]);
+        let preview = adapter.preview_invite(&scope, &token).await.unwrap();
+        assert_eq!(preview.status, status);
+        assert_eq!(preview.workspace_id, "ws");
+        assert_eq!(preview.workspace_name.as_deref(), Some("Notes"));
+        assert_eq!(preview.inviter_name.as_deref(), Some("Lin"));
+        assert_eq!(preview.email.as_deref(), Some("alice@example.com"));
+    }
+
+    let mut accepting = adapter([
+        data(json!({ "acceptInviteById": true })),
+        info(json!("UnderReview")),
+    ]);
+    let status = accepting.accept_invite(&scope, &token).await.unwrap();
+    assert_eq!(status, MemberInviteStatus::UnderReview);
+    let tape = accepting.into_transport();
+    assert_eq!(
+        operations(&tape),
+        ["acceptInviteByInviteId", "getInviteInfo"]
+    );
+    assert_eq!(
+        graphql_body(&tape.requests[0])["variables"],
+        json!({ "inviteId": "invite-1" })
+    );
+
+    // The Rust server deletes an accepted email invitation. A preview without a status
+    // also follows an accepted invitation.
+    for after_accept in [
+        graphql_error("INVALID_INVITATION", "INVALID_INPUT", 400),
+        info(Value::Null),
+    ] {
+        let mut adapter = adapter([data(json!({ "acceptInviteById": true })), after_accept]);
+        let status = adapter.accept_invite(&scope, &token).await.unwrap();
+        assert_eq!(status, MemberInviteStatus::Accepted);
+    }
+    let mut adapter = adapter([
+        data(json!({ "acceptInviteById": true })),
+        graphql_error("TOO_MANY_REQUEST", "TOO_MANY_REQUESTS", 429),
+    ]);
+    let error = adapter.accept_invite(&scope, &token).await.unwrap_err();
+    assert!(matches!(error, RemoteError::RateLimited { .. }));
+}
+
+#[tokio::test]
+async fn collaboration_errors_map_to_remote_errors() {
+    let scope = scope();
+    let token = InviteToken::new("invite-1");
+    let rest_error = |name: &str, kind: &str, status: u16, headers: &[(&str, &str)]| {
+        let body = json!({ "status": status, "code": "Error", "type": kind, "name": name });
+        response(status, headers, body.to_string().into_bytes())
+    };
+    let cases = [
+        (
+            graphql_error("MEMBER_QUOTA_EXCEEDED", "QUOTA_EXCEEDED", 402),
+            RemoteError::SeatLimitExceeded,
+        ),
+        (
+            graphql_error("NO_MORE_SEAT", "BAD_REQUEST", 400),
+            RemoteError::SeatLimitExceeded,
+        ),
+        (
+            graphql_error("OWNER_CAN_NOT_LEAVE_WORKSPACE", "ACTION_FORBIDDEN", 403),
+            RemoteError::OwnerCannotLeave,
+        ),
+        (
+            graphql_error("INVALID_INVITATION", "INVALID_INPUT", 400),
+            RemoteError::InvalidOrExpiredInvite,
+        ),
+        (
+            graphql_error("NOT_FOUND", "RESOURCE_NOT_FOUND", 404),
+            RemoteError::InvalidOrExpiredInvite,
+        ),
+        (
+            graphql_error("LINK_EXPIRED", "BAD_REQUEST", 400),
+            RemoteError::InvalidOrExpiredInvite,
+        ),
+        (
+            graphql_error("INVITATION_ACCOUNT_MISMATCH", "ACTION_FORBIDDEN", 403),
+            RemoteError::InviteAccountMismatch,
+        ),
+        (
+            graphql_error("ALREADY_IN_SPACE", "ACTION_FORBIDDEN", 403),
+            RemoteError::AlreadyMember,
+        ),
+        (
+            graphql_error("SPACE_ACCESS_DENIED", "NO_PERMISSION", 403),
+            RemoteError::PermissionRevoked,
+        ),
+        (
+            rest_error("ACCESS_TOKEN_EXPIRED", "AUTHENTICATION_REQUIRED", 401, &[]),
+            RemoteError::SessionExpired,
+        ),
+        (
+            rest_error(
+                "TOO_MANY_REQUEST",
+                "TOO_MANY_REQUESTS",
+                429,
+                &[("Retry-After", "7")],
+            ),
+            RemoteError::RateLimited {
+                retry_after_ms: Some(7_000),
+            },
+        ),
+    ];
+    for (reply, expected) in cases {
+        let label = format!("{expected:?}");
+        let mut adapter = adapter([reply]);
+        let error = adapter.accept_invite(&scope, &token).await.unwrap_err();
+        assert_eq!(error, expected, "{label}");
+    }
+
+    // Outside an invitation, `NOT_FOUND` is not an invitation error.
+    let mut adapter = adapter([graphql_error("NOT_FOUND", "RESOURCE_NOT_FOUND", 404)]);
+    let error = adapter.leave_workspace(&scope, "ws").await.unwrap_err();
+    assert!(matches!(error, RemoteError::Protocol(_)));
+}
+
+#[tokio::test]
+async fn publication_returns_the_server_confirmed_share_state() {
+    let scope = scope();
+    let mut adapter = adapter([
+        data(json!({ "workspace": { "doc": doc(false, "Page") } })),
+        data(json!({ "publishDoc": doc(true, "Edgeless") })),
+        data(json!({ "revokePublicDoc": doc(false, "Edgeless") })),
+        graphql_error("DOC_IS_NOT_PUBLIC", "BAD_REQUEST", 400),
+        data(json!({ "workspace": { "doc": doc(false, "Page") } })),
+        data(json!({ "workspace": { "publicDocs": [
+            { "id": "doc-1", "mode": "Edgeless", "updatedAt": NOW_TS },
+            { "id": "doc-2", "mode": "Page", "updatedAt": null }
+        ]}})),
+    ]);
+    let state = adapter
+        .get_doc_share_state(&scope, "ws", "doc-1")
+        .await
+        .unwrap();
+    assert_eq!(state, share(false, PublicDocViewMode::Page));
+    let state = adapter
+        .publish_doc(&scope, "ws", "doc-1", PublicDocViewMode::Edgeless)
+        .await
+        .unwrap();
+    assert_eq!(state, share(true, PublicDocViewMode::Edgeless));
+    let state = adapter
+        .revoke_public_doc(&scope, "ws", "doc-1")
+        .await
+        .unwrap();
+    assert_eq!(state, share(false, PublicDocViewMode::Edgeless));
+    let state = adapter
+        .revoke_public_doc(&scope, "ws", "doc-1")
+        .await
+        .unwrap();
+    assert_eq!(state, share(false, PublicDocViewMode::Page));
+    let listed = adapter.list_public_docs(&scope, "ws").await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(
+        (
+            listed[0].doc_id.as_str(),
+            listed[0].mode,
+            listed[0].updated_at_ms
+        ),
+        ("doc-1", PublicDocViewMode::Edgeless, Some(NOW))
+    );
+    assert_eq!(
+        (listed[1].mode, listed[1].updated_at_ms),
+        (PublicDocViewMode::Page, None)
+    );
+
+    let tape = adapter.into_transport();
+    assert_eq!(
+        operations(&tape),
+        [
+            "getDocShareState",
+            "publishPage",
+            "revokePublicPage",
+            "revokePublicPage",
+            "getDocShareState",
+            "getWorkspacePublicPages",
+        ]
+    );
+    assert_eq!(
+        graphql_body(&tape.requests[1])["variables"],
+        json!({ "workspaceId": "ws", "pageId": "doc-1", "mode": "Edgeless" })
+    );
+}
+
+fn public_address() -> PublicDocAddress {
+    PublicDocAddress {
+        origin: ORIGIN.parse().unwrap(),
+        workspace_id: "ws".into(),
+        doc_id: "doc 1".into(),
+    }
+}
+
+#[tokio::test]
+async fn public_reader_sends_no_credentials_and_reads_docs_and_blobs() {
+    let address = public_address();
+    let blob = b"image bytes".to_vec();
+    let key = compute_blob_key(&blob);
+    for kind in [ApiClientKind::Web, ApiClientKind::Native] {
+        let tape = Tape {
+            replies: VecDeque::from([
+                response(
+                    200,
+                    &[("Publish-Mode", "edgeless"), ("ETag", "W/\"3-a\"")],
+                    vec![1, 2, 3],
+                ),
+                response(200, &[("publish-mode", "page")], vec![1, 2, 3]),
+                response(
+                    200,
+                    &[("content-type", "application/octet-stream")],
+                    vec![4],
+                ),
+                response(200, &[("content-type", "image/png")], blob.clone()),
+                response(200, &[("content-type", "image/png")], b"other".to_vec()),
+            ]),
+            ..Tape::default()
+        };
+        let mut reader = CompatV027PublicReader::new(tape, kind, NOW);
+        let head = reader.head_public_doc(&address).await.unwrap();
+        assert_eq!(head.mode, PublicDocViewMode::Edgeless);
+        assert_eq!(head.etag.as_deref(), Some("W/\"3-a\""));
+        let bundle = reader.fetch_public_doc(&address).await.unwrap();
+        assert_eq!(bundle.mode, PublicDocViewMode::Page);
+        assert_eq!(bundle.doc_update_v1, [1, 2, 3]);
+        assert_eq!(bundle.public_root_update_v1, Some(vec![4]));
+        let fetched = reader.fetch_public_blob(&address, &key).await.unwrap();
+        assert_eq!(fetched.bytes, blob);
+        assert_eq!(fetched.content_type.as_deref(), Some("image/png"));
+        let mismatch = reader.fetch_public_blob(&address, &key).await.unwrap_err();
+        assert!(matches!(mismatch, RemoteError::Protocol(_)));
+
+        let tape = reader.into_transport();
+        let urls: Vec<_> = tape
+            .requests
+            .iter()
+            .map(|request| request.url.as_str())
+            .collect();
+        let blob_url = format!(
+            "{ORIGIN}/api/workspaces/ws/blobs/v1/{key}?sourceType=currentDoc&docId=doc%201"
+        );
+        assert_eq!(
+            urls,
+            [
+                format!("{ORIGIN}/api/workspaces/ws/public-docs/doc%201"),
+                format!("{ORIGIN}/api/workspaces/ws/public-docs/doc%201"),
+                format!("{ORIGIN}/api/workspaces/ws/public-docs/doc%201/root-doc"),
+                blob_url.clone(),
+                blob_url,
+            ]
+        );
+        let methods: Vec<_> = tape.requests.iter().map(|request| request.method).collect();
+        assert_eq!(methods[0], ApiHttpMethod::Head);
+        assert!(
+            methods[1..]
+                .iter()
+                .all(|method| *method == ApiHttpMethod::Get)
+        );
+        for request in &tape.requests {
+            assert_eq!(request.credentials_mode, CredentialsMode::Omit);
+            assert_eq!(header(request, "authorization"), None);
+            assert_eq!(header(request, "cookie"), None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn public_reader_maps_revoked_docs_without_a_retry_and_allows_a_missing_root_doc() {
+    let address = public_address();
+    for status in [403, 404] {
+        let body = json!({ "status": status, "type": "NO_PERMISSION", "name": "ACCESS_DENIED" });
+        let tape = Tape {
+            replies: VecDeque::from([response(status, &[], body.to_string().into_bytes())]),
+            ..Tape::default()
+        };
+        let mut reader = CompatV027PublicReader::new(tape, ApiClientKind::Native, NOW);
+        let error = reader.fetch_public_doc(&address).await.unwrap_err();
+        assert_eq!(error, RemoteError::PermissionRevoked, "{status}");
+        assert_eq!(reader.into_transport().requests.len(), 1, "{status}");
+    }
+
+    // Only a missing root document leaves the bundle without one.
+    let rest = |status: u16, kind: &str, name: &str| {
+        let body = json!({ "status": status, "type": kind, "name": name });
+        response(status, &[], body.to_string().into_bytes())
+    };
+    for (root, expected) in [
+        (rest(404, "RESOURCE_NOT_FOUND", "DOC_NOT_FOUND"), Ok(None)),
+        (
+            rest(403, "NO_PERMISSION", "ACCESS_DENIED"),
+            Err(RemoteError::PermissionRevoked),
+        ),
+        (
+            rest(404, "RESOURCE_NOT_FOUND", "NOT_FOUND"),
+            Err(RemoteError::PermissionRevoked),
+        ),
+    ] {
+        let tape = Tape {
+            replies: VecDeque::from([
+                response(200, &[("publish-mode", "page")], vec![1, 2, 3]),
+                root,
+            ]),
+            ..Tape::default()
+        };
+        let mut reader = CompatV027PublicReader::new(tape, ApiClientKind::Native, NOW);
+        let result = reader.fetch_public_doc(&address).await.map(|bundle| {
+            assert_eq!(bundle.doc_update_v1, [1, 2, 3]);
+            bundle.public_root_update_v1
+        });
+        assert_eq!(result, expected);
+    }
+}
+
+#[tokio::test]
+async fn history_pages_snapshots_and_recovery_use_server_timestamps() {
+    let scope = scope();
+    let history =
+        |timestamp: &str| json!({ "id": "doc-1", "timestamp": timestamp, "editor": null });
+    let later = "2023-11-14T22:13:21.500Z";
+    let mut adapter = adapter([
+        data(json!({ "workspace": { "histories": [
+            { "id": "doc-1", "timestamp": later, "editor": { "name": "Lin", "avatarUrl": null } },
+            history(NOW_RIIR),
+            history("2023-11-14T22:13:19.000Z")
+        ]}})),
+        data(json!({ "workspace": { "histories": [history(NOW_TS)] } })),
+        response(
+            200,
+            &[("content-type", "application/octet-stream")],
+            vec![9, 9],
+        ),
+        data(json!({ "recoverDoc": NOW_TS })),
+        data(json!({ "recoverDoc": later })),
+    ]);
+    let page = adapter
+        .list_doc_histories(&scope, "ws", "doc-1", Some(NOW + 2_000), 2)
+        .await
+        .unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries[0].timestamp_ms, NOW + 1_500);
+    assert_eq!(page.entries[0].editor_name.as_deref(), Some("Lin"));
+    let entry = page.entries[1].clone();
+    assert_eq!(
+        (entry.timestamp_ms, entry.opaque_version_token.as_str()),
+        (NOW, NOW_RIIR)
+    );
+
+    let last = adapter
+        .list_doc_histories(&scope, "ws", "doc-1", None, 1)
+        .await
+        .unwrap();
+    assert!(!last.has_more);
+    assert_eq!(last.entries[0].opaque_version_token, NOW_TS);
+
+    let snapshot = adapter
+        .fetch_history_snapshot(&scope, "ws", "doc-1", &entry)
+        .await
+        .unwrap();
+    assert_eq!(
+        (snapshot.timestamp_ms, snapshot.update_v1),
+        (NOW, vec![9, 9])
+    );
+    adapter
+        .archive_before_recover(&scope, "ws", "doc-1", &entry)
+        .await
+        .unwrap();
+    let error = adapter
+        .archive_before_recover(&scope, "ws", "doc-1", &entry)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RemoteError::Protocol(_)));
+    let forged = DocHistoryEntry {
+        timestamp_ms: NOW + 1,
+        ..entry.clone()
+    };
+    let error = adapter
+        .fetch_history_snapshot(&scope, "ws", "doc-1", &forged)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RemoteError::Protocol(_)));
+
+    let tape = adapter.into_transport();
+    let variables = |index: usize| graphql_body(&tape.requests[index])["variables"].clone();
+    assert_eq!(
+        variables(0),
+        json!({ "workspaceId": "ws", "pageDocId": "doc-1", "take": 3,
+                "before": "2023-11-14T22:13:22.000Z" })
+    );
+    assert!(variables(1).get("before").is_none());
+    assert_eq!(variables(1)["take"], 2);
+    assert_eq!(
+        tape.requests[2].url,
+        format!(
+            "{ORIGIN}/api/workspaces/ws/docs/doc-1/histories/2023-11-14T22%3A13%3A20%2B00%3A00"
+        )
+    );
+    assert_eq!(tape.requests[2].method, ApiHttpMethod::Get);
+    assert_eq!(
+        header(&tape.requests[2], "authorization"),
+        Some("Bearer access-fixture")
+    );
+    assert_eq!(
+        variables(3),
+        json!({ "workspaceId": "ws", "docId": "doc-1", "timestamp": NOW_RIIR })
+    );
+    assert_eq!(tape.requests.len(), 5);
+}

@@ -63,6 +63,53 @@ void test('HTTP forwards raw bytes and headers using only same-origin requests',
   assert.equal(transport.readCookie('missing'), null);
 });
 
+void test('HTTP sends a HEAD request without a body or cookies', async () => {
+  const calls = [];
+  const transport = createWebHttpTransport({
+    origin,
+    document: { cookie: '' },
+    async fetchImpl(url, init) {
+      calls.push({ url: url.href, ...init });
+      return new Response(null, {
+        status: 200,
+        headers: { 'publish-mode': 'edgeless' },
+      });
+    },
+  });
+  const response = await transport.request({
+    url: '/api/workspaces/ws/public-docs/doc',
+    method: 'HEAD',
+    credentials: 'omit',
+  });
+  assert.deepEqual(response, {
+    status: 200,
+    headers: [['publish-mode', 'edgeless']],
+    body: new Uint8Array(),
+  });
+  assert.deepEqual(calls, [
+    {
+      url: origin + '/api/workspaces/ws/public-docs/doc',
+      method: 'HEAD',
+      headers: undefined,
+      body: undefined,
+      credentials: 'omit',
+      mode: 'same-origin',
+      redirect: 'error',
+      signal: undefined,
+    },
+  ]);
+  await assert.rejects(
+    transport.request({
+      url: '/bytes',
+      method: 'HEAD',
+      body: Uint8Array.of(1),
+      credentials: 'omit',
+    }),
+    /no body/
+  );
+  assert.equal(calls.length, 1);
+});
+
 void test('WebSocket sends and receives text and byte frames without protocol handling', () => {
   const events = [];
   let socket;

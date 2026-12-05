@@ -208,7 +208,17 @@ pub(crate) fn decode_graphql<D: DeserializeOwned>(
     serde_json::from_value(data).map_err(|_| protocol("Invalid GraphQL data"))
 }
 
-fn normalize_error(
+/// Return the server error name of a failed REST or GraphQL response.
+pub(crate) fn error_name(response: &RawHttpResponse) -> Option<String> {
+    let envelope: Value = serde_json::from_slice(&response.body).ok()?;
+    envelope
+        .pointer("/errors/0/extensions/name")
+        .or_else(|| envelope.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+pub(crate) fn normalize_error(
     error: &Value,
     http_status: u16,
     response: &RawHttpResponse,
@@ -216,6 +226,13 @@ fn normalize_error(
 ) -> RemoteError {
     for key in ["name", "type", "code"] {
         match error[key].as_str() {
+            Some("MEMBER_QUOTA_EXCEEDED" | "NO_MORE_SEAT") => {
+                return RemoteError::SeatLimitExceeded;
+            }
+            Some("OWNER_CAN_NOT_LEAVE_WORKSPACE") => return RemoteError::OwnerCannotLeave,
+            Some("INVALID_INVITATION") => return RemoteError::InvalidOrExpiredInvite,
+            Some("INVITATION_ACCOUNT_MISMATCH") => return RemoteError::InviteAccountMismatch,
+            Some("ALREADY_IN_SPACE") => return RemoteError::AlreadyMember,
             Some("STORAGE_QUOTA_EXCEEDED" | "BLOB_QUOTA_EXCEEDED" | "QUOTA_EXCEEDED") => {
                 return RemoteError::QuotaExceeded;
             }

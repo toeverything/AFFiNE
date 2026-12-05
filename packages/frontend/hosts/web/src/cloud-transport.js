@@ -43,8 +43,13 @@ export function createWebHttpTransport({
       credentials = 'same-origin',
       signal,
     }) {
-      if (!['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'].includes(method)) {
+      if (
+        !['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'].includes(method)
+      ) {
         throw new TypeError('Unsupported HTTP method');
+      }
+      if (method === 'HEAD' && body != null) {
+        throw new TypeError('A HEAD request has no body');
       }
       if (credentials !== 'same-origin' && credentials !== 'omit') {
         throw new TypeError('Unsupported HTTP credentials mode');

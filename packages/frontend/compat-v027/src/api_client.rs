@@ -37,6 +37,7 @@ impl ApiClientKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApiHttpMethod {
     Get,
+    Head,
     Post,
     Delete,
     Options,

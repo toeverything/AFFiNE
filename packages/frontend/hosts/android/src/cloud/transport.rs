@@ -37,6 +37,7 @@ impl AndroidHttpTransport {
 pub(crate) fn method_name(method: ApiHttpMethod) -> &'static str {
     match method {
         ApiHttpMethod::Get => "GET",
+        ApiHttpMethod::Head => "HEAD",
         ApiHttpMethod::Post => "POST",
         ApiHttpMethod::Delete => "DELETE",
         ApiHttpMethod::Options => "OPTIONS",
