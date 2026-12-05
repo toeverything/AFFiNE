@@ -543,17 +543,25 @@ async function checkHtmlPreviewWheel(page) {
   await waitFor('the HTML preview to load', () =>
     page.evaluate('window.previewWheelTest.loaded')
   );
+  // Wait for Chromium's compositor to commit the newly mounted embed and
+  // updated `pointer-events` / focus state before dispatching CDP wheel input.
+  const commitFrame = () =>
+    page.evaluate(
+      'new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))'
+    );
+  await commitFrame();
   const hit = `document.elementFromPoint(${x}, ${y})`;
   const iframe = "document.querySelector('#embed-layer iframe')";
   assert.equal(await page.evaluate(`${hit}?.tagName`), 'CANVAS');
   await page.click([x, y]);
   assert.equal(await page.evaluate(`${iframe}?.style.pointerEvents`), 'auto');
   assert.equal(await page.evaluate(`${hit} === ${iframe}`), true);
+  await commitFrame();
   await page.click([x, y]);
-  assert.equal(
-    await page.evaluate(`document.activeElement === ${iframe}`),
-    true
+  await waitFor('the HTML preview iframe to focus', () =>
+    page.evaluate(`document.activeElement === ${iframe}`)
   );
+  await commitFrame();
 
   await page.send('Input.dispatchMouseEvent', {
     type: 'mouseWheel',

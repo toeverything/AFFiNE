@@ -333,23 +333,36 @@ pub(crate) fn multipart(
         })
         .ok_or_else(|| protocol("No multipart boundary available"))?;
 
-    let mut body = Vec::new();
-    for (name, value) in [
-        ("operations", operations.as_slice()),
-        ("map", map.as_bytes()),
-    ] {
-        body.extend_from_slice(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
-                .as_bytes(),
-        );
-        body.extend_from_slice(value);
-        body.extend_from_slice(b"\r\n");
+    let boundary_bytes = boundary.as_bytes();
+    let segments = [
+        b"--".as_slice(),
+        boundary_bytes,
+        b"\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n",
+        operations.as_slice(),
+        b"\r\n--",
+        boundary_bytes,
+        b"\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n",
+        map.as_bytes(),
+        b"\r\n--",
+        boundary_bytes,
+        b"\r\nContent-Disposition: form-data; name=\"0\"; filename=\"",
+        filename.as_bytes(),
+        b"\"\r\nContent-Type: ",
+        mime.as_bytes(),
+        b"\r\n\r\n",
+        bytes,
+        b"\r\n--",
+        boundary_bytes,
+        b"--\r\n",
+    ];
+    let total_len = segments
+        .iter()
+        .try_fold(0_usize, |acc, part| acc.checked_add(part.len()))
+        .ok_or_else(|| protocol("Upload payload too large"))?;
+    let mut body = Vec::with_capacity(total_len);
+    for segment in segments {
+        body.extend_from_slice(segment);
     }
-    body.extend_from_slice(format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"0\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n"
-    ).as_bytes());
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let mut headers = ctx.base_headers(false);
     headers.push((
         "content-type".into(),
@@ -377,5 +390,119 @@ pub(crate) fn require_native(ctx: &ApiRequestContext) -> RemoteResult<()> {
         Ok(())
     } else {
         Err(RemoteError::PermissionRevoked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multipart_preallocates_exact_capacity_for_empty_multibyte_collision_and_4mib_payloads() {
+        let ctx = ApiRequestContext::native(Some("token-fixture".into()));
+        let operations = GraphqlRequest {
+            operation_name: "setBlob".into(),
+            query: "mutation setBlob($blob: Upload!) { setBlob(blob: $blob) }".into(),
+            variables: json!({ "workspaceId": "ws-1", "blob": null }),
+        };
+        let ops_bytes = serde_json::to_vec(&operations).unwrap();
+        let collision_payload = b"boundary-collision-payload".to_vec();
+        let collision_boundary0 =
+            format!("affine-{}-0", &compute_sha256_hex(&collision_payload)[..40]);
+        let collision_ops = GraphqlRequest {
+            operation_name: "setBlob".into(),
+            query: "mutation setBlob($blob: Upload!) { setBlob(blob: $blob) }".into(),
+            variables: json!({
+                "workspaceId": "ws-1",
+                "blob": null,
+                "trap": collision_boundary0,
+            }),
+        };
+        let collision_ops_bytes = serde_json::to_vec(&collision_ops).unwrap();
+
+        let large_payload = vec![0x5A_u8; 4 * 1024 * 1024];
+
+        let cases: [(&str, &GraphqlRequest, &[u8], &str, &str, Vec<u8>); 4] = [
+            (
+                "empty",
+                &operations,
+                &ops_bytes,
+                "empty.bin",
+                "application/octet-stream",
+                Vec::new(),
+            ),
+            (
+                "multibyte and CRLF binary",
+                &operations,
+                &ops_bytes,
+                "multi_01.bin",
+                "application/octet-stream",
+                b"\x00\xff\r\n--affine-\xe4\xb8\xad\xe6\x96\x87\x80".to_vec(),
+            ),
+            (
+                "boundary collision suffix fallback",
+                &collision_ops,
+                &collision_ops_bytes,
+                "collision.txt",
+                "text/plain; charset=utf-8",
+                collision_payload,
+            ),
+            (
+                "4 MiB payload",
+                &operations,
+                &ops_bytes,
+                "blob4m.bin",
+                "application/octet-stream",
+                large_payload,
+            ),
+        ];
+
+        for (label, case_ops, case_ops_bytes, filename, mime, payload) in cases {
+            let request = multipart(&ctx, case_ops.clone(), "blob", filename, mime, &payload)
+                .unwrap_or_else(|err| panic!("{label}: unexpected error: {err:?}"));
+            let content_type = request
+                .headers
+                .iter()
+                .find(|(k, _)| k == "content-type")
+                .map(|(_, v)| v.as_str())
+                .expect("content-type header");
+            let boundary = content_type
+                .strip_prefix("multipart/form-data; boundary=")
+                .expect("multipart content-type prefix");
+            if label == "boundary collision suffix fallback" {
+                assert!(
+                    boundary.ends_with("-1"),
+                    "expected collision fallback to -1, got {boundary}"
+                );
+            }
+            let body = request.body.expect("multipart body");
+
+            assert_eq!(
+                body.capacity(),
+                body.len(),
+                "{label}: body capacity ({}) must equal exact length ({})",
+                body.capacity(),
+                body.len()
+            );
+
+            let mut expected = Vec::with_capacity(body.len());
+            expected.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            expected.extend_from_slice(case_ops_bytes);
+            expected.extend_from_slice(
+                format!(
+                    "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n{{\"0\":[\"variables.blob\"]}}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"0\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            expected.extend_from_slice(&payload);
+            expected.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+            assert_eq!(body, expected, "{label}: multipart bytes mismatch");
+        }
     }
 }

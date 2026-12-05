@@ -54,10 +54,18 @@ export function isAppleSpecificPath(filePath) {
 export const WEB_HOST_ONLY_ALLOWLIST = Object.freeze(
   new Set([
     'packages/frontend/hosts/web/src/idb-storage.js',
+    'packages/frontend/hosts/web/src/cloud-transport.js',
+    'packages/frontend/hosts/web/src/auth-intent.js',
+    'packages/frontend/hosts/web/src/auth-host.js',
+    'packages/frontend/hosts/web/auth-captcha-frame.html',
     'packages/frontend/hosts/web/desktop/boot.js',
     'packages/frontend/hosts/web/desktop/start.js',
     'packages/frontend/hosts/web/desktop/index.html',
     'packages/frontend/hosts/web/tests/idb-storage.test.mjs',
+    'packages/frontend/hosts/web/tests/cloud-transport.test.mjs',
+    'packages/frontend/hosts/web/tests/auth-callback.test.mjs',
+    'packages/frontend/hosts/web/tests/auth-and-replication.browser.mjs',
+    'packages/frontend/hosts/web/tests/captcha-load.browser.mjs',
     'packages/frontend/hosts/web/tests/desktop.test.mjs',
     'packages/frontend/hosts/web/tests/dual-shell-save.browser.mjs',
   ])

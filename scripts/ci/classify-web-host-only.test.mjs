@@ -119,18 +119,40 @@ await test('Native Playground CI applies desktop gates under the correct conditi
   );
 });
 
-await test('allowlist remains frozen to the seven pure web-host paths', () => {
+await test('allowlist includes the pure web-host paths without skipping js-room-coop', () => {
   assert.deepEqual(
     [...WEB_HOST_ONLY_ALLOWLIST],
     [
       'packages/frontend/hosts/web/src/idb-storage.js',
+      'packages/frontend/hosts/web/src/cloud-transport.js',
+      'packages/frontend/hosts/web/src/auth-intent.js',
+      'packages/frontend/hosts/web/src/auth-host.js',
+      'packages/frontend/hosts/web/auth-captcha-frame.html',
       'packages/frontend/hosts/web/desktop/boot.js',
       'packages/frontend/hosts/web/desktop/start.js',
       'packages/frontend/hosts/web/desktop/index.html',
       'packages/frontend/hosts/web/tests/idb-storage.test.mjs',
+      'packages/frontend/hosts/web/tests/cloud-transport.test.mjs',
+      'packages/frontend/hosts/web/tests/auth-callback.test.mjs',
+      'packages/frontend/hosts/web/tests/auth-and-replication.browser.mjs',
+      'packages/frontend/hosts/web/tests/captcha-load.browser.mjs',
       'packages/frontend/hosts/web/tests/desktop.test.mjs',
       'packages/frontend/hosts/web/tests/dual-shell-save.browser.mjs',
     ]
+  );
+
+  const workflow = readFileSync(
+    join(REPO_ROOT, '.github/workflows/native-playground.yml'),
+    'utf8'
+  );
+  const jsRoomCoop = workflow
+    .split('\njobs:\n')[1]
+    .split(/(?=^ {2}[\w-]+:\n)/m)
+    .find(block => block.startsWith('  js-room-coop:\n'));
+  assert.ok(jsRoomCoop, 'Missing js-room-coop job');
+  assert.match(
+    jsRoomCoop,
+    /^\s+if: needs\.changes\.outputs\.native-ui == 'true' && needs\.changes\.outputs\.desktop-rs-only != 'true'$/m
   );
 });
 
