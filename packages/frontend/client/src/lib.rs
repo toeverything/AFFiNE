@@ -9,6 +9,9 @@ extern crate self as affine_client;
 #[cfg(test)]
 #[path = "../tests/support/document_peer.rs"]
 mod test_peer;
+#[cfg(test)]
+#[path = "../tests/support/ports.rs"]
+mod test_ports;
 
 pub mod accessibility;
 pub mod auth;
@@ -18,8 +21,10 @@ pub mod doc_directory;
 pub mod doc_sync;
 pub mod domain;
 pub mod draft_store;
+pub mod enable_cloud;
 pub mod host;
 pub mod i18n;
+mod ids;
 pub mod links;
 pub mod nav;
 pub mod organize;
@@ -30,6 +35,8 @@ pub mod session;
 mod session_ops;
 #[cfg(feature = "cloud-sync")]
 mod session_sync;
+#[cfg(feature = "cloud-sync")]
+pub mod space_sync;
 #[cfg(not(target_family = "wasm"))]
 pub mod sqlite_session;
 #[cfg(all(feature = "cloud-sync", not(target_family = "wasm")))]
@@ -44,7 +51,10 @@ pub use accessibility::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
     AccessibilityTree, FirstFrameAccessibilityRoot, PlatformAccessibility,
 };
-pub use auth::{AuthController, AuthSessionState};
+pub use auth::{
+    AccountAccess, AuthController, AuthCoordinator, AuthEffect, AuthError, AuthSessionState,
+    CredentialVault, SignInFlow, SignInStep, SignOutChoice, SignOutGuard, VaultError,
+};
 pub use blob_ingest::{
     BlobUploadState, IngestedBlobRecord, InsertedMediaBlock, PickedMediaInput, PickedMediaKind,
     ingest_media_into_doc_session, prepare_ingested_blob,
@@ -62,7 +72,8 @@ pub use domain::{
     CollectionModel, DocModel, FavoriteItem, FolderNode, JournalEntry, TagModel, TrashItem,
     WorkspaceDomainService, WorkspaceModel,
 };
-pub use host::{HostBridge, HostKind, MemoryHostBridge, WsHandle};
+pub use enable_cloud::{EnableCloud, EnableCloudPhase, SwitchCommit};
+pub use host::{HostBridge, HostKind, MemoryHostBridge, PlatformKind, WsHandle};
 pub use i18n::{I18nCatalog, LanguageMeta, SUPPORTED_LANGUAGES, resolve_fallback_chain};
 pub use links::{BacklinkCompleteness, BacklinkItem, BacklinksResult, CloudBacklinkHit, LinkGraph};
 pub use nav::{
@@ -76,7 +87,7 @@ pub use organize::{
     MAX_FOLDER_DEPTH,
 };
 pub use search::{SearchDocument, SearchHit, SearchWeights, WeightedSearchEngine};
-pub use server::{DEFAULT_CLOUD_SERVER_ID, ServerEntry, ServerRegistry};
+pub use server::{DEFAULT_CLOUD_SERVER_ID, ServerEntry, ServerRegistry, validate_server_endpoint};
 pub use session::{WorkspaceSession, WorkspaceSyncStatus};
 #[cfg(not(target_family = "wasm"))]
 pub use sqlite_session::SqliteWorkspaceStore;
@@ -111,6 +122,12 @@ pub enum ClientError {
     #[error("invalid server URL `{0}`")]
     InvalidServerUrl(String),
 
+    #[error("server URL `{0}` must not contain a user name or password")]
+    ServerCredentialsForbidden(String),
+
+    #[error("server `{0}` must use HTTPS on this platform")]
+    CleartextServerForbidden(String),
+
     #[error("document `{0}` not found")]
     DocNotFound(String),
 
@@ -134,6 +151,9 @@ pub enum ClientError {
 
     #[error(transparent)]
     Remote(#[from] remote::RemoteError),
+
+    #[error(transparent)]
+    Auth(#[from] auth::AuthError),
 
     #[error("store error: {0}")]
     Store(String),
