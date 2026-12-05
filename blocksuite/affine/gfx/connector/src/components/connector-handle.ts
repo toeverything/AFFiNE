@@ -19,8 +19,11 @@ import { css, html, LitElement } from 'lit';
 import { property, query } from 'lit/decorators.js';
 import { styleMap } from 'lit/directives/style-map.js';
 
-import { resolveHandleDragTarget } from '../connector-handle-snap';
 import type { ConnectionOverlay } from '../connector-manager';
+import {
+  getConnectorEndpointPoint,
+  resolveConnectorDragPoint,
+} from '../connector-snap';
 
 const SIZE = 12;
 const HALF_SIZE = SIZE / 2;
@@ -86,24 +89,25 @@ export class EdgelessConnectorHandle extends WithDisposable(LitElement) {
     e.stopPropagation();
     const isStartPointer = connection === 'source';
     // absolute position of the endpoint that is not being dragged
-    const otherPoint = connector.absolutePath[
-      isStartPointer ? connector.absolutePath.length - 1 : 0
-    ] ?? [0, 0];
-    const otherEndpoint: [number, number] = [otherPoint[0], otherPoint[1]];
+    const otherEndpoint = getConnectorEndpointPoint(
+      connector,
+      isStartPointer ? 'target' : 'source'
+    );
     _disposables.addFromEvent(document, 'pointermove', e => {
       const point = gfx.viewport.toModelCoordFromClientCoord([e.x, e.y]);
       const otherSideId = connector[isStartPointer ? 'target' : 'source'].id;
 
-      const { snapped, position } = resolveHandleDragTarget(
+      // without a known other endpoint there is nothing to snap around
+      const snap = resolveConnectorDragPoint({
+        origin: otherEndpoint ?? point,
         point,
-        otherEndpoint,
-        e.shiftKey
-      );
+        shift: e.shiftKey && !!otherEndpoint,
+      });
 
-      if (snapped) {
+      if (snap.snapped) {
         // snapping produces a free point: no element binding or highlight
         this.connectionOverlay.clear();
-        connector[connection] = { position };
+        connector[connection] = { position: snap.point };
       } else {
         connector[connection] = this.connectionOverlay.renderConnector(
           point,

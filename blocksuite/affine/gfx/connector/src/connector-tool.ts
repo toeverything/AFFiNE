@@ -24,7 +24,7 @@ import {
   ConnectorEndpointLocationsOnTriangle,
 } from './connector-manager';
 import {
-  getConnectorSourcePoint,
+  getConnectorEndpointPoint,
   resolveConnectorDragPoint,
 } from './connector-snap';
 
@@ -159,7 +159,11 @@ export class ConnectorTool extends BaseTool<ConnectorToolOptions> {
     // Holding shift snaps the angle and keeps the target free, so no element
     // is highlighted or bound.
     const snap = resolveConnectorDragPoint({
-      origin: getConnectorSourcePoint(_connector, this._startPoint ?? point),
+      origin: getConnectorEndpointPoint(
+        _connector,
+        'source',
+        this._startPoint ?? point
+      ),
       point,
       shift,
     });
