@@ -199,6 +199,9 @@ impl PlaygroundView {
                         cx.notify();
                         return true;
                     }
+                    if menu.query_in_document {
+                        self.discard_table_cell_menu_preedit(window);
+                    }
                     found.map_or((menu.utf16_offset as u64, 0), |(at, caret, _)| {
                         (at as u64, (caret - at) as u64)
                     })
@@ -214,6 +217,7 @@ impl PlaygroundView {
                             cx.notify();
                             return true;
                         }
+                        self.discard_menu_preedit(window);
                         found
                     } else {
                         None
@@ -470,7 +474,8 @@ impl PlaygroundView {
         if !selection.empty() || selection.focus.block_id != block_id || caret <= at {
             return None;
         }
-        let query = String::from_utf16(units.get(at as usize + 1..caret as usize)?).ok()?;
+        let mut query = String::from_utf16(units.get(at as usize + 1..caret as usize)?).ok()?;
+        query.push_str(self.preedit_at_caret(block_id, caret).unwrap_or_default());
         if query.contains('\n') || query.starts_with(char::is_whitespace) {
             return None;
         }

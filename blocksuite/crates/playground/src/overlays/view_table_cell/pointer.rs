@@ -279,11 +279,38 @@ impl PlaygroundView {
         if units.get(at_offset) != Some(&u16::from(b'@')) {
             return None;
         }
-        let query = String::from_utf16(units.get(at_offset + 1..caret)?).ok()?;
+        let mut query = String::from_utf16(units.get(at_offset + 1..caret)?).ok()?;
+        if let Some(pre) = cell
+            .input
+            .preedit
+            .as_ref()
+            .filter(|pre| pre.replacement == (caret..caret))
+        {
+            query.push_str(&pre.text);
+        }
         if query.contains('\n') || query.starts_with(char::is_whitespace) {
             return None;
         }
         Some((at_offset, caret, query))
+    }
+
+    /// Drop a running composition of the focused cell that the `@` menu used as its filter,
+    /// before the chosen item writes, so the composed text is never written next to the chip.
+    pub(crate) fn discard_table_cell_menu_preedit(&mut self, window: &mut Window) {
+        let Some(cell) = self
+            .table_cell
+            .as_mut()
+            .filter(|cell| cell.input.composing())
+        else {
+            return;
+        };
+        cell.input.cancel_preedit();
+        cell.clear_preedit_anchors();
+        if let Some(dirty) = &mut self.dirty_text {
+            dirty.insert(cell.block_id.clone());
+        }
+        self.doc_rev += 1;
+        window.notify_text_input_changed(&self.editor_focus);
     }
 
     /// Synchronize an open table-cell `@` linked-doc menu with the focused cell's text and caret.

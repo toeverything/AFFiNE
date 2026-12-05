@@ -113,7 +113,8 @@ impl PlaygroundView {
         if !selection.empty() || selection.focus.block_id != block_id || caret <= slash {
             return None;
         }
-        let query = String::from_utf16(units.get(slash as usize + 1..caret as usize)?).ok()?;
+        let mut query = String::from_utf16(units.get(slash as usize + 1..caret as usize)?).ok()?;
+        query.push_str(self.preedit_at_caret(block_id, caret).unwrap_or_default());
         if query.contains('\n')
             || query.contains('\r')
             || query.starts_with(char::is_whitespace)
@@ -134,6 +135,50 @@ impl PlaygroundView {
             return None;
         }
         Some((slash, caret, query))
+    }
+
+    /// The text of a running composition that starts at the caret `caret` of `block_id`.
+    /// A typed menu reads it as the end of its filter, but it is not document text.
+    pub(super) fn preedit_at_caret(&self, block_id: &str, caret: u64) -> Option<&str> {
+        let preedit = self.editor.preedit.as_ref()?;
+        let range = self
+            .page()?
+            .resolve_selection_snapshot(&preedit.replacement)
+            .ok()??;
+        let at_caret = (block_id.to_owned(), caret);
+        (range.anchor == at_caret && range.focus == at_caret).then_some(preedit.text.as_str())
+    }
+
+    /// Drop a running composition that a typed menu used as its filter, before the chosen
+    /// item writes. A commit would write the composed text a second time next to the result.
+    pub(super) fn discard_menu_preedit(&mut self, window: &mut Window) {
+        if self.editor.preedit.take().is_some() {
+            self.dirty_text = None;
+            self.doc_rev += 1;
+            window.notify_text_input_changed(&self.editor_focus);
+        }
+    }
+
+    /// Take the slash trigger of `block_id` and return the typed `/query` as `(slash, len)`.
+    /// `len` counts committed text only, so the removal never reaches text after the caret.
+    pub(super) fn take_typed_slash_strip(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+    ) -> Option<(u64, u64)> {
+        let (trigger, position) = self.editor.slash_trigger.take()?;
+        if trigger != block_id {
+            return None;
+        }
+        let (slash, caret, _) = self.typed_slash(block_id, &position)?;
+        self.discard_menu_preedit(window);
+        Some((slash, caret - slash))
+    }
+
+    /// Filter the typed `/` and `@` menus again after the running composition changed.
+    pub(crate) fn sync_typed_menus(&mut self, cx: &Context<Self>) {
+        self.sync_slash_trigger(cx);
+        self.sync_linked_doc_trigger(cx);
     }
 
     /// Synchronize the typed `/` slash menu filter with the document text and caret.
@@ -632,5 +677,328 @@ impl PlaygroundView {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(in crate::overlays) mod ime_menu_tests {
+    use blocksuite_editor::directory::{
+        EditorDocId, EditorDocMode, EditorDocSummary, InMemoryDocDirectory,
+    };
+    use blocksuite_playground_doc::{
+        read::{BlockContent, BlockNode},
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+    use ui::{
+        AppContext as _, Bounds, EntityInputHandler, Window, WindowBounds, WindowOptions, point,
+        px, size,
+    };
+    use y_octo::{Any, TextDeltaOp};
+
+    use crate::{
+        HOME_PAGE_ID, PlaygroundView,
+        editor_session::{DocPoint, DocumentSelection},
+        overlays::{OverlayEvent, tests::Session},
+        room_client::DocState,
+    };
+
+    /// A 1280 × 900 view of a page whose note `n` holds `blocks` as `(id, text, parent)`
+    /// paragraphs (`None` puts the block in the note), and a linked-doc directory with
+    /// one document titled `Target Spec`.
+    pub(in crate::overlays) fn open_doc(
+        blocks: &[(&str, &str, Option<&str>)],
+        extra: impl FnOnce(&mut PageDocSession),
+    ) -> Session {
+        let mut state = DocState::new("menu-doc", 71).expect("doc");
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "T", 1)
+            .expect("page meta");
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).expect("page");
+        page.add_block("page", BlockSpec::Page { title: "T".into() }, None, None, 1)
+            .expect("root");
+        page.add_block("n", BlockSpec::Note { xywh: None }, Some("page"), None, 2)
+            .expect("note");
+        for (index, (id, text, parent)) in blocks.iter().enumerate() {
+            page.add_block(
+                *id,
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: (*text).to_string(),
+                },
+                Some(parent.unwrap_or("n")),
+                None,
+                3 + index as u64,
+            )
+            .expect("paragraph");
+        }
+        extra(page);
+        let mut directory = InMemoryDocDirectory::new();
+        directory.upsert(EditorDocSummary {
+            id: EditorDocId("ref-target".into()),
+            title: "Target Spec".into(),
+            mode: EditorDocMode::Page,
+            updated_at_ms: 100,
+        });
+        let platform = ui::HeadlessPlatform::new(1280, 900, 1.0);
+        let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).expect("fonts");
+        });
+        let window = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(900.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = PlaygroundView::new(cx);
+                        view.set_document(state, cx);
+                        view.set_doc_directory(Box::new(directory));
+                        view
+                    })
+                },
+            )
+            .expect("window")
+        });
+        let headless = platform.windows().into_iter().next().expect("headless");
+        let session = Session {
+            platform,
+            app,
+            window,
+            headless,
+        };
+        session.frame();
+        session.platform.run_until_parked();
+        session
+    }
+
+    pub(in crate::overlays) fn with<R>(
+        session: &Session,
+        f: impl FnOnce(&mut PlaygroundView, &mut Window, &mut ui::Context<PlaygroundView>) -> R,
+    ) -> R {
+        session
+            .app
+            .update(|cx| session.window.update(cx, f).expect("update view"))
+    }
+
+    pub(in crate::overlays) fn select(session: &Session, anchor: (&str, u64), focus: (&str, u64)) {
+        with(session, |view, window, cx| {
+            view.select_document_range(
+                DocumentSelection {
+                    anchor: DocPoint::new(anchor.0, anchor.1),
+                    focus: DocPoint::new(focus.0, focus.1),
+                },
+                window,
+                cx,
+            );
+        });
+        session.frame();
+    }
+
+    /// Committed plain text of a block, or `None` when the block is gone.
+    pub(in crate::overlays) fn plain(session: &Session, id: &str) -> Option<String> {
+        session.view(|view, _| {
+            view.page_snapshot()?.block(id)?;
+            view.page()?
+                .read_editable_text(id)
+                .ok()
+                .map(|(rich, _)| rich.plain)
+        })
+    }
+
+    pub(in crate::overlays) fn children(session: &Session, id: &str) -> Vec<String> {
+        session.view(|view, _| {
+            view.page_snapshot()
+                .and_then(|snapshot| snapshot.block(id))
+                .map(|node| node.children.iter().map(|c| c.id.clone()).collect())
+                .unwrap_or_default()
+        })
+    }
+
+    pub(in crate::overlays) fn node(session: &Session, id: &str) -> Option<BlockNode> {
+        session.view(|view, _| view.page_snapshot()?.block(id).cloned())
+    }
+
+    fn type_text(session: &Session, text: &str) {
+        with(session, |view, window, cx| {
+            view.replace_text_in_range(None, text, window, cx);
+        });
+        session.frame();
+    }
+
+    fn compose(session: &Session, text: &str) {
+        with(session, |view, window, cx| {
+            view.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+        session.frame();
+    }
+
+    fn reference_page(session: &Session, id: &str) -> Option<String> {
+        session.view(|view, _| {
+            let (rich, _) = view.page()?.read_editable_text(id).ok()?;
+            rich.delta.iter().find_map(|op| match op {
+                TextDeltaOp::Insert {
+                    format: Some(format),
+                    ..
+                } => match format.get("reference") {
+                    Some(Any::Object(reference)) => match reference.get("pageId") {
+                        Some(Any::String(page_id)) => Some(page_id.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            })
+        })
+    }
+
+    #[test]
+    fn typed_slash_filters_on_composition_and_writes_no_composed_text() {
+        let session = open_doc(&[("p", "tail", None)], |_| {});
+
+        // A composition of `/` itself is not a trigger.
+        select(&session, ("p", 0), ("p", 0));
+        compose(&session, "/");
+        assert!(session.view(|view, _| view.overlays().slash_menu().is_none()));
+        compose(&session, "");
+        assert_eq!(plain(&session, "p").as_deref(), Some("tail"));
+
+        // A committed `/` opens the menu; the composition after it filters the menu.
+        type_text(&session, "/");
+        compose(&session, "head");
+        let menu = session
+            .view(|view, _| view.overlays().slash_menu().cloned())
+            .expect("slash menu");
+        assert_eq!((menu.query.as_str(), menu.utf16_offset), ("head", 0));
+        assert_eq!(plain(&session, "p").as_deref(), Some("/tail"));
+        let snapshot = session.settle();
+        assert!(snapshot.elements.contains_key("overlay.slash_menu.item.h1"));
+        assert!(
+            !snapshot
+                .elements
+                .contains_key("overlay.slash_menu.item.quote")
+        );
+
+        // A click on a row removes only the committed `/` and drops the composition.
+        session.click(&snapshot, "overlay.slash_menu.item.h1");
+        session.frame();
+        assert!(matches!(
+            node(&session, "p").map(|n| n.content),
+            Some(BlockContent::Paragraph {
+                kind: ParagraphType::H1,
+                ..
+            })
+        ));
+        assert_eq!(plain(&session, "p").as_deref(), Some("tail"));
+        assert!(session.view(|view, _| !view.editor.composing()));
+        let written = session.written();
+        with(&session, |view, window, cx| {
+            view.commit_active_preedit(window, cx)
+        });
+        assert_eq!(session.written(), written);
+        assert_eq!(plain(&session, "p").as_deref(), Some("tail"));
+    }
+
+    #[test]
+    fn typed_at_filters_on_composition_and_inserts_a_clean_chip_in_text_and_table_cells() {
+        let session = open_doc(&[("p", "tail", None)], |page| {
+            page.add_block(
+                "tbl",
+                BlockSpec::Table {
+                    rows: vec![vec!["tail".into()]],
+                },
+                Some("n"),
+                None,
+                10,
+            )
+            .expect("table");
+        });
+
+        // Paragraph text.
+        select(&session, ("p", 0), ("p", 0));
+        type_text(&session, "@");
+        compose(&session, "tar");
+        let menu = session
+            .view(|view, _| view.overlays().linked_doc_menu().cloned())
+            .expect("linked-doc menu");
+        assert_eq!(menu.query, "tar");
+        assert_eq!(menu.results.items[0].doc.id.0, "ref-target");
+        assert_eq!(plain(&session, "p").as_deref(), Some("@tail"));
+        session.overlay(OverlayEvent::LinkedDocSelect(0));
+        assert_eq!(plain(&session, "p").as_deref(), Some(" tail"));
+        assert_eq!(reference_page(&session, "p").as_deref(), Some("ref-target"));
+        assert!(session.view(|view, _| !view.editor.composing()));
+        let written = session.written();
+        with(&session, |view, window, cx| {
+            view.commit_active_preedit(window, cx)
+        });
+        assert_eq!(session.written(), written);
+
+        // Table cell text.
+        let (row, column) = session.view(|view, _| {
+            let Some(BlockContent::Table(table)) = view
+                .page_snapshot()
+                .and_then(|s| s.block("tbl"))
+                .map(|b| b.content.clone())
+            else {
+                panic!("table");
+            };
+            (
+                table.rows[0].row_id.clone(),
+                table.columns[0].column_id.clone(),
+            )
+        });
+        let cell_text = || {
+            session.view(|view, _| {
+                let Some(BlockContent::Table(table)) = view
+                    .page_snapshot()
+                    .and_then(|s| s.block("tbl"))
+                    .map(|b| b.content.clone())
+                else {
+                    panic!("table");
+                };
+                let cell = &table.cells[&(row.clone(), column.clone())];
+                let reference = cell.text.delta.iter().any(|op| {
+                    matches!(op, TextDeltaOp::Insert { format: Some(f), .. }
+                        if f.contains_key("reference"))
+                });
+                (cell.text.plain.clone(), reference)
+            })
+        };
+        with(&session, |view, window, cx| {
+            view.focus_table_cell("tbl".into(), row.clone(), column.clone(), None, window, cx);
+            view.table_cell_input(window, cx, |cell| cell.input.select(0..0));
+        });
+        type_text(&session, "@");
+        compose(&session, "tar");
+        let menu = session
+            .view(|view, _| view.overlays().linked_doc_menu().cloned())
+            .expect("table cell linked-doc menu");
+        assert_eq!(
+            (menu.query.as_str(), menu.table_cell.is_some()),
+            ("tar", true)
+        );
+        assert_eq!(cell_text(), ("@tail".to_string(), false));
+        session.overlay(OverlayEvent::LinkedDocSelect(0));
+        assert_eq!(cell_text(), (" tail".to_string(), true));
+        assert!(session.view(|view, _| {
+            view.active_table_cell()
+                .is_some_and(|cell| !cell.input.composing() && cell.input.text == " tail")
+        }));
+        let written = session.written();
+        with(&session, |view, window, cx| {
+            view.finish_inline_targets(
+                crate::overlays::InlineTargetEnd::CommitPreedit,
+                Some(window),
+                Some(cx),
+            );
+        });
+        assert_eq!(session.written(), written);
+        assert_eq!(cell_text(), (" tail".to_string(), true));
     }
 }

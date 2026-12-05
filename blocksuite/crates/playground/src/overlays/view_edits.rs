@@ -73,24 +73,7 @@ impl PlaygroundView {
                 description,
             } => self.set_media_card_alias(&block_id, title, description, window, cx),
             DocEdit::Mark(key) => self.format_mark(key, window, cx),
-            DocEdit::TurnInto(command)
-                if matches!(command, SlashCommand::Equation | SlashCommand::Callout) =>
-            {
-                let ids = self.format_selection_block_ids();
-                self.run_equation_or_callout_conversion(&ids, command, window, cx)
-            }
-            DocEdit::TurnInto(command) => {
-                let Some(block_id) = self
-                    .editor
-                    .selection
-                    .as_ref()
-                    .map(|sel| sel.focus.block_id.clone())
-                    .or_else(|| self.editor.block_selection.first().cloned())
-                else {
-                    return Ok(());
-                };
-                self.run_slash_command(&block_id, command, false, window, cx)
-            }
+            DocEdit::TurnInto(command) => self.run_format_turn_into(command, window, cx),
             DocEdit::ColorMark { key, value } => self.format_color_mark(key, value, window, cx),
             DocEdit::Align(align) => {
                 if self.editor.selection.is_some() {
@@ -461,17 +444,14 @@ impl PlaygroundView {
         let node = &parent.children[slot];
         let parent_id = parent.id.as_str();
 
-        let trigger = self.editor.slash_trigger.take();
         let strip = if typed {
-            let found = trigger
-                .filter(|(trigger, _)| trigger == block_id)
-                .and_then(|(_, position)| self.typed_slash(block_id, &position));
             // The typed command is gone or was changed under the menu: leave the text alone.
-            let Some((slash, caret, _)) = found else {
+            let Some(strip) = self.take_typed_slash_strip(block_id, window) else {
                 return Ok(());
             };
-            Some((slash, caret - slash))
+            Some(strip)
         } else {
+            self.editor.slash_trigger = None;
             None
         };
         // Where the caret ends up in the block's text: where the `/` was, or where it is.

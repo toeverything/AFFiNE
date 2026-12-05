@@ -417,6 +417,7 @@ impl PlaygroundView {
                 dirty.insert(block_id);
             }
             self.doc_rev += 1;
+            self.sync_table_cell_linked_doc_trigger(cx);
         }
         self.table_cell_update_anchors();
         self.reset_caret_blink(cx);
