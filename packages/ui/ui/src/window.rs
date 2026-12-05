@@ -990,10 +990,6 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) debug_bounds_records: Vec<(String, Bounds<Pixels>)>,
     pub(crate) element_snapshots: crate::FrameSnapshot,
     pub(crate) tab_stops: TabStopMap,
     pub(crate) retained: crate::fast::retained::RetainedSubtrees,
@@ -1012,8 +1008,6 @@ pub(crate) struct PrepaintStateIndex {
 #[derive(Clone, Default)]
 pub(crate) struct PaintIndex {
     pub(crate) scene_index: usize,
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) debug_bounds_index: usize,
     pub(crate) fast: crate::fast::retained::FastPaintIndex,
     pub(crate) mouse_listeners_index: usize,
     pub(crate) input_handlers_index: usize,
@@ -1024,12 +1018,6 @@ pub(crate) struct PaintIndex {
 }
 
 impl Frame {
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn record_debug_bounds(&mut self, selector: String, bounds: Bounds<Pixels>) {
-        self.debug_bounds.insert(selector.clone(), bounds);
-        self.debug_bounds_records.push((selector, bounds));
-    }
-
     pub(crate) fn new(dispatch_tree: DispatchTree) -> Self {
         Frame {
             focus: None,
@@ -1045,11 +1033,6 @@ impl Frame {
             input_handlers: Vec::new(),
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
-
-            #[cfg(any(test, feature = "harness"))]
-            debug_bounds: FxHashMap::default(),
-            #[cfg(any(test, feature = "harness"))]
-            debug_bounds_records: Vec::new(),
             element_snapshots: crate::FrameSnapshot::default(),
             tab_stops: TabStopMap::default(),
             retained: crate::fast::retained::RetainedSubtrees::default(),
@@ -1071,12 +1054,6 @@ impl Frame {
         self.tab_stops.clear();
         crate::fast::retained::RetainedSubtrees::clear(&mut self.retained);
         self.focus = None;
-
-        #[cfg(any(test, feature = "harness"))]
-        {
-            self.debug_bounds.clear();
-            self.debug_bounds_records.clear();
-        }
         self.element_snapshots.clear();
     }
 
@@ -3794,8 +3771,6 @@ impl Window {
     pub(crate) fn paint_index(&self) -> PaintIndex {
         PaintIndex {
             scene_index: self.next_frame.scene.len(),
-            #[cfg(any(test, feature = "harness"))]
-            debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             fast: crate::fast::retained::FastPaintIndex::new(self),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
@@ -3808,14 +3783,6 @@ impl Window {
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
         crate::fast::retained::reuse_paint_records(self, &range);
-        // Cached elements still exist in the frame even when their paint methods don't run.
-        #[cfg(any(test, feature = "harness"))]
-        for (selector, bounds) in &self.rendered_frame.debug_bounds_records
-            [range.start.debug_bounds_index..range.end.debug_bounds_index]
-        {
-            self.next_frame
-                .record_debug_bounds(selector.clone(), *bounds);
-        }
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]

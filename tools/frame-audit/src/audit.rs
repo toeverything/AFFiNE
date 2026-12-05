@@ -18,7 +18,8 @@ const MIN_RESIZE_LENGTH: f32 = 48.0;
 
 /// Rule identifiers reported in [`AuditViolation::rule`].
 pub mod rules {
-  /// Element visibly extends past its active `content_mask`.
+  /// Element extends past its active `content_mask` by more than the scroll
+  /// ranges of its ancestors allow on that axis.
   pub const PARENT_CLIP_FAULT: &str = "parent-clip-fault";
   /// An invisible element is interactive, or the renderer's hit test
   /// delivered a point to it.
@@ -107,20 +108,39 @@ fn minimum_hit_target(snapshot: &FrameSnapshot, el: &DebugElementSnapshot) -> f3
   MIN_HIT_TARGET
 }
 
+/// Sum of the scroll ranges of the element's ancestors, per axis.
+fn scroll_allowance(snapshot: &FrameSnapshot, el: &DebugElementSnapshot) -> (f32, f32) {
+  let (mut x, mut y) = (0.0, 0.0);
+  let mut cur = el.parent_id.as_deref();
+  for _ in 0..snapshot.elements.len() {
+    let Some(parent) = cur.and_then(|id| snapshot.elements.get(id)) else {
+      break;
+    };
+    if let Some(r) = parent.scroll_range {
+      x += r.x.max(0.0);
+      y += r.y.max(0.0);
+    }
+    cur = parent.parent_id.as_deref();
+  }
+  (x, y)
+}
+
 fn element_rules(snapshot: &FrameSnapshot, el: &DebugElementSnapshot, out: &mut Vec<AuditViolation>) {
   let b = el.bounds;
   let m = el.content_mask;
-  if !b.is_empty()
-    && (b.x + ALIGN_TOLERANCE < m.x
-      || b.y + ALIGN_TOLERANCE < m.y
-      || b.right() - ALIGN_TOLERANCE > m.right()
-      || b.bottom() - ALIGN_TOLERANCE > m.bottom())
-  {
+  // Clipped length on each axis, both edges together. A scroll container
+  // at offset `s` of range `r` hides at most `s` before and `r - s` after.
+  let clip_x = (m.x - b.x).max(0.0) + (b.right() - m.right()).max(0.0);
+  let clip_y = (m.y - b.y).max(0.0) + (b.bottom() - m.bottom()).max(0.0);
+  let (allow_x, allow_y) = scroll_allowance(snapshot, el);
+  if !b.is_empty() && (clip_x > allow_x + ALIGN_TOLERANCE || clip_y > allow_y + ALIGN_TOLERANCE) {
     push(
       out,
       rules::PARENT_CLIP_FAULT,
       el,
-      format!("bounds {b:?} extend past content_mask {m:?}"),
+      format!(
+        "bounds {b:?} extend past content_mask {m:?} by ({clip_x}, {clip_y}), scroll allows ({allow_x}, {allow_y})"
+      ),
     );
   }
 

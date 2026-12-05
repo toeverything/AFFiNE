@@ -225,6 +225,7 @@ pub(crate) fn render_sidebar(
             ui::snap_id!("desktop.sidebar.scroll"),
             Some("desktop.sidebar"),
         )
+        .snapshot_scroll_range(ui::point(px(0.0), px(max_scroll)))
         .relative()
         .flex_1()
         .min_h_0()

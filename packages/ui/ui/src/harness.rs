@@ -26,7 +26,10 @@ mod active {
     use crate::SharedString;
     use std::panic::Location;
 
-    pub use frame_audit::{DebugElementSnapshot, FrameSnapshot, audit_frame_snapshot};
+    pub use frame_audit::{
+        CursorStyle as SnapshotCursor, DebugElementSnapshot, FrameSnapshot, ScrollRange,
+        audit_frame_snapshot,
+    };
 
     /// Metadata attached to an element so `Interactivity::paint` records a real
     /// post-layout `DebugElementSnapshot` into `Frame::element_snapshots`.
@@ -37,6 +40,7 @@ mod active {
         pub(crate) callsite: &'static Location<'static>,
         pub(crate) focused: bool,
         pub(crate) text: Option<SharedString>,
+        pub(crate) scroll_range: crate::Point<crate::Pixels>,
     }
 
     /// Normalizes a `#[track_caller]` file path into a workspace-relative crate
@@ -163,7 +167,7 @@ mod active {
 
 pub use active::{DebugElementSnapshot, FrameSnapshot, audit_frame_snapshot};
 #[cfg(any(test, feature = "harness"))]
-pub(crate) use active::{SnapshotSpec, normalize_callsite_path};
+pub(crate) use active::{ScrollRange, SnapshotCursor, SnapshotSpec, normalize_callsite_path};
 
 #[cfg(test)]
 mod tests {

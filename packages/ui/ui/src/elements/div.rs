@@ -376,15 +376,6 @@ impl Interactivity {
             }));
     }
 
-    /// The former name of [`Interactivity::on_scroll`].
-    #[deprecated(note = "renamed to `on_scroll`")]
-    pub fn on_scroll_wheel(
-        &mut self,
-        listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.on_scroll(listener);
-    }
-
     /// Bind the given callback to pinch gesture events during the bubble phase.
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
@@ -861,30 +852,6 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Set a key that can be used to look up this element's bounds
-    /// in the [`crate::VisualTestContext::debug_bounds`] map.
-    ///
-    /// Selectors are only recorded in debug builds with the `test-support`
-    /// feature. Elsewhere this is a no-op, so `test-support` can stay enabled
-    /// in release builds without the per-frame cost.
-    #[cfg(any(test, all(debug_assertions, feature = "harness")))]
-    fn debug_selector(mut self, f: impl FnOnce() -> String) -> Self {
-        self.interactivity().debug_selector = Some(f());
-        self
-    }
-
-    /// Set a key that can be used to look up this element's bounds
-    /// in the [`crate::VisualTestContext::debug_bounds`] map.
-    ///
-    /// Selectors are only recorded in debug builds with the `test-support`
-    /// feature. Elsewhere this is a no-op, so `test-support` can stay enabled
-    /// in release builds without the per-frame cost.
-    #[cfg(not(any(test, all(debug_assertions, feature = "harness"))))]
-    #[inline]
-    fn debug_selector(self, _: impl FnOnce() -> String) -> Self {
-        self
-    }
-
     /// Marks this element for deterministic post-layout snapshot recording under `harness`.
     /// Captures the caller's `file:line` via `#[track_caller]`. Compiles to a no-op otherwise.
     #[cfg(any(test, feature = "harness"))]
@@ -897,6 +864,7 @@ pub trait InteractiveElement: Sized {
             callsite: loc,
             focused: false,
             text: None,
+            scroll_range: Point::default(),
         }));
         self
     }
@@ -904,6 +872,24 @@ pub trait InteractiveElement: Sized {
     #[cfg(not(any(test, feature = "harness")))]
     #[inline]
     fn snapshot(self, _id: impl Into<SharedString>, _parent_id: Option<&'static str>) -> Self {
+        self
+    }
+
+    /// Records how far an `on_scroll` container moves its content, so the
+    /// frame audit lets its descendants extend past its clip by as much.
+    /// An axis counts only while the element has scroll listeners and does
+    /// not let that axis overflow visibly. Compiles to a no-op otherwise.
+    #[cfg(any(test, feature = "harness"))]
+    fn snapshot_scroll_range(mut self, max_offset: Point<Pixels>) -> Self {
+        if let Some(spec) = self.interactivity().snapshot_spec.as_mut() {
+            spec.scroll_range = max_offset;
+        }
+        self
+    }
+
+    #[cfg(not(any(test, feature = "harness")))]
+    #[inline]
+    fn snapshot_scroll_range(self, _max_offset: Point<Pixels>) -> Self {
         self
     }
 
@@ -1101,15 +1087,6 @@ pub trait InteractiveElement: Sized {
     ) -> Self {
         self.interactivity().on_scroll(listener);
         self
-    }
-
-    /// The former name of [`InteractiveElement::on_scroll`].
-    #[deprecated(note = "renamed to `on_scroll`")]
-    fn on_scroll_wheel(
-        self,
-        listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_scroll(listener)
     }
 
     /// Bind the given callback to pinch gesture events during the bubble phase.
@@ -1827,8 +1804,6 @@ pub struct Interactivity {
     pub(crate) tab_stop: bool,
 
     #[cfg(any(test, feature = "harness"))]
-    pub(crate) debug_selector: Option<String>,
-    #[cfg(any(test, feature = "harness"))]
     pub(crate) snapshot_spec: Option<Box<crate::harness::SnapshotSpec>>,
 }
 
@@ -2003,6 +1978,33 @@ impl Interactivity {
             || window.is_inspector_picking(cx)
     }
 
+    /// How far the content can scroll past `bounds` on each axis.
+    fn scroll_max(&self, bounds: Bounds<Pixels>, style: &Style, window: &Window) -> Point<Pixels> {
+        fn round_to_two_decimals(pixels: Pixels) -> Pixels {
+            const ROUNDING_FACTOR: f32 = 100.0;
+            (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
+        }
+
+        // Taffy lays the box out with the padding snapped to the device pixel
+        // grid (`to_taffy`); recomputed unsnapped, e.g. py_1 at a fractional
+        // rem size, it exceeds `bounds` and leaves the box scrollable by the
+        // sub-pixel difference.
+        let padding = style
+            .padding
+            .to_pixels(bounds.size.into(), window.rem_size())
+            .map(|edge| window.pixel_snap(*edge));
+        let padding_size = size(padding.left + padding.right, padding.top + padding.bottom);
+        // The floating point values produced by Taffy and ours often vary
+        // slightly after ~5 decimal places. This can lead to cases where after
+        // subtracting these, the container becomes scrollable for less than
+        // 0.00000x pixels. As we generally don't benefit from a precision that
+        // high for the maximum scroll, we round the scroll max to 2 decimal
+        // places here.
+        Point::from(self.content_size + padding_size - bounds.size)
+            .map(round_to_two_decimals)
+            .max(&Default::default())
+    }
+
     fn clamp_scroll_position(
         &self,
         bounds: Bounds<Pixels>,
@@ -2010,11 +2012,6 @@ impl Interactivity {
         window: &mut Window,
         _cx: &mut App,
     ) -> Point<Pixels> {
-        fn round_to_two_decimals(pixels: Pixels) -> Pixels {
-            const ROUNDING_FACTOR: f32 = 100.0;
-            (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
-        }
-
         if let Some(scroll_offset) = self.scroll_offset.as_ref() {
             let mut scroll_to_bottom = false;
             let mut tracked_scroll_handle = self
@@ -2026,26 +2023,7 @@ impl Interactivity {
                 scroll_to_bottom = mem::take(&mut scroll_handle_state.scroll_to_bottom);
             }
 
-            let rem_size = window.rem_size();
-            // Taffy lays the box out with the padding snapped to the device pixel
-            // grid (`to_taffy`); recomputed unsnapped, e.g. py_1 at a fractional
-            // rem size, it exceeds `bounds` and leaves the box scrollable by the
-            // sub-pixel difference.
-            let padding = style
-                .padding
-                .to_pixels(bounds.size.into(), rem_size)
-                .map(|edge| window.pixel_snap(*edge));
-            let padding_size = size(padding.left + padding.right, padding.top + padding.bottom);
-            // The floating point values produced by Taffy and ours often vary
-            // slightly after ~5 decimal places. This can lead to cases where after
-            // subtracting these, the container becomes scrollable for less than
-            // 0.00000x pixels. As we generally don't benefit from a precision that
-            // high for the maximum scroll, we round the scroll max to 2 decimal
-            // places here.
-            let padded_content_size = self.content_size + padding_size;
-            let scroll_max = Point::from(padded_content_size - bounds.size)
-                .map(round_to_two_decimals)
-                .max(&Default::default());
+            let scroll_max = self.scroll_max(bounds, style, window);
             // Clamp scroll offset in case scroll max is smaller now (e.g., if children
             // were removed or the bounds became larger).
             let mut scroll_offset = scroll_offset.borrow_mut();
@@ -2094,13 +2072,6 @@ impl Interactivity {
                     element_state.map(|element_state| element_state.unwrap_or_default());
 
                 let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
-
-                #[cfg(any(test, all(debug_assertions, feature = "harness")))]
-                if let Some(debug_selector) = &self.debug_selector {
-                    window
-                        .next_frame
-                        .record_debug_bounds(debug_selector.clone(), bounds);
-                }
 
                 #[cfg(any(test, feature = "harness"))]
                 if let Some(spec) = &self.snapshot_spec {
@@ -2154,6 +2125,31 @@ impl Interactivity {
                     if let Some(text) = &spec.text {
                         snap = snap.with_text(text.as_ref());
                     }
+                    let scroll_max = self.scroll_max(bounds, &style, window);
+                    let range =
+                        |overflow: Overflow, built_in: Pixels, declared: Pixels| match overflow {
+                            Overflow::Scroll => f32::from(built_in),
+                            Overflow::Visible => 0.0,
+                            _ if self.scroll_listeners.is_empty() => 0.0,
+                            _ => f32::from(declared).max(0.0),
+                        };
+                    let range_x = range(style.overflow.x, scroll_max.x, spec.scroll_range.x);
+                    let range_y = range(style.overflow.y, scroll_max.y, spec.scroll_range.y);
+                    snap.scroll_range =
+                        (range_x > 0.0 || range_y > 0.0).then_some(crate::harness::ScrollRange {
+                            x: range_x,
+                            y: range_y,
+                        });
+                    use crate::{CursorStyle as C, harness::SnapshotCursor as S};
+                    snap.cursor = match style.mouse_cursor {
+                        Some(
+                            C::ResizeLeft | C::ResizeRight | C::ResizeLeftRight | C::ResizeColumn,
+                        ) => Some(S::ResizeColumn),
+                        Some(C::ResizeUp | C::ResizeDown | C::ResizeUpDown | C::ResizeRow) => {
+                            Some(S::ResizeRow)
+                        }
+                        _ => None,
+                    };
                     window.next_frame.element_snapshots.record(snap);
                 }
 

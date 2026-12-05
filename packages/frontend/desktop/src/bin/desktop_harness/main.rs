@@ -1,7 +1,8 @@
 //! Deterministic offscreen verification, SQLite stress test, and screenshot gallery CLI
 //! for `affine-desktop`:
 //! - `audit`: renders all core states in Light & Dark at `1440×900` and `1280×720` and runs
-//!   `audit_frame_snapshot` + viewport bounds checks.
+//!   `audit_frame_snapshot`, which also flags elements past the window that no scroll
+//!   container accounts for.
 //! - `gallery --out <dir>`: renders `1440×900` Light & Dark PNGs for all desktop shell states.
 //! - `stress-sqlite --db <path>`: opens a real `.affine` SQLite workspace in place, asserts
 //!   zero writeback (byte-identical SHA-256), renders AppSidebar + SplitView + QuickSearch,
@@ -132,23 +133,6 @@ impl DesktopSession {
     }
 }
 
-fn check_snapshot(snapshot: &FrameSnapshot, vp_w: f32, vp_h: f32, ctx: &str) -> Vec<String> {
-    let mut violations = Vec::new();
-    for v in audit_frame_snapshot(snapshot) {
-        violations.push(format!("{ctx}: frame-audit {v:?}"));
-    }
-    for (id, el) in &snapshot.elements {
-        let b = &el.bounds;
-        if b.x < -0.5 || b.y < -0.5 || b.x + b.width > vp_w + 0.5 || b.y + b.height > vp_h + 0.5 {
-            violations.push(format!(
-                "{ctx}: element {id} out of bounds ({:.1},{:.1},{:.1}x{:.1}) in {vp_w}x{vp_h}",
-                b.x, b.y, b.width, b.height
-            ));
-        }
-    }
-    violations
-}
-
 fn setup_states() -> Vec<(&'static str, Box<dyn Fn(&mut DesktopAppState)>)> {
     vec![
         (
@@ -226,7 +210,11 @@ fn run_audit() -> Result<()> {
                 let snap = session.frame()?;
                 frames += 1;
                 let ctx = format!("{vp_w}x{vp_h}/{theme:?}/{name}");
-                violations.extend(check_snapshot(&snap, vp_w as f32, vp_h as f32, &ctx));
+                violations.extend(
+                    audit_frame_snapshot(&snap)
+                        .into_iter()
+                        .map(|v| format!("{ctx}: frame-audit {v:?}")),
+                );
             }
         }
     }

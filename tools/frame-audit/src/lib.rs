@@ -132,6 +132,14 @@ pub struct HitProbe {
   pub receiver: Option<String>,
 }
 
+/// How far a scroll container can move its content on each axis, in logical
+/// pixels. An axis that does not scroll is `0.0`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScrollRange {
+  pub x: f32,
+  pub y: f32,
+}
+
 /// Structured element snapshot with its `#[track_caller]` origin.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DebugElementSnapshot {
@@ -160,6 +168,10 @@ pub struct DebugElementSnapshot {
   pub baseline_group: Option<String>,
   #[serde(default)]
   pub footer: Option<FooterSlot>,
+  /// The element scrolls its descendants by up to this range, so they can
+  /// extend past their clip by as much.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub scroll_range: Option<ScrollRange>,
 }
 
 impl DebugElementSnapshot {
@@ -194,6 +206,7 @@ impl DebugElementSnapshot {
       text_metrics: None,
       baseline_group: None,
       footer: None,
+      scroll_range: None,
     }
   }
 
@@ -262,6 +275,11 @@ impl DebugElementSnapshot {
       group: group.into(),
       priority,
     });
+    self
+  }
+
+  pub fn with_scroll_range(mut self, x: f32, y: f32) -> Self {
+    self.scroll_range = Some(ScrollRange { x, y });
     self
   }
 

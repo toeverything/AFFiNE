@@ -512,6 +512,7 @@ jobs:
           t0=$(date +%s)
           cargo test --locked -p affine-desktop
           cargo test --locked -p affine-desktop --features harness --bin desktop-harness
+          cargo run --locked -p affine-desktop --features harness --bin desktop-harness -- audit
           if [ "${{ needs.changes.outputs.desktop-rs-only }}" != "true" ]; then
             cargo check --locked -p affine-desktop --all-targets --features harness
           fi
@@ -528,7 +529,7 @@ jobs:
         if: needs.changes.outputs.desktop-leaf-only != 'true'
         run: |
           t0=$(date +%s)
-          cargo test --locked -p ui --features harness --test bidi_multiline_controls --test touch_dispatch
+          cargo test --locked -p ui --features harness --test bidi_multiline_controls --test snapshot_scroll_range --test touch_dispatch
           cargo test --locked --workspace --features harness --bin bs-harness --bin desktop-harness --bin mobile-harness
           echo "Workspace tests (harness)	$(( $(date +%s) - t0 ))" >> /tmp/np-headless-timings.tsv
 
@@ -536,7 +537,7 @@ jobs:
         if: needs.changes.outputs.desktop-leaf-only != 'true'
         run: |
           t0=$(date +%s)
-          cargo build --locked --workspace --features harness --bin bs-harness --test touch_dispatch
+          cargo build --locked --workspace --features harness --bin bs-harness --bin desktop-harness --test touch_dispatch
           mkdir -p artifacts
           ./target/debug/bs-harness render \
             --out artifacts/linux-run1.png \
@@ -557,6 +558,7 @@ jobs:
           test "$sha1" = "$sha2"
           ./target/debug/bs-harness audit --snapshot artifacts/linux-run1.json
           ./target/debug/bs-harness audit-states
+          ./target/debug/desktop-harness audit
           ./target/debug/bs-harness fps-check
           ./target/debug/bs-harness bench \
             --json artifacts/perf-metrics.json \
@@ -795,6 +797,7 @@ jobs:
             ./target/debug/bs-harness audit --snapshot artifacts/macos-run1.json
             verify_desktop_gallery
           fi
+          ./target/debug/desktop-harness audit
 
       - name: Upload macOS headless artifacts
         if: needs.changes.outputs.desktop-leaf-only != 'true'

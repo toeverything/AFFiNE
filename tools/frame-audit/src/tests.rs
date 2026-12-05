@@ -315,6 +315,41 @@ fn cases() -> Vec<Case> {
       vec![(rules::TEXT_TRUNCATION, "body")],
     ),
     (
+      "scroll containers hide only their declared range",
+      {
+        // A 400 high sidebar scrolls 200 down and never sideways. A grid
+        // scrolls 100 sideways inside it. A menu clips without scrolling.
+        let sidebar = SnapshotRect::new(0.0, 100.0, 240.0, 400.0);
+        let grid = SnapshotRect::new(8.0, 300.0, 224.0, 100.0);
+        let menu = SnapshotRect::new(260.0, 100.0, 120.0, 200.0);
+        let at = |id: &str, parent: &str, (x, y, w, h): (f32, f32, f32, f32), mask: SnapshotRect| {
+          DebugElementSnapshot::new(id, SnapshotRect::new(x, y, w, h), mask).with_parent(parent)
+        };
+        frame(
+          vec![
+            el("sidebar", 0.0, 100.0, 240.0, 400.0).with_scroll_range(0.0, 200.0),
+            at("row.top", "sidebar", (8.0, 100.0, 224.0, 32.0), sidebar),
+            at("row.cut_by_end", "sidebar", (8.0, 450.0, 224.0, 100.0), sidebar),
+            at("row.scrolled_to_end", "sidebar", (8.0, -100.0, 224.0, 232.0), sidebar),
+            at("row.overflows_sideways", "sidebar", (8.0, 140.0, 279.0, 32.0), sidebar),
+            at("row.taller_than_range", "sidebar", (8.0, 0.0, 224.0, 700.0), sidebar).with_focused(true),
+            at("grid", "sidebar", (8.0, 300.0, 224.0, 100.0), sidebar).with_scroll_range(100.0, 0.0),
+            at("grid.cell", "grid", (-92.0, 300.0, 324.0, 300.0), grid),
+            at("grid.cell.wide", "grid", (-92.0, 300.0, 325.0, 100.0), grid),
+            el("menu", 260.0, 100.0, 120.0, 200.0),
+            at("menu.item", "menu", (264.0, 280.0, 112.0, 32.0), menu),
+          ],
+          &[],
+        )
+      },
+      vec![
+        (rules::PARENT_CLIP_FAULT, "row.overflows_sideways"),
+        (rules::PARENT_CLIP_FAULT, "row.taller_than_range"),
+        (rules::PARENT_CLIP_FAULT, "grid.cell.wide"),
+        (rules::PARENT_CLIP_FAULT, "menu.item"),
+      ],
+    ),
+    (
       "resize handles are one-axis targets and narrow buttons still fail",
       frame(
         vec![
