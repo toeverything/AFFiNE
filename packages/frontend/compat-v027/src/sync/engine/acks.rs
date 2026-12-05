@@ -1,23 +1,33 @@
 use std::collections::BTreeMap;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    DeferredAfterJoin, DocLifecycleAction, DocLifecycleResponse, InFlightRequest,
-    JoinSpaceBatchResponse, LoadDocResponse, PushDocUpdateResponse, SPACE_DELETE_DOC,
-    SPACE_DOC_LIFECYCLE, SPACE_JOIN_BATCH, SPACE_LOAD_DOC, SPACE_LOAD_DOC_TIMESTAMPS,
-    SPACE_PUSH_DOC_UPDATE, SpaceSyncEngine, SpaceSyncEvent, SpaceSyncState, WebsocketResponse,
-    handlers::deferred_doc_id,
+    DeferredAfterJoin, DeleteProtocol, DocLifecycleAction, DocLifecycleResponse, InFlightRequest,
+    JoinSpaceBatchResponse, LoadDocResponse, PushDocUpdateResponse, SPACE_DOC_LIFECYCLE,
+    SPACE_JOIN_BATCH, SPACE_LOAD_DOC, SPACE_LOAD_DOC_TIMESTAMPS, SPACE_PUSH_DOC_UPDATE,
+    SpaceSyncEngine, SpaceSyncEvent, SpaceSyncState, WebsocketResponse, handlers::deferred_doc_id,
 };
+
+#[derive(Deserialize)]
+struct DeleteDocAck {
+    success: Option<bool>,
+}
 
 impl SpaceSyncEngine {
     pub(super) fn handle_ack(&mut self, ack_id: u64, payload: Value, now_ms: i64) {
-        let Some(pending) = self.in_flight.remove(&ack_id) else {
+        let request = self
+            .in_flight
+            .remove(&ack_id)
+            .map(|pending| pending.request)
+            .or_else(|| self.pending_delete_ack(ack_id));
+        let Some(request) = request else {
             return;
         };
 
-        match pending.request {
+        match request {
             InFlightRequest::InitialJoin { root_wire_id } => {
                 match serde_json::from_value::<WebsocketResponse<JoinSpaceBatchResponse>>(payload) {
                     Ok(WebsocketResponse::Ok { data })
@@ -34,6 +44,7 @@ impl SpaceSyncEngine {
                         self.state = SpaceSyncState::Ready;
                         self.reconnect_attempts = 0;
                         self.offline_retry_attempts = 0;
+                        self.subscription_retries.clear();
                         self.waiting_for_id_converter = self.config.defer_offline_replay_on_join;
                         self.events.push(SpaceSyncEvent::Joined {
                             client_id: data.client_id,
@@ -72,12 +83,16 @@ impl SpaceSyncEngine {
                         let mut local_ids = Vec::with_capacity(wire_doc_ids.len());
                         let mut left = Vec::new();
                         for wire_id in wire_doc_ids {
+                            self.subscription_retries.remove(&wire_id);
                             if self.left_doc_ids.contains(&wire_id) {
-                                left.push(wire_id.clone());
+                                self.joined_doc_ids.insert(wire_id.clone());
+                                left.push(wire_id);
+                            } else if let Some(delete) = self.delete_for_wire_mut(&wire_id) {
+                                delete.joined = true;
                             } else {
                                 local_ids.push(self.id_converter.local_storage_key(&wire_id));
+                                self.joined_doc_ids.insert(wire_id);
                             }
-                            self.joined_doc_ids.insert(wire_id);
                         }
                         if !local_ids.is_empty() {
                             self.events
@@ -107,13 +122,16 @@ impl SpaceSyncEngine {
                         );
                     }
                     Ok(WebsocketResponse::Err { error }) => {
+                        let delay = error.rate_limit_delay_ms();
+                        self.schedule_subscription_retry(&wire_doc_ids, now_ms, delay);
                         let doc_id = deferred_doc_id(deferred.as_ref());
                         if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
-                            self.shelve_push_for_retry(entry, error.rate_limit_delay_ms(), now_ms);
+                            self.shelve_push_for_retry(entry, delay, now_ms);
                         }
                         self.emit_server_request_failed(SPACE_JOIN_BATCH, doc_id, error);
                     }
                     _ => {
+                        self.schedule_subscription_retry(&wire_doc_ids, now_ms, None);
                         let doc_id = deferred_doc_id(deferred.as_ref());
                         if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
                             self.shelve_push_for_retry(entry, None, now_ms);
@@ -274,76 +292,131 @@ impl SpaceSyncEngine {
                     ),
                 }
             }
-            InFlightRequest::DeleteDoc { doc_id } => {
-                match serde_json::from_value::<WebsocketResponse<Value>>(payload) {
-                    Ok(WebsocketResponse::Ok { .. }) => {
-                        self.events.push(SpaceSyncEvent::DocDeleted { doc_id });
-                    }
-                    Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
-                        let code = error.auth_or_permission_code().to_owned();
-                        self.handle_auth_or_permission_pause(
-                            Some(doc_id),
-                            &code,
-                            error.message,
-                            None,
-                            now_ms,
-                        );
-                    }
-                    Ok(WebsocketResponse::Err { error }) => {
-                        self.emit_server_request_failed(SPACE_DELETE_DOC, Some(doc_id), error)
-                    }
-                    Err(err) => self.emit_request_failed(
-                        SPACE_DELETE_DOC,
-                        Some(doc_id),
-                        "INVALID_RESPONSE".into(),
-                        err.to_string(),
-                    ),
-                }
+            InFlightRequest::DeleteDoc { doc_id, protocol } => {
+                self.note_delete_ack(&doc_id, ack_id);
+                self.handle_delete_ack(doc_id, protocol, payload, now_ms);
             }
             InFlightRequest::DocLifecycle { doc_id, lifecycle } => {
-                match serde_json::from_value::<WebsocketResponse<DocLifecycleResponse>>(payload) {
-                    Ok(WebsocketResponse::Ok { data }) => {
-                        if lifecycle == DocLifecycleAction::Delete {
-                            self.pending_deletes.remove(&doc_id);
-                        }
-                        self.events.push(SpaceSyncEvent::DocLifecycleApplied {
-                            doc_id,
-                            lifecycle,
-                            timestamp: data.timestamp,
-                            deleted_doc_ids: data.deleted_doc_ids,
-                        });
-                    }
-                    Ok(WebsocketResponse::Err { error }) => {
-                        if lifecycle == DocLifecycleAction::Delete
-                            && error.is_terminal_lifecycle_error()
-                        {
-                            self.pending_deletes.remove(&doc_id);
-                        }
-                        if error.is_permission_revoked() {
-                            let code = error.auth_or_permission_code().to_owned();
-                            self.handle_auth_or_permission_pause(
-                                Some(doc_id),
-                                &code,
-                                error.message,
-                                None,
-                                now_ms,
-                            );
-                        } else {
-                            self.emit_server_request_failed(
-                                SPACE_DOC_LIFECYCLE,
-                                Some(doc_id),
-                                error,
-                            );
-                        }
-                    }
-                    Err(err) => self.emit_request_failed(
-                        SPACE_DOC_LIFECYCLE,
-                        Some(doc_id),
-                        "INVALID_RESPONSE".into(),
-                        err.to_string(),
-                    ),
-                }
+                self.handle_doc_lifecycle_ack(doc_id, lifecycle, payload, now_ms);
             }
         }
+    }
+
+    fn handle_delete_ack(
+        &mut self,
+        doc_id: String,
+        protocol: DeleteProtocol,
+        payload: Value,
+        now_ms: i64,
+    ) {
+        let op = protocol.op();
+        match protocol {
+            DeleteProtocol::V1 => {
+                match serde_json::from_value::<WebsocketResponse<DeleteDocAck>>(payload) {
+                    Ok(WebsocketResponse::Ok { data }) => match data.success {
+                        Some(true) => self.acknowledge_deleted_doc(doc_id, now_ms),
+                        Some(false) => {
+                            self.emit_request_failed(
+                                op,
+                                Some(doc_id.clone()),
+                                "DELETE_REJECTED".into(),
+                                "The server rejected deletion".into(),
+                            );
+                            self.restore_failed_delete(&doc_id, now_ms);
+                        }
+                        None => self.reject_invalid_delete_ack(
+                            op,
+                            doc_id,
+                            "Missing deletion result".into(),
+                        ),
+                    },
+                    Ok(WebsocketResponse::Err { error }) => {
+                        self.handle_delete_error(op, doc_id, error, now_ms);
+                    }
+                    Err(err) => self.reject_invalid_delete_ack(op, doc_id, err.to_string()),
+                }
+            }
+            DeleteProtocol::V2 => {
+                self.handle_doc_lifecycle_ack(doc_id, DocLifecycleAction::Delete, payload, now_ms);
+            }
+        }
+    }
+
+    fn handle_doc_lifecycle_ack(
+        &mut self,
+        doc_id: String,
+        lifecycle: DocLifecycleAction,
+        payload: Value,
+        now_ms: i64,
+    ) {
+        match serde_json::from_value::<WebsocketResponse<DocLifecycleResponse>>(payload) {
+            Ok(WebsocketResponse::Ok { data }) => {
+                if lifecycle == DocLifecycleAction::Delete {
+                    let deleted_docs: Vec<_> = std::iter::once(doc_id.clone())
+                        .chain(
+                            data.deleted_doc_ids
+                                .iter()
+                                .flatten()
+                                .map(|id| self.id_converter.local_storage_key(id)),
+                        )
+                        .collect();
+                    self.finish_deleted_docs(&deleted_docs, now_ms);
+                }
+                self.events.push(SpaceSyncEvent::DocLifecycleApplied {
+                    doc_id,
+                    lifecycle,
+                    timestamp: data.timestamp,
+                    deleted_doc_ids: data.deleted_doc_ids,
+                });
+            }
+            Ok(WebsocketResponse::Err { error }) if lifecycle == DocLifecycleAction::Delete => {
+                self.handle_delete_error(SPACE_DOC_LIFECYCLE, doc_id, error, now_ms);
+            }
+            Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
+                let code = error.auth_or_permission_code().to_owned();
+                self.handle_auth_or_permission_pause(
+                    Some(doc_id),
+                    &code,
+                    error.message,
+                    None,
+                    now_ms,
+                );
+            }
+            Ok(WebsocketResponse::Err { error }) => {
+                self.emit_server_request_failed(SPACE_DOC_LIFECYCLE, Some(doc_id), error);
+            }
+            Err(err) if lifecycle == DocLifecycleAction::Delete => {
+                self.reject_invalid_delete_ack(SPACE_DOC_LIFECYCLE, doc_id, err.to_string());
+            }
+            Err(err) => self.emit_request_failed(
+                SPACE_DOC_LIFECYCLE,
+                Some(doc_id),
+                "INVALID_RESPONSE".into(),
+                err.to_string(),
+            ),
+        }
+    }
+
+    fn handle_delete_error(
+        &mut self,
+        op: &'static str,
+        doc_id: String,
+        error: super::WebsocketErrorBody,
+        now_ms: i64,
+    ) {
+        if error.is_doc_not_found() {
+            self.acknowledge_deleted_doc(doc_id, now_ms);
+        } else {
+            self.fail_delete_ack(op, doc_id, error, now_ms);
+        }
+    }
+
+    fn acknowledge_deleted_doc(&mut self, doc_id: String, now_ms: i64) {
+        self.finish_deleted_docs(std::slice::from_ref(&doc_id), now_ms);
+        self.events.push(SpaceSyncEvent::DocDeleted { doc_id });
+    }
+
+    fn reject_invalid_delete_ack(&mut self, op: &'static str, doc_id: String, message: String) {
+        self.emit_request_failed(op, Some(doc_id), "INVALID_RESPONSE".into(), message);
     }
 }

@@ -1,5 +1,22 @@
-use affine_store::{IdConverter, StoreResult, blob::BlobSource};
+use affine_client::remote::{
+    AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind, RemoteError, RemoteFuture,
+    RemoteResult,
+};
+use affine_store::{
+    AccountScope, DocRoute, IdConverter, StoreResult,
+    blob::{BlobSource, compute_blob_key},
+};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    api_client::{
+        ApiHttpMethod, GraphqlRequest, build_delete_blob_request, build_list_blobs_request,
+    },
+    http::{
+        CompatV027Adapter, RawHttpTransport, check_status, multipart, protocol, rest, wire_error,
+    },
+};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -76,12 +93,7 @@ mod source_wire {
     }
 }
 
-/// HTTP method for transport-agnostic Blob REST requests.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HttpMethod {
-    Get,
-    Put,
-}
+pub use crate::api_client::ApiHttpMethod as HttpMethod;
 
 /// Transport-agnostic HTTP request built by the source-scoped Blob REST codec.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -261,6 +273,217 @@ pub fn decode_readable_blob_manifest_v1(
     let mut manifest: ReadableBlobManifestV1 = serde_json::from_slice(body)?;
     normalize_manifest_entries(&mut manifest.entries, id_converter);
     Ok(manifest)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedBlob {
+    pub key: String,
+    pub size: u64,
+    pub mime: String,
+    pub created_at: String,
+}
+
+impl<T: RawHttpTransport> CompatV027Adapter<T> {
+    pub async fn list_blobs(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: &str,
+        first: u32,
+        after: Option<&str>,
+    ) -> RemoteResult<Vec<ListedBlob>> {
+        #[derive(Deserialize)]
+        struct Data {
+            workspace: Option<Workspace>,
+        }
+        #[derive(Deserialize)]
+        struct Workspace {
+            blobs: Vec<ListedBlob>,
+        }
+        let ctx = self.scoped_context(scope)?;
+        let request =
+            build_list_blobs_request(&ctx, workspace_id, first, after).map_err(wire_error)?;
+        let data: Data = self.graphql(&scope.origin, request).await?;
+        data.workspace
+            .map(|ws| ws.blobs)
+            .ok_or(RemoteError::PermissionRevoked)
+    }
+
+    pub async fn get_blob(
+        &mut self,
+        source: &AuthorizedBlobSource,
+        key: &str,
+    ) -> RemoteResult<Option<Vec<u8>>> {
+        let (address, timestamp) = match source {
+            AuthorizedBlobSource::Current(address) => (address, None),
+            AuthorizedBlobSource::History {
+                address,
+                timestamp_ms,
+            } => (address, Some(*timestamp_ms)),
+        };
+        let DocRoute::Workspace { id, .. } = &address.route else {
+            return Err(RemoteError::PermissionRevoked);
+        };
+        if matches!(id.as_str(), "" | "." | "..") || matches!(key, "" | "." | "..") {
+            return Err(protocol("Invalid blob path"));
+        }
+        let doc_id = address
+            .workspace_storage_key(&address.scope, id)
+            .ok_or(RemoteError::PermissionRevoked)?;
+        let source = match timestamp {
+            Some(timestamp_ms) => BlobSource::History {
+                workspace_id: id.clone(),
+                doc_id,
+                timestamp_ms,
+            },
+            None => BlobSource::CurrentDoc {
+                workspace_id: id.clone(),
+                doc_id,
+            },
+        };
+        let ctx = self.scoped_context(&address.scope)?;
+        let default_ids = IdConverter::new(id);
+        let converter = self
+            .blob_ids
+            .as_ref()
+            .filter(|(scope, ids)| scope == &address.scope && ids.space_id() == id)
+            .map_or(&default_ids, |(_, ids)| ids);
+        let request = build_get_blob_request(id, key, &source, converter);
+        let request = rest(&ctx, ApiHttpMethod::Get, request.path_and_query, None);
+        let response = self.send(&address.scope.origin, request).await?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        check_status(&response, self.now_ms)?;
+        if compute_blob_key(&response.body) != key {
+            return Err(protocol("Downloaded blob hash does not match"));
+        }
+        Ok(Some(response.body))
+    }
+}
+
+impl<T: RawHttpTransport> BlobPort for CompatV027Adapter<T> {
+    fn upload<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+        key: &'a str,
+        mime: &'a str,
+        bytes: Vec<u8>,
+    ) -> RemoteFuture<'a, BlobReceipt> {
+        Box::pin(async move {
+            if compute_blob_key(&bytes) != key {
+                return Err(protocol("Upload blob hash does not match"));
+            }
+            let ctx = self.scoped_context(scope)?;
+            let request = multipart(
+                &ctx,
+                GraphqlRequest {
+                    operation_name: "setBlob".into(),
+                    query: "mutation setBlob($workspaceId: String!, $blob: Upload!) { setBlob(workspaceId: $workspaceId, blob: $blob) }".into(),
+                    variables: json!({ "workspaceId": workspace_id, "blob": null }),
+                },
+                "blob",
+                key,
+                mime,
+                &bytes,
+            )?;
+            let data: Value = self.graphql(&scope.origin, request).await?;
+            if data["setBlob"].as_str() != Some(key) {
+                return Err(protocol("Blob upload has no matching receipt"));
+            }
+            Ok(BlobReceipt {
+                scope: scope.clone(),
+                workspace_id: workspace_id.into(),
+                key: key.into(),
+                kind: BlobReceiptKind::Uploaded,
+            })
+        })
+    }
+
+    fn download<'a>(
+        &'a mut self,
+        source: &'a AuthorizedBlobSource,
+        key: &'a str,
+    ) -> RemoteFuture<'a, Vec<u8>> {
+        Box::pin(async move {
+            self.get_blob(source, key)
+                .await?
+                .ok_or_else(|| protocol("Blob is missing"))
+        })
+    }
+
+    fn delete<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+        key: &'a str,
+    ) -> RemoteFuture<'a, BlobReceipt> {
+        Box::pin(async move {
+            let ctx = self.scoped_context(scope)?;
+            let request =
+                build_delete_blob_request(&ctx, workspace_id, key, false).map_err(wire_error)?;
+            let data: Value = self.graphql(&scope.origin, request).await?;
+            if data["deleteBlob"].as_bool() != Some(true) {
+                return Err(protocol("Blob deletion has no receipt"));
+            }
+            Ok(BlobReceipt {
+                scope: scope.clone(),
+                workspace_id: workspace_id.into(),
+                key: key.into(),
+                kind: BlobReceiptKind::Deleted,
+            })
+        })
+    }
+}
+
+/// Build a worker proxy preflight for a mobile WebView origin.
+pub fn worker_proxy_preflight(
+    server: &affine_store::CanonicalOrigin,
+    client_url: &str,
+    target: WorkerProxy,
+) -> RemoteResult<crate::http::RawHttpRequest> {
+    let url = url::Url::parse(client_url).map_err(|_| protocol("Invalid WebView origin"))?;
+    let host = url
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| protocol("Invalid WebView origin"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(protocol("Invalid WebView origin"));
+    }
+    let origin = match url.scheme() {
+        "capacitor" | "ionic" => match url.port() {
+            Some(port) => format!("{}://{host}:{port}", url.scheme()),
+            None => format!("{}://{host}", url.scheme()),
+        },
+        "https" | "http" => url.origin().ascii_serialization(),
+        _ => return Err(protocol("Invalid WebView origin")),
+    };
+    let (route, method, headers) = match target {
+        WorkerProxy::Image => ("image-proxy", "GET", "content-type"),
+        WorkerProxy::LinkPreview => (
+            "link-preview",
+            "POST",
+            "content-type,x-affine-client-kind,x-affine-version",
+        ),
+    };
+    Ok(crate::http::RawHttpRequest {
+        method: ApiHttpMethod::Options,
+        url: format!("{server}/api/worker/{route}"),
+        headers: vec![
+            ("origin".into(), origin),
+            ("access-control-request-method".into(), method.into()),
+            ("access-control-request-headers".into(), headers.into()),
+        ],
+        body: None,
+        credentials_mode: crate::http::CredentialsMode::Omit,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub enum WorkerProxy {
+    Image,
+    LinkPreview,
 }
 
 #[cfg(test)]

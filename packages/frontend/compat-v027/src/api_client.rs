@@ -39,6 +39,8 @@ pub enum ApiHttpMethod {
     Get,
     Post,
     Delete,
+    Options,
+    Put,
 }
 
 /// Transport-agnostic HTTP request emitted by frozen REST and GraphQL codecs.
@@ -75,7 +77,7 @@ impl ApiRequestContext {
         }
     }
 
-    fn base_headers(&self, json_body: bool) -> Vec<(String, String)> {
+    pub(crate) fn base_headers(&self, json_body: bool) -> Vec<(String, String)> {
         let mut headers = vec![
             (
                 HEADER_AFFINE_VERSION.to_string(),

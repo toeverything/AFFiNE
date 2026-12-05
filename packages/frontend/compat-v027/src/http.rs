@@ -1,0 +1,378 @@
+use affine_client::remote::{RemoteError, RemoteFuture, RemoteResult};
+use affine_store::{AccountScope, CanonicalOrigin, blob::compute_sha256_hex};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::api_client::{
+    ApiClientKind, ApiHttpMethod, ApiHttpRequest, ApiRequestContext, GraphqlRequest,
+    GraphqlResponse, build_graphql_request,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CredentialsMode {
+    /// Send first-party cookies. The browser host supplies its CSRF header.
+    SameOrigin,
+    /// Do not send cookies.
+    Omit,
+}
+
+/// The host sends this request without following redirects to another origin.
+pub struct RawHttpRequest {
+    pub method: ApiHttpMethod,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub credentials_mode: CredentialsMode,
+}
+
+pub struct RawHttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+pub trait RawHttpTransport {
+    fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse>;
+}
+
+/// The token is scoped to one server and account. The host binds it after saving the grant.
+pub enum HttpClient {
+    Web { origin: CanonicalOrigin },
+    Native(NativeClient),
+}
+
+pub struct NativeClient {
+    pub installation_id: String,
+    pub platform: NativePlatform,
+    pub device_name: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub enum NativePlatform {
+    Ios,
+    Android,
+    Electron,
+}
+
+impl NativePlatform {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ios => "ios",
+            Self::Android => "android",
+            Self::Electron => "electron",
+        }
+    }
+}
+
+pub struct CompatV027Adapter<T> {
+    pub(crate) transport: T,
+    pub(crate) client: HttpClient,
+    pub(crate) now_ms: i64,
+    bearer: Option<(AccountScope, String)>,
+    cookie_scope: Option<AccountScope>,
+    pub(crate) session_flow: crate::session_api::SessionFlow,
+    pub(crate) blob_ids: Option<(AccountScope, affine_store::IdConverter)>,
+}
+
+impl<T> CompatV027Adapter<T> {
+    pub fn new(transport: T, client: HttpClient, now_ms: i64) -> Self {
+        Self {
+            transport,
+            client,
+            now_ms,
+            bearer: None,
+            cookie_scope: None,
+            session_flow: Default::default(),
+            blob_ids: None,
+        }
+    }
+
+    pub fn set_now_ms(&mut self, now_ms: i64) {
+        self.now_ms = now_ms;
+    }
+
+    pub fn bind_bearer(&mut self, credential: Option<(AccountScope, String)>) {
+        self.bearer = credential;
+    }
+
+    pub fn bind_cookie(&mut self, scope: Option<AccountScope>) {
+        self.cookie_scope = scope;
+    }
+
+    pub fn bind_blob_ids(&mut self, scope: AccountScope, ids: affine_store::IdConverter) {
+        self.blob_ids = Some((scope, ids));
+    }
+
+    pub fn into_transport(self) -> T {
+        self.transport
+    }
+
+    pub(crate) fn context(&self) -> ApiRequestContext {
+        match self.client {
+            HttpClient::Web { .. } => ApiRequestContext::web(),
+            HttpClient::Native(_) => ApiRequestContext::native(None),
+        }
+    }
+
+    pub(crate) fn scoped_context(&self, scope: &AccountScope) -> RemoteResult<ApiRequestContext> {
+        match &self.client {
+            HttpClient::Web { origin } if origin == &scope.origin => {
+                if self.cookie_scope.as_ref() == Some(scope) {
+                    Ok(self.context())
+                } else {
+                    Err(RemoteError::SessionExpired)
+                }
+            }
+            HttpClient::Web { .. } => Err(RemoteError::PermissionRevoked),
+            HttpClient::Native(_) => match &self.bearer {
+                Some((bound, token)) if bound == scope => {
+                    Ok(ApiRequestContext::native(Some(token.clone())))
+                }
+                _ => Err(RemoteError::SessionExpired),
+            },
+        }
+    }
+}
+
+impl<T: RawHttpTransport> CompatV027Adapter<T> {
+    pub(crate) async fn send(
+        &mut self,
+        origin: &CanonicalOrigin,
+        request: ApiHttpRequest,
+    ) -> RemoteResult<RawHttpResponse> {
+        let credentials_mode = match &self.client {
+            HttpClient::Web { origin: web_origin } if web_origin == origin => {
+                CredentialsMode::SameOrigin
+            }
+            HttpClient::Web { .. } => return Err(RemoteError::PermissionRevoked),
+            HttpClient::Native(_) => CredentialsMode::Omit,
+        };
+        self.transport
+            .send(RawHttpRequest {
+                method: request.method,
+                url: format!("{origin}{}", request.path),
+                headers: request.headers,
+                body: request.body,
+                credentials_mode,
+            })
+            .await
+    }
+
+    pub(crate) async fn checked(
+        &mut self,
+        origin: &CanonicalOrigin,
+        request: ApiHttpRequest,
+    ) -> RemoteResult<RawHttpResponse> {
+        let response = self.send(origin, request).await?;
+        check_status(&response, self.now_ms)?;
+        Ok(response)
+    }
+
+    pub(crate) async fn graphql<D: DeserializeOwned>(
+        &mut self,
+        origin: &CanonicalOrigin,
+        request: ApiHttpRequest,
+    ) -> RemoteResult<D> {
+        let response = self.checked(origin, request).await?;
+        decode_graphql(&response, self.now_ms)
+    }
+}
+
+pub(crate) fn check_status(response: &RawHttpResponse, now_ms: i64) -> RemoteResult<()> {
+    if (200..300).contains(&response.status) {
+        return Ok(());
+    }
+    let envelope: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+    let error = envelope
+        .pointer("/errors/0/extensions")
+        .unwrap_or(&envelope);
+    Err(normalize_error(error, response.status, response, now_ms))
+}
+
+fn decode_graphql<D: DeserializeOwned>(response: &RawHttpResponse, now_ms: i64) -> RemoteResult<D> {
+    let envelope: GraphqlResponse<Value> = decode_json(&response.body)?;
+    if let Some(error) = envelope.errors.first() {
+        return Err(normalize_error(
+            error.extensions.as_ref().unwrap_or(&Value::Null),
+            response.status,
+            response,
+            now_ms,
+        ));
+    }
+    let data = envelope
+        .data
+        .ok_or_else(|| protocol("Missing GraphQL data"))?;
+    serde_json::from_value(data).map_err(|_| protocol("Invalid GraphQL data"))
+}
+
+fn normalize_error(
+    error: &Value,
+    http_status: u16,
+    response: &RawHttpResponse,
+    now_ms: i64,
+) -> RemoteError {
+    for key in ["name", "type", "code"] {
+        match error[key].as_str() {
+            Some("STORAGE_QUOTA_EXCEEDED" | "BLOB_QUOTA_EXCEEDED" | "QUOTA_EXCEEDED") => {
+                return RemoteError::QuotaExceeded;
+            }
+            Some("UNSUPPORTED_CLIENT_VERSION" | "UNSUPPORTED_SERVER_VERSION") => {
+                return RemoteError::UnsupportedServerVersion;
+            }
+            Some("AUTHENTICATION_REQUIRED" | "ACCESS_TOKEN_EXPIRED" | "UNAUTHENTICATED") => {
+                return RemoteError::SessionExpired;
+            }
+            Some(code) if crate::auth::is_permanent_auth_error_code(code) => {
+                return RemoteError::SessionExpired;
+            }
+            Some("ACCOUNT_DELETED" | "USER_NOT_FOUND") => {
+                return RemoteError::AccountDeleted;
+            }
+            Some("READ_ONLY" | "WORKSPACE_READ_ONLY") => return RemoteError::ReadOnly,
+            Some("TOO_MANY_REQUEST" | "TOO_MANY_REQUESTS") => {
+                return RemoteError::RateLimited {
+                    retry_after_ms: retry_after(response, now_ms),
+                };
+            }
+            Some("NETWORK_ERROR" | "SERVICE_UNAVAILABLE") => return RemoteError::TransientNetwork,
+            Some(
+                "FORBIDDEN"
+                | "ACTION_FORBIDDEN"
+                | "NO_PERMISSION"
+                | "WORKSPACE_PERMISSION_NOT_FOUND",
+            ) => {
+                return RemoteError::PermissionRevoked;
+            }
+            _ => {}
+        }
+    }
+    let status = error["status"].as_u64().or(error["statusCode"].as_u64());
+    match status.unwrap_or(u64::from(http_status)) {
+        401 => RemoteError::SessionExpired,
+        403 => RemoteError::PermissionRevoked,
+        429 => RemoteError::RateLimited {
+            retry_after_ms: retry_after(response, now_ms),
+        },
+        408 | 500..=599 => RemoteError::TransientNetwork,
+        _ => protocol("Remote request failed"),
+    }
+}
+
+fn retry_after(response: &RawHttpResponse, now_ms: i64) -> Option<u64> {
+    let (_, value) = response
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("retry-after"))?;
+    if let Ok(seconds) = value.trim().parse::<u64>() {
+        return Some(seconds.saturating_mul(1_000));
+    }
+    let date = chrono::DateTime::parse_from_rfc2822(value.trim()).ok()?;
+    Some(date.timestamp_millis().saturating_sub(now_ms).max(0) as u64)
+}
+
+pub(crate) fn protocol(message: &str) -> RemoteError {
+    RemoteError::Protocol(message.to_owned())
+}
+
+pub(crate) fn decode_json<D: DeserializeOwned>(body: &[u8]) -> RemoteResult<D> {
+    serde_json::from_slice(body).map_err(|_| protocol("Invalid JSON response"))
+}
+
+pub(crate) fn wire_error(_: affine_store::StoreError) -> RemoteError {
+    protocol("Invalid protocol request")
+}
+
+pub(crate) fn rest(
+    ctx: &ApiRequestContext,
+    method: ApiHttpMethod,
+    path: impl Into<String>,
+    body: Option<Value>,
+) -> ApiHttpRequest {
+    let headers = ctx.base_headers(body.is_some());
+    ApiHttpRequest {
+        method,
+        path: path.into(),
+        headers,
+        body: body.map(|body| body.to_string().into_bytes()),
+    }
+}
+
+pub(crate) fn multipart(
+    ctx: &ApiRequestContext,
+    operations: GraphqlRequest,
+    variable: &str,
+    filename: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> RemoteResult<ApiHttpRequest> {
+    if mime.is_empty() || !mime.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+        return Err(protocol("Invalid upload media type"));
+    }
+    if !filename
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(protocol("Invalid upload filename"));
+    }
+    let operations =
+        serde_json::to_vec(&operations).map_err(|_| protocol("Invalid upload data"))?;
+    let map = json!({ "0": [format!("variables.{variable}")] }).to_string();
+    let hash = compute_sha256_hex(bytes);
+    let boundary = (0_u32..)
+        .map(|suffix| format!("affine-{}-{suffix}", &hash[..40]))
+        .find(|candidate| {
+            ![bytes, operations.as_slice(), map.as_bytes()]
+                .iter()
+                .any(|part| {
+                    part.windows(candidate.len())
+                        .any(|window| window == candidate.as_bytes())
+                })
+        })
+        .ok_or_else(|| protocol("No multipart boundary available"))?;
+
+    let mut body = Vec::new();
+    for (name, value) in [
+        ("operations", operations.as_slice()),
+        ("map", map.as_bytes()),
+    ] {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
+                .as_bytes(),
+        );
+        body.extend_from_slice(value);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"0\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n"
+    ).as_bytes());
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let mut headers = ctx.base_headers(false);
+    headers.push((
+        "content-type".into(),
+        format!("multipart/form-data; boundary={boundary}"),
+    ));
+    Ok(ApiHttpRequest {
+        method: ApiHttpMethod::Post,
+        path: "/graphql".into(),
+        headers,
+        body: Some(body),
+    })
+}
+
+pub(crate) fn query(
+    ctx: &ApiRequestContext,
+    operation: &str,
+    document: &str,
+    variables: Value,
+) -> RemoteResult<ApiHttpRequest> {
+    build_graphql_request(ctx, operation, document, variables).map_err(wire_error)
+}
+
+pub(crate) fn require_native(ctx: &ApiRequestContext) -> RemoteResult<()> {
+    if ctx.client_kind == ApiClientKind::Native {
+        Ok(())
+    } else {
+        Err(RemoteError::PermissionRevoked)
+    }
+}

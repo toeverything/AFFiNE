@@ -1,6 +1,8 @@
 mod acks;
 mod awareness;
+mod deletes;
 mod handlers;
+mod push;
 mod subscriptions;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -240,6 +242,12 @@ pub(super) enum DeferredAfterJoin {
     },
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DeleteProtocol {
+    V1,
+    V2,
+}
+
 pub(super) enum InFlightRequest {
     InitialJoin {
         root_wire_id: Option<String>,
@@ -262,6 +270,7 @@ pub(super) enum InFlightRequest {
     LoadDocTimestamps,
     DeleteDoc {
         doc_id: String,
+        protocol: DeleteProtocol,
     },
     DocLifecycle {
         doc_id: String,
@@ -284,7 +293,8 @@ pub struct SpaceSyncEngine {
     pub(super) joined_doc_ids: BTreeSet<String>,
     pub(super) desired_doc_ids: BTreeSet<String>,
     pub(super) left_doc_ids: BTreeSet<String>,
-    pub(super) pending_deletes: BTreeMap<String, String>,
+    subscription_retries: BTreeMap<String, subscriptions::SubscriptionRetry>,
+    shelved_deletes: BTreeMap<String, deletes::ShelvedDelete>,
     pub(super) offline_queue: VecDeque<OfflinePendingUpdate>,
     pub(super) rejected_updates: Vec<OfflinePendingUpdate>,
     pub(super) in_flight: BTreeMap<u64, PendingAck>,
@@ -312,7 +322,8 @@ impl SpaceSyncEngine {
             joined_doc_ids: BTreeSet::new(),
             desired_doc_ids: BTreeSet::new(),
             left_doc_ids: BTreeSet::new(),
-            pending_deletes: BTreeMap::new(),
+            subscription_retries: BTreeMap::new(),
+            shelved_deletes: BTreeMap::new(),
             offline_queue: VecDeque::new(),
             rejected_updates: Vec::new(),
             in_flight: BTreeMap::new(),
@@ -376,66 +387,6 @@ impl SpaceSyncEngine {
         &self.joined_doc_ids
     }
 
-    pub(crate) fn pending_pushes(&self) -> usize {
-        self.offline_queue.len()
-            + self
-                .in_flight
-                .values()
-                .filter(|pending| {
-                    matches!(
-                        pending.request,
-                        InFlightRequest::PushDocUpdate { .. }
-                            | InFlightRequest::JoinDocs {
-                                deferred: Some(DeferredAfterJoin::PushDocUpdate { .. }),
-                                ..
-                            }
-                    )
-                })
-                .count()
-    }
-
-    /// Snapshot the offline queue for persistence across restarts.
-    pub fn offline_queue(&self) -> &VecDeque<OfflinePendingUpdate> {
-        &self.offline_queue
-    }
-
-    /// Build a serializable snapshot of all unsynced writes (unacknowledged in-flight pushes and
-    /// waiting-for-join deferred pushes in send order, followed by `offline_queue`), preserving
-    /// each write's `account_id`.
-    ///
-    /// Document-level `rejected_updates` are intentionally excluded so permission-denied writes
-    /// are not replayed across restarts; hosts inspect or drain them via [`Self::rejected_updates`]
-    /// and [`Self::drain_rejected_updates`] when handling `PermissionRevoked`.
-    pub fn snapshot(&self) -> SyncEngineSnapshot {
-        let mut queue = Vec::with_capacity(self.in_flight.len() + self.offline_queue.len());
-        for pending in self.in_flight.values() {
-            match &pending.request {
-                InFlightRequest::PushDocUpdate { entry, .. }
-                | InFlightRequest::JoinDocs {
-                    deferred: Some(DeferredAfterJoin::PushDocUpdate { entry, .. }),
-                    ..
-                } => {
-                    queue.push(entry.clone());
-                }
-                _ => {}
-            }
-        }
-        queue.extend(self.offline_queue.iter().cloned());
-        SyncEngineSnapshot {
-            offline_queue: queue,
-        }
-    }
-
-    /// Restore a previously persisted snapshot before connecting.
-    pub fn restore_snapshot(&mut self, snapshot: SyncEngineSnapshot) {
-        self.offline_queue.extend(snapshot.offline_queue);
-    }
-
-    /// Restore a previously persisted offline queue before connecting.
-    pub fn restore_offline_queue(&mut self, pending: Vec<OfflinePendingUpdate>) {
-        self.offline_queue.extend(pending);
-    }
-
     /// Resume syncing after `AuthRequired` / `PermissionRevoked` (or `Offline`) under `account_id`
     /// with fresh Socket.IO authentication credentials.
     pub fn resume_with_auth(
@@ -460,24 +411,7 @@ impl SpaceSyncEngine {
         self.reconnect_attempts = 0;
         self.offline_retry_attempts = 0;
         self.waiting_for_id_converter = false;
-        self.state = SpaceSyncState::Connecting;
-        self.engine_io.connect(now_ms);
-        self.flush_engine_io_outputs(now_ms);
-    }
-
-    /// Explicitly discard queued offline writes belonging to `account_id`.
-    pub fn discard_offline_writes_for_account(&mut self, account_id: Option<&str>) -> usize {
-        let before = self.offline_queue.len();
-        self.offline_queue
-            .retain(|entry| entry.account_id.as_deref() != account_id);
-        before - self.offline_queue.len()
-    }
-
-    /// Explicitly discard queued offline writes targeting `doc_id` (e.g. after permanent deletion).
-    pub fn discard_offline_writes_for_doc(&mut self, doc_id: &str) -> usize {
-        let before = self.offline_queue.len();
-        self.offline_queue.retain(|entry| entry.doc_id != doc_id);
-        before - self.offline_queue.len()
+        self.start_connection(now_ms);
     }
 
     /// Begin connecting to the remote sync server at deterministic timestamp `now_ms`.
@@ -488,6 +422,13 @@ impl SpaceSyncEngine {
         ) {
             return;
         }
+        self.start_connection(now_ms);
+    }
+
+    fn start_connection(&mut self, now_ms: i64) {
+        self.clear_stale_ws_outbound();
+        self.requeue_in_flight_pushes(None);
+        self.joined_doc_ids.clear();
         self.state = SpaceSyncState::Connecting;
         self.engine_io.connect(now_ms);
         self.flush_engine_io_outputs(now_ms);
@@ -507,8 +448,12 @@ impl SpaceSyncEngine {
     /// Emit `space:leave-batch` in batches of `SPACE_JOIN_BATCH_LIMIT` followed by an empty
     /// `docIds: []` leave packet, then reset `EngineIoClient` and close the underlying transport.
     pub fn leave_space(&mut self, now_ms: i64) -> StoreResult<()> {
+        for delete in self.shelved_deletes.values_mut() {
+            delete.desired = false;
+        }
         self.desired_doc_ids.clear();
         self.left_doc_ids.clear();
+        self.subscription_retries.clear();
         let doc_ids: Vec<String> = std::mem::take(&mut self.joined_doc_ids)
             .into_iter()
             .collect();
@@ -541,7 +486,6 @@ impl SpaceSyncEngine {
         Ok(())
     }
 
-    /// Queue or immediately push a local document update tagged with the active `account_id`.
     /// Request a document snapshot/diff via `space:load-doc`.
     pub fn load_doc(
         &mut self,
@@ -574,77 +518,6 @@ impl SpaceSyncEngine {
             PendingAck {
                 sent_at_ms: now_ms,
                 request: InFlightRequest::LoadDocTimestamps,
-            },
-        );
-        self.engine_io.send_message(&packet)?;
-        self.flush_engine_io_outputs(now_ms);
-        Ok(ack_id)
-    }
-
-    /// Request document deletion via `space:delete-doc`.
-    pub fn delete_doc(&mut self, doc_id: &str, now_ms: i64) -> StoreResult<u64> {
-        self.ensure_ready()?;
-        let msg = DeleteDocMessage {
-            space_type: self.config.space_type,
-            space_id: self.config.space_id.clone(),
-            doc_id: self.id_converter.legacy_storage_key(doc_id),
-        };
-        let (ack_id, packet) = self
-            .socket_io
-            .encode_event_with_ack(SPACE_DELETE_DOC, serde_json::to_value(msg)?)?;
-        self.in_flight.insert(
-            ack_id,
-            PendingAck {
-                sent_at_ms: now_ms,
-                request: InFlightRequest::DeleteDoc {
-                    doc_id: doc_id.to_string(),
-                },
-            },
-        );
-        self.engine_io.send_message(&packet)?;
-        self.flush_engine_io_outputs(now_ms);
-        Ok(ack_id)
-    }
-
-    /// Apply a document lifecycle transition (`trash`, `restore`, `delete`) via `space:doc-lifecycle`.
-    pub fn apply_doc_lifecycle(
-        &mut self,
-        doc_id: &str,
-        lifecycle: DocLifecycleAction,
-        now_ms: i64,
-    ) -> StoreResult<u64> {
-        self.ensure_ready()?;
-        let (wire_doc_id, physical_doc_id) = match lifecycle {
-            DocLifecycleAction::Delete => {
-                let phys = self
-                    .pending_deletes
-                    .entry(doc_id.to_string())
-                    .or_insert_with(|| self.id_converter.legacy_storage_key(doc_id))
-                    .clone();
-                (doc_id.to_string(), Some(phys))
-            }
-            DocLifecycleAction::Trash | DocLifecycleAction::Restore => {
-                (self.id_converter.legacy_storage_key(doc_id), None)
-            }
-        };
-        let msg = DocLifecycleMessage {
-            space_type: self.config.space_type,
-            space_id: self.config.space_id.clone(),
-            doc_id: wire_doc_id,
-            lifecycle,
-            physical_doc_id,
-        };
-        let (ack_id, packet) = self
-            .socket_io
-            .encode_event_with_ack(SPACE_DOC_LIFECYCLE, serde_json::to_value(msg)?)?;
-        self.in_flight.insert(
-            ack_id,
-            PendingAck {
-                sent_at_ms: now_ms,
-                request: InFlightRequest::DocLifecycle {
-                    doc_id: doc_id.to_string(),
-                    lifecycle,
-                },
             },
         );
         self.engine_io.send_message(&packet)?;
@@ -742,6 +615,7 @@ impl SpaceSyncEngine {
             }
         }
 
+        self.retry_subscriptions(now_ms)?;
         Ok(())
     }
 
@@ -798,6 +672,66 @@ mod tests {
             .unwrap();
         let _ = engine.drain_events();
         let _ = engine.drain_outbound();
+    }
+
+    #[test]
+    fn deletion_keeps_other_members_of_an_in_flight_join_batch() {
+        let mut engine = SpaceSyncEngine::new(
+            SpaceSyncConfig::workspace("ws", true),
+            IdConverter::new("ws"),
+        );
+        connect_and_join_ws(&mut engine);
+        let update = |doc_id: &str| OfflinePendingUpdate {
+            doc_id: doc_id.into(),
+            update: vec![0, 0],
+            intent: PushDocIntent::Update,
+            account_id: None,
+            local_seq: None,
+        };
+        engine.restore_offline_queue(vec![update("a"), update("b")]);
+        engine.desired_doc_ids.extend(["a".into(), "b".into()]);
+        let join = engine
+            .send_join_docs_batch(
+                vec!["a".into(), "b".into()],
+                Some(DeferredAfterJoin::PushDocUpdate {
+                    entry: update("a"),
+                    retried_not_in_space: false,
+                }),
+                1_350,
+            )
+            .unwrap();
+        let delete = engine.delete_doc("a", 1_400).unwrap();
+        let _ = engine.drain_outbound();
+        engine
+            .on_ws_text(
+                &format!(r#"43{delete}[{{"data":{{"success":true}}}}]"#),
+                1_410,
+            )
+            .unwrap();
+        engine
+            .on_ws_text(
+                &format!(
+                    r#"43{join}[{{"data":{{"clientId":"c1","success":true,"protocolVersion":1}}}}]"#
+                ),
+                1_420,
+            )
+            .unwrap();
+
+        assert_eq!(
+            engine.joined_wire_doc_ids(),
+            &BTreeSet::from(["b".into(), "ws".into()])
+        );
+        assert!(engine.drain_events().contains(&SpaceSyncEvent::DocsJoined {
+            doc_ids: vec!["b".into()]
+        }));
+        let outbound = ws_texts(engine.drain_outbound());
+        let pushes: Vec<_> = outbound
+            .iter()
+            .filter(|text| text.contains(SPACE_PUSH_DOC_UPDATE))
+            .collect();
+        assert_eq!(pushes.len(), 1);
+        assert!(pushes[0].contains(r#""docId":"b""#));
+        assert!(engine.offline_queue().is_empty());
     }
 
     #[test]
