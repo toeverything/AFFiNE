@@ -4,6 +4,10 @@ import {
 } from '@blocksuite/affine-shared/adapters';
 import { isValidUrl } from '@blocksuite/affine-shared/utils';
 
+// https://spec.commonmark.org/0.31.2/#autolinks
+const AUTOLINK_REGEXP =
+  /^(?:[a-z][a-z\d+.-]+:|[\w.!#$%&'*+/=?^`{|}~-]+@[a-z\d.-]+$)/i;
+
 const codePreprocessor: MarkdownAdapterPreprocessor = {
   name: 'code',
   levels: ['slice'],
@@ -58,7 +62,8 @@ const codePreprocessor: MarkdownAdapterPreprocessor = {
           //
           // eg. /MuawcBMT1Mzvoar09-_66?mode=page&blockIds=rL2_GXbtLU2SsJVfCSmh_
           // https://www.markdownguide.org/basic-syntax/#urls-and-email-addresses
-          const valid = isValidUrl(trimmedLine);
+          const valid =
+            AUTOLINK_REGEXP.test(trimmedLine) && isValidUrl(trimmedLine);
           if (valid) {
             return `<${trimmedLine}>`;
           }
