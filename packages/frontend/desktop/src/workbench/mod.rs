@@ -323,7 +323,7 @@ impl Render for DesktopShellView {
         }
         let palette = palette_for(self.state.theme);
         let mut root = div()
-            .id("desktop.shell.root")
+            .id("shell-root")
             .snapshot("desktop.shell.root", None)
             .track_focus(&self.focus_handle)
             .capture_any_mouse_down(reference_modifiers(

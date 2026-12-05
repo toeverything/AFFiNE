@@ -454,6 +454,10 @@ fn frame_list(
         .container(div())
         .id(LIST_ID)
         .snapshot(LIST_ID, Some("desktop.inspector"))
+        .snapshot_scroll_range(
+            ui::point(px(0.0), px(offset)),
+            ui::point(px(0.0), px((total_height - viewport).max(0.0))),
+        )
         .relative()
         .w_full()
         .flex_1()

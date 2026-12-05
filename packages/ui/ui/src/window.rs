@@ -990,10 +990,6 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) debug_bounds_records: Vec<(String, Bounds<Pixels>)>,
     pub(crate) element_snapshots: crate::FrameSnapshot,
     pub(crate) tab_stops: TabStopMap,
     pub(crate) retained: crate::fast::retained::RetainedSubtrees,
@@ -1012,8 +1008,6 @@ pub(crate) struct PrepaintStateIndex {
 #[derive(Clone, Default)]
 pub(crate) struct PaintIndex {
     pub(crate) scene_index: usize,
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) debug_bounds_index: usize,
     pub(crate) fast: crate::fast::retained::FastPaintIndex,
     pub(crate) mouse_listeners_index: usize,
     pub(crate) input_handlers_index: usize,
@@ -1024,12 +1018,6 @@ pub(crate) struct PaintIndex {
 }
 
 impl Frame {
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn record_debug_bounds(&mut self, selector: String, bounds: Bounds<Pixels>) {
-        self.debug_bounds.insert(selector.clone(), bounds);
-        self.debug_bounds_records.push((selector, bounds));
-    }
-
     pub(crate) fn new(dispatch_tree: DispatchTree) -> Self {
         Frame {
             focus: None,
@@ -1045,11 +1033,6 @@ impl Frame {
             input_handlers: Vec::new(),
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
-
-            #[cfg(any(test, feature = "harness"))]
-            debug_bounds: FxHashMap::default(),
-            #[cfg(any(test, feature = "harness"))]
-            debug_bounds_records: Vec::new(),
             element_snapshots: crate::FrameSnapshot::default(),
             tab_stops: TabStopMap::default(),
             retained: crate::fast::retained::RetainedSubtrees::default(),
@@ -1071,12 +1054,6 @@ impl Frame {
         self.tab_stops.clear();
         crate::fast::retained::RetainedSubtrees::clear(&mut self.retained);
         self.focus = None;
-
-        #[cfg(any(test, feature = "harness"))]
-        {
-            self.debug_bounds.clear();
-            self.debug_bounds_records.clear();
-        }
         self.element_snapshots.clear();
     }
 
@@ -1180,6 +1157,9 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    /// Where content under each content mask can be scrolled into view.
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) reachable_mask_stack: Vec<Bounds<Pixels>>,
     pub(crate) paint_transformation_stack: Vec<TransformationMatrix>,
     pub(crate) local_content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
@@ -2149,6 +2129,8 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
+            #[cfg(any(test, feature = "harness"))]
+            reachable_mask_stack: Vec::new(),
             paint_transformation_stack: Vec::new(),
             local_content_mask_stack: Vec::new(),
             element_opacity: 1.0,
@@ -3794,8 +3776,6 @@ impl Window {
     pub(crate) fn paint_index(&self) -> PaintIndex {
         PaintIndex {
             scene_index: self.next_frame.scene.len(),
-            #[cfg(any(test, feature = "harness"))]
-            debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             fast: crate::fast::retained::FastPaintIndex::new(self),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
@@ -3808,14 +3788,6 @@ impl Window {
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
         crate::fast::retained::reuse_paint_records(self, &range);
-        // Cached elements still exist in the frame even when their paint methods don't run.
-        #[cfg(any(test, feature = "harness"))]
-        for (selector, bounds) in &self.rendered_frame.debug_bounds_records
-            [range.start.debug_bounds_index..range.end.debug_bounds_index]
-        {
-            self.next_frame
-                .record_debug_bounds(selector.clone(), *bounds);
-        }
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
@@ -3948,16 +3920,37 @@ impl Window {
         mask: Option<ContentMask<Pixels>>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        self.with_content_mask_and_scroll(mask, Default::default(), f)
+    }
+
+    /// [`Window::with_content_mask`] for a container whose content has
+    /// scrolled `past` beyond its start edges and can scroll `rest` more
+    /// toward its end edges. Under `harness`, the reachable mask grows by both.
+    #[inline]
+    pub(crate) fn with_content_mask_and_scroll<R>(
+        &mut self,
+        mask: Option<ContentMask<Pixels>>,
+        _scroll: (Point<Pixels>, Point<Pixels>),
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         self.invalidator.debug_assert_paint_or_prepaint();
-        if let Some(mask) = mask {
-            let mask = mask.intersect(&self.content_mask());
-            self.content_mask_stack.push(mask);
-            let result = f(self);
-            self.content_mask_stack.pop();
-            result
-        } else {
-            f(self)
+        let Some(mask) = mask else {
+            return f(self);
+        };
+        #[cfg(any(test, feature = "harness"))]
+        {
+            let ((past, rest), seen) = (_scroll, mask.bounds.intersect(&self.reachable_mask()));
+            let reach = Bounds::from_corners(seen.origin - past, seen.bottom_right() + rest);
+            self.reachable_mask_stack
+                .push(if seen.is_empty() { seen } else { reach });
         }
+        let mask = mask.intersect(&self.content_mask());
+        self.content_mask_stack.push(mask);
+        let result = f(self);
+        self.content_mask_stack.pop();
+        #[cfg(any(test, feature = "harness"))]
+        self.reachable_mask_stack.pop();
+        result
     }
 
     /// Returns the active world-to-screen paint transformation matrix.
@@ -4130,6 +4123,13 @@ impl Window {
     pub(crate) fn element_opacity(&self) -> f32 {
         self.invalidator.debug_assert_paint_or_prepaint();
         self.element_opacity
+    }
+
+    /// Where content under the current content mask can be scrolled into view.
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) fn reachable_mask(&self) -> Bounds<Pixels> {
+        let viewport = Bounds::new(Point::default(), self.viewport_size);
+        *self.reachable_mask_stack.last().unwrap_or(&viewport)
     }
 
     /// Obtain the current content mask. This method should only be called during element drawing.

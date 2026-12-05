@@ -160,6 +160,10 @@ pub struct DebugElementSnapshot {
   pub baseline_group: Option<String>,
   #[serde(default)]
   pub footer: Option<FooterSlot>,
+  /// Where the clips and scroll containers above the element can bring it
+  /// into view, when that differs from `content_mask`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reachable_mask: Option<SnapshotRect>,
 }
 
 impl DebugElementSnapshot {
@@ -194,6 +198,7 @@ impl DebugElementSnapshot {
       text_metrics: None,
       baseline_group: None,
       footer: None,
+      reachable_mask: None,
     }
   }
 
@@ -262,6 +267,11 @@ impl DebugElementSnapshot {
       group: group.into(),
       priority,
     });
+    self
+  }
+
+  pub fn with_reachable_mask(mut self, mask: SnapshotRect) -> Self {
+    self.reachable_mask = Some(mask);
     self
   }
 

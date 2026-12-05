@@ -280,6 +280,7 @@ export const ZERO_IN_PRODUCTION = Object.freeze([
   'desktop.sidebar.fav_doc.',
   'desktop.sidebar.fav_folder.',
   'desktop.sidebar.fav_group.',
+  'desktop.shell.root',
 ]);
 
 const WASM_MAGIC = new Uint8Array([0x00, 0x61, 0x73, 0x6d]);

@@ -315,6 +315,47 @@ fn cases() -> Vec<Case> {
       vec![(rules::TEXT_TRUNCATION, "body")],
     ),
     (
+      "elements past their clip fail unless scrolling can reach them",
+      {
+        // A sidebar shows y = 100..500 and scrolls 200. At offset 0 it can
+        // reach 200 below, at offset 60 it reaches 60 above and 140 below.
+        // A 24 high fixed clip inside it reaches no further than itself.
+        let sidebar = SnapshotRect::new(0.0, 100.0, 240.0, 400.0);
+        let at_top = SnapshotRect::new(0.0, 100.0, 240.0, 600.0);
+        let at_60 = SnapshotRect::new(0.0, 40.0, 240.0, 600.0);
+        let fixed = SnapshotRect::new(8.0, 120.0, 224.0, 24.0);
+        let row = |id: &str, (x, y, w, h): (f32, f32, f32, f32), clip: SnapshotRect, reach: SnapshotRect| {
+          DebugElementSnapshot::new(id, SnapshotRect::new(x, y, w, h), clip)
+            .with_parent("sidebar")
+            .with_reachable_mask(reach)
+        };
+        frame(
+          vec![
+            el("sidebar", 0.0, 100.0, 240.0, 400.0),
+            row("below_fold", (8.0, 450.0, 224.0, 100.0), sidebar, at_top),
+            row("past_reach", (8.0, 650.0, 224.0, 100.0), sidebar, at_top),
+            row("above_top", (8.0, 53.0, 224.0, 28.0), sidebar, at_top),
+            row("scrolled_up", (8.0, 40.0, 224.0, 28.0), sidebar, at_60),
+            row("above_reach", (8.0, -7.0, 224.0, 28.0), sidebar, at_60),
+            row("focused_below_fold", (8.0, 450.0, 224.0, 100.0), sidebar, at_top).with_focused(true),
+            row("past_sidebar", (648.0, 140.0, 231.0, 32.0), sidebar, at_top),
+            row("fixed.cut", (8.0, 125.0, 224.0, 24.0), fixed, fixed),
+            row("fixed.hidden", (8.0, 156.0, 224.0, 24.0), fixed, fixed),
+          ],
+          &[],
+        )
+      },
+      vec![
+        (rules::PARENT_CLIP_FAULT, "past_reach"),
+        (rules::PARENT_CLIP_FAULT, "above_top"),
+        (rules::PARENT_CLIP_FAULT, "above_reach"),
+        (rules::PARENT_CLIP_FAULT, "focused_below_fold"),
+        (rules::PARENT_CLIP_FAULT, "past_sidebar"),
+        (rules::PARENT_CLIP_FAULT, "fixed.cut"),
+        (rules::PARENT_CLIP_FAULT, "fixed.hidden"),
+      ],
+    ),
+    (
       "resize handles are one-axis targets and narrow buttons still fail",
       frame(
         vec![

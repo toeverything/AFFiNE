@@ -106,6 +106,7 @@ expected_targets = {
 expected_integration_tests = {
     "packages/ui/ui/tests/bidi_multiline_controls.rs",
     "packages/ui/ui/tests/metal_atlas_fence.rs",
+    "packages/ui/ui/tests/snapshot_scroll_range.rs",
     "packages/ui/ui/tests/touch_dispatch.rs",
 }
 if targets != expected_targets or integration_tests != expected_integration_tests:

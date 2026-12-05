@@ -18,7 +18,8 @@ const MIN_RESIZE_LENGTH: f32 = 48.0;
 
 /// Rule identifiers reported in [`AuditViolation::rule`].
 pub mod rules {
-  /// Element visibly extends past its active `content_mask`.
+  /// Element extends past where scrolling can bring it into view, or a
+  /// focused element extends past its active `content_mask`.
   pub const PARENT_CLIP_FAULT: &str = "parent-clip-fault";
   /// An invisible element is interactive, or the renderer's hit test
   /// delivered a point to it.
@@ -109,7 +110,11 @@ fn minimum_hit_target(snapshot: &FrameSnapshot, el: &DebugElementSnapshot) -> f3
 
 fn element_rules(snapshot: &FrameSnapshot, el: &DebugElementSnapshot, out: &mut Vec<AuditViolation>) {
   let b = el.bounds;
-  let m = el.content_mask;
+  // Scrolling can bring an element into view, but a focused one must be in view now.
+  let m = match el.reachable_mask {
+    Some(reachable) if !el.focused => reachable,
+    _ => el.content_mask,
+  };
   if !b.is_empty()
     && (b.x + ALIGN_TOLERANCE < m.x
       || b.y + ALIGN_TOLERANCE < m.y
@@ -120,7 +125,7 @@ fn element_rules(snapshot: &FrameSnapshot, el: &DebugElementSnapshot, out: &mut 
       out,
       rules::PARENT_CLIP_FAULT,
       el,
-      format!("bounds {b:?} extend past content_mask {m:?}"),
+      format!("bounds {b:?} extend past the clip {m:?}"),
     );
   }
 

@@ -26,7 +26,16 @@ mod active {
     use crate::SharedString;
     use std::panic::Location;
 
-    pub use frame_audit::{DebugElementSnapshot, FrameSnapshot, audit_frame_snapshot};
+    pub use frame_audit::{
+        CursorStyle as SnapshotCursor, DebugElementSnapshot, FrameSnapshot, audit_frame_snapshot,
+    };
+
+    impl From<crate::Bounds<crate::Pixels>> for frame_audit::SnapshotRect {
+        fn from(b: crate::Bounds<crate::Pixels>) -> Self {
+            let (o, s) = (b.origin, b.size);
+            Self::new(o.x.into(), o.y.into(), s.width.into(), s.height.into())
+        }
+    }
 
     /// Metadata attached to an element so `Interactivity::paint` records a real
     /// post-layout `DebugElementSnapshot` into `Frame::element_snapshots`.
@@ -163,7 +172,7 @@ mod active {
 
 pub use active::{DebugElementSnapshot, FrameSnapshot, audit_frame_snapshot};
 #[cfg(any(test, feature = "harness"))]
-pub(crate) use active::{SnapshotSpec, normalize_callsite_path};
+pub(crate) use active::{SnapshotCursor, SnapshotSpec, normalize_callsite_path};
 
 #[cfg(test)]
 mod tests {
@@ -187,48 +196,6 @@ mod tests {
         assert!(hits[0].starts_with("toolbar.button @ "));
         assert!(frame.sources_at(500.0, 500.0).is_empty());
         assert!(audit_frame_snapshot(&frame).is_empty());
-    }
-
-    #[test]
-    fn audit_detects_all_six_violation_classes() {
-        let mut frame = FrameSnapshot::new(400.0, 300.0, 1.0);
-        frame.record(
-            DebugElementSnapshot::new(
-                "parent.pill",
-                SnapshotRect::new(10.0, 10.0, 100.0, 40.0),
-                SnapshotRect::new(0.0, 0.0, 400.0, 300.0),
-            )
-            .with_corner_radius(10.0)
-            .with_padding(4.0),
-        );
-        frame.record(
-            DebugElementSnapshot::new(
-                "child.bad_btn",
-                SnapshotRect::new(14.0, 14.0, 16.0, 16.0),
-                SnapshotRect::new(10.0, 10.0, 100.0, 40.0),
-            )
-            .with_parent("parent.pill")
-            .with_interactive(true)
-            .with_opacity(0.0)
-            .with_corner_radius(8.0),
-        );
-        frame.record(
-            DebugElementSnapshot::new(
-                "offscreen.focus",
-                SnapshotRect::new(420.3, 10.0, 40.0, 30.0),
-                SnapshotRect::new(0.0, 0.0, 400.0, 300.0),
-            )
-            .with_focused(true),
-        );
-
-        let violations = audit_frame_snapshot(&frame);
-        let rules: Vec<&str> = violations.iter().map(|v| v.rule.as_str()).collect();
-        assert!(rules.contains(&"concentric-corner-radius"), "{rules:?}");
-        assert!(rules.contains(&"zero-opacity-hit-through"), "{rules:?}");
-        assert!(rules.contains(&"min-hit-target"), "{rules:?}");
-        assert!(rules.contains(&"parent-clip-fault"), "{rules:?}");
-        assert!(rules.contains(&"off-viewport-focus"), "{rules:?}");
-        assert!(rules.contains(&"pixel-alignment"), "{rules:?}");
     }
 
     #[test]

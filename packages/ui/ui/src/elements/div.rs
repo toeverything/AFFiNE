@@ -376,15 +376,6 @@ impl Interactivity {
             }));
     }
 
-    /// The former name of [`Interactivity::on_scroll`].
-    #[deprecated(note = "renamed to `on_scroll`")]
-    pub fn on_scroll_wheel(
-        &mut self,
-        listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.on_scroll(listener);
-    }
-
     /// Bind the given callback to pinch gesture events during the bubble phase.
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
@@ -861,30 +852,6 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Set a key that can be used to look up this element's bounds
-    /// in the [`crate::VisualTestContext::debug_bounds`] map.
-    ///
-    /// Selectors are only recorded in debug builds with the `test-support`
-    /// feature. Elsewhere this is a no-op, so `test-support` can stay enabled
-    /// in release builds without the per-frame cost.
-    #[cfg(any(test, all(debug_assertions, feature = "harness")))]
-    fn debug_selector(mut self, f: impl FnOnce() -> String) -> Self {
-        self.interactivity().debug_selector = Some(f());
-        self
-    }
-
-    /// Set a key that can be used to look up this element's bounds
-    /// in the [`crate::VisualTestContext::debug_bounds`] map.
-    ///
-    /// Selectors are only recorded in debug builds with the `test-support`
-    /// feature. Elsewhere this is a no-op, so `test-support` can stay enabled
-    /// in release builds without the per-frame cost.
-    #[cfg(not(any(test, all(debug_assertions, feature = "harness"))))]
-    #[inline]
-    fn debug_selector(self, _: impl FnOnce() -> String) -> Self {
-        self
-    }
-
     /// Marks this element for deterministic post-layout snapshot recording under `harness`.
     /// Captures the caller's `file:line` via `#[track_caller]`. Compiles to a no-op otherwise.
     #[cfg(any(test, feature = "harness"))]
@@ -904,6 +871,22 @@ pub trait InteractiveElement: Sized {
     #[cfg(not(any(test, feature = "harness")))]
     #[inline]
     fn snapshot(self, _id: impl Into<SharedString>, _parent_id: Option<&'static str>) -> Self {
+        self
+    }
+
+    /// Records the current `offset` and the `max` offset of an `on_scroll`
+    /// container under `harness`, so the frame audit can reach its content.
+    /// An axis counts only while the element has scroll listeners and does
+    /// not let that axis overflow visibly. Compiles to a no-op otherwise.
+    #[cfg(any(test, feature = "harness"))]
+    fn snapshot_scroll_range(mut self, offset: Point<Pixels>, max: Point<Pixels>) -> Self {
+        self.interactivity().custom_scroll = Some((offset, max));
+        self
+    }
+
+    #[cfg(not(any(test, feature = "harness")))]
+    #[inline]
+    fn snapshot_scroll_range(self, _offset: Point<Pixels>, _max: Point<Pixels>) -> Self {
         self
     }
 
@@ -1101,15 +1084,6 @@ pub trait InteractiveElement: Sized {
     ) -> Self {
         self.interactivity().on_scroll(listener);
         self
-    }
-
-    /// The former name of [`InteractiveElement::on_scroll`].
-    #[deprecated(note = "renamed to `on_scroll`")]
-    fn on_scroll_wheel(
-        self,
-        listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_scroll(listener)
     }
 
     /// Bind the given callback to pinch gesture events during the bubble phase.
@@ -1827,9 +1801,9 @@ pub struct Interactivity {
     pub(crate) tab_stop: bool,
 
     #[cfg(any(test, feature = "harness"))]
-    pub(crate) debug_selector: Option<String>,
-    #[cfg(any(test, feature = "harness"))]
     pub(crate) snapshot_spec: Option<Box<crate::harness::SnapshotSpec>>,
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) custom_scroll: Option<(Point<Pixels>, Point<Pixels>)>,
 }
 
 impl Interactivity {
@@ -2003,6 +1977,38 @@ impl Interactivity {
             || window.is_inspector_picking(cx)
     }
 
+    /// How far the content has scrolled past the start edges, and how much
+    /// farther it can scroll toward the end edges, on each axis.
+    #[cfg(any(test, feature = "harness"))]
+    fn scroll_reach(&self, style: &Style) -> (Point<Pixels>, Point<Pixels>) {
+        let Some((offset, max)) = self
+            .custom_scroll
+            .filter(|_| !self.scroll_listeners.is_empty())
+        else {
+            return Default::default();
+        };
+        let axis = |overflow: Overflow, offset: Pixels, max: Pixels| {
+            let max = if overflow == Overflow::Visible {
+                px(0.)
+            } else {
+                max.max(px(0.))
+            };
+            let past = offset.clamp(px(0.), max);
+            (past, max - past)
+        };
+        let ((past_x, rest_x), (past_y, rest_y)) = (
+            axis(style.overflow.x, offset.x, max.x),
+            axis(style.overflow.y, offset.y, max.y),
+        );
+        (point(past_x, past_y), point(rest_x, rest_y))
+    }
+
+    #[cfg(not(any(test, feature = "harness")))]
+    #[inline]
+    fn scroll_reach(&self, _: &Style) -> (Point<Pixels>, Point<Pixels>) {
+        Default::default()
+    }
+
     fn clamp_scroll_position(
         &self,
         bounds: Bounds<Pixels>,
@@ -2095,13 +2101,6 @@ impl Interactivity {
 
                 let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
 
-                #[cfg(any(test, all(debug_assertions, feature = "harness")))]
-                if let Some(debug_selector) = &self.debug_selector {
-                    window
-                        .next_frame
-                        .record_debug_bounds(debug_selector.clone(), bounds);
-                }
-
                 #[cfg(any(test, feature = "harness"))]
                 if let Some(spec) = &self.snapshot_spec {
                     let rem_size = window.rem_size();
@@ -2114,12 +2113,7 @@ impl Interactivity {
                         f32::from(raw_mask.right()).clamp(mask_x, f32::from(viewport.width));
                     let mask_b =
                         f32::from(raw_mask.bottom()).clamp(mask_y, f32::from(viewport.height));
-                    let bounds_rect = crate::SnapshotRect::new(
-                        f32::from(bounds.origin.x),
-                        f32::from(bounds.origin.y),
-                        f32::from(bounds.size.width),
-                        f32::from(bounds.size.height),
-                    );
+                    let bounds_rect = crate::SnapshotRect::from(bounds);
                     let mask_rect =
                         crate::SnapshotRect::new(mask_x, mask_y, mask_r - mask_x, mask_b - mask_y);
                     let corner_radius = f32::from(style.corner_radii.top_left.to_pixels(rem_size));
@@ -2154,6 +2148,18 @@ impl Interactivity {
                     if let Some(text) = &spec.text {
                         snap = snap.with_text(text.as_ref());
                     }
+                    let reachable = crate::SnapshotRect::from(window.reachable_mask());
+                    snap.reachable_mask = (reachable != mask_rect).then_some(reachable);
+                    use crate::{CursorStyle as C, harness::SnapshotCursor as S};
+                    snap.cursor = match style.mouse_cursor {
+                        Some(
+                            C::ResizeLeft | C::ResizeRight | C::ResizeLeftRight | C::ResizeColumn,
+                        ) => Some(S::ResizeColumn),
+                        Some(C::ResizeUp | C::ResizeDown | C::ResizeUpDown | C::ResizeRow) => {
+                            Some(S::ResizeRow)
+                        }
+                        _ => None,
+                    };
                     window.next_frame.element_snapshots.record(snap);
                 }
 
@@ -2168,12 +2174,14 @@ impl Interactivity {
                     tab_group = self.tab_index;
                 }
 
+                let scroll_reach = self.scroll_reach(&style);
                 window.with_element_opacity(style.opacity, |window| {
                     window.with_layout_direction(style.direction, |window| {
                         style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
                             window.with_text_style(style.text_style().cloned(), |window| {
-                                window.with_content_mask(
+                                window.with_content_mask_and_scroll(
                                     style.overflow_mask(bounds, window.rem_size()),
+                                    scroll_reach,
                                     |window| {
                                         window.with_tab_group(tab_group, |window| {
                                             // Register the container's own focus handle *inside* its

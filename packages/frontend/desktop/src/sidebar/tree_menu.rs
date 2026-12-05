@@ -406,16 +406,22 @@ impl RenderOnce for TreePopup {
             panel = panel.child(content.relative().top(-self.scroll_y.min(max_scroll)));
             if max_scroll > px(0.0) {
                 let shell = self.shell;
-                panel = panel.overflow_hidden().on_scroll(move |event, _, app| {
-                    let dy = event.delta.pixel_delta(MENU_ROW_HEIGHT).y;
-                    shell.update(app, |shell, cx| {
-                        if let Some(Popup::Tree(tree)) = &mut shell.state.sidebar.popup {
-                            tree.scroll_y = (tree.scroll_y - dy).clamp(px(0.0), max_scroll);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
+                panel = panel
+                    .snapshot_scroll_range(
+                        ui::point(px(0.0), self.scroll_y.min(max_scroll)),
+                        ui::point(px(0.0), max_scroll),
+                    )
+                    .overflow_hidden()
+                    .on_scroll(move |event, _, app| {
+                        let dy = event.delta.pixel_delta(MENU_ROW_HEIGHT).y;
+                        shell.update(app, |shell, cx| {
+                            if let Some(Popup::Tree(tree)) = &mut shell.state.sidebar.popup {
+                                tree.scroll_y = (tree.scroll_y - dy).clamp(px(0.0), max_scroll);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        });
                     });
-                });
             }
         }
         deferred(anchored().position(self.position).child(panel))
