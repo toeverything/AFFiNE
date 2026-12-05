@@ -268,22 +268,54 @@ impl PlaygroundView {
         if cell.block_id != block_id || cell.row_id != row_id || cell.column_id != column_id {
             return None;
         }
-        if !cell.input.selection.is_empty() {
-            return None;
-        }
-        let caret = cell.input.focus();
-        if caret <= at_offset {
-            return None;
-        }
         let units: Vec<u16> = cell.input.text.encode_utf16().collect();
         if units.get(at_offset) != Some(&u16::from(b'@')) {
             return None;
         }
-        let query = String::from_utf16(units.get(at_offset + 1..caret)?).ok()?;
+        // A running composition replaces its range of the committed text in the query.
+        let (end, query) = match cell.input.preedit.as_ref() {
+            None => {
+                let caret = cell.input.focus();
+                if !cell.input.selection.is_empty() || caret <= at_offset {
+                    return None;
+                }
+                (
+                    caret,
+                    String::from_utf16(units.get(at_offset + 1..caret)?).ok()?,
+                )
+            }
+            Some(pre) => {
+                let range = pre.replacement.clone();
+                if range.start <= at_offset || range.start > range.end || range.end > units.len() {
+                    return None;
+                }
+                let committed = String::from_utf16(units.get(at_offset + 1..range.start)?);
+                (range.end, committed.ok()? + &pre.text)
+            }
+        };
         if query.contains('\n') || query.starts_with(char::is_whitespace) {
             return None;
         }
-        Some((at_offset, caret, query))
+        Some((at_offset, end, query))
+    }
+
+    /// Drop a running composition of the focused cell that the `@` menu used as its filter,
+    /// before the chosen item writes, so the composed text is never written next to the chip.
+    pub(crate) fn discard_table_cell_menu_preedit(&mut self, window: &mut Window) {
+        let Some(cell) = self
+            .table_cell
+            .as_mut()
+            .filter(|cell| cell.input.composing())
+        else {
+            return;
+        };
+        cell.input.cancel_preedit();
+        cell.clear_preedit_anchors();
+        if let Some(dirty) = &mut self.dirty_text {
+            dirty.insert(cell.block_id.clone());
+        }
+        self.doc_rev += 1;
+        window.notify_text_input_changed(&self.editor_focus);
     }
 
     /// Synchronize an open table-cell `@` linked-doc menu with the focused cell's text and caret.

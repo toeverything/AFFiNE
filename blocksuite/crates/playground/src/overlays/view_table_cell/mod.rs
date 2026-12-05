@@ -342,9 +342,10 @@ impl PlaygroundView {
         if self.table_is_readonly() || self.has_table_area() {
             return None;
         }
-        let (block_id, row_id, column_id, splice) = {
+        let (block_id, row_id, column_id, splice, cancelled) = {
             let cell = self.table_cell.as_mut()?;
             cell.goal_x = None;
+            let was_composing = cell.input.composing();
             let mut edit = TableCellEdit {
                 input: TableCellEditInput {
                     buffer: &mut cell.input,
@@ -356,13 +357,21 @@ impl PlaygroundView {
                 self.wrap_table_cell_selection(&open, close, window, cx);
                 return Some(());
             }
+            let cancelled = splice.is_none() && was_composing && !cell.input.composing();
             (
                 cell.block_id.clone(),
                 cell.row_id.clone(),
                 cell.column_id.clone(),
                 splice,
+                cancelled,
             )
         };
+        if cancelled {
+            if let Some(dirty) = &mut self.dirty_text {
+                dirty.insert(block_id.clone());
+            }
+            self.doc_rev += 1;
+        }
         if let Some((start, del, ref insert)) = splice {
             let now_ms = self.now_ms(cx) as u64;
             let commit = self.page_mut().ok().and_then(|page| {
@@ -417,6 +426,7 @@ impl PlaygroundView {
                 dirty.insert(block_id);
             }
             self.doc_rev += 1;
+            self.sync_table_cell_linked_doc_trigger(cx);
         }
         self.table_cell_update_anchors();
         self.reset_caret_blink(cx);

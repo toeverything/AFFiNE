@@ -648,14 +648,10 @@ impl PlaygroundView {
         }
         if cmd
             && !page_ro
+            && self.editor.selection.is_some()
             && let Some(command) = block_selection::conversion_shortcut(key, m.alt, m.shift)
-            && let Some(block_id) = self
-                .editor
-                .selection
-                .as_ref()
-                .map(|sel| sel.focus.block_id.clone())
         {
-            if let Err(err) = self.run_slash_command(&block_id, command, false, w, cx) {
+            if let Err(err) = self.run_format_turn_into(command, w, cx) {
                 eprintln!("conversion shortcut {key}: {err}");
             }
             w.prevent_default();

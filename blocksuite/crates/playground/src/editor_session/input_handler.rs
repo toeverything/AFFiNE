@@ -407,7 +407,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.editor.preedit.is_some() {
             self.clear_composition(w, cx);
             if text.is_empty() {
-                return;
+                return self.sync_typed_menus(cx);
             }
         }
         if let Some(sel) = selection
@@ -483,7 +483,7 @@ impl EntityInputHandler for PlaygroundView {
         }
         if text.is_empty() {
             self.clear_composition(w, cx);
-            return;
+            return self.sync_typed_menus(cx);
         }
         let Some(sel) = self.replacement_selection(r) else {
             return;
@@ -516,6 +516,7 @@ impl EntityInputHandler for PlaygroundView {
         });
         self.editor.reveal = true;
         self.doc_rev += 1;
+        self.sync_typed_menus(cx);
         self.reset_caret_blink(cx);
         w.notify_text_input_changed(&self.editor_focus);
         cx.notify();

@@ -246,16 +246,71 @@ impl PlaygroundView {
             FormatMoreAction::Duplicate => BlockMenuAction::Duplicate,
             FormatMoreAction::Delete => BlockMenuAction::Delete,
         };
-        let block_id = self
-            .editor
-            .selection
-            .as_ref()
-            .map(|s| s.focus.block_id.clone())
-            .or_else(|| self.editor.block_selection.first().cloned());
-        if let Some(block_id) = block_id {
+        if let Some(sel) = self.editor.selection.clone().filter(|sel| !sel.empty()) {
+            // A text selection acts on its text (`Copy`, `Delete`) or on the whole top-level
+            // blocks that it touches (`Duplicate`), as BlockSuite does.
+            match mapped {
+                BlockMenuAction::Copy => {
+                    if let Some(slice) = self.clipboard_slice() {
+                        crate::clipboard::write_slice(&slice, cx);
+                        self.show_timed_context_toast("Copied to clipboard", cx);
+                    }
+                }
+                BlockMenuAction::Duplicate => {
+                    let ids = self.format_selection_block_ids();
+                    let Some(last) = ids.last().cloned() else {
+                        return Ok(());
+                    };
+                    self.set_block_selection(ids, false, window, cx);
+                    self.execute_block_menu_action(&last, mapped, window, cx)?;
+                }
+                BlockMenuAction::Delete => {
+                    self.editor.preedit = None;
+                    self.replace_selection(sel, "", window, cx)?;
+                }
+            }
+            return Ok(());
+        }
+        if let Some(block_id) = self.editor.block_selection.first().cloned() {
             self.execute_block_menu_action(&block_id, mapped, window, cx)?;
+            if mapped == BlockMenuAction::Copy {
+                self.show_timed_context_toast("Copied to clipboard", cx);
+            }
         }
         Ok(())
+    }
+
+    /// Run a `Turn into` choice of the format toolbar on every block that the selection touches.
+    pub(crate) fn run_format_turn_into(
+        &mut self,
+        command: SlashCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        let ids = self.format_selection_block_ids();
+        match command {
+            SlashCommand::Equation | SlashCommand::Callout => {
+                self.run_equation_or_callout_conversion(&ids, command, window, cx)
+            }
+            SlashCommand::Paragraph(_) | SlashCommand::List(_) | SlashCommand::Code
+                if ids.len() > 1 =>
+            {
+                self.convert_blocks_by_ids(&ids, command, false, window, cx)
+                    .map(drop)
+            }
+            _ => {
+                let Some(block_id) = self
+                    .editor
+                    .selection
+                    .as_ref()
+                    .map(|sel| sel.focus.block_id.clone())
+                    .or_else(|| self.editor.block_selection.first().cloned())
+                else {
+                    return Ok(());
+                };
+                self.run_slash_command(&block_id, command, false, window, cx)
+            }
+        }
     }
 
     pub(in crate::overlays) fn format_selection_block_ids(&self) -> Vec<String> {
@@ -697,6 +752,195 @@ impl PlaygroundView {
                 cx,
             );
             window.request_virtual_keyboard();
+        }
+    }
+}
+
+#[cfg(test)]
+mod format_more_tests {
+    use blocksuite_playground_doc::{
+        read::BlockContent,
+        schema::{ListType, ParagraphType},
+    };
+
+    use crate::overlays::{
+        FormatMoreAction, OverlayEvent, SlashCommand,
+        tests::Session,
+        view_slash_blocks::ime_menu_tests::{children, node, open_doc, plain, select, with},
+    };
+
+    const BLOCKS: &[(&str, &str, Option<&str>)] = &[
+        ("p1", "Hello world", None),
+        ("c1", "kid", Some("p1")),
+        ("p2", "Second", None),
+        ("p3", "Third", None),
+    ];
+
+    fn more(session: &Session, action: FormatMoreAction) {
+        session.overlay(OverlayEvent::FormatMore(action));
+        session.frame();
+    }
+
+    fn texts(session: &Session, ids: &[String]) -> Vec<String> {
+        ids.iter()
+            .map(|id| plain(session, id).unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn more_delete_removes_selected_text_or_selected_blocks_in_one_undo_step() {
+        type Case = (
+            &'static str,
+            fn(&Session),
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let cases: [Case; 3] = [
+            (
+                "substring",
+                |s| select(s, ("p1", 6), ("p1", 11)),
+                &["Hello ", "Second", "Third"],
+                &["kid"],
+            ),
+            (
+                "across three paragraphs",
+                |s| select(s, ("p1", 6), ("p3", 2)),
+                &["Hello ird"],
+                &[],
+            ),
+            (
+                "block selection",
+                |s| {
+                    with(s, |view, window, cx| {
+                        view.set_block_selection(vec!["p2".into(), "p3".into()], false, window, cx);
+                    });
+                },
+                &["Hello world"],
+                &["kid"],
+            ),
+        ];
+        for (name, setup, note_texts, p1_children) in cases {
+            let session = open_doc(BLOCKS, |_| {});
+            setup(&session);
+            more(&session, FormatMoreAction::Delete);
+            assert_eq!(
+                texts(&session, &children(&session, "n")),
+                note_texts,
+                "{name}"
+            );
+            assert_eq!(
+                texts(&session, &children(&session, "p1")),
+                p1_children,
+                "{name}: children of the first paragraph"
+            );
+            session.undo();
+            assert_eq!(
+                texts(&session, &children(&session, "n")),
+                ["Hello world", "Second", "Third"],
+                "{name}: one undo restores the blocks"
+            );
+            assert_eq!(plain(&session, "c1").as_deref(), Some("kid"), "{name}");
+        }
+    }
+
+    #[test]
+    fn more_copy_writes_the_selected_substring_and_keeps_the_selection() {
+        let session = open_doc(BLOCKS, |_| {});
+        select(&session, ("p1", 6), ("p1", 11));
+        let written = session.written();
+        more(&session, FormatMoreAction::Copy);
+        let clip = with(&session, |_, _, cx| cx.read_from_clipboard()).expect("clipboard");
+        assert_eq!(clip.text().as_deref(), Some("world"));
+        assert_eq!(session.written(), written);
+        let selection = session.view(|view, _| {
+            view.editor.selection.as_ref().map(|s| {
+                (
+                    s.anchor.block_id.clone(),
+                    s.anchor.offset(),
+                    s.focus.block_id.clone(),
+                    s.focus.offset(),
+                )
+            })
+        });
+        assert_eq!(selection, Some(("p1".into(), 6, "p1".into(), 11)));
+        assert_eq!(
+            session.view(|view, _| view.overlays().context_toast_message().map(str::to_owned)),
+            Some("Copied to clipboard".to_string())
+        );
+    }
+
+    #[test]
+    fn more_duplicate_copies_every_touched_block_after_the_last_in_one_undo_step() {
+        let session = open_doc(BLOCKS, |_| {});
+        select(&session, ("p1", 6), ("p2", 3));
+        more(&session, FormatMoreAction::Duplicate);
+        let note = children(&session, "n");
+        assert_eq!(
+            texts(&session, &note),
+            ["Hello world", "Second", "Hello world", "Second", "Third"]
+        );
+        assert_eq!(&note[..2], ["p1", "p2"]);
+        assert_eq!(texts(&session, &children(&session, &note[2])), ["kid"]);
+        session.undo();
+        assert_eq!(children(&session, "n"), ["p1", "p2", "p3"]);
+    }
+
+    #[test]
+    fn turn_into_converts_every_paragraph_of_a_text_selection_in_one_undo_step() {
+        let cases = [
+            (
+                SlashCommand::Paragraph(ParagraphType::H2),
+                "affine:paragraph",
+            ),
+            (SlashCommand::List(ListType::Bulleted), "affine:list"),
+            (SlashCommand::Code, "affine:code"),
+        ];
+        let blocks = &[
+            ("p1", "One", None),
+            ("p2", "Two", None),
+            ("p3", "Three", None),
+        ];
+        for (command, flavour) in cases {
+            let session = open_doc(blocks, |_| {});
+            select(&session, ("p1", 1), ("p3", 2));
+            session.overlay(OverlayEvent::FormatTurnInto(command));
+            session.frame();
+            let note = children(&session, "n");
+            assert_eq!(
+                texts(&session, &note),
+                ["One", "Two", "Three"],
+                "{command:?}"
+            );
+            for id in &note {
+                let block = node(&session, id).expect("block");
+                assert_eq!(block.flavour, flavour, "{command:?}");
+                if flavour == "affine:paragraph" {
+                    assert!(
+                        matches!(
+                            block.content,
+                            BlockContent::Paragraph {
+                                kind: ParagraphType::H2,
+                                ..
+                            }
+                        ),
+                        "{command:?}"
+                    );
+                }
+            }
+            session.undo();
+            assert_eq!(children(&session, "n"), ["p1", "p2", "p3"], "{command:?}");
+            for id in ["p1", "p2", "p3"] {
+                assert!(
+                    matches!(
+                        node(&session, id).map(|b| b.content),
+                        Some(BlockContent::Paragraph {
+                            kind: ParagraphType::Text,
+                            ..
+                        })
+                    ),
+                    "{command:?}: one undo restores {id}"
+                );
+            }
         }
     }
 }

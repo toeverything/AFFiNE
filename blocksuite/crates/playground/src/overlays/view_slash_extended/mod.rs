@@ -159,16 +159,13 @@ impl PlaygroundView {
         let node = &parent.children[slot];
         let parent_id = parent.id.as_str();
 
-        let trigger = self.editor.slash_trigger.take();
         let strip = if typed {
-            let found = trigger
-                .filter(|(trigger, _)| trigger == block_id)
-                .and_then(|(_, position)| self.typed_slash(block_id, &position));
-            let Some((slash, caret, _)) = found else {
+            let Some(strip) = self.take_typed_slash_strip(block_id, window) else {
                 return Ok(());
             };
-            Some((slash, caret - slash))
+            Some(strip)
         } else {
+            self.editor.slash_trigger = None;
             None
         };
         let offset = strip.map(|(slash, _)| slash).unwrap_or_else(|| {
