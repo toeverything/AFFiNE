@@ -117,30 +117,6 @@ struct NativeSignInPalette {
     isDark ? Color(red: 0.44, green: 0.86, blue: 0.57) : Color(red: 0.10, green: 0.58, blue: 0.25)
   }
 
-  var hudBackground: Color {
-    isDark ? Color.white.opacity(0.10) : Color.white.opacity(0.72)
-  }
-
-  var hudBorder: Color {
-    isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.86)
-  }
-
-  var hudIconBackground: Color {
-    isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
-  }
-
-  var hudLoadingTrack: Color {
-    isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.07)
-  }
-
-  var hudGradientEnd: Color {
-    isDark ? Color(red: 0.68, green: 0.45, blue: 1.0) : Color(red: 0.62, green: 0.30, blue: 0.96)
-  }
-
-  var hudShadow: Color {
-    isDark ? Color.black.opacity(0.32) : Color.black.opacity(0.14)
-  }
-
   var closeIcon: Color {
     isDark ? Color.white.opacity(0.92) : Color(red: 0.18, green: 0.18, blue: 0.18)
   }

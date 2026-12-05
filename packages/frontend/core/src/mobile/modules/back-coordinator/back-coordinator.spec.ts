@@ -157,4 +157,18 @@ describe('MobileBackCoordinator', () => {
     expect(calls).toEqual(['menu', 'confirm', 'modal']);
     expect(destination).not.toHaveBeenCalled();
   });
+
+  it('reports open visual layers only while one is registered', () => {
+    const coordinator = createCoordinator();
+    coordinator.setDestination({ kind: 'doc', back: vi.fn() });
+    expect(coordinator.hasVisualLayer$.value).toBe(false);
+
+    const parent = coordinator.registerVisual({ handle: vi.fn() });
+    coordinator.registerVisual({ parent: parent.id, handle: vi.fn() });
+    expect(coordinator.hasVisualLayer$.value).toBe(true);
+
+    parent.dispose();
+    expect(coordinator.hasVisualLayer$.value).toBe(false);
+    expect(coordinator.canHandle$.value).toBe(true);
+  });
 });

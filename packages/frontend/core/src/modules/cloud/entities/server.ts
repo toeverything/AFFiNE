@@ -15,7 +15,10 @@ import { AuthService } from '../services/auth';
 import { FetchService } from '../services/fetch';
 import { GraphQLService } from '../services/graphql';
 import { ServerRealtimeService } from '../services/realtime';
-import { ServerConfigStore } from '../stores/server-config';
+import {
+  ServerConfigStore,
+  type ServerConfigType,
+} from '../stores/server-config';
 import type { ServerListStore } from '../stores/server-list';
 import type { ServerConfig, ServerMetadata } from '../types';
 
@@ -79,17 +82,7 @@ export class Server extends Entity<{
         backoffRetry({
           count: Infinity,
         }),
-        tap(config => {
-          this.serverListStore.updateServerConfig(this.serverMetadata.id, {
-            credentialsRequirement: config.credentialsRequirement,
-            features: config.features,
-            oauthProviders: config.oauthProviders,
-            serverName: config.name,
-            type: config.type,
-            version: config.version,
-            initialized: config.initialized,
-          });
-        }),
+        tap(config => this.storeConfig(config)),
         onStart(() => {
           this.isConfigRevalidating$.next(true);
         }),
@@ -99,6 +92,27 @@ export class Server extends Entity<{
       );
     })
   );
+
+  async refreshConfig(signal?: AbortSignal) {
+    const config = await this.serverConfigStore.fetchServerConfig(
+      this.baseUrl,
+      signal
+    );
+    this.storeConfig(config);
+    return config;
+  }
+
+  private storeConfig(config: ServerConfigType) {
+    this.serverListStore.updateServerConfig(this.serverMetadata.id, {
+      credentialsRequirement: config.credentialsRequirement,
+      features: config.features,
+      oauthProviders: config.oauthProviders,
+      serverName: config.name,
+      type: config.type,
+      version: config.version,
+      initialized: config.initialized,
+    });
+  }
 
   async waitForConfigRevalidation(signal?: AbortSignal) {
     try {

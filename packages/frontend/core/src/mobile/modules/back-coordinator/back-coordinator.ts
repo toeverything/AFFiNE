@@ -77,6 +77,7 @@ export class MobileBackCoordinator extends Service {
   private readonly sources: MobileSourceToken[] = [];
 
   readonly canHandle$ = new LiveData(false);
+  readonly hasVisualLayer$ = new LiveData(false);
   readonly canInteractivePop$ = new LiveData(false);
 
   registerVisual({
@@ -258,6 +259,7 @@ export class MobileBackCoordinator extends Service {
     const destinationCanPop =
       !isMobileRootDestination(this.destination.kind) &&
       !!this.destination.back;
+    this.hasVisualLayer$.next(!!layer);
     this.canHandle$.next(!!layer || destinationCanPop);
     this.canInteractivePop$.next(layer ? layer.interactive : destinationCanPop);
   }

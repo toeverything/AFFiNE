@@ -115,6 +115,14 @@ class AFFiNEViewController: CAPBridgeViewController, UIScrollViewDelegate, Affin
     Task { @MainActor [weak self, webView] in
       guard let self else { return }
 
+      if await self.hasMobileVisualLayer(in: webView) {
+        if self.intelligentsButton?.isHidden == false {
+          self.dismissIntelligentsButton()
+        }
+        self.isCheckingIntelligentEligibility = false
+        return
+      }
+
       guard await PaywallAuthGuard.currentUserIdentifier(in: webView) != nil else {
         if self.intelligentsButton?.isHidden == false {
           self.dismissIntelligentsButton()
@@ -141,6 +149,14 @@ class AFFiNEViewController: CAPBridgeViewController, UIScrollViewDelegate, Affin
         }
       }
     }
+  }
+
+  private func hasMobileVisualLayer(in webView: WKWebView) async -> Bool {
+    let result = try? await webView.callAsyncJavaScript(
+      "return window.hasMobileVisualLayer?.() === true;",
+      contentWorld: .page
+    )
+    return result as? Bool == true
   }
 
   override func viewDidDisappear(_ animated: Bool) {

@@ -276,7 +276,7 @@ describe('ServerRealtimeService & RealtimeService', () => {
       features: [],
       oauthProviders: [],
       type: ServerDeploymentType.Selfhosted,
-      version: '0.27.2',
+      version: '0.27.5',
       initialized: true,
       credentialsRequirement: {
         password: { minLength: 8, maxLength: 32 },
@@ -342,7 +342,7 @@ describe('ServerRealtimeService & RealtimeService', () => {
             features: [],
             oauthProviders: [],
             type: ServerDeploymentType.Selfhosted,
-            version: '0.27.2',
+            version: '0.27.5',
             initialized: true,
             credentialsRequirement: {
               password: { minLength: 8, maxLength: 32 },
