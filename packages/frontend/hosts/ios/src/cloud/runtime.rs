@@ -628,6 +628,13 @@ impl Worker {
     }
 
     fn connect_workspace(&mut self, scope: AccountScope, workspace_id: String, now_ms: i64) {
+        if self.auth.workspace_access(&scope, &workspace_id) == AccountAccess::Sealed {
+            self.apply(vec![AuthEffect::Seal {
+                scope,
+                workspace_id: Some(workspace_id),
+            }]);
+            return;
+        }
         let mut peer = LegacyDocumentPeer::new(
             scope.clone(),
             SpaceKind::Workspace(workspace_id.clone()),
@@ -1287,7 +1294,7 @@ mod tests {
     }
 
     #[test]
-    fn document_revocations_keep_the_workspace_and_workspace_revocations_seal_it() {
+    fn revoked_workspace_reconnects_only_after_access_returns() {
         let host = Arc::new(HostCalls::default());
         let mut keychain = FakeKeychain::default();
         let mut worker = Worker::new(
@@ -1378,5 +1385,32 @@ mod tests {
             worker.auth.workspace_access(&scope, "ws"),
             AccountAccess::Sealed
         );
+
+        worker.connect_workspace(scope.clone(), key.workspace_id.clone(), NOW);
+        let (events, calls) = posted(&host);
+        assert!(worker.peers.is_empty());
+        assert!(calls.is_empty());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], "accessChanged");
+        assert_eq!(events[0]["workspaceId"], "ws");
+        assert_eq!(events[0]["access"], "sealed");
+
+        worker.connect_workspace(scope.clone(), "other-ws".into(), NOW);
+        let other = PeerKey {
+            scope: scope.clone(),
+            workspace_id: "other-ws".into(),
+        };
+        let (_, calls) = posted(&host);
+        assert!(matches!(calls.as_slice(), [HostCallKind::WsOpen { .. }]));
+        assert_eq!(worker.peers.len(), 1);
+        assert!(worker.peers.contains_key(&other));
+
+        let effects = worker.auth.restore_access(&scope, Some(&key.workspace_id));
+        worker.apply(effects);
+        worker.connect_workspace(scope, key.workspace_id.clone(), NOW);
+        let (_, calls) = posted(&host);
+        assert!(matches!(calls.as_slice(), [HostCallKind::WsOpen { .. }]));
+        assert_eq!(worker.peers.len(), 2);
+        assert!(worker.peers.contains_key(&key));
     }
 }

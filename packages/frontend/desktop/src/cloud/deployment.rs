@@ -1,6 +1,9 @@
 //! Server version and release channel policy for desktop sign-in.
 
-use affine_client::host::PlatformKind;
+use affine_client::{
+    host::{BuildChannel, PlatformKind},
+    official_cloud_base_url,
+};
 use affine_store::CanonicalOrigin;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -21,11 +24,12 @@ impl DesktopReleaseChannel {
     }
 
     pub const fn native_endpoint(self) -> &'static str {
-        match self {
-            Self::Stable => "https://app.affine.pro",
-            Self::Beta => "https://insider.affine.pro",
-            Self::Canary => "https://affine.fail",
-        }
+        let channel = match self {
+            Self::Stable => BuildChannel::Stable,
+            Self::Beta => BuildChannel::Beta,
+            Self::Canary => BuildChannel::Canary,
+        };
+        official_cloud_base_url(PlatformKind::Desktop, channel)
     }
 
     pub fn origin(
@@ -41,74 +45,29 @@ impl DesktopReleaseChannel {
     }
 }
 
-const MINIMUM: (u64, u64, u64) = (0, 27, 5);
-
-pub(super) fn require_supported_version(raw: &str) -> anyhow::Result<()> {
-    if supported_version(raw) {
-        return Ok(());
-    }
-    let version: String = raw.chars().filter(|ch| !ch.is_control()).take(48).collect();
-    let version = if version.is_empty() {
-        "unknown"
-    } else {
-        version.as_str()
-    };
-    let (major, minor, patch) = MINIMUM;
-    anyhow::bail!(
-        "Unsupported server version ({version}). Requires {major}.{minor}.{patch} or later."
-    );
-}
-
-fn supported_version(raw: &str) -> bool {
-    let raw = raw.trim();
-    if raw.eq_ignore_ascii_case("canary") {
-        return true;
-    }
-    let raw = raw.strip_prefix(['v', 'V']).unwrap_or(raw);
-    let (version, build) = raw
-        .split_once('+')
-        .map_or((raw, None), |(left, right)| (left, Some(right)));
-    if build.is_some_and(|value| !valid_identifiers(value)) {
-        return false;
-    }
-    let (core, pre) = version
-        .split_once('-')
-        .map_or((version, None), |(left, right)| (left, Some(right)));
-    if pre.is_some_and(|value| !valid_identifiers(value)) {
-        return false;
-    }
-    let mut parts = core.split('.');
-    let Some(version) = parts
-        .next()
-        .and_then(number)
-        .zip(parts.next().and_then(number))
-        .zip(parts.next().and_then(number))
-        .map(|((major, minor), patch)| (major, minor, patch))
-    else {
-        return false;
-    };
-    parts.next().is_none() && version >= MINIMUM
-}
-
-fn number(value: &str) -> Option<u64> {
-    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    value.parse().ok()
-}
-
-fn valid_identifiers(value: &str) -> bool {
-    value.split('.').all(|id| {
-        !id.is_empty()
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use affine_client::remote::ensure_supported_server_version;
+
+    #[test]
+    fn release_channels_pick_official_native_or_current_web_origin() -> anyhow::Result<()> {
+        let web = CanonicalOrigin::parse("https://notes.example.com")?;
+        for (channel, endpoint) in [
+            (DesktopReleaseChannel::Stable, "https://app.affine.pro"),
+            (DesktopReleaseChannel::Beta, "https://insider.affine.pro"),
+            (DesktopReleaseChannel::Canary, "https://affine.fail"),
+        ] {
+            assert_eq!(channel.native_endpoint(), endpoint);
+            assert_eq!(
+                channel.origin(PlatformKind::Desktop, None)?.as_str(),
+                endpoint
+            );
+            assert_eq!(channel.origin(PlatformKind::Web, Some(web.clone()))?, web);
+            assert!(channel.origin(PlatformKind::Web, None).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn accepts_current_channels_and_rejects_old_or_malformed_versions() {
@@ -127,12 +86,16 @@ mod tests {
             "1.0.0+build.01",
             "2026.11.30-canary.907",
             "canary",
-            " CANARY ",
+            " canary ",
         ] {
-            assert!(supported_version(accepted), "{accepted}");
+            assert!(
+                ensure_supported_server_version(accepted).is_ok(),
+                "{accepted}"
+            );
         }
         for rejected in [
             "",
+            " CANARY ",
             "vague",
             "0.27.4",
             "v0.27.4",
@@ -145,7 +108,10 @@ mod tests {
             "0.27.5-rc. 1",
             "0.28.0+",
         ] {
-            assert!(!supported_version(rejected), "{rejected}");
+            assert!(
+                ensure_supported_server_version(rejected).is_err(),
+                "{rejected}"
+            );
         }
     }
 }

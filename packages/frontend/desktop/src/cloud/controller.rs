@@ -9,7 +9,7 @@ use affine_client::{
     host::PlatformKind,
     remote::{
         CaptchaProof, CatalogPort, RemoteError, RemoteWorkspace, ServerProbe, ServerProbePort,
-        SessionGrant, SessionPort,
+        SessionGrant, SessionPort, ensure_supported_server_version,
     },
     server::ServerRegistry,
 };
@@ -17,7 +17,7 @@ use affine_store::{AccountScope, CanonicalOrigin};
 
 use super::{
     DesktopCloudAccount, DesktopCloudState, DesktopCloudWorkspace, DesktopMigration,
-    DesktopReleaseChannel, deployment::require_supported_version,
+    DesktopReleaseChannel,
 };
 
 /// Services supplied by the composition root. These ports carry domain types.
@@ -177,7 +177,23 @@ impl DesktopCloud {
 
     pub async fn restore(&mut self, now_ms: i64) -> anyhow::Result<()> {
         let effects = self.coordinator.restore(self.vault.as_mut()).await?;
-        self.apply_effects(effects, now_ms).await?;
+        for effect in effects {
+            let scope = match &effect {
+                AuthEffect::ResumeSync { scope, .. }
+                | AuthEffect::StopSync { scope, .. }
+                | AuthEffect::Seal { scope, .. }
+                | AuthEffect::SaveLocalCopy { scope }
+                | AuthEffect::DiscardUnsynced { scope } => scope.clone(),
+            };
+            if let Err(error) = self.host.apply_account_effect(effect, now_ms).await {
+                self.notice.get_or_insert_with(|| {
+                    format!(
+                        "Cannot restore sync for {} on {}. {error}",
+                        scope.user_id, scope.origin
+                    )
+                });
+            }
+        }
         for scope in self.coordinator.visible_accounts() {
             if self.coordinator.access(&scope) != AccountAccess::Active {
                 continue;
@@ -190,10 +206,12 @@ impl DesktopCloud {
                     | RemoteError::AccountDeleted),
                 ) => {
                     if let Err(error) = self.on_remote_error(&scope, None, error, now_ms).await {
-                        self.notice = Some(error.to_string());
+                        self.notice.get_or_insert_with(|| error.to_string());
                     }
                 }
-                Err(error) => self.notice = Some(error.to_string()),
+                Err(error) => {
+                    self.notice.get_or_insert_with(|| error.to_string());
+                }
             }
         }
         Ok(())
@@ -204,7 +222,7 @@ impl DesktopCloud {
         origin: &CanonicalOrigin,
     ) -> anyhow::Result<ServerProbe> {
         let probe = self.services.probe(origin).await?;
-        require_supported_version(&probe.version)?;
+        ensure_supported_server_version(&probe.version)?;
         Ok(probe)
     }
 

@@ -80,10 +80,50 @@ impl SqliteWorkspaceStore {
                 .doc_sync
                 .on_doc_receipt_acknowledged(&doc_id, receipt.seq.0);
         }
-        for (doc_id, clock) in &outcome.advanced_pushed_clocks {
-            session
-                .clock_receipts
-                .settle(doc_id, &session.doc_sync, |row| row.timestamp <= *clock);
+        for (doc_id, clock) in &outcome.covered_pushed_clocks {
+            let doc_id = doc_id.as_str();
+            // A reopened session keeps the old pushes for reconciliation. A durable receipt
+            // can settle them when it also covers the current document and no new write waits.
+            if session.doc_sync.entry(doc_id).is_some_and(|entry| {
+                entry.in_flight_pushes.is_empty()
+                    && entry.reconcile_barrier_seq.is_none()
+                    && entry.abandoned_push_seq.is_some_and(|abandoned| {
+                        outcome
+                            .contiguous_acked_seqs
+                            .get(doc_id)
+                            .is_some_and(|acked| abandoned <= acked.0)
+                    })
+            }) && !session
+                .pending_persist_updates
+                .iter()
+                .any(|(update, _)| update.doc_id == doc_id)
+                && !session.unhydrated_pending_deltas.contains_key(doc_id)
+                && !session
+                    .directory
+                    .lock_directory()
+                    .db()
+                    .pending_updates()
+                    .iter()
+                    .any(|update| update.doc_id == doc_id)
+                && self
+                    .storage
+                    .get_doc_clock(doc_id)
+                    .await?
+                    .is_some_and(|local| local.timestamp <= *clock)
+            {
+                session.doc_sync.mark_push_clean_after_load(doc_id);
+                session.doc_sync.entry_mut(doc_id).server_has_state = false;
+            }
+            // Keep the row clocks for later receipts while an old segment still needs proof.
+            if session
+                .doc_sync
+                .entry(doc_id)
+                .is_none_or(|entry| entry.abandoned_push_seq.is_none())
+            {
+                session
+                    .clock_receipts
+                    .settle(doc_id, &session.doc_sync, |row| row.timestamp <= *clock);
+            }
         }
         Ok(outcome)
     }
@@ -182,7 +222,7 @@ mod tests {
     use crate::{
         EditorDocMode,
         host::HostKind,
-        session::{UnhydratedDelta, UnhydratedDeltaOrigin},
+        session::{UnhydratedDelta, UnhydratedDeltaOrigin, WorkspaceSession},
         session_ops::{RowProof, RowStamp},
     };
 
@@ -391,6 +431,260 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn queue_replay_test_row(session: &mut WorkspaceSession, doc_id: &str, seq: u64, ts: i64) {
+        let doc = y_octo::DocOptions::from_identity(70 + seq, doc_id.into()).build();
+        doc.get_or_create_text("content")
+            .unwrap()
+            .insert(0, "pending")
+            .unwrap();
+        assert_eq!(session.doc_sync.mark_local_write(doc_id), seq);
+        session.push_stamped_persist_update(
+            PendingDocUpdate {
+                doc_id: doc_id.into(),
+                update: doc.encode_update_v1().unwrap(),
+            },
+            RowStamp {
+                event_ms: Some(ts),
+                proof: RowProof::Pushed(seq),
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn receipt_replay_settles_both_sessions_that_loaded_the_same_rows() {
+        for order in [
+            &[(1, Some(1))][..],
+            &[(1, Some(1)), (2, Some(2))],
+            &[(2, None), (1, Some(2))],
+        ] {
+            let last_seq = order.len() as u64;
+            let dir = temp_dir("shared-receipt-replay");
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+                user_id: "alice@example.com".into(),
+            };
+            let space_id = "ws-replay";
+            let doc_id = "page-replay";
+            let store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, space_id)
+                .await
+                .unwrap();
+            let load = |id| {
+                store.load_workspace_session(
+                    &scope.user_id,
+                    id,
+                    HostKind::Native,
+                    SERVER,
+                    "https://app.affine.pro",
+                    99,
+                )
+            };
+            let mut writer = load(61).await.unwrap();
+            let timestamp = |seq| 100 + i64::try_from(seq).unwrap();
+            for seq in 1..=last_seq {
+                queue_replay_test_row(&mut writer, doc_id, seq, timestamp(seq));
+            }
+            store
+                .flush_session_mutations(&mut writer, None, timestamp(last_seq))
+                .await
+                .unwrap();
+            let mut a = load(62).await.unwrap();
+            let mut b = load(63).await.unwrap();
+            for &(seq, prefix) in order {
+                let receipt = CommitReceipt {
+                    address: DocAddress {
+                        scope: scope.clone(),
+                        route: DocRoute::Workspace {
+                            id: space_id.into(),
+                            resource: WorkspaceResource::Page(doc_id.into()),
+                        },
+                    },
+                    seq: LocalSeq(seq),
+                };
+                for (session, first) in [(&mut a, true), (&mut b, false)] {
+                    assert!(session.doc_sync.has_pending_push(doc_id));
+                    assert_eq!(
+                        session.clock_receipts.push_timestamp_ms(doc_id, seq),
+                        Some(timestamp(seq))
+                    );
+                    let outcome = store
+                        .apply_commit_receipts(session, std::slice::from_ref(&receipt))
+                        .await
+                        .unwrap();
+                    assert_eq!(outcome.ignored_receipts, 0);
+                    assert_eq!(
+                        outcome.contiguous_acked_seqs.get(doc_id),
+                        prefix.map(LocalSeq).as_ref()
+                    );
+                    assert!(outcome.accepted_receipt_seqs[doc_id].contains(&LocalSeq(seq)));
+                    assert_eq!(
+                        outcome.advanced_pushed_clocks.contains_key(doc_id),
+                        first && prefix.is_some()
+                    );
+                    assert_eq!(
+                        outcome
+                            .covered_pushed_clocks
+                            .get(doc_id)
+                            .copied()
+                            .map(naive_utc_to_millis),
+                        prefix.map(timestamp)
+                    );
+                }
+            }
+            for session in [&a, &b] {
+                let entry = session.doc_sync.entry(doc_id).unwrap();
+                assert_eq!(entry.acked_push_seq, Some(last_seq));
+                assert!(entry.in_flight_pushes.is_empty());
+                assert_eq!(entry.abandoned_push_seq, None);
+                assert!(session.doc_sync.pending_push_doc_ids().is_empty());
+                assert!(!session.doc_sync.needs_reconcile_push(doc_id));
+                assert_eq!(
+                    session.clock_receipts.push_timestamp_ms(doc_id, last_seq),
+                    None
+                );
+            }
+            let watermark = store
+                .storage()
+                .get_contiguous_seq_watermark(&scope, doc_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(watermark.contiguous_acked_seq, Some(last_seq));
+            assert!(watermark.pending_commits.is_empty());
+            assert!(watermark.out_of_order_acked_seqs.is_empty());
+            assert_eq!(
+                store
+                    .storage()
+                    .get_scoped_pushed_clock(&scope, doc_id)
+                    .await
+                    .unwrap()
+                    .map(|clock| naive_utc_to_millis(clock.timestamp)),
+                Some(timestamp(last_seq))
+            );
+            store.close().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn old_receipt_replay_matches_cold_open_after_a_new_write() {
+        for confirmed in [false, true] {
+            let dir = temp_dir("old-replay-new-write");
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+                user_id: "alice@example.com".into(),
+            };
+            let space_id = "ws-new-write";
+            let doc_id = "page-new-write";
+            let store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, space_id)
+                .await
+                .unwrap();
+            let load = |id| {
+                store.load_workspace_session(
+                    &scope.user_id,
+                    id,
+                    HostKind::Native,
+                    SERVER,
+                    "https://app.affine.pro",
+                    99,
+                )
+            };
+            let receipt = |seq| CommitReceipt {
+                address: DocAddress {
+                    scope: scope.clone(),
+                    route: DocRoute::Workspace {
+                        id: space_id.into(),
+                        resource: WorkspaceResource::Page(doc_id.into()),
+                    },
+                },
+                seq: LocalSeq(seq),
+            };
+            let mut a = load(61).await.unwrap();
+            queue_replay_test_row(&mut a, doc_id, 1, 101);
+            queue_replay_test_row(&mut a, doc_id, 2, 102);
+            store
+                .flush_session_mutations(&mut a, None, 102)
+                .await
+                .unwrap();
+            let mut b = load(62).await.unwrap();
+            assert_eq!(b.clock_receipts.push_timestamp_ms(doc_id, 1), Some(101));
+            assert_eq!(
+                b.doc_sync.entry(doc_id).unwrap().abandoned_push_seq,
+                Some(2)
+            );
+
+            let initial = store
+                .apply_commit_receipts(&mut a, &[receipt(2), receipt(1)])
+                .await
+                .unwrap();
+            assert_eq!(initial.ignored_receipts, 0);
+            queue_replay_test_row(&mut a, doc_id, 3, 202);
+            store
+                .flush_session_mutations(&mut a, None, 202)
+                .await
+                .unwrap();
+            if confirmed {
+                let new = store
+                    .apply_commit_receipts(&mut a, &[receipt(3)])
+                    .await
+                    .unwrap();
+                assert_eq!(new.ignored_receipts, 0);
+            }
+
+            let replay = store
+                .apply_commit_receipts(&mut b, &[receipt(1)])
+                .await
+                .unwrap();
+            assert_eq!(replay.ignored_receipts, 0);
+            assert!(replay.advanced_pushed_clocks.is_empty());
+            assert_eq!(
+                replay
+                    .covered_pushed_clocks
+                    .get(doc_id)
+                    .copied()
+                    .map(naive_utc_to_millis),
+                Some(if confirmed { 202 } else { 102 })
+            );
+            assert_eq!(
+                replay.contiguous_acked_seqs.get(doc_id),
+                Some(&LocalSeq(if confirmed { 3 } else { 2 }))
+            );
+            assert_eq!(
+                store
+                    .storage()
+                    .get_scoped_pushed_clock(&scope, doc_id)
+                    .await
+                    .unwrap()
+                    .map(|clock| naive_utc_to_millis(clock.timestamp)),
+                Some(if confirmed { 202 } else { 102 })
+            );
+            assert_eq!(
+                store
+                    .storage()
+                    .get_doc_clock(doc_id)
+                    .await
+                    .unwrap()
+                    .map(|clock| naive_utc_to_millis(clock.timestamp)),
+                Some(202)
+            );
+            let cold = load(63).await.unwrap();
+            for session in [&b, &cold] {
+                assert_eq!(session.doc_sync.has_pending_push(doc_id), !confirmed);
+                assert_eq!(session.doc_sync.needs_reconcile_push(doc_id), !confirmed);
+                assert_eq!(
+                    session
+                        .doc_sync
+                        .entry(doc_id)
+                        .unwrap()
+                        .abandoned_push_seq
+                        .is_none(),
+                    confirmed
+                );
+            }
+            store.close().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[tokio::test]
     async fn same_sequence_in_two_sessions_cannot_confirm_the_other_sessions_row() {
         let dir = temp_dir("same-sequence-two-writers");
@@ -514,7 +808,7 @@ mod tests {
         assert_eq!(read_watermark().await, original);
 
         let accepted = store
-            .apply_commit_receipts(&mut second, &[receipt])
+            .apply_commit_receipts(&mut second, std::slice::from_ref(&receipt))
             .await
             .unwrap();
         assert_eq!(accepted.ignored_receipts, 0);
@@ -530,6 +824,22 @@ mod tests {
                 .map(naive_utc_to_millis),
             Some(101),
         );
+
+        // The slot is gone, but its clock cannot cover the colliding write.
+        let mismatch = store
+            .apply_commit_receipts(&mut unacked, &[receipt])
+            .await
+            .unwrap();
+        assert_eq!(mismatch.ignored_receipts, 1);
+        assert!(!unacked.doc_sync.is_push_acked(doc_id, 1));
+        assert!(unacked.doc_sync.has_pending_push(doc_id));
+        assert_eq!(
+            unacked.clock_receipts.push_timestamp_ms(doc_id, 1),
+            Some(301)
+        );
+        let watermark = read_watermark().await;
+        assert_eq!(watermark.contiguous_acked_seq, Some(1));
+        assert!(watermark.pending_commits.is_empty());
         store.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

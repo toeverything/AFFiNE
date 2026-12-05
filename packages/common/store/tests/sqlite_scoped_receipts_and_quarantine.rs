@@ -212,6 +212,42 @@ async fn out_of_order_held_flush_cannot_bypass_seq_gap_and_restart_wraps_cleanly
             .unwrap();
         assert_eq!(all_wm.len(), 1);
         assert_eq!(all_wm[doc_id].contiguous_acked_seq, Some(2));
+        assert!(all_wm[doc_id].pending_commits.is_empty());
+
+        let receipt = CommitReceipt {
+            address: doc_addr.clone(),
+            seq: LocalSeq(1),
+        };
+        for (timestamp, accepted) in [(1_000, true), (1_011, false)] {
+            let replay = storage
+                .apply_verified_commit_receipts_atomic(&alice, "ws-gap", [(&receipt, timestamp)])
+                .await
+                .unwrap();
+            assert_eq!(replay.ignored_receipts, usize::from(!accepted));
+            assert_eq!(
+                replay
+                    .accepted_receipt_seqs
+                    .get(doc_id)
+                    .is_some_and(|seqs| seqs.contains(&LocalSeq(1))),
+                accepted
+            );
+            assert!(replay.advanced_pushed_clocks.is_empty());
+            assert_eq!(
+                replay
+                    .covered_pushed_clocks
+                    .get(doc_id)
+                    .copied()
+                    .map(naive_utc_to_millis),
+                accepted.then_some(1_010)
+            );
+        }
+        assert_eq!(
+            storage
+                .list_contiguous_seq_watermarks(&alice)
+                .await
+                .unwrap(),
+            all_wm
+        );
         storage.close().await;
     }
 

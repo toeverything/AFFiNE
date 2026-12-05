@@ -41,6 +41,8 @@ struct Memory {
     #[cfg(test)]
     fail_local_copy: bool,
     #[cfg(test)]
+    fail_resume: Option<AccountScope>,
+    #[cfg(test)]
     profile_errors: BTreeMap<AccountScope, RemoteError>,
     #[cfg(test)]
     workspace_requests: Vec<AccountScope>,
@@ -317,6 +319,12 @@ impl DesktopCloudHost for PendingOnceCloudHost {
                 return Err(ClientError::Store("Local copy did not reach disk".into()));
             }
             memory.effects.push(effect);
+            #[cfg(test)]
+            if let Some(AuthEffect::ResumeSync { scope, .. }) = memory.effects.last()
+                && memory.fail_resume.as_ref() == Some(scope)
+            {
+                return Err(ClientError::Store("Cannot read saved sync data.".into()));
+            }
             Ok(())
         })
     }
@@ -408,7 +416,7 @@ mod tests {
         CommitReceipt, DocAddress, PeerFailureReason, PeerOperation, PeerSyncEvent, PeerSyncState,
     };
     use std::time::Duration;
-    use ui::{Application, HeadlessPlatform, prelude::*};
+    use ui::{Application, HeadlessPlatform, WindowOptions, point, prelude::*, px};
     use ui_tokens::ThemeMode;
 
     #[test]
@@ -505,6 +513,95 @@ mod tests {
                 assert_eq!(state.access(&healthy), AccountAccess::Active);
             });
             assert_eq!(host.inner.borrow().workspace_requests, [healthy]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restore_keeps_both_catalogs_available_when_the_first_account_cannot_resume_sync()
+    -> anyhow::Result<()> {
+        for fail_resume in [false, true] {
+            let host = PendingOnceCloudHost::new();
+            let mut original = host.controller();
+            original.begin_sign_in(host.account.origin.clone(), None)?;
+            original
+                .sign_in(DesktopSignInAction::Email("alice@example.com".into()), 0)
+                .await?;
+            original
+                .sign_in(DesktopSignInAction::Code("123456".into()), 0)
+                .await?;
+            let healthy = AccountScope {
+                origin: CanonicalOrigin::parse("https://notes.example.com")?,
+                user_id: "bob".into(),
+            };
+            assert!(host.account < healthy);
+            {
+                let mut memory = host.inner.borrow_mut();
+                let mut credentials = memory.vault[&host.account].clone();
+                credentials.scope = healthy.clone();
+                memory.vault.insert(healthy.clone(), credentials);
+                memory.fail_resume = fail_resume.then(|| host.account.clone());
+                memory.effects.clear();
+                memory.workspace_requests.clear();
+            }
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let shell = app.update(|app| {
+                affine_desktop::register_desktop_fonts(app)?;
+                app.open_window(WindowOptions::default(), |_, app| {
+                    app.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-11-28");
+                        let mut shell = DesktopShellView::new(state, cx);
+                        shell.open_cloud_sign_in(None, None, String::new(), cx);
+                        shell.attach_cloud(host.controller(), cx);
+                        shell
+                    })
+                })
+            })?;
+            platform.run_until_parked();
+            let window = platform.windows().into_iter().next().unwrap();
+            let snapshot = || {
+                window.request_frame();
+                app.update(|app| shell.update(app, |_, window, _| window.frame_snapshot().clone()))
+            };
+            let frame = snapshot()?;
+            let notice = frame.elements.get("desktop.shell.cloud_error");
+            if fail_resume {
+                let notice = notice.and_then(|notice| notice.text.as_deref()).unwrap();
+                assert!(notice.contains("alice"));
+                assert!(notice.contains("Cannot read saved sync data."));
+            } else {
+                assert!(notice.is_none());
+            }
+
+            for id in [
+                "desktop.shell.cloud_close",
+                "desktop.sidebar.workspace_switcher",
+            ] {
+                let bounds = snapshot()?.elements[id].bounds;
+                window.simulate_click(point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ));
+                platform.run_until_parked();
+            }
+            let frame = snapshot()?;
+            for scope in [&host.account, &healthy] {
+                let workspace = format!(
+                    "desktop.sidebar.cloud_workspace.{}",
+                    ui::hash(&(scope, &"cloud-project".to_string()))
+                );
+                assert!(frame.elements.contains_key(&workspace), "{}", scope.user_id);
+            }
+            let memory = host.inner.borrow();
+            assert_eq!(
+                memory.workspace_requests,
+                [host.account.clone(), healthy.clone()]
+            );
+            assert!(matches!(memory.effects.as_slice(), [
+                    AuthEffect::ResumeSync { scope: first, .. },
+                    AuthEffect::ResumeSync { scope: second, .. },
+                ] if first == &host.account && second == &healthy));
         }
         Ok(())
     }

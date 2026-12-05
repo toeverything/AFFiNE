@@ -211,12 +211,14 @@ impl ContiguousSeqWatermark {
 pub struct ReceiptAdvanceOutcome {
     /// New `pushed_clock` persisted for each document whose contiguous prefix advanced.
     pub advanced_pushed_clocks: BTreeMap<String, NaiveDateTime>,
+    /// Persisted `pushed_clock` for each document with an accepted receipt.
+    pub covered_pushed_clocks: BTreeMap<String, NaiveDateTime>,
     /// Latest contiguous acknowledged `LocalSeq` for each touched document.
     pub contiguous_acked_seqs: BTreeMap<String, LocalSeq>,
-    /// Sequences with receipts that SQLite accepted, including out-of-order receipts.
+    /// Sequences with receipts that SQLite accepted, including verified replays.
     pub accepted_receipt_seqs: BTreeMap<String, BTreeSet<LocalSeq>>,
     /// Number of receipts ignored because they belonged to another account/workspace or did not
-    /// match a pending registered local commit.
+    /// match a pending registered local commit or a verified replay.
     pub ignored_receipts: usize,
 }
 
@@ -479,15 +481,24 @@ impl SqliteDocStorage {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for (doc_id, seqs) in by_doc {
             let mut watermark = read_watermark_on_tx(&mut tx, &ledger_peer, &doc_id).await?;
+            let mut pushed = read_pushed_clock(&mut tx, &peer, &doc_id).await?;
             let mut accepted = BTreeSet::new();
+            let mut marked = false;
             for (seq, expected_ts) in seqs {
-                let matches_slot = expected_ts.is_none_or(|ts| {
-                    watermark
-                        .pending_commits
-                        .get(&seq.0)
-                        .is_some_and(|slot| slot.timestamp_ms == ts)
-                });
+                let slot = watermark.pending_commits.get(&seq.0).copied();
+                let matches_slot =
+                    expected_ts.is_none_or(|ts| slot.is_some_and(|slot| slot.timestamp_ms == ts));
                 if matches_slot && watermark.mark_receipt(seq) {
+                    marked = true;
+                    accepted.insert(seq);
+                } else if slot.is_none()
+                    && watermark
+                        .contiguous_acked_seq
+                        .is_some_and(|acked| seq.0 <= acked)
+                    && expected_ts
+                        .zip(pushed)
+                        .is_some_and(|(ts, pushed)| ts <= naive_utc_to_millis(pushed))
+                {
                     accepted.insert(seq);
                 } else {
                     outcome.ignored_receipts += 1;
@@ -496,24 +507,29 @@ impl SqliteDocStorage {
             if accepted.is_empty() {
                 continue;
             }
-            let current_pushed = read_pushed_clock(&mut tx, &peer, &doc_id).await?;
-            if let Some(new_pushed) = watermark.drain_contiguous_advance(current_pushed) {
-                sqlx::query(UPSERT_PUSHED_CLOCK)
-                    .bind(&peer)
-                    .bind(&doc_id)
-                    .bind(new_pushed)
-                    .execute(&mut *tx)
-                    .await?;
-                outcome
-                    .advanced_pushed_clocks
-                    .insert(doc_id.clone(), new_pushed);
+            if marked {
+                if let Some(new_pushed) = watermark.drain_contiguous_advance(pushed) {
+                    sqlx::query(UPSERT_PUSHED_CLOCK)
+                        .bind(&peer)
+                        .bind(&doc_id)
+                        .bind(new_pushed)
+                        .execute(&mut *tx)
+                        .await?;
+                    pushed = Some(new_pushed);
+                    outcome
+                        .advanced_pushed_clocks
+                        .insert(doc_id.clone(), new_pushed);
+                }
+                write_watermark_on_tx(&mut tx, &ledger_peer, &doc_id, &watermark).await?;
             }
             if let Some(acked) = watermark.contiguous_acked_seq {
                 outcome
                     .contiguous_acked_seqs
                     .insert(doc_id.clone(), LocalSeq(acked));
             }
-            write_watermark_on_tx(&mut tx, &ledger_peer, &doc_id, &watermark).await?;
+            if let Some(clock) = pushed {
+                outcome.covered_pushed_clocks.insert(doc_id.clone(), clock);
+            }
             outcome.accepted_receipt_seqs.insert(doc_id, accepted);
         }
         tx.commit().await?;
