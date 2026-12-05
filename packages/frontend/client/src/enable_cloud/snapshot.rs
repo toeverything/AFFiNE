@@ -72,6 +72,8 @@ impl EnableCloud {
     /// again. Pushes and deletes without a receipt died with the old peer, so their documents
     /// count as not copied and their deletes as not sent; the next copy sends them again with
     /// new sequence numbers. A prepared create request is never sent again: confirm first.
+    /// Page proofs stay behind: a page can change while no fence holds it, so the next switch
+    /// reads back every live page again.
     pub fn resume(
         snapshot: EnableCloudSnapshot,
         source: &dyn CloudCopySource,
@@ -146,6 +148,7 @@ impl EnableCloud {
             sent_deletes: BTreeSet::new(),
             uploaded_blobs: snapshot.uploaded_blobs,
             skipped_keys: snapshot.skipped_keys,
+            verified_docs: BTreeMap::new(),
             failure: snapshot.failure,
             retrying: None,
         })

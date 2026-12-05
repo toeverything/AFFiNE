@@ -121,6 +121,9 @@ pub struct EnableCloud {
     sent_deletes: BTreeSet<String>,
     uploaded_blobs: BTreeSet<String>,
     skipped_keys: BTreeSet<String>,
+    /// Live pages whose read-back covered the local content, with the local version it covered.
+    /// A later local write changes the version and voids the proof. A restart clears it.
+    verified_docs: BTreeMap<String, u64>,
     /// A failure that stops the move until a cancel.
     failure: Option<MigrationError>,
     /// A failure that permits a retry. A later receipt clears it.
@@ -151,6 +154,7 @@ impl EnableCloud {
             sent_deletes: BTreeSet::new(),
             uploaded_blobs: BTreeSet::new(),
             skipped_keys: BTreeSet::new(),
+            verified_docs: BTreeMap::new(),
             failure: None,
             retrying: None,
         }
@@ -296,6 +300,7 @@ impl EnableCloud {
             .collect();
         for key in removed {
             self.copied.remove(&key);
+            self.verified_docs.remove(&key);
             let bound = self.last_seq.get(&key).copied().unwrap_or_default();
             self.pending_deletes.insert(key, bound);
         }
@@ -487,47 +492,92 @@ impl EnableCloud {
     /// Return the switch instruction once every document, delete, and blob is durable on the
     /// server and the read-back `target` shows it: every live document, no deleted one, and a
     /// root that holds the local root. A document that changed after the fence blocks it.
+    /// Each live page needs a full read-back that covers its local content once per local
+    /// version: an earlier call can prove some pages and a later call the rest. A read-back
+    /// that does not cover the page voids its earlier proof.
     pub async fn try_commit(
         &mut self,
         source: &mut dyn CloudCopySource,
         target: &TargetView,
     ) -> ClientResult<Option<SwitchCommit>> {
         self.require(&[EnableCloudPhase::Switching])?;
+        let remote_id = self.remote_id()?;
+        // Void every proof that this read-back contradicts before any step that can fail, so
+        // that an error on one page never keeps a stale proof of another. A proof stays only
+        // for a page that the target still lists and that this read-back leaves out.
+        self.verified_docs.retain(|key, _| {
+            !self.skipped_keys.contains(key)
+                && target_address(key, &self.local_workspace_id, &self.scope, &remote_id)
+                    .is_some_and(|address| {
+                        target.docs.contains(&address)
+                            && !target.doc_updates_v1.contains_key(&address)
+                    })
+        });
         if self.failure.is_some()
             || !self.unconfirmed.is_empty()
             || !self.pending_deletes.is_empty()
         {
             return Ok(None);
         }
-        let remote_id = self.remote_id()?;
-        for (key, version) in source.doc_versions().await? {
+        let versions = source.doc_versions().await?;
+        // A proof belongs to a copied live page at its current version. A page deleted and
+        // created again, or written after its proof, starts without one.
+        self.verified_docs.retain(|key, proved| {
+            key != &self.local_workspace_id
+                && versions.iter().any(|(live, version)| {
+                    live == key
+                        && version == proved
+                        && self
+                            .copied
+                            .get(key)
+                            .is_some_and(|copied| copied.is_some_and(|copied| copied >= *version))
+                })
+        });
+        // Take every page proof of this read-back before the answer, so that no page waits
+        // for another.
+        let mut ready = true;
+        for (key, version) in versions {
             if self.skipped_keys.contains(&key) {
                 continue;
             }
-            if !self
+            let copied = self
                 .copied
                 .get(&key)
-                .is_some_and(|copied| copied.is_some_and(|copied| copied >= version))
-            {
-                return Ok(None);
-            }
-            if let Some(address) =
+                .is_some_and(|copied| copied.is_some_and(|copied| copied >= version));
+            let Some(address) =
                 target_address(&key, &self.local_workspace_id, &self.scope, &remote_id)
-            {
-                if !target.docs.contains(&address) {
-                    return Ok(None);
-                }
-                if key != self.local_workspace_id
-                    && let Some(update) = target.doc_updates_v1.get(&address)
-                {
-                    let Some(local) = source.read_doc(&key).await? else {
-                        return Ok(None);
+            else {
+                ready &= copied;
+                continue;
+            };
+            if key == self.local_workspace_id {
+                ready &= copied && target.docs.contains(&address);
+                continue;
+            }
+            // A read-back of a page that the target does not list proves nothing.
+            if !copied || !target.docs.contains(&address) {
+                ready = false;
+                continue;
+            }
+            match target.doc_updates_v1.get(&address) {
+                Some(update) => {
+                    let proved = match source.read_doc(&key).await? {
+                        Some(local) if local.version == version => {
+                            target_covers_local(update, &local.update_v1)?
+                        }
+                        _ => false,
                     };
-                    if !target_covers_local(update, &local.update_v1)? {
-                        return Ok(None);
+                    if proved {
+                        self.verified_docs.insert(key, version);
+                    } else {
+                        ready = false;
                     }
                 }
+                None => ready &= self.verified_docs.get(&key) == Some(&version),
             }
+        }
+        if !ready {
+            return Ok(None);
         }
         // A deleted document must stay deleted in the target.
         let resurrected = self
@@ -601,6 +651,7 @@ impl EnableCloud {
         self.sent_deletes.clear();
         self.uploaded_blobs.clear();
         self.skipped_keys.clear();
+        self.verified_docs.clear();
         self.seed_root_v1 = None;
         self.create_armed = false;
         self.failure = None;
@@ -631,6 +682,29 @@ mod tests {
         root.encode_update_v1().unwrap()
     }
 
+    /// A valid document update that holds `text`, written by `client_id`.
+    fn doc_of(text: &str, client_id: u64) -> Vec<u8> {
+        let doc = y_octo::DocOptions::from_identity(client_id, "doc".into()).build();
+        doc.get_or_create_text("body")
+            .unwrap()
+            .insert(0, text)
+            .unwrap();
+        doc.encode_update_v1().unwrap()
+    }
+
+    /// A local edit of `key`: it adds `text` under a new client and raises the version.
+    fn edit(source: &mut MemorySource, key: &str, text: &str, client_id: u64) {
+        assert!(!source.fenced, "the fence holds local writes");
+        let doc = source.docs.get_mut(key).unwrap();
+        let mut merged = y_octo::DocOptions::from_identity(client_id, "doc".into()).build();
+        merged.apply_update_from_binary_v1(&doc.update_v1).unwrap();
+        merged
+            .apply_update_from_binary_v1(&doc_of(text, client_id))
+            .unwrap();
+        doc.update_v1 = merged.encode_update_v1().unwrap();
+        doc.version += 1;
+    }
+
     fn source() -> MemorySource {
         let mut source = MemorySource {
             workspace_id: "local-ws".into(),
@@ -642,7 +716,7 @@ mod tests {
             "userdata$__local__$favorite",
             "userdata$bob$favorite",
         ] {
-            source.write(key, key.as_bytes());
+            source.write(key, &doc_of(key, 7));
         }
         source.write("local-ws", &root_of("local-ws", 4242));
         source.blobs.insert(
@@ -693,12 +767,25 @@ mod tests {
             .collect()
     }
 
-    /// The read-back of a target that holds every pushed document and the local root.
+    /// The read-back of a target that holds every pushed document, the local root, and the
+    /// full local content of every other pushed document.
     fn target(pushed: &[(DocAddress, u64)], source: &MemorySource) -> TargetView {
+        let docs: BTreeSet<DocAddress> =
+            pushed.iter().map(|(address, _)| address.clone()).collect();
+        let doc_updates_v1 = source
+            .docs
+            .iter()
+            .filter(|(key, _)| *key != "local-ws")
+            .filter_map(|(key, doc)| {
+                let address = target_address(key, "local-ws", &scope("alice"), "cloud-1")?;
+                docs.contains(&address)
+                    .then(|| (address, doc.update_v1.clone()))
+            })
+            .collect();
         TargetView {
-            docs: pushed.iter().map(|(address, _)| address.clone()).collect(),
+            docs,
             root_update_v1: source.docs["local-ws"].update_v1.clone(),
-            ..TargetView::default()
+            doc_updates_v1,
         }
     }
 
@@ -751,7 +838,8 @@ mod tests {
         assert!(resources.contains(&WorkspaceResource::Page("page-1".into())));
 
         // The local workspace stays writable while the copy catches up.
-        source.write("page-1", b"+edit");
+        edit(&mut source, "page-1", "+edit", 8);
+        let edited = source.docs["page-1"].clone();
         assert_eq!(
             block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 2)),
             Ok(1)
@@ -799,9 +887,7 @@ mod tests {
         );
         assert_eq!(migration.phase(), &EnableCloudPhase::Cloud);
         let mut expected = before;
-        let page_1 = expected.get_mut("page-1").unwrap();
-        page_1.update_v1.extend_from_slice(b"+edit");
-        page_1.version += 1;
+        expected.insert("page-1".into(), edited);
         assert_eq!(source.docs, expected);
     }
 
@@ -1399,7 +1485,7 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_waits_for_pure_deletions_in_the_root_and_live_page() {
+    fn the_switch_waits_for_content_proof_of_pure_deletions_in_the_root_and_a_live_page() {
         use y_octo::{Any, DocOptions};
 
         for kind in ["map", "text", "array"] {
@@ -1477,16 +1563,12 @@ mod tests {
                 let addr = page("cloud-1", "page-1");
                 let mut view = target(&first, &source);
                 view.root_update_v1 = catalog.roots["cloud-1"].clone();
-                if key == "page-1" {
-                    view.doc_updates_v1.insert(addr.clone(), before);
-                }
-                assert_eq!(
-                    block_on(migration.try_commit(&mut source, &view)),
-                    Ok(None),
-                    "{kind} in {key}"
-                );
-
                 if key == "local-ws" {
+                    assert_eq!(
+                        block_on(migration.try_commit(&mut source, &view)),
+                        Ok(None),
+                        "{kind} in {key}"
+                    );
                     let mut remote = DocOptions::from_identity(88, "target".into()).build();
                     remote
                         .apply_update_from_binary_v1(&view.root_update_v1)
@@ -1494,6 +1576,19 @@ mod tests {
                     remote.apply_update_from_binary_v1(&after).unwrap();
                     view.root_update_v1 = remote.encode_update_v1().unwrap();
                 } else {
+                    // The read-back before the delete and a read-back without the page both
+                    // hold the switch. Only the page after the delete proves it.
+                    for (read_back, arm) in [(Some(before), "stale"), (None, "missing")] {
+                        match read_back {
+                            Some(update) => view.doc_updates_v1.insert(addr.clone(), update),
+                            None => view.doc_updates_v1.remove(&addr),
+                        };
+                        assert_eq!(
+                            block_on(migration.try_commit(&mut source, &view)),
+                            Ok(None),
+                            "{kind} in {key}, {arm} read-back"
+                        );
+                    }
                     view.doc_updates_v1.insert(addr, after);
                 }
                 assert!(
@@ -1503,6 +1598,294 @@ mod tests {
                     "{kind} in {key}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_page_proof_holds_until_a_local_edit_or_a_restart_and_a_cancel_reopens_writes() {
+        let mut source = source();
+        let mut catalog = MemoryCatalog::default();
+        let recorder = RecordingPeer::default();
+        let mut peer = recorder.handle();
+        let mut blobs = MemoryBlobs::default();
+        let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+        block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+        block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
+        block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
+        let first = pushes(&recorder);
+        migration.on_peer_events(&committed(&first));
+        block_on(migration.begin_switch(&mut source, &mut peer, &mut blobs, &mut NoReferences, 2))
+            .unwrap();
+
+        // A read-back with a foreign root proves the pages but holds the switch.
+        let full = target(&first, &source);
+        let foreign_root = TargetView {
+            root_update_v1: root_of("other", 99),
+            ..full.clone()
+        };
+        assert_eq!(
+            block_on(migration.try_commit(&mut source, &foreign_root)),
+            Ok(None)
+        );
+        let saved = serde_json::to_string(&migration.snapshot()).unwrap();
+
+        // A local edit voids the proof of that page only.
+        block_on(migration.release_switch(&mut source)).unwrap();
+        edit(&mut source, "page-1", "+edit", 8);
+        block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 3)).unwrap();
+        migration.on_peer_events(&committed(&pushes(&recorder)));
+        block_on(migration.begin_switch(&mut source, &mut peer, &mut blobs, &mut NoReferences, 4))
+            .unwrap();
+        let without_pages = TargetView {
+            doc_updates_v1: BTreeMap::new(),
+            ..target(&first, &source)
+        };
+        assert_eq!(
+            block_on(migration.try_commit(&mut source, &without_pages)),
+            Ok(None)
+        );
+        let addr = page("cloud-1", "page-1");
+        let mut edited_page = without_pages.clone();
+        edited_page
+            .doc_updates_v1
+            .insert(addr.clone(), source.docs["page-1"].update_v1.clone());
+        assert!(
+            block_on(migration.try_commit(&mut source, &edited_page))
+                .unwrap()
+                .is_some()
+        );
+
+        // A restarted move proves every page again, and a cancel reopens local writes.
+        let mut source = self::source();
+        let mut resumed =
+            EnableCloud::resume(serde_json::from_str(&saved).unwrap(), &source).unwrap();
+        let new_peer = RecordingPeer::default();
+        let mut peer = new_peer.handle();
+        block_on(resumed.begin_switch(&mut source, &mut peer, &mut blobs, &mut NoReferences, 5))
+            .unwrap();
+        assert_eq!(calls(&new_peer), (Vec::new(), Vec::new()));
+        let without_pages = TargetView {
+            doc_updates_v1: BTreeMap::new(),
+            ..full
+        };
+        assert_eq!(
+            block_on(resumed.try_commit(&mut source, &without_pages)),
+            Ok(None)
+        );
+        assert!(source.fenced);
+        assert_eq!(
+            block_on(resumed.cancel(&mut source)),
+            Ok(Some("cloud-1".into()))
+        );
+        assert!(!source.fenced);
+        edit(&mut source, "page-1", "+after cancel", 9);
+        assert_eq!(source.docs["page-1"].version, 2);
+    }
+
+    #[test]
+    fn page_proofs_add_up_in_any_order_and_a_stale_read_back_or_a_missing_page_voids_one() {
+        for arm in [
+            "one page per call, in reverse order",
+            "stale read-back",
+            "page that leaves the target",
+        ] {
+            let mut source = source();
+            let mut catalog = MemoryCatalog::default();
+            let recorder = RecordingPeer::default();
+            let mut peer = recorder.handle();
+            let mut blobs = MemoryBlobs::default();
+            let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+            block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+            block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
+            block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
+            let first = pushes(&recorder);
+            migration.on_peer_events(&committed(&first));
+            block_on(migration.begin_switch(
+                &mut source,
+                &mut peer,
+                &mut blobs,
+                &mut NoReferences,
+                2,
+            ))
+            .unwrap();
+            let full = target(&first, &source);
+            let foreign_root = TargetView {
+                root_update_v1: root_of("other", 99),
+                ..full.clone()
+            };
+            if arm == "page that leaves the target" {
+                // Every page is proved while a foreign root holds the switch.
+                assert_eq!(
+                    block_on(migration.try_commit(&mut source, &foreign_root)),
+                    Ok(None)
+                );
+                assert_eq!(migration.verified_docs.len(), 3);
+                let addr = page("cloud-1", "page-1");
+                // A read-back of a page that the target does not list proves nothing.
+                let mut gone = full.clone();
+                gone.docs.remove(&addr);
+                assert_eq!(block_on(migration.try_commit(&mut source, &gone)), Ok(None));
+                assert_eq!(migration.verified_docs.len(), 2);
+                assert!(!migration.verified_docs.contains_key("page-1"));
+                // Back in the target: without a read-back or with a stale one, it waits.
+                let mut back = full.clone();
+                back.doc_updates_v1.remove(&addr);
+                let mut stale = full.clone();
+                stale
+                    .doc_updates_v1
+                    .insert(addr.clone(), doc_of("old snapshot", 91));
+                for view in [&back, &stale] {
+                    assert_eq!(block_on(migration.try_commit(&mut source, view)), Ok(None));
+                }
+                // A full read-back of that page alone proves it. The other pages keep their
+                // proofs without a read-back.
+                let mut only_page_1 = back.clone();
+                only_page_1.doc_updates_v1 =
+                    BTreeMap::from([(addr.clone(), full.doc_updates_v1[&addr].clone())]);
+                assert!(
+                    block_on(migration.try_commit(&mut source, &only_page_1))
+                        .unwrap()
+                        .is_some(),
+                    "{arm}"
+                );
+                continue;
+            }
+            if arm == "stale read-back" {
+                // Every page is proved while a foreign root holds the switch.
+                assert_eq!(
+                    block_on(migration.try_commit(&mut source, &foreign_root)),
+                    Ok(None)
+                );
+                // A read-back whose check fails with an error also voids the proof.
+                let good = source.docs["page-1"].update_v1.clone();
+                source.docs.get_mut("page-1").unwrap().update_v1 = b"garbage".to_vec();
+                assert!(block_on(migration.try_commit(&mut source, &full)).is_err());
+                source.docs.get_mut("page-1").unwrap().update_v1 = good;
+                assert!(!migration.verified_docs.contains_key("page-1"));
+                let mut others = full.clone();
+                others.doc_updates_v1.remove(&page("cloud-1", "page-1"));
+                assert_eq!(
+                    block_on(migration.try_commit(&mut source, &others)),
+                    Ok(None)
+                );
+                assert_eq!(
+                    block_on(migration.try_commit(&mut source, &foreign_root)),
+                    Ok(None)
+                );
+                let mut stale = full.clone();
+                stale
+                    .doc_updates_v1
+                    .insert(page("cloud-1", "page-1"), doc_of("old snapshot", 91));
+                assert_eq!(
+                    block_on(migration.try_commit(&mut source, &stale)),
+                    Ok(None)
+                );
+                let without_pages = TargetView {
+                    doc_updates_v1: BTreeMap::new(),
+                    ..full.clone()
+                };
+                assert_eq!(
+                    block_on(migration.try_commit(&mut source, &without_pages)),
+                    Ok(None),
+                    "{arm}"
+                );
+                assert!(
+                    block_on(migration.try_commit(&mut source, &full))
+                        .unwrap()
+                        .is_some(),
+                    "{arm}"
+                );
+                continue;
+            }
+            let mut pages: Vec<_> = full.doc_updates_v1.iter().collect();
+            pages.reverse();
+            let last = pages.len() - 1;
+            for (proved, (address, update)) in pages.into_iter().enumerate() {
+                let view = TargetView {
+                    doc_updates_v1: BTreeMap::from([(address.clone(), update.clone())]),
+                    ..full.clone()
+                };
+                let commit = block_on(migration.try_commit(&mut source, &view)).unwrap();
+                assert_eq!(migration.verified_docs.len(), proved + 1, "{arm}");
+                assert_eq!(commit.is_some(), proved == last, "{arm}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_read_back_of_an_earlier_page_still_voids_the_proofs_that_it_contradicts() {
+        for arm in ["page that leaves the target", "stale read-back"] {
+            let mut source = source();
+            source.write("page-2", &doc_of("page-2", 7));
+            let mut catalog = MemoryCatalog::default();
+            let recorder = RecordingPeer::default();
+            let mut peer = recorder.handle();
+            let mut blobs = MemoryBlobs::default();
+            let mut migration = EnableCloud::new(scope("alice"), "local-ws", "Notes");
+            block_on(migration.prepare_create(&mut catalog, &mut source)).unwrap();
+            block_on(migration.create_remote(&mut catalog, &mut source)).unwrap();
+            block_on(migration.copy(&mut source, &mut peer, &mut NoReferences, 1)).unwrap();
+            let first = pushes(&recorder);
+            migration.on_peer_events(&committed(&first));
+            block_on(migration.begin_switch(
+                &mut source,
+                &mut peer,
+                &mut blobs,
+                &mut NoReferences,
+                2,
+            ))
+            .unwrap();
+            let full = target(&first, &source);
+            // Every page is proved while a foreign root holds the switch.
+            let foreign_root = TargetView {
+                root_update_v1: root_of("other", 99),
+                ..full.clone()
+            };
+            assert_eq!(
+                block_on(migration.try_commit(&mut source, &foreign_root)),
+                Ok(None)
+            );
+            assert!(migration.verified_docs.contains_key("page-1"), "{arm}");
+            assert!(migration.verified_docs.contains_key("page-2"), "{arm}");
+
+            // The check of `db$folders` fails before `page-1` comes up. The same read-back
+            // drops `page-1` or carries a stale body of it.
+            let addr = page("cloud-1", "page-1");
+            let mut broken = full.clone();
+            if arm == "page that leaves the target" {
+                broken.docs.remove(&addr);
+                broken.doc_updates_v1.remove(&addr);
+            } else {
+                broken
+                    .doc_updates_v1
+                    .insert(addr.clone(), doc_of("old snapshot", 91));
+            }
+            broken.doc_updates_v1.remove(&page("cloud-1", "page-2"));
+            let good = source.docs["db$folders"].update_v1.clone();
+            source.docs.get_mut("db$folders").unwrap().update_v1 = b"garbage".to_vec();
+            assert!(
+                block_on(migration.try_commit(&mut source, &broken)).is_err(),
+                "{arm}"
+            );
+            source.docs.get_mut("db$folders").unwrap().update_v1 = good;
+            assert!(!migration.verified_docs.contains_key("page-1"), "{arm}");
+            assert!(!migration.verified_docs.contains_key("db$folders"), "{arm}");
+            assert!(migration.verified_docs.contains_key("page-2"), "{arm}");
+
+            // The target lists `page-1` again without its body: the switch waits for it.
+            let mut listed = full.clone();
+            listed.doc_updates_v1.remove(&addr);
+            assert_eq!(
+                block_on(migration.try_commit(&mut source, &listed)),
+                Ok(None),
+                "{arm}"
+            );
+            assert!(
+                block_on(migration.try_commit(&mut source, &full))
+                    .unwrap()
+                    .is_some(),
+                "{arm}"
+            );
         }
     }
 
