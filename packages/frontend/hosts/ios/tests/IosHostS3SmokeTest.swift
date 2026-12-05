@@ -1,6 +1,7 @@
 import CoreFoundation
 import CoreGraphics
 import Foundation
+import Network
 import PDFKit
 import SQLite3
 import UIKit
@@ -119,25 +120,29 @@ struct IosHostS3SmokeTest {
   @MainActor
   private static func runSmokeTests() async {
     do {
-      smokeLog("START [1/9]: PDFKit geometry and guards")
+      smokeLog("START [1/11]: PDFKit geometry and guards")
       try testPdfKitFourPageGeometryAndGuards()
-      smokeLog("START [2/9]: touch ownership and readonly positions pid=\(getpid())")
+      smokeLog("START [2/11]: touch ownership and readonly positions pid=\(getpid())")
       testTouchOwnershipPartitionAndReadonlyDocPositions()
-      smokeLog("START [3/9]: keyboard avoidance")
+      smokeLog("START [3/11]: keyboard avoidance")
       testKeyboardAvoidancePerFrameSlideOverAndBackgroundResume()
-      smokeLog("START [4/9]: haptics bridge")
+      smokeLog("START [4/11]: haptics bridge")
       testHapticsBridgeDispatchAndBoundedHistory()
-      smokeLog("START [5/9]: MetalHostViewController end to end")
+      smokeLog("START [5/11]: MetalHostViewController end to end")
       testMetalHostViewControllerEndToEndTextSelectionDragCopyAndMenu()
-      smokeLog("START [6/9]: native GPU editor mount and IME")
+      smokeLog("START [6/11]: native GPU editor mount and IME")
       try await testS6NativeEditorMountImeAndStageOneReadonly()
-      smokeLog("START [7/9]: WKWebView and SQLite upgrade drill")
+      smokeLog("START [7/11]: WKWebView and SQLite upgrade drill")
       try await test0275SameSignatureWebViewAndSqliteUpgradeRollbackDrill()
-      smokeLog("START [8/9]: mobile shell root routes, UITextInput, Search, back, and SQLite reopen")
+      smokeLog("START [8/11]: mobile shell root routes, UITextInput, Search, back, and SQLite reopen")
       try testMobileShellRootRoutesTextInputSearchBackAndSqliteReopen()
-      smokeLog("START [9/9]: cloud host bridge Keychain lock, sign-in callback routing, and sign-out")
+      smokeLog("START [9/11]: cloud host bridge Keychain lock, sign-in callback routing, and sign-out")
       testCloudHostBridgeKeychainLockCallbackRoutingAndSignOut()
-      smokeLog("ALL 9 SWIFT+RUST IOS HOST SMOKE TESTS PASSED")
+      smokeLog("START [10/11]: cloud host bridge socket messages up to 64 MiB")
+      try testCloudHostBridgeSocketMessagesUpTo64MiB()
+      smokeLog("START [11/11]: cloud host bridge event decode order, sign-in attempts, and close")
+      try testCloudHostBridgeEventDecodeOrderSignInAttemptsAndClose()
+      smokeLog("ALL 11 SWIFT+RUST IOS HOST SMOKE TESTS PASSED")
       fflush(stderr)
       _exit(0)
     } catch {
@@ -2068,6 +2073,8 @@ final class CloudEventInbox: @unchecked Sendable {
   }
 
 
+  var pending: Int { guarded { events.count } }
+
   func push(_ type: String, _ object: [String: Any]) {
     guarded { events.append((type, object)) }
     available.signal()
@@ -2166,6 +2173,502 @@ extension IosHostS3SmokeTest {
 
     bridge.close()
     requireS3(!bridge.restore(), "a closed bridge must refuse commands")
-    smokeLog("PASS [9/9]: CloudHostBridge kept a locked Keychain intact, routed only affine://authentication callbacks, and signed out through a local copy")
+    smokeLog("PASS [9/11]: CloudHostBridge kept a locked Keychain intact, routed only affine://authentication callbacks, and signed out through a local copy")
+  }
+}
+
+/// A local WebSocket server that sends text messages of exact sizes to the cloud bridge.
+final class SmokeSocketServer: @unchecked Sendable {
+  private let listener: NWListener
+  private let queue = DispatchQueue(label: "affine.cloud.smoke-socket-server")
+  private let accepted = DispatchSemaphore(value: 0)
+  private let lock = NSLock()
+  private var connections: [NWConnection] = []
+
+  init() throws {
+    let parameters = NWParameters.tcp
+    parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+    listener = try NWListener(using: parameters, on: .any)
+    let ready = DispatchSemaphore(value: 0)
+    listener.stateUpdateHandler = { state in
+      if case .ready = state {
+        ready.signal()
+      }
+    }
+    listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+    listener.start(queue: queue)
+    ready.wait()
+  }
+
+  var port: UInt16 { listener.port?.rawValue ?? 0 }
+
+  private func accept(_ connection: NWConnection) {
+    connection.stateUpdateHandler = { [weak self] state in
+      guard let self, case .ready = state else {
+        return
+      }
+      lock.lock()
+      connections.append(connection)
+      lock.unlock()
+      accepted.signal()
+    }
+    connection.start(queue: queue)
+    drain(connection)
+  }
+
+  /// Read and drop the frames of the client.
+  private func drain(_ connection: NWConnection) {
+    connection.receiveMessage { [weak self] _, _, _, error in
+      if error == nil {
+        self?.drain(connection)
+      }
+    }
+  }
+
+  /// The next client that opened a socket.
+  func nextConnection() -> NWConnection {
+    accepted.wait()
+    lock.lock()
+    defer { lock.unlock() }
+    return connections.removeFirst()
+  }
+
+  /// Send one text message and wait until the network stack took all of it.
+  func send(_ text: Data, on connection: NWConnection) {
+    let context = NWConnection.ContentContext(
+      identifier: "text",
+      metadata: [NWProtocolWebSocket.Metadata(opcode: .text)]
+    )
+    let sent = DispatchSemaphore(value: 0)
+    connection.send(content: text, contentContext: context, isComplete: true, completion: .contentProcessed { _ in sent.signal() })
+    sent.wait()
+  }
+
+  func stop() {
+    lock.lock()
+    let open = connections
+    connections.removeAll()
+    lock.unlock()
+    open.forEach { $0.cancel() }
+    listener.cancel()
+  }
+}
+
+/// Answers every HTTP request with an OAuth preflight reply. An Apple request gets the JSON
+/// `state` that Sign in with Apple uses.
+final class SmokeOAuthServer: @unchecked Sendable {
+  private let listener: NWListener
+  private let queue = DispatchQueue(label: "affine.cloud.smoke-oauth-server")
+
+  init() throws {
+    listener = try NWListener(using: .tcp, on: .any)
+    let ready = DispatchSemaphore(value: 0)
+    listener.stateUpdateHandler = { state in
+      if case .ready = state {
+        ready.signal()
+      }
+    }
+    listener.newConnectionHandler = { [weak self] connection in
+      guard let self else {
+        return
+      }
+      connection.start(queue: queue)
+      read(connection, Data())
+    }
+    listener.start(queue: queue)
+    ready.wait()
+  }
+
+  var port: UInt16 { listener.port?.rawValue ?? 0 }
+
+  private func read(_ connection: NWConnection, _ received: Data) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+      guard let self else {
+        return
+      }
+      var buffer = received
+      buffer.append(data ?? Data())
+      if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
+        let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self).lowercased()
+        let length = head.split(separator: "\r\n").compactMap { line -> Int? in
+          let parts = line.split(separator: ":", maxSplits: 1)
+          return parts.count == 2 && parts[0] == "content-length"
+            ? Int(parts[1].trimmingCharacters(in: .whitespaces)) : nil
+        }.first ?? 0
+        let body = buffer[end.upperBound...]
+        if body.count >= length {
+          answer(connection, apple: String(decoding: body, as: UTF8.self).contains(#""Apple""#))
+          return
+        }
+      }
+      if error == nil && !done {
+        read(connection, buffer)
+      } else {
+        connection.cancel()
+      }
+    }
+  }
+
+  private func answer(_ connection: NWConnection, apple: Bool) {
+    let state = apple ? "%7B%22state%22%3A%22apple-state%22%7D" : "google-state"
+    let json = #"{"url":"https://accounts.example.com/auth?state=\#(state)"}"#
+    let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\nConnection: close\r\n\r\n\(json)"
+    connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
+  }
+
+  func stop() {
+    listener.cancel()
+  }
+}
+
+/// Test sign-in sheets in the order that the bridge made them. `next` blocks the caller until
+/// the bridge makes one more.
+final class SmokeSignInSheets: @unchecked Sendable {
+  final class Sheet: CloudSignInSheet, @unchecked Sendable {
+    let request: CloudSignInRequest
+    let token: UInt64
+    private let lock = NSLock()
+    private var cancelCount = 0
+
+    init(request: CloudSignInRequest, token: UInt64) {
+      self.request = request
+      self.token = token
+    }
+
+    var cancels: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return cancelCount
+    }
+
+    func start() -> Bool {
+      true
+    }
+
+    func cancel() {
+      lock.lock()
+      cancelCount += 1
+      lock.unlock()
+    }
+  }
+
+  private let lock = NSLock()
+  private let made = DispatchSemaphore(value: 0)
+  private var sheets: [Sheet] = []
+  private var taken = 0
+
+  var count: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return sheets.count
+  }
+
+  func make(_ request: CloudSignInRequest, _ token: UInt64) -> CloudSignInSheet {
+    let sheet = Sheet(request: request, token: token)
+    lock.lock()
+    sheets.append(sheet)
+    lock.unlock()
+    made.signal()
+    return sheet
+  }
+
+  func next() -> Sheet {
+    made.wait()
+    lock.lock()
+    defer { lock.unlock() }
+    taken += 1
+    return sheets[taken - 1]
+  }
+}
+
+/// A `space:broadcast-doc-updates` message of exactly `size` bytes, and the update bytes that it
+/// carries. JSON spaces pad the message to the exact size.
+func broadcastDocUpdate(size: Int) -> (message: Data, update: Data) {
+  let prefix = #"42["space:broadcast-doc-updates",{"spaceType":"workspace","spaceId":"ws","docId":"page-1","updates":[""#
+  let suffix = #""],"timestamp":1}"#
+  let room = size - prefix.utf8.count - suffix.utf8.count - 1
+  let update = Data((0..<(room / 4 * 3)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+  let encoded = update.base64EncodedString()
+  let message = Data((prefix + encoded + suffix + String(repeating: " ", count: room - encoded.utf8.count) + "]").utf8)
+  return (message, update)
+}
+
+/// A `probe` event JSON of exactly `size` bytes.
+func probeEvent(seq: Int, size: Int) -> Data {
+  let head = #"{"type":"probe","seq":\#(seq),"pad":""#
+  return Data((head + String(repeating: "x", count: size - head.utf8.count - 2) + #""}"#).utf8)
+}
+
+func medianMs(_ samples: [Double]) -> Double {
+  samples.sorted()[samples.count / 2] * 1000
+}
+
+extension IosHostS3SmokeTest {
+  /// The next `peerEvent` named `event`. Other events before it are collected in `skipped`, and
+  /// a socket that ends first fails the test.
+  static func nextPeerEvent(_ inbox: CloudEventInbox, _ event: String, skipped: inout [String]) -> [String: Any] {
+    while true {
+      let (type, object) = inbox.next()
+      let name = object["event"] as? String ?? ""
+      if type == "peerEvent" && name == event {
+        return object
+      }
+      requireS3(
+        type != "peerEvent" || name != "disconnected",
+        "the socket ended before the peer event \(event) (got \(object["message"] ?? object), skipped \(skipped))"
+      )
+      skipped.append(type == "peerEvent" ? "peerEvent:\(name)" : type)
+    }
+  }
+
+  @MainActor
+  static func testCloudHostBridgeSocketMessagesUpTo64MiB() throws {
+    let server = try SmokeSocketServer()
+    defer { server.stop() }
+    let origin = "http://127.0.0.1:\(server.port)"
+    let keychain = MemoryCloudKeychain()
+    let record = #"{"retiredEpochs":[],"record":{"origin":"\#(origin)","userId":"u1","generation":1,"sessionEpoch":7,"sessionId":"s","deviceName":null,"expiresAtMs":null,"credential":{"kind":"tokens","accessToken":"a","refreshToken":"r","accessExpiresAtMs":null},"pendingRefresh":null,"sessionExpired":false}}"#
+    keychain.seed(service: "app.affine.pro.credential-vault", account: "v1|\(origin)|u1", data: Data(record.utf8))
+    let inbox = CloudEventInbox()
+    guard
+      let bridge = CloudHostBridge(
+        installationId: "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d",
+        deviceName: "Smoke iPhone",
+        keychain: keychain,
+        eventQueue: DispatchQueue(label: "affine.cloud.smoke-socket-events")
+      )
+    else {
+      requireS3(false, "CloudHostBridge must start the Rust cloud runtime")
+      return
+    }
+    defer { bridge.close() }
+    bridge.onEvent = { type, object in inbox.push(type, object) }
+    requireS3(bridge.restore(), "restore must reach the cloud runtime")
+    requireS3(inbox.next("account")["access"] as? String == "active", "the stored account must restore as active")
+    requireS3(bridge.connectWorkspace(origin: origin, userId: "u1", workspaceId: "ws"), "connect must reach the cloud runtime")
+    requireS3(inbox.next("syncPeers")["count"] as? Int == 1, "one workspace must connect")
+    let connection = server.nextConnection()
+    server.send(Data(#"0{"sid":"eio","upgrades":[],"pingInterval":25000,"pingTimeout":20000}"#.utf8), on: connection)
+    server.send(Data(#"40{"sid":"sio"}"#.utf8), on: connection)
+
+    // A message above the 1 MiB default of URLSessionWebSocketTask reaches Rust byte for byte.
+    var skipped: [String] = []
+    for size in [1024 * 1024 + 1, 2 * 1024 * 1024] {
+      let (message, update) = broadcastDocUpdate(size: size)
+      requireS3(message.count == size, "the test message must be \(size) B (got \(message.count) B)")
+      server.send(message, on: connection)
+      let event = nextPeerEvent(inbox, "remoteUpdate", skipped: &skipped)
+      let received = (event["updates"] as? [String])?.first.flatMap { Data(base64Encoded: $0) }
+      requireS3(
+        received == update,
+        "a \(size) B message must reach Rust intact (got \(received?.count ?? -1) of \(update.count) update bytes, skipped \(skipped))"
+      )
+      smokeLog("socket message \(size) B reached Rust with all \(update.count) update bytes")
+    }
+
+    // A message above 64 MiB ends the socket with one error and releases it.
+    let oversized = broadcastDocUpdate(size: CloudHostBridge.maxSocketMessageBytes + 1).message
+    server.send(oversized, on: connection)
+    _ = nextPeerEvent(inbox, "disconnected", skipped: &skipped)
+    requireS3(bridge.openSocketCount == 0, "an oversized message must release the socket")
+    skipped.removeAll()
+    requireS3(bridge.disconnectWorkspace(origin: origin, userId: "u1", workspaceId: "ws"), "disconnect must reach the cloud runtime")
+    while true {
+      let (type, object) = inbox.next()
+      if type == "syncPeers" && object["count"] as? Int == 0 {
+        break
+      }
+      skipped.append(type == "peerEvent" ? "peerEvent:\(object["event"] as? String ?? "")" : type)
+    }
+    requireS3(!skipped.contains("peerEvent:disconnected"), "an oversized message must end the socket once (got \(skipped))")
+    smokeLog("PASS [10/11]: CloudHostBridge passed 1 MiB + 1 B and 2 MiB socket messages to Rust and ended the socket once at 64 MiB + 1 B")
+  }
+
+  @MainActor
+  static func testCloudHostBridgeEventDecodeOrderSignInAttemptsAndClose() throws {
+    let inbox = CloudEventInbox()
+    let events = DispatchQueue(label: "affine.cloud.smoke-decode-events")
+    guard
+      let bridge = CloudHostBridge(
+        installationId: "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d",
+        deviceName: "Smoke iPhone",
+        keychain: MemoryCloudKeychain(),
+        eventQueue: events
+      )
+    else {
+      requireS3(false, "CloudHostBridge must start the Rust cloud runtime")
+      return
+    }
+    bridge.onEvent = { type, object in inbox.push(type, object) }
+
+    // Events keep their order across sizes, and the event queue never decodes JSON.
+    let sizes = [256, 4 * 1024 * 1024]
+    let order = (0..<16).map { probeEvent(seq: $0, size: sizes[$0 % 2]) }
+    order.forEach(bridge.deliverEvent)
+    let seen = (0..<16).map { _ in inbox.next("probe")["seq"] as? Int ?? -1 }
+    requireS3(seen == Array(0..<16), "256 B and 4 MiB events must keep their order (got \(seen))")
+    for size in sizes {
+      let json = probeEvent(seq: 0, size: size)
+      let inline = (0..<9).map { _ -> Double in
+        let start = CACurrentMediaTime()
+        _ = try? JSONSerialization.jsonObject(with: json)
+        return CACurrentMediaTime() - start
+      }
+      let queued = (0..<9).map { _ -> Double in
+        events.suspend()
+        bridge.deliverEvent(json)
+        bridge.decodeQueue.sync {}
+        let start = CACurrentMediaTime()
+        events.resume()
+        events.sync {}
+        return CACurrentMediaTime() - start
+      }
+      _ = (0..<9).map { _ in inbox.next("probe") }
+      smokeLog(String(
+        format: "event %d B: decode on the event queue %.3f ms, event queue with decodeQueue %.3f ms (median of 9)",
+        size, medianMs(inline), medianMs(queued)
+      ))
+    }
+
+    // A local server answers the OAuth preflight, and test sheets stand in for the system sheets.
+    let oauth = try SmokeOAuthServer()
+    defer { oauth.stop() }
+    let origin = "http://127.0.0.1:\(oauth.port)"
+    let sheets = SmokeSignInSheets()
+    bridge.signInSheetFactory = sheets.make
+    let authorize = #"{"type":"authorize","url":"https://accounts.example.com/auth","callbackScheme":"affine"}"#
+    bridge.deliverEvent(Data(authorize.utf8))
+    _ = inbox.next("authorize")
+    requireS3(sheets.count == 0, "no sheet opens before startOAuth")
+
+    func step() -> String {
+      inbox.next("signInStep")["step"] as? String ?? ""
+    }
+    /// The events up to the error of a refresh for an unknown account, which marks a point in
+    /// the command order of Rust.
+    func eventsUntilMarker() -> [String] {
+      requireS3(bridge.refresh(origin: origin, userId: "unknown-user"), "refresh must reach the cloud runtime")
+      var seen: [String] = []
+      while true {
+        let (type, object) = inbox.next()
+        let command = object["command"] as? String ?? ""
+        if type == "error" && command == "refresh" {
+          return seen
+        }
+        seen.append(type == "error" ? "error:\(command)" : type == "signInStep" ? "signInStep:\(object["step"] ?? "")" : type)
+      }
+    }
+
+    // Order A: Rust takes the Apple start before its sheet opens. The Google sheet ends at once,
+    // so its cancel never reaches Rust.
+    requireS3(bridge.startOAuth(origin: origin, provider: "Google"), "startOAuth must reach the cloud runtime")
+    let google = sheets.next()
+    requireS3(step() == "waiting_oauth", "the Google sign-in must wait for its callback")
+    events.suspend()
+    requireS3(bridge.startOAuth(origin: origin, provider: "Apple"), "startOAuth must reach the cloud runtime")
+    bridge.finishWebSignIn(google.token, callback: nil)
+    events.resume()
+    let apple = sheets.next()
+    requireS3(step() == "waiting_oauth", "the Apple sign-in must wait for its credential")
+    requireS3(
+      { if case .web = google.request { true } else { false } }() && { if case .apple = apple.request { true } else { false } }(),
+      "authorize must open a web sheet and appleAuthorize an Apple sheet"
+    )
+
+    // Order B: after the Apple sheet opened, a late cancel and a late callback of the Google sheet
+    // stay in the bridge.
+    bridge.finishWebSignIn(google.token, callback: nil)
+    let lateCallback = "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22c%22%2C%22state%22%3A%22google-state%22%7D"
+    bridge.finishWebSignIn(google.token, callback: URL(string: lateCallback)!)
+    let quiet = eventsUntilMarker()
+    requireS3(
+      !quiet.contains { $0.hasPrefix("signInStep") || $0 == "error:openUrl" },
+      "a replaced sheet must send no cancel and no callback (got \(quiet))"
+    )
+    events.sync {}
+    requireS3(google.cancels == 1 && apple.cancels == 0, "the Apple start must close only the Google sheet")
+    requireS3(
+      bridge.handleOpenUrl(URL(string: "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22c%22%2C%22state%22%3A%22other%22%7D")!),
+      "sign-in callbacks reach the cloud runtime"
+    )
+    let mismatch = inbox.next("error")["message"] as? String ?? ""
+    requireS3(!mismatch.contains("does not accept"), "the Apple sign-in must still wait for its credential (got \(mismatch))")
+
+    // The active Apple sheet fails: it cancels the sign-in once.
+    requireS3(bridge.finishSignIn(apple.token, cancelled: true)?.origin == origin, "the active sheet must cancel its origin")
+    requireS3(bridge.finishSignIn(apple.token, cancelled: true) == nil, "an attempt ends once")
+    requireS3(step() == "idle", "the cancelled sign-in must go back to idle")
+
+    // A cancel from the shell also ends the open sheet, so the sheet adds no second cancel.
+    requireS3(bridge.startOAuth(origin: origin, provider: "Google"), "startOAuth must reach the cloud runtime")
+    let shellCancelled = sheets.next()
+    requireS3(step() == "waiting_oauth", "the new Google sign-in must wait for its callback")
+    requireS3(bridge.signIn(origin: origin, action: 6, text: nil), "cancel must reach the cloud runtime")
+    bridge.finishWebSignIn(shellCancelled.token, callback: nil)
+    let cancelSteps = eventsUntilMarker().filter { $0.hasPrefix("signInStep") }
+    requireS3(cancelSteps == ["signInStep:idle"], "a shell cancel must reach Rust once (got \(cancelSteps))")
+    events.sync {}
+    requireS3(shellCancelled.cancels == 1, "a shell cancel must close the open sheet")
+
+    // An authorize event that reached the bridge before a cancel or a newer start opens no
+    // sheet when the event queue handles it later.
+    for (replacement, expectedSteps) in [("cancel", ["signInStep:idle"]), ("Apple", ["signInStep:waiting_oauth"])] {
+      requireS3(bridge.startOAuth(origin: origin, provider: "Google"), "startOAuth must reach the cloud runtime")
+      let current = sheets.next()
+      requireS3(step() == "waiting_oauth", "the Google sign-in must wait for its callback")
+      let before = sheets.count
+      events.suspend()
+      bridge.deliverEvent(Data(authorize.utf8))
+      bridge.decodeQueue.sync {}
+      if replacement == "cancel" {
+        requireS3(bridge.signIn(origin: origin, action: 6, text: nil), "cancel must reach the cloud runtime")
+      } else {
+        requireS3(bridge.startOAuth(origin: origin, provider: "Apple"), "startOAuth must reach the cloud runtime")
+      }
+      events.resume()
+      if replacement == "Apple" {
+        let apple = sheets.next()
+        requireS3({ if case .apple = apple.request { true } else { false } }(), "the Apple start must open an Apple sheet")
+      }
+      let steps = eventsUntilMarker().filter { $0.hasPrefix("signInStep") }
+      events.sync {}
+      let opened = sheets.count - before
+      requireS3(
+        opened == (replacement == "Apple" ? 1 : 0),
+        "a queued authorize event must open no sheet after the \(replacement) step (got \(opened) new sheets)"
+      )
+      requireS3(steps == expectedSteps, "a queued authorize event must send no cancel after the \(replacement) step (got \(steps))")
+      requireS3(current.cancels == 1, "the \(replacement) step must close the open Google sheet")
+      if replacement == "Apple" {
+        requireS3(bridge.signIn(origin: origin, action: 6, text: nil), "cancel must reach the cloud runtime")
+        _ = eventsUntilMarker()
+      }
+    }
+
+    // Events that wait on the event queue when the bridge closes start no timer and no sheet.
+    bridge.deliverEvent(Data(#"{"type":"syncPeers","count":1}"#.utf8))
+    bridge.decodeQueue.sync {}
+    events.sync {}
+    requireS3(bridge.isTicking, "a connected workspace must start the tick timer")
+    requireS3(bridge.startOAuth(origin: origin, provider: "Google"), "startOAuth must reach the cloud runtime")
+    let open = sheets.next()
+    _ = step()
+    events.suspend()
+    for json in [#"{"type":"syncPeers","count":2}"#, authorize, #"{"type":"appleAuthorize","state":"s"}"#] {
+      bridge.deliverEvent(Data(json.utf8))
+    }
+    bridge.decodeQueue.sync {}
+    let delivered = inbox.pending
+    let opened = sheets.count
+    bridge.close()
+    bridge.close()
+    events.resume()
+    events.sync {}
+    requireS3(!bridge.isTicking, "a closed bridge must stop the tick timer and never start it again")
+    requireS3(inbox.pending == delivered, "a closed bridge must drop the queued events")
+    requireS3(sheets.count == opened, "a closed bridge must open no sheet")
+    requireS3(open.cancels == 1 && bridge.finishSignIn(open.token, cancelled: true) == nil, "close must end the open sheet")
+    requireS3(!bridge.restore(), "a closed bridge must refuse commands")
+    smokeLog("PASS [11/11]: CloudHostBridge kept the event order, cancelled only the active sign-in, opened no sheet for a stale authorize event, and dropped queued events after close")
   }
 }

@@ -66,19 +66,67 @@ final class SystemKeychainStore: CloudKeychainStore, @unchecked Sendable {
   }
 }
 
+/// A system sign-in sheet: `ASWebAuthenticationSession` or a Sign in with Apple controller.
+protocol CloudSignInSheet: AnyObject {
+  /// Open the sheet. Returns `false` when it cannot open.
+  func start() -> Bool
+  func cancel()
+}
+
+extension ASWebAuthenticationSession: CloudSignInSheet {}
+
+extension ASAuthorizationController: CloudSignInSheet {
+  func start() -> Bool {
+    performRequests()
+    return true
+  }
+}
+
+/// The sheet that an `authorize` or `appleAuthorize` event asks for.
+enum CloudSignInRequest {
+  case web(URL, callbackScheme: String)
+  case apple(state: String)
+}
+
 /// Runs the host calls of the Rust cloud runtime (`src/cloud/`): Keychain items, `URLSession`
 /// requests with binary bodies, and `URLSessionWebSocketTask` sockets. It also opens the
 /// system sign-in sheets that the runtime asks for (`ASWebAuthenticationSession` and Sign in
 /// with Apple) and passes `affine://authentication` callbacks back without logging them.
 final class CloudHostBridge: NSObject, @unchecked Sendable {
+  /// The largest socket message that the host accepts, as on Android. A larger message ends
+  /// the socket with one error.
+  static let maxSocketMessageBytes = 64 * 1024 * 1024
+
+  /// One open system sign-in sheet. Only the active attempt can cancel the sign-in flow of its
+  /// origin, so a late callback of a replaced sheet never cancels a newer sign-in.
+  struct SignInAttempt {
+    let token: UInt64
+    let origin: String
+    let sheet: CloudSignInSheet
+    /// The `state` of an Apple sign-in, for a credential that does not return it.
+    let state: String
+  }
+
   private let lock = NSLock()
   private var runtime: OpaquePointer?
+  private var isClosed = false
   private var sockets: [UInt64: URLSessionWebSocketTask] = [:]
   private let keychain: CloudKeychainStore
   private let eventQueue: DispatchQueue
+  /// Decodes the event JSON in arrival order, so a large event never blocks `eventQueue`.
+  let decodeQueue = DispatchQueue(label: "affine.cloud.event-decode", qos: .userInitiated)
   private var urlSession: URLSession!
-  private var authSession: ASWebAuthenticationSession?
-  private var appleState: String?
+  /// The origin of the last `startOAuth`, which owns the next system sign-in sheet, until a
+  /// cancel ends that sign-in.
+  private var oauthOrigin: String?
+  /// Counts the starts and cancels of OAuth sign-ins. An event opens a sheet only when no start
+  /// or cancel came after the event reached the bridge.
+  private var signInGeneration: UInt64 = 0
+  private var signInAttempt: SignInAttempt?
+  private var lastSignInToken: UInt64 = 0
+  /// Makes the sheet of sign-in attempt `token` instead of the system sheet. The smoke test
+  /// sets it, so no system sheet opens. It runs on `eventQueue` while the bridge holds its lock.
+  var signInSheetFactory: ((CloudSignInRequest, UInt64) -> CloudSignInSheet)?
   /// Ticks the connected workspaces once a second while at least one is connected.
   private var tickTimer: DispatchSourceTimer?
   weak var presentationWindow: UIWindow?
@@ -147,25 +195,46 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     withRuntime { affine_ios_cloud_restore($0, Self.nowMs) }
   }
 
+  /// Start an OAuth sign-in. Once Rust takes it, the open sheet ends at once: its late
+  /// callbacks never reach Rust, and the next sheet belongs to `origin`.
   @discardableResult
   func startOAuth(origin: String, provider: String) -> Bool {
-    withRuntime { runtime in
-      origin.withCString { o in
+    var replaced: CloudSignInSheet?
+    let accepted = withRuntime { runtime in
+      let sent = origin.withCString { o in
         provider.withCString { affine_ios_cloud_start_oauth(runtime, o, $0, Self.nowMs) }
       }
+      if sent {
+        oauthOrigin = origin
+        signInGeneration &+= 1
+        replaced = endOpenSignIn()
+      }
+      return sent
     }
+    cancelLater(replaced)
+    return accepted
   }
 
-  /// `action`: 1 email, 2 password, 3 code, 4 send a code, 5 send a magic link, 6 cancel.
+  /// `action`: 1 email, 2 password, 3 code, 4 send a code, 5 send a magic link, 6 cancel. A
+  /// cancel that Rust takes also ends the open sheet and the sheet events that are still queued.
   @discardableResult
   func signIn(origin: String, action: UInt32, text: String?) -> Bool {
-    withRuntime { runtime in
-      origin.withCString { o in
+    var replaced: CloudSignInSheet?
+    let accepted = withRuntime { runtime in
+      let sent = origin.withCString { o in
         Self.withOptionalCString(text) {
           affine_ios_cloud_sign_in(runtime, o, action, $0, Self.nowMs)
         }
       }
+      if sent && action == 6 {
+        oauthOrigin = nil
+        signInGeneration &+= 1
+        replaced = endOpenSignIn()
+      }
+      return sent
     }
+    cancelLater(replaced)
+    return accepted
   }
 
   /// Pass an `affine://authentication` callback to Rust. Returns `false` for any other URL.
@@ -244,11 +313,26 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     withRuntime { affine_ios_cloud_tick($0, Self.nowMs) }
   }
 
-  /// Run `tick` once a second while `count` workspaces are connected, and stop at zero.
+  /// Whether the once-a-second `tick` runs.
+  var isTicking: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return tickTimer != nil
+  }
+
+  /// The number of sockets that have not ended.
+  var openSocketCount: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return sockets.count
+  }
+
+  /// Run `tick` once a second while `count` workspaces are connected, and stop at zero. A
+  /// closed bridge never starts the timer again.
   private func updateTickTimer(count: Int) {
     lock.lock()
     defer { lock.unlock() }
-    if count == 0 {
+    if count == 0 || isClosed {
       tickTimer?.cancel()
       tickTimer = nil
       return
@@ -263,13 +347,23 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     timer.resume()
   }
 
-  /// Stop the runtime. The host thread frees it after the last call.
+  /// Stop the runtime. The host thread frees it after the last call. A closed bridge drops
+  /// the events that are still queued and opens no sign-in sheet. A second call does nothing.
   func close() {
-    updateTickTimer(count: 0)
-    withRuntime { runtime in
-      affine_ios_cloud_close(runtime)
-      return true
+    lock.lock()
+    guard !isClosed else {
+      lock.unlock()
+      return
     }
+    isClosed = true
+    tickTimer?.cancel()
+    tickTimer = nil
+    let sheet = endOpenSignIn()
+    if let runtime {
+      affine_ios_cloud_close(runtime)
+    }
+    lock.unlock()
+    cancelLater(sheet)
   }
 
   // MARK: Host thread
@@ -370,6 +464,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
         request.setValue(value, forHTTPHeaderField: name)
       }
       let task = urlSession.webSocketTask(with: request)
+      task.maximumMessageSize = Self.maxSocketMessageBytes
       task.taskDescription = String(connection)
       lock.lock()
       sockets[connection] = task
@@ -387,7 +482,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
         ? .string(String(decoding: body, as: UTF8.self)) : .data(body)
       task?.send(message) { [weak self] error in
         if let error {
-          self?.socketEvent(connection, kind: 4, data: Data(error.localizedDescription.utf8))
+          self?.endSocket(connection, reason: error.localizedDescription)
         }
       }
     case AFFINE_CLOUD_CALL_WS_CLOSE:
@@ -396,8 +491,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
       lock.unlock()
       task?.cancel(with: .normalClosure, reason: nil)
     case AFFINE_CLOUD_CALL_EVENT:
-      let text = String(decoding: Self.body(call), as: UTF8.self)
-      eventQueue.async { [weak self] in self?.handleEvent(text) }
+      deliverEvent(Self.body(call))
     default:
       break
     }
@@ -450,27 +544,59 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
       case .success:
         receive(task, connection: connection)
       case .failure(let error):
-        socketEvent(connection, kind: 4, data: Data(error.localizedDescription.utf8))
+        endSocket(connection, reason: error.localizedDescription)
       }
     }
   }
 
+  /// Report the end of socket `connection` once and release its task. A socket that Rust
+  /// closed reports nothing.
+  private func endSocket(_ connection: UInt64, reason: String) {
+    lock.lock()
+    let task = sockets.removeValue(forKey: connection)
+    lock.unlock()
+    guard let task else {
+      return
+    }
+    task.cancel(with: .goingAway, reason: nil)
+    socketEvent(connection, kind: 4, data: Data(reason.utf8))
+  }
+
   // MARK: Events and system sign-in sheets
 
-  private func handleEvent(_ text: String) {
-    guard
-      let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-      let type = object["type"] as? String
-    else {
+  /// Decode one event on `decodeQueue` and handle it on `eventQueue`, in arrival order. The
+  /// event keeps the sign-in generation of its arrival.
+  func deliverEvent(_ json: Data) {
+    lock.lock()
+    let generation = signInGeneration
+    lock.unlock()
+    decodeQueue.async { [weak self] in
+      guard
+        let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+        let type = object["type"] as? String
+      else {
+        return
+      }
+      self?.eventQueue.async { [weak self] in self?.handleEvent(type, object, generation: generation) }
+    }
+  }
+
+  private func handleEvent(_ type: String, _ object: [String: Any], generation: UInt64) {
+    lock.lock()
+    let closed = isClosed
+    lock.unlock()
+    guard !closed else {
       return
     }
     switch type {
     case "authorize":
       if let raw = object["url"] as? String, let url = URL(string: raw) {
-        presentAuthenticationSession(url, scheme: object["callbackScheme"] as? String ?? "affine")
+        let scheme = object["callbackScheme"] as? String ?? "affine"
+        presentSignIn(.web(url, callbackScheme: scheme), state: "", generation: generation)
       }
     case "appleAuthorize":
-      presentAppleSignIn(state: object["state"] as? String ?? "")
+      let state = object["state"] as? String ?? ""
+      presentSignIn(.apple(state: state), state: state, generation: generation)
     case "syncPeers":
       updateTickTimer(count: object["count"] as? Int ?? 0)
     default:
@@ -479,32 +605,88 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     onEvent?(type, object)
   }
 
-  private func presentAuthenticationSession(_ url: URL, scheme: String) {
-    let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { [weak self] callback, _ in
-      guard let self else {
-        return
-      }
-      self.authSession = nil
-      if let callback {
-        handleOpenUrl(callback)
-      }
+  /// Open the sheet of `request` as the active sign-in attempt for the origin of the last
+  /// `startOAuth`, and cancel the sheet that it replaces. A closed bridge opens no sheet, and
+  /// neither does an event of `generation` after a later start or cancel.
+  private func presentSignIn(_ request: CloudSignInRequest, state: String, generation: UInt64) {
+    lock.lock()
+    guard !isClosed, let origin = oauthOrigin, generation == signInGeneration else {
+      lock.unlock()
+      return
     }
-    session.presentationContextProvider = self
-    authSession = session
-    if !session.start() {
-      authSession = nil
+    lastSignInToken += 1
+    let token = lastSignInToken
+    let sheet = signInSheetFactory?(request, token) ?? makeSystemSheet(request, token: token)
+    let replaced = endOpenSignIn()
+    signInAttempt = SignInAttempt(token: token, origin: origin, sheet: sheet, state: state)
+    lock.unlock()
+    replaced?.cancel()
+    if !sheet.start() {
+      finishSignIn(token, cancelled: true)
     }
   }
 
-  private func presentAppleSignIn(state: String) {
-    let request = ASAuthorizationAppleIDProvider().createRequest()
-    request.requestedScopes = [.fullName, .email]
-    request.state = state
-    appleState = state
-    let controller = ASAuthorizationController(authorizationRequests: [request])
-    controller.delegate = self
-    controller.presentationContextProvider = self
-    controller.performRequests()
+  private func makeSystemSheet(_ request: CloudSignInRequest, token: UInt64) -> CloudSignInSheet {
+    switch request {
+    case .web(let url, let scheme):
+      let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { [weak self] callback, _ in
+        self?.finishWebSignIn(token, callback: callback)
+      }
+      session.presentationContextProvider = self
+      return session
+    case .apple(let state):
+      let request = ASAuthorizationAppleIDProvider().createRequest()
+      request.requestedScopes = [.fullName, .email]
+      request.state = state
+      let controller = ASAuthorizationController(authorizationRequests: [request])
+      controller.delegate = self
+      controller.presentationContextProvider = self
+      return controller
+    }
+  }
+
+  /// End web sheet `token`. The callback URL of the active sheet goes to Rust, and an active
+  /// sheet without one cancels the sign-in. A replaced sheet does nothing.
+  func finishWebSignIn(_ token: UInt64, callback: URL?) {
+    if finishSignIn(token, cancelled: callback == nil) != nil, let callback {
+      handleOpenUrl(callback)
+    }
+  }
+
+  /// End attempt `token` and return it while it is the active attempt; a cancelled attempt
+  /// also cancels the sign-in flow of its origin. Returns `nil` for a replaced attempt.
+  @discardableResult
+  func finishSignIn(_ token: UInt64, cancelled: Bool) -> SignInAttempt? {
+    lock.lock()
+    guard let attempt = signInAttempt, attempt.token == token else {
+      lock.unlock()
+      return nil
+    }
+    signInAttempt = nil
+    lock.unlock()
+    if cancelled {
+      signIn(origin: attempt.origin, action: 6, text: nil)
+    }
+    return attempt
+  }
+
+  /// End the active attempt and return its sheet. The caller holds `lock`.
+  private func endOpenSignIn() -> CloudSignInSheet? {
+    defer { signInAttempt = nil }
+    return signInAttempt?.sheet
+  }
+
+  /// Cancel `sheet` on `eventQueue`, outside of `lock`.
+  private func cancelLater(_ sheet: CloudSignInSheet?) {
+    if let sheet {
+      eventQueue.async { sheet.cancel() }
+    }
+  }
+
+  private func activeSignInToken(of sheet: AnyObject) -> UInt64? {
+    lock.lock()
+    defer { lock.unlock() }
+    return signInAttempt.flatMap { $0.sheet === sheet ? $0.token : nil }
   }
 }
 
@@ -536,13 +718,9 @@ extension CloudHostBridge: URLSessionWebSocketDelegate {
     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
     reason: Data?
   ) {
-    guard let connection = webSocketTask.taskDescription.flatMap(UInt64.init) else {
-      return
+    if let connection = webSocketTask.taskDescription.flatMap(UInt64.init) {
+      endSocket(connection, reason: "closed \(closeCode.rawValue)")
     }
-    lock.lock()
-    sockets.removeValue(forKey: connection)
-    lock.unlock()
-    socketEvent(connection, kind: 4, data: Data("closed \(closeCode.rawValue)".utf8))
   }
 }
 
@@ -563,15 +741,21 @@ extension CloudHostBridge: ASAuthorizationControllerDelegate {
     controller: ASAuthorizationController,
     didCompleteWithAuthorization authorization: ASAuthorization
   ) {
+    guard let token = activeSignInToken(of: controller) else {
+      return
+    }
     guard
       let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
       let codeData = credential.authorizationCode,
       let code = String(data: codeData, encoding: .utf8)
     else {
+      finishSignIn(token, cancelled: true)
       return
     }
-    let state = credential.state ?? appleState ?? ""
-    appleState = nil
+    guard let attempt = finishSignIn(token, cancelled: false) else {
+      return
+    }
+    let state = credential.state ?? attempt.state
     withRuntime { runtime in
       code.withCString { c in
         state.withCString { affine_ios_cloud_apple_credential(runtime, c, $0, Self.nowMs) }
@@ -583,6 +767,8 @@ extension CloudHostBridge: ASAuthorizationControllerDelegate {
     controller: ASAuthorizationController,
     didCompleteWithError error: Error
   ) {
-    appleState = nil
+    if let token = activeSignInToken(of: controller) {
+      finishSignIn(token, cancelled: true)
+    }
   }
 }
