@@ -56,6 +56,7 @@ function fixFailedMigrations(exec) {
   console.log('fixing failed migrations.');
   const maybeFailedMigrations = [
     '20250521083048_fix_workspace_embedding_chunk_primary_key',
+    '20261124060000_bound_snapshot_transaction_idle_time',
   ];
   for (const migration of maybeFailedMigrations) {
     try {
