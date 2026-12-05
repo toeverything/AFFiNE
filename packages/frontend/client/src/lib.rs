@@ -22,6 +22,7 @@ pub mod doc_sync;
 pub mod domain;
 pub mod draft_store;
 pub mod enable_cloud;
+pub mod history;
 pub mod host;
 pub mod i18n;
 mod ids;
@@ -73,6 +74,11 @@ pub use domain::{
     WorkspaceDomainService, WorkspaceModel,
 };
 pub use enable_cloud::{EnableCloud, EnableCloudPhase, SwitchCommit};
+pub use history::{
+    ArchivedHistoryRevert, HistoryArchiveRequest, HistoryBlockChange, HistoryBlockSummary,
+    HistoryDiff, HistoryLineChange, HistoryPreviewSession, HistoryRevertBaseline,
+    HistoryRevertError, PreparedHistoryRevert, prepare_revert,
+};
 pub use host::{BuildChannel, HostBridge, HostKind, MemoryHostBridge, PlatformKind, WsHandle};
 pub use i18n::{I18nCatalog, LanguageMeta, SUPPORTED_LANGUAGES, resolve_fallback_chain};
 pub use links::{BacklinkCompleteness, BacklinkItem, BacklinksResult, CloudBacklinkHit, LinkGraph};

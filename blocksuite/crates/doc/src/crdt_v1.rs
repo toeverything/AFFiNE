@@ -2,8 +2,9 @@
 //! extraction shared by `affine-store` and the WebAssembly `playground` bundle.
 
 use y_octo::{
-    Any, DocOptions, DocSession, SessionConfig, SessionReadValue, SessionUndoConfig, TypePath,
-    TypeTarget, merge_updates_v1, validate_update_v1,
+    Any, DocOptions, DocSession, JwstCodecError, SessionConfig, SessionReadValue,
+    SessionUndoConfig, StateVector, TypePath, TypeTarget, Update, merge_updates_v1,
+    revert_update_v1, validate_update_v1,
 };
 
 use crate::DocResult;
@@ -27,6 +28,38 @@ pub fn merge_crdt_updates_v1(updates: &[&[u8]]) -> DocResult<Vec<u8>> {
         }
         many => Ok(merge_updates_v1(many.iter().copied())?.encode_v1()?),
     }
+}
+
+/// Check that a complete V1 snapshot opens without missing dependencies.
+pub fn validate_crdt_snapshot_v1(snapshot: &[u8]) -> DocResult {
+    let mut doc = DocOptions::from_identity(0, String::new())
+        .auto_gc(false)
+        .build();
+    doc.apply_update(Update::decode_v1(snapshot)?)?;
+    if doc.has_pending_updates() {
+        return Err(
+            JwstCodecError::IncompleteDocument("snapshot has pending updates".into()).into(),
+        );
+    }
+    Ok(())
+}
+
+/// Check that a diff encoded at the document's own clocks has only integrated deletions.
+pub fn validate_crdt_own_diff_v1(sv: &[u8], diff: &[u8]) -> DocResult {
+    let mut update = Update::decode_v1(diff)?;
+    if update.is_content_empty() {
+        let state = StateVector::decode_v1(sv)?;
+        update.delete_set_iter(state).for_each(drop);
+        if update.is_pending_empty() {
+            return Ok(());
+        }
+    }
+    Err(JwstCodecError::IncompleteDocument("document has pending updates".into()).into())
+}
+
+/// Create a forward V1 update that restores a snapshot from the same document.
+pub fn revert_crdt_update_v1(current: &[u8], target: &[u8]) -> DocResult<Vec<u8>> {
+    Ok(revert_update_v1(current, target)?)
 }
 
 /// Extract `(page_id, subdoc_guid)` mappings from an encoded Yjs v1 root workspace document.

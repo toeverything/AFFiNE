@@ -46,6 +46,11 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
   `EnableCloudSnapshot` carries the move across a restart. Copies and deletes without a receipt go again to the new peer.
   A local delete during the move reaches the target. The switch commit waits for every receipt and for a read-back of the target.
   `release_after_commit` lifts the write fence after the host applied the commit.
+- `history/` keeps previews in memory and drops the previous preview before it opens another.
+  Archive the live state before recovery. Keep the active account fixed from the baseline check through the local commit.
+  Recovery checks the V1 state vector and canonical delete set under one workspace write borrow.
+  It validates the delta before it queues sync and persistence and applies the delta to the live page.
+  A restored title updates the registered page in `meta.pages` and queues the root update under the same write borrow.
 - `WorkspaceSession` closes the previous connection before it opens a new one. The `on_ws_*_for` callbacks ignore events of any connection except the current one.
 - Keep `StoreBackedDocDirectory` (`WorkspaceDocDirectory` implementation) aligned with the root-registration and anti-resurrection invariants (`F1`): persist `root_registered` immediately upon root write success, support in-session `intent_id` idempotent replay, and return `Err(DirectoryError::NotFound)` on replaying deleted intents.
 - Keep `PlatformAccessibility` active in production (non-`harness`) builds so Web, iOS, and Android hosts can consume a stable first-frame semantic root.
