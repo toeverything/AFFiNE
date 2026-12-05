@@ -3,7 +3,7 @@ import throttle from 'lodash-es/throttle';
 
 import { TextSelection } from '../../selection/index.js';
 import { EditorHost } from '../../view/index.js';
-import { isActiveInEditor } from './active.js';
+import { isActiveInEditor, isRangeSyncExcludedTarget } from './active.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
 import type { RangeManager } from './range-manager.js';
 /**
@@ -355,13 +355,19 @@ export class RangeBinding {
       this.selectionManager.slots.changed.subscribe(this._onStdSelectionChanged)
     );
 
-    this.host.disposables.addFromEvent(
-      document,
-      'selectionchange',
-      throttle(() => {
-        this._onNativeSelectionChanged().catch(console.error);
-      }, 10)
-    );
+    const onNativeSelectionChanged = throttle(() => {
+      this._onNativeSelectionChanged().catch(console.error);
+    }, 10);
+    this.host.disposables.addFromEvent(document, 'selectionchange', event => {
+      // text controls also fire this event when their value is set from code
+      if (
+        event.target !== document.activeElement &&
+        isRangeSyncExcludedTarget(event.target)
+      ) {
+        return;
+      }
+      onNativeSelectionChanged();
+    });
 
     this.host.disposables.add(
       this.host.event.add('beforeInput', ctx => {
