@@ -1,6 +1,49 @@
-//! Account state and credentials for a workspace session.
+//! Account state, credentials, sign-in, and refresh coordination.
+//!
+//! `AuthController` holds the credentials of one workspace session. `AuthCoordinator` owns the
+//! account lifecycle across sessions: sign-in, crash-safe refresh, sign-out, and revocation.
 
-use crate::{HostKind, remote::AccountProfile};
+mod coordinator;
+mod sign_in;
+mod vault;
+
+pub use coordinator::{
+    AccountAccess, AuthCoordinator, AuthEffect, RefreshOutcome, SignOutChoice, SignOutGuard,
+    SignOutProgress,
+};
+pub use sign_in::{CaptchaGate, RESEND_COOLDOWN_MS, SignInFlow, SignInStep};
+pub use vault::{
+    AccountCredentials, CredentialVault, PendingRefreshRecord, StoredCredential, VaultError,
+    VaultFuture, VaultResult,
+};
+
+use thiserror::Error;
+
+use crate::{
+    HostKind,
+    remote::{AccountProfile, RemoteError},
+};
+
+/// A failure of an account operation.
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+pub enum AuthError {
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+    #[error(transparent)]
+    Remote(#[from] RemoteError),
+    #[error("the server answered for a different account")]
+    ScopeMismatch,
+    #[error("the account is not signed in")]
+    UnknownAccount,
+    #[error("the sign-in step does not accept this action")]
+    InvalidStep,
+    #[error("a new code can be sent at {retry_at_ms}")]
+    CooldownActive { retry_at_ms: i64 },
+    #[error("the sign-in callback does not match the started sign-in")]
+    CallbackMismatch,
+    #[error("the system random source failed: {0}")]
+    Random(String),
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthSessionState {

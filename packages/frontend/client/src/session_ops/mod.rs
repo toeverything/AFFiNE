@@ -42,7 +42,7 @@ impl WorkspaceSession {
         if let Some(address) = self.doc_address(doc_id)
             && let Some(peer) = &mut self.sync
         {
-            let seq = self.doc_sync.next_push_sequence();
+            let seq = self.doc_sync.next_push_sequence(doc_id);
             peer.push(
                 PushUpdate {
                     address,
@@ -372,6 +372,23 @@ impl WorkspaceSession {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn seed_acked_local_delete_tombstones(&mut self, doc_ids: Vec<String>) {
         self.doc_sync.seed_acked_local_delete_tombstones(doc_ids);
+    }
+
+    /// Continue the push numbering of `doc_id` after the highest sequence number in storage.
+    pub fn seed_doc_local_seq(&mut self, doc_id: &str, last_seq: u64) {
+        self.doc_sync.seed_doc_local_seq(doc_id, last_seq);
+    }
+
+    /// Restore the push state of `doc_id` that storage kept across a reopen.
+    pub fn restore_doc_pushes(
+        &mut self,
+        doc_id: &str,
+        acked_seq: Option<u64>,
+        pending_unacked: &[u64],
+        out_of_order_acked: &[u64],
+    ) {
+        self.doc_sync
+            .restore_doc_pushes(doc_id, acked_seq, pending_unacked, out_of_order_acked);
     }
 
     #[cfg(not(target_family = "wasm"))]

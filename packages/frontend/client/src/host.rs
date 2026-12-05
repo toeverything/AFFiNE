@@ -21,6 +21,31 @@ pub enum HostKind {
     Native,
 }
 
+/// The platform of a host. It selects the [`HostKind`] and the transport policy for servers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlatformKind {
+    Web,
+    Ios,
+    Android,
+    Desktop,
+}
+
+impl PlatformKind {
+    pub const fn host_kind(self) -> HostKind {
+        match self {
+            Self::Web => HostKind::Web,
+            Self::Ios | Self::Android | Self::Desktop => HostKind::Native,
+        }
+    }
+
+    /// Android blocks cleartext traffic to public hosts. Plain `http://` is permitted only for
+    /// loopback and RFC 1918 private addresses.
+    pub const fn requires_https_for_public_hosts(self) -> bool {
+        matches!(self, Self::Android)
+    }
+}
+
 /// Opaque handle to a host-managed WebSocket connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct WsHandle(pub u64);

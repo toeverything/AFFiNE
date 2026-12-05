@@ -10,6 +10,36 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
   A host supplies the document peer. Keep legacy wire formats and HTTP code out of this crate.
 - Remain strictly device-neutral: never import `ui::Window`, view elements, or mobile-only shell concepts.
 - Enforce `F3`: only `HostKind::Native` allows adding cross-origin self-hosted servers; `HostKind::Web` rejects self-hosted server addition.
+  `ServerRegistry` takes a `PlatformKind`. A self-hosted endpoint is an HTTP or HTTPS origin without user information.
+  On Android, plain `http://` reaches only `localhost`, `127.0.0.0/8`, `[::1]`, and the RFC 1918 ranges.
+- `DocSyncCoordinator` numbers the pushes of each document on its own, densely from `1`. A reopened session continues after the highest sequence number in storage (`seed_doc_local_seq`, `restore_doc_pushes`), never after the acknowledged prefix alone.
+- `auth/` owns the account lifecycle. `CredentialVault` is the host port for credential records with a generation check.
+  `VaultError::TemporarilyUnavailable` never signs an account out.
+- `AuthCoordinator` refreshes in three durable steps: store the attempt, send it, and swap in the result by generation.
+  After a crash or a lost response, a retry sends the same attempt ID with the same old credential.
+  A refresh that the server rejected marks the record `session_expired`. Only a new sign-in clears it.
+  A refresh attempt ID is a lowercase version 4 UUID.
+- An expired session keeps the workspace writable. Its pending updates resume after the same account signs in again.
+  A sign-out with unsynced changes returns `SignOutGuard::UnsyncedChanges` and waits for one of three choices.
+  Saving a local copy keeps the session. The host calls `complete_local_copy_sign_out` once it stored the copy.
+  A revoked permission stops sync and seals the data under its own account scope.
+- `SignInFlow` drives the shared sign-in UI. It runs the preflight, the password, a 6-digit code or a magic link, and OAuth.
+  A code or link can go again after 60 s. An OAuth callback must carry the started `state`. A server that requires a captcha gets one before each email.
+- `space_sync/` (`cloud-sync` only) owns the workspace peer subscriptions and the user space peer.
+  A cold start subscribes to the root, every `db$` table, the favorite table, and the visible pages. At most 16 pages stay subscribed.
+  A subscription counts only after the workspace peer accepted it. A later call subscribes the pages that came without a peer.
+  `AwarenessBridge` publishes local presence at most once per 60 ms and keeps remote presence in memory only.
+  While the peer is not ready, presence waits and keeps its reannouncement for the reconnect.
+  `BlobSyncQueue` checks the SHA-256 key before an upload and after a download. It accepts only a receipt for the same account, workspace, and key.
+- `enable_cloud/` moves a local workspace into a new cloud workspace and never writes to the local workspace.
+  The create request carries a seed, which is the local root and one transient edit by a fresh random client.
+  `prepare_create` returns the snapshot to store before the request goes out.
+  An unknown create result stops in `PendingConfirmation`. A new writable workspace is the target only when its root state vector covers the seed. An empty root keeps the candidate.
+  The move creates again only after it disproves every candidate. A restarted process never sends a prepared request again.
+  `EnableCloudSnapshot` carries the move across a restart. Copies and deletes without a receipt go again to the new peer.
+  A local delete during the move reaches the target. The switch commit waits for every receipt and for a read-back of the target.
+  `release_after_commit` lifts the write fence after the host applied the commit.
+- `WorkspaceSession` closes the previous connection before it opens a new one. The `on_ws_*_for` callbacks ignore events of any connection except the current one.
 - Keep `StoreBackedDocDirectory` (`WorkspaceDocDirectory` implementation) aligned with the root-registration and anti-resurrection invariants (`F1`): persist `root_registered` immediately upon root write success, support in-session `intent_id` idempotent replay, and return `Err(DirectoryError::NotFound)` on replaying deleted intents.
 - Keep `PlatformAccessibility` active in production (non-`harness`) builds so Web, iOS, and Android hosts can consume a stable first-frame semantic root.
 - Keep every `.rs` file at or below 800 non-test lines, zero `super::super::`, and zero system wall-clock calls.

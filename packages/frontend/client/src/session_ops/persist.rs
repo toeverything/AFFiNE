@@ -102,7 +102,7 @@ impl WorkspaceSession {
                 if let Some(peer) = &mut self.sync {
                     let update = update.into();
                     let digest = update_digest(&doc_id, &update);
-                    let seq = self.doc_sync.next_push_sequence();
+                    let seq = self.doc_sync.next_push_sequence(&doc_id);
                     peer.push(
                         crate::remote::PushUpdate {
                             address,
@@ -112,7 +112,8 @@ impl WorkspaceSession {
                         },
                         now_ms,
                     )?;
-                    let seq = self.doc_sync.mark_local_write(&doc_id);
+                    // The push succeeded, so the document takes the number it was sent with.
+                    self.doc_sync.mark_local_write(&doc_id);
                     (RowProof::Pushed(seq), Some(digest))
                 } else {
                     self.doc_sync.seed_unpushed_docs([doc_id]);

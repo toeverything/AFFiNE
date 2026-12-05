@@ -3,7 +3,7 @@
 use affine_store::{DocAddress, PeerSyncEvent, PeerSyncState};
 
 use crate::{
-    ClientError, ClientResult, HostBridge,
+    ClientError, ClientResult, HostBridge, WsHandle,
     blob_ingest::BlobUploadState,
     remote::{DocumentPeer, PeerInput, PeerTransportAction},
     session::{WorkspaceSession, WorkspaceSyncStatus},
@@ -162,6 +162,8 @@ impl WorkspaceSession {
         self.on_peer_input(host, url, PeerInput::Binary(frame), now_ms)
     }
 
+    /// Report the loss of the current connection. Without a current connection the report is
+    /// late and changes nothing.
     pub fn on_ws_error(
         &mut self,
         host: &mut dyn HostBridge,
@@ -169,7 +171,70 @@ impl WorkspaceSession {
         reason: &str,
         now_ms: i64,
     ) -> ClientResult<Vec<PeerSyncEvent>> {
+        if self.ws_handle.take().is_none() {
+            return Ok(Vec::new());
+        }
         self.on_peer_input(host, url, PeerInput::TransportLost(reason), now_ms)
+    }
+
+    /// [`Self::on_ws_open`] for the connection `handle`. Events of a replaced connection are
+    /// ignored, so a late event never changes the state of the current one.
+    pub fn on_ws_open_for(
+        &mut self,
+        host: &mut dyn HostBridge,
+        handle: WsHandle,
+        url: &str,
+        now_ms: i64,
+    ) -> ClientResult<Vec<PeerSyncEvent>> {
+        if self.ws_handle != Some(handle) {
+            return Ok(Vec::new());
+        }
+        self.on_ws_open(host, url, now_ms)
+    }
+
+    /// [`Self::on_ws_text`] for the connection `handle`.
+    pub fn on_ws_text_for(
+        &mut self,
+        host: &mut dyn HostBridge,
+        handle: WsHandle,
+        url: &str,
+        frame: &str,
+        now_ms: i64,
+    ) -> ClientResult<Vec<PeerSyncEvent>> {
+        if self.ws_handle != Some(handle) {
+            return Ok(Vec::new());
+        }
+        self.on_ws_text(host, url, frame, now_ms)
+    }
+
+    /// [`Self::on_ws_binary`] for the connection `handle`.
+    pub fn on_ws_binary_for(
+        &mut self,
+        host: &mut dyn HostBridge,
+        handle: WsHandle,
+        url: &str,
+        frame: &[u8],
+        now_ms: i64,
+    ) -> ClientResult<Vec<PeerSyncEvent>> {
+        if self.ws_handle != Some(handle) {
+            return Ok(Vec::new());
+        }
+        self.on_ws_binary(host, url, frame, now_ms)
+    }
+
+    /// [`Self::on_ws_error`] for the connection `handle`.
+    pub fn on_ws_error_for(
+        &mut self,
+        host: &mut dyn HostBridge,
+        handle: WsHandle,
+        url: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> ClientResult<Vec<PeerSyncEvent>> {
+        if self.ws_handle != Some(handle) {
+            return Ok(Vec::new());
+        }
+        self.on_ws_error(host, url, reason, now_ms)
     }
 
     pub fn on_tick(
@@ -214,9 +279,14 @@ impl WorkspaceSession {
         };
         while let Some(action) = peer.next_transport_action() {
             let result = match action {
-                PeerTransportAction::Open { headers } => host
-                    .ws_connect(url, &headers)
-                    .map(|handle| self.ws_handle = Some(handle)),
+                PeerTransportAction::Open { headers } => {
+                    // A new connection replaces the old one, which the host must close.
+                    if let Some(previous) = self.ws_handle.take() {
+                        let _ = host.ws_close(previous);
+                    }
+                    host.ws_connect(url, &headers)
+                        .map(|handle| self.ws_handle = Some(handle))
+                }
                 PeerTransportAction::SendText(frame) => self
                     .ws_handle
                     .map_or(Ok(()), |handle| host.ws_send(handle, &frame)),
@@ -238,5 +308,137 @@ impl WorkspaceSession {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use affine_store::DocAddress;
+
+    use super::*;
+    use crate::{
+        HostKind, MemoryHostBridge,
+        remote::{PushUpdate, RemoteResult},
+    };
+
+    /// A peer that opens a connection on each connect and becomes ready when it opens.
+    #[derive(Default)]
+    struct ConnectingPeer {
+        ready: bool,
+        actions: VecDeque<PeerTransportAction>,
+        events: Vec<PeerSyncEvent>,
+    }
+
+    impl DocumentPeer for ConnectingPeer {
+        fn state(&self) -> PeerSyncState {
+            if self.ready {
+                PeerSyncState::Ready
+            } else {
+                PeerSyncState::Connecting
+            }
+        }
+        fn pending_pushes(&self) -> usize {
+            0
+        }
+        fn load(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn diff(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn push(&mut self, _: PushUpdate, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn discard(&mut self, _: &DocAddress) {}
+        fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+            std::mem::take(&mut self.events)
+        }
+        fn on_input(&mut self, input: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+            match input {
+                PeerInput::Connect(_) => {
+                    self.ready = false;
+                    self.actions.push_back(PeerTransportAction::Open {
+                        headers: Vec::new(),
+                    });
+                }
+                PeerInput::Opened => self.ready = true,
+                PeerInput::TransportLost(_) => {
+                    self.ready = false;
+                    self.events.push(PeerSyncEvent::Disconnected);
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+            self.actions.pop_front()
+        }
+    }
+
+    #[test]
+    fn late_events_of_a_replaced_connection_are_ignored() {
+        let url = "wss://app.affine.pro/socket";
+        let mut host = MemoryHostBridge::new(HostKind::Native, "device");
+        let mut session = WorkspaceSession::new(
+            "ws-1",
+            "alice",
+            7,
+            HostKind::Native,
+            "affine-cloud",
+            "https://app.affine.pro",
+            0,
+        )
+        .unwrap();
+        session
+            .bind_document_peer(Box::new(ConnectingPeer::default()))
+            .unwrap();
+        session.connect_sync(&mut host, url, 1).unwrap();
+        let first = WsHandle(1);
+        session.on_ws_open_for(&mut host, first, url, 2).unwrap();
+        // A reconnect closes the first connection and opens a second one.
+        session.connect_sync(&mut host, url, 3).unwrap();
+        assert_eq!(host.ws_sent(first), None);
+        let second = WsHandle(2);
+        session.on_ws_open_for(&mut host, second, url, 4).unwrap();
+        assert!(session.is_sync_ready());
+
+        for late in [
+            session.on_ws_error_for(&mut host, first, url, "reset", 5),
+            session.on_ws_open_for(&mut host, first, url, 5),
+            session.on_ws_text_for(&mut host, first, url, "frame", 5),
+            session.on_ws_binary_for(&mut host, first, url, &[1], 5),
+        ] {
+            assert_eq!(late, Ok(Vec::new()));
+        }
+        assert!(session.is_sync_ready());
+
+        let lost = session.on_ws_error_for(&mut host, second, url, "reset", 6);
+        assert_eq!(lost, Ok(vec![PeerSyncEvent::Disconnected]));
+        assert!(!session.is_sync_ready());
+        // Without a current connection, a report without a handle changes nothing.
+        assert_eq!(
+            session.on_ws_error(&mut host, url, "reset", 7),
+            Ok(Vec::new())
+        );
     }
 }

@@ -3,6 +3,7 @@
 mod blob;
 mod catalog;
 mod document;
+mod probe;
 mod session;
 
 use std::{future::Future, pin::Pin};
@@ -12,6 +13,7 @@ use thiserror::Error;
 pub use blob::{AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind};
 pub use catalog::{AccountProfile, CatalogPort, Quota, RemoteWorkspace};
 pub use document::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate};
+pub use probe::{ServerProbe, ServerProbePort};
 pub use session::{
     CaptchaProof, LoginExchange, LoginMethod, LoginPreflight, OAuthStart, RefreshAttempt,
     RefreshCredential, SessionCredentials, SessionGrant, SessionInfo, SessionPort,

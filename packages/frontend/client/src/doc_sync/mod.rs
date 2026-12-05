@@ -71,6 +71,10 @@ pub struct DocSyncEntry {
     out_of_order_acks: BTreeSet<u64>,
     /// Sequence number of the newest push queued for this document.
     pub last_push_seq: Option<u64>,
+    /// The highest sequence number this document has used, in this session or, after
+    /// [`DocSyncCoordinator::seed_doc_local_seq`], in an earlier one. Each document numbers
+    /// its pushes on its own, densely from `1`.
+    last_assigned_seq: u64,
     /// Every push of this document up to this sequence number is server-acknowledged.
     pub acked_push_seq: Option<u64>,
     /// Pushes up to this sequence number left the queue without an acknowledgement.
@@ -89,6 +93,17 @@ pub struct DocSyncEntry {
 impl DocSyncEntry {
     pub fn unacked_pushes(&self) -> u32 {
         self.in_flight_pushes.len() as u32
+    }
+
+    /// Move the acknowledged prefix over every leading push whose receipt already arrived.
+    fn advance_acked_prefix(&mut self) {
+        while let Some(&first) = self.in_flight_pushes.front() {
+            if !self.out_of_order_acks.remove(&first) {
+                break;
+            }
+            self.in_flight_pushes.pop_front();
+            self.acked_push_seq = Some(first);
+        }
     }
 
     /// Drop the pushes in flight without an acknowledgement. They never prove a row.
@@ -113,7 +128,6 @@ struct InvalidationRepairState {
 pub struct DocSyncCoordinator {
     entries: BTreeMap<String, DocSyncEntry>,
     invalidation: InvalidationRepairState,
-    next_push_seq: u64,
 }
 
 impl DocSyncCoordinator {
@@ -269,15 +283,66 @@ impl DocSyncCoordinator {
         }
     }
 
+    /// The sequence number that the next push of `doc_id` takes. It does not reserve it.
     #[cfg(feature = "cloud-sync")]
-    pub(crate) fn next_push_sequence(&self) -> u64 {
-        self.next_push_seq
+    pub(crate) fn next_push_sequence(&self, doc_id: &str) -> u64 {
+        self.entries
+            .get(doc_id)
+            .map_or(0, |entry| entry.last_assigned_seq)
+            .saturating_add(1)
+    }
+
+    /// Continue the numbering of `doc_id` after `last_seq`, the highest sequence number that
+    /// storage recorded for it before the session reopened.
+    pub fn seed_doc_local_seq(&mut self, doc_id: &str, last_seq: u64) {
+        let entry = self.entry_mut(doc_id);
+        entry.last_assigned_seq = entry.last_assigned_seq.max(last_seq);
+    }
+
+    /// Restore the push state of `doc_id` that storage kept across a reopen: the contiguous
+    /// acknowledged prefix, the pushes still without a receipt, and the receipts that arrived
+    /// out of order. New pushes continue after the highest sequence number of all of them.
+    pub fn restore_doc_pushes(
+        &mut self,
+        doc_id: &str,
+        acked_seq: Option<u64>,
+        pending_unacked: &[u64],
+        out_of_order_acked: &[u64],
+    ) {
+        let entry = self.entry_mut(doc_id);
+        let above_prefix = |seq: &u64| acked_seq.is_none_or(|acked| *seq > acked);
+        // A receipt that arrived above the gap stays recorded, and its push keeps its place in
+        // the queue, so the receipt of the gap moves the prefix over it.
+        let early: BTreeSet<u64> = out_of_order_acked
+            .iter()
+            .copied()
+            .filter(above_prefix)
+            .collect();
+        let mut pending: Vec<u64> = pending_unacked
+            .iter()
+            .copied()
+            .filter(above_prefix)
+            .chain(early.iter().copied())
+            .collect();
+        pending.sort_unstable();
+        pending.dedup();
+        let highest = pending.last().copied().max(acked_seq).unwrap_or(0);
+        entry.last_assigned_seq = entry.last_assigned_seq.max(highest);
+        entry.acked_push_seq = entry.acked_push_seq.max(acked_seq);
+        entry.out_of_order_acks = early;
+        if let Some(&last) = pending.last() {
+            entry.needs_push = true;
+            entry.server_has_state = false;
+            entry.last_push_seq = Some(last);
+        }
+        entry.in_flight_pushes = pending.into();
+        entry.advance_acked_prefix();
     }
 
     fn queue_push(&mut self, doc_id: &str) -> u64 {
-        let seq = self.next_push_seq;
-        self.next_push_seq = seq.saturating_add(1);
         let entry = self.entry_mut(doc_id);
+        let seq = entry.last_assigned_seq.saturating_add(1);
+        entry.last_assigned_seq = seq;
         entry.in_flight_pushes.push_back(seq);
         entry.last_push_seq = Some(seq);
         entry.server_has_state = false;
@@ -462,13 +527,7 @@ impl DocSyncCoordinator {
         );
         entry.remote_baseline_known = true;
         entry.out_of_order_acks.insert(seq);
-        while let Some(&first) = entry.in_flight_pushes.front() {
-            if !entry.out_of_order_acks.remove(&first) {
-                break;
-            }
-            entry.in_flight_pushes.pop_front();
-            entry.acked_push_seq = Some(first);
-        }
+        entry.advance_acked_prefix();
         if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
             || entry.needs_reconcile_push
         {
@@ -730,9 +789,10 @@ mod receipt_tests {
         let independent = coordinator.mark_local_write("b");
         let last = coordinator.mark_local_write("a");
 
+        // Sequence numbers are per document, so a receipt names a push only with its document.
         for (doc, seq) in [
             ("unknown", first),
-            ("a", independent),
+            ("a", last + 1),
             ("a", last),
             ("a", last),
         ] {
@@ -746,5 +806,70 @@ mod receipt_tests {
         assert!(coordinator.is_push_acked("a", first));
         assert!(coordinator.is_push_acked("a", last));
         assert!(!coordinator.is_push_acked("b", independent));
+    }
+
+    #[test]
+    fn each_document_numbers_its_pushes_densely_from_one_across_reopens() {
+        let mut coordinator = DocSyncCoordinator::new();
+        let writes: Vec<_> = ["a", "b", "a", "b"]
+            .into_iter()
+            .map(|doc| (doc, coordinator.mark_local_write(doc)))
+            .collect();
+        assert_eq!(writes, vec![("a", 1), ("b", 1), ("a", 2), ("b", 2)]);
+
+        // Receipts out of order never move a document past a gap.
+        coordinator.on_doc_update_pushed("a", 2, 100);
+        coordinator.on_doc_update_pushed("b", 2, 100);
+        let acked = |c: &DocSyncCoordinator, doc: &str| c.entry(doc).and_then(|e| e.acked_push_seq);
+        assert_eq!(
+            (acked(&coordinator, "a"), acked(&coordinator, "b")),
+            (None, None)
+        );
+        coordinator.on_doc_update_pushed("a", 1, 101);
+        assert_eq!(
+            (acked(&coordinator, "a"), acked(&coordinator, "b")),
+            (Some(2), None)
+        );
+        coordinator.on_doc_update_pushed("b", 1, 102);
+        assert_eq!(acked(&coordinator, "b"), Some(2));
+
+        // A reopened session continues after the highest sequence that storage recorded.
+        let mut reopened = DocSyncCoordinator::new();
+        reopened.seed_doc_local_seq("a", 2);
+        reopened.seed_doc_local_seq("a", 1);
+        assert_eq!(reopened.mark_local_write("a"), 3);
+        assert_eq!(reopened.mark_local_write("b"), 1);
+    }
+
+    #[test]
+    fn a_reopen_counts_early_receipts_outside_the_pending_list() {
+        // Storage lists 3 only as an early receipt, not as a pending push.
+        let mut reopened = DocSyncCoordinator::new();
+        reopened.restore_doc_pushes("a", Some(1), &[2], &[3]);
+        assert_eq!(reopened.mark_local_write("a"), 4);
+        reopened.on_doc_update_pushed("a", 2, 100);
+        let acked = reopened.entry("a").and_then(|e| e.acked_push_seq);
+        assert_eq!(acked, Some(3));
+        assert!(!reopened.is_push_acked("a", 4));
+    }
+
+    #[test]
+    fn a_reopen_continues_after_the_highest_sequence_and_keeps_early_receipts() {
+        // Pushes 1, 2, and 3 went out. 1 and 3 have receipts, so storage proves only 1.
+        let mut reopened = DocSyncCoordinator::new();
+        reopened.restore_doc_pushes("a", Some(1), &[2, 3], &[3]);
+        let acked = |c: &DocSyncCoordinator| c.entry("a").and_then(|e| e.acked_push_seq);
+        assert_eq!(acked(&reopened), Some(1));
+        assert_eq!(reopened.mark_local_write("a"), 4);
+        reopened.on_doc_update_pushed("a", 2, 100);
+        assert_eq!(acked(&reopened), Some(3));
+        assert!(!reopened.is_push_acked("a", 4));
+        reopened.on_doc_update_pushed("a", 4, 101);
+        assert_eq!(acked(&reopened), Some(4));
+        assert!(
+            reopened
+                .entry("a")
+                .is_some_and(|e| e.in_flight_pushes.is_empty())
+        );
     }
 }
