@@ -1,6 +1,7 @@
 // the following apps are sorted by the name in alphabetical order
 const appNameKeywords = new Set([
   'arc',
+  'aside',
   'boardmix',
   'brave',
   'chrome',
