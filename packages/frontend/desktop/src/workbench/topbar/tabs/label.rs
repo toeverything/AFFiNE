@@ -143,14 +143,14 @@ pub(super) fn render_tab_range(
         );
         let view_count = split_views.len() + 1;
         let active_view = tab_active.then_some(split.active_pane);
-        let title = ui::snap_id!(
+        let mut title = Some(ui::snap_id!(
             "{}",
             views
                 .clone()
                 .map(|(route, _)| shell.state.route_title(route))
                 .collect::<Vec<_>>()
                 .join(" | ")
-        );
+        ));
         let (x, width) = layout.span(idx);
         let closable = can_close && !tab.pinned;
         let mut label = div()
@@ -300,8 +300,10 @@ pub(super) fn render_tab_range(
             if view == 0 {
                 view_button = view_button
                     .track_focus(&focus.title)
-                    .snapshot_text(title.clone())
                     .snapshot_focused(focus.title.is_focused(window));
+                if let Some(title) = title.take() {
+                    view_button = view_button.snapshot_text(title);
+                }
             } else if let Some(handle) = focus.views.get(view - 1) {
                 view_button = view_button
                     .track_focus(handle)

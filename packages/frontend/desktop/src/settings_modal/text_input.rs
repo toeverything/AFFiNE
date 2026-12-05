@@ -294,9 +294,12 @@ impl Render for SettingsTextInput {
         let focus = self.focus.clone();
         let palette = self.palette;
         let disabled = self.disabled;
+        // `ui::SnapshotId` is `Copy` in plain lib builds, but `!Copy` when `dev-dependencies` enables `ui/harness`.
+        #[allow(clippy::clone_on_copy)]
+        let snapshot = self.snapshot.clone();
         let mut root = div()
             .id(self.id.clone())
-            .snapshot(self.snapshot.clone(), Some(super::MODAL_ID))
+            .snapshot(snapshot, Some(super::MODAL_ID))
             .snapshot_focused(focused)
             .relative()
             .h(px(32.0))

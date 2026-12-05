@@ -16,6 +16,7 @@ mod blocks;
 mod body;
 mod bookmark_block;
 mod code_preview;
+mod display_sig;
 mod embed_blocks;
 mod inline;
 mod layout;
@@ -52,6 +53,7 @@ pub use code_preview::{
     has_pdf_page_provider, notify_preview_wakeup, query_code_preview_provider,
     register_code_preview_provider, subscribe_preview_wakeup,
 };
+pub use display_sig::block_drawn_link_snapshot;
 pub use embed_blocks::civil_from_days;
 pub use inline::{
     ImageSlot, InlineAlign, InlineBaseline, InlineLayout, InlineStyle, decode_image,

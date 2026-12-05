@@ -70,6 +70,9 @@ pub struct DesktopEditorHost {
     syncing: bool,
     editor_font: EditorFontPreferences,
     stage: Option<presentation::Stage>,
+    pub(super) today: Option<affine_client::domain::CivilDate>,
+    pub(super) last_state_today: Option<affine_client::domain::CivilDate>,
+    last_store_today: Option<affine_client::domain::CivilDate>,
 }
 
 fn to_pg_mode(mode: DocViewMode) -> PlaygroundMode {
@@ -210,14 +213,12 @@ impl DesktopEditorHost {
         self.syncing = true;
         let mut changed = false;
 
-        let workspace_id = &store.active_workspace().id;
-        let directory = if let Some(directory) = self.directories.get_mut(workspace_id) {
-            directory
-        } else {
-            self.directories
-                .entry(workspace_id.clone())
-                .or_insert_with(|| DesktopDirectory::new(workspace_id.clone()))
-        };
+        let directory = directory::resolve_workspace_directory(
+            &mut self.directories,
+            &mut self.today,
+            &mut self.last_store_today,
+            store,
+        );
         changed |= directory.commit_creates(store);
         if directory.has_pending_creates() {
             self.syncing = false;
@@ -281,7 +282,7 @@ impl DesktopEditorHost {
             .map(|mounted| mounted.doc_id.clone())
             .collect();
         changed |= directory.load_shown_docs(store, shown.iter().map(String::as_str), cx);
-        let content_changed = directory.refresh(store);
+        let (content_changed, display_changed) = directory.refresh_changes(store);
 
         // 3. Fan out the store changes to the mounted editors.
         let workspace_id = &store.active_workspace().id;
@@ -291,8 +292,13 @@ impl DesktopEditorHost {
             .chain(self.peek_editor.iter_mut())
             .filter(|mounted| &mounted.workspace_id == workspace_id)
         {
-            if directory.shows_any(store, &mounted.doc_id, &content_changed) {
-                // A card of this document shows content that changed in another document.
+            if directory.shows_any_with_display(
+                store,
+                &mounted.doc_id,
+                &content_changed,
+                &display_changed,
+            ) {
+                // A card or link of this document shows content or metadata that changed in another document.
                 mounted
                     .entity
                     .update(cx, |view, cx| view.edit_document(cx, |_| ()));
@@ -342,12 +348,15 @@ impl DesktopEditorHost {
     ) -> Option<MountedEditor> {
         let entry = store.get_doc(doc_id)?;
         let readonly = store.is_readonly_sqlite() || entry.meta.trashed;
-        let workspace_id = &store.active_workspace().id;
-        let directory = self
-            .directories
-            .entry(workspace_id.clone())
-            .or_insert_with(|| DesktopDirectory::new(workspace_id.clone()));
+        let directory = directory::resolve_workspace_directory(
+            &mut self.directories,
+            &mut self.today,
+            &mut self.last_store_today,
+            store,
+        )
+        .clone();
         directory.refresh_before_mount(store);
+        let workspace_id = &store.active_workspace().id;
         let origin = self.workspace_origins.get(workspace_id).map(String::as_str);
         let blobs = self.workspace_blobs.get(workspace_id);
         let initial_blobs = blobs
@@ -565,11 +574,13 @@ impl DesktopEditorHost {
         doc_id: &str,
         cx: &Context<DesktopShellView>,
     ) {
-        let workspace_id = store.active_workspace().id.clone();
-        let directory = self
-            .directories
-            .entry(workspace_id.clone())
-            .or_insert_with(|| DesktopDirectory::new(workspace_id));
+        let directory = directory::resolve_workspace_directory(
+            &mut self.directories,
+            &mut self.today,
+            &mut self.last_store_today,
+            store,
+        )
+        .clone();
         directory.load_shown_docs(store, [doc_id], cx);
         directory.refresh_before_mount(store);
     }

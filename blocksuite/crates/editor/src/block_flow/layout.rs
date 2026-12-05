@@ -515,6 +515,15 @@ impl<'a> FlowPass<'a> {
                     ["prop:title", "prop:description"]
                         .map(|key| node.props.get(key).and_then(|value| value.as_str()))
                 });
+            let doc_display_sig = self.input.doc_directory.and_then(|dir| {
+                super::display_sig::block_doc_display_signature(
+                    node,
+                    dir,
+                    &self.input.snapshot.doc_id,
+                    self.embed_depth,
+                    &self.visited_embeds,
+                )
+            });
             let caption_draft_for_node = self.caption_draft.filter(|d| d.block_id == node.id);
             let fingerprint = (
                 &node.content,
@@ -534,7 +543,7 @@ impl<'a> FlowPass<'a> {
                     embed_card_state,
                     local_collapsed,
                     image_preview_sig,
-                    (extra_prop_sig, linked_doc_alias),
+                    (extra_prop_sig, linked_doc_alias, doc_display_sig),
                     caption_draft_for_node,
                 ),
             );

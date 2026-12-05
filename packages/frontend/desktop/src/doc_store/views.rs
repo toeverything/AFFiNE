@@ -420,6 +420,11 @@ impl DesktopDocStore {
         self.derived.meta_rev += 1;
     }
 
+    /// Local calendar date (`today`) used by collection filters and journal link icons.
+    pub(crate) fn today(&self) -> Option<affine_client::domain::CivilDate> {
+        self.derived.today
+    }
+
     /// Publish the new favorite order through the sidebar revision and keep the other views.
     pub(super) fn favorites_changed(&mut self, membership_changed: bool, written: bool) {
         if membership_changed {

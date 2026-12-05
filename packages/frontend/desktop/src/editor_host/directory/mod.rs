@@ -7,10 +7,12 @@ use std::{
     sync::Arc,
 };
 
+use affine_client::domain::CivilDate;
 use affine_store::{directory::DocMode, workspace_db::derive_page_id_for_op};
 use blocksuite_editor::directory::{
-    DirectoryError, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode, EditorDocPreview,
-    EditorDocSummary, InMemoryDocDirectory, WorkspaceDocDirectory, surface_ref_owner,
+    DirectoryError, DocQueryPage, DocQueryRequest, EditorDocDisplay, EditorDocId, EditorDocMode,
+    EditorDocPreview, EditorDocSummary, InMemoryDocDirectory, JournalDay, WorkspaceDocDirectory,
+    surface_ref_owner,
 };
 use blocksuite_playground_doc::{
     read::{BlockContent, PageSnapshot},
@@ -34,12 +36,15 @@ struct CreateRequest {
 struct Catalog {
     docs: InMemoryDocDirectory,
     meta_revision: Option<u64>,
+    explicit_today: Option<CivilDate>,
+    last_today: Option<CivilDate>,
     readonly: bool,
     now_ms: i64,
     pending: VecDeque<CreateRequest>,
     intents: HashMap<String, (EditorDocId, bool)>,
     /// The snapshot and revision of each visible document that the store loaded.
     snapshots: HashMap<String, (u64, Arc<PageSnapshot>)>,
+    last_meta: HashMap<String, (EditorDocDisplay, String)>,
     probes: Probes,
     scanned: HashMap<String, ShownReferences>,
     previous_targets: HashMap<String, HashSet<String>>,
@@ -47,18 +52,43 @@ struct Catalog {
     /// Documents whose content changed at a [`DesktopDirectory::refresh_before_mount`], for the
     /// next [`DesktopDirectory::refresh`] to return.
     unreported: BTreeSet<String>,
+    /// Documents whose display metadata (`mode`, `journal`, or `title`) changed since the last
+    /// refresh, for mounted editors showing references to them.
+    unreported_displays: BTreeSet<String>,
 }
 
 struct ShownReferences {
     revision: u64,
     synced: Vec<String>,
     unresolved_surfaces: Vec<String>,
+    links: HashSet<String>,
 }
 
 #[derive(Clone)]
 pub(super) struct DesktopDirectory {
     workspace_id: String,
     catalog: Rc<RefCell<Catalog>>,
+}
+
+/// Resolve `store`'s workspace directory and synchronize `today` without borrowing `&mut DesktopEditorHost`.
+pub(super) fn resolve_workspace_directory<'a>(
+    directories: &'a mut HashMap<String, DesktopDirectory>,
+    today: &mut Option<CivilDate>,
+    last_store_today: &mut Option<CivilDate>,
+    store: &DesktopDocStore,
+) -> &'a mut DesktopDirectory {
+    let store_today = store.today();
+    if store_today != *last_store_today {
+        *last_store_today = store_today;
+        *today = store_today;
+    }
+    let effective_today = today.or(store_today);
+    let workspace_id = store.active_workspace().id.clone();
+    let directory = directories
+        .entry(workspace_id.clone())
+        .or_insert_with(|| DesktopDirectory::new(workspace_id));
+    directory.sync_today(effective_today);
+    directory
 }
 
 impl DesktopDirectory {
@@ -69,14 +99,29 @@ impl DesktopDirectory {
         }
     }
 
-    /// Bring the catalog in line with `store`. Returns the IDs of the documents whose content
-    /// changed since the last call, so that the editors that show them lay out again.
-    pub(super) fn refresh(&self, store: &DesktopDocStore) -> BTreeSet<String> {
+    pub(super) fn sync_today(&self, today: Option<CivilDate>) {
+        self.catalog.borrow_mut().explicit_today = today;
+    }
+
+    /// Bring the catalog in line with `store`. Returns `(content_changed, display_changed)` since
+    /// the last call, so mounted editors lay out updated cards and link icons again.
+    pub(super) fn refresh_changes(
+        &self,
+        store: &DesktopDocStore,
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
         let mut changed = self.read_store(store);
         let mut catalog = self.catalog.borrow_mut();
         changed.append(&mut catalog.unreported);
+        let display_changed = std::mem::take(&mut catalog.unreported_displays);
         catalog.previous_targets = std::mem::take(&mut catalog.unreported_targets);
-        changed
+        (changed, display_changed)
+    }
+
+    /// Bring the catalog in line with `store`. Returns the IDs of the documents whose content
+    /// changed since the last call, so that the editors that show them lay out again.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn refresh(&self, store: &DesktopDocStore) -> BTreeSet<String> {
+        self.refresh_changes(store).0
     }
 
     /// Bring the catalog in line with `store` before an editor mounts a document, so that the
@@ -93,14 +138,22 @@ impl DesktopDirectory {
         let mut catalog = self.catalog.borrow_mut();
         catalog.readonly = store.is_readonly_sqlite();
         let revision = store.derived.meta_rev;
-        let rebuild = catalog.meta_revision != Some(revision);
+        let effective_today = catalog.explicit_today.or_else(|| store.today());
+        let rebuild =
+            catalog.meta_revision != Some(revision) || catalog.last_today != effective_today;
         let mut changed = BTreeSet::new();
 
         let Catalog {
             docs,
+            pending,
             snapshots,
+            last_meta,
             scanned,
             unreported_targets,
+            unreported_displays,
+            meta_revision,
+            last_today,
+            now_ms,
             ..
         } = &mut *catalog;
         snapshots.retain(|id, (_, snapshot)| {
@@ -119,18 +172,21 @@ impl DesktopDirectory {
             false
         });
 
+        let mut next_meta = rebuild.then(HashMap::new);
         if rebuild {
             *docs = InMemoryDocDirectory::new();
+            let next = next_meta.get_or_insert_with(HashMap::new);
             for meta in store.visible_docs() {
+                let display = doc_display_for_meta(meta, effective_today);
+                let doc_id = EditorDocId::new(&meta.id);
                 docs.upsert(EditorDocSummary {
-                    id: EditorDocId::new(&meta.id),
+                    id: doc_id.clone(),
                     title: meta.title.clone(),
-                    mode: match meta.default_mode {
-                        DocMode::Page => EditorDocMode::Page,
-                        DocMode::Edgeless => EditorDocMode::Edgeless,
-                    },
+                    mode: display.mode,
                     updated_at_ms: meta.updated_at_ms,
                 });
+                docs.set_doc_display(doc_id, display);
+                next.insert(meta.id.clone(), (display, meta.title.clone()));
                 update_preview(docs, meta, 0);
             }
             scanned.retain(|id, _| store.get_doc(id).is_some_and(|entry| entry.is_hydrated()));
@@ -159,16 +215,37 @@ impl DesktopDirectory {
             }
         }
 
-        if rebuild {
-            let Catalog { docs, pending, .. } = &mut *catalog;
+        if let Some(mut next) = next_meta {
             for request in pending.iter() {
                 docs.upsert(request.doc.clone());
+                let display = EditorDocDisplay {
+                    mode: request.doc.mode,
+                    journal: None,
+                };
+                docs.set_doc_display(request.doc.id.clone(), display);
+                next.insert(
+                    request.doc.id.as_str().to_owned(),
+                    (display, request.doc.title.clone()),
+                );
                 if let Some(seed) = &request.update_v1 {
                     // Keep the content that the editor supplied before the store added the document.
                     let _ = docs.seed_created_doc(&request.doc.id, seed.clone());
                 }
             }
-            catalog.now_ms = catalog.now_ms.max(
+            if meta_revision.is_some() {
+                for (id, entry) in &next {
+                    if last_meta.get(id) != Some(entry) {
+                        unreported_displays.insert(id.clone());
+                    }
+                }
+                for id in last_meta.keys() {
+                    if !next.contains_key(id) {
+                        unreported_displays.insert(id.clone());
+                    }
+                }
+            }
+            *last_meta = next;
+            *now_ms = (*now_ms).max(
                 store
                     .views()
                     .visible
@@ -176,7 +253,8 @@ impl DesktopDirectory {
                     .and_then(|id| store.get_doc(id))
                     .map_or(0, |entry| entry.meta.updated_at_ms),
             );
-            catalog.meta_revision = Some(revision);
+            *meta_revision = Some(revision);
+            *last_today = effective_today;
         }
         changed
     }
@@ -244,14 +322,26 @@ impl DesktopDirectory {
         references
     }
 
-    /// Whether the document shows content from a changed document.
+    /// Whether the document shows content or link metadata from a changed document.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn shows_any(
         &self,
         store: &DesktopDocStore,
         doc_id: &str,
         changed: &BTreeSet<String>,
     ) -> bool {
-        if changed.iter().all(|other| other == doc_id) {
+        self.shows_any_with_display(store, doc_id, changed, &BTreeSet::new())
+    }
+
+    /// Whether the document shows content from `content_changed` or links/embeds to `display_changed`.
+    pub(super) fn shows_any_with_display(
+        &self,
+        store: &DesktopDocStore,
+        doc_id: &str,
+        content_changed: &BTreeSet<String>,
+        display_changed: &BTreeSet<String>,
+    ) -> bool {
+        if content_changed.iter().all(|other| other == doc_id) && display_changed.is_empty() {
             return false;
         }
         let mut catalog = self.catalog.borrow_mut();
@@ -269,8 +359,15 @@ impl DesktopDirectory {
             let Some(shown) = shown_references(scanned, store, &id) else {
                 continue;
             };
+            if shown
+                .links
+                .iter()
+                .any(|target| display_changed.contains(target))
+            {
+                return true;
+            }
             if shown.unresolved_surfaces.iter().any(|reference| {
-                changed.iter().any(|other| {
+                content_changed.iter().any(|other| {
                     other != doc_id
                         && other != &id
                         && (previous_targets
@@ -286,10 +383,10 @@ impl DesktopDirectory {
                 return true;
             }
             for target in &shown.synced {
-                if target != doc_id && changed.contains(target) {
+                if target != doc_id && content_changed.contains(target) {
                     return true;
                 }
-                if depth + 1 < MAX_SYNCED_DEPTH {
+                if depth < MAX_SYNCED_DEPTH {
                     pending.push_back((target.clone(), depth + 1));
                 }
             }
@@ -345,7 +442,16 @@ impl WorkspaceDocDirectory for DesktopDirectory {
         title: &str,
     ) -> Result<EditorDocSummary, DirectoryError> {
         // The editor applies this title to Y.Text and the shell projects that edit.
-        self.catalog.borrow_mut().docs.rename_doc_title(id, title)
+        let mut catalog = self.catalog.borrow_mut();
+        let summary = catalog.docs.rename_doc_title(id, title)?;
+        if let Some(request) = catalog
+            .pending
+            .iter_mut()
+            .find(|request| request.doc.id == *id)
+        {
+            request.doc.title = summary.title.clone();
+        }
+        Ok(summary)
     }
 
     fn create_linked_doc(
@@ -383,8 +489,13 @@ impl WorkspaceDocDirectory for DesktopDirectory {
             mode,
             updated_at_ms: catalog.now_ms.max(1),
         };
-        catalog.intents.insert(intent.clone(), (id, false));
+        let display = EditorDocDisplay {
+            mode,
+            journal: None,
+        };
+        catalog.intents.insert(intent.clone(), (id.clone(), false));
         catalog.docs.upsert(doc.clone());
+        catalog.docs.set_doc_display(id, display);
         catalog.pending.push_back(CreateRequest {
             intent,
             doc: doc.clone(),
@@ -433,6 +544,10 @@ impl WorkspaceDocDirectory for DesktopDirectory {
         self.catalog.borrow().docs.doc_preview(id)
     }
 
+    fn doc_display(&self, id: &EditorDocId) -> Option<EditorDocDisplay> {
+        self.catalog.borrow().docs.doc_display(id)
+    }
+
     fn doc_snapshot(&self, id: &EditorDocId) -> Option<Arc<PageSnapshot>> {
         self.catalog.borrow().docs.doc_snapshot(id)
     }
@@ -445,6 +560,24 @@ impl WorkspaceDocDirectory for DesktopDirectory {
 /// The nesting depth to which synced cards show the content of their targets
 /// (`MAX_SYNCED_RECURSION_DEPTH`).
 const MAX_SYNCED_DEPTH: usize = 2;
+
+fn doc_display_for_meta(meta: &DesktopDocMeta, today: Option<CivilDate>) -> EditorDocDisplay {
+    let mode = match meta.default_mode {
+        DocMode::Page => EditorDocMode::Page,
+        DocMode::Edgeless => EditorDocMode::Edgeless,
+    };
+    let journal = meta
+        .journal_date
+        .as_deref()
+        .and_then(CivilDate::parse)
+        .zip(today)
+        .map(|(date, today)| match date.cmp(&today) {
+            std::cmp::Ordering::Less => JournalDay::Past,
+            std::cmp::Ordering::Equal => JournalDay::Today,
+            std::cmp::Ordering::Greater => JournalDay::Future,
+        });
+    EditorDocDisplay { mode, journal }
+}
 
 fn update_preview(docs: &mut InMemoryDocDirectory, meta: &DesktopDocMeta, revision: u64) {
     docs.upsert_preview(
@@ -492,6 +625,23 @@ fn remember_targets(
     }
 }
 
+fn collect_rich_text_refs(
+    text: &blocksuite_playground_doc::read::RichText,
+    links: &mut HashSet<String>,
+) {
+    for op in &text.delta {
+        if let y_octo::TextDeltaOp::Insert {
+            format: Some(attrs),
+            ..
+        } = op
+            && let Some(y_octo::Any::Object(obj)) = attrs.get("reference")
+            && let Some(y_octo::Any::String(page_id)) = obj.get("pageId")
+        {
+            links.insert(page_id.clone());
+        }
+    }
+}
+
 fn shown_references<'a>(
     scanned: &'a mut HashMap<String, ShownReferences>,
     store: &DesktopDocStore,
@@ -507,10 +657,25 @@ fn shown_references<'a>(
             revision: entry.revision,
             synced: Vec::new(),
             unresolved_surfaces: Vec::new(),
+            links: HashSet::new(),
         };
         for node in snapshot.root.iter().flat_map(|root| root.walk()) {
             match &node.content {
-                BlockContent::EmbedSyncedDoc { page_id, .. } => shown.synced.push(page_id.clone()),
+                BlockContent::EmbedLinkedDoc { page_id, .. } => {
+                    shown.links.insert(page_id.clone());
+                }
+                BlockContent::EmbedSyncedDoc { page_id, .. } => {
+                    shown.synced.push(page_id.clone());
+                    shown.links.insert(page_id.clone());
+                }
+                BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
+                    collect_rich_text_refs(text, &mut shown.links);
+                }
+                BlockContent::Table(table) => {
+                    for cell in table.cells.values() {
+                        collect_rich_text_refs(&cell.text, &mut shown.links);
+                    }
+                }
                 BlockContent::SurfaceRef { reference, .. }
                     if surface_ref_owner(snapshot, None, reference).is_none() =>
                 {
@@ -535,6 +700,11 @@ fn seed_store_doc(store: &mut DesktopDocStore, id: &str, seed: &[u8]) {
         store.apply_remote_doc_update(id, &diff);
     }
 }
+
+#[cfg(test)]
+mod display_tests;
+#[cfg(test)]
+mod synced_embed_tests;
 
 #[cfg(test)]
 mod tests {

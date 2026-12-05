@@ -18,7 +18,7 @@ use super::{
     inline::truncate_to_width,
 };
 
-const MAX_SYNCED_RECURSION_DEPTH: usize = 2;
+pub(super) const MAX_SYNCED_RECURSION_DEPTH: usize = 2;
 
 /// Howard Hinnant's `civil_from_days` algorithm: converts days since `1970-01-01` to `(year, month, day)`.
 pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
