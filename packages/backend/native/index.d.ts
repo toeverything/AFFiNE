@@ -83,7 +83,7 @@ export declare class BackendRuntime {
   cleanupExpiredRuntimeGates(limit: number): Promise<number>
   cleanupExpiredUserSessions(limit: number): Promise<number>
   cleanupExpiredSnapshotHistories(limit: number): Promise<number>
-  latestJournal(workspaceId: string, userId: string, docIds?: Array<string> | undefined | null): Promise<JournalEntry | null>
+  searchJournals(workspaceId: string, userId: string, limit: number, date?: string | undefined | null, docIds?: Array<string> | undefined | null): Promise<Array<JournalEntry>>
   start(): Promise<void>
   stop(): Promise<void>
   reloadConfig(): Promise<void>

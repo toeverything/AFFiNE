@@ -39,6 +39,7 @@ import {
   createFrontendNodesTool,
   createFrontendSelectionTool,
   createFrontendSnapshotTool,
+  createJournalSearchTool,
   createSectionEditTool,
 } from '../tools';
 import { PromptRuntime } from './prompt-runtime';
@@ -161,14 +162,17 @@ export class ToolRuntime {
           );
           break;
         }
+        case 'journalSearch': {
+          tools.journal_search = createJournalSearchTool(
+            this.runtime,
+            options,
+            documentScope
+          );
+          break;
+        }
         case 'docSearch': {
           tools.doc_search = createDocSearchTool(
-            buildDocumentSearch(
-              this.retrieval,
-              this.runtime,
-              options,
-              documentScope
-            )
+            buildDocumentSearch(this.retrieval, options, documentScope)
           );
           break;
         }

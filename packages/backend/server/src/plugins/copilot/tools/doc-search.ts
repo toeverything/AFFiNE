@@ -1,7 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { z } from 'zod';
 
-import type { BackendRuntimeProvider } from '../../../core/backend-runtime';
 import type { DocumentRetrievalService } from '../retrieval/document';
 import { toolError } from './error';
 import { defineTool } from './tool';
@@ -11,7 +10,6 @@ const logger = new Logger('DocSearchTool');
 
 export const buildDocumentSearch = (
   retrieval: DocumentRetrievalService,
-  runtime: Pick<BackendRuntimeProvider, 'latestJournal'>,
   options: CopilotChatOptions,
   documentScope?: DocumentScope
 ) => {
@@ -19,8 +17,7 @@ export const buildDocumentSearch = (
     query: string,
     docIds: string[] | undefined,
     limit: number,
-    signal?: AbortSignal,
-    latestJournal = false
+    signal?: AbortSignal
   ) => {
     if (!options?.workspace || !options.user) {
       return toolError('Document Search Failed', 'Missing workspace or user.', {
@@ -47,32 +44,6 @@ export const buildDocumentSearch = (
       };
     }
     try {
-      if (latestJournal) {
-        const entry = await runtime.latestJournal(
-          workspaceId,
-          options.user,
-          effectiveDocIds
-        );
-        return {
-          scope_mode: documentScope ? 'selected' : 'workspace',
-          scope_doc_count: documentScope?.allowedDocIds.length,
-          retrieval_mode: 'latest_journal',
-          hits: entry
-            ? [
-                {
-                  doc_id: entry.docId,
-                  journal_date: entry.journalDate,
-                  source: {
-                    type: 'document',
-                    workspace_id: workspaceId,
-                    doc_id: entry.docId,
-                    title: '',
-                  } satisfies DocSource,
-                },
-              ]
-            : [],
-        };
-      }
       const result = await retrieval.search(
         options,
         query,
@@ -137,8 +108,7 @@ export const createDocSearchTool = (
     query: string,
     docIds: string[] | undefined,
     limit: number,
-    signal?: AbortSignal,
-    latestJournal?: boolean
+    signal?: AbortSignal
   ) => Promise<DocumentSearchResult>
 ) =>
   defineTool({
@@ -147,12 +117,6 @@ export const createDocSearchTool = (
     inputSchema: z
       .object({
         query: z.string().trim().min(1).max(2000),
-        latest_journal: z
-          .boolean()
-          .optional()
-          .describe(
-            'Set to true when asked for the latest journal entry. Returns the newest readable entry by its journal date, ignoring query text.'
-          ),
         doc_ids: z
           .array(z.string().min(1).max(128))
           .max(50)
@@ -163,12 +127,6 @@ export const createDocSearchTool = (
         limit: z.number().int().min(1).max(20).optional(),
       })
       .strict(),
-    execute: ({ query, doc_ids, limit, latest_journal }, options) =>
-      search(
-        query,
-        doc_ids,
-        Math.min(limit ?? 10, 20),
-        options.signal,
-        latest_journal
-      ),
+    execute: ({ query, doc_ids, limit }, options) =>
+      search(query, doc_ids, Math.min(limit ?? 10, 20), options.signal),
   });

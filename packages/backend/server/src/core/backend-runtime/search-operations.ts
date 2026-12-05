@@ -107,10 +107,16 @@ export class BackendRuntimeSearchOperations extends BackendRuntimeCoreOperations
     );
   }
 
-  async latestJournal(workspaceId: string, userId: string, docIds?: string[]) {
+  async searchJournals(
+    workspaceId: string,
+    userId: string,
+    limit: number,
+    date?: string,
+    docIds?: string[]
+  ) {
     await this.ensureWorkspaceLifecycleV1(workspaceId);
-    return this.measured('latestJournal', runtime =>
-      runtime.latestJournal(workspaceId, userId, docIds)
+    return this.measured('searchJournals', runtime =>
+      runtime.searchJournals(workspaceId, userId, limit, date, docIds)
     );
   }
 
