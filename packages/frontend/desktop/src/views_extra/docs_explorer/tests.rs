@@ -817,3 +817,192 @@ fn pinned_collections_and_display_prefs_load_once_per_local_workspace_open() {
     }
     assert_eq!(local.explorer_reads.get(), 3);
 }
+
+#[cfg(test)]
+mod tags_overview {
+    use super::*;
+
+    #[test]
+    fn all_docs_tags_overview_uses_theme_tag_colors_and_navigates() {
+        use affine_store::workspace_db::{NavigationEdit, WorkspaceTag};
+        use ui::Background;
+
+        let assert_row_tag_dot =
+            |shell: &ExplorerShell, index: usize, expected_rgb: u32, ctx: &str| {
+                let id = format!("desktop.explorer.group.{index}");
+                let row = shell.bounds(&id);
+                let color = Background::from(ui::rgb(expected_rgb));
+                shell.update(|_, window, _| {
+                    let scene = window.rendered_scene();
+                    let has_dot = scene.quads.iter().any(|quad| {
+                        let b = quad.bounds;
+                        (b.size.width.0 - 8.0).abs() < 0.1
+                            && (b.size.height.0 - 8.0).abs() < 0.1
+                            && (quad.corner_radii.top_left.0 - 4.0).abs() < 0.1
+                            && (b.origin.x.0 - (row.x + 16.0)).abs() < 0.5
+                            && ((b.origin.y.0 + 4.0) - (row.y + row.height / 2.0)).abs() < 0.5
+                            && quad.background == color
+                    });
+                    assert!(
+                        has_dot,
+                        "{ctx}: missing centered 8x8 circular tag dot #{expected_rgb:06x} in {id}"
+                    );
+                    let has_leading_svg = scene.monochrome_sprites.iter().any(|sprite| {
+                        let b = sprite.bounds;
+                        b.origin.x.0 >= row.x
+                            && b.origin.x.0 < row.x + 34.0
+                            && b.origin.y.0 >= row.y
+                            && b.origin.y.0 < row.y + row.height
+                    });
+                    assert!(
+                        !has_leading_svg,
+                        "{ctx}: unexpected monochrome SVG icon inside tag row {id}"
+                    );
+                });
+            };
+
+        let shot_dir = std::env::var_os("AFFINE_EXPLORER_TAGS_SHOT_DIR").map(PathBuf::from);
+        if let Some(ref dir) = shot_dir {
+            std::fs::create_dir_all(dir).expect("create tag shot dir");
+        }
+
+        for (theme, label) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let shell = ExplorerShell::open(
+                1280,
+                800,
+                DesktopAppState::seed_showcase(theme, "2026-12-05"),
+            );
+            shell.click("desktop.explorer.nav.tags");
+
+            for (index, expected_rgb) in [
+                (0, 0x7c5cfa), // architecture
+                (1, 0xe11d48), // design
+                (2, 0xd97706), // journal
+                (3, 0x16a34a), // release
+                (4, 0x1e96eb), // rust
+            ] {
+                assert_row_tag_dot(&shell, index, expected_rgb, label);
+            }
+
+            if let Some(ref dir) = shot_dir {
+                let image = shell.update(|_, window, _| {
+                    assert!(!window.rendered_scene().monochrome_sprites.is_empty());
+                    window.render_to_image().expect("render tags overview PNG")
+                });
+                assert_eq!((image.width(), image.height()), (1280, 800));
+                image
+                    .save(dir.join(format!("tags-{label}.png")))
+                    .expect("save tag overview screenshot");
+            }
+
+            shell.click("desktop.explorer.group.0");
+            shell.update(|s, _, _| {
+                assert_eq!(
+                    s.state.split.active().active_route(),
+                    &DesktopRoute::Tag("architecture".into())
+                );
+            });
+            assert!(shell.contains("desktop.explorer.breadcrumb.tag"));
+            assert!(shell.contains("desktop.list.doc.doc-arch"));
+
+            // Verify Web databaseTagColorToAffineLabel foreground palette mapping for legacy, V2,
+            // bare, palette-line, literal hex, and unknown colors without mutating stored colors.
+            let cases = [
+                ("00-tag-red", "var(--affine-tag-red)", 0xed3f3f),
+                ("01-chip-red", "var(--affine-v2-chip-label-red)", 0xed3f3f),
+                ("02-tag-teal", "var(--affine-tag-teal)", 0x7ae2d5),
+                ("03-chip-teal", "var(--affine-v2-chip-label-teal)", 0x7ae2d5),
+                ("04-tag-blue", "var(--affine-tag-blue)", 0x4f90ff),
+                ("05-chip-blue", "var(--affine-v2-chip-label-blue)", 0x4f90ff),
+                ("06-bare-blue", "--affine-tag-blue", 0x4f90ff),
+                ("07-line-blue", "var(--affine-palette-line-blue)", 0x4f90ff),
+                ("08-tag-yellow", "var(--affine-tag-yellow)", 0xffd338),
+                (
+                    "09-chip-yellow",
+                    "var(--affine-v2-chip-label-yellow)",
+                    0xffd338,
+                ),
+                ("10-tag-pink", "var(--affine-tag-pink)", 0xe660a4),
+                (
+                    "11-chip-magenta",
+                    "var(--affine-v2-chip-label-magenta)",
+                    0xe660a4,
+                ),
+                ("12-tag-white", "var(--affine-tag-white)", 0xffffff),
+                (
+                    "13-chip-white",
+                    "var(--affine-v2-chip-label-white)",
+                    0xffffff,
+                ),
+                ("14-tag-gray", "var(--affine-tag-gray)", 0xbfc0bf),
+                ("15-chip-grey", "var(--affine-v2-chip-label-grey)", 0xbfc0bf),
+                ("16-bare-grey", "--affine-v2-chip-label-grey", 0xbfc0bf),
+                ("17-tag-orange", "var(--affine-tag-orange)", 0xffaf38),
+                (
+                    "18-chip-orange",
+                    "var(--affine-v2-chip-label-orange)",
+                    0xffaf38,
+                ),
+                ("19-tag-purple", "var(--affine-tag-purple)", 0x6e52df),
+                (
+                    "20-chip-purple",
+                    "var(--affine-v2-chip-label-purple)",
+                    0x6e52df,
+                ),
+                ("21-tag-green", "var(--affine-tag-green)", 0x7cc270),
+                (
+                    "22-chip-green",
+                    "var(--affine-v2-chip-label-green)",
+                    0x7cc270,
+                ),
+                ("23-custom-pink", "#D04796", 0xd04796),
+                ("24-unknown", "var(--unknown-tag-color)", 0x1e96eb),
+            ];
+            let mut themed_state = DesktopAppState::seed_showcase(theme, "2026-12-05");
+            for (id, color, _) in cases {
+                themed_state
+                    .store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(
+                        &NavigationEdit::CreateTag(WorkspaceTag {
+                            id: id.into(),
+                            name: id.into(),
+                            color: color.into(),
+                        }),
+                        1_764_300_950,
+                    )
+                    .expect("edit navigation")
+                    .expect("create tag");
+            }
+            themed_state.store.load_navigation();
+            themed_state.store.touch_meta();
+            let themed_shell = ExplorerShell::open(1280, 1400, themed_state);
+            themed_shell.click("desktop.explorer.nav.tags");
+            themed_shell.update(|s, _, _| {
+                for (id, raw_color, _) in cases {
+                    assert_eq!(
+                        s.state
+                            .store
+                            .views()
+                            .tag(id)
+                            .expect("tag definition")
+                            .definition
+                            .color,
+                        raw_color
+                    );
+                }
+            });
+            for (index, (_, _, expected_rgb)) in cases.iter().enumerate() {
+                assert_row_tag_dot(&themed_shell, index, *expected_rgb, label);
+            }
+            themed_shell.click("desktop.explorer.group.0");
+            themed_shell.update(|s, _, _| {
+                assert_eq!(
+                    s.state.split.active().active_route(),
+                    &DesktopRoute::Tag("00-tag-red".into())
+                );
+            });
+        }
+    }
+}

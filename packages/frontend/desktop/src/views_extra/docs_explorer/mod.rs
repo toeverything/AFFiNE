@@ -574,7 +574,7 @@ impl RenderOnce for DocsExplorer {
         let mut content = div().flex().flex_col().pb(px(20.0)).w_full();
         if overview {
             let store = &self.shell.read(app).state.store;
-            content = render_overview(destination, store, &controls, palette, content);
+            content = render_overview(destination, store, &controls, (palette, theme), content);
         } else if cached
             .as_ref()
             .is_some_and(|cached| cached.order_ids.is_empty())

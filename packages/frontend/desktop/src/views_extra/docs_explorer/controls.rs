@@ -4,16 +4,18 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use affine_store::directory::DocMode;
 use ui::{
-    App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement, ParentElement, Pixels, Point,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement, IntoElement as _, ParentElement,
+    Pixels, Point, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
+    px, svg,
 };
+use ui_tokens::ThemeMode;
 
 use super::{
     ExplorerOrderCache, TrashPrompt, button, display_menu::DisplayMenuState, empty,
     new_tab::open_in_new_tab, text_field::TextField, update_tag,
 };
 use crate::{
-    COLLECTION_ICON_SVG, DesktopPalette, TAG_ICON_SVG,
+    COLLECTION_ICON_SVG, DesktopPalette,
     doc_store::{
         DesktopDocStore, DisplayPreference, ExplorerPrefsStore, ExplorerRouteScope,
         ExplorerViewMode, RouteExplorerState,
@@ -548,11 +550,53 @@ impl Controls {
     }
 }
 
+enum OverviewIcon {
+    Svg(&'static [u8]),
+    TagDot(u32),
+}
+
+fn database_tag_color_to_affine_label(name: &str) -> &str {
+    match name {
+        "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
+        "--affine-tag-teal" | "--affine-v2-chip-label-teal" => "--affine-palette-line-teal",
+        "--affine-tag-blue" | "--affine-v2-chip-label-blue" => "--affine-palette-line-blue",
+        "--affine-tag-yellow" | "--affine-v2-chip-label-yellow" => "--affine-palette-line-yellow",
+        "--affine-tag-pink" | "--affine-v2-chip-label-magenta" => "--affine-palette-line-magenta",
+        "--affine-tag-white" | "--affine-v2-chip-label-white" => "--affine-palette-line-white",
+        "--affine-tag-gray" | "--affine-v2-chip-label-grey" => "--affine-palette-line-grey",
+        "--affine-tag-orange" | "--affine-v2-chip-label-orange" => "--affine-palette-line-orange",
+        "--affine-tag-purple" | "--affine-v2-chip-label-purple" => "--affine-palette-line-purple",
+        "--affine-tag-green" | "--affine-v2-chip-label-green" => "--affine-palette-line-green",
+        _ => name,
+    }
+}
+
+fn resolve_overview_tag_color(tag: &str, store: &DesktopDocStore, theme: ThemeMode) -> u32 {
+    if let Some(visible) = store.views().tag(tag) {
+        let color = visible.definition.color.trim();
+        if let Some(hex) = color.strip_prefix('#')
+            && hex.len() == 6
+            && let Ok(rgb) = u32::from_str_radix(hex, 16)
+        {
+            return rgb;
+        }
+        let name = color
+            .strip_prefix("var(")
+            .and_then(|inner| inner.strip_suffix(')'))
+            .map_or(color, str::trim);
+        let mapped = database_tag_color_to_affine_label(name);
+        return crate::theme_tokens_for(theme)
+            .color(mapped)
+            .map_or(0x1e96eb, |rgba| rgba.to_u32() >> 8);
+    }
+    store.tag_colors.get(tag).copied().unwrap_or(0x64748b)
+}
+
 pub(super) fn render_overview(
     destination: Destination,
     store: &DesktopDocStore,
     controls: &Controls,
-    palette: DesktopPalette,
+    (palette, theme): (DesktopPalette, ThemeMode),
     mut content: Div,
 ) -> Div {
     let rows = match destination {
@@ -565,7 +609,7 @@ pub(super) fn render_overview(
                     collection.name.clone(),
                     count,
                     DesktopRoute::Collection(collection.id.clone()),
-                    COLLECTION_ICON_SVG,
+                    OverviewIcon::Svg(COLLECTION_ICON_SVG),
                 )
             })
             .collect::<Vec<_>>(),
@@ -573,11 +617,12 @@ pub(super) fn render_overview(
             .all_tags_with_counts()
             .into_iter()
             .map(|(tag, _, count)| {
+                let color = resolve_overview_tag_color(&tag, store, theme);
                 (
                     store.tag_label(&tag),
                     count,
                     DesktopRoute::Tag(tag),
-                    TAG_ICON_SVG,
+                    OverviewIcon::TagDot(color),
                 )
             })
             .collect(),
@@ -594,6 +639,27 @@ pub(super) fn render_overview(
         ));
     }
     for (index, (title, count, route, icon)) in rows.into_iter().enumerate() {
+        let leading = match icon {
+            OverviewIcon::Svg(data) => svg()
+                .data(data)
+                .size(px(18.0))
+                .text_color(palette.text_muted)
+                .into_any_element(),
+            OverviewIcon::TagDot(rgb) => div()
+                .size(px(24.0))
+                .flex()
+                .flex_shrink(0.0)
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(8.0))
+                        .flex_shrink(0.0)
+                        .rounded(px(4.0))
+                        .bg(ui::rgb(rgb & 0x00ff_ffff)),
+                )
+                .into_any_element(),
+        };
         content = content.child(
             div()
                 .id(("desktop.explorer.group", index))
@@ -609,12 +675,7 @@ pub(super) fn render_overview(
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(palette.hover_overlay))
-                .child(
-                    svg()
-                        .data(icon)
-                        .size(px(18.0))
-                        .text_color(palette.text_muted),
-                )
+                .child(leading)
                 .child(div().flex_1().truncate().child(title))
                 .child(
                     div()
