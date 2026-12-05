@@ -280,6 +280,10 @@ export class EdgelessFrameManager extends GfxExtension {
 
     this._disposable.add(
       doc.slots.blockUpdated.subscribe(payload => {
+        const { undoing, redoing } = doc.history.undoManager;
+        // the history restores the frame of the block by itself
+        if (undoing || redoing) return;
+
         if (
           payload.type === 'add' &&
           payload.model instanceof GfxBlockElementModel &&
