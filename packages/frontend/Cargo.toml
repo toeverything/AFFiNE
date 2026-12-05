@@ -16,6 +16,7 @@ members = [
     "../../blocksuite/crates/preview",
     "hosts/android",
     "hosts/ios",
+    "hosts/mobile-cloud",
 ]
 default-members = [
     "../ui/tokens",

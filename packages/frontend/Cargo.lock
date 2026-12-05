@@ -31,6 +31,7 @@ dependencies = [
  "affine-compat-v027",
  "affine-legacy-import",
  "affine-mobile",
+ "affine-mobile-cloud",
  "affine-store",
  "anyhow",
  "base64 0.22.1",
@@ -115,6 +116,7 @@ dependencies = [
  "affine-compat-v027",
  "affine-legacy-import",
  "affine-mobile",
+ "affine-mobile-cloud",
  "affine-store",
  "anyhow",
  "blocksuite-playground-doc",
@@ -160,6 +162,17 @@ dependencies = [
  "ui-kit",
  "ui-tokens",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "affine-mobile-cloud"
+version = "0.1.0"
+dependencies = [
+ "affine-store",
+ "base64 0.22.1",
+ "indexmap",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

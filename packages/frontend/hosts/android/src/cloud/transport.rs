@@ -16,7 +16,8 @@ use affine_compat_v027::{
     http::{RawHttpRequest, RawHttpResponse, RawHttpTransport},
     peer::LegacyDocumentPeer,
 };
-use affine_store::{AccountScope, CanonicalOrigin};
+pub use affine_mobile_cloud::PeerKey;
+use affine_store::CanonicalOrigin;
 
 use super::host_calls::{HostCallKind, HostCalls};
 
@@ -76,14 +77,6 @@ pub enum WsFrame {
     Text(String),
     Binary(Vec<u8>),
     Closed(String),
-}
-
-/// The document peer of one workspace of one account. Two accounts, or two servers, can hold
-/// a workspace with the same ID, so the workspace ID alone never names a peer.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct PeerKey {
-    pub scope: AccountScope,
-    pub workspace_id: String,
 }
 
 /// The sockets of the document peers that one runtime drives.
@@ -207,6 +200,7 @@ impl WsBridge {
 mod tests {
     use affine_client::auth::ConnectionAuth;
     use affine_compat_v027::sync::SpaceSyncState;
+    use affine_store::AccountScope;
     use affine_store::{IdConverter, SpaceKind};
 
     use super::*;

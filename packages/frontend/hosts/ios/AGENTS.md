@@ -5,6 +5,7 @@ It bridges `UIKit`, `CAMetalLayer`, ProMotion `CADisplayLink`, `UITextInput`, sy
 
 ## Hard boundaries
 
+- Use `../mobile-cloud` for sign-in callbacks, peer keys, and shell event JSON.
 - Do not add `Podfile`, `Podfile.lock`, or `package.json` in `packages/frontend/hosts/ios/`.
 - Keep the main app shell free of any persistent `WKWebView`.
 - Use `LegacyLocalStorageProbe.swift` only as a one-shot sentinel and rollback writer under `capacitor://localhost` for whitelisted `localStorage` keys. Keep the `window.indexedDB` runtime trap active so IndexedDB access stays strictly zero.

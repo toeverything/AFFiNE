@@ -17,6 +17,7 @@ preview-typst = ["playground/preview-typst"]
 affine-client = { path = "../../client" }
 affine-compat-v027 = { path = "../../compat-v027" }
 affine-legacy-import = { path = "../../legacy-import" }
+affine-mobile-cloud = { path = "../mobile-cloud" }
 affine-mobile = { path = "../../mobile" }
 affine-store = { path = "../../../common/store" }
 anyhow.workspace = true

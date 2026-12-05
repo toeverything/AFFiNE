@@ -230,6 +230,9 @@ ALLOWED_DEPS = {
     },
 }
 
+MOBILE_CLOUD = "packages/frontend/hosts/mobile-cloud"
+ALLOWED_DEPS[MOBILE_CLOUD] = {"packages/common/store"}
+
 HOST_ALLOWED = UI_ALL | BS_LOWER | {
     "blocksuite/crates/playground",
     "packages/common/store",
@@ -243,11 +246,13 @@ HOST_ALLOWED = UI_ALL | BS_LOWER | {
 def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
     if src_rel == dep_rel:
         return True
+    if src_rel == MOBILE_CLOUD:
+        return dep_rel in ALLOWED_DEPS[MOBILE_CLOUD]
     if src_rel.startswith("packages/frontend/hosts/"):
         parts = src_rel.split("/")
         if len(parts) == 4 and parts[3]:
             return dep_rel in HOST_ALLOWED or (
-                parts[3] in {"ios", "android"} and dep_rel == "packages/frontend/compat-v027"
+                parts[3] in {"ios", "android"} and dep_rel in {MOBILE_CLOUD, "packages/frontend/compat-v027"}
             )
         return False
     allowed = ALLOWED_DEPS.get(src_rel)
@@ -257,6 +262,9 @@ def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
 
 
 POSITIVE_FIXTURES = [
+    ("packages/frontend/hosts/android", MOBILE_CLOUD),
+    ("packages/frontend/hosts/ios", MOBILE_CLOUD),
+    (MOBILE_CLOUD, "packages/common/store"),
     ("packages/ui/kit", "packages/ui/ui"),
     ("blocksuite/crates/editor", "blocksuite/crates/preview"),
     ("blocksuite/crates/playground", "blocksuite/crates/doc"),
@@ -267,6 +275,15 @@ POSITIVE_FIXTURES = [
     ("packages/frontend/compat-v027", "packages/frontend/client"),
 ]
 NEGATIVE_FIXTURES = [
+    ("packages/frontend/client", MOBILE_CLOUD),
+    ("packages/frontend/mobile", MOBILE_CLOUD),
+    ("packages/frontend/desktop", MOBILE_CLOUD),
+    ("packages/frontend/hosts/web", MOBILE_CLOUD),
+    (MOBILE_CLOUD, "packages/frontend/hosts/ios"),
+    (MOBILE_CLOUD, "packages/frontend/hosts/android"),
+    (MOBILE_CLOUD, "packages/frontend/hosts/web"),
+    (MOBILE_CLOUD, "packages/frontend/compat-v027"),
+    (MOBILE_CLOUD, "packages/frontend/client"),
     ("packages/ui/ui", "packages/ui/kit"),
     ("packages/ui/kit", "blocksuite/crates/doc"),
     ("blocksuite/crates/doc", "blocksuite/crates/preview"),
