@@ -9,6 +9,11 @@ import { snapPointToAngle } from '@blocksuite/global/gfx';
  * (no element binding or highlight). `snapped` means "shift is held", so a
  * zero-length drag (`point` equals `origin`) still yields `snapped: true` with
  * the unchanged point. Without `shift` the point is returned as is.
+ *
+ * On a diagonal the horizontal and vertical offsets are equal up to float
+ * noise, and the connector path generators pick their orientation by comparing
+ * them. Left alone, the winner flips from one pointer move to the next and the
+ * connector flickers, so the tie is broken the same way every time.
  */
 export function resolveConnectorDragPoint({
   origin,
@@ -21,7 +26,32 @@ export function resolveConnectorDragPoint({
 }): { point: IVec; snapped: boolean } {
   if (!shift) return { point, snapped: false };
 
-  return { point: snapPointToAngle(origin, point), snapped: true };
+  return {
+    point: breakDiagonalTie(origin, snapPointToAngle(origin, point)),
+    snapped: true,
+  };
+}
+
+// The orthogonal router rounds its points to 0.01, which can move the two
+// offsets 0.02 apart, so the break must exceed that to survive the rounding.
+const DIAGONAL_TIE_TOLERANCE = 1e-6;
+const DIAGONAL_TIE_BREAK = 0.05;
+
+function breakDiagonalTie(origin: IVec, point: IVec): IVec {
+  const dx = point[0] - origin[0];
+  const dy = point[1] - origin[1];
+
+  // not a diagonal, or a zero-length drag
+  if (
+    Math.abs(dx) <= DIAGONAL_TIE_TOLERANCE ||
+    Math.abs(Math.abs(dx) - Math.abs(dy)) > DIAGONAL_TIE_TOLERANCE
+  ) {
+    return point;
+  }
+
+  // make the horizontal offset the larger one, keeping its direction
+  const horizontal = dx + Math.sign(dx) * DIAGONAL_TIE_BREAK;
+  return [origin[0] + horizontal, point[1]];
 }
 
 interface ConnectorEndpointSource {

@@ -83,6 +83,66 @@ describe('resolveConnectorDragPoint', () => {
   });
 });
 
+describe('resolveConnectorDragPoint diagonal tie break', () => {
+  const offsets = (origin: number[], point: number[]) => [
+    point[0] - origin[0],
+    point[1] - origin[1],
+  ];
+
+  test.each([
+    [45, 1, 1],
+    [135, -1, 1],
+    [-135, -1, -1],
+    [-45, 1, -1],
+  ])(
+    'makes the horizontal offset strictly larger at %i degrees',
+    (angle, signX, signY) => {
+      const origin = [123.456789, -987.654321];
+      const radian = (angle * Math.PI) / 180;
+      const { point } = resolveConnectorDragPoint({
+        origin: [origin[0], origin[1]],
+        point: [
+          origin[0] + 200 * Math.cos(radian),
+          origin[1] + 200 * Math.sin(radian),
+        ],
+        shift: true,
+      });
+
+      const [dx, dy] = offsets(origin, point);
+      // directions are preserved
+      expect(Math.sign(dx)).toBe(signX);
+      expect(Math.sign(dy)).toBe(signY);
+      // the tie is broken by more than the router's 0.01 rounding can undo
+      expect(Math.abs(dx) - Math.abs(dy)).toBeGreaterThan(0.02);
+      // and stays far below a visible distance
+      expect(Math.abs(dx) - Math.abs(dy)).toBeLessThan(0.1);
+    }
+  );
+
+  test('does not move points that are not on a diagonal', () => {
+    const origin: [number, number] = [10, 20];
+    const { point } = resolveConnectorDragPoint({
+      origin,
+      point: [10 + 100, 20 + 5],
+      shift: true,
+    });
+
+    // 2.86 degrees -> 0 degrees: purely horizontal, nothing to break
+    expect(point[1]).toBeCloseTo(20, 9);
+    expect(point[0]).toBeCloseTo(10 + Math.hypot(100, 5), 9);
+  });
+
+  test('does not touch a zero-length drag', () => {
+    const { point } = resolveConnectorDragPoint({
+      origin: [5, 5],
+      point: [5, 5],
+      shift: true,
+    });
+
+    expect(point).toEqual([5, 5]);
+  });
+});
+
 describe('getConnectorEndpointPoint', () => {
   test('uses the free endpoint position when it is not bound', () => {
     const connector = {
