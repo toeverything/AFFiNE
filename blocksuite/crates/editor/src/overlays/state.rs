@@ -722,7 +722,7 @@ impl Overlays {
                         .card_alias_prompt()
                         .is_some_and(|(_, e)| e.reveal_caret);
                     if let Some(field) = self.active_text_field_mut()
-                        && !field.key(key, shift, secondary)
+                        && !field.key(key, &keystroke.modifiers, secondary)
                     {
                         self.set_card_alias_reveal_caret(was_reveal);
                         if typed_text(keystroke, secondary).is_some() {

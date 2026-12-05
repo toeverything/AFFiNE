@@ -217,7 +217,11 @@ impl PickerState {
                     self.changed(cx);
                 }
             }
-        } else if let Some(splice) = self.field.input.key(key, modifiers.shift, secondary) {
+        } else if let Some(splice) = self
+            .field
+            .input
+            .key_with_modifiers(key, &modifiers, secondary)
+        {
             if splice.is_some() {
                 self.changed(cx);
             } else {

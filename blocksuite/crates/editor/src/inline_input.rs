@@ -390,6 +390,19 @@ impl Utf16ImeBuffer {
         self.key_with_word(key, shift, secondary, false)
     }
 
+    /// Like [`Self::key_with_word`], with the flags read from `modifiers`: `Shift`
+    /// extends the selection, and `Alt`, or `Ctrl` without `Cmd`, steps and deletes
+    /// by word. `secondary` is the platform command modifier.
+    pub fn key_with_modifiers(
+        &mut self,
+        key: &str,
+        modifiers: &ui::Modifiers,
+        secondary: bool,
+    ) -> Option<Option<TextSplice>> {
+        let word = modifiers.alt || (modifiers.control && !modifiers.platform);
+        self.key_with_word(key, modifiers.shift, secondary, word)
+    }
+
     /// Like [`Self::key`], with `word` enabling word-granularity stepping and deletion
     /// (`Alt`/`Ctrl` + `left`/`right`/`backspace`/`delete`).
     pub fn key_with_word(
@@ -547,6 +560,87 @@ mod tests {
             Some(Some((0, 4, String::new())))
         );
         assert_eq!(buf.text(), "");
+    }
+
+    #[test]
+    fn key_with_modifiers_steps_and_deletes_by_word_under_alt_or_ctrl() {
+        let m = |shift, alt, control, platform| ui::Modifiers {
+            shift,
+            alt,
+            control,
+            platform,
+            ..Default::default()
+        };
+        // Rows: the key, the modifiers, `secondary`, and the text and selection after it,
+        // starting from a caret at the end of "foo bar baz".
+        for (key, modifiers, secondary, text, selection) in [
+            (
+                "left",
+                m(false, true, false, false),
+                false,
+                "foo bar baz",
+                8..8,
+            ),
+            (
+                "left",
+                m(false, false, true, false),
+                true,
+                "foo bar baz",
+                8..8,
+            ),
+            (
+                "left",
+                m(true, true, false, false),
+                false,
+                "foo bar baz",
+                8..11,
+            ),
+            (
+                "left",
+                m(false, false, false, false),
+                false,
+                "foo bar baz",
+                10..10,
+            ),
+            (
+                "left",
+                m(false, false, true, true),
+                true,
+                "foo bar baz",
+                0..0,
+            ),
+            (
+                "backspace",
+                m(false, true, false, false),
+                false,
+                "foo bar ",
+                8..8,
+            ),
+            (
+                "backspace",
+                m(false, false, true, false),
+                true,
+                "foo bar ",
+                8..8,
+            ),
+            ("backspace", m(false, false, false, true), true, "", 0..0),
+            (
+                "backspace",
+                m(false, false, false, false),
+                false,
+                "foo bar ba",
+                10..10,
+            ),
+        ] {
+            let mut buf = Utf16ImeBuffer::new("foo bar baz".into(), false);
+            buf.select(11..11);
+            assert!(buf.key_with_modifiers(key, &modifiers, secondary).is_some());
+            assert_eq!(
+                (buf.text(), buf.selection.clone()),
+                (text, selection),
+                "{key} {modifiers:?}"
+            );
+        }
     }
 
     #[test]

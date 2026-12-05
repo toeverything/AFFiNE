@@ -16,8 +16,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+mod display;
 mod surface_ref;
 
+pub use display::{DocLinkIcon, EditorDocDisplay, JournalDay};
 pub use surface_ref::{SurfaceRefOwner, linked_surface_ref_owner, surface_ref_owner};
 
 /// Canonical document identifier owned by the editor domain.
@@ -235,6 +237,12 @@ pub trait WorkspaceDocDirectory {
         None
     }
 
+    /// The primary mode and the journal day of `id` for its link icon. Returns `None` when
+    /// the host does not know the document.
+    fn doc_display(&self, _id: &EditorDocId) -> Option<EditorDocDisplay> {
+        None
+    }
+
     /// Read-only snapshot of a referenced document for `affine:embed-synced-doc` inline
     /// preview rendering (zero CRDT writeback).
     fn doc_snapshot(
@@ -441,6 +449,7 @@ struct IntentRecord {
 pub struct InMemoryDocDirectory {
     docs: BTreeMap<EditorDocId, EditorDocSummary>,
     previews: BTreeMap<EditorDocId, EditorDocPreview>,
+    displays: BTreeMap<EditorDocId, EditorDocDisplay>,
     snapshots: BTreeMap<EditorDocId, Arc<blocksuite_playground_doc::read::PageSnapshot>>,
     intents: BTreeMap<String, IntentRecord>,
     pending_root_docs: std::collections::BTreeSet<EditorDocId>,
@@ -454,6 +463,7 @@ impl Default for InMemoryDocDirectory {
         Self {
             docs: BTreeMap::new(),
             previews: BTreeMap::new(),
+            displays: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             intents: BTreeMap::new(),
             pending_root_docs: std::collections::BTreeSet::new(),
@@ -493,6 +503,10 @@ impl InMemoryDocDirectory {
 
     pub fn upsert_preview(&mut self, id: EditorDocId, preview: EditorDocPreview) {
         self.previews.insert(id, preview);
+    }
+
+    pub fn set_doc_display(&mut self, id: EditorDocId, display: EditorDocDisplay) {
+        self.displays.insert(id, display);
     }
 
     pub fn upsert_snapshot(
@@ -746,6 +760,10 @@ impl WorkspaceDocDirectory for InMemoryDocDirectory {
             updated_at_ms: doc.updated_at_ms,
             revision: 0,
         })
+    }
+
+    fn doc_display(&self, id: &EditorDocId) -> Option<EditorDocDisplay> {
+        self.displays.get(id).copied()
     }
 
     fn doc_snapshot(

@@ -25,7 +25,7 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) -> bool {
         let m = e.keystroke.modifiers;
-        let (secondary, word) = (m.secondary(cx), m.alt || (m.control && !m.platform));
+        let secondary = m.secondary(cx);
         let Some(picker) = self.edgeless.authoring.link_picker.as_mut() else {
             return false;
         };
@@ -65,7 +65,7 @@ impl PlaygroundView {
                     self.edgeless_link_picker_input(window, cx, |q| q.replace(None, &text));
                 } else {
                     self.edgeless_link_picker_input(window, cx, |q| {
-                        q.key_with_word(key, m.shift, secondary, word);
+                        q.key_with_modifiers(key, &m, secondary);
                     });
                 }
             }

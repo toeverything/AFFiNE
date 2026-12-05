@@ -90,14 +90,13 @@ impl FlowPass<'_> {
             !self.input.page_titles.is_empty() || self.input.doc_directory.is_some();
         let paragraph =
             RichParagraph::from_delta_with_reference_resolver(text.delta.clone(), |page_id| {
+                let id = crate::directory::EditorDocId::from(page_id);
+                let dir = self.input.doc_directory;
+                let display = || dir.and_then(|d| d.doc_display(&id)).unwrap_or_default();
                 if let Some(title) = self.input.page_titles.get(page_id) {
-                    crate::rich_text::ReferenceResolution::Found(title.clone())
-                } else if let Some(preview) = self
-                    .input
-                    .doc_directory
-                    .and_then(|dir| dir.doc_preview(&crate::directory::EditorDocId::from(page_id)))
-                {
-                    crate::rich_text::ReferenceResolution::Found(preview.title)
+                    crate::rich_text::ReferenceResolution::Found(title.clone(), display())
+                } else if let Some(preview) = dir.and_then(|d| d.doc_preview(&id)) {
+                    crate::rich_text::ReferenceResolution::Found(preview.title, display())
                 } else if has_workspace_index {
                     crate::rich_text::ReferenceResolution::Deleted
                 } else {

@@ -492,18 +492,13 @@ impl ParagraphLayout<'_> {
                             style.chip_bg,
                         );
                         let icon_size = px(style.font_size).min(width);
-                        let glyph_kind = if reference.is_edgeless() {
-                            DecorationKind::EdgelessGlyph
-                        } else {
-                            DecorationKind::PageGlyph
-                        };
                         let glyph_color = if span.deleted_reference {
                             color
                         } else {
                             style.icon_color
                         };
                         decorate(
-                            glyph_kind,
+                            DecorationKind::DocGlyph(span.link_icon),
                             Bounds::new(
                                 point(
                                     visual.start,
@@ -1363,10 +1358,10 @@ mod tests {
                     layout
                         .inline_decorations()
                         .iter()
-                        .filter(|d| d.kind == DecorationKind::PageGlyph)
+                        .filter(|d| matches!(d.kind, DecorationKind::DocGlyph(_)))
                         .count(),
                     expected_refs,
-                    "{name}: PageGlyph count"
+                    "{name}: DocGlyph count"
                 );
                 let len = para.index().utf16_len();
                 for offset in 0..=len {

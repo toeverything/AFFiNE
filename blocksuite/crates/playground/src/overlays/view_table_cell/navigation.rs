@@ -153,7 +153,7 @@ impl PlaygroundView {
                 if let Some(Some(splice)) = self
                     .table_cell
                     .as_mut()
-                    .and_then(|c| c.input.key(key, false, false))
+                    .and_then(|c| c.input.key_with_modifiers(key, &m, false))
                 {
                     let _ = self.table_cell_edit(window, cx, |_| Some(splice));
                 } else {
@@ -200,7 +200,7 @@ impl PlaygroundView {
                 if let Some(Some(splice)) = self
                     .table_cell
                     .as_mut()
-                    .and_then(|c| c.input.key(key, false, false))
+                    .and_then(|c| c.input.key_with_modifiers(key, &m, false))
                 {
                     let _ = self.table_cell_edit(window, cx, |_| Some(splice));
                 } else {
@@ -298,7 +298,7 @@ impl PlaygroundView {
                 let outcome = self
                     .table_cell
                     .as_mut()
-                    .and_then(|c| c.input.key(key, m.shift, cmd));
+                    .and_then(|c| c.input.key_with_modifiers(key, &m, cmd));
                 match outcome {
                     Some(Some(splice)) => {
                         let _ = self.table_cell_edit(window, cx, |_| Some(splice));

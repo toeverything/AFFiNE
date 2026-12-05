@@ -1650,18 +1650,19 @@ impl Element for Div {
                 }
 
                 window.with_image_cache(image_cache, |window| {
-                    if let Some(order_fn) = &self.prepaint_order_fn {
-                        let order = order_fn(window, cx);
-                        for idx in order {
-                            if let Some(child) = self.children.get_mut(idx) {
+                    window.with_element_offset(scroll_offset, |window| {
+                        if let Some(order_fn) = &self.prepaint_order_fn {
+                            for idx in order_fn(window, cx) {
+                                if let Some(child) = self.children.get_mut(idx) {
+                                    child.prepaint(window, cx);
+                                }
+                            }
+                        } else {
+                            for child in &mut self.children {
                                 child.prepaint(window, cx);
                             }
                         }
-                    } else {
-                        for child in &mut self.children {
-                            child.prepaint(window, cx);
-                        }
-                    }
+                    });
 
                     if let Some(listener) = self.prepaint_listener.as_ref() {
                         listener(children_bounds, window, cx);
@@ -1936,8 +1937,23 @@ impl Interactivity {
                                     None
                                 };
 
-                                let scroll_offset =
+                                let (scroll_offset, _scroll_max) =
                                     self.clamp_scroll_position(bounds, &style, window, cx);
+                                // A built-in `Scroll` axis reaches by its own offset. Any other
+                                // axis keeps the recorded range only for `on_scroll` listeners.
+                                #[cfg(any(test, feature = "harness"))]
+                                if self.scroll_offset.is_some() {
+                                    let keep = !self.scroll_listeners.is_empty();
+                                    let (mut past, mut max) =
+                                        self.custom_scroll.filter(|_| keep).unwrap_or_default();
+                                    if style.overflow.x == Overflow::Scroll {
+                                        (past.x, max.x) = (-scroll_offset.x, _scroll_max.x);
+                                    }
+                                    if style.overflow.y == Overflow::Scroll {
+                                        (past.y, max.y) = (-scroll_offset.y, _scroll_max.y);
+                                    }
+                                    self.custom_scroll = Some((past, max));
+                                }
                                 let result = window.with_element_opacity(style.opacity, |window| {
                                     f(&style, scroll_offset, hitbox, window, cx)
                                 });
@@ -1983,7 +1999,7 @@ impl Interactivity {
     fn scroll_reach(&self, style: &Style) -> (Point<Pixels>, Point<Pixels>) {
         let Some((offset, max)) = self
             .custom_scroll
-            .filter(|_| !self.scroll_listeners.is_empty())
+            .filter(|_| !self.scroll_listeners.is_empty() || self.scroll_offset.is_some())
         else {
             return Default::default();
         };
@@ -2015,7 +2031,7 @@ impl Interactivity {
         style: &Style,
         window: &mut Window,
         _cx: &mut App,
-    ) -> Point<Pixels> {
+    ) -> (Point<Pixels>, Point<Pixels>) {
         fn round_to_two_decimals(pixels: Pixels) -> Pixels {
             const ROUNDING_FACTOR: f32 = 100.0;
             (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
@@ -2068,9 +2084,9 @@ impl Interactivity {
                 scroll_handle_state.bounds = bounds;
             }
 
-            *scroll_offset
+            (*scroll_offset, scroll_max)
         } else {
-            Point::default()
+            Default::default()
         }
     }
 
@@ -3550,7 +3566,13 @@ impl GroupHitboxes {
     }
 
     pub fn pop(name: &SharedString, cx: &mut App) {
-        cx.default_global::<Self>().0.get_mut(name).unwrap().pop();
+        let groups = &mut cx.default_global::<Self>().0;
+        if let Some(stack) = groups.get_mut(name) {
+            stack.pop();
+            if stack.is_empty() {
+                groups.remove(name);
+            }
+        }
     }
 }
 
@@ -3776,5 +3798,26 @@ impl ScrollHandle {
     pub fn scroll_to_bottom(&self) {
         let mut state = self.0.borrow_mut();
         state.scroll_to_bottom = true;
+    }
+}
+
+#[cfg(all(test, feature = "harness"))]
+mod tests {
+    use super::GroupHitboxes;
+    use crate::{Application, HeadlessPlatform, HitboxId, SharedString};
+
+    #[test]
+    fn group_hitboxes_pop_removes_the_emptied_group() {
+        let platform = HeadlessPlatform::new(8, 8, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        app.update(|cx| {
+            let (row, id) = (SharedString::from("row"), HitboxId::placeholder());
+            GroupHitboxes::push(row.clone(), id, cx);
+            GroupHitboxes::push(row.clone(), id, cx);
+            GroupHitboxes::pop(&row, cx);
+            assert_eq!(GroupHitboxes::get(&row, cx), Some(id));
+            GroupHitboxes::pop(&row, cx);
+            assert!(cx.default_global::<GroupHitboxes>().0.is_empty());
+        });
     }
 }

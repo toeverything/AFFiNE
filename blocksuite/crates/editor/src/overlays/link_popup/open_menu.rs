@@ -518,49 +518,62 @@ fn prepare_open_doc_menu(
     button_snap: &'static str,
     bar_rect: FlowRect,
     same_doc: bool,
-    config: &OpenDocMenuConfig,
-) -> (FlowRect, Vec<MenuRowSpec>) {
+    config: OpenDocMenuConfig,
+) -> (FlowRect, Vec<MenuRowSpec>, SnapshotId) {
     let (allow_tab, allow_split, allow_peek) = desktop_open_items_available(overlays, scene);
+    let OpenDocMenuConfig {
+        target,
+        panel_snap,
+        active_snap,
+        new_tab_snap,
+        split_snap,
+        peek_snap,
+        active_event,
+        new_tab_event,
+        split_event,
+        peek_event,
+        ..
+    } = config;
     let mut rows = vec![MenuRowSpec {
         suffix: "active-view",
-        snap_id: config.active_snap.clone(),
-        label: config.target.menu_label(),
+        snap_id: active_snap,
+        label: target.menu_label(),
         shortcut: "",
         icon_name: "ExpandFullIcon",
         disabled: same_doc,
-        event: config.active_event.clone(),
+        event: active_event,
     }];
     if allow_split {
         rows.push(MenuRowSpec {
             suffix: "split-view",
-            snap_id: config.split_snap.clone(),
+            snap_id: split_snap,
             label: "Open in split view",
             shortcut: "⌘ + ⌥ + click",
             icon_name: "SplitViewIcon",
             disabled: false,
-            event: config.split_event.clone(),
+            event: split_event,
         });
     }
     if allow_tab {
         rows.push(MenuRowSpec {
             suffix: "new-tab",
-            snap_id: config.new_tab_snap.clone(),
+            snap_id: new_tab_snap,
             label: "Open in new tab",
             shortcut: "⌘ + click",
             icon_name: "OpenInNewIcon",
             disabled: false,
-            event: config.new_tab_event.clone(),
+            event: new_tab_event,
         });
     }
     if allow_peek {
         rows.push(MenuRowSpec {
             suffix: "center-peek",
-            snap_id: config.peek_snap.clone(),
+            snap_id: peek_snap,
             label: "Open in center peek",
             shortcut: "⇧ + click",
             icon_name: "CenterPeekIcon",
             disabled: false,
-            event: config.peek_event.clone(),
+            event: peek_event,
         });
     }
     // A window too short for every row clips the menu to its edge margins and scrolls the rows.
@@ -581,7 +594,7 @@ fn prepare_open_doc_menu(
         4.0,
         POPOVER_EDGE_MARGIN,
     );
-    (placed.rect, rows)
+    (placed.rect, rows, panel_snap)
 }
 
 fn open_doc_menu_height(row_count: usize, viewport_height: f32) -> f32 {
@@ -677,14 +690,15 @@ pub(crate) fn render_open_doc_dropdown<V: OverlayHost>(
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> (FlowRect, AnyElement) {
-    let (placed_rect, rows) = prepare_open_doc_menu(
+    let (panel_id, row_prefix) = (config.panel_id, config.row_prefix);
+    let (placed_rect, rows, panel_snap) = prepare_open_doc_menu(
         overlays,
         scene,
         bar_snap,
         button_snap,
         bar_rect,
         same_doc,
-        &config,
+        config,
     );
     let content_h = rows.len() as f32 * TOOLBAR_MENU_ROW_H;
     let inner_h = placed_rect.h - 2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER);
@@ -693,11 +707,11 @@ pub(crate) fn render_open_doc_dropdown<V: OverlayHost>(
         .borrow_mut()
         .clamp_scroll_to_content(content_h, inner_h);
     let mut panel = toolbar_dropdown_panel(
-        config.panel_id,
+        panel_id,
         placed_rect,
         progress,
         interactive,
-        config.panel_snap,
+        panel_snap,
         panel_parent,
         palette,
     );
@@ -713,7 +727,7 @@ pub(crate) fn render_open_doc_dropdown<V: OverlayHost>(
     for row in rows {
         let label: SharedString = row.label.into();
         let item = open_menu_row_inner(
-            format!("{}-{}", config.row_prefix, row.suffix).into(),
+            format!("{row_prefix}-{}", row.suffix).into(),
             label.clone(),
             row.shortcut,
             row.icon_name,

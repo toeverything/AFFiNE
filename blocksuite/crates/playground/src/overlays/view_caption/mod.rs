@@ -519,11 +519,10 @@ impl PlaygroundView {
                 true
             }
             _ => {
-                let word = (m.alt || m.control) && !m.platform;
                 let handled = self
                     .caption_editor
                     .as_mut()
-                    .and_then(|ed| ed.input.key_with_word(key, shift, cmd, word));
+                    .and_then(|ed| ed.input.key_with_modifiers(key, &m, cmd));
                 match handled {
                     Some(Some(splice)) => {
                         let _ = self.caption_editor_edit(window, cx, |_| Some(splice));

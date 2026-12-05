@@ -2585,41 +2585,42 @@ mod tests {
         assert_eq!(link.url(), "abc");
 
         // Caret keys, with `Shift` extending and the command modifier jumping.
-        assert!(link.key("home", false, false));
+        let (none, shift) = (ui::Modifiers::none(), ui::Modifiers::shift());
+        assert!(link.key("home", &none, false));
         assert_eq!(link.input.selection, 0..0);
-        assert!(link.key("right", false, false));
-        assert!(link.key("right", true, false));
+        assert!(link.key("right", &none, false));
+        assert!(link.key("right", &shift, false));
         assert_eq!(
             (link.input.selection.clone(), link.input.reversed),
             (1..2, false)
         );
-        assert!(link.key("left", true, false));
-        assert!(link.key("left", true, false));
+        assert!(link.key("left", &shift, false));
+        assert!(link.key("left", &shift, false));
         assert_eq!(
             (link.input.selection.clone(), link.input.reversed),
             (0..1, true)
         );
         // An arrow collapses a selection to the side it points at.
-        assert!(link.key("right", false, false));
+        assert!(link.key("right", &none, false));
         assert_eq!(link.input.selection, 1..1);
-        assert!(link.key("end", true, false));
+        assert!(link.key("end", &shift, false));
         assert_eq!(link.input.selection, 1..3);
-        assert!(link.key("backspace", false, false));
+        assert!(link.key("backspace", &none, false));
         assert_eq!((link.url(), link.input.selection.clone()), ("a", 1..1));
         link.replace(None, "😀b");
-        assert!(link.key("left", false, false));
+        assert!(link.key("left", &none, false));
         // A character outside the basic plane is two units and one step.
-        assert!(link.key("left", false, false));
+        assert!(link.key("left", &none, false));
         assert_eq!(link.input.selection, 1..1);
-        assert!(link.key("delete", false, false));
+        assert!(link.key("delete", &none, false));
         assert_eq!(link.url(), "ab");
-        assert!(link.key("a", false, true));
+        assert!(link.key("a", &none, true));
         assert_eq!(link.input.selection, 0..2);
-        assert!(link.key("delete", false, false));
+        assert!(link.key("delete", &none, false));
         assert_eq!(link.url(), "");
         // Anything else is not the field's key.
-        assert!(!link.key("x", false, false));
-        assert!(!link.key("a", false, false));
+        assert!(!link.key("x", &none, false));
+        assert!(!link.key("a", &none, false));
     }
 
     #[test]

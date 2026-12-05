@@ -5,6 +5,7 @@ mod paint;
 
 use std::ops::Range;
 
+use crate::directory::{DocLinkIcon, EditorDocDisplay};
 pub use crate::theme::ThemeMode;
 use crate::theme::{IconPaint, PlaygroundTheme, tokens as raw_tokens};
 use ui::{Bounds, FontWeight, Hsla, Pixels, SharedString, TextAlign};
@@ -32,8 +33,8 @@ pub enum DecorationKind {
     LatexChip(String),
     ReferenceChip(InlineReference),
     ReferenceDivider,
-    PageGlyph,
-    EdgelessGlyph,
+    /// The icon in front of an inline reference.
+    DocGlyph(DocLinkIcon),
     Underline,
     Strikethrough,
     Link(String),
@@ -65,18 +66,25 @@ pub struct InlineReference {
 }
 
 impl InlineReference {
-    pub fn is_edgeless(&self) -> bool {
-        self.params
-            .as_ref()
-            .and_then(|p| p.mode.as_deref())
-            .is_some_and(|m| m.eq_ignore_ascii_case("edgeless"))
+    /// The custom title of the reference, which the chip shows in place of the page title.
+    pub fn alias(&self) -> Option<&str> {
+        self.title.as_deref().filter(|title| !title.is_empty())
+    }
+
+    /// Whether the reference opens a block or an element of its page (`referenceToNode`).
+    pub fn links_to_node(&self) -> bool {
+        self.params.as_ref().is_some_and(|p| {
+            p.mode.as_deref().is_some_and(|mode| !mode.is_empty())
+                && !(p.block_ids.is_empty() && p.element_ids.is_empty())
+        })
     }
 }
 
 /// Resolution outcome for an inline `@reference` target page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReferenceResolution {
-    Found(String),
+    /// The page title and what the host knows about the page for its link icon.
+    Found(String, EditorDocDisplay),
     Deleted,
     Unknown,
 }
@@ -164,6 +172,7 @@ pub struct RichSpan {
     pub(super) source_bytes: Range<usize>,
     pub(super) chip: bool,
     pub(super) deleted_reference: bool,
+    pub(super) link_icon: DocLinkIcon,
 }
 
 /// Owns the original snapshot, including opaque attributes and embedded values.
@@ -185,7 +194,9 @@ impl RichParagraph {
         resolve_doc_title: impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
         Self::from_delta_with_reference_resolver(delta, |id| {
-            resolve_doc_title(id).map_or(ReferenceResolution::Unknown, ReferenceResolution::Found)
+            resolve_doc_title(id).map_or(ReferenceResolution::Unknown, |title| {
+                ReferenceResolution::Found(title, EditorDocDisplay::default())
+            })
         })
     }
 
@@ -207,7 +218,11 @@ impl RichParagraph {
                 .as_ref()
                 .map(InlineMarkSet::from_attrs)
                 .unwrap_or_default();
-            let mut append = |text: &str, label: &str, chip: bool, deleted_reference: bool| {
+            let mut append = |text: &str,
+                              label: &str,
+                              chip: bool,
+                              deleted_reference: bool,
+                              link_icon: DocLinkIcon| {
                 if text.is_empty() {
                     return;
                 }
@@ -223,6 +238,7 @@ impl RichParagraph {
                     marks: marks.clone(),
                     chip,
                     deleted_reference,
+                    link_icon,
                 });
                 utf16 = end;
             };
@@ -231,23 +247,23 @@ impl RichParagraph {
                     if marks.reference.is_some() && s.bytes().all(|b| b == b' ') =>
                 {
                     let reference = marks.reference.as_ref().unwrap();
-                    let (title, deleted) = match resolve_reference(&reference.page_id) {
-                        ReferenceResolution::Found(t) if !t.is_empty() => (t, false),
-                        ReferenceResolution::Found(_) | ReferenceResolution::Unknown => (
-                            reference
-                                .title
-                                .as_deref()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("Untitled")
-                                .to_string(),
-                            false,
-                        ),
-                        ReferenceResolution::Deleted => ("Deleted page".to_string(), true),
+                    let alias = reference.alias();
+                    let (title, deleted, display) = match resolve_reference(&reference.page_id) {
+                        ReferenceResolution::Found(t, display) => (t, false, display),
+                        ReferenceResolution::Unknown => (String::new(), false, Default::default()),
+                        ReferenceResolution::Deleted => {
+                            ("Deleted page".into(), true, Default::default())
+                        }
                     };
+                    let title = alias
+                        .or(Some(title.as_str()).filter(|t| !t.is_empty()))
+                        .unwrap_or("Untitled");
                     let label = format!("{PAGE_PREFIX}{}", title.replace(['\r', '\n'], " "));
+                    let icon =
+                        DocLinkIcon::resolve(alias.is_some(), reference.links_to_node(), display);
                     // Y.Text may coalesce consecutive identically formatted placeholders.
                     for _ in s.bytes() {
-                        append(" ", &label, true, deleted);
+                        append(" ", &label, true, deleted, icon);
                     }
                 }
                 TextInsert::Text(s) if marks.latex.is_some() && s.bytes().all(|b| b == b' ') => {
@@ -258,13 +274,13 @@ impl RichParagraph {
                         tex.replace(['\r', '\n'], " ")
                     };
                     for _ in s.bytes() {
-                        append(" ", &label, true, false);
+                        append(" ", &label, true, false, DocLinkIcon::default());
                     }
                 }
-                TextInsert::Text(s) => append(s, s, false, false),
+                TextInsert::Text(s) => append(s, s, false, false, DocLinkIcon::default()),
                 TextInsert::Embed(values) => {
                     let objects = "\u{fffc}".repeat(values.len());
-                    append(&objects, &objects, false, false);
+                    append(&objects, &objects, false, false, DocLinkIcon::default());
                 }
             }
         }
@@ -659,9 +675,10 @@ mod tests {
             )]
         };
         for (stored, resolved, expected) in [
-            (Some("Saved"), Some("Initial Title"), "Initial Title"),
-            (Some("Saved"), Some("Renamed Page"), "Renamed Page"),
-            (Some("Saved"), Some(""), "Saved"),
+            (None, Some("Initial Title"), "Initial Title"),
+            (Some("Alias"), Some("Renamed Page"), "Alias"),
+            (Some("Alias"), Some(""), "Alias"),
+            (None, Some(""), "Untitled"),
             (Some(""), None, "Untitled"),
             (None, None, "Untitled"),
         ] {
@@ -678,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn reference_params_edgeless_icon_and_deleted_page_strikethrough() {
+    fn reference_doc_mode_icon_and_deleted_page_strikethrough() {
         let edgeless_ref = Any::Object(Box::new(
             [
                 ("type".into(), Any::String("LinkedPage".into())),
@@ -714,11 +731,16 @@ mod tests {
             },
         ];
         let p = RichParagraph::from_delta_with_reference_resolver(delta, |id| match id {
-            "doc:board" => ReferenceResolution::Found("Architecture Board".into()),
+            "doc:board" => ReferenceResolution::Found(
+                "Architecture Board".into(),
+                EditorDocDisplay {
+                    mode: crate::EditorDocMode::Edgeless,
+                    journal: None,
+                },
+            ),
             _ => ReferenceResolution::Deleted,
         })
         .unwrap();
-        assert!(p.spans()[0].marks.reference.as_ref().unwrap().is_edgeless());
         assert!(!p.spans()[0].deleted_reference);
         assert!(p.spans()[1].deleted_reference);
         assert!(p.display_text().contains("Architecture Board"));
@@ -733,7 +755,7 @@ mod tests {
             assert!(
                 decos
                     .iter()
-                    .any(|d| d.kind == DecorationKind::EdgelessGlyph)
+                    .any(|d| d.kind == DecorationKind::DocGlyph(DocLinkIcon::LinkedEdgeless))
             );
             assert!(
                 decos

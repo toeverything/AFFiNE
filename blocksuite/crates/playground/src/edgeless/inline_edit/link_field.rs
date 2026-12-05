@@ -236,7 +236,7 @@ impl Render for LabelLinkField {
                             }
                         }
                     }
-                    _ if view.input.key(key, modifiers.shift, cmd) => {}
+                    _ if view.input.key(key, &modifiers, cmd) => {}
                     _ => return,
                 }
                 view.changed(window, cx);

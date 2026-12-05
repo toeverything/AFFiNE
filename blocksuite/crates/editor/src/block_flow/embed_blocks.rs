@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot};
 
 use crate::{
-    directory::EditorDocId,
+    directory::{DocLinkIcon, EditorDocId},
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -118,6 +118,25 @@ impl FlowPass<'_> {
             .or(title_from_preview)
             .or(title_from_map)
             .unwrap_or("Untitled");
+        let params = node.props.get("prop:params");
+        let param = |key| params.and_then(|p| p.get(key));
+        let links_to_node = param("mode")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|mode| !mode.is_empty())
+            && ["blockIds", "elementIds"].into_iter().any(|key| {
+                param(key)
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|ids| !ids.is_empty())
+            });
+        let display = self
+            .input
+            .doc_directory
+            .and_then(|dir| dir.doc_display(&doc_id));
+        let icon = DocLinkIcon::resolve(
+            alias("prop:title").is_some(),
+            links_to_node,
+            display.unwrap_or_default(),
+        );
 
         let snippet = alias("prop:description")
             .map(str::to_owned)
@@ -166,7 +185,7 @@ impl FlowPass<'_> {
             },
             Prim::Icon {
                 rect: FlowRect::new(pad, 14.0, 18.0, 18.0),
-                icon: IconPaint::named("LinkedPageIcon"),
+                icon: IconPaint::from_def(icon.def()),
                 color: self.palette.brand,
             },
             Prim::Text {

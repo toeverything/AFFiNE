@@ -281,7 +281,7 @@ pub(super) fn layout_rich_cell_sized(
         rt.delta.clone(),
         |page_id| {
             if let Some(title) = ctx.page_titles.get(page_id) {
-                crate::rich_text::ReferenceResolution::Found(title.clone())
+                crate::rich_text::ReferenceResolution::Found(title.clone(), Default::default())
             } else if has_workspace_index {
                 crate::rich_text::ReferenceResolution::Deleted
             } else {

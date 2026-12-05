@@ -86,7 +86,7 @@ impl PlaygroundView {
         ) {
             if self.database_input.is_some() {
                 return self.database_authoring_input_edit(window, cx, |a| {
-                    a.input.key(key, m.shift, cmd).flatten()
+                    a.input.key_with_modifiers(key, &m, cmd).flatten()
                 });
             }
             return false;

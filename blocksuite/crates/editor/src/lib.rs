@@ -20,9 +20,10 @@ pub mod theme;
 
 pub use capabilities::{EditorCapabilities, FormFactor, PointerKind};
 pub use directory::{
-    DirectoryError, DocQueryCancelToken, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode,
-    EditorDocPreview, EditorDocSummary, InMemoryDocDirectory, MatchedDocSummary,
-    Utf16HighlightSpan, WorkspaceDocDirectory, match_exact_substring_utf16,
+    DirectoryError, DocLinkIcon, DocQueryCancelToken, DocQueryPage, DocQueryRequest,
+    EditorDocDisplay, EditorDocId, EditorDocMode, EditorDocPreview, EditorDocSummary,
+    InMemoryDocDirectory, JournalDay, MatchedDocSummary, Utf16HighlightSpan, WorkspaceDocDirectory,
+    match_exact_substring_utf16,
 };
 pub use fuse::{FuseHighlightMode, FuseMatch, fuse_search_utf16};
 pub use theme::{PlaygroundTheme, register_bundled_fonts};

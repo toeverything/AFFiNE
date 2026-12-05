@@ -406,10 +406,13 @@ impl LinkBar {
         self.input.selected_text()
     }
 
-    /// An editing key of the field: caret movement (with `shift` extending the
-    /// selection), deletion and select-all. Returns whether the key was one.
-    pub fn key(&mut self, key: &str, shift: bool, secondary: bool) -> bool {
-        self.input.key(key, shift, secondary).is_some()
+    /// An editing key of the field: caret movement (with `Shift` extending the
+    /// selection), deletion by character or word, and select-all. Returns whether
+    /// the key was one.
+    pub fn key(&mut self, key: &str, modifiers: &ui::Modifiers, secondary: bool) -> bool {
+        self.input
+            .key_with_modifiers(key, modifiers, secondary)
+            .is_some()
     }
 }
 
