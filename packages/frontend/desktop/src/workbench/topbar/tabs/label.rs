@@ -73,20 +73,18 @@ struct LabelColors {
 
 impl LabelColors {
     fn new(mode: ThemeMode, palette: DesktopPalette) -> Self {
-        let color = |state: &str, kind: &str, fallback| {
-            tab_color(mode, &format!("--affine-v2-tab-{kind}-{state}"), fallback)
-        };
+        let color = |token, fallback| tab_color(mode, token, fallback);
         let (muted, primary) = (palette.text_muted, palette.text_primary);
         Self {
             icon: (
-                color("default", "iconColor", muted),
-                color("hover", "iconColor", palette.text_secondary),
-                color("active", "iconColor", palette.text_secondary),
+                color("--affine-v2-tab-iconColor-default", muted),
+                color("--affine-v2-tab-iconColor-hover", palette.text_secondary),
+                color("--affine-v2-tab-iconColor-active", palette.text_secondary),
             ),
             text: (
-                color("default", "fontColor", muted),
-                color("hover", "fontColor", primary),
-                color("active", "fontColor", primary),
+                color("--affine-v2-tab-fontColor-default", muted),
+                color("--affine-v2-tab-fontColor-hover", primary),
+                color("--affine-v2-tab-fontColor-active", primary),
             ),
         }
     }
@@ -137,21 +135,22 @@ pub(super) fn render_tab_range(
             continue;
         };
         let tab_active = idx == pane.active_tab;
-        let views: Vec<(&DesktopRoute, DocViewMode)> = std::iter::once((&tab.route, tab.mode))
-            .chain(
-                split
-                    .app_tab_split_panes(tab_id)
-                    .iter()
-                    .map(|view| (view.active_route(), view.active_mode())),
-            )
-            .collect();
+        let split_views = split.app_tab_split_panes(tab_id);
+        let views = std::iter::once((&tab.route, tab.mode)).chain(
+            split_views
+                .iter()
+                .map(|view| (view.active_route(), view.active_mode())),
+        );
+        let view_count = split_views.len() + 1;
         let active_view = tab_active.then_some(split.active_pane);
-        let title: SharedString = views
-            .iter()
-            .map(|(route, _)| shell.state.route_title(route))
-            .collect::<Vec<_>>()
-            .join(" | ")
-            .into();
+        let title = ui::snap_id!(
+            "{}",
+            views
+                .clone()
+                .map(|(route, _)| shell.state.route_title(route))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
         let (x, width) = layout.span(idx);
         let closable = can_close && !tab.pinned;
         let mut label = div()
@@ -172,8 +171,7 @@ pub(super) fn render_tab_range(
                     BoxShadow::new(px(0.0), px(0.0), active_border).spread_radius(px(TAB_RING));
                 label.shadow([ring].into_iter().collect())
             });
-        let view_count = views.len();
-        for (view, (route, mode)) in views.into_iter().enumerate() {
+        for (view, (route, mode)) in views.enumerate() {
             if view > 0 {
                 label = label.child(div().w(px(1.0)).h_full().flex_shrink(0.0).bg(divider));
             }

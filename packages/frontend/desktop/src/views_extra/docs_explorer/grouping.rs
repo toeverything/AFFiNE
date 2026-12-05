@@ -8,7 +8,7 @@ use std::{
 use affine_store::directory::DocMode;
 use blocksuite_editor::{block_flow::civil_from_days, database::parse_date_input_ms};
 use ui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
@@ -469,7 +469,7 @@ pub(super) fn render_group_header(
     controls: &Controls,
 ) -> AnyElement {
     let key = group.key.clone();
-    let hover_group: SharedString = format!("desktop.explorer.group_hdr.{key}").into();
+    let hover_group = "desktop-explorer-group-hdr";
     let selected_count = group
         .doc_ids
         .iter()
@@ -524,7 +524,7 @@ pub(super) fn render_group_header(
         });
     if !selecting {
         select_btn.style().visibility = Some(ui::Visibility::Hidden);
-        select_btn = select_btn.group_hover(hover_group.clone(), |mut style| {
+        select_btn = select_btn.group_hover(hover_group, |mut style| {
             style.visibility = Some(ui::Visibility::Visible);
             style
         });

@@ -7,8 +7,8 @@ use std::{cell::Cell, rc::Rc};
 use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
-    App, Bounds, Div, Entity, FocusHandle, InteractiveElement, ParentElement, Pixels, Point,
-    SharedString, Stateful, Styled, Window, canvas, div, px,
+    App, Bounds, Div, Entity, FocusHandle, InteractiveElement, ParentElement, Pixels, SharedString,
+    Stateful, Styled, Window, canvas, div, px,
 };
 use ui_tokens::ThemeMode;
 
@@ -33,17 +33,12 @@ pub(super) struct DisplayMenuState {
     scroll_offset: f32,
     scroll_max: Rc<Cell<f32>>,
     viewport: Rc<Cell<Bounds<Pixels>>>,
-    trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     focused: Rc<Cell<Option<FocusHandle>>>,
     stops: Vec<StopSlot>,
     focus_first_next_frame: bool,
 }
 
 impl DisplayMenuState {
-    pub(super) fn trigger_bounds_cell(&self) -> Rc<Cell<Option<Bounds<Pixels>>>> {
-        Rc::clone(&self.trigger_bounds)
-    }
-
     pub(super) fn reset_on_open(&mut self) {
         self.scroll_offset = 0.0;
         self.focused.set(None);
@@ -59,31 +54,7 @@ impl DisplayMenuState {
     }
 }
 
-pub(super) fn clamp_popup_position(
-    position: Point<Pixels>,
-    menu_w: f32,
-    min_h: f32,
-    max_cap_h: f32,
-    viewport: ui::Size<Pixels>,
-) -> (Point<Pixels>, f32) {
-    let vp_w: f32 = viewport.width.into();
-    let vp_h: f32 = viewport.height.into();
-    let margin = 16.0_f32;
-    let left = f32::from(position.x)
-        .min((vp_w - menu_w - 8.0).max(8.0))
-        .max(8.0);
-    let mut top = f32::from(position.y).max(8.0);
-    let total_avail = (vp_h - 24.0).max(120.0);
-    if vp_h - top - margin < min_h.min(total_avail) {
-        top = (vp_h - min_h.min(total_avail) - margin).max(8.0);
-    }
-    let max_h = (vp_h - top - margin).clamp(120.0_f32.min(total_avail), max_cap_h.min(total_avail));
-    (ui::point(px(left), px(top)), max_h)
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_display_menu(
-    position: Point<Pixels>,
     controls: &Controls,
     scope: ExplorerRouteScope,
     (palette, theme, writable, can_split): (DesktopPalette, ThemeMode, bool, bool),
@@ -91,22 +62,10 @@ pub(super) fn render_display_menu(
     menu_entity: &Entity<DisplayMenuState>,
     window: &mut Window,
     app: &mut App,
-) -> (Point<Pixels>, Stateful<Div>) {
+) -> Stateful<Div> {
     let viewport_size = window.viewport_size();
     let vp_w: f32 = viewport_size.width.into();
-    let vp_h: f32 = viewport_size.height.into();
     let menu_w = (vp_w - 16.0).clamp(220.0, 288.0);
-    // Align `side: bottom`, `align: end`, `sideOffset: 8` against the Display button bounds so
-    // the popover never covers the header controls row.
-    let anchor_pos = match menu_entity.read(app).trigger_bounds.get() {
-        Some(btn) if btn.size.width > px(0.0) && btn.size.height > px(0.0) => {
-            ui::point(btn.right() - px(menu_w), btn.bottom() + px(8.0))
-        }
-        _ => position,
-    };
-    let max_cap_h = (vp_h - 32.0).max(180.0);
-    let (clamped_pos, max_h) =
-        clamp_popup_position(anchor_pos, menu_w, 180.0, max_cap_h, viewport_size);
 
     let (view, prefs) = controls.read_prefs(scope, app);
     let (grouping_open, ordering_open, quick_open, scroll_offset, should_focus_first) = {
@@ -450,8 +409,10 @@ pub(super) fn render_display_menu(
     let state_close = controls.state.clone();
     let return_focus = controls.focus.clone();
 
-    let mut scroll_viewport = div()
+    let scroll_viewport = div()
         .id("desktop.explorer.display.scroll")
+        .min_h(px(0.0))
+        .flex_shrink(1.0)
         .flex()
         .flex_col()
         .w_full()
@@ -499,7 +460,6 @@ pub(super) fn render_display_menu(
                     .inset_0(),
                 ),
         );
-    scroll_viewport.style().max_size.height = Some(px(max_h).into());
 
     let mut menu = div()
         .id("desktop.explorer.menu")
@@ -558,5 +518,5 @@ pub(super) fn render_display_menu(
         });
     });
 
-    (clamped_pos, menu)
+    menu
 }

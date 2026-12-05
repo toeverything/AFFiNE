@@ -68,8 +68,26 @@ pub(super) fn doc_row(
         prefs,
         props,
         (palette, theme),
-        (controls, order),
+        (controls, order, app),
     )
+}
+
+pub(super) fn doc_icon(doc: &DesktopDocMeta) -> &'static [u8] {
+    if doc.journal_date.is_some() {
+        crate::JOURNAL_ICON_SVG
+    } else if doc.default_mode == DocMode::Edgeless {
+        EDGELESS_ICON_SVG
+    } else {
+        DOC_ICON_SVG
+    }
+}
+
+pub(super) fn doc_title(doc: &DesktopDocMeta) -> SharedString {
+    if doc.title.trim().is_empty() {
+        SharedString::new_static("Untitled")
+    } else {
+        doc.title.clone().into()
+    }
 }
 
 pub(super) fn empty(label: &'static str, palette: DesktopPalette) -> Div {
@@ -90,23 +108,19 @@ fn doc_item(
     prefs: &DisplayPreference,
     props: &ExplorerPropertySnapshot,
     (palette, theme): (DesktopPalette, ThemeMode),
-    (controls, order): (&Controls, &Rc<Vec<String>>),
+    (controls, order, app): (&Controls, &Rc<Vec<String>>, &App),
 ) -> AnyElement {
     let id = doc.id.clone();
     let identity = doc_identity(&id);
-    let group: SharedString = format!("desktop.explorer.hover.{identity}").into();
-    let icon = if doc.default_mode == DocMode::Edgeless {
-        EDGELESS_ICON_SVG
-    } else {
-        DOC_ICON_SVG
-    };
+    let group = "desktop-explorer-row";
+    let icon = doc_icon(doc);
     let base = div()
         .id(("DesktopExplorerRow", identity))
         .snapshot(
             ui::snap_id!("desktop.list.doc.{id}"),
             Some("desktop.workbench"),
         )
-        .group(group.clone())
+        .group(group)
         .min_w_0()
         .cursor_pointer();
     let mut base = base.on_click(controls.row_click(id.clone(), order.clone(), writable));
@@ -115,7 +129,7 @@ fn doc_item(
 
     let hover_only = |mut element: ui::Stateful<Div>| {
         element.style().visibility = Some(ui::Visibility::Hidden);
-        element.group_hover(group.clone(), |mut style| {
+        element.group_hover(group, |mut style| {
             style.visibility = Some(ui::Visibility::Visible);
             style
         })
@@ -130,13 +144,10 @@ fn doc_item(
         palette,
         controls,
         &hover_only,
+        app,
     );
 
-    let title = if doc.title.is_empty() {
-        "Untitled".to_string()
-    } else {
-        doc.title.clone()
-    };
+    let title = doc_title(doc);
     let show_list_body = !grid && prefs.show_doc_preview && !doc.summary.is_empty();
     let title_block = if show_list_body {
         div()
@@ -302,6 +313,7 @@ fn build_quick_actions(
     palette: DesktopPalette,
     controls: &Controls,
     hover_only: &impl Fn(ui::Stateful<Div>) -> ui::Stateful<Div>,
+    app: &App,
 ) -> Vec<AnyElement> {
     let mut actions = Vec::new();
 
@@ -472,16 +484,14 @@ fn build_quick_actions(
         .rounded(px(4.0))
         .cursor_pointer()
         .hover(move |style| style.bg(palette.hover_overlay))
-        .on_click(controls.open_popup({
-            let id = id.to_owned();
-            move || super::Menu::Row(id.clone())
-        }))
         .child(
             svg()
                 .data(icons::MORE_VERTICAL.svg.as_bytes())
                 .size(px(18.0))
                 .text_color(palette.text_secondary),
         );
+    let id = id.to_owned();
+    let more = controls.popup_button(more, super::Menu::Row(id), app);
     actions.push(hover_only(more).into_any_element());
     actions
 }

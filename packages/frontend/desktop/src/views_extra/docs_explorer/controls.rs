@@ -5,14 +5,18 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use affine_store::directory::DocMode;
 use ui::{
     App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement, IntoElement as _, ParentElement,
-    Pixels, Point, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
-    px, svg,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::ThemeMode;
 
 use super::{
-    ExplorerOrderCache, TrashPrompt, button, display_menu::DisplayMenuState, empty,
-    new_tab::open_in_new_tab, text_field::TextField, update_tag,
+    ExplorerOrderCache, TrashPrompt, button,
+    display_menu::DisplayMenuState,
+    empty,
+    new_tab::open_in_new_tab,
+    popup_anchor::{MenuAnchor, TriggerBounds},
+    text_field::TextField,
+    update_tag,
 };
 use crate::{
     COLLECTION_ICON_SVG, DesktopPalette,
@@ -32,6 +36,7 @@ pub(super) enum Destination {
     Tags,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) enum Menu {
     Row(String),
     Order,
@@ -45,7 +50,7 @@ pub(super) enum Menu {
 
 pub(super) struct Popup {
     pub(super) menu: Menu,
-    pub(super) position: Point<Pixels>,
+    pub(super) anchor: MenuAnchor,
 }
 
 #[derive(Default)]
@@ -57,10 +62,19 @@ pub(super) struct ExplorerState {
     pub(super) anchor: Option<String>,
     pub(super) collapsed_groups: BTreeSet<String>,
     pub(super) popup: Option<Popup>,
+    pub(super) active_trigger_bounds: TriggerBounds,
     pub(super) order_cache: RefCell<Option<ExplorerOrderCache>>,
 }
 
 impl ExplorerState {
+    pub(super) fn open_popup(&mut self, menu: Menu, event: &ClickEvent, track: bool) {
+        self.active_trigger_bounds.set(None);
+        self.popup = Some(Popup {
+            menu,
+            anchor: MenuAnchor::new(event, track.then(|| self.active_trigger_bounds.clone())),
+        });
+    }
+
     pub(super) fn leave_selection(&mut self) {
         self.selecting = false;
         self.selected.clear();
@@ -112,6 +126,7 @@ pub(super) struct Controls {
     pub(super) shell: Entity<DesktopShellView>,
     pub(super) location: super::PaneLocation,
     pub(super) state: Entity<ExplorerState>,
+    pub(super) active_trigger_bounds: TriggerBounds,
     pub(super) prefs: Entity<ExplorerPrefsStore>,
     pub(super) display_menu: Entity<DisplayMenuState>,
     pub(super) overview: Entity<Destination>,
@@ -321,39 +336,61 @@ impl Controls {
         }
     }
 
-    pub(super) fn open_popup(
+    pub(super) fn track_popup_button(
         &self,
-        menu: impl Fn() -> Menu + 'static,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        self.change(move |state, event| {
-            state.popup = Some(Popup {
-                menu: menu(),
-                position: event.position(),
-            });
-        })
+        button: ui::Stateful<Div>,
+        menu: &Menu,
+        app: &App,
+    ) -> ui::Stateful<Div> {
+        if self
+            .state
+            .read(app)
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.anchor.tracks_trigger() && &popup.menu == menu)
+        {
+            let bounds = self.active_trigger_bounds.clone();
+            button.relative().child(
+                ui::canvas(
+                    move |rect, window, _| {
+                        let visible = !rect.intersect(&window.content_mask().bounds).is_empty();
+                        bounds.set(visible.then_some(rect));
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+        } else {
+            button
+        }
     }
 
-    pub(super) fn open_display_menu(
+    pub(super) fn popup_button(
         &self,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        button: ui::Stateful<Div>,
+        menu: Menu,
+        app: &App,
+    ) -> ui::Stateful<Div> {
+        let focus = if menu == Menu::AddPinnedCollection {
+            self.pinned_menu_focus.clone()
+        } else {
+            self.focus.clone()
+        };
         let state = self.state.clone();
-        let display_menu = self.display_menu.clone();
-        let focus = self.focus.clone();
-        move |event, window, app| {
-            app.stop_propagation();
-            window.focus(&focus, app);
-            display_menu.update(app, |m, cx| {
-                m.reset_on_open();
-                cx.notify();
-            });
-            state.update(app, |state, cx| {
-                state.popup = Some(Popup {
-                    menu: Menu::Display,
-                    position: event.position(),
+        let display = (menu == Menu::Display).then(|| self.display_menu.clone());
+        self.track_popup_button(button, &menu, app)
+            .on_click(move |event, window, app| {
+                app.stop_propagation();
+                window.focus(&focus, app);
+                if let Some(display) = &display {
+                    display.update(app, |display, _| display.reset_on_open());
+                }
+                state.update(app, |state, cx| {
+                    state.open_popup(menu.clone(), event, true);
+                    cx.notify();
                 });
-                cx.notify();
-            });
-        }
+            })
     }
 
     pub(super) fn navigate(
@@ -390,6 +427,23 @@ impl Controls {
         move |_, _, app| {
             app.stop_propagation();
             this.run(&ids, &action, app);
+        }
+    }
+
+    pub(super) fn view_info(
+        &self,
+        id: String,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let (state, shell) = (self.state.clone(), self.shell.clone());
+        move |_, window, app| {
+            app.stop_propagation();
+            state.update(app, |state, cx| {
+                state.popup = None;
+                cx.notify();
+            });
+            shell.update(app, |shell, cx| {
+                shell.show_sidebar_doc_dialog(&id, false, window, cx)
+            });
         }
     }
 
@@ -509,9 +563,11 @@ impl Controls {
         id: String,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let this = self.clone();
-        let menu = self.open_popup({
+        let menu = self.change({
             let id = id.clone();
-            move || Menu::Row(id.clone())
+            move |state, event| {
+                state.open_popup(Menu::Row(id.clone()), event, false);
+            }
         });
         move |event, window, app| match event {
             ClickEvent::Mouse(click) if click.down.button == ui::MouseButton::Middle => {
@@ -521,31 +577,6 @@ impl Controls {
             // The browser back and forward buttons keep their navigation meaning.
             ClickEvent::Mouse(click) if click.down.button != ui::MouseButton::Right => {}
             _ => menu(event, window, app),
-        }
-    }
-
-    pub(super) fn new_doc(
-        &self,
-        mode: Option<DocMode>,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        let this = self.clone();
-        move |_, _, app| {
-            app.stop_propagation();
-            this.state.update(app, |state, cx| {
-                state.popup = None;
-                cx.notify();
-            });
-            this.shell.update(app, |shell, cx| {
-                let Some(index) = this.location.pane_index(shell) else {
-                    return;
-                };
-                shell.sync_editors(cx);
-                shell.state.split.focus_pane(index);
-                let mode = mode
-                    .unwrap_or_else(|| crate::settings_modal::new_doc_default_mode(&shell.state));
-                shell.state.create_new_doc(mode);
-                cx.notify();
-            });
         }
     }
 }
@@ -694,6 +725,7 @@ pub(super) fn render_selection_bar(
     order_ids: Vec<String>,
     controls: &Controls,
     palette: DesktopPalette,
+    app: &App,
 ) -> Div {
     let all_selected = all_count > 0 && all_count == selected.len();
     let shown: BTreeSet<String> = if all_selected {
@@ -727,7 +759,7 @@ pub(super) fn render_selection_bar(
         )
         .child(
             menu_button_elem(selected.is_empty(), palette).when(!selected.is_empty(), |btn| {
-                btn.on_click(controls.open_popup(|| Menu::Tag))
+                controls.popup_button(btn, Menu::Tag, app)
             }),
         )
         .child(
@@ -746,4 +778,5 @@ pub(super) fn render_selection_bar(
 
 fn menu_button_elem(empty: bool, palette: DesktopPalette) -> ui::Stateful<Div> {
     super::menu_button("desktop.explorer.add_tag", "Add tag", palette, !empty)
+        .snapshot("desktop.explorer.add_tag", Some("desktop.workbench"))
 }

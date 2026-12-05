@@ -516,16 +516,8 @@ fn doc_row(
     checked: Option<bool>,
     palette: DesktopPalette,
 ) -> ui::Stateful<ui::Div> {
-    let icon = if doc.default_mode == affine_store::directory::DocMode::Edgeless {
-        crate::EDGELESS_ICON_SVG
-    } else {
-        crate::DOC_ICON_SVG
-    };
-    let title = if doc.title.is_empty() {
-        "Untitled".to_owned()
-    } else {
-        doc.title.clone()
-    };
+    let icon = super::rows::doc_icon(doc);
+    let title = super::rows::doc_title(doc);
     div()
         .id(ElementId::NamedInteger(
             "desktop.collection_editor.row".into(),

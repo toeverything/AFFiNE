@@ -9,6 +9,7 @@ mod header;
 mod menu;
 mod new_tab;
 mod pinned_collections;
+mod popup_anchor;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -31,10 +32,11 @@ use controls::{
 };
 use display_menu::{DisplayMenuState, render_display_menu};
 use grouping::ExplorerGroup;
-use header::{collection_actions, new_doc_button, tag_breadcrumb};
+use header::{collection_actions, collection_header, new_doc_button, tag_breadcrumb};
 use menu::render_menu;
 pub(super) use new_tab::open_in_new_tab;
 use pinned_collections::{render_add_pinned_menu, render_pinned_collections};
+use popup_anchor::{MenuAnchor, MenuPlacement};
 use rows::{doc_row, empty};
 
 use super::{
@@ -88,6 +90,8 @@ impl RenderOnce for DocsExplorer {
         let state = window.use_keyed_state(location.key("desktop.explorer.state"), app, |_, _| {
             ExplorerState::default()
         });
+        let active_trigger_bounds = state.read(app).active_trigger_bounds.clone();
+        active_trigger_bounds.set(None);
         let prefs_entity = self.shell.read(app).explorer_prefs.clone();
         let display_menu = window.use_keyed_state(
             location.key("desktop.explorer.display_menu"),
@@ -116,6 +120,7 @@ impl RenderOnce for DocsExplorer {
             shell: self.shell.clone(),
             location,
             state,
+            active_trigger_bounds,
             prefs: prefs_entity,
             display_menu,
             overview,
@@ -219,13 +224,12 @@ impl RenderOnce for DocsExplorer {
             );
         }
 
-        let (selecting, filter, collapsed_groups, has_popup, selected_set) = {
+        let (selecting, filter, collapsed_groups, selected_set) = {
             let st = controls.state.read(app);
             (
                 st.selecting,
                 st.filter,
                 st.collapsed_groups.clone(),
-                st.popup.is_some(),
                 st.selected.clone(),
             )
         };
@@ -350,43 +354,42 @@ impl RenderOnce for DocsExplorer {
                         }),
                 )
                 .child(
-                    compact(menu_button("desktop.explorer.sort", "Sort", palette, true))
-                        .on_click(controls.open_popup(|| Menu::Order)),
+                    controls.popup_button(
+                        compact(menu_button("desktop.explorer.sort", "Sort", palette, true))
+                            .snapshot("desktop.explorer.sort", Some("desktop.workbench")),
+                        Menu::Order,
+                        app,
+                    ),
                 )
-                .child({
-                    let trigger_bounds = controls.display_menu.read(app).trigger_bounds_cell();
-                    compact(menu_button(
-                        "desktop.explorer.display",
-                        "Display",
-                        palette,
-                        true,
-                    ))
-                    .snapshot("desktop.explorer.display", Some("desktop.workbench"))
-                    .relative()
-                    .child(
-                        ui::canvas(
-                            move |bounds, _, _| {
-                                trigger_bounds.set(Some(bounds));
-                            },
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .on_click(controls.open_display_menu())
-                })
                 .child(
-                    compact(menu_button(
-                        "desktop.explorer.filter",
-                        match filter {
-                            None => "All types",
-                            Some(DocMode::Page) => "Page",
-                            Some(DocMode::Edgeless) => "Edgeless",
-                        },
-                        palette,
-                        true,
-                    ))
-                    .on_click(controls.open_popup(|| Menu::Filter)),
+                    controls.popup_button(
+                        compact(menu_button(
+                            "desktop.explorer.display",
+                            "Display",
+                            palette,
+                            true,
+                        ))
+                        .snapshot("desktop.explorer.display", Some("desktop.workbench")),
+                        Menu::Display,
+                        app,
+                    ),
+                )
+                .child(
+                    controls.popup_button(
+                        compact(menu_button(
+                            "desktop.explorer.filter",
+                            match filter {
+                                None => "All types",
+                                Some(DocMode::Page) => "Page",
+                                Some(DocMode::Edgeless) => "Edgeless",
+                            },
+                            palette,
+                            true,
+                        ))
+                        .snapshot("desktop.explorer.filter", Some("desktop.workbench")),
+                        Menu::Filter,
+                        app,
+                    ),
                 )
                 .child(
                     compact(button(
@@ -415,36 +418,21 @@ impl RenderOnce for DocsExplorer {
                             } else {
                                 8.0
                             }))
-                            .child(new_doc_button(&controls, palette, writable)),
+                            .child(new_doc_button(&controls, palette, writable, app)),
                     )
                 });
         }
 
-        let can_split = window.viewport_size().width >= px(640.0);
-        let mut tag_menu = None;
-        let mut popup_menu = None;
-        let mut position = ui::point(px(0.0), px(0.0));
-        if has_popup {
-            let popup_kind = {
-                let st = controls.state.read(app);
-                st.popup.as_ref().map(|p| {
-                    position = p.position;
-                    match &p.menu {
-                        Menu::Display => 1_u8,
-                        Menu::AddPinnedCollection => 2_u8,
-                        Menu::TagSwitch(..) => 3_u8,
-                        _ => 0_u8,
-                    }
-                })
-            };
-            match popup_kind {
-                Some(1) => {
+        let can_split = viewport_size.width >= px(640.0);
+        let popup_menu = if let Some(popup) = controls.state.read(app).popup.as_ref() {
+            let anchor = popup.anchor.clone();
+            Some(match &popup.menu {
+                Menu::Display => {
                     let custom_defs = cached
                         .as_ref()
                         .map(|c| c.props.custom_defs.clone())
                         .unwrap_or_default();
-                    let (pos, menu) = render_display_menu(
-                        position,
+                    let menu = render_display_menu(
                         &controls,
                         scope,
                         (palette, theme, writable, can_split),
@@ -453,74 +441,64 @@ impl RenderOnce for DocsExplorer {
                         window,
                         app,
                     );
-                    position = pos;
-                    popup_menu = Some(menu);
+                    anchor
+                        .place(menu, MenuPlacement::ScrollableEnd, &controls.state)
+                        .into_any_element()
                 }
-                Some(2) => {
-                    let (pos, menu) = render_add_pinned_menu(
-                        position,
+                Menu::AddPinnedCollection => {
+                    let menu = render_add_pinned_menu(
+                        MenuAnchor::available_height(viewport_size),
                         &controls,
                         (palette, theme, writable),
-                        window.viewport_size(),
                         app,
                     );
-                    position = pos;
-                    popup_menu = Some(menu);
+                    anchor
+                        .place(menu, MenuPlacement::Start, &controls.state)
+                        .into_any_element()
                 }
-                Some(3) | Some(0) => {
-                    let tags_and_fav = {
-                        let shell = self.shell.read(app);
-                        let store = &shell.state.store;
-                        let st = controls.state.read(app);
-                        st.popup.as_ref().map(|popup| {
-                            let tags = if matches!(popup.menu, Menu::Tag | Menu::TagSwitch(..)) {
-                                store
-                                    .all_tags_with_counts()
-                                    .into_iter()
-                                    .map(|(tag, _, _)| {
-                                        let label = store.tag_label(&tag);
-                                        let color = resolve_tag_color(&tag, store, theme);
-                                        (tag, label, color)
-                                    })
-                                    .collect()
-                            } else {
-                                Vec::new()
-                            };
-                            let favorite = match &popup.menu {
-                                Menu::Row(id) => {
-                                    store.get_doc(id).is_some_and(|doc| doc.meta.is_favorite)
-                                }
-                                _ => false,
-                            };
-                            (tags, favorite)
-                        })
+                menu => {
+                    let store = &self.shell.read(app).state.store;
+                    let tags = if matches!(menu, Menu::Tag | Menu::TagSwitch(..)) {
+                        store
+                            .all_tags_with_counts()
+                            .into_iter()
+                            .map(|(tag, _, _)| {
+                                let label = store.tag_label(&tag);
+                                let color = resolve_tag_color(&tag, store, theme);
+                                (tag, label, color)
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
                     };
-                    if let Some((tags, favorite)) = tags_and_fav {
-                        let popup_opt = controls.state.read(app).popup.as_ref().map(|popup| {
-                            render_menu(
-                                popup,
-                                &controls,
-                                scope,
-                                palette,
-                                (writable, can_split, favorite),
-                                tags,
-                                selected.clone(),
-                                theme,
-                                app,
-                            )
-                        });
-                        if let Some(menu) = popup_opt {
-                            if popup_kind == Some(3) {
-                                tag_menu = Some(menu);
-                            } else {
-                                popup_menu = Some(menu);
-                            }
-                        }
-                    }
+                    let favorite = match menu {
+                        Menu::Row(id) => store.get_doc(id).is_some_and(|doc| doc.meta.is_favorite),
+                        _ => false,
+                    };
+                    let placement = if matches!(menu, Menu::NewDoc | Menu::Row(_)) {
+                        MenuPlacement::End
+                    } else {
+                        MenuPlacement::Start
+                    };
+                    let menu = render_menu(
+                        popup,
+                        &controls,
+                        (scope, &prefs),
+                        palette,
+                        (writable, can_split, favorite),
+                        tags,
+                        selected.clone(),
+                        (theme, MenuAnchor::available_height(viewport_size)),
+                        app,
+                    );
+                    anchor
+                        .place(menu, placement, &controls.state)
+                        .into_any_element()
                 }
-                _ => {}
-            }
-        }
+            })
+        } else {
+            None
+        };
 
         root = root.child(header);
         if on_route == DesktopRoute::AllDocs && !overview && !compact_height {
@@ -529,33 +507,15 @@ impl RenderOnce for DocsExplorer {
 
         if let DesktopRoute::Tag(tag) = &on_route {
             let store = &self.shell.read(app).state.store;
-            root = root.child(tag_breadcrumb(
-                tag,
+            root = root.child(tag_breadcrumb(tag, &controls, (palette, theme), store, app));
+        } else if matches!(on_route, DesktopRoute::Collection(_)) {
+            root = root.child(collection_header(
+                self.heading,
                 &controls,
-                (palette, theme),
-                store,
-                tag_menu,
+                palette,
+                writable,
+                app,
             ));
-        } else if !overview && !matches!(on_route, DesktopRoute::AllDocs) {
-            let heading = div()
-                .snapshot("desktop.explorer.heading", Some("desktop.workbench"))
-                .snapshot_text(self.heading.clone())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(20.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(self.heading);
-            root = root.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(heading)
-                    .children(collection_actions(
-                        &on_route, &controls, palette, writable, false,
-                    )),
-            );
         }
 
         if selecting
@@ -568,6 +528,7 @@ impl RenderOnce for DocsExplorer {
                 (*cached.order_ids).clone(),
                 &controls,
                 palette,
+                app,
             ));
         }
 
@@ -633,9 +594,7 @@ impl RenderOnce for DocsExplorer {
             root.child(vertical_scroll(scroll_key, content))
         };
 
-        if let Some(menu) = popup_menu {
-            root = root.child(ui::deferred(ui::anchored().position(position).child(menu)));
-        }
+        root = root.children(popup_menu);
 
         let on_trashed = {
             let state = controls.state.clone();

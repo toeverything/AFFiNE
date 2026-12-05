@@ -1,15 +1,12 @@
 //! `All Docs` top `PinnedCollections` capsule bar (`All`, pinned collection pills, `+`, `Edit`).
 
 use ui::{
-    App, ClickEvent, Div, ElementId, InteractiveElement, ParentElement, Pixels, Point,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _,
-    px, svg,
+    App, ClickEvent, Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
-use super::{
-    Controls, Menu, Popup, display_menu::clamp_popup_position, max_width, vertical_scroll,
-};
+use super::{Controls, Menu, max_width, vertical_scroll};
 use crate::{CLOSE_ICON_SVG, COLLECTION_ICON_SVG, DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG};
 
 pub(super) fn render_pinned_collections(
@@ -170,41 +167,25 @@ pub(super) fn render_pinned_collections(
     }
 
     // `+` Add pinned collection button
-    row = row.child(
-        div()
-            .id("desktop.explorer.pinned.add")
-            .snapshot("desktop.explorer.pinned.add", Some("desktop.workbench"))
-            .track_focus(&controls.pinned_add_focus)
-            .size(px(24.0))
-            .rounded(px(4.0))
-            .flex()
-            .flex_shrink(0.0)
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover_overlay))
-            .on_click({
-                let state = controls.state.clone();
-                let focus = controls.pinned_menu_focus.clone();
-                move |event, window, app| {
-                    app.stop_propagation();
-                    window.focus(&focus, app);
-                    state.update(app, |state, cx| {
-                        state.popup = Some(Popup {
-                            menu: Menu::AddPinnedCollection,
-                            position: event.position(),
-                        });
-                        cx.notify();
-                    });
-                }
-            })
-            .child(
-                svg()
-                    .data(PLUS_ICON_SVG)
-                    .size(px(16.0))
-                    .text_color(palette.text_secondary),
-            ),
-    );
+    let add = div()
+        .id("desktop.explorer.pinned.add")
+        .snapshot("desktop.explorer.pinned.add", Some("desktop.workbench"))
+        .track_focus(&controls.pinned_add_focus)
+        .size(px(24.0))
+        .rounded(px(4.0))
+        .flex()
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.hover_overlay))
+        .child(
+            svg()
+                .data(PLUS_ICON_SVG)
+                .size(px(16.0))
+                .text_color(palette.text_secondary),
+        );
+    row = row.child(controls.popup_button(add, Menu::AddPinnedCollection, app));
 
     row = row.child(div().flex_1());
 
@@ -243,13 +224,11 @@ pub(super) fn render_pinned_collections(
 }
 
 pub(super) fn render_add_pinned_menu(
-    position: Point<Pixels>,
+    max_height: Pixels,
     controls: &Controls,
     (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
-    viewport: ui::Size<Pixels>,
     app: &mut App,
-) -> (Point<Pixels>, Stateful<Div>) {
-    let (clamped_pos, max_h) = clamp_popup_position(position, 224.0, 140.0, 320.0, viewport);
+) -> Stateful<Div> {
     let (collections, pinned) = controls.update_ws_prefs(app, |prefs, ws, store| {
         let prefs = prefs.workspace_prefs(ws);
         let collections: Vec<(String, String)> = store
@@ -376,7 +355,7 @@ pub(super) fn render_add_pinned_menu(
         .w_full()
         .overflow_hidden()
         .child(vertical_scroll("desktop.explorer.pinned.add_scroll", list));
-    scroll.style().max_size.height = Some(px(max_h).into());
+    scroll.style().max_size.height = Some((max_height - px(2.0)).clamp(px(0.0), px(320.0)).into());
 
     let state = controls.state.clone();
     let state_escape = state.clone();
@@ -414,7 +393,7 @@ pub(super) fn render_add_pinned_menu(
         });
     });
 
-    (clamped_pos, menu)
+    menu
 }
 
 #[cfg(test)]
