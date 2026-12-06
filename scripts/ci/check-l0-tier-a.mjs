@@ -815,6 +815,18 @@ const DOMAIN_CLASSIFICATION = {
     ]),
     ignored: new Set(['target', 'artifacts', 'node_modules']),
   },
+  'packages/frontend/hosts': {
+    legacyWeb: new Set([]),
+    newRust: new Set([
+      'android',
+      'desktop',
+      'ios',
+      'mobile-cloud',
+      'web',
+      'web-desktop',
+    ]),
+    ignored: new Set(['target', 'artifacts', 'node_modules']),
+  },
   'packages/common': {
     legacyWeb: new Set([
       'auth',

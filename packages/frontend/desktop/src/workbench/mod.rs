@@ -16,8 +16,7 @@ mod peek_lifecycle_tests;
 
 pub(crate) use local_workspace::StoredBlobs;
 pub use local_workspace::{LocalDocStore, LocalWorkspaces, StoredDocs, StoredWorkspaces};
-#[cfg(target_arch = "wasm32")]
-pub(crate) use registry::LOCAL_REGISTRY_WORKSPACE_ID;
+pub use registry::LOCAL_REGISTRY_WORKSPACE_ID;
 
 use blocksuite_editor::inline_input::Utf16ImeBuffer;
 pub(crate) use interaction::backdrop;
@@ -187,6 +186,27 @@ impl DesktopShellView {
     /// Flattened sidebar tree rows and the window the last frame mounted.
     pub fn sidebar_rows(&self) -> &SidebarRowIndex {
         &self.sidebar_rows
+    }
+
+    /// Select `block_ids` of `doc_id` in `workspace_id`, or with `edgeless` also its
+    /// `element_ids`, once the editor of the document shows.
+    pub fn reveal_link_targets(
+        &mut self,
+        workspace_id: String,
+        doc_id: String,
+        block_ids: Vec<String>,
+        element_ids: Vec<String>,
+        edgeless: bool,
+    ) {
+        let reveal = if edgeless {
+            BlockReveal::Edgeless {
+                block_ids,
+                element_ids,
+            }
+        } else {
+            BlockReveal::Page(block_ids)
+        };
+        self.queue_block_reveal(workspace_id, doc_id, reveal);
     }
 
     /// Synchronize live CRDT edits across all mounted `Entity<PlaygroundView>` panes.

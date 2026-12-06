@@ -64,8 +64,8 @@ pub use wasm_entry::{
     web_desktop_workspace_ids,
 };
 pub use workbench::{
-    DesktopAppState, DesktopModal, DesktopShellView, DocInspectorTab, LocalDocStore,
-    LocalWorkspaces, StoredDocs, StoredWorkspaces,
+    DesktopAppState, DesktopModal, DesktopShellView, DocInspectorTab, LOCAL_REGISTRY_WORKSPACE_ID,
+    LocalDocStore, LocalWorkspaces, StoredDocs, StoredWorkspaces,
 };
 
 pub(crate) const SIDEBAR_TOGGLE_SVG: &[u8] = ui_tokens::icons::SIDEBAR.svg.as_bytes();

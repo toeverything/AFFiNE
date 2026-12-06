@@ -36,8 +36,9 @@ const APPLE_PATHS = new Set([
   'scripts/ci/classify-web-host-only.test.mjs',
 ]);
 
+// An Apple directory, or an Apple source file such as `platform/macos.rs`.
 const APPLE_SEGMENT_OR_MANIFEST_RE =
-  /(?:^|\/)(?:macos|ios|apple)\/|\.(?:swift|metal|m|mm)$|(?:^|\/)(?:Cargo\.toml|Cargo\.lock|build\.rs|rust-toolchain\.toml)$/;
+  /(?:^|\/)(?:macos|ios|apple)(?:\/|\.[^/]+$)|\.(?:swift|metal|m|mm)$|(?:^|\/)(?:Cargo\.toml|Cargo\.lock|build\.rs|rust-toolchain\.toml)$/;
 
 // Source text that compiles only for Apple targets.
 export const APPLE_TARGET_CFG_RE =
@@ -76,11 +77,16 @@ const DESKTOP_LEAF_DIRS = [
   'packages/frontend/desktop/tests/',
 ];
 
+// The native desktop host is a leaf crate: no other workspace crate depends on it.
+// Its manifest can change the shared dependency graph, so it is not a leaf path.
+const DESKTOP_HOST_DIR = 'packages/frontend/hosts/desktop/';
+
 function noFastLane(reason) {
   return {
     webHostOnly: false,
     desktopLeafOnly: false,
     desktopRsOnly: false,
+    desktopHostOnly: false,
     backendOnly: false,
     webWrapperOnly: false,
     appleSpecific: true,
@@ -217,9 +223,13 @@ export function classifyWebHostOnly(options = {}) {
   const webHostOnly = checkedPaths.every(filePath =>
     WEB_HOST_ONLY_ALLOWLIST.has(filePath)
   );
+  const isDesktopHostPath = filePath =>
+    filePath.startsWith(DESKTOP_HOST_DIR) &&
+    !/(?:^|\/)(?:Cargo\.toml|build\.rs)$/.test(filePath);
   const isDesktopRustPath = filePath =>
     filePath.endsWith('.rs') &&
-    DESKTOP_LEAF_DIRS.some(dir => filePath.startsWith(dir));
+    (isDesktopHostPath(filePath) ||
+      DESKTOP_LEAF_DIRS.some(dir => filePath.startsWith(dir)));
   const desktopRsOnly = checkedPaths.every(isDesktopRustPath);
   const appleSpecific =
     contentTouchesApple === true ||
@@ -235,9 +245,12 @@ export function classifyWebHostOnly(options = {}) {
       !webHostOnly &&
       checkedPaths.every(
         filePath =>
-          WEB_HOST_ONLY_ALLOWLIST.has(filePath) || isDesktopRustPath(filePath)
+          WEB_HOST_ONLY_ALLOWLIST.has(filePath) ||
+          isDesktopRustPath(filePath) ||
+          isDesktopHostPath(filePath)
       ),
     desktopRsOnly,
+    desktopHostOnly: checkedPaths.every(isDesktopHostPath),
     backendOnly: checkedPaths.every(filePath =>
       filePath.startsWith('packages/backend/')
     ),
@@ -445,6 +458,7 @@ function main() {
       `web_host_only=${result.webHostOnly}\n` +
         `desktop_leaf_only=${result.desktopLeafOnly}\n` +
         `desktop_rs_only=${result.desktopRsOnly}\n` +
+        `desktop_host_only=${result.desktopHostOnly}\n` +
         `backend_only=${result.backendOnly}\n` +
         `web_wrapper_only=${result.webWrapperOnly}\n` +
         `apple_specific=${result.appleSpecific}\n`
@@ -456,6 +470,7 @@ function main() {
   console.log(summary);
   console.log(`desktop_leaf_only=${result.desktopLeafOnly}`);
   console.log(`desktop_rs_only=${result.desktopRsOnly}`);
+  console.log(`desktop_host_only=${result.desktopHostOnly}`);
   console.log(`apple_specific=${result.appleSpecific}`);
 }
 

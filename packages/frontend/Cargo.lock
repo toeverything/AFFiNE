@@ -111,6 +111,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "affine-desktop-host"
+version = "0.1.0"
+dependencies = [
+ "affine-client",
+ "affine-desktop",
+ "affine-store",
+ "anyhow",
+ "base64 0.22.1",
+ "blocksuite-playground-doc",
+ "futures",
+ "jiff",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "ui",
+ "ui-tokens",
+ "url",
+]
+
+[[package]]
 name = "affine-ios-host"
 version = "0.1.0"
 dependencies = [

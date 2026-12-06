@@ -2684,6 +2684,20 @@ impl Window {
         AsyncWindowContext::new_context(cx.to_async(), self.handle)
     }
 
+    /// Ask `should_close` before the platform closes this window, for example from its close
+    /// button. The window stays open when it returns `false`.
+    pub fn on_window_should_close(
+        &self,
+        cx: &App,
+        should_close: impl Fn(&mut Window, &mut App) -> bool + 'static,
+    ) {
+        let mut cx = self.to_async(cx);
+        self.platform_window.on_should_close(Box::new(move || {
+            cx.update(|window, cx| should_close(window, cx))
+                .unwrap_or(true)
+        }));
+    }
+
     /// Schedule the given closure to be run directly after the current frame is rendered.
     pub fn on_next_frame(&self, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
         RefCell::borrow_mut(&self.next_frame_callbacks).push(Box::new(callback));

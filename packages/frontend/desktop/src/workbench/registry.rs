@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Reserved `LocalDocStore` workspace slot persisting the ordered active workspace registry.
-pub(crate) const LOCAL_REGISTRY_WORKSPACE_ID: &str = "__affine_desktop_registry__";
+pub const LOCAL_REGISTRY_WORKSPACE_ID: &str = "__affine_desktop_registry__";
 pub(super) const LOCAL_REGISTRY_DOC_ID: &str = "workspaces";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

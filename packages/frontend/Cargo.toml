@@ -16,6 +16,7 @@ members = [
     "../../blocksuite/crates/preview",
     "hosts/android",
     "hosts/ios",
+    "hosts/desktop",
     "hosts/mobile-cloud",
     "hosts/web-desktop",
 ]
@@ -245,6 +246,8 @@ opt-level = 0
 [profile.dev.package.affine-compat-v027]
 opt-level = 0
 [profile.dev.package.affine-desktop]
+opt-level = 0
+[profile.dev.package.affine-desktop-host]
 opt-level = 0
 [profile.dev.package.affine-ios-host]
 opt-level = 0

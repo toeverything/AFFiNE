@@ -88,6 +88,7 @@ await test('Native Playground CI applies desktop gates under the correct conditi
   assert.deepEqual(desktopCheck.slice(4, -1), [
     'cargo check --locked -p affine-desktop --lib',
     allTargetsCheck,
+    'cargo check --locked -p affine-desktop-host --all-targets',
   ]);
   const desktopTest = step(
     'headless-linux-and-perf',
@@ -98,6 +99,11 @@ await test('Native Playground CI applies desktop gates under the correct conditi
     "if: needs.changes.outputs.desktop-leaf-only == 'true'"
   );
   assert.deepEqual(desktopTest.slice(4, -1), [
+    'cargo test --locked -p affine-desktop-host',
+    'if [ "${{ needs.changes.outputs.desktop-host-only }}" = "true" ]; then',
+    'echo "Desktop tests (native host)\t$(( $(date +%s) - t0 ))" >> /tmp/np-headless-timings.tsv',
+    'exit 0',
+    'fi',
     'cargo test --locked -p affine-desktop',
     'cargo test --locked -p affine-desktop --features harness --bin desktop-harness',
     'cargo run --locked -p affine-desktop --features harness --bin desktop-harness -- audit',
@@ -371,7 +377,7 @@ await test('classifyWebHostOnly handles allowlist, rename, and guards', () => {
   }
 });
 
-await test('Desktop lanes distinguish Rust changes from mixed web host changes', () => {
+await test('Desktop lanes classify Desktop, native host, and mixed web host changes', () => {
   const desktop = 'packages/frontend/desktop';
   const source = `M\t${desktop}/src/window/mod.rs`;
   const webHost = 'M\tpackages/frontend/hosts/web/src/idb-storage.js';
@@ -424,6 +430,46 @@ await test('Desktop lanes distinguish Rust changes from mixed web host changes',
     );
     assert.deepEqual(
       [webHostOnly, desktopLeafOnly, desktopRsOnly],
+      expected,
+      label
+    );
+  }
+
+  const host = 'packages/frontend/hosts/desktop';
+  const hostCases = [
+    ['host source', [`M\t${host}/src/lib.rs`], [true, true, true]],
+    ['host rules', [`A\t${host}/AGENTS.md`], [true, false, true]],
+    [
+      'host and Desktop',
+      [`M\t${host}/src/main.rs`, source],
+      [true, true, false],
+    ],
+    ['host manifest', [`M\t${host}/Cargo.toml`], [false, false, false]],
+    ['host build script', [`A\t${host}/build.rs`], [false, false, false]],
+    [
+      'web-desktop host',
+      ['M\tpackages/frontend/hosts/web-desktop/src/lib.rs'],
+      [false, false, false],
+    ],
+  ];
+  const appleHost = classifyWebHostOnly({
+    nameStatusLines: [`M\t${host}/src/platform/macos.rs`],
+    baseSha: SAMPLE_BASE,
+  });
+  assert.equal(appleHost.appleSpecific, true, 'host macOS source');
+  assert.equal(
+    classifyWebHostOnly({
+      nameStatusLines: [`M\t${host}/src/platform/stub.rs`],
+      baseSha: SAMPLE_BASE,
+    }).appleSpecific,
+    false,
+    'host stub source'
+  );
+  for (const [label, nameStatusLines, expected] of hostCases) {
+    const { desktopLeafOnly, desktopRsOnly, desktopHostOnly } =
+      classifyWebHostOnly({ nameStatusLines, baseSha: SAMPLE_BASE });
+    assert.deepEqual(
+      [desktopLeafOnly, desktopRsOnly, desktopHostOnly],
       expected,
       label
     );
@@ -542,7 +588,7 @@ await test('classifyGitDiff handles Git commits, lane guards, and CLI outputs', 
     assert.equal(
       readFileSync(outputFile, 'utf8'),
       'web_host_only=true\ndesktop_leaf_only=false\ndesktop_rs_only=false\n' +
-        'backend_only=false\nweb_wrapper_only=true\napple_specific=false\n'
+        'desktop_host_only=false\nbackend_only=false\nweb_wrapper_only=true\napple_specific=false\n'
     );
     assert.match(cliOut, /^apple_specific=false$/m);
 

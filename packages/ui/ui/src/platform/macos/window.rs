@@ -2358,7 +2358,17 @@ impl PlatformWindow for MacWindow {
       .detach();
     }
 
-    fn start_window_move(&self) {}
+    fn start_window_move(&self) {
+        // AppKit may track the drag in a nested event loop that calls back into this window.
+        let window = self.0.lock().native_window;
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let event: *mut AnyObject = msg_send![app, currentEvent];
+            if !window.is_null() && !event.is_null() {
+                let _: () = msg_send![window, performWindowDragWithEvent: event];
+            }
+        }
+    }
 
     fn can_start_external_drag(&self) -> bool {
         true
@@ -2536,8 +2546,14 @@ extern "C" fn constrain_frame_rect(
     if frame_rect.origin.x <= -5000.0 || frame_rect.origin.y <= -5000.0 {
         return frame_rect;
     }
+    // AppKit can give the window a dynamic subclass (for example for key-value observing),
+    // so the superclass of the runtime class can be the class that calls this function.
     unsafe {
-        let superclass = this.class().superclass().unwrap_or(class!(NSWindow));
+        let superclass = if msg_send![this, isKindOfClass: PANEL_CLASS] {
+            class!(NSPanel)
+        } else {
+            class!(NSWindow)
+        };
         msg_send![super(this, superclass), constrainFrameRect: frame_rect, toScreen: screen]
     }
 }

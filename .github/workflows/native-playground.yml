@@ -30,6 +30,7 @@ jobs:
       web-host-only: ${{ steps.classify.outputs.web_host_only }}
       desktop-leaf-only: ${{ steps.classify.outputs.desktop_leaf_only }}
       desktop-rs-only: ${{ steps.classify.outputs.desktop_rs_only }}
+      desktop-host-only: ${{ steps.classify.outputs.desktop_host_only }}
       apple-specific: ${{ steps.base.outputs.force_all == 'true' && 'true' || steps.classify.outputs.apple_specific }}
     steps:
       - name: Checkout repository
@@ -316,6 +317,7 @@ jobs:
           t0=$(date +%s)
           cargo check --locked -p affine-desktop --lib
           cargo check --locked -p affine-desktop --all-targets --features harness
+          cargo check --locked -p affine-desktop-host --all-targets
           echo "Desktop checks (default + harness)	$(( $(date +%s) - t0 ))" >> /tmp/np-lint-timings.tsv
 
       - name: Summarize step timings
@@ -518,6 +520,11 @@ jobs:
         if: needs.changes.outputs.desktop-leaf-only == 'true'
         run: |
           t0=$(date +%s)
+          cargo test --locked -p affine-desktop-host
+          if [ "${{ needs.changes.outputs.desktop-host-only }}" = "true" ]; then
+            echo "Desktop tests (native host)	$(( $(date +%s) - t0 ))" >> /tmp/np-headless-timings.tsv
+            exit 0
+          fi
           cargo test --locked -p affine-desktop
           cargo test --locked -p affine-desktop --features harness --bin desktop-harness
           cargo run --locked -p affine-desktop --features harness --bin desktop-harness -- audit
@@ -743,14 +750,20 @@ jobs:
       - name: Test Desktop on macOS
         env:
           DESKTOP_LEAF_ONLY: ${{ needs.changes.outputs.desktop-leaf-only }}
+          DESKTOP_HOST_ONLY: ${{ needs.changes.outputs.desktop-host-only }}
         run: |
           set -euo pipefail
+          cargo check --locked -p affine-desktop-host --all-targets
+          if [ "${DESKTOP_HOST_ONLY:-false}" = "true" ]; then
+            exit 0
+          fi
           cargo test --locked -p affine-desktop --lib --features harness
           if [ "${DESKTOP_LEAF_ONLY:-false}" = "true" ]; then
             cargo check --locked -p affine-desktop --all-targets --features harness
           fi
 
       - name: Deterministic Metal headless render and audit
+        if: needs.changes.outputs.desktop-host-only != 'true'
         env:
           DESKTOP_LEAF_ONLY: ${{ needs.changes.outputs.desktop-leaf-only }}
         run: |

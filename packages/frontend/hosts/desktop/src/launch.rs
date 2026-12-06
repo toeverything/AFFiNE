@@ -1,0 +1,436 @@
+//! Start-up of the native desktop app that does not depend on the windowing platform.
+
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use affine_client::WorkspaceSession;
+use affine_desktop::{
+    DesktopAppState, DesktopShellView, DocViewMode, LocalWorkspaces, WebDesktopMountOptions,
+    cloud::DesktopInstanceLock, split_view::DesktopRoute,
+};
+use affine_store::directory::DocMode;
+use anyhow::{Context as _, Result};
+use ui_tokens::ThemeMode;
+
+use crate::{
+    deep_link::{DeepLink, LinkRoute, WorkspaceTarget},
+    local_host::{HostClock, SqliteLocalStore},
+};
+
+const LOCK_FILE: &str = "affine-desktop.lock";
+
+/// What the command line asks for.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LaunchArgs {
+    pub data_dir: Option<PathBuf>,
+    pub link: Option<DeepLink>,
+}
+
+impl LaunchArgs {
+    /// Parse `--data-dir <path>` and the first `affine://` link.
+    pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Self {
+        let args: Vec<String> = args.into_iter().collect();
+        let data_dir = args
+            .windows(2)
+            .find(|pair| pair[0] == "--data-dir")
+            .map(|pair| PathBuf::from(&pair[1]));
+        Self {
+            data_dir,
+            link: DeepLink::from_args(args),
+        }
+    }
+}
+
+/// The data directory of the app: `~/Library/Application Support/AFFiNE Native` on macOS,
+/// `$XDG_DATA_HOME/affine-native` or `~/.local/share/affine-native` elsewhere.
+pub fn default_data_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return home.map(|home| home.join("Library/Application Support/AFFiNE Native"));
+    }
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| home.join(".local/share")))
+        .map(|dir| dir.join("affine-native"))
+}
+
+/// The date of `now_ms` in the system time zone, as `YYYY-MM-DD`.
+pub fn local_date(now_ms: i64) -> String {
+    let offset_s = jiff::Timestamp::from_millisecond(now_ms).map_or(0, |time| {
+        jiff::tz::TimeZone::system().to_offset(time).seconds()
+    });
+    civil_date((now_ms.div_euclid(1000) + i64::from(offset_s)).div_euclid(86_400))
+}
+
+/// The proleptic Gregorian date of `days` after 1970-01-01.
+fn civil_date(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// A started app before it has a window.
+pub struct Boot {
+    lock: DesktopInstanceLock,
+    store: Rc<SqliteLocalStore>,
+    options: WebDesktopMountOptions,
+    pub state: DesktopAppState,
+    sessions: Vec<(String, WorkspaceSession)>,
+    link: Option<WorkspaceTarget>,
+    now_ms: i64,
+}
+
+/// The running app. It holds the data directory lock until it drops.
+pub struct Running {
+    _lock: DesktopInstanceLock,
+    store: Rc<SqliteLocalStore>,
+    workspaces: Rc<LocalWorkspaces>,
+}
+
+/// Lock `data_dir` and read its local workspaces. The shell starts in the workspace of
+/// `link`, else on the route that the app showed last.
+pub fn boot(
+    data_dir: &Path,
+    link: Option<&WorkspaceTarget>,
+    theme: ThemeMode,
+    clock: HostClock,
+) -> Result<Boot> {
+    std::fs::create_dir_all(data_dir).with_context(|| format!("create {}", data_dir.display()))?;
+    let lock = DesktopInstanceLock::try_acquire(&data_dir.join(LOCK_FILE))
+        .with_context(|| format!("another AFFiNE process uses {}", data_dir.display()))?;
+    let now_ms = clock();
+    let store = Rc::new(SqliteLocalStore::open(data_dir, clock)?);
+    let stored = store.load()?;
+    let mut options = WebDesktopMountOptions {
+        theme,
+        today_date: local_date(now_ms),
+        saved_tabs: store.saved_tabs(),
+        ..Default::default()
+    };
+    match link {
+        Some(target) => options.initial_workspace_id = Some(target.workspace_id.clone()),
+        None => {
+            if let Some((workspace, doc)) = store.route() {
+                options.initial_workspace_id = Some(workspace);
+                options.initial_doc_id = doc;
+            }
+        }
+    }
+    let (state, sessions) = options.build_state(Some(&stored), now_ms)?;
+    Ok(Boot {
+        lock,
+        store,
+        options,
+        state,
+        sessions,
+        link: link.cloned(),
+        now_ms,
+    })
+}
+
+impl Boot {
+    /// Build the shell, make the store write its workspaces, and open the link.
+    pub fn mount(self, cx: &mut ui::Context<DesktopShellView>) -> (DesktopShellView, Running) {
+        let mut shell = self.options.mount_shell(self.state, cx);
+        let workspaces =
+            shell.bind_local_workspaces(self.sessions, self.store.clone(), self.now_ms, cx);
+        if let Some(target) = &self.link {
+            open_target(&mut shell, target);
+        }
+        let running = Running {
+            _lock: self.lock,
+            store: self.store,
+            workspaces,
+        };
+        (shell, running)
+    }
+}
+
+impl Running {
+    /// Write every change and move it into the database files. The databases stay open, so
+    /// the app can keep running and try again after a failure.
+    pub fn save(&self) -> Result<()> {
+        self.workspaces.save();
+        self.store.flush()
+    }
+
+    /// Write every change and close the databases.
+    pub fn close(&self) -> Result<()> {
+        self.workspaces.save();
+        self.store.close()
+    }
+}
+
+/// Show the route of `target` in the shell, at start and for a link that comes later.
+/// Returns `false` for a workspace that the app does not have.
+pub fn open_target(shell: &mut DesktopShellView, target: &WorkspaceTarget) -> bool {
+    let state = shell.state_mut();
+    let Some(index) = state
+        .store
+        .workspaces
+        .iter()
+        .position(|workspace| workspace.id == target.workspace_id)
+    else {
+        return false;
+    };
+    state.switch_workspace(index);
+    let doc = match &target.route {
+        LinkRoute::Workspace => return true,
+        LinkRoute::AllDocs => {
+            state.navigate_active_pane(DesktopRoute::AllDocs);
+            return true;
+        }
+        LinkRoute::Collection(id) => {
+            state.navigate_active_pane(DesktopRoute::Collection(id.clone()));
+            return true;
+        }
+        LinkRoute::Tag(id) => {
+            state.navigate_active_pane(DesktopRoute::Tag(id.clone()));
+            return true;
+        }
+        LinkRoute::Doc(doc) => doc,
+    };
+    let edgeless = target.mode == Some(DocMode::Edgeless);
+    let selects = !target.block_ids.is_empty() || (edgeless && !target.element_ids.is_empty());
+    let mode = match target.mode {
+        Some(DocMode::Edgeless) => Some(DocViewMode::Edgeless),
+        Some(DocMode::Page) => Some(DocViewMode::Page),
+        None => selects.then_some(DocViewMode::Page),
+    };
+    state.open_doc_in_active_pane_with_mode(doc, mode);
+    if selects {
+        shell.reveal_link_targets(
+            target.workspace_id.clone(),
+            doc.clone(),
+            target.block_ids.clone(),
+            target.element_ids.clone(),
+            edgeless,
+        );
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blocksuite_playground_doc::read::BlockContent;
+    use ui::{AppContext as _, Application, HeadlessPlatform};
+
+    const NOW_MS: i64 = 1_764_400_000_000;
+    const TITLE: &str = "Native desktop notes";
+    const BODY: &str = "Written before the restart";
+
+    fn fresh_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("affine-desktop-host-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn clock() -> HostClock {
+        Rc::new(|| NOW_MS)
+    }
+
+    #[test]
+    fn civil_dates_match_the_gregorian_calendar() {
+        for (days, date) in [
+            (0, "1970-01-01"),
+            (-1, "1969-12-31"),
+            (59, "1970-03-01"),
+            (11_016, "2000-02-29"),
+            (20_428, "2025-12-06"),
+            (20_513, "2026-03-01"),
+        ] {
+            assert_eq!(civil_date(days), date, "{days}");
+        }
+    }
+
+    #[test]
+    fn parses_the_data_directory_and_the_deep_link_from_arguments() {
+        let args = ["--data-dir", "/tmp/affine", "affine://h/workspace/ws/doc"];
+        let parsed = LaunchArgs::parse(args.map(String::from));
+        assert_eq!(parsed.data_dir, Some(PathBuf::from("/tmp/affine")));
+        assert!(matches!(
+            parsed.link,
+            Some(DeepLink::Open(ref t)) if t.route == LinkRoute::Doc("doc".into())
+        ));
+        assert_eq!(
+            LaunchArgs::parse(["--data-dir".to_owned()]),
+            LaunchArgs::default()
+        );
+    }
+
+    #[test]
+    fn a_second_process_of_the_same_data_directory_does_not_start() {
+        let dir = fresh_dir("lock");
+        let first = boot(&dir, None, ThemeMode::Light, clock()).unwrap();
+        let Err(error) = boot(&dir, None, ThemeMode::Light, clock()) else {
+            panic!("a second boot took the lock");
+        };
+        assert!(
+            format!("{error:#}").contains("another AFFiNE process"),
+            "{error:#}"
+        );
+        drop(first);
+        drop(boot(&dir, None, ThemeMode::Light, clock()).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn edit_new_page(shell: &mut DesktopShellView) -> (String, String) {
+        let state = shell.state_mut();
+        let id = state.create_new_doc(DocMode::Page);
+        assert!(!id.is_empty());
+        let now = state.logical_clock_ms;
+        state.store.append_paragraph(&id, BODY, now).unwrap();
+        assert!(state.store.rename_doc(&id, TITLE, now + 1));
+        (state.store.active_workspace().id.clone(), id)
+    }
+
+    fn assert_page_reopens(dir: &Path, workspace: &str, doc_id: &str) {
+        let reopened = boot(dir, None, ThemeMode::Light, clock()).unwrap();
+        let store = &reopened.state.store;
+        assert_eq!(store.active_workspace().id, workspace);
+        let entry = store.get_doc(doc_id).expect("the page was not saved");
+        assert_eq!(entry.meta.title, TITLE);
+        let root = entry
+            .snapshot
+            .root
+            .as_ref()
+            .expect("the page has no root block");
+        assert!(matches!(&root.content, BlockContent::Page { title } if title.plain == TITLE));
+        assert!(root.walk().any(|node| matches!(
+            &node.content,
+            BlockContent::Paragraph { text, .. } if text.plain == BODY
+        )));
+        let page = store.directory.db().root().get_page(doc_id).unwrap();
+        assert_eq!(page.map(|page| page.title).as_deref(), Some(TITLE));
+    }
+
+    fn headless() -> ui::ApplicationHandle {
+        Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {})
+    }
+
+    #[test]
+    fn a_new_page_survives_a_cold_restart_with_its_title_body_and_root_metadata() {
+        let dir = fresh_dir("restart");
+        let booted = boot(&dir, None, ThemeMode::Light, clock()).unwrap();
+        let app = headless();
+        let ((workspace, doc_id), running) = app.update(|cx| {
+            let mut running = None;
+            let shell = cx.new(|cx| {
+                let (shell, booted) = booted.mount(cx);
+                running = Some(booted);
+                shell
+            });
+            let page = shell.update(cx, |shell, _| edit_new_page(shell));
+            (page, running.unwrap())
+        });
+        running.close().unwrap();
+        drop(running);
+
+        let db = dir.join(format!("workspaces/workspace/local/{workspace}.db"));
+        assert!(db.is_file(), "{} is missing", db.display());
+        assert_page_reopens(&dir, &workspace, &doc_id);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_edit_until_a_later_save_writes_it() {
+        let dir = fresh_dir("failed-save");
+        let booted = boot(&dir, None, ThemeMode::Light, clock()).unwrap();
+        // A directory where the index goes fails the index write.
+        let blocked = dir.join("local-workspaces.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let app = headless();
+        let ((workspace, doc_id), running) = app.update(|cx| {
+            let mut running = None;
+            let shell = cx.new(|cx| {
+                let (shell, booted) = booted.mount(cx);
+                running = Some(booted);
+                shell
+            });
+            let page = shell.update(cx, |shell, _| edit_new_page(shell));
+            (page, running.unwrap())
+        });
+        assert!(running.save().is_err());
+        std::fs::remove_dir(&blocked).unwrap();
+        running.save().unwrap();
+        running.close().unwrap();
+        drop(running);
+        assert_page_reopens(&dir, &workspace, &doc_id);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deep_link_opens_the_same_route_at_start_and_in_the_running_shell() {
+        let dir = fresh_dir("link");
+        let first = boot(&dir, None, ThemeMode::Light, clock()).unwrap();
+        let workspace = first.state.store.active_workspace().id.clone();
+        let doc = first.state.store.visible_docs()[1].id.clone();
+        drop(first);
+        let target = |route, mode| WorkspaceTarget {
+            workspace_id: workspace.clone(),
+            route,
+            mode,
+            block_ids: vec!["block-1".into()],
+            element_ids: Vec::new(),
+        };
+        let shown = |shell: &DesktopShellView| {
+            let pane = shell.state().split.active();
+            (pane.active_route().clone(), pane.active_mode())
+        };
+        let app = headless();
+        for (target, route) in [
+            (
+                target(LinkRoute::Doc(doc.clone()), Some(DocMode::Edgeless)),
+                DesktopRoute::Doc(doc.clone()),
+            ),
+            (
+                target(LinkRoute::Doc(doc.clone()), None),
+                DesktopRoute::Doc(doc.clone()),
+            ),
+            (target(LinkRoute::AllDocs, None), DesktopRoute::AllDocs),
+        ] {
+            let cold = boot(&dir, Some(&target), ThemeMode::Light, clock()).unwrap();
+            let (cold_shown, hot_shown) = app.update(|cx| {
+                let mut running = None;
+                let shell = cx.new(|cx| {
+                    let (shell, booted) = cold.mount(cx);
+                    running = Some(booted);
+                    shell
+                });
+                let cold_shown = shell.update(cx, |shell, _| shown(shell));
+                let hot_shown = shell.update(cx, |shell, _| {
+                    shell.state_mut().navigate_active_pane(DesktopRoute::Trash);
+                    assert!(open_target(shell, &target));
+                    let unknown = WorkspaceTarget {
+                        workspace_id: "missing".into(),
+                        ..target.clone()
+                    };
+                    assert!(!open_target(shell, &unknown));
+                    shown(shell)
+                });
+                (cold_shown, hot_shown)
+            });
+            assert_eq!(cold_shown.0, route, "{target:?}");
+            assert_eq!(cold_shown, hot_shown, "{target:?}");
+            if target.route != LinkRoute::AllDocs {
+                let mode = match target.mode {
+                    Some(DocMode::Edgeless) => DocViewMode::Edgeless,
+                    _ => DocViewMode::Page,
+                };
+                assert_eq!(cold_shown.1, mode, "{target:?}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

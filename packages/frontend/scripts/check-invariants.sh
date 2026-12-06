@@ -12,15 +12,19 @@ fail() {
 }
 
 echo "==> Enumerating client Cargo workspace members via cargo metadata"
-WORKSPACE_JSON=$(CARGO_ENCODED_RUSTFLAGS="" cargo metadata --manifest-path "$ROOT/Cargo.toml" --locked --no-deps --format-version 1)
+# A file, not an environment variable: Linux limits one variable to 128 KiB, and the metadata
+# grows with the member count and the checkout path.
+WORKSPACE_JSON_FILE=$(mktemp)
+trap 'rm -f "$WORKSPACE_JSON_FILE"' EXIT
+CARGO_ENCODED_RUSTFLAGS="" cargo metadata --manifest-path "$ROOT/Cargo.toml" --locked --no-deps --format-version 1 >"$WORKSPACE_JSON_FILE"
 
 MEMBER_LINES=$(
-  WORKSPACE_JSON="$WORKSPACE_JSON" REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
+  WORKSPACE_JSON_FILE="$WORKSPACE_JSON_FILE" REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
 import json
 import os
 from pathlib import Path
 
-meta = json.loads(os.environ["WORKSPACE_JSON"])
+meta = json.loads(Path(os.environ["WORKSPACE_JSON_FILE"]).read_text())
 repo_root = Path(os.environ["REPO_ROOT"]).resolve()
 ws_ids = set(meta["workspace_members"])
 members = {}
@@ -67,13 +71,13 @@ echo "==> Checking normal dependency graphs and client wire isolation"
 )
 
 echo "==> Checking test targets that require the harness feature"
-WORKSPACE_JSON="$WORKSPACE_JSON" REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
+WORKSPACE_JSON_FILE="$WORKSPACE_JSON_FILE" REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
 import json
 import os
 import re
 from pathlib import Path
 
-meta = json.loads(os.environ["WORKSPACE_JSON"])
+meta = json.loads(Path(os.environ["WORKSPACE_JSON_FILE"]).read_text())
 repo_root = Path(os.environ["REPO_ROOT"]).resolve()
 members = set(meta["workspace_members"])
 target_kinds = {"bin", "test", "example", "bench"}
@@ -189,7 +193,7 @@ for legacy_crate in \
 done
 
 echo "==> Checking four-domain acyclic dependency rules (default-deny DAG)"
-WORKSPACE_JSON="$WORKSPACE_JSON" REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
+WORKSPACE_JSON_FILE="$WORKSPACE_JSON_FILE" REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
 import json
 import os
 from pathlib import Path
@@ -232,6 +236,7 @@ ALLOWED_DEPS = {
 
 MOBILE_CLOUD = "packages/frontend/hosts/mobile-cloud"
 WEB_DESKTOP = "packages/frontend/hosts/web-desktop"
+NATIVE_DESKTOP = "packages/frontend/hosts/desktop"
 COMPAT = "packages/frontend/compat-v027"
 ALLOWED_DEPS[MOBILE_CLOUD] = {"packages/common/store"}
 
@@ -252,6 +257,8 @@ def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
         return dep_rel in ALLOWED_DEPS[MOBILE_CLOUD]
     if src_rel == WEB_DESKTOP:
         return dep_rel in HOST_ALLOWED - {"packages/frontend/mobile"} or dep_rel == COMPAT
+    if src_rel == NATIVE_DESKTOP:
+        return dep_rel in HOST_ALLOWED - {"packages/frontend/mobile", MOBILE_CLOUD} or dep_rel == COMPAT
     if src_rel.startswith("packages/frontend/hosts/"):
         parts = src_rel.split("/")
         if len(parts) == 4 and parts[3]:
@@ -268,6 +275,10 @@ def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
 POSITIVE_FIXTURES = [
     (WEB_DESKTOP, COMPAT),
     (WEB_DESKTOP, "packages/frontend/desktop"),
+    (NATIVE_DESKTOP, COMPAT),
+    (NATIVE_DESKTOP, "packages/frontend/desktop"),
+    (NATIVE_DESKTOP, "packages/common/store"),
+    (NATIVE_DESKTOP, "packages/ui/ui"),
     ("packages/frontend/hosts/android", MOBILE_CLOUD),
     ("packages/frontend/hosts/ios", MOBILE_CLOUD),
     (MOBILE_CLOUD, "packages/common/store"),
@@ -285,6 +296,11 @@ NEGATIVE_FIXTURES = [
     (WEB_DESKTOP, MOBILE_CLOUD),
     (WEB_DESKTOP, "packages/frontend/hosts/ios"),
     (WEB_DESKTOP, "packages/frontend/hosts/android"),
+    (NATIVE_DESKTOP, "packages/frontend/mobile"),
+    (NATIVE_DESKTOP, MOBILE_CLOUD),
+    (NATIVE_DESKTOP, WEB_DESKTOP),
+    (NATIVE_DESKTOP, "packages/frontend/hosts/ios"),
+    ("packages/frontend/desktop", NATIVE_DESKTOP),
     ("packages/frontend/client", MOBILE_CLOUD),
     ("packages/frontend/mobile", MOBILE_CLOUD),
     ("packages/frontend/desktop", MOBILE_CLOUD),
@@ -317,7 +333,7 @@ for s_rel, d_rel in NEGATIVE_FIXTURES:
     if is_allowed_edge(s_rel, d_rel):
         raise SystemExit(f"DAG self-test failed: expected {s_rel} -> {d_rel} to be rejected")
 
-meta = json.loads(os.environ["WORKSPACE_JSON"])
+meta = json.loads(Path(os.environ["WORKSPACE_JSON_FILE"]).read_text())
 repo_root = Path(os.environ["REPO_ROOT"]).resolve()
 ws_ids = set(meta["workspace_members"])
 
@@ -769,7 +785,7 @@ print("Rust module structure & LOC checks passed.")
 PY
 
 echo "==> Checking packages/ui/ui SLOC ceiling"
-UI_SLOC_CEILING=74268
+UI_SLOC_CEILING=74289
 read -r UI_RAW_LOC UI_SLOC < <(UI_DIR="$UI_DIR" python3 - <<'PY'
 import os
 from pathlib import Path
