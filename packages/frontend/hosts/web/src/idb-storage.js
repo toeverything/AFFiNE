@@ -460,6 +460,45 @@ function requestToPromise(request) {
   });
 }
 
+const WEB_DESKTOP_PENDING_PEER = 'web-desktop-pending';
+
+/** @typedef {{ docId: string, bin: Uint8Array, pendingWrite?: [string, number] } | { docId: string, delete: true, pendingWrite?: [string, number] } | { docId: string, acknowledgedWrites: [string, number][], deleteReceipt?: true } | { blobKey: string, data: Uint8Array }} DocOp */
+
+/**
+ * @param {IDBObjectStore} store
+ * @param {Map<string, DocOp[]>} byDoc
+ */
+function writeDesktopPendingMarkers(store, byDoc) {
+  for (const [docId, ops] of byDoc) {
+    const key = [WEB_DESKTOP_PENDING_PEER, docId];
+    const request = store.get(key);
+    request.onsuccess = () => {
+      const writes = new Map(request.result?.writes ?? []);
+      const deletes = new Map(request.result?.deletes ?? []);
+      for (const op of ops) {
+        if ('delete' in op) {
+          writes.clear();
+          if (op.pendingWrite) deletes.set(...op.pendingWrite);
+        } else if ('acknowledgedWrites' in op) {
+          const pending = op.deleteReceipt ? deletes : writes;
+          for (const [writer, version] of op.acknowledgedWrites) {
+            if (pending.get(writer) === version) pending.delete(writer);
+          }
+        } else if ('bin' in op && op.pendingWrite) {
+          writes.set(...op.pendingWrite);
+        }
+      }
+      if (writes.size || deletes.size) {
+        store.put({
+          ...createPeerClock(WEB_DESKTOP_PENDING_PEER, docId),
+          writes: [...writes],
+          deletes: [...deletes],
+        });
+      } else store.delete(key);
+    };
+  }
+}
+
 /** Delay between attempts of a `writeDocOpsNow` write that failed twice in a row. */
 const WRITE_RETRY_MS = 250;
 
@@ -572,13 +611,16 @@ function assembleDocFrames(clocks, snapshots, updates, note) {
  * Resolves when an IndexedDB transaction commits, or rejects when it aborts.
  *
  * @param {IDBTransaction} tx
+ * @param {Error | DOMException} [abortError]
  * @returns {Promise<void>}
  */
-function transactionDone(tx) {
+function transactionDone(tx, abortError) {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onabort = () =>
-      reject(tx.error || new Error('IndexedDB transaction aborted'));
+      reject(
+        tx.error ?? abortError ?? new Error('IndexedDB transaction aborted')
+      );
   });
 }
 
@@ -639,6 +681,71 @@ export function openWorkspaceIdb(space, env = {}) {
 }
 
 /**
+ * Stores a complete local workspace copy in the existing v3 schema.
+ *
+ * @param {string} id
+ * @param {Array<[string, Uint8Array]>} docs
+ * @param {Array<[string, string, Uint8Array]>} blobs
+ * @param {{ indexedDB?: IDBFactory }} [env]
+ */
+export async function persistLocalWorkspaceCopy(id, docs, blobs, env) {
+  if (!id || !docs.some(([docId]) => docId === id)) {
+    throw new Error('The local copy has no workspace root');
+  }
+  const db = await openWorkspaceIdb(
+    { flavour: 'local', type: 'workspace', id },
+    env
+  );
+  try {
+    const tx = db.transaction(
+      ['snapshots', 'clocks', 'blobs', 'blobData'],
+      'readwrite'
+    );
+    let requestError;
+    tx.onerror = event => {
+      const error = event.target.error;
+      if (error?.name !== 'AbortError') requestError ??= error;
+    };
+    const done = transactionDone(
+      tx,
+      new DOMException('The local copy transaction stopped.', 'AbortError')
+    );
+    try {
+      const timestamp = new Date();
+      const snapshots = tx.objectStore('snapshots');
+      const clocks = tx.objectStore('clocks');
+      for (const [docId, bin] of docs) {
+        snapshots.add({ docId, bin, updatedAt: timestamp });
+        clocks.add({ docId, timestamp });
+      }
+      const records = tx.objectStore('blobs');
+      const dataStore = tx.objectStore('blobData');
+      for (const [key, mime, data] of blobs) {
+        records.add({
+          key,
+          mime,
+          size: data.byteLength,
+          createdAt: timestamp,
+          deletedAt: null,
+        });
+        dataStore.add({ key, data });
+      }
+      await done;
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        // An IndexedDB request can already have aborted the transaction.
+      }
+      await done.catch(() => {});
+      throw requestError ?? error;
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * Normalizes a Date or numeric timestamp into a Date instance.
  *
  * @param {Date | number | string | null | undefined} value
@@ -693,7 +800,8 @@ function bytesEqual(a, b) {
  *   setTimeout?: typeof globalThis.setTimeout,
  *   clearTimeout?: typeof globalThis.clearTimeout,
  *   onDocWriteFailure?: (error: Error) => void,
- *   onDocOpsCommitted?: (ops: Array<{ docId: string, bin: Uint8Array } | { docId: string, delete: true } | { blobKey: string, data: Uint8Array }>) => void,
+ *   desktopReplica?: boolean,
+ *   onDocOpsCommitted?: (ops: DocOp[]) => void,
  * }} options
  */
 export function createIdbWorkspaceStorage(options) {
@@ -736,7 +844,6 @@ export function createIdbWorkspaceStorage(options) {
     knownClockMs.set(docId, Math.max(knownClockMs.get(docId) ?? 0, ms));
   const setTimer = options.setTimeout ?? globalThis.setTimeout;
   const clearTimer = options.clearTimeout ?? globalThis.clearTimeout;
-  /** @typedef {{ docId: string, bin: Uint8Array } | { docId: string, delete: true } | { blobKey: string, data: Uint8Array }} DocOp */
   /**
    * `writeDocOpsNow` transactions from the oldest one that has not settled,
    * in issue order.
@@ -1187,8 +1294,17 @@ export function createIdbWorkspaceStorage(options) {
           }
           resolve();
         };
+        let requestError;
+        tx.onerror = event => {
+          const error = event.target?.error;
+          if (error?.name !== 'AbortError') requestError ??= error;
+        };
         tx.onabort = () =>
-          reject(tx.error || new Error('IndexedDB transaction aborted'));
+          reject(
+            requestError ||
+              tx.error ||
+              new Error('IndexedDB transaction aborted')
+          );
       });
     } catch (error) {
       committed = Promise.reject(error);
@@ -1355,39 +1471,66 @@ export function createIdbWorkspaceStorage(options) {
     }
     const stores = ['updates', 'snapshots', 'clocks'];
     if (ops.some(op => 'blobKey' in op)) stores.push('blobs', 'blobData');
+    /** @type {Map<string, DocOp[]>} */
+    const markers = new Map();
+    if (options.desktopReplica) {
+      for (const op of ops) {
+        if (!('docId' in op) || ('bin' in op && !op.pendingWrite)) continue;
+        const changes = markers.get(op.docId) ?? [];
+        changes.push(op);
+        markers.set(op.docId, changes);
+      }
+      if (markers.size) stores.push('peerClocks');
+    }
     const tx = db.transaction(stores, 'readwrite');
     const updatesStore = tx.objectStore('updates');
     const snapshotsStore = tx.objectStore('snapshots');
     const clocksStore = tx.objectStore('clocks');
-    for (const op of ops) {
-      if ('blobKey' in op) {
-        tx.objectStore('blobs').put({
-          key: op.blobKey,
-          mime: 'application/octet-stream',
-          size: op.data.byteLength,
-          createdAt: new Date(now()),
-          deletedAt: null,
+    try {
+      for (const op of ops) {
+        if ('acknowledgedWrites' in op) continue;
+        if ('blobKey' in op) {
+          tx.objectStore('blobs').put({
+            key: op.blobKey,
+            mime: 'application/octet-stream',
+            size: op.data.byteLength,
+            createdAt: new Date(now()),
+            deletedAt: null,
+          });
+          tx.objectStore('blobData').put({ key: op.blobKey, data: op.data });
+          continue;
+        }
+        if ('delete' in op) {
+          updatesStore.delete(docKeys(op.docId));
+          snapshotsStore.delete(op.docId);
+          clocksStore.delete(op.docId);
+          written.delete(op.docId);
+          continue;
+        }
+        const timestamp = new Date(
+          Math.max(now(), (knownClockMs.get(op.docId) ?? 0) + 1)
+        );
+        noteClock(op.docId, timestamp.getTime());
+        written.set(op.docId, timestamp.getTime());
+        updatesStore.add({
+          docId: op.docId,
+          bin: op.bin,
+          createdAt: timestamp,
         });
-        tx.objectStore('blobData').put({ key: op.blobKey, data: op.data });
-        continue;
+        clocksStore.put({ docId: op.docId, timestamp });
       }
-      if ('delete' in op) {
-        updatesStore.delete(docKeys(op.docId));
-        snapshotsStore.delete(op.docId);
-        clocksStore.delete(op.docId);
-        written.delete(op.docId);
-        continue;
+      if (markers.size) {
+        writeDesktopPendingMarkers(tx.objectStore('peerClocks'), markers);
+      } else if (typeof tx.commit === 'function') {
+        tx.commit();
       }
-      const timestamp = new Date(
-        Math.max(now(), (knownClockMs.get(op.docId) ?? 0) + 1)
-      );
-      noteClock(op.docId, timestamp.getTime());
-      written.set(op.docId, timestamp.getTime());
-      updatesStore.add({ docId: op.docId, bin: op.bin, createdAt: timestamp });
-      clocksStore.put({ docId: op.docId, timestamp });
-    }
-    if (typeof tx.commit === 'function') {
-      tx.commit();
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        // A request may have already aborted the transaction.
+      }
+      throw error;
     }
     return tx;
   }
@@ -1768,6 +1911,39 @@ export function createIdbWorkspaceStorage(options) {
       transactionDone(tx),
     ]);
     return assembleDocFrames(clocks, snapshots, updates, noteClock);
+  }
+
+  /** Read replica content and its unacknowledged writers in one transaction. */
+  async function readDesktopReplica() {
+    const conn = await openIfExists();
+    const pending = new Map();
+    const deleted = new Map();
+    if (!conn) return { frames: new Map(), pending, deleted };
+    const tx = conn.transaction(
+      ['clocks', 'snapshots', 'updates', 'peerClocks'],
+      'readonly'
+    );
+    const [clocks, snapshots, updates, markers] = await Promise.all([
+      requestToPromise(tx.objectStore('clocks').getAll()),
+      requestToPromise(tx.objectStore('snapshots').getAll()),
+      requestToPromise(tx.objectStore('updates').getAll()),
+      requestToPromise(
+        tx
+          .objectStore('peerClocks')
+          .index('peer')
+          .getAll(WEB_DESKTOP_PENDING_PEER)
+      ),
+      transactionDone(tx),
+    ]);
+    for (const { docId, writes, deletes } of markers) {
+      if (writes?.length) pending.set(docId, writes);
+      if (deletes?.length) deleted.set(docId, deletes);
+    }
+    return {
+      frames: assembleDocFrames(clocks, snapshots, updates, noteClock),
+      pending,
+      deleted,
+    };
   }
 
   /**
@@ -2485,27 +2661,29 @@ export function createIdbWorkspaceStorage(options) {
   }
 
   /**
-   * Reads the bytes of every blob that is not deleted in one transaction.
-   *
-   * @returns {Promise<Map<string, Uint8Array>>}
+   * Reads the metadata and bytes of each live blob in one transaction.
    */
-  async function getAllBlobsRaw() {
+  async function getAllBlobRecords() {
     const conn = await openIfExists();
-    const blobs = new Map();
-    if (!conn) return blobs;
+    if (!conn) return [];
     const tx = conn.transaction(['blobs', 'blobData'], 'readonly');
     const [metas, payloads] = await Promise.all([
       requestToPromise(tx.objectStore('blobs').getAll()),
       requestToPromise(tx.objectStore('blobData').getAll()),
       transactionDone(tx),
     ]);
-    const live = new Set(
-      metas.filter(meta => !meta.deletedAt).map(meta => meta.key)
+    const data = new Map(payloads.map(record => [record.key, record.data]));
+    return metas.flatMap(meta =>
+      !meta.deletedAt && data.has(meta.key)
+        ? [{ ...meta, data: data.get(meta.key) }]
+        : []
     );
-    for (const { key, data } of payloads) {
-      if (live.has(key) && data) blobs.set(key, data);
-    }
-    return blobs;
+  }
+
+  async function getAllBlobsRaw() {
+    return new Map(
+      (await getAllBlobRecords()).map(({ key, data }) => [key, data])
+    );
   }
 
   /**
@@ -2710,6 +2888,7 @@ export function createIdbWorkspaceStorage(options) {
     getDoc,
     getDocRaw,
     getAllDocsRaw,
+    readDesktopReplica,
     getTier1DocsRaw,
     getDocsByIdsRaw,
     listDocIds,
@@ -2735,6 +2914,7 @@ export function createIdbWorkspaceStorage(options) {
     ackLocalSeq,
     getBlob,
     getAllBlobsRaw,
+    getAllBlobRecords,
     setBlob,
     deleteBlob,
     getBlobUploadedAt,

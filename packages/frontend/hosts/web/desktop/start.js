@@ -1,5 +1,6 @@
 import { createWebHttpTransport } from '../src/cloud-transport.js';
 import { createIdbWorkspaceStorage } from '../src/idb-storage.js';
+import { createDesktopCloud } from './cloud.js';
 import { installDesktopExternalDrop } from './external-drop.js';
 
 const defaultFonts = [
@@ -681,12 +682,13 @@ export async function startDesktop(
   const split = params.get('split');
   const { href, origin } = env.location ?? {};
   const media = env.matchMedia?.('(prefers-color-scheme: dark)');
-  const transport =
+  const transport = credentialsMode =>
     origin && typeof env.fetch === 'function'
       ? createWebHttpTransport({
           origin,
           fetchImpl: env.fetch.bind(env),
-          document: env.document,
+          document: credentialsMode === 'same-origin' ? env.document : null,
+          credentialsMode,
         })
       : undefined;
   const mountShell = (store, publicUrl) => {
@@ -703,13 +705,18 @@ export async function startDesktop(
     if (wasm.mount_web_desktop_host) {
       wasm.mount_web_desktop_host(
         ...args,
-        transport,
+        transport('omit'),
         publicUrl,
         origin ?? '',
         publicUrl ? () => leavePublicView(env, wasm) : undefined,
-        publicUrl
-          ? callback => env.addEventListener('online', callback)
-          : undefined
+        callback => env.addEventListener?.('online', callback),
+        publicUrl ? undefined : transport('same-origin'),
+        publicUrl || !origin || typeof env.fetch !== 'function'
+          ? undefined
+          : createDesktopCloud(env, origin, locks, async () => {
+              wasm.flush_web_desktop();
+              await store?.flush();
+            })
       );
     } else {
       wasm.wasm_desktop_main(...args);

@@ -973,9 +973,12 @@ async function main() {
     tmpPrefix: 'affine-desktop-persist-',
   });
   const publicFixture = publicDocumentFixture();
+  const cloudFixture = desktopCloudFixture();
   const serve = serveDesktop(args.pkg);
   const server = createServer((req, res) => {
-    if (!publicFixture.handle(req, res)) serve(req, res);
+    if (!publicFixture.handle(req, res) && !cloudFixture.handle(req, res)) {
+      serve(req, res);
+    }
   });
   let page;
   try {
@@ -1019,6 +1022,11 @@ async function main() {
     page.ws.close();
     page = undefined;
 
+    page = await connect(debugPort);
+    await checkDesktopCloud(page, url, cloudFixture);
+    page.ws.close();
+    page = undefined;
+
     for (const locks of [false, true]) {
       await checkTwoFirstOpens(debugPort, args.pkg, locks, save);
     }
@@ -1028,6 +1036,393 @@ async function main() {
   } finally {
     await closeBrowserResources(harness, page?.ws, server);
   }
+}
+
+function desktopCloudFixture() {
+  const requests = [];
+  const account = {
+    id: 'fixture-user',
+    email: 'lin@example.com',
+    name: 'Lin',
+    avatarUrl: null,
+  };
+  const fixture = {
+    requests,
+    expired: false,
+    offline: true,
+    handle(req, res) {
+      const { pathname } = new URL(req.url, 'http://localhost');
+      if (pathname === '/fixture-desktop-session') {
+        res
+          .writeHead(200, {
+            'Set-Cookie': [
+              'affine_session=desktop; Path=/; HttpOnly; SameSite=Lax',
+              'affine_user_id=fixture-user; Path=/; SameSite=Lax',
+              'affine_csrf_token=desktop-csrf; Path=/; SameSite=Lax',
+            ],
+          })
+          .end();
+        return true;
+      }
+      if (pathname !== '/api/auth/session' && pathname !== '/graphql') {
+        return false;
+      }
+      const reply = operation => {
+        requests.push({
+          operation,
+          status: fixture.offline ? 503 : fixture.expired ? 401 : 200,
+          cookie: req.headers.cookie,
+          csrf: req.headers['x-affine-csrf-token'],
+        });
+        res.setHeader('Content-Type', 'application/json');
+        if (fixture.offline) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ name: 'SERVICE_UNAVAILABLE' }));
+        } else if (fixture.expired) {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ name: 'AUTHENTICATION_REQUIRED' }));
+        } else if (operation === 'session') {
+          res.end(JSON.stringify({ user: account }));
+        } else if (operation === 'accountProfile') {
+          res.end(JSON.stringify({ data: { currentUser: account } }));
+        } else if (operation === 'listWorkspaces') {
+          res.end(JSON.stringify({ data: { workspaces: [] } }));
+        } else {
+          res.writeHead(400).end('{}');
+        }
+      };
+      if (pathname === '/api/auth/session') {
+        reply('session');
+      } else {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', data => {
+          body += data;
+        });
+        req.on('end', () => {
+          let operation;
+          try {
+            operation = JSON.parse(body).operationName;
+          } catch {
+            operation = 'invalid';
+          }
+          reply(operation);
+        });
+      }
+      return true;
+    },
+  };
+  return fixture;
+}
+
+/** @param {Awaited<ReturnType<typeof connect>>} page */
+async function checkDesktopCloud(page, url, fixture) {
+  const origin = new URL(url).origin;
+  await page.load('Page.navigate', {
+    url: origin + '/fixture-desktop-session',
+  });
+  await page.load('Page.navigate', { url });
+  await waitFor(
+    'the offline cloud startup attempt',
+    () => fixture.requests.length
+  );
+  assert.equal(fixture.requests[0].operation, 'session');
+  fixture.offline = false;
+  await page.evaluate("window.dispatchEvent(new Event('online'))");
+  await waitFor('Web Desktop cloud catalog', () =>
+    fixture.requests.some(request => request.operation === 'listWorkspaces')
+  );
+  const startup = fixture.requests.slice(1);
+  assert.deepEqual(
+    startup.map(request => request.operation),
+    ['session', 'accountProfile', 'listWorkspaces']
+  );
+  for (const request of startup) {
+    assert.match(request.cookie, /(?:^|; )affine_session=desktop(?:;|$)/);
+    if (request.operation !== 'session') {
+      assert.equal(request.csrf, 'desktop-csrf');
+    }
+  }
+  const beforeExpiry = fixture.requests.length;
+  fixture.expired = true;
+  await page.evaluate("window.dispatchEvent(new Event('online'))");
+  const expired = await waitFor(
+    'an expired Web Desktop cloud session',
+    () => fixture.requests[beforeExpiry]
+  );
+  assert.equal(expired.operation, 'accountProfile');
+  assert.equal(expired.status, 401);
+  fixture.expired = false;
+
+  const outcomes = await page.evaluate(`(async () => {
+    const { createDesktopCloud } = await import('/desktop/cloud.js');
+    const { openWorkspaceIdb } = await import('/src/idb-storage.js');
+    const cloud = createDesktopCloud(window, location.origin, navigator.locks, async () => {});
+    const openTx = IDBDatabase.prototype.transaction;
+    const add = IDBObjectStore.prototype.add;
+    const outcomes = [];
+    for (const fault of [null, 'AbortError', 'QuotaExceededError']) {
+      const id = 'copy-' + (fault || 'committed');
+      let committed = false;
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = openTx.apply(this, args);
+        if (this.name === 'local:workspace:' + id && args[1] === 'readwrite') {
+          tx.addEventListener('complete', () => { committed = true; });
+        }
+        return tx;
+      };
+      IDBObjectStore.prototype.add = function (...args) {
+        const request = add.apply(this, args);
+        if (this.name === 'blobData' && fault === 'AbortError') {
+          this.transaction.abort();
+        } else if (this.name === 'blobData' && fault === 'QuotaExceededError') {
+          throw new DOMException('Storage quota reached', fault);
+        }
+        return request;
+      };
+      let result;
+      try {
+        const bytes = new Uint8Array([0, 1, 2]);
+        await cloud.localCopy.persist(
+          id, [[id, bytes], ['page', bytes]], [['blob', 'image/png', bytes]]
+        );
+        result = committed ? 'committed' : 'resolved before commit';
+      } catch (error) {
+        result = error.name;
+      } finally {
+        IDBDatabase.prototype.transaction = openTx;
+        IDBObjectStore.prototype.add = add;
+      }
+      const db = await openWorkspaceIdb({ flavour: 'local', type: 'workspace', id });
+      const stores = ['snapshots', 'updates', 'clocks', 'blobs', 'blobData'];
+      const tx = db.transaction(stores);
+      const counts = await Promise.all(stores.map(name => new Promise(resolve => {
+        const count = tx.objectStore(name).count();
+        count.onsuccess = () => resolve(count.result);
+      })));
+      db.close();
+      outcomes.push([result, counts]);
+    }
+    return outcomes;
+  })()`);
+  assert.deepEqual(outcomes, [
+    ['committed', [2, 0, 2, 1, 1]],
+    ['AbortError', [0, 0, 0, 0, 0]],
+    ['QuotaExceededError', [0, 0, 0, 0, 0]],
+  ]);
+  await checkDesktopReplicaWrites(page);
+  assert.deepEqual(page.errors, []);
+  for (const name of [
+    'affine_session',
+    'affine_user_id',
+    'affine_csrf_token',
+  ]) {
+    await page.send('Network.deleteCookies', { name, url: origin });
+  }
+  console.log(
+    'Desktop cloud passed: offline recovery, cookie catalog, CSRF, expired session, and local copy commit, abort and quota rollback'
+  );
+}
+
+/** @param {Awaited<ReturnType<typeof connect>>} page */
+async function checkDesktopReplicaWrites(page) {
+  const errorsBefore = page.errors.length;
+  await page.evaluate(`(async () => {
+    const { createDesktopCloud } = await import('/desktop/cloud.js');
+    const cloud = createDesktopCloud(window, location.origin, navigator.locks, async () => {});
+    const open = () => cloud.openWorkspace(location.origin, 'fixture-user', 'replica-write-test');
+    const replica = await open();
+    const add = IDBObjectStore.prototype.add;
+    const remove = IDBObjectStore.prototype.delete;
+    let quota = false;
+    let abortDelete = false;
+    let failures = 0;
+    IDBObjectStore.prototype.add = function (value, ...rest) {
+      const request = add.call(this, value, ...rest);
+      if (quota && this.name === 'updates' && value.docId === 'page') {
+        quota = false;
+        failures++;
+        throw new DOMException('Test quota reached', 'QuotaExceededError');
+      }
+      return request;
+    };
+    IDBObjectStore.prototype.delete = function (...args) {
+      const request = remove.apply(this, args);
+      if (abortDelete && this.name === 'clocks' && args[0] === 'remove') {
+        abortDelete = false;
+        failures++;
+        this.transaction.abort();
+      }
+      return request;
+    };
+    window.desktopReplicaTest = {
+      write(value) {
+        replica.persist([{ docId: 'page', bin: Uint8Array.of(value), local: true }], []);
+      },
+      writeWithQuota() {
+        quota = true;
+        this.write(2);
+      },
+      writeWithDelete() {
+        abortDelete = true;
+        replica.persist([{ docId: 'remove', delete: true }], []);
+      },
+      seedDelete() {
+        replica.persist([{ docId: 'remove', bin: Uint8Array.of(5), local: true }], []);
+      },
+      pending: replica.hasPendingStorage,
+      failed: replica.storageFailed,
+      failures: () => failures,
+      async reopen() {
+        replica.close();
+        return open();
+      },
+      restore() {
+        replica.close();
+        IDBObjectStore.prototype.add = add;
+        IDBObjectStore.prototype.delete = remove;
+      },
+    };
+  })()`);
+  try {
+    await page.evaluate('desktopReplicaTest.write(1)');
+    await waitFor('first replica commit', () =>
+      page.evaluate('!desktopReplicaTest.pending()')
+    );
+    await page.evaluate('desktopReplicaTest.writeWithQuota()');
+    await waitFor('paused quota write', () =>
+      page.evaluate(
+        'desktopReplicaTest.failed() && desktopReplicaTest.pending()'
+      )
+    );
+    await page.evaluate('desktopReplicaTest.write(3)');
+    await waitFor('quota replay and next write to commit', () =>
+      page.evaluate(
+        '!desktopReplicaTest.pending() && !desktopReplicaTest.failed()'
+      )
+    );
+    await page.evaluate('desktopReplicaTest.seedDelete()');
+    await waitFor('document to delete', () =>
+      page.evaluate('!desktopReplicaTest.pending()')
+    );
+    await page.evaluate('desktopReplicaTest.writeWithDelete()');
+    await waitFor('failed delete to replay', () =>
+      page.evaluate(
+        'desktopReplicaTest.failures() === 2 && !desktopReplicaTest.pending()'
+      )
+    );
+    const state = await page.evaluate(`(async () => {
+      const replica = window.reopenedDesktopReplica = await desktopReplicaTest.reopen();
+      const frames = replica.frames().map(([id, bytes]) => [id, bytes.map(frame => [...frame])]);
+      return { frames, pending: replica.unpushedDocs(), deleted: replica.pendingDeletes(), failed: replica.storageFailed() };
+    })()`);
+    assert.deepEqual(state, {
+      frames: [['page', [[1], [2], [3]]]],
+      pending: ['page'],
+      deleted: ['remove'],
+      failed: false,
+    });
+
+    // A receipt clears the writers from this cold snapshot only. A newer writer
+    // can commit another frame before that receipt arrives.
+    await page.evaluate(`(async () => {
+      const { createDesktopCloud } = await import('/desktop/cloud.js');
+      const cloud = createDesktopCloud(window, location.origin, navigator.locks, async () => {});
+      const open = () => cloud.openWorkspace(location.origin, 'fixture-user', 'replica-write-test');
+      window.nextDesktopReplica = await open();
+      window.openTestDesktopReplica = open;
+      window.staleDeleteReplica = await open();
+      nextDesktopReplica.persist([
+        { docId: 'page', bin: Uint8Array.of(4), local: true },
+        { docId: 'remove', bin: Uint8Array.of(7), local: true },
+      ], []);
+    })()`);
+    await waitFor('another writer to commit', () =>
+      page.evaluate('!nextDesktopReplica.hasPendingStorage()')
+    );
+    await page.evaluate(
+      "reopenedDesktopReplica.persist([], ['page'], ['remove'])"
+    );
+    await waitFor('first writer receipt to commit', () =>
+      page.evaluate('!reopenedDesktopReplica.hasPendingStorage()')
+    );
+    const pendingAfterAck = await page.evaluate(`(async () => {
+      reopenedDesktopReplica.close();
+      nextDesktopReplica.close();
+      const replica = window.receiptDesktopReplica = await openTestDesktopReplica();
+      const recreated = replica.frames().find(([id]) => id === 'remove');
+      return [replica.unpushedDocs(), replica.pendingDeletes(), [...recreated[1][0]]];
+    })()`);
+    assert.deepEqual(pendingAfterAck, [['page', 'remove'], [], [7]]);
+    await page.evaluate(`(async () => {
+      const replica = window.latestDesktopReplica = await openTestDesktopReplica();
+      replica.persist([
+        { docId: 'page', bin: Uint8Array.of(5), local: true },
+        { docId: 'remove', delete: true },
+      ], []);
+    })()`);
+    await waitFor('writer to commit before a second snapshot', () =>
+      page.evaluate('!latestDesktopReplica.hasPendingStorage()')
+    );
+    await page.evaluate(`(async () => {
+      receiptDesktopReplica.close();
+      window.receiptDesktopReplica = await openTestDesktopReplica();
+      latestDesktopReplica.persist([{ docId: 'page', bin: Uint8Array.of(6), local: true }], []);
+    })()`);
+    await waitFor('same writer to commit a newer version', () =>
+      page.evaluate('!latestDesktopReplica.hasPendingStorage()')
+    );
+    await page.evaluate("receiptDesktopReplica.persist([], ['page'])");
+    await waitFor('older receipt to commit', () =>
+      page.evaluate('!receiptDesktopReplica.hasPendingStorage()')
+    );
+    await page.evaluate("staleDeleteReplica.persist([], [], ['remove'])");
+    await waitFor('old deletion receipt to commit', () =>
+      page.evaluate('!staleDeleteReplica.hasPendingStorage()')
+    );
+    const pendingAfterOldReceipt = await page.evaluate(`(async () => {
+      receiptDesktopReplica.close();
+      latestDesktopReplica.close();
+      window.receiptDesktopReplica = await openTestDesktopReplica();
+      return [receiptDesktopReplica.unpushedDocs(), receiptDesktopReplica.pendingDeletes()];
+    })()`);
+    assert.deepEqual(pendingAfterOldReceipt, [['page'], ['remove']]);
+    await page.evaluate(
+      "receiptDesktopReplica.persist([], ['page'], ['remove'])"
+    );
+    await waitFor('latest receipt to commit', () =>
+      page.evaluate('!receiptDesktopReplica.hasPendingStorage()')
+    );
+    const durable = await page.evaluate(`(async () => {
+      receiptDesktopReplica.close();
+      const replica = await openTestDesktopReplica();
+      try {
+        return [
+          replica.unpushedDocs(),
+          replica.pendingDeletes(),
+          replica.frames().flatMap(([, frames]) => frames.map(frame => [...frame])),
+        ];
+      } finally {
+        replica.close();
+      }
+    })()`);
+    assert.deepEqual(durable, [[], [], [[1], [2], [3], [4], [5], [6]]]);
+  } finally {
+    await page.evaluate(`(() => {
+      desktopReplicaTest.restore();
+      window.reopenedDesktopReplica?.close();
+      window.nextDesktopReplica?.close();
+      window.receiptDesktopReplica?.close();
+      window.latestDesktopReplica?.close();
+      window.staleDeleteReplica?.close();
+    })()`);
+  }
+  const failures = page.errors.splice(errorsBefore);
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /^IndexedDB write failed and is written again/u);
+  console.log(
+    'Desktop cloud replica passed: 3/3 frames after quota recovery, aborted delete replayed, tombstone survived reopen, and stale receipts preserved newer writes and deletes'
+  );
 }
 
 function publicDocumentFixture() {
@@ -1297,7 +1692,9 @@ async function checkPublicBack(debugPort, desktopUrl, fixture, save) {
         assert.equal(history.entries[history.currentIndex].id, expectedEntry);
       }
       const frame = await settledFrame(page);
-      assert.ok(await page.evaluate('window.privateIdbAccesses > 0'));
+      if (!fromDesktop) {
+        assert.ok(await page.evaluate('window.privateIdbAccesses > 0'));
+      }
       await waitFor(
         'the desktop to open a seeded IndexedDB workspace',
         async () => {
