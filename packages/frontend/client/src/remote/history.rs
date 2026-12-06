@@ -30,7 +30,7 @@ pub trait DocHistoryPort {
         scope: &'a AccountScope,
         workspace_id: &'a str,
         doc_id: &'a str,
-        before_ms: Option<i64>,
+        before: Option<&'a str>,
         take: u32,
     ) -> RemoteFuture<'a, DocHistoryPage>;
 

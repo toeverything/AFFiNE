@@ -410,6 +410,10 @@ pub(crate) fn require_native(ctx: &ApiRequestContext) -> RemoteResult<()> {
     }
 }
 
+pub(crate) fn valid_path_segment(segment: &str) -> bool {
+    !matches!(segment, "" | "." | "..")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

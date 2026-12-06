@@ -47,6 +47,7 @@ void test('HTTP forwards raw bytes and headers using only same-origin requests',
       credentials: 'omit',
       mode: 'same-origin',
       redirect: 'error',
+      cache: 'no-store',
       signal: undefined,
     },
   ]);
@@ -95,6 +96,7 @@ void test('HTTP sends a HEAD request without a body or cookies', async () => {
       credentials: 'omit',
       mode: 'same-origin',
       redirect: 'error',
+      cache: 'no-store',
       signal: undefined,
     },
   ]);
@@ -108,6 +110,61 @@ void test('HTTP sends a HEAD request without a body or cookies', async () => {
     /no body/
   );
   assert.equal(calls.length, 1);
+});
+
+void test('HTTP bypasses the browser cache on repeated GET requests without extra headers', async () => {
+  const calls = [];
+  const statuses = [200, 403];
+  const transport = createWebHttpTransport({
+    origin,
+    document: { cookie: '' },
+    async fetchImpl(url, init) {
+      calls.push({ url: url.href, ...init });
+      const status = statuses.shift();
+      return new Response(Uint8Array.of(status === 200 ? 1 : 0), { status });
+    },
+  });
+  const first = await transport.request({
+    url: '/api/workspaces/ws/public-docs/doc',
+    credentials: 'omit',
+  });
+  const second = await transport.request({
+    url: '/api/workspaces/ws/public-docs/doc',
+    credentials: 'omit',
+  });
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 403);
+  assert.deepEqual(
+    calls.map(call => ({
+      url: call.url,
+      method: call.method,
+      headers: call.headers,
+      credentials: call.credentials,
+      mode: call.mode,
+      redirect: call.redirect,
+      cache: call.cache,
+    })),
+    [
+      {
+        url: origin + '/api/workspaces/ws/public-docs/doc',
+        method: 'GET',
+        headers: undefined,
+        credentials: 'omit',
+        mode: 'same-origin',
+        redirect: 'error',
+        cache: 'no-store',
+      },
+      {
+        url: origin + '/api/workspaces/ws/public-docs/doc',
+        method: 'GET',
+        headers: undefined,
+        credentials: 'omit',
+        mode: 'same-origin',
+        redirect: 'error',
+        cache: 'no-store',
+      },
+    ]
+  );
 });
 
 void test('WebSocket sends and receives text and byte frames without protocol handling', () => {

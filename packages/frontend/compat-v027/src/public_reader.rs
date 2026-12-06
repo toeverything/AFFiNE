@@ -12,7 +12,7 @@ use crate::{
     blob_api::{build_get_blob_request, encode_uri_component},
     http::{
         CredentialsMode, RawHttpRequest, RawHttpResponse, RawHttpTransport, check_status,
-        error_name,
+        error_name, valid_path_segment,
     },
 };
 
@@ -87,7 +87,7 @@ impl<T: RawHttpTransport> CompatV027PublicReader<T> {
     }
 
     fn public_doc_path(address: &PublicDocAddress) -> RemoteResult<String> {
-        if !valid_segment(&address.workspace_id) || !valid_segment(&address.doc_id) {
+        if !valid_path_segment(&address.workspace_id) || !valid_path_segment(&address.doc_id) {
             return Err(RemoteError::Protocol(
                 "Invalid public document address".into(),
             ));
@@ -98,10 +98,6 @@ impl<T: RawHttpTransport> CompatV027PublicReader<T> {
             encode_uri_component(&address.doc_id)
         ))
     }
-}
-
-fn valid_segment(id: &str) -> bool {
-    !matches!(id, "" | "." | "..")
 }
 
 fn header<'r>(response: &'r RawHttpResponse, name: &str) -> Option<&'r str> {
@@ -173,7 +169,7 @@ impl<T: RawHttpTransport> PublicDocReader for CompatV027PublicReader<T> {
     ) -> RemoteFuture<'a, PublicDocBlob> {
         Box::pin(async move {
             Self::public_doc_path(address)?;
-            if !valid_segment(key) {
+            if !valid_path_segment(key) {
                 return Err(RemoteError::Protocol("Invalid blob path".into()));
             }
             let source = BlobSource::CurrentDoc {

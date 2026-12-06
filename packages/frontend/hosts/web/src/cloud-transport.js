@@ -67,6 +67,7 @@ export function createWebHttpTransport({
         credentials,
         mode: 'same-origin',
         redirect: 'error',
+        cache: 'no-store',
         signal,
       });
       return {

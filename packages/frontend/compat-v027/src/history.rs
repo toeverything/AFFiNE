@@ -2,14 +2,13 @@ use affine_client::remote::{
     DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot, RemoteError, RemoteFuture,
 };
 use affine_store::AccountScope;
-use chrono::{DateTime, SecondsFormat};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     api_client::ApiHttpMethod,
     blob_api::encode_uri_component,
-    http::{CompatV027Adapter, RawHttpTransport, protocol, query, rest},
+    http::{CompatV027Adapter, RawHttpTransport, protocol, query, rest, valid_path_segment},
     members::parse_time_ms,
 };
 
@@ -19,22 +18,13 @@ const RECOVER: &str = "mutation recoverDoc($workspaceId: String!, $docId: String
 /// Both servers return at most 100 entries. One more entry than the page tells if more exist.
 const MAX_PAGE: u32 = 99;
 
-fn iso_ms(ms: i64) -> Option<String> {
-    DateTime::from_timestamp_millis(ms)
-        .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true))
-}
-
-fn valid_id(id: &str) -> bool {
-    !matches!(id, "" | "." | "..")
-}
-
 impl<T: RawHttpTransport> DocHistoryPort for CompatV027Adapter<T> {
     fn list_doc_histories<'a>(
         &'a mut self,
         scope: &'a AccountScope,
         workspace_id: &'a str,
         doc_id: &'a str,
-        before_ms: Option<i64>,
+        before: Option<&'a str>,
         take: u32,
     ) -> RemoteFuture<'a, DocHistoryPage> {
         Box::pin(async move {
@@ -57,10 +47,10 @@ impl<T: RawHttpTransport> DocHistoryPort for CompatV027Adapter<T> {
                 name: Option<String>,
                 avatar_url: Option<String>,
             }
+            if before.is_some_and(|cursor| cursor.trim().is_empty()) {
+                return Err(protocol("Invalid history cursor"));
+            }
             let take = take.clamp(1, MAX_PAGE);
-            let before = before_ms
-                .map(|ms| iso_ms(ms).ok_or_else(|| protocol("Invalid history cursor")))
-                .transpose()?;
             let mut variables = json!({
                 "workspaceId": workspace_id,
                 "pageDocId": doc_id,
@@ -69,7 +59,7 @@ impl<T: RawHttpTransport> DocHistoryPort for CompatV027Adapter<T> {
             // The TypeScript server uses the current time only when `before` is absent.
             // An explicit null fails there.
             if let Some(before) = before {
-                variables["before"] = Value::String(before);
+                variables["before"] = Value::String(before.to_owned());
             }
             let ctx = self.scoped_context(scope)?;
             let request = query(&ctx, "listHistory", HISTORIES, variables)?;
@@ -107,7 +97,7 @@ impl<T: RawHttpTransport> DocHistoryPort for CompatV027Adapter<T> {
         entry: &'a DocHistoryEntry,
     ) -> RemoteFuture<'a, DocHistorySnapshot> {
         Box::pin(async move {
-            if !valid_id(workspace_id) || !valid_id(doc_id) {
+            if !valid_path_segment(workspace_id) || !valid_path_segment(doc_id) {
                 return Err(protocol("Invalid history path"));
             }
             if parse_time_ms(&entry.opaque_version_token)? != entry.timestamp_ms {

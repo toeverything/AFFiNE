@@ -724,7 +724,7 @@ async fn history_pages_snapshots_and_recovery_use_server_timestamps() {
         data(json!({ "recoverDoc": later })),
     ]);
     let page = adapter
-        .list_doc_histories(&scope, "ws", "doc-1", Some(NOW + 2_000), 2)
+        .list_doc_histories(&scope, "ws", "doc-1", Some("2023-11-14T22:13:22.000Z"), 2)
         .await
         .unwrap();
     assert!(page.has_more);
@@ -796,4 +796,207 @@ async fn history_pages_snapshots_and_recovery_use_server_timestamps() {
         json!({ "workspaceId": "ws", "docId": "doc-1", "timestamp": NOW_RIIR })
     );
     assert_eq!(tape.requests.len(), 5);
+}
+
+#[tokio::test]
+async fn member_query_skip_validates_graphql_32_bit_int_bounds() {
+    let scope = scope();
+    let empty_members = || data(json!({ "workspace": { "memberCount": 0, "members": [] } }));
+
+    for (skip, should_succeed) in [
+        (0_u32, true),
+        (i32::MAX as u32, true),
+        (i32::MAX as u32 + 1, false),
+        (u32::MAX, false),
+    ] {
+        let replies = if should_succeed {
+            vec![empty_members()]
+        } else {
+            Vec::new()
+        };
+        let mut adapter = adapter(replies);
+        let result = adapter
+            .list_members(
+                &scope,
+                "ws",
+                MemberQuery {
+                    skip,
+                    take: 10,
+                    query: None,
+                },
+            )
+            .await;
+        let tape = adapter.into_transport();
+        if should_succeed {
+            assert!(result.is_ok(), "skip={skip} should succeed");
+            assert_eq!(tape.requests.len(), 1, "skip={skip}");
+            assert_eq!(
+                graphql_body(&tape.requests[0])["variables"]["skip"],
+                skip,
+                "skip={skip}"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(RemoteError::Protocol(_))),
+                "skip={skip} must be rejected locally"
+            );
+            assert_eq!(tape.requests.len(), 0, "skip={skip} sent an HTTP request");
+        }
+    }
+}
+
+#[tokio::test]
+async fn history_cursors_preserve_millisecond_and_microsecond_precision_across_pages_and_recovery()
+{
+    let scope = scope();
+    let ms_ts = "2023-11-14T22:13:21.123Z";
+    let us_ts = "2023-11-14T22:13:20.123456Z";
+    let older_us_ts = "2023-11-14T22:13:20.000001Z";
+    let history =
+        |timestamp: &str| json!({ "id": "doc-1", "timestamp": timestamp, "editor": null });
+
+    let mut adapter = adapter([
+        data(json!({ "workspace": { "histories": [
+            history(ms_ts),
+            history(us_ts),
+            history(older_us_ts)
+        ]}})),
+        data(json!({ "workspace": { "histories": [history(older_us_ts)] } })),
+        data(json!({ "workspace": { "histories": [history(us_ts), history(older_us_ts)] } })),
+        response(
+            200,
+            &[("content-type", "application/octet-stream")],
+            vec![7, 8],
+        ),
+        data(json!({ "recoverDoc": us_ts })),
+    ]);
+
+    let page1 = adapter
+        .list_doc_histories(&scope, "ws", "doc-1", None, 2)
+        .await
+        .unwrap();
+    assert!(page1.has_more);
+    let tokens1: Vec<&str> = page1
+        .entries
+        .iter()
+        .map(|entry| entry.opaque_version_token.as_str())
+        .collect();
+    assert_eq!(tokens1, [ms_ts, us_ts]);
+
+    let target = page1.entries[1].clone();
+    let page2 = adapter
+        .list_doc_histories(&scope, "ws", "doc-1", Some(&target.opaque_version_token), 2)
+        .await
+        .unwrap();
+    assert!(!page2.has_more);
+    assert_eq!(page2.entries.len(), 1);
+    assert_eq!(page2.entries[0].opaque_version_token, older_us_ts);
+    assert!(
+        !page2
+            .entries
+            .iter()
+            .any(|entry| entry.opaque_version_token == target.opaque_version_token)
+    );
+
+    let ms_page = adapter
+        .list_doc_histories(&scope, "ws", "doc-1", Some(ms_ts), 2)
+        .await
+        .unwrap();
+    assert_eq!(ms_page.entries[0].opaque_version_token, us_ts);
+
+    let snapshot = adapter
+        .fetch_history_snapshot(&scope, "ws", "doc-1", &target)
+        .await
+        .unwrap();
+    assert_eq!(
+        (snapshot.timestamp_ms, snapshot.update_v1),
+        (target.timestamp_ms, vec![7, 8])
+    );
+    adapter
+        .archive_before_recover(&scope, "ws", "doc-1", &target)
+        .await
+        .unwrap();
+
+    for blank in ["", "   ", "\t\n"] {
+        let err = adapter
+            .list_doc_histories(&scope, "ws", "doc-1", Some(blank), 2)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RemoteError::Protocol(_)), "blank={blank:?}");
+    }
+
+    let tape = adapter.into_transport();
+    assert_eq!(tape.requests.len(), 5);
+    assert!(
+        graphql_body(&tape.requests[0])["variables"]
+            .get("before")
+            .is_none()
+    );
+    assert_eq!(
+        graphql_body(&tape.requests[1])["variables"]["before"],
+        us_ts
+    );
+    assert_eq!(
+        graphql_body(&tape.requests[2])["variables"]["before"],
+        ms_ts
+    );
+    assert_eq!(
+        tape.requests[3].url,
+        format!("{ORIGIN}/api/workspaces/ws/docs/doc-1/histories/2023-11-14T22%3A13%3A20.123456Z")
+    );
+    assert_eq!(
+        graphql_body(&tape.requests[4])["variables"],
+        json!({ "workspaceId": "ws", "docId": "doc-1", "timestamp": us_ts })
+    );
+}
+
+#[tokio::test]
+async fn path_segment_validation_rejects_empty_and_dot_segments() {
+    let scope = scope();
+    let entry = DocHistoryEntry {
+        timestamp_ms: NOW,
+        opaque_version_token: NOW_TS.into(),
+        editor_name: None,
+        editor_avatar_url: None,
+    };
+
+    for invalid in ["", ".", ".."] {
+        let mut hist_adapter = adapter([]);
+        for (ws, doc) in [(invalid, "doc-1"), ("ws", invalid)] {
+            let err = hist_adapter
+                .fetch_history_snapshot(&scope, ws, doc, &entry)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, RemoteError::Protocol(_)), "{ws}/{doc}");
+        }
+        assert_eq!(hist_adapter.into_transport().requests.len(), 0);
+
+        let mut reader = CompatV027PublicReader::new(Tape::default(), ApiClientKind::Native, NOW);
+        for address in [
+            PublicDocAddress {
+                origin: ORIGIN.parse().unwrap(),
+                workspace_id: invalid.into(),
+                doc_id: "doc-1".into(),
+            },
+            PublicDocAddress {
+                origin: ORIGIN.parse().unwrap(),
+                workspace_id: "ws".into(),
+                doc_id: invalid.into(),
+            },
+        ] {
+            assert!(matches!(
+                reader.head_public_doc(&address).await,
+                Err(RemoteError::Protocol(_))
+            ));
+            assert!(matches!(
+                reader.fetch_public_doc(&address).await,
+                Err(RemoteError::Protocol(_))
+            ));
+        }
+        assert!(matches!(
+            reader.fetch_public_blob(&public_address(), invalid).await,
+            Err(RemoteError::Protocol(_))
+        ));
+        assert_eq!(reader.into_transport().requests.len(), 0);
+    }
 }

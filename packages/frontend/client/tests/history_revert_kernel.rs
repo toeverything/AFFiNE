@@ -244,7 +244,7 @@ impl DocHistoryPort for ArchivePort {
         _scope: &'a AccountScope,
         _workspace_id: &'a str,
         _doc_id: &'a str,
-        _before_ms: Option<i64>,
+        _before: Option<&'a str>,
         _take: u32,
     ) -> RemoteFuture<'a, DocHistoryPage> {
         Box::pin(async { Err(RemoteError::ReadOnly) })

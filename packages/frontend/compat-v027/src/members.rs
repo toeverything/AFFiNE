@@ -326,6 +326,8 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 #[serde(default)]
                 has_password: Option<bool>,
             }
+            let skip = i32::try_from(member_query.skip)
+                .map_err(|_| protocol("Member query skip exceeds GraphQL Int"))?;
             let take = member_query.take.clamp(1, MAX_MEMBER_PAGE);
             let search = member_query.query.filter(|text| !text.is_empty());
             let ctx = self.scoped_context(scope)?;
@@ -335,7 +337,7 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 MEMBERS,
                 json!({
                     "id": workspace_id,
-                    "skip": member_query.skip,
+                    "skip": skip,
                     "take": take + 1,
                     "query": search,
                 }),
