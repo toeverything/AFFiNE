@@ -62,16 +62,22 @@ function distanceToStep(angle: number, step = 15) {
 }
 
 /** Where the path generator really puts the source of `{ id } -> { position }`. */
-function generatedSourcePoint(mode: ConnectorMode, target: IVec): IVec {
+function generatedSourcePoint(
+  mode: ConnectorMode,
+  target: IVec,
+  sourceRect = rect
+): IVec {
   const connector: any = {
     mode,
-    source: { id: rect.id },
+    source: { id: sourceRect.id },
     target: { position: target },
     xywh: '',
     path: [],
     updatingPath: false,
   };
-  ConnectorPathGenerator.updatePath(connector, null, getElementById);
+  ConnectorPathGenerator.updatePath(connector, null, id =>
+    id === sourceRect.id ? (sourceRect as any) : null
+  );
   const first = connector.path[0];
   const [x, y] = JSON.parse(connector.xywh);
   return [x + first[0], y + first[1]];
@@ -130,6 +136,36 @@ describe('snapping around an endpoint that floats between element anchors', () =
     const source = generatedSourcePoint(ConnectorMode.Straight, point);
     expect(distanceToStep(angleBetween(source, point))).toBeLessThan(0.1);
   });
+
+  test.each<[string, IVec]>([
+    ['top-left', [-245, -345]],
+    ['top-right', [245, -345]],
+    ['bottom-left', [-245, 345]],
+    ['bottom-right', [245, 345]],
+  ])(
+    'keeps diagonal tie-break inside the chosen anchor territory on a wide rectangle (%s)',
+    (_quadrant, pointer) => {
+      const wideRect = new FakeRect('wide', -250, -100, 500, 200);
+      const origin = getConnectorSnapOrigin(
+        { source: { id: wideRect.id }, target: { position: pointer } },
+        'source',
+        id => (id === wideRect.id ? (wideRect as any) : null)
+      );
+
+      const { point } = resolveConnectorDragPoint({
+        origin,
+        point: pointer,
+        shift: true,
+      });
+
+      const source = generatedSourcePoint(
+        ConnectorMode.Straight,
+        point,
+        wideRect
+      );
+      expect(distanceToStep(angleBetween(source, point))).toBeLessThan(0.1);
+    }
+  );
 
   for (const mode of [
     ConnectorMode.Straight,

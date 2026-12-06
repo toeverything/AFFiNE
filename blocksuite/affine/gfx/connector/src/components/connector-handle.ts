@@ -87,21 +87,18 @@ export class EdgelessConnectorHandle extends WithDisposable(LitElement) {
   private _capPointerDown(e: PointerEvent, connection: 'target' | 'source') {
     const { gfx, connector, slots, _disposables } = this;
     e.stopPropagation();
-    const isStartPointer = connection === 'source';
-    // what the angle is measured from: the endpoint that is not being dragged,
-    // which stays put for the whole drag
-    const snapOrigin = getConnectorSnapOrigin(
-      connector,
-      isStartPointer ? 'target' : 'source',
-      id => gfx.getElementById(id)
-    );
+    const otherSide = connection === 'source' ? 'target' : 'source';
     _disposables.addFromEvent(document, 'pointermove', e => {
       const point = gfx.viewport.toModelCoordFromClientCoord([e.x, e.y]);
-      const otherSideId = connector[isStartPointer ? 'target' : 'source'].id;
+      const otherSideId = connector[otherSide].id;
 
-      // without a known origin there is nothing to snap around
+      // Resolve the opposite endpoint on each move so remote edits stay in sync.
       const snap = resolveConnectorDragPoint({
-        origin: snapOrigin,
+        origin: e.shiftKey
+          ? getConnectorSnapOrigin(connector, otherSide, id =>
+              gfx.getElementById(id)
+            )
+          : undefined,
         point,
         shift: e.shiftKey,
       });
