@@ -1,8 +1,8 @@
 use affine_client::remote::{
-    CatalogPort, InviteEntryStatus, InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview,
-    InviteToken, MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, RemoteError,
-    RemoteFuture, RemoteResult, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
-    WorkspaceRole,
+    AcceptInviteOutcome, CatalogPort, InviteConfirmationReason, InviteEntryStatus, InviteLinkInfo,
+    InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, MemberPage,
+    MemberQuery, MemberUserId, RemoteError, RemoteFuture, RemoteResult, WorkspaceCapabilities,
+    WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
 };
 use affine_store::AccountScope;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -243,6 +243,44 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             "grantMember",
         )
         .await
+    }
+
+    async fn confirm_acceptance_readonly(
+        &mut self,
+        scope: &AccountScope,
+        token: &InviteToken,
+        workspace_id: &str,
+    ) -> RemoteResult<AcceptInviteOutcome> {
+        if workspace_id.trim().is_empty() {
+            return Err(protocol("Invitation has no workspace"));
+        }
+        match self.preview(scope, token).await {
+            Ok(preview) => {
+                if preview.workspace_id != workspace_id {
+                    return Err(protocol("Invitation workspace changed"));
+                }
+                if let Some(status) = preview.status {
+                    return Ok(AcceptInviteOutcome::from_status(workspace_id, status));
+                }
+            }
+            Err(RemoteError::InvalidOrExpiredInvite) => {}
+            Err(error) => return pending_confirmation_or_err(scope, workspace_id, error),
+        }
+        match self.list_workspaces(scope).await {
+            Ok(workspaces) => {
+                if workspaces
+                    .iter()
+                    .any(|workspace| workspace.id == workspace_id)
+                {
+                    Ok(AcceptInviteOutcome::Accepted {
+                        workspace_id: workspace_id.to_owned(),
+                    })
+                } else {
+                    Err(RemoteError::InvalidOrExpiredInvite)
+                }
+            }
+            Err(error) => pending_confirmation_or_err(scope, workspace_id, error),
+        }
     }
 }
 
@@ -533,8 +571,40 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
         token: &'a InviteToken,
     ) -> RemoteFuture<'a, MemberInviteStatus> {
         Box::pin(async move {
-            // Acceptance can remove the invitation. Read its workspace first.
-            let workspace_id = self.preview(scope, token).await?.workspace_id;
+            match self.accept_invite_outcome(scope, token, None).await? {
+                AcceptInviteOutcome::Accepted { .. } => Ok(MemberInviteStatus::Accepted),
+                AcceptInviteOutcome::PendingReview { status, .. } => Ok(status),
+                AcceptInviteOutcome::NeedMoreSeat { .. } => Ok(MemberInviteStatus::NeedMoreSeat),
+                AcceptInviteOutcome::PendingConfirmation {
+                    reason,
+                    retry_after_ms,
+                    ..
+                } => Err(match reason {
+                    InviteConfirmationReason::RateLimited => {
+                        RemoteError::RateLimited { retry_after_ms }
+                    }
+                    InviteConfirmationReason::TransientNetwork => RemoteError::TransientNetwork,
+                }),
+            }
+        })
+    }
+
+    fn accept_invite_outcome<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        token: &'a InviteToken,
+        known_workspace_id: Option<&'a str>,
+    ) -> RemoteFuture<'a, AcceptInviteOutcome> {
+        Box::pin(async move {
+            // Reuse a known workspace ID from an earlier preview so acceptance skips an extra
+            // rate-limited `getInviteInfo` round-trip.
+            let workspace_id = match known_workspace_id.filter(|id| !id.trim().is_empty()) {
+                Some(workspace_id) => workspace_id.to_owned(),
+                None => self.preview(scope, token).await?.workspace_id,
+            };
+            if workspace_id.trim().is_empty() {
+                return Err(protocol("Invitation has no workspace"));
+            }
             let data: Value = self
                 .invite_graphql(
                     scope,
@@ -544,29 +614,18 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 )
                 .await?;
             receipt(&data, "acceptInviteById")?;
-            match self.preview(scope, token).await {
-                Ok(preview) => {
-                    if preview.workspace_id != workspace_id {
-                        return Err(protocol("Invitation workspace changed"));
-                    }
-                    if let Some(status) = preview.status {
-                        return Ok(status);
-                    }
-                }
-                Err(RemoteError::InvalidOrExpiredInvite) => {}
-                Err(error) => return Err(error),
-            }
-            if self
-                .list_workspaces(scope)
-                .await?
-                .iter()
-                .any(|workspace| workspace.id == workspace_id)
-            {
-                Ok(MemberInviteStatus::Accepted)
-            } else {
-                Err(RemoteError::InvalidOrExpiredInvite)
-            }
+            self.confirm_acceptance_readonly(scope, token, &workspace_id)
+                .await
         })
+    }
+
+    fn confirm_invite_acceptance<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        token: &'a InviteToken,
+        workspace_id: &'a str,
+    ) -> RemoteFuture<'a, AcceptInviteOutcome> {
+        Box::pin(self.confirm_acceptance_readonly(scope, token, workspace_id))
     }
 
     fn approve_member<'a>(
@@ -640,6 +699,32 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
             json!({ "workspaceId": workspace_id }),
             "leaveWorkspace",
         ))
+    }
+}
+
+/// Convert rate-limit or transient confirmation read errors into `PendingConfirmation` after a
+/// write receipt has been recorded.
+fn pending_confirmation_or_err(
+    scope: &AccountScope,
+    workspace_id: &str,
+    error: RemoteError,
+) -> RemoteResult<AcceptInviteOutcome> {
+    match error {
+        RemoteError::RateLimited { retry_after_ms } => {
+            Ok(AcceptInviteOutcome::pending_confirmation(
+                scope.clone(),
+                workspace_id,
+                InviteConfirmationReason::RateLimited,
+                retry_after_ms,
+            ))
+        }
+        RemoteError::TransientNetwork => Ok(AcceptInviteOutcome::pending_confirmation(
+            scope.clone(),
+            workspace_id,
+            InviteConfirmationReason::TransientNetwork,
+            None,
+        )),
+        other => Err(other),
     }
 }
 

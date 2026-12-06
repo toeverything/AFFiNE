@@ -19,9 +19,11 @@ pub use document::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate};
 pub use error::RemoteError;
 pub use history::{DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot};
 pub use members::{
-    InviteEntryStatus, InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
-    MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, WorkspaceCapabilities,
-    WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
+    AcceptInviteOutcome, InviteConfirmationReason, InviteEntryStatus, InviteLinkInfo,
+    InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberActionPermissions,
+    MemberInviteStatus, MemberPage, MemberQuery, MemberRowAction, MemberUserId,
+    WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
+    member_action_permissions, member_row_actions,
 };
 pub use probe::{
     MIN_SUPPORTED_SERVER_VERSION, ServerProbe, ServerProbePort, ensure_supported_server_version,

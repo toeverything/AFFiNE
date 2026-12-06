@@ -3,10 +3,10 @@
 use std::collections::VecDeque;
 
 use affine_client::remote::{
-    DocHistoryEntry, DocHistoryPort, DocPublicationPort, DocShareState, InviteEntryStatus,
-    InviteLinkTtl, InviteToken, MemberInviteStatus, MemberQuery, MemberUserId, PublicDocAddress,
-    PublicDocReader, PublicDocViewMode, RemoteError, RemoteFuture, RemoteResult,
-    WorkspaceMembersPort, WorkspaceRole,
+    AcceptInviteOutcome, DocHistoryEntry, DocHistoryPort, DocPublicationPort, DocShareState,
+    InviteConfirmationReason, InviteEntryStatus, InviteLinkTtl, InviteToken, MemberInviteStatus,
+    MemberQuery, MemberUserId, PublicDocAddress, PublicDocReader, PublicDocViewMode, RemoteError,
+    RemoteFuture, RemoteResult, WorkspaceMembersPort, WorkspaceRole,
 };
 use affine_compat_v027::{
     CompatV027Adapter, CompatV027PublicReader,
@@ -530,6 +530,244 @@ async fn acceptance_propagates_confirmation_and_membership_lookup_errors() {
             );
             assert_eq!(adapter.into_transport().requests.len(), count);
         }
+    }
+}
+
+#[tokio::test]
+async fn acceptance_outcome_enters_readonly_pending_confirmation_on_429_503_and_disconnect_without_mutation_resend()
+ {
+    let scope = scope();
+    let token = InviteToken::new("invite-1");
+    for (reply, reason, retry_after_secs, retry_after_ms) in [
+        (
+            (|| response(429, &[("Retry-After", "7")], Vec::new())) as fn() -> _,
+            InviteConfirmationReason::RateLimited,
+            Some(7),
+            Some(7_000),
+        ),
+        (
+            || response(503, &[], Vec::new()),
+            InviteConfirmationReason::TransientNetwork,
+            None,
+            None,
+        ),
+        (
+            || Err(RemoteError::TransientNetwork),
+            InviteConfirmationReason::TransientNetwork,
+            None,
+            None,
+        ),
+    ] {
+        for verify_membership in [false, true] {
+            for known_ws in [Some("ws"), None] {
+                let mut replies = Vec::new();
+                if known_ws.is_none() {
+                    replies.push(invite_info(Value::Null));
+                }
+                replies.push(data(json!({ "acceptInviteById": true })));
+                if verify_membership {
+                    replies.push(graphql_error("NOT_FOUND", "RESOURCE_NOT_FOUND", 404));
+                }
+                replies.push(reply());
+                // Follow-up read-only confirmation succeeds without re-sending the mutation.
+                if verify_membership {
+                    replies.push(graphql_error("NOT_FOUND", "RESOURCE_NOT_FOUND", 404));
+                    replies.push(data(json!({ "workspaces": [{
+                        "id": "ws",
+                        "role": "Collaborator",
+                        "permissions": { "Workspace_CreateDoc": true }
+                    }] })));
+                } else {
+                    replies.push(invite_info(json!("UnderReview")));
+                }
+
+                let mut adapter = adapter(replies);
+                let outcome = adapter
+                    .accept_invite_outcome(&scope, &token, known_ws)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    outcome,
+                    AcceptInviteOutcome::PendingConfirmation {
+                        scope: scope.clone(),
+                        workspace_id: "ws".into(),
+                        reason,
+                        retry_after_secs,
+                        retry_after_ms,
+                    }
+                );
+                assert_eq!(outcome.retry_after_secs(), retry_after_secs);
+
+                let confirmed = adapter
+                    .confirm_invite_acceptance(&scope, &token, outcome.workspace_id())
+                    .await
+                    .unwrap();
+                let expected_confirmed = if verify_membership {
+                    AcceptInviteOutcome::Accepted {
+                        workspace_id: "ws".into(),
+                    }
+                } else {
+                    AcceptInviteOutcome::PendingReview {
+                        workspace_id: "ws".into(),
+                        status: MemberInviteStatus::UnderReview,
+                    }
+                };
+                assert_eq!(confirmed, expected_confirmed);
+
+                let tape = adapter.into_transport();
+                let ops = operations(&tape);
+                let accept_count = ops
+                    .iter()
+                    .filter(|op| op.as_str() == "acceptInviteByInviteId")
+                    .count();
+                assert_eq!(accept_count, 1, "mutation must run at most once: {ops:?}");
+                if known_ws.is_some() {
+                    assert_eq!(ops[0], "acceptInviteByInviteId");
+                } else {
+                    assert_eq!(ops[0], "getInviteInfo");
+                    assert_eq!(ops[1], "acceptInviteByInviteId");
+                }
+            }
+        }
+    }
+
+    // Without a write receipt, 429 or 503 on the mutation itself stays an error.
+    for reply in [
+        response(429, &[("Retry-After", "5")], Vec::new()),
+        response(503, &[], Vec::new()),
+    ] {
+        let mut adapter = adapter([reply]);
+        assert!(
+            adapter
+                .accept_invite_outcome(&scope, &token, Some("ws"))
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn acceptance_outcome_distinguishes_review_seat_accepted_and_account_mismatch() {
+    let scope = scope();
+    let token = InviteToken::new("invite-1");
+
+    // 1. Under review statuses (`UnderReview`, `Pending`, `NeedMoreSeatAndReview`, `AllocatingSeat`).
+    for status in [
+        ("UnderReview", MemberInviteStatus::UnderReview),
+        ("Pending", MemberInviteStatus::Pending),
+        (
+            "NeedMoreSeatAndReview",
+            MemberInviteStatus::NeedMoreSeatAndReview,
+        ),
+        ("AllocatingSeat", MemberInviteStatus::AllocatingSeat),
+    ] {
+        let mut adapter = adapter([
+            data(json!({ "acceptInviteById": true })),
+            invite_info(json!(status.0)),
+        ]);
+        let outcome = adapter
+            .accept_invite_outcome(&scope, &token, Some("ws"))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            AcceptInviteOutcome::PendingReview {
+                workspace_id: "ws".into(),
+                status: status.1,
+            }
+        );
+        let tape = adapter.into_transport();
+        assert_eq!(
+            operations(&tape),
+            ["acceptInviteByInviteId", "getInviteInfo"]
+        );
+    }
+
+    // 2. Seat limit reached (`NeedMoreSeat`).
+    let mut seat_adapter = adapter([
+        data(json!({ "acceptInviteById": true })),
+        invite_info(json!("NeedMoreSeat")),
+    ]);
+    assert_eq!(
+        seat_adapter
+            .accept_invite_outcome(&scope, &token, Some("ws"))
+            .await
+            .unwrap(),
+        AcceptInviteOutcome::NeedMoreSeat {
+            workspace_id: "ws".into(),
+        }
+    );
+
+    // 3. Accepted (both explicit `Accepted` status and consumed invite via `listWorkspaces`).
+    let mut explicit_accepted = adapter([
+        data(json!({ "acceptInviteById": true })),
+        invite_info(json!("Accepted")),
+    ]);
+    assert_eq!(
+        explicit_accepted
+            .accept_invite_outcome(&scope, &token, Some("ws"))
+            .await
+            .unwrap(),
+        AcceptInviteOutcome::Accepted {
+            workspace_id: "ws".into(),
+        }
+    );
+
+    let mut consumed_accepted = adapter([
+        data(json!({ "acceptInviteById": true })),
+        graphql_error("INVALID_INVITATION", "INVALID_INPUT", 400),
+        data(json!({ "workspaces": [{
+            "id": "ws",
+            "role": "Collaborator",
+            "permissions": { "Workspace_CreateDoc": true }
+        }] })),
+    ]);
+    assert_eq!(
+        consumed_accepted
+            .accept_invite_outcome(&scope, &token, Some("ws"))
+            .await
+            .unwrap(),
+        AcceptInviteOutcome::Accepted {
+            workspace_id: "ws".into(),
+        }
+    );
+
+    // 4. Account mismatch on acceptance mutation.
+    let mut mismatch = adapter([graphql_error(
+        "INVITATION_ACCOUNT_MISMATCH",
+        "ACTION_FORBIDDEN",
+        403,
+    )]);
+    assert_eq!(
+        mismatch
+            .accept_invite_outcome(&scope, &token, Some("ws"))
+            .await,
+        Err(RemoteError::InviteAccountMismatch)
+    );
+    assert_eq!(
+        operations(&mismatch.into_transport()),
+        ["acceptInviteByInviteId"]
+    );
+}
+
+#[tokio::test]
+async fn acceptance_outcome_rejects_empty_workspace_id_without_mutation() {
+    let scope = scope();
+    let token = InviteToken::new("invite-1");
+    for (known, preview_ws) in [(None, ""), (Some(""), "   ")] {
+        let mut adapter = adapter([data(json!({ "getInviteInfo": {
+            "workspace": { "id": preview_ws, "name": "Notes" },
+            "user": { "name": "Lin" },
+            "invitee": { "email": "alice@example.com" },
+            "status": null
+        }}))]);
+        let err = adapter
+            .accept_invite_outcome(&scope, &token, known)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RemoteError::Protocol(_)));
+        let tape = adapter.into_transport();
+        assert_eq!(operations(&tape), ["getInviteInfo"]);
     }
 }
 
