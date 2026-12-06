@@ -1,6 +1,9 @@
 use std::sync::{Arc, Mutex};
 
-use blocksuite_playground_doc::{read::BlockContent, schema::SurfaceElementSpec};
+use blocksuite_playground_doc::{
+    read::{BlockContent, SurfaceElementKind},
+    schema::SurfaceElementSpec,
+};
 use ui_tokens::ThemeMode;
 
 use super::*;
@@ -68,22 +71,12 @@ fn imported_markdown_html_and_snapshot_survive_a_cold_reopen() -> Result<()> {
         },
         3,
     )?;
-    let snapshot = Snapshot {
-        version: 1,
-        title: "Board".into(),
-        edgeless: true,
-        page_width: Some(PageWidth::Full),
-        update_v1: page.encode_update_v1()?,
-    };
-    let board_id = ImportedDoc::read(
-        ImportFormat::Snapshot,
-        SourceFile {
-            name: "Board.affine-snapshot.json".into(),
-            bytes: serde_json::to_vec(&snapshot)?,
-        },
-        TIME,
-    )?
-    .install(&mut state.store, TIME)?;
+    let snapshot = page.read_page_snapshot()?;
+    let root = snapshot.root.as_ref().context("Board root")?;
+    let bytes = compat_bs_zip_v1::encode(&page, root, "Board", 1, &[], |_| None)?;
+    let bundle = compat_bs_zip_v1::decode(&bytes, TIME)?;
+    let (board_id, _) =
+        super::zip_install::commit_validated_zip_import(&mut state.store, bundle, true, TIME)?;
 
     let mut stored = StoredWorkspaces::new();
     let docs = stored.entry(space.clone()).or_default();
@@ -126,16 +119,17 @@ fn imported_markdown_html_and_snapshot_survive_a_cold_reopen() -> Result<()> {
     assert!(html_body.walk().any(|b| matches!(&b.content, BlockContent::List { text, .. } if text.plain == "Parent")
         && b.children.iter().any(|child| matches!(&child.content, BlockContent::List { text, .. } if text.plain == "Child"))));
     assert_eq!(board.meta.default_mode, DocMode::Edgeless);
-    assert_eq!(board.meta.page_width, Some(PageWidth::Full));
-    assert_eq!(
-        board.session.encode_state_vector_v1()?,
-        page.encode_state_vector_v1()?
-    );
-    assert_eq!(
-        board.session.export_doc_json()?["blocks"],
-        page.export_doc_json()?["blocks"]
-    );
-    assert_eq!(board.snapshot.root, page.read_page_snapshot()?.root);
+    let root = board
+        .snapshot
+        .root
+        .as_ref()
+        .context("Imported board root")?;
+    assert!(root.walk().any(|block| match &block.content {
+        BlockContent::Surface { elements, .. } => elements.iter().any(|element| {
+            matches!(&element.kind, SurfaceElementKind::Shape(shape) if shape.text.plain == "Sketch")
+        }),
+        _ => false,
+    }));
     Ok(())
 }
 
@@ -362,51 +356,6 @@ fn visual_exports_embed_avif_and_report_unsupported_images() -> Result<()> {
             };
             assert!(error.to_string().contains("unsupported image format"));
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn snapshot_payload_reads_base64_and_legacy_arrays_under_the_file_limit() -> Result<()> {
-    let snapshot = Snapshot {
-        version: 1,
-        title: "Test board".into(),
-        edgeless: true,
-        page_width: None,
-        update_v1: (0..=255_u8).cycle().take(1024).collect(),
-    };
-    let package = serialize_snapshot(&snapshot, MAX_FILE_BYTES)?;
-    let mut json: serde_json::Value = serde_json::from_slice(&package)?;
-    let encoded = json["update_v1"].as_str().context("Base64 payload")?;
-    assert_eq!(
-        encoded.len(),
-        base64::encoded_length(snapshot.update_v1.len())
-    );
-    assert_eq!(base64::decode(encoded)?, snapshot.update_v1);
-    assert_eq!(
-        serde_json::from_slice::<Snapshot>(&package)?.update_v1,
-        snapshot.update_v1
-    );
-    assert_eq!(serialize_snapshot(&snapshot, package.len())?, package);
-    assert!(serialize_snapshot(&snapshot, package.len() - 1).is_err());
-    assert!(serialize_snapshot(&snapshot, 16).is_err());
-
-    json["update_v1"] = serde_json::to_value(&snapshot.update_v1)?;
-    assert_eq!(
-        serde_json::from_value::<Snapshot>(json)?.update_v1,
-        snapshot.update_v1
-    );
-    for (plain, encoded) in [
-        (b"".as_slice(), ""),
-        (b"f", "Zg=="),
-        (b"fo", "Zm8="),
-        (b"foo", "Zm9v"),
-    ] {
-        assert_eq!(base64::encode(plain), encoded);
-        assert_eq!(base64::decode(encoded)?, plain);
-    }
-    for invalid in ["AA", "ZA=A", "Zh==", "Zm9=", "YQ==Yg=="] {
-        assert!(base64::decode(invalid).is_err());
     }
     Ok(())
 }
@@ -667,5 +616,134 @@ fn document_exports_link_cards_and_expand_synced_content_one_level() -> Result<(
         assert!(content.contains(&link("missing", "Untitled")));
         assert!(content.find(&link(&child, child_title)) < content.find("Shared body"));
     }
+    Ok(())
+}
+
+#[test]
+fn connected_workspace_rejects_snapshot_assets_before_writing() -> Result<()> {
+    let (mut state, mut sessions) =
+        DesktopAppState::open_local(&StoredWorkspaces::new(), ThemeMode::Light, TODAY, TIME)?;
+    let workspace = state.store.active_workspace().id.clone();
+    let index = sessions
+        .iter()
+        .position(|(id, _)| id == &workspace)
+        .context("Open workspace")?;
+    let (_, session) = sessions.swap_remove(index);
+    let mut session = session;
+    let _ = session.drain_persist_updates();
+    let session = Arc::new(Mutex::new(session));
+    state.store.bind_writer(SessionWriter::new(
+        &workspace,
+        session.clone(),
+        Arc::default(),
+        TIME,
+    ));
+    let before = state.store.visible_docs().len();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../templates/onboarding/onboarding.zip");
+    let bytes = std::fs::read(fixture)?;
+    let bundle = compat_bs_zip_v1::decode(&bytes, TIME)?;
+    let ids: Vec<_> = bundle.docs.iter().map(|doc| doc.id.clone()).collect();
+    let keys: Vec<_> = bundle.blobs.keys().cloned().collect();
+    let error = match super::zip_install::commit_validated_zip_import(
+        &mut state.store,
+        bundle,
+        false,
+        TIME,
+    ) {
+        Ok(_) => bail!("Import accepted attachments without a storage port."),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("cannot store imported attachments")
+    );
+    assert_eq!(state.store.visible_docs().len(), before);
+    let mut session = session
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Cannot lock the session."))?;
+    assert!(session.drain_persist_updates().is_empty());
+    assert!(ids.iter().all(|id| !session.is_doc_loaded(id)));
+    assert!(keys.iter().all(|key| session.blob_bytes(key).is_none()));
+    Ok(())
+}
+
+#[test]
+fn a_partial_snapshot_write_removes_pages_from_the_session_root() -> Result<()> {
+    let (_, mut workspaces) =
+        DesktopAppState::open_local(&StoredWorkspaces::new(), ThemeMode::Light, TODAY, TIME)?;
+    let (_, mut session) = workspaces.pop().context("Open workspace")?;
+    let _ = session.drain_persist_updates();
+    let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../templates/onboarding/onboarding.zip");
+    let bundle = compat_bs_zip_v1::decode(&std::fs::read(input)?, TIME)?;
+    let mut prepared = bundle
+        .docs
+        .into_iter()
+        .map(|doc| {
+            let mut page = PageDocSession::new(doc.id, doc.client)?;
+            page.apply_remote_update_v1(&doc.update_v1)?;
+            ImportedDoc {
+                page,
+                mode: doc.mode,
+            }
+            .prepare(TIME)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    prepared
+        .last_mut()
+        .context("Second document")?
+        .update
+        .clear();
+    let result = portable::apply_batch(
+        &mut session,
+        &prepared,
+        |session, doc| doc.save(session, TIME).map_err(Into::into),
+        |session, doc| {
+            session
+                .delete_document_permanently(&doc.meta.id, TIME)
+                .map(|_| ())
+                .map_err(Into::into)
+        },
+    );
+    assert!(result.is_err());
+    let writes = session.drain_persist_updates();
+    let directory = session.directory().lock_directory();
+    for doc in prepared {
+        assert!(directory.db().root().get_page(&doc.meta.id)?.is_none());
+        assert!(!session.is_doc_loaded(&doc.meta.id));
+        assert!(!writes.iter().any(|write| write.doc_id == doc.meta.id));
+    }
+    assert!(
+        bundle
+            .blobs
+            .keys()
+            .all(|key| session.blob_bytes(key).is_none())
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_local_zip_import_keeps_both_document_groups_and_reuses_asset_keys() -> Result<()> {
+    let (mut state, _) =
+        DesktopAppState::open_local(&StoredWorkspaces::new(), ThemeMode::Light, TODAY, TIME)?;
+    let before = state.store.visible_docs().len();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../templates/onboarding/onboarding.zip");
+    let bytes = std::fs::read(path)?;
+    let input = compat_bs_zip_v1::decode(&bytes, TIME)?;
+    let first =
+        super::zip_install::commit_validated_zip_import(&mut state.store, input, true, TIME)?;
+    let input = compat_bs_zip_v1::decode(&bytes, TIME)?;
+    let second =
+        super::zip_install::commit_validated_zip_import(&mut state.store, input, true, TIME)?;
+
+    assert_ne!(first.0, second.0);
+    assert!(state.store.get_doc(&first.0).is_some());
+    assert!(state.store.get_doc(&second.0).is_some());
+    assert_eq!(state.store.visible_docs().len(), before + 4);
+    assert_eq!(first.1.len(), 19);
+    assert_eq!(first.1, second.1);
     Ok(())
 }

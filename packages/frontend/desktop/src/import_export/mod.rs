@@ -1,13 +1,17 @@
 mod base64;
+mod compat_bs_zip_v1;
 mod document;
 mod image_mime;
 mod markdown_escape;
 mod markdown_import;
 mod markdown_inline;
+mod mini_zip;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+mod portable;
 #[cfg(target_arch = "wasm32")]
 mod web;
+mod zip_install;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{choose_files, deliver};
@@ -15,16 +19,14 @@ pub(crate) use native::{choose_files, deliver};
 pub(crate) use web::{choose_files, deliver};
 
 use affine_client::ClientError;
-use affine_store::directory::{CreateDocId, CreateDocRequest, DocId, DocMode};
+use affine_store::directory::{CreateDocId, CreateDocRequest, DocId, DocMode, WorkspaceDirectory};
 use anyhow::{Context as _, Result, bail, ensure};
 use blocksuite_editor::clipboard::{Slice, SliceBlock, sanitize::sanitize_slice};
 use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession, try_random_client_id};
-use serde::{Deserialize, Serialize};
 
-use crate::{
-    DesktopDocMeta, DesktopDocStore,
-    doc_store::{LiveDocEntry, PageWidth},
-};
+use self::portable::{PortableBlob, PortableDoc, PortableDocBundle, SnapshotKind, snapshot_kind};
+
+use crate::{DesktopDocMeta, DesktopDocStore, doc_store::LiveDocEntry};
 
 pub(crate) const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -51,71 +53,9 @@ pub(crate) enum ExportFormat {
     Print,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Snapshot {
-    version: u8,
-    title: String,
-    edgeless: bool,
-    page_width: Option<PageWidth>,
-    #[serde(with = "snapshot_update")]
-    update_v1: Vec<u8>,
-}
-
-mod snapshot_update {
-    use serde::{
-        Deserializer, Serializer,
-        de::{self, SeqAccess, Visitor},
-    };
-
-    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&super::base64::encode(bytes))
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Vec<u8>, D::Error> {
-        struct Update;
-        impl<'de> Visitor<'de> for Update {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a Base64 string or an array of bytes")
-            }
-
-            fn visit_str<E: de::Error>(self, encoded: &str) -> Result<Self::Value, E> {
-                super::base64::decode(encoded).map_err(E::custom)
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut bytes = Vec::new();
-                while let Some(byte) = seq.next_element()? {
-                    bytes.push(byte);
-                }
-                Ok(bytes)
-            }
-        }
-        deserializer.deserialize_any(Update)
-    }
-}
-
-fn serialize_snapshot(snapshot: &Snapshot, max_bytes: usize) -> Result<Vec<u8>> {
-    ensure!(
-        base64::encoded_length(snapshot.update_v1.len()).saturating_add(snapshot.title.len())
-            <= max_bytes,
-        "The snapshot exceeds the maximum import size."
-    );
-    let bytes = serde_json::to_vec(snapshot)?;
-    ensure!(
-        bytes.len() <= max_bytes,
-        "The snapshot exceeds the maximum import size."
-    );
-    Ok(bytes)
-}
-
 pub(crate) struct ImportedDoc {
     page: PageDocSession,
     mode: DocMode,
-    page_width: Option<PageWidth>,
 }
 
 impl ImportedDoc {
@@ -123,33 +63,9 @@ impl ImportedDoc {
         ensure!(file.bytes.len() <= MAX_FILE_BYTES, "The file is too large.");
         let client_id = try_random_client_id()?;
         let mut page = PageDocSession::new(format!("doc-{client_id:x}"), client_id)?;
-        let mut mode = DocMode::Page;
-        let mut page_width = None;
         let time = now_ms.max(0) as u64;
         match format {
-            ImportFormat::Snapshot => {
-                let update = if file.name.to_ascii_lowercase().ends_with(".json") {
-                    let snapshot: Snapshot = serde_json::from_slice(&file.bytes)
-                        .context("Cannot read the snapshot file.")?;
-                    ensure!(
-                        snapshot.version == 1,
-                        "This snapshot version is unsupported."
-                    );
-                    if snapshot.edgeless {
-                        mode = DocMode::Edgeless;
-                    }
-                    page_width = snapshot.page_width;
-                    snapshot.update_v1
-                } else {
-                    file.bytes
-                };
-                page.apply_remote_update_v1(&update)
-                    .context("Cannot read the Yjs update.")?;
-                ensure!(
-                    page.read_page_snapshot()?.root.is_some(),
-                    "The snapshot has no page."
-                );
-            }
+            ImportFormat::Snapshot => bail!("Select a BlockSuite ZIP snapshot."),
             ImportFormat::Markdown | ImportFormat::Html => {
                 let source = std::str::from_utf8(&file.bytes)
                     .context("The file must use UTF-8 text.")?
@@ -211,18 +127,17 @@ impl ImportedDoc {
         }
         Ok(Self {
             page,
-            mode,
-            page_width,
+            mode: DocMode::Page,
         })
     }
 
     pub(crate) fn install(self, store: &mut DesktopDocStore, now_ms: i64) -> Result<String> {
-        ensure!(!store.is_readonly_sqlite(), "This workspace is read-only.");
-        let Self {
-            page,
-            mode,
-            page_width,
-        } = self;
+        let prepared = self.prepare(now_ms)?;
+        prepared.install(store, now_ms)
+    }
+
+    fn prepare(self, now_ms: i64) -> Result<PreparedDoc> {
+        let Self { page, mode } = self;
         let id = page.guid().to_owned();
         let snapshot = page.read_page_snapshot()?;
         let root = snapshot
@@ -246,36 +161,9 @@ impl ImportedDoc {
             .find(|node| node.flavour == "affine:surface")
             .map_or_else(String::new, |node| node.id.clone());
         let update = page.encode_update_v1()?;
-        let request = CreateDocRequest {
-            id: CreateDocId::explicit(DocId::new(id.clone())?),
-            title: title.clone(),
-            mode,
-            now_ms,
-        };
-
-        if let Some(result) = store.with_session(now_ms, |session| {
-            let empty = PageDocSession::new(&id, page.client_id())
-                .map_err(|error| ClientError::Store(error.to_string()))?;
-            session
-                .directory()
-                .lock_directory()
-                .create_doc(request)
-                .map_err(|error| ClientError::Store(error.to_string()))?;
-            let updates = session.directory_mut().drain_pending_updates();
-            session.enqueue_pending_persist_updates(updates.clone());
-            for update in updates {
-                session.queue_doc_update(&update.doc_id, update.update, now_ms)?;
-            }
-            session.register_loaded_doc(id.clone(), empty);
-            session.merge_local_doc_update(&id, &update, now_ms)
-        }) {
-            ensure!(result?, "Cannot save the imported document.");
-            store.mark_writer_started(&id);
-        }
-
-        store.register_seeded(
+        let meta =
             DesktopDocMeta {
-                id: id.clone(),
+                id,
                 title,
                 summary: root
                     .children
@@ -296,15 +184,89 @@ impl ImportedDoc {
                 journal_date: None,
                 updated_at_ms: now_ms,
                 outgoing_refs: Vec::new(),
-            },
+            };
+        Ok(PreparedDoc {
+            meta,
             page,
             note,
             surface,
-        );
-        if let Some(page_width) = page_width {
-            store.set_doc_page_width(&id, page_width);
+            update,
+            created_at_ms: now_ms,
+        })
+    }
+}
+
+struct PreparedDoc {
+    meta: DesktopDocMeta,
+    page: PageDocSession,
+    note: String,
+    surface: String,
+    update: Vec<u8>,
+    created_at_ms: i64,
+}
+
+impl PreparedDoc {
+    fn save(
+        &self,
+        session: &mut affine_client::WorkspaceSession,
+        now_ms: i64,
+    ) -> affine_client::ClientResult<()> {
+        let store_error = |error: &dyn std::fmt::Display| ClientError::Store(error.to_string());
+        let id = &self.meta.id;
+        let empty = PageDocSession::new(id, self.page.client_id()).map_err(|e| store_error(&e))?;
+        self.write_metadata(&mut session.directory().lock_directory())
+            .map_err(|e| store_error(&e))?;
+        let updates = session.directory_mut().drain_pending_updates();
+        session.enqueue_pending_persist_updates(updates.clone());
+        for update in updates {
+            session.queue_doc_update(&update.doc_id, update.update, now_ms)?;
         }
+        session.register_loaded_doc(id.clone(), empty);
+        if session.merge_local_doc_update(id, &self.update, now_ms)? {
+            Ok(())
+        } else {
+            Err(ClientError::Store(
+                "Cannot save the imported document.".into(),
+            ))
+        }
+    }
+
+    fn write_metadata(&self, directory: &mut WorkspaceDirectory) -> affine_store::StoreResult<()> {
+        directory.create_doc(CreateDocRequest {
+            id: CreateDocId::explicit(DocId::new(self.meta.id.clone())?),
+            title: self.meta.title.clone(),
+            mode: self.meta.default_mode,
+            now_ms: self.created_at_ms,
+        })?;
+        if !self.meta.tags.is_empty() {
+            directory
+                .db_mut()
+                .set_page_tags(&self.meta.id, &self.meta.tags)?;
+        }
+        Ok(())
+    }
+
+    fn publish(self, store: &mut DesktopDocStore, bound: bool) -> Result<String> {
+        self.write_metadata(&mut store.directory)?;
+        let id = self.meta.id.clone();
+        if bound {
+            store.mark_writer_started(&id);
+        }
+        store.register_seeded(self.meta, self.page, self.note, self.surface);
         Ok(id)
+    }
+
+    fn install(self, store: &mut DesktopDocStore, now_ms: i64) -> Result<String> {
+        ensure!(!store.is_readonly_sqlite(), "This workspace is read-only.");
+        let bound = if let Some(result) =
+            store.with_session(now_ms, |session| self.save(session, now_ms))
+        {
+            result?;
+            true
+        } else {
+            false
+        };
+        self.publish(store, bound)
     }
 }
 
@@ -377,18 +339,9 @@ pub(crate) fn export(
     );
     let (suffix, _mime, bytes) = match format {
         ExportFormat::Snapshot => (
-            ".affine-snapshot.json",
-            "application/json",
-            serialize_snapshot(
-                &Snapshot {
-                    version: 1,
-                    title: entry.meta.title.clone(),
-                    edgeless: entry.meta.default_mode == DocMode::Edgeless,
-                    page_width: entry.meta.page_width,
-                    update_v1: entry.session.encode_update_v1()?,
-                },
-                MAX_FILE_BYTES,
-            )?,
+            ".bs.zip",
+            "application/zip",
+            store.export_document_snapshot(&entry.meta.id, images)?,
         ),
         ExportFormat::Markdown | ExportFormat::CopyMarkdown => (
             ".md",
@@ -424,6 +377,41 @@ pub(crate) fn export(
     })
 }
 
+impl DesktopDocStore {
+    /// Export a document in the active workspace as a BlockSuite ZIP snapshot.
+    pub fn export_document_snapshot(
+        &self,
+        id: &str,
+        images: Option<&playground::room_client::BlobMap>,
+    ) -> Result<Vec<u8>> {
+        let entry = self.get_doc(id).context("The document is unavailable.")?;
+        let root = entry
+            .snapshot
+            .root
+            .as_ref()
+            .context("The document has no page.")?;
+        let meta = self.directory.db().root().get_page(id)?;
+        let created_at_ms = meta
+            .as_ref()
+            .map_or(entry.meta.updated_at_ms, |meta| meta.create_date_ms);
+        let tags = meta
+            .as_ref()
+            .map_or(entry.meta.tags.as_slice(), |meta| meta.tags.as_slice());
+        compat_bs_zip_v1::encode(
+            &entry.session,
+            root,
+            &entry.meta.title,
+            created_at_ms,
+            tags,
+            |key| {
+                images
+                    .and_then(|images| images.get(key))
+                    .map(|bytes| bytes.as_ref().clone())
+            },
+        )
+    }
+}
+
 pub(crate) fn show_error(
     title: &str,
     error: anyhow::Error,
@@ -446,6 +434,8 @@ fn check_file_count(count: usize) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod cloud_tests;
 #[cfg(test)]
 mod markdown_tests;
 #[cfg(test)]

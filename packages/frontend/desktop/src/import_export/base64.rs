@@ -1,3 +1,4 @@
+#[cfg(test)]
 use anyhow::{Result, bail, ensure};
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -29,6 +30,7 @@ pub(super) fn encode(bytes: &[u8]) -> String {
     encoded
 }
 
+#[cfg(test)]
 fn digit(byte: u8) -> Result<u8> {
     Ok(match byte {
         b'A'..=b'Z' => byte - b'A',
@@ -36,15 +38,13 @@ fn digit(byte: u8) -> Result<u8> {
         b'0'..=b'9' => byte - b'0' + 52,
         b'+' => 62,
         b'/' => 63,
-        _ => bail!("The snapshot contains invalid Base64."),
+        _ => bail!("Invalid Base64 data."),
     })
 }
 
+#[cfg(test)]
 pub(super) fn decode(encoded: &str) -> Result<Vec<u8>> {
-    ensure!(
-        encoded.len().is_multiple_of(4),
-        "The snapshot contains invalid Base64."
-    );
+    ensure!(encoded.len().is_multiple_of(4), "Invalid Base64 data.");
     let mut decoded = Vec::with_capacity(encoded.len() / 4 * 3);
     let mut groups = encoded.as_bytes().chunks_exact(4).peekable();
     while let Some(group) = groups.next() {
@@ -55,7 +55,7 @@ pub(super) fn decode(encoded: &str) -> Result<Vec<u8>> {
             (b'=', b'=') if groups.peek().is_none() && b & 15 == 0 => {}
             (c, b'=') if groups.peek().is_none() => {
                 let c = digit(c)?;
-                ensure!(c & 3 == 0, "The snapshot contains invalid Base64.");
+                ensure!(c & 3 == 0, "Invalid Base64 data.");
                 decoded.push(b << 4 | c >> 2);
             }
             (c, d) => {

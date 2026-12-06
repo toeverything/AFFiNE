@@ -27,7 +27,7 @@ pub(crate) fn choose_files(
     let accept = match format {
         ImportFormat::Markdown => ".md,.markdown",
         ImportFormat::Html => ".html,.htm",
-        ImportFormat::Snapshot => ".affine-snapshot.json,.json,.yjs,.bin",
+        ImportFormat::Snapshot => ".bs.zip,.zip,.affine",
     };
     let picked = pick_documents(accept, MAX_FILE_BYTES);
     window

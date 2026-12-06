@@ -5,7 +5,7 @@ use ui_tokens::icons;
 
 use crate::{
     DesktopFlexExt,
-    import_export::{ImportFormat, ImportedDoc, SourceFile, choose_files, show_error},
+    import_export::{ImportFormat, SourceFile, choose_files, show_error},
     sidebar::close_drawer,
 };
 
@@ -195,15 +195,18 @@ pub(super) fn complete_import(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
+    if let Err(error) = shell.check_import_workspace() {
+        show_error("Import failed", error, window, cx);
+        return;
+    }
     shell.sync_editors(cx);
     let now_ms = shell.state.logical_clock_ms.saturating_add(10);
     let mut first = None;
     let mut errors = Vec::new();
+    let local = shell.local.as_ref().map(|local| local.workspaces.clone());
     for file in files {
         let name = file.name.clone();
-        match ImportedDoc::read(format, file, now_ms)
-            .and_then(|doc| doc.install(&mut shell.state.store, now_ms))
-        {
+        match shell.install_import(format, file, now_ms, local.as_deref()) {
             Ok(id) => {
                 first.get_or_insert(id);
             }

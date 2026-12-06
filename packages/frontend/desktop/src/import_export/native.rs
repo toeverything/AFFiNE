@@ -21,7 +21,7 @@ pub(crate) fn choose_files(
     let description = match format {
         ImportFormat::Markdown => "Select Markdown files",
         ImportFormat::Html => "Select HTML files",
-        ImportFormat::Snapshot => "Select AFFiNE snapshot or Yjs files",
+        ImportFormat::Snapshot => "Select BlockSuite ZIP snapshots",
     };
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: true,
@@ -66,7 +66,7 @@ fn read_files(paths: Vec<PathBuf>, format: ImportFormat) -> Result<Vec<SourceFil
             let valid = match format {
                 ImportFormat::Markdown => matches!(extension.as_str(), "md" | "markdown"),
                 ImportFormat::Html => matches!(extension.as_str(), "html" | "htm"),
-                ImportFormat::Snapshot => matches!(extension.as_str(), "json" | "yjs" | "bin"),
+                ImportFormat::Snapshot => true,
             };
             ensure!(valid, "{name} has an unsupported file extension.");
             let mut bytes = Vec::new();

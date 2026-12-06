@@ -93,6 +93,8 @@ dependencies = [
  "anyhow",
  "blocksuite-editor",
  "blocksuite-playground-doc",
+ "crc32fast",
+ "flate2",
  "image",
  "js-sys",
  "playground",

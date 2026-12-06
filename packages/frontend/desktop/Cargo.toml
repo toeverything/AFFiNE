@@ -24,6 +24,8 @@ affine-store = { path = "../../common/store", default-features = false }
 anyhow.workspace = true
 blocksuite-editor = { path = "../../../blocksuite/crates/editor", default-features = false }
 blocksuite-playground-doc = { path = "../../../blocksuite/crates/doc", default-features = false }
+crc32fast = "1.5.5"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 playground = { path = "../../../blocksuite/crates/playground", default-features = false, features = ["preview-typst"] }
 serde.workspace = true
 serde_json.workspace = true

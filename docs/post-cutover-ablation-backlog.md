@@ -2,7 +2,7 @@
 
 This list tracks code that exists only while `v0.27.5` and the native server run side by side.
 It also tracks code for data and clients from before the cutover.
-Each entry names one `// compat(<kind>): <slug> -- <reason>` marker in `packages/backend/`.
+Each entry names one marker in the server or client code.
 `scripts/ci/check-l0-tier-a.mjs` checks that markers and entries match one to one.
 
 These files are permanent external wire API contracts and are not part of this backlog:
@@ -185,3 +185,15 @@ Kinds:
 - Exit check: The product owner accepts a new error order for batch invites.
 
 - Removal: Merge the preflight read into the invite transaction.
+
+### bs-zip-snapshot-v1
+
+- Kind: `client`.
+
+- Code: `packages/frontend/desktop/src/import_export/compat_bs_zip_v1.rs`.
+
+- Reason: BlockSuite 0.27.5 exchanges page snapshots and their assets in a ZIP file.
+
+- Exit check: The product owner ends support for BlockSuite 0.27.5 snapshot files.
+
+- Removal: Remove the ZIP adapter and its tests. Keep the workspace import interface.
