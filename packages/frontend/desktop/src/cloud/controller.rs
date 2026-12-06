@@ -8,8 +8,9 @@ use affine_client::{
     },
     host::PlatformKind,
     remote::{
-        CaptchaProof, CatalogPort, RemoteError, RemoteWorkspace, ServerProbe, ServerProbePort,
-        SessionGrant, SessionPort, ensure_supported_server_version,
+        CaptchaProof, CatalogPort, LoginExchange, LoginMethod, LoginPreflight, OAuthStart,
+        RefreshAttempt, RemoteError, RemoteFuture, RemoteWorkspace, ServerProbe, ServerProbePort,
+        SessionGrant, SessionInfo, SessionPort, ensure_supported_server_version,
     },
     server::ServerRegistry,
 };
@@ -17,7 +18,7 @@ use affine_store::{AccountScope, CanonicalOrigin};
 
 use super::{
     DesktopCloudAccount, DesktopCloudState, DesktopCloudWorkspace, DesktopMigration,
-    DesktopReleaseChannel,
+    DesktopReleaseChannel, valid_sign_in_email,
 };
 
 /// Services supplied by the composition root. These ports carry domain types.
@@ -92,6 +93,7 @@ pub trait DesktopCloudHost {
 pub enum DesktopSignInAction {
     Email(String),
     Password(String),
+    PasswordPage,
     Code(String),
     SendCode,
     MagicLink,
@@ -231,6 +233,15 @@ impl DesktopCloud {
             }
         }
         self.reload_catalogs(now_ms).await;
+        // The first dialog needs the official server's provider list before email preflight.
+        let official = self.registry.list().first().map(|server| server.id.clone());
+        if let Some(id) = official {
+            // Account restoration can finish while the server is offline. Sign-in retries the probe.
+            let _ = self
+                .registry
+                .refresh_server_config(self.services.as_mut(), &id)
+                .await;
+        }
         Ok(())
     }
 
@@ -339,6 +350,16 @@ impl DesktopCloud {
         now_ms: i64,
     ) -> anyhow::Result<Option<AccountScope>> {
         use DesktopSignInAction as Action;
+        if let Action::Email(email) = &action
+            && !valid_sign_in_email(email)
+        {
+            anyhow::bail!("Enter a valid email address.");
+        }
+        if let Action::Code(code) = &action
+            && (code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            anyhow::bail!("Enter a 6-digit code.");
+        }
         if !self.checked_flow {
             if !matches!(action, Action::Email(_) | Action::OAuth(_)) {
                 return Err(AuthError::InvalidStep.into());
@@ -349,18 +370,54 @@ impl DesktopCloud {
                 .ok_or(AuthError::InvalidStep)?
                 .origin()
                 .clone();
-            let probe = self.probe_server(&origin).await?;
-            self.flow = Some(SignInFlow::new(origin, probe.captcha_required));
+            let id = self
+                .registry
+                .list()
+                .iter()
+                .find(|entry| entry.base_url == origin.as_str())
+                .map(|entry| entry.id.clone())
+                .ok_or_else(|| ClientError::ServerNotFound(origin.to_string()))?;
+            let probe = self
+                .registry
+                .refresh_server_config(self.services.as_mut(), &id)
+                .await?;
+            self.flow = Some(SignInFlow::for_probe(origin, &probe)?);
             self.checked_flow = true;
         }
         let flow = self.flow.as_mut().ok_or(AuthError::InvalidStep)?;
         let services = self.services.as_mut();
         let grant = match action {
             Action::Email(email) => {
-                flow.submit_email(services, &email, now_ms).await?;
+                let mut port = EmailPreflightPort {
+                    inner: services,
+                    previous: None,
+                    unavailable: false,
+                };
+                let result = flow.submit_email(&mut port, &email, now_ms).await;
+                if port.unavailable {
+                    anyhow::bail!("Email sign-in is unavailable on this server.");
+                }
+                result?;
                 None
             }
             Action::Password(password) => Some(flow.submit_password(services, password).await?),
+            Action::PasswordPage => {
+                let SignInStep::EnteringCode { email, .. } = flow.step() else {
+                    return Err(AuthError::InvalidStep.into());
+                };
+                if !flow.methods().contains(&LoginMethod::Password) {
+                    return Err(AuthError::InvalidStep.into());
+                }
+                let email = email.clone();
+                let mut port = EmailPreflightPort {
+                    inner: services,
+                    previous: Some(flow.methods().to_vec()),
+                    unavailable: false,
+                };
+                flow.cancel();
+                flow.submit_email(&mut port, &email, now_ms).await?;
+                None
+            }
             Action::Code(code) => Some(flow.submit_code(services, code).await?),
             Action::SendCode => {
                 flow.request_code(services, now_ms).await?;
@@ -387,7 +444,18 @@ impl DesktopCloud {
                 Some(flow.complete_oauth(services, code, &state).await?)
             }
             Action::MagicLinkCallback { email, code } => {
-                Some(flow.complete_magic_link(services, &email, code).await?)
+                let grant = if let SignInStep::EnteringCode {
+                    email: expected, ..
+                } = flow.step()
+                {
+                    if !expected.eq_ignore_ascii_case(email.trim()) {
+                        return Err(AuthError::CallbackMismatch.into());
+                    }
+                    flow.submit_code(services, code).await?
+                } else {
+                    flow.complete_magic_link(services, &email, code).await?
+                };
+                Some(grant)
             }
         };
         match grant {
@@ -631,5 +699,95 @@ impl DesktopCloud {
                 .workspaces
                 .retain(|workspace| workspace.id != workspace_id);
         }
+    }
+}
+
+// Keep the shared flow's code, captcha and exchange handling. The desktop form
+// requires an available email method before it lets the shared flow send mail.
+struct EmailPreflightPort<'a> {
+    inner: &'a mut dyn SessionPort,
+    previous: Option<Vec<LoginMethod>>,
+    unavailable: bool,
+}
+
+impl SessionPort for EmailPreflightPort<'_> {
+    fn preflight<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        login: &'a str,
+        captcha: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, LoginPreflight> {
+        Box::pin(async move {
+            let preflight = match self.previous.take() {
+                Some(methods) => LoginPreflight {
+                    attempt_id: String::new(),
+                    methods,
+                },
+                None => self.inner.preflight(origin, login, captcha).await?,
+            };
+            self.unavailable = !preflight.methods.iter().any(|method| {
+                matches!(
+                    method,
+                    LoginMethod::Password | LoginMethod::MagicLink | LoginMethod::VerificationCode
+                )
+            });
+            if self.unavailable {
+                Err(RemoteError::ReadOnly)
+            } else {
+                Ok(preflight)
+            }
+        })
+    }
+
+    fn send_verification_code<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        login: &'a str,
+        captcha: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, String> {
+        self.inner.send_verification_code(origin, login, captcha)
+    }
+
+    fn send_magic_link<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        login: &'a str,
+        nonce: Option<&'a str>,
+        captcha: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, ()> {
+        self.inner.send_magic_link(origin, login, nonce, captcha)
+    }
+
+    fn start_oauth<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        provider: &'a str,
+        redirect: &'a str,
+    ) -> RemoteFuture<'a, OAuthStart> {
+        self.inner.start_oauth(origin, provider, redirect)
+    }
+
+    fn exchange<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        exchange: LoginExchange,
+    ) -> RemoteFuture<'a, SessionGrant> {
+        self.inner.exchange(origin, exchange)
+    }
+
+    fn refresh<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        attempt: RefreshAttempt,
+    ) -> RemoteFuture<'a, SessionGrant> {
+        self.inner.refresh(scope, attempt)
+    }
+
+    fn sign_out<'a>(&'a mut self, scope: &'a AccountScope, id: &'a str) -> RemoteFuture<'a, ()> {
+        self.inner.sign_out(scope, id)
+    }
+
+    fn sessions<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
+        self.inner.sessions(scope)
     }
 }

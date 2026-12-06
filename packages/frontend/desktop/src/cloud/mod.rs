@@ -15,6 +15,7 @@ mod migration;
 pub mod public_reader;
 mod share_ops;
 mod shell;
+mod sign_in_view;
 #[cfg(not(target_family = "wasm"))]
 mod vault;
 pub(crate) mod view;
@@ -99,6 +100,7 @@ pub struct DesktopCloudState {
     pub(crate) dialog_revision: u64,
     pub(crate) move_request: Option<CloudMoveRequest>,
     pub(crate) busy: bool,
+    pub(super) sign_in_pending: bool,
     pub(crate) error: Option<String>,
     pub(crate) wake_sign_in_for_cloud: bool,
     pub(crate) migration_phase: Option<EnableCloudPhase>,
@@ -143,6 +145,7 @@ pub(crate) enum CloudDialog {
         methods: Vec<LoginMethod>,
         email: String,
         oauth_error: bool,
+        server_draft: Option<String>,
     },
     AddServer,
     SignOut {
@@ -328,4 +331,43 @@ impl crate::DesktopShellView {
         self.bind_web_local_copy()?;
         Ok(())
     }
+}
+
+/// Match the email syntax in the original sign-in form.
+pub(super) fn valid_sign_in_email(email: &str) -> bool {
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return false;
+    };
+    let valid_local =
+        if let Some(quoted) = local.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            !quoted.is_empty() && !quoted.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+        } else {
+            local.split('.').all(|part| {
+                !part.is_empty()
+                    && !part.chars().any(|ch| {
+                        "<>()[]\\,;:@\"".contains(ch)
+                            || (ch != '\u{85}' && ch.is_whitespace())
+                            || ch == '\u{feff}'
+                    })
+            })
+        };
+    if let Some(address) = domain.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return valid_local
+            && address.split('.').count() == 4
+            && address.split('.').all(|part| {
+                (1..=3).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+            });
+    }
+    let Some((host, suffix)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    valid_local
+        && suffix.len() >= 2
+        && suffix.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
 }

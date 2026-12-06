@@ -13,19 +13,23 @@ use ui::{
 use super::view::MODAL_ID;
 use crate::{DesktopFlexExt, DesktopPalette};
 
-pub(super) type InputCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
+type SubmitCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
+type EditCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 pub(crate) struct CloudTextInput {
     id: ElementId,
     snapshot: ui::SnapshotId,
     buffer: Utf16ImeBuffer,
     secret: bool,
+    password_visible: bool,
+    invalid: bool,
     focus: FocusHandle,
     placeholder: &'static str,
     palette: DesktopPalette,
     bounds: Option<Bounds<Pixels>>,
     disabled: bool,
-    on_submit: Option<InputCallback>,
+    on_submit: Option<SubmitCallback>,
+    on_edit: Option<EditCallback>,
 }
 
 impl CloudTextInput {
@@ -42,6 +46,8 @@ impl CloudTextInput {
             id,
             snapshot,
             secret,
+            password_visible: false,
+            invalid: false,
             placeholder,
             palette,
             buffer: Utf16ImeBuffer::new(text.to_owned(), false),
@@ -49,6 +55,7 @@ impl CloudTextInput {
             bounds: None,
             disabled: false,
             on_submit: None,
+            on_edit: None,
         }
     }
 
@@ -56,11 +63,24 @@ impl CloudTextInput {
         &mut self,
         disabled: bool,
         palette: DesktopPalette,
-        on_submit: InputCallback,
+        on_submit: SubmitCallback,
     ) {
         self.disabled = disabled;
         self.palette = palette;
         self.on_submit = Some(on_submit);
+    }
+
+    pub(super) fn sync_sign_in(
+        &mut self,
+        disabled: bool,
+        palette: DesktopPalette,
+        invalid: bool,
+        on_submit: SubmitCallback,
+        on_edit: EditCallback,
+    ) {
+        self.sync(disabled, palette, on_submit);
+        self.invalid = invalid;
+        self.on_edit = Some(on_edit);
     }
 
     pub(crate) fn focus(&self) -> &FocusHandle {
@@ -73,6 +93,26 @@ impl CloudTextInput {
 
     pub(crate) fn clear(&mut self) {
         self.buffer = Utf16ImeBuffer::new(String::new(), false);
+    }
+
+    pub(super) fn submission(&self) -> Option<String> {
+        (!self.disabled && !self.buffer.composing()).then(|| self.text().to_owned())
+    }
+
+    pub(super) fn password_visible(&self) -> bool {
+        self.password_visible
+    }
+
+    pub(super) fn toggle_password_visibility(&mut self) {
+        self.password_visible = !self.password_visible;
+    }
+
+    fn notify_edited(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = &self.on_edit {
+            // Only the email field needs to expose its draft to the dialog.
+            edit(if self.secret { "" } else { self.text() }, window, cx);
+        }
+        self.notify_changed(window, cx);
     }
 
     fn notify_changed(&self, window: &Window, cx: &mut Context<Self>) {
@@ -104,11 +144,9 @@ impl CloudTextInput {
 
         match key {
             "enter" if !stroke.modifiers.modified() => {
-                if let Some(submit) = self.on_submit.clone() {
-                    let value = self.buffer.text().to_owned();
-                    if self.secret {
-                        self.clear();
-                    }
+                if let Some(submit) = self.on_submit.clone()
+                    && let Some(value) = self.submission()
+                {
                     submit(value, window, cx);
                 }
                 window.prevent_default();
@@ -147,14 +185,18 @@ impl CloudTextInput {
             }
             _ => return,
         }
-        self.notify_changed(window, cx);
+        if matches!(key, "backspace" | "delete") || (command && matches!(key, "x" | "v")) {
+            self.notify_edited(window, cx);
+        } else {
+            self.notify_changed(window, cx);
+        }
         window.prevent_default();
         cx.stop_propagation();
     }
 
     fn line(&self, bounds: Bounds<Pixels>, window: &Window) -> InputLine {
         let mut shown = self.buffer.display_text();
-        if self.secret {
+        if self.secret && !self.password_visible {
             shown = "•".repeat(utf16_len(&shown));
         }
         let (selection, reversed) = self.buffer.shown_selection();
@@ -175,7 +217,7 @@ impl CloudTextInput {
             len: text.len(),
             font,
             color: if empty {
-                self.palette.text_muted
+                self.palette.text_secondary
             } else if self.disabled {
                 self.palette.text_secondary
             } else {
@@ -248,12 +290,15 @@ impl Render for CloudTextInput {
             .snapshot(self.snapshot.to_owned(), Some(MODAL_ID))
             .snapshot_focused(focused)
             .relative()
+            .track_focus(&self.focus)
             .h(px(32.0))
             .px(px(10.0))
             .rounded(px(8.0))
             .bg(palette.bg_elevated)
             .border_1()
-            .border_color(if focused {
+            .border_color(if self.invalid {
+                palette.danger
+            } else if focused {
                 palette.accent
             } else {
                 palette.border
@@ -331,7 +376,6 @@ impl Render for CloudTextInput {
             root = root.opacity(0.6).cursor(ui::CursorStyle::Arrow);
         } else {
             root = root
-                .track_focus(&self.focus)
                 .tab_index(0)
                 .cursor(ui::CursorStyle::IBeam)
                 .on_mouse_down(
@@ -388,7 +432,7 @@ impl EntityInputHandler for CloudTextInput {
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.buffer.unmark();
-        self.notify_changed(window, cx);
+        self.notify_edited(window, cx);
     }
 
     fn replace_text_in_range(
@@ -402,7 +446,7 @@ impl EntityInputHandler for CloudTextInput {
             return;
         }
         self.buffer.replace(range_utf16, text);
-        self.notify_changed(window, cx);
+        self.notify_edited(window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -422,7 +466,7 @@ impl EntityInputHandler for CloudTextInput {
             self.buffer
                 .mark(range_utf16, new_text, new_selected_range_utf16);
         }
-        self.notify_changed(window, cx);
+        self.notify_edited(window, cx);
     }
 
     fn bounds_for_range(

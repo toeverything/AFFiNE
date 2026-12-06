@@ -92,6 +92,7 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) -> Option<ui::Task<bool>> {
         let mut cloud = self.cloud_runtime.take()?;
+        let revision = self.cloud.dialog_revision;
         self.cloud.busy = true;
         self.cloud.error = None;
         cx.notify();
@@ -102,10 +103,18 @@ impl DesktopShellView {
             let succeeded = result.is_ok();
             let updated = shell.update(cx, |this, cx| {
                 cloud.publish(&mut this.cloud);
-                this.cloud.error = cloud.notice.take();
+                let notice = cloud.notice.take();
+                let current_dialog = this.cloud.dialog_revision == revision;
+                if current_dialog {
+                    this.cloud.error = notice;
+                } else if this.cloud.sign_in_pending {
+                    this.begin_reopened_sign_in(&mut cloud);
+                }
+                this.cloud.sign_in_pending = false;
                 this.cloud_runtime = Some(cloud);
                 this.cloud.busy = false;
-                if let Some(CloudDialog::SignIn { step, methods, .. }) = &mut this.cloud.dialog
+                if current_dialog
+                    && let Some(CloudDialog::SignIn { step, methods, .. }) = &mut this.cloud.dialog
                     && let Some((current_step, current_methods)) = this
                         .cloud_runtime
                         .as_ref()
@@ -116,7 +125,8 @@ impl DesktopShellView {
                 }
                 match result {
                     Ok(value) => complete(this, value, cx),
-                    Err(error) => this.cloud.error = Some(error.to_string()),
+                    Err(error) if current_dialog => this.cloud.error = Some(error.to_string()),
+                    Err(_) => {}
                 }
                 #[cfg(target_arch = "wasm32")]
                 this.finish_web_sign_out();
@@ -186,7 +196,7 @@ impl DesktopShellView {
                 DesktopSignInAction::OAuthCallback { code, state }
             }
             (
-                SignInStep::WaitingMagicLink { .. },
+                SignInStep::WaitingMagicLink { .. } | SignInStep::EnteringCode { .. },
                 DesktopAuthCallback::MagicLink { email, code },
             ) => DesktopSignInAction::MagicLinkCallback { email, code },
             (SignInStep::SolvingCaptcha { .. }, DesktopAuthCallback::Captcha(proof)) => {
@@ -215,22 +225,47 @@ impl DesktopShellView {
         oauth_error: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud.busy {
+        if self.cloud.busy && (!self.cloud.sign_in_pending || self.cloud.dialog.is_some()) {
             return;
         }
+        let default_origin = || {
+            self.cloud
+                .servers
+                .first()
+                .and_then(|entry| CanonicalOrigin::parse(&entry.base_url).ok())
+                .or_else(|| {
+                    CanonicalOrigin::parse(DesktopReleaseChannel::build().native_endpoint()).ok()
+                })
+        };
         let origin = origin
             .or_else(|| scope.as_ref().map(|scope| scope.origin.clone()))
-            .or_else(|| {
-                self.cloud
-                    .servers
-                    .first()
-                    .and_then(|entry| CanonicalOrigin::parse(&entry.base_url).ok())
-            });
-        let Some(origin) = origin.or_else(|| {
-            CanonicalOrigin::parse(DesktopReleaseChannel::build().native_endpoint()).ok()
-        }) else {
+            .or_else(default_origin);
+        let Some(mut origin) = origin else {
             return;
         };
+        let mut server_draft = None;
+        if self.cloud.native
+            && scope.is_none()
+            && !self
+                .cloud
+                .servers
+                .iter()
+                .any(|entry| entry.base_url == origin.as_str())
+            && let Some(default) = default_origin()
+        {
+            server_draft = Some(origin.to_string());
+            origin = default;
+        }
+        if self.cloud.busy
+            && (!self
+                .cloud
+                .servers
+                .iter()
+                .any(|server| server.base_url == origin.as_str())
+                || scope.as_ref().is_some_and(|scope| scope.origin != origin))
+        {
+            return;
+        }
         if let Some(cloud) = self.cloud_runtime.as_mut()
             && cloud.begin_sign_in(origin.clone(), scope.clone()).is_err()
         {
@@ -245,6 +280,7 @@ impl DesktopShellView {
             methods: Vec::new(),
             email,
             oauth_error,
+            server_draft,
         });
         self.cloud.error = None;
         cx.notify();
@@ -262,18 +298,27 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) -> Option<ui::Task<bool>> {
         self.cloud_runtime.as_ref()?;
-        if let Some(CloudDialog::SignIn {
-            email, oauth_error, ..
+        let Some(CloudDialog::SignIn {
+            email,
+            oauth_error,
+            server_draft: None,
+            ..
         }) = &mut self.cloud.dialog
-        {
-            *oauth_error = false;
-            if let DesktopSignInAction::Email(value) = &action {
-                email.clone_from(value);
+        else {
+            return None;
+        };
+        *oauth_error = false;
+        if let DesktopSignInAction::Email(value) = &action {
+            email.clone_from(value);
+            if !super::valid_sign_in_email(value) {
+                self.cloud.error = Some("Enter a valid email address.".into());
+                cx.notify();
+                return None;
             }
         }
         let now_ms = self.cloud_now_ms();
         let dialog_revision = self.cloud.dialog_revision;
-        self.dispatch_cloud(
+        let receipt = self.dispatch_cloud(
             async move |cloud| cloud.sign_in(action, now_ms).await,
             move |this, scope, cx| {
                 if let Some(scope) = scope {
@@ -284,8 +329,8 @@ impl DesktopShellView {
                             .wake_sign_in_for_cloud
                             .then_some(CloudDialog::EnableCloud);
                         this.cloud.wake_sign_in_for_cloud = false;
+                        this.resume_pending_invite_after_sign_in(&scope, cx);
                     }
-                    this.resume_pending_invite_after_sign_in(&scope, cx);
                 } else if this.cloud.dialog_revision == dialog_revision
                     && let Some(CloudDialog::SignIn { step, .. }) = &this.cloud.dialog
                     && let SignInStep::EnteringCode { resend_at_ms, .. }
@@ -295,7 +340,9 @@ impl DesktopShellView {
                 }
             },
             cx,
-        )
+        );
+        self.cloud.sign_in_pending = receipt.is_some();
+        receipt
     }
 
     fn schedule_resend_countdown(&self, deadline: i64, revision: u64, cx: &mut Context<Self>) {
@@ -307,16 +354,16 @@ impl DesktopShellView {
                     .timer(Duration::from_millis(remaining.min(1_000) as u64))
                     .await;
                 let elapsed = shell.update(cx, |this, cx| {
-                    let current = match &this.cloud.dialog {
-                        Some(CloudDialog::SignIn {
-                            step:
-                                SignInStep::EnteringCode { resend_at_ms, .. }
-                                | SignInStep::WaitingMagicLink { resend_at_ms, .. },
-                            ..
-                        }) => *resend_at_ms == deadline,
-                        _ => false,
-                    };
-                    if !current || this.cloud.dialog_revision != revision {
+                    if this.cloud.dialog_revision != revision
+                        || !matches!(
+                            &this.cloud.dialog,
+                            Some(CloudDialog::SignIn {
+                                step: SignInStep::EnteringCode { resend_at_ms, .. }
+                                    | SignInStep::WaitingMagicLink { resend_at_ms, .. },
+                                ..
+                            }) if *resend_at_ms == deadline
+                        )
+                    {
                         return 0;
                     }
                     cx.notify();
@@ -326,56 +373,6 @@ impl DesktopShellView {
             }
         })
         .detach();
-    }
-
-    pub(crate) fn restart_cloud_sign_in(&mut self, cx: &mut Context<Self>) {
-        if let Some(CloudDialog::SignIn {
-            origin,
-            required_scope,
-            email,
-            ..
-        }) = &self.cloud.dialog
-        {
-            self.open_cloud_sign_in(
-                Some(origin.clone()),
-                required_scope.clone(),
-                email.clone(),
-                cx,
-            );
-        }
-    }
-
-    pub(crate) fn add_cloud_server(&mut self, endpoint: String, cx: &mut Context<Self>) {
-        let Some(runtime) = self.cloud_runtime.as_ref() else {
-            return;
-        };
-        if !runtime.registry.can_add_self_hosted() {
-            return;
-        }
-        let origin = match runtime.registry.validate_endpoint(&endpoint) {
-            Ok(origin) => origin,
-            Err(error) => {
-                self.cloud.error = Some(error.to_string());
-                cx.notify();
-                return;
-            }
-        };
-        let probe_origin = origin.clone();
-        self.run_cloud(
-            async move |cloud| cloud.probe_server(&probe_origin).await,
-            move |this, probe, cx| {
-                let Some(runtime) = this.cloud_runtime.as_mut() else {
-                    return;
-                };
-                if let Err(error) = runtime.register_server(&origin, probe) {
-                    this.cloud.error = Some(error.to_string());
-                    return;
-                }
-                runtime.publish(&mut this.cloud);
-                this.open_cloud_sign_in(Some(origin), None, String::new(), cx);
-            },
-            cx,
-        );
     }
 
     pub(crate) fn sign_out_cloud(

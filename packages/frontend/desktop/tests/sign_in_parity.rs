@@ -1,0 +1,845 @@
+//! Desktop sign-in parity through the shell, renderer and host ports.
+
+use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
+
+use affine_client::{
+    ClientError,
+    auth::{AccountCredentials, AuthEffect, CredentialVault, VaultError, VaultFuture},
+    enable_cloud::SourceFuture,
+    host::PlatformKind,
+    remote::{
+        AccountProfile, CaptchaProof, CatalogPort, LoginExchange, LoginMethod, LoginPreflight,
+        OAuthStart, Quota, RefreshAttempt, RemoteError, RemoteFuture, RemoteWorkspace, ServerProbe,
+        ServerProbePort, SessionGrant, SessionInfo, SessionPort,
+    },
+};
+use affine_desktop::{
+    DesktopAppState, DesktopShellView,
+    cloud::{
+        DesktopAuthCallback, DesktopCloud, DesktopCloudHost, DesktopCloudWorkspace,
+        DesktopMigration, DesktopSignInAction as Action,
+    },
+    register_desktop_fonts,
+};
+use affine_store::{AccountScope, CanonicalOrigin};
+use anyhow::{Context as _, Result};
+use serde_json::json;
+use ui::{
+    AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, FrameSnapshot,
+    HeadlessPlatform, HeadlessWindow, Keystroke, MouseMoveEvent, PlatformInput, PlatformWindow,
+    ScrollDelta, ScrollEvent, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+};
+use ui_tokens::ThemeMode;
+
+const EMAIL: &str = "desktop.shell.cloud_email";
+const PASSWORD: &str = "desktop.shell.cloud_password";
+const CODE: &str = "desktop.shell.cloud_code";
+const ERROR: &str = "desktop.shell.cloud_error";
+const RESEND: &str = "desktop.shell.cloud_resend";
+const ADD: &str = "desktop.shell.cloud_add_server";
+const BACK: &str = "desktop.shell.cloud_back";
+const MODAL: &str = "desktop.shell.cloud_dialog";
+const VISIBILITY: &str = "desktop.shell.cloud_password_visibility";
+
+#[derive(Default)]
+struct Server {
+    methods: Vec<LoginMethod>,
+    providers: Vec<&'static str>,
+    probes: usize,
+    preflights: usize,
+    mails: usize,
+    exchanges: usize,
+    captcha: bool,
+    fail_send: bool,
+    pending_send: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+#[derive(Clone, Default)]
+struct Host(Rc<RefCell<Server>>);
+
+fn unsupported<T>() -> RemoteFuture<'static, T> {
+    Box::pin(async { Err(RemoteError::ReadOnly) })
+}
+
+impl SessionPort for Host {
+    fn preflight<'a>(
+        &'a mut self,
+        _: &'a CanonicalOrigin,
+        _: &'a str,
+        _: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, LoginPreflight> {
+        let mut server = self.0.borrow_mut();
+        server.preflights += 1;
+        let methods = server.methods.clone();
+        Box::pin(async move {
+            Ok(LoginPreflight {
+                attempt_id: "preflight".into(),
+                methods,
+            })
+        })
+    }
+
+    fn send_verification_code<'a>(
+        &'a mut self,
+        _: &'a CanonicalOrigin,
+        _: &'a str,
+        proof: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, String> {
+        let mut server = self.0.borrow_mut();
+        server.mails += 1;
+        assert!(!server.captcha || proof.is_some());
+        let pending = server.pending_send.take();
+        let failure = server.fail_send;
+        Box::pin(async move {
+            if let Some(pending) = pending {
+                pending.await.map_err(|_| RemoteError::TransientNetwork)?;
+            }
+            if failure {
+                Err(RemoteError::TransientNetwork)
+            } else {
+                Ok("email-attempt".into())
+            }
+        })
+    }
+
+    fn send_magic_link<'a>(
+        &'a mut self,
+        _: &'a CanonicalOrigin,
+        _: &'a str,
+        _: Option<&'a str>,
+        _: Option<CaptchaProof>,
+    ) -> RemoteFuture<'a, ()> {
+        unsupported()
+    }
+    fn start_oauth<'a>(
+        &'a mut self,
+        _: &'a CanonicalOrigin,
+        _: &'a str,
+        _: &'a str,
+    ) -> RemoteFuture<'a, OAuthStart> {
+        unsupported()
+    }
+    fn exchange<'a>(
+        &'a mut self,
+        _: &'a CanonicalOrigin,
+        exchange: LoginExchange,
+    ) -> RemoteFuture<'a, SessionGrant> {
+        self.0.borrow_mut().exchanges += 1;
+        if let LoginExchange::VerificationCode { code, attempt_id } = exchange {
+            assert_eq!(code, "012345");
+            assert_eq!(attempt_id, "email-attempt");
+        }
+        Box::pin(async { Err(RemoteError::SessionExpired) })
+    }
+    fn refresh<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: RefreshAttempt,
+    ) -> RemoteFuture<'a, SessionGrant> {
+        unsupported()
+    }
+    fn sign_out<'a>(&'a mut self, _: &'a AccountScope, _: &'a str) -> RemoteFuture<'a, ()> {
+        unsupported()
+    }
+    fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
+        unsupported()
+    }
+}
+
+impl ServerProbePort for Host {
+    fn probe<'a>(&'a mut self, origin: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
+        let mut server = self.0.borrow_mut();
+        server.probes += 1;
+        let providers: &[&str] = if origin.as_str() == "https://app.affine.pro" {
+            &server.providers
+        } else {
+            &["OIDC"]
+        };
+        let config = json!({ "name": "AFFiNE Cloud", "oauthProviders": providers });
+        let captcha_required = server.captcha;
+        Box::pin(async move {
+            Ok(ServerProbe {
+                name: "AFFiNE Cloud".into(),
+                version: "0.27.5".into(),
+                captcha_required,
+                config: Some(config),
+            })
+        })
+    }
+}
+
+impl CatalogPort for Host {
+    fn list_workspaces<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+    ) -> RemoteFuture<'a, Vec<RemoteWorkspace>> {
+        unsupported()
+    }
+    fn create_workspace<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: &'a str,
+        _: Option<Vec<u8>>,
+    ) -> RemoteFuture<'a, RemoteWorkspace> {
+        unsupported()
+    }
+    fn delete_workspace<'a>(&'a mut self, _: &'a AccountScope, _: &'a str) -> RemoteFuture<'a, ()> {
+        unsupported()
+    }
+    fn account_profile<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, AccountProfile> {
+        unsupported()
+    }
+    fn quota<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Quota> {
+        unsupported()
+    }
+}
+
+impl CredentialVault for Host {
+    fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn load<'a>(&'a mut self, _: &'a AccountScope) -> VaultFuture<'a, AccountCredentials> {
+        Box::pin(async { Err(VaultError::NotFound) })
+    }
+    fn compare_and_swap(&mut self, _: Option<u64>, _: AccountCredentials) -> VaultFuture<'_, ()> {
+        Box::pin(async { Err(VaultError::NotFound) })
+    }
+    fn remove<'a>(&'a mut self, _: &'a AccountScope, _: u64) -> VaultFuture<'a, ()> {
+        Box::pin(async { Err(VaultError::NotFound) })
+    }
+}
+
+impl DesktopCloudHost for Host {
+    fn apply_account_effect(&mut self, _: AuthEffect, _: i64) -> SourceFuture<'_, ()> {
+        Box::pin(async { Err(ClientError::Store("Unexpected account effect.".into())) })
+    }
+    fn pending_changes<'a>(&'a mut self, _: &'a AccountScope) -> SourceFuture<'a, usize> {
+        Box::pin(async { Ok(0) })
+    }
+    fn open_workspace<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: &'a str,
+    ) -> SourceFuture<'a, DesktopCloudWorkspace> {
+        Box::pin(async { Err(RemoteError::ReadOnly.into()) })
+    }
+    fn prepare_migration<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: &'a str,
+        _: &'a str,
+    ) -> SourceFuture<'a, DesktopMigration> {
+        Box::pin(async { Err(RemoteError::ReadOnly.into()) })
+    }
+    fn oauth_redirect_uri(&mut self) -> SourceFuture<'_, String> {
+        Box::pin(async { Err(RemoteError::ReadOnly.into()) })
+    }
+    fn open_authorization_url<'a>(&'a mut self, _: &'a str, _: &'a str) -> SourceFuture<'a, ()> {
+        Box::pin(async { Err(RemoteError::ReadOnly.into()) })
+    }
+}
+
+struct Session {
+    app: ApplicationHandle,
+    platform: Rc<HeadlessPlatform>,
+    window: HeadlessWindow,
+    shell: WindowHandle<DesktopShellView>,
+    host: Host,
+}
+
+impl Session {
+    fn new(width: u32, height: u32, theme: ThemeMode, host: Host) -> Result<Self> {
+        let platform = HeadlessPlatform::new(width, height, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let origin = CanonicalOrigin::parse("https://app.affine.pro")?;
+        let controller = DesktopCloud::new(
+            PlatformKind::Desktop,
+            origin,
+            Box::new(host.clone()),
+            Box::new(host.clone()),
+            Box::new(host.clone()),
+        );
+        let shell = app.update(|app| {
+            register_desktop_fonts(app)?;
+            app.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(width as f32), px(height as f32)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, app| {
+                    app.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(theme, "2026-11-28");
+                        let mut shell = DesktopShellView::new(state, cx);
+                        shell.attach_cloud(controller, cx);
+                        shell
+                    })
+                },
+            )
+        })?;
+        platform.run_until_parked();
+        let window = platform
+            .windows()
+            .into_iter()
+            .next()
+            .context("Missing shell window")?;
+        let session = Self {
+            app,
+            platform,
+            window,
+            shell,
+            host,
+        };
+        session.open("")?;
+        Ok(session)
+    }
+
+    fn open(&self, email: &str) -> Result<()> {
+        self.app.update(|app| {
+            self.shell.update(app, |shell, _, cx| {
+                shell.open_cloud_sign_in(None, None, email.to_owned(), cx)
+            })
+        })?;
+        self.platform.run_until_parked();
+        Ok(())
+    }
+
+    fn action(&self, action: Action) -> Result<()> {
+        self.app.update(|app| {
+            self.shell
+                .update(app, |shell, _, cx| shell.submit_cloud_sign_in(action, cx))
+        })?;
+        self.platform.run_until_parked();
+        Ok(())
+    }
+
+    fn frame(&self) -> Result<FrameSnapshot> {
+        self.window.request_frame();
+        self.app.update(|app| {
+            self.shell
+                .update(app, |_, window, _| window.frame_snapshot().clone())
+        })
+    }
+
+    fn click(&self, id: &str) -> Result<()> {
+        let frame = self.frame()?;
+        let bounds = frame
+            .elements
+            .get(id)
+            .with_context(|| format!("Missing {id}"))?
+            .bounds;
+        self.window.simulate_click(point(
+            px(bounds.x + bounds.width / 2.0),
+            px(bounds.y + bounds.height / 2.0),
+        ));
+        self.platform.run_until_parked();
+        Ok(())
+    }
+
+    fn key(&self, key: &'static str) -> Result<()> {
+        self.app.update(|app| {
+            AnyWindowHandle::from(self.shell).update(app, |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(key).expect("valid test key"), cx);
+            })
+        })?;
+        self.platform.run_until_parked();
+        Ok(())
+    }
+
+    fn input<T>(&self, use_input: impl FnOnce(&mut ui::PlatformInputHandler) -> T) -> Result<T> {
+        self.window.request_frame();
+        let mut window = self.window.clone();
+        let mut input = window
+            .take_input_handler()
+            .context("Missing input handler")?;
+        let result = use_input(&mut input);
+        window.set_input_handler(input);
+        Ok(result)
+    }
+
+    fn label(&self, id: &str) -> Result<String> {
+        self.frame()?
+            .elements
+            .get(id)
+            .and_then(|element| element.text.clone())
+            .with_context(|| format!("Missing label for {id}"))
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        self.window.request_frame();
+        let image = self.app.update(|app| {
+            self.shell
+                .update(app, |_, window, _| window.render_to_image())
+        })??;
+        image.save(path)?;
+        Ok(())
+    }
+}
+
+fn session(server: Server) -> Result<Session> {
+    Session::new(
+        1280,
+        800,
+        ThemeMode::Light,
+        Host(Rc::new(RefCell::new(server))),
+    )
+}
+
+#[test]
+fn raw_email_validation_precedes_all_submission_requests() -> Result<()> {
+    let session = session(Server::default())?;
+    for (email, valid) in [
+        ("a+b@example.com", true),
+        ("\"a b\"@example.com", true),
+        ("中文@example.com", true),
+        ("a@[999.1.2.3]", true),
+        ("a@-x.com", true),
+        ("a..b@example.com", false),
+        (" a@example.com", false),
+        ("a@example.com ", false),
+        ("a@localhost", false),
+        ("a@x.c", false),
+        ("a@中文.com", false),
+        ("", false),
+    ] {
+        let (probes, preflights) = {
+            let server = session.host.0.borrow();
+            (server.probes, server.preflights)
+        };
+        session.action(Action::Email(email.into()))?;
+        assert!(session.frame()?.elements.contains_key(EMAIL));
+        let server = session.host.0.borrow();
+        assert_eq!(
+            server.preflights - preflights,
+            usize::from(valid),
+            "{email:?}"
+        );
+        if !valid {
+            assert_eq!(server.probes, probes, "{email:?}");
+            assert_eq!(session.label(ERROR)?, "Enter a valid email address.");
+        }
+        assert_eq!(server.mails, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn password_takes_priority_and_empty_capabilities_send_no_mail() -> Result<()> {
+    use LoginMethod::{MagicLink, Password};
+    let session = session(Server::default())?;
+    for (methods, step, mails) in [
+        (vec![Password, MagicLink], PASSWORD, 0),
+        (vec![Password], PASSWORD, 0),
+        (vec![MagicLink], CODE, 1),
+        (vec![], EMAIL, 0),
+    ] {
+        *session.host.0.borrow_mut() = Server {
+            methods,
+            ..Default::default()
+        };
+        session.open("")?;
+        session.action(Action::Email("lin@example.com".into()))?;
+        assert!(session.frame()?.elements.contains_key(step), "{step}");
+        assert_eq!(session.host.0.borrow().mails, mails);
+        assert_eq!(session.host.0.borrow().preflights, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn providers_keep_server_order_and_match_form_width() -> Result<()> {
+    let mut without_providers = None;
+    for providers in [
+        vec![],
+        vec!["Google", "GitHub", "Apple"],
+        vec!["Apple", "OIDC", "Google"],
+    ] {
+        let session = session(Server {
+            providers: providers.clone(),
+            ..Default::default()
+        })?;
+        let frame = session.frame()?;
+        let email = &frame.elements[EMAIL].bounds;
+        let mut end = 0.0;
+        for (index, provider) in providers.iter().enumerate() {
+            let row = &frame.elements[&format!("desktop.shell.cloud_oauth.{index}")];
+            assert_eq!(
+                row.text.as_deref(),
+                Some(format!("Continue with {provider}").as_str())
+            );
+            assert!((email.width - row.bounds.width).abs() < 1.0);
+            assert!(row.bounds.y > end);
+            end = row.bounds.y + row.bounds.height;
+        }
+        assert!(
+            !frame
+                .elements
+                .contains_key(&format!("desktop.shell.cloud_oauth.{}", providers.len()))
+        );
+        assert_eq!(
+            frame.elements.contains_key("desktop.shell.cloud_or"),
+            !providers.is_empty()
+        );
+        assert!(frame.elements[ADD].interactive);
+        let height = frame.elements[MODAL].bounds.height;
+        if providers.is_empty() {
+            assert!(height < 500.0, "Email-only modal height {height}");
+            without_providers = Some(height);
+        } else {
+            assert!(
+                height > without_providers.context("Render the email-only case first")? + 100.0
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn password_toggle_preserves_input_identity_selection_and_preedit() -> Result<()> {
+    let session = session(Server {
+        methods: vec![LoginMethod::Password, LoginMethod::MagicLink],
+        ..Default::default()
+    })?;
+    session.action(Action::Email("lin@example.com".into()))?;
+    session.click(PASSWORD)?;
+    let secret = "sample-pass🔒";
+    session.input(|input| {
+        input.replace_text_in_range(None, secret);
+        input.replace_and_mark_text_in_range(Some(0..0), "組", Some(0..1));
+    })?;
+    let input_state = || {
+        session.input(|input| {
+            (
+                input.focus_id(),
+                input
+                    .selected_text_range(false)
+                    .map(|selection| selection.range),
+                input.marked_text_range(),
+                input.text_for_range(0..6, &mut None),
+            )
+        })
+    };
+    let before = input_state()?;
+    assert!(before.0.is_some() && before.2.is_some());
+    assert_eq!(before.3.as_deref(), Some("••••••"));
+    session.click(VISIBILITY)?;
+    assert_eq!(session.label(VISIBILITY)?, "Hide password");
+    assert_eq!(input_state()?, before);
+    session.click(VISIBILITY)?;
+    assert_eq!(session.label(VISIBILITY)?, "Show password");
+    assert_eq!(input_state()?, before);
+    assert!(!serde_json::to_string(&session.frame()?)?.contains(secret));
+    assert!(session.frame()?.elements[PASSWORD].focused);
+    Ok(())
+}
+
+#[test]
+fn resend_uses_the_scheduler_and_a_failed_send_starts_no_cooldown() -> Result<()> {
+    let session = session(Server {
+        methods: vec![LoginMethod::MagicLink],
+        fail_send: true,
+        ..Default::default()
+    })?;
+    session.action(Action::Email("lin@example.com".into()))?;
+    assert!(session.frame()?.elements.contains_key(EMAIL));
+    assert!(!session.frame()?.elements.contains_key(RESEND));
+    session.host.0.borrow_mut().fail_send = false;
+    session.action(Action::Email("lin@example.com".into()))?;
+    assert_eq!(session.host.0.borrow().mails, 2);
+    let mut last = 0;
+    for (at, label) in [
+        (0, "Resend code in 60 s"),
+        (1, "Resend code in 60 s"),
+        (59_000, "Resend code in 1 s"),
+        (59_999, "Resend code in 1 s"),
+        (60_000, "Resend code"),
+    ] {
+        session
+            .platform
+            .advance_clock(Duration::from_millis(at - last));
+        last = at;
+        assert_eq!(session.label(RESEND)?, label);
+        assert_eq!(session.frame()?.elements[RESEND].interactive, at == 60_000);
+        if at < 60_000 {
+            session.action(Action::SendCode)?;
+            assert_eq!(session.host.0.borrow().mails, 2);
+        }
+    }
+    session.click(RESEND)?;
+    assert_eq!(session.host.0.borrow().mails, 3);
+    session.action(Action::Code("０１２３４５".into()))?;
+    assert_eq!(session.host.0.borrow().exchanges, 0);
+    session.action(Action::Code("012345".into()))?;
+    assert_eq!(session.host.0.borrow().exchanges, 1);
+    Ok(())
+}
+
+#[test]
+fn captcha_gates_mail_and_late_completion_keeps_a_closed_dialog_closed() -> Result<()> {
+    let (send, pending) = tokio::sync::oneshot::channel();
+    let session = session(Server {
+        methods: vec![LoginMethod::MagicLink],
+        captcha: true,
+        pending_send: Some(pending),
+        ..Default::default()
+    })?;
+    session.action(Action::Email("lin@example.com".into()))?;
+    assert!(
+        session
+            .frame()?
+            .elements
+            .contains_key("desktop.shell.captcha")
+    );
+    assert_eq!(session.host.0.borrow().mails, 0);
+    session.app.update(|app| {
+        session.shell.update(app, |shell, _, cx| {
+            shell
+                .apply_auth_callback(
+                    DesktopAuthCallback::Captcha(CaptchaProof::Turnstile {
+                        token: "test-token".into(),
+                    }),
+                    cx,
+                )
+                .expect("captcha callback belongs to the current page")
+                .detach();
+        })
+    })?;
+    session.platform.run_until_parked();
+    assert_eq!(session.host.0.borrow().mails, 1);
+    session.click("desktop.shell.cloud_close")?;
+    send.send(()).expect("pending mail");
+    session.platform.run_until_parked();
+    assert!(!session.frame()?.elements.contains_key(MODAL));
+    session.open("new@example.com")?;
+    session.platform.advance_clock(Duration::from_secs(61));
+    assert!(session.frame()?.elements.contains_key(EMAIL));
+    assert!(!session.frame()?.elements.contains_key(RESEND));
+    Ok(())
+}
+
+#[test]
+fn reopening_while_mail_is_pending_preserves_the_new_flow() -> Result<()> {
+    for succeeds in [true, false] {
+        let (send, pending) = tokio::sync::oneshot::channel();
+        let session = session(Server {
+            methods: vec![LoginMethod::MagicLink],
+            pending_send: Some(pending),
+            ..Default::default()
+        })?;
+        session.action(Action::Email("old@example.com".into()))?;
+        assert_eq!(session.host.0.borrow().mails, 1);
+        session.click("desktop.shell.cloud_close")?;
+        assert!(!session.frame()?.elements.contains_key(MODAL));
+        session.open("new@example.com")?;
+        let frame = session.frame()?;
+        assert!(frame.elements.contains_key(EMAIL));
+        assert!(!frame.elements.contains_key(CODE));
+        if succeeds {
+            send.send(()).expect("pending mail");
+        } else {
+            drop(send);
+        }
+        session.platform.run_until_parked();
+        let frame = session.frame()?;
+        assert!(!frame.elements.contains_key(ERROR));
+        assert!(!frame.elements.contains_key(CODE));
+        assert_eq!(
+            session
+                .input(|input| input.text_for_range(0..250, &mut None))?
+                .as_deref(),
+            Some("new@example.com")
+        );
+        session.key("enter")?;
+        assert!(session.frame()?.elements.contains_key(CODE));
+        assert_eq!(session.host.0.borrow().mails, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn initial_focus_and_tab_return_reveal_email_in_a_short_viewport() -> Result<()> {
+    let host = Host(Rc::new(RefCell::new(Server {
+        providers: vec!["Google", "GitHub", "Apple", "OIDC"],
+        ..Default::default()
+    })));
+    let session = Session::new(390, 320, ThemeMode::Light, host)?;
+    let check_visible = |stage: &str, frame: FrameSnapshot| {
+        let input = &frame.elements[EMAIL];
+        let viewport = input.content_mask;
+        assert!(input.focused, "{stage}: {input:?}");
+        assert!(input.bounds.y >= viewport.y);
+        assert!(input.bounds.y + input.bounds.height <= viewport.y + viewport.height);
+    };
+    check_visible("initial", session.frame()?);
+    session.key("shift-tab")?;
+    assert!(!session.frame()?.elements[EMAIL].focused);
+    let position = point(px(195.0), px(160.0));
+    session
+        .window
+        .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Default::default(),
+        }));
+    session
+        .window
+        .dispatch_input(PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(600.0))),
+            touch_phase: ui::TouchPhase::Moved,
+            ..Default::default()
+        }));
+    let frame = session.frame()?;
+    let input = &frame.elements[EMAIL];
+    assert!(
+        input.bounds.y + input.bounds.height > input.content_mask.y + input.content_mask.height
+    );
+    for _ in 0..8 {
+        session.key("tab")?;
+        let frame = session.frame()?;
+        if frame.elements[EMAIL].focused {
+            check_visible("tab return", frame);
+            return Ok(());
+        }
+    }
+    anyhow::bail!("Tab did not return to the email field");
+}
+
+#[test]
+fn back_restores_the_draft_from_password_code_and_add_server() -> Result<()> {
+    let session = session(Server {
+        methods: vec![LoginMethod::Password, LoginMethod::MagicLink],
+        ..Default::default()
+    })?;
+    let email = "lin@example.com";
+    session.click(EMAIL)?;
+    session.input(|input| input.replace_text_in_range(None, email))?;
+    session.click(ADD)?;
+    assert!(
+        session
+            .frame()?
+            .elements
+            .contains_key("desktop.shell.cloud_origin")
+    );
+    session.key("escape")?;
+    assert_eq!(
+        session
+            .input(|input| input.text_for_range(0..250, &mut None))?
+            .as_deref(),
+        Some(email)
+    );
+    session.key("enter")?;
+    session.click(BACK)?;
+    assert_eq!(
+        session
+            .input(|input| input.text_for_range(0..250, &mut None))?
+            .as_deref(),
+        Some(email)
+    );
+    session.key("enter")?;
+    session.click("desktop.shell.cloud_send_link")?;
+    session.click(BACK)?;
+    assert_eq!(
+        session
+            .input(|input| input.text_for_range(0..250, &mut None))?
+            .as_deref(),
+        Some(email)
+    );
+    session.click(ADD)?;
+    session.input(|input| input.replace_text_in_range(None, "https://notes.example.com/"))?;
+    session.key("enter")?;
+    assert_eq!(
+        session.label("desktop.shell.cloud_oauth.0")?,
+        "Continue with OIDC"
+    );
+    assert!(
+        !session
+            .frame()?
+            .elements
+            .contains_key("desktop.shell.cloud_oauth.1")
+    );
+    assert_eq!(
+        session
+            .input(|input| input.text_for_range(0..250, &mut None))?
+            .as_deref(),
+        Some(email)
+    );
+    Ok(())
+}
+
+#[test]
+fn short_viewports_scroll_to_the_footer() -> Result<()> {
+    for (width, height) in [(640, 480), (390, 320)] {
+        let host = Host(Rc::new(RefCell::new(Server {
+            providers: vec!["Google", "GitHub", "Apple", "OIDC"],
+            ..Default::default()
+        })));
+        let session = Session::new(width, height, ThemeMode::Light, host)?;
+        let frame = session.frame()?;
+        let panel = frame.elements[MODAL].bounds;
+        assert!(panel.height <= height as f32 - 32.0);
+        let footer = "desktop.shell.cloud_privacy";
+        let position = point(px(width as f32 / 2.0), px(height as f32 / 2.0));
+        session
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Default::default(),
+            }));
+        for _ in 0..2 {
+            session
+                .window
+                .dispatch_input(PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-360.0))),
+                    touch_phase: ui::TouchPhase::Moved,
+                    ..Default::default()
+                }));
+            session.platform.run_until_parked();
+            session.window.request_frame();
+        }
+        let frame = session.frame()?;
+        let link = &frame.elements[footer];
+        assert!(link.bounds.y + link.bounds.height <= panel.y + panel.height);
+        assert!(link.bounds.y >= panel.y);
+        assert!(link.interactive);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "set AFFINE_SIGN_IN_EVIDENCE to capture the offscreen gallery"]
+fn render_sign_in_evidence() -> Result<()> {
+    let out = std::env::var("AFFINE_SIGN_IN_EVIDENCE")?;
+    let out = Path::new(&out);
+    std::fs::create_dir_all(out)?;
+    for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let host = Host(Rc::new(RefCell::new(Server {
+            methods: vec![LoginMethod::Password, LoginMethod::MagicLink],
+            providers: vec!["Google", "GitHub", "Apple"],
+            ..Default::default()
+        })));
+        let session = Session::new(1280, 800, theme, host)?;
+        session.save(&out.join(format!("after-email-{name}.png")))?;
+        session.action(Action::Email("lin@example.com".into()))?;
+        session.save(&out.join(format!("after-password-{name}.png")))?;
+        session.click("desktop.shell.cloud_send_link")?;
+        session
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(32.0), px(32.0)),
+                pressed_button: None,
+                modifiers: Default::default(),
+            }));
+        session.save(&out.join(format!("after-magic-link-{name}.png")))?;
+    }
+    let host = Host(Rc::new(RefCell::new(Server {
+        providers: vec!["Google", "GitHub", "Apple", "OIDC"],
+        ..Default::default()
+    })));
+    Session::new(390, 320, ThemeMode::Light, host)?.save(&out.join("short-sign-in-focus.png"))?;
+    Ok(())
+}
