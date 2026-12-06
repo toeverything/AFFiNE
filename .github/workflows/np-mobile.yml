@@ -132,7 +132,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend-only != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -188,24 +188,49 @@ jobs:
         working-directory: packages/frontend
         run: cargo test --locked -p affine-android-host -p affine-ios-host -p blocksuite-preview --all-features
 
+      - name: Static invariants and link-flag check
+        working-directory: packages/frontend
+        run: ./scripts/check-invariants.sh
+
+  mobile-tests-and-harness:
+    name: Mobile Tests & Harness Audit
+    needs: changes
+    if: needs.changes.outputs.backend-only != 'true' && needs.changes.outputs.desktop-leaf-only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux fontconfig, Mesa Lavapipe Vulkan, and CJK fallback font
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev fonts-wqy-zenhei
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/frontend -> target
+          key: np-mobile-harness-v1
+          shared-key: np-mobile-harness-v1
+
       - name: Mobile tests
-        if: needs.changes.outputs.desktop-leaf-only != 'true'
         working-directory: packages/frontend
         run: cargo test --locked -p affine-mobile --all-targets
 
       - name: Mobile harness audit matrix
-        if: needs.changes.outputs.desktop-leaf-only != 'true'
         working-directory: packages/frontend
         run: cargo run --locked -p affine-mobile --features harness --bin mobile-harness -- audit-matrix
 
       - name: Mobile harness frame replay
-        if: needs.changes.outputs.desktop-leaf-only != 'true'
         working-directory: packages/frontend
         run: cargo run --locked -p affine-mobile --features harness --bin mobile-harness -- fps-replay
-
-      - name: Static invariants and link-flag check
-        working-directory: packages/frontend
-        run: ./scripts/check-invariants.sh
 
   s1-probes-bench:
     name: S1 Release Probes (SQLite, Mermaid, RaTeX, Hayro PDF)
