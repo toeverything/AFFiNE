@@ -83,6 +83,7 @@ export declare class BackendRuntime {
   cleanupExpiredRuntimeGates(limit: number): Promise<number>
   cleanupExpiredUserSessions(limit: number): Promise<number>
   cleanupExpiredSnapshotHistories(limit: number): Promise<number>
+  searchJournals(workspaceId: string, userId: string, limit: number, date?: string | undefined | null, docIds?: Array<string> | undefined | null): Promise<Array<JournalEntry>>
   start(): Promise<void>
   stop(): Promise<void>
   reloadConfig(): Promise<void>
@@ -716,6 +717,11 @@ export interface IssueLicenseInput {
 }
 
 export declare function issueLicenseV1(input: IssueLicenseInput): Buffer
+
+export interface JournalEntry {
+  docId: string
+  journalDate: string
+}
 
 export declare function llmBuildCanonicalRequest(request: CanonicalChatRequestContract): LlmRequestContract
 
