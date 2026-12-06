@@ -28,7 +28,7 @@ export class NumberCell extends BaseCellRenderer<
     const formatMode = (this.property.data$.value.format ??
       'number') as NumberFormat;
 
-    return value != undefined ? formatNumber(value, formatMode, decimals) : '';
+    return value != null ? formatNumber(value, formatMode, decimals) : '';
   }
 
   private readonly _keydown = (e: KeyboardEvent) => {
@@ -52,7 +52,10 @@ export class NumberCell extends BaseCellRenderer<
       return;
     }
 
-    const value = parseNumber(str);
+    let value = parseNumber(str);
+    if (this.property.data$.value.format === 'percent') {
+      value /= 100;
+    }
     if (isNaN(value)) {
       if (this._inputEle) {
         this._inputEle.value = this.value
