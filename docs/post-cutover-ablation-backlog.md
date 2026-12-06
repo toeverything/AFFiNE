@@ -209,3 +209,15 @@ Kinds:
 - Exit check: The supported clients no longer consume or produce v0.27.5 clipboard slices.
 
 - Removal: Remove the legacy MIME type and HTML snapshot wrapper. Keep HTML, Markdown, and plain text clipboard support.
+
+### electron-storage-migration
+
+- Kind: `client`.
+
+- Code: `packages/frontend/hosts/desktop/src/compat_electron_storage.rs`.
+
+- Reason: The Electron app keeps its local workspaces in `workspaces/local/<id>/storage.db` under its own data directory. The native desktop app copies each one once into its own store at start.
+
+- Exit check: The product owner ends support for upgrades from the Electron desktop app.
+
+- Removal: Delete the module, its call in `WorkspaceSessionPool::open`, and the `pub(crate)` index access that only the module uses.

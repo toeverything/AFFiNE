@@ -7,7 +7,8 @@
 //!
 //! The shell calls the store on the UI thread. Document writes queue in call order and run
 //! at once. A failed write stays at the head of the queue, and the next write or
-//! [`SqliteLocalStore::close`] tries it again.
+//! [`SqliteLocalStore::close`] tries it again. A failed index write keeps the new index as
+//! pending: the next index change or [`SqliteLocalStore::flush`] writes it again.
 
 use std::{
     cell::RefCell,
@@ -38,13 +39,16 @@ pub type HostClock = Rc<dyn Fn() -> i64>;
 type StoredBlobs = BTreeMap<String, Arc<Vec<u8>>>;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct LocalIndex {
-    workspaces: Vec<String>,
+pub(crate) struct LocalIndex {
+    pub(crate) workspaces: Vec<String>,
     /// Registry documents by document ID, as standard base64.
-    registry: BTreeMap<String, String>,
+    pub(crate) registry: BTreeMap<String, String>,
     tabs: BTreeMap<String, String>,
     explorer_prefs: BTreeMap<String, String>,
     route: Option<(String, Option<String>)>,
+    /// Workspaces that the user deleted. Their databases stay on disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deleted: Vec<String>,
 }
 
 enum Write {
@@ -64,7 +68,10 @@ pub struct SqliteLocalStore {
     data_dir: PathBuf,
     clock: HostClock,
     runtime: Runtime,
+    /// The index in `local-workspaces.json`.
     index: RefCell<LocalIndex>,
+    /// The index that a failed write did not put on disk yet.
+    pending_index: RefCell<Option<LocalIndex>>,
     stores: RefCell<BTreeMap<String, Arc<SqliteWorkspaceStore>>>,
     queue: RefCell<VecDeque<Write>>,
     error: RefCell<Option<String>>,
@@ -90,6 +97,7 @@ impl SqliteLocalStore {
             clock,
             runtime,
             index: RefCell::new(index),
+            pending_index: RefCell::default(),
             stores: RefCell::default(),
             queue: RefCell::default(),
             error: RefCell::default(),
@@ -98,7 +106,7 @@ impl SqliteLocalStore {
 
     /// Every document of every allowlisted workspace, and the workspace registry.
     pub fn load(&self) -> Result<StoredWorkspaces> {
-        let index = self.index.borrow();
+        let index = self.latest(LocalIndex::clone);
         let mut stored = StoredWorkspaces::new();
         for workspace in &index.workspaces {
             let store = self.store(workspace)?;
@@ -130,12 +138,12 @@ impl SqliteLocalStore {
 
     /// The app tabs that the store kept, as JSON by workspace ID.
     pub fn saved_tabs(&self) -> BTreeMap<String, String> {
-        self.index.borrow().tabs.clone()
+        self.latest(|index| index.tabs.clone())
     }
 
     /// The workspace and the document that the app showed last.
     pub fn route(&self) -> Option<(String, Option<String>)> {
-        self.index.borrow().route.clone()
+        self.latest(|index| index.route.clone())
     }
 
     /// The last write error, if one happened since the previous call.
@@ -146,6 +154,8 @@ impl SqliteLocalStore {
     /// Write the queued documents and move the WAL of each open database into the database
     /// file. Fails while a write fails or another connection keeps WAL frames from the file.
     pub fn flush(&self) -> Result<()> {
+        self.edit_index(|_| {})
+            .context("write the local workspace index")?;
         self.drain();
         let pending = self.queue.borrow().len();
         if pending > 0 {
@@ -182,6 +192,15 @@ impl SqliteLocalStore {
         flushed
     }
 
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Run `future` on the SQLite runtime.
+    pub(crate) fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+        self.runtime.block_on(future)
+    }
+
     fn store(&self, workspace: &str) -> Result<Arc<SqliteWorkspaceStore>> {
         if let Some(store) = self.stores.borrow().get(workspace) {
             return Ok(store.clone());
@@ -202,31 +221,53 @@ impl SqliteLocalStore {
         Ok(store)
     }
 
-    /// Change the index, write it to disk, and keep the change only after the write.
-    fn edit_index(&self, edit: impl FnOnce(&mut LocalIndex)) -> Result<()> {
-        let mut next = self.index.borrow().clone();
+    /// Read the newest index: the pending one, else the one on disk.
+    fn latest<R>(&self, read: impl FnOnce(&LocalIndex) -> R) -> R {
+        match &*self.pending_index.borrow() {
+            Some(pending) => read(pending),
+            None => read(&self.index.borrow()),
+        }
+    }
+
+    /// Change the newest index and write it to disk. The index on disk changes in memory only
+    /// after the write. A failed write keeps the change pending for the next write.
+    pub(crate) fn edit_index(&self, edit: impl FnOnce(&mut LocalIndex)) -> Result<()> {
+        let mut next = self.latest(LocalIndex::clone);
         edit(&mut next);
         let after = serde_json::to_vec_pretty(&next)?;
         if serde_json::to_vec_pretty(&*self.index.borrow())? == after {
+            self.pending_index.take();
             return Ok(());
         }
-        fs::create_dir_all(&self.data_dir)?;
-        let path = self.data_dir.join(INDEX_FILE);
-        let temp = path.with_extension("json.tmp");
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(&after)?;
-        file.sync_all()?;
-        fs::rename(&temp, &path)?;
-        *self.index.borrow_mut() = next;
-        Ok(())
+        let written = (|| {
+            fs::create_dir_all(&self.data_dir)?;
+            let path = self.data_dir.join(INDEX_FILE);
+            let temp = path.with_extension("json.tmp");
+            let mut file = fs::File::create(&temp)?;
+            file.write_all(&after)?;
+            file.sync_all()?;
+            fs::rename(&temp, &path)
+        })();
+        match written {
+            Ok(()) => {
+                *self.index.borrow_mut() = next;
+                self.pending_index.take();
+                Ok(())
+            }
+            Err(error) => {
+                *self.pending_index.borrow_mut() = Some(next);
+                Err(error.into())
+            }
+        }
     }
 
-    fn allows(&self, workspace: &str) -> bool {
-        self.index
-            .borrow()
-            .workspaces
-            .iter()
-            .any(|id| id == workspace)
+    /// Whether the user deleted `workspace`.
+    pub(crate) fn is_deleted(&self, workspace: &str) -> bool {
+        self.latest(|index| index.deleted.iter().any(|id| id == workspace))
+    }
+
+    pub(crate) fn allows(&self, workspace: &str) -> bool {
+        self.latest(|index| index.workspaces.iter().any(|id| id == workspace))
     }
 
     fn report(&self, result: Result<()>) {
@@ -363,7 +404,7 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn tabs(&self, workspace_id: &str) -> Option<String> {
-        self.index.borrow().tabs.get(workspace_id).cloned()
+        self.latest(|index| index.tabs.get(workspace_id).cloned())
     }
 
     fn set_explorer_prefs(&self, workspace_id: &str, prefs: &str) {
@@ -379,14 +420,11 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn explorer_prefs(&self, workspace_id: &str) -> Option<String> {
-        self.index
-            .borrow()
-            .explorer_prefs
-            .get(workspace_id)
-            .cloned()
+        self.latest(|index| index.explorer_prefs.get(workspace_id).cloned())
     }
 
-    /// Forget a deleted workspace. Its database stays on disk, and no later start opens it.
+    /// Forget a deleted workspace and keep a tombstone of it. Its database stays on disk, and
+    /// no later start opens or imports it.
     fn clear_workspace_blobs(&self, workspace_id: &str) {
         self.queue
             .borrow_mut()
@@ -401,6 +439,9 @@ impl LocalDocStore for SqliteLocalStore {
         }
         let result = self.edit_index(|index| {
             index.workspaces.retain(|id| id != workspace_id);
+            if !index.deleted.iter().any(|id| id == workspace_id) {
+                index.deleted.push(workspace_id.to_owned());
+            }
             index.tabs.remove(workspace_id);
             index.explorer_prefs.remove(workspace_id);
             if index
@@ -544,6 +585,43 @@ mod tests {
             assert_eq!(doc_ids(&dir, "demo"), ["first", "second"], "{blocker}");
             fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn a_failed_index_only_change_stays_pending_until_flush_writes_it() {
+        let (dir, store) = fresh("index-only");
+        store.push_update("kept", "p", page("p"));
+        store.push_update("gone", "p", page("p"));
+        store.set_route("gone", Some("p"));
+        store.flush().unwrap();
+        let on_disk = || -> LocalIndex {
+            serde_json::from_slice(&fs::read(dir.join(INDEX_FILE)).unwrap()).unwrap()
+        };
+        let blocked = dir.join("local-workspaces.json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        // No document write waits: only the index changes.
+        store.set_route("kept", Some("p"));
+        store.clear_workspace_blobs("gone");
+        assert!(store.take_error().is_some());
+        assert!(store.queue.borrow().is_empty());
+        assert!(store.flush().is_err());
+        assert_eq!(store.route(), Some(("kept".into(), Some("p".into()))));
+        assert!(store.load_blobs("gone").is_empty() && !store.allows("gone"));
+        assert_eq!(on_disk().route, Some(("gone".into(), Some("p".into()))));
+        assert_eq!(on_disk().workspaces, ["kept", "gone"]);
+        fs::remove_dir(&blocked).unwrap();
+        store.flush().unwrap();
+        store.close().unwrap();
+        drop(store);
+
+        let reopened = SqliteLocalStore::open(&dir, clock()).unwrap();
+        assert_eq!(reopened.route(), Some(("kept".into(), Some("p".into()))));
+        assert_eq!(
+            reopened.load().unwrap().keys().collect::<Vec<_>>(),
+            ["kept"]
+        );
+        reopened.close().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

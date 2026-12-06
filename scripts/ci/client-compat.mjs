@@ -19,6 +19,7 @@ const guardedRoots = [
   'packages/common/store/src',
   'packages/frontend/client/src',
   'packages/frontend/desktop/src',
+  'packages/frontend/hosts/desktop/src',
   'packages/frontend/mobile/src',
   'blocksuite/crates',
 ];

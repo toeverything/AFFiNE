@@ -134,6 +134,13 @@ impl DesktopDocStore {
         }
     }
 
+    /// Make the next write of `doc_id` carry its complete state to the connected session.
+    pub(crate) fn forget_writer_started(&mut self, doc_id: &str) {
+        if let Some(writer) = self.active_writer() {
+            writer.started.remove(doc_id);
+        }
+    }
+
     /// Mark `doc_id` as fully known by the connected session.
     pub(crate) fn mark_writer_started(&mut self, doc_id: &str) {
         if let Some(writer) = self.active_writer() {

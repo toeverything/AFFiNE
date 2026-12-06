@@ -115,6 +115,8 @@ pub struct DesktopShellView {
     docked_sidebar_open: Option<bool>,
     saved_sidebar: preferences::SidebarPrefs,
     sidebar_prevent_hover: bool,
+    /// The width at the start of the app tab strip that the window buttons cover.
+    window_controls_inset: f32,
     #[cfg(not(target_family = "wasm"))]
     connection: Option<connected_workspace::ConnectedWorkspace>,
     local: Option<local_workspace::LocalBinding>,
@@ -168,7 +170,14 @@ impl DesktopShellView {
             docked_sidebar_open: None,
             saved_sidebar,
             sidebar_prevent_hover: false,
+            window_controls_inset: 0.0,
         }
+    }
+
+    /// Keep the first `inset` pixels of the app tab strip free for the window buttons of a
+    /// window without a system titlebar. The strip then moves the window from its empty area.
+    pub fn set_window_controls_inset(&mut self, inset: f32) {
+        self.window_controls_inset = inset;
     }
 
     pub fn state(&self) -> &DesktopAppState {

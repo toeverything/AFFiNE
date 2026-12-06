@@ -1,9 +1,11 @@
 use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 use blocksuite_editor::scroll::{ScrollAxis, dominant_axis_delta, wheel_delta};
+use ui::prelude::FluentBuilder as _;
 use ui::{
-    App, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, Styled, ViewElement, Window, canvas, div, px,
+    App, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, Stateful, Styled, ViewElement, Window, canvas, div,
+    px,
 };
 use ui_tokens::{Rgba, ThemeMode};
 
@@ -80,9 +82,14 @@ fn render_strip(
         .w_full()
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .px(px(8.0))
+        .gap(px(STRIP_GAP))
+        .px(px(STRIP_PADDING))
         .bg(palette.bg_sidebar);
+    let inset = shell.window_controls_inset;
+    if inset > 0.0 {
+        let room = (inset - STRIP_PADDING - STRIP_GAP).max(0.0);
+        strip = strip.child(window_drag_region("desktop.app_tabs.window_controls").w(px(room)));
+    }
     if shell.state.sidebar.open && shell.docked_sidebar_open.is_none() {
         let focus = window.use_state(cx, |_, cx| cx.focus_handle().tab_stop(true));
         let focus = focus.read(cx).clone();
@@ -229,8 +236,31 @@ fn render_strip(
             .track_focus(&new_button_focus)
             .snapshot_focused(new_is_focused),
         )
+        .when(inset > 0.0, |strip| {
+            strip.child(window_drag_region("desktop.app_tabs.drag_region").flex_1())
+        })
 }
 
+/// Empty strip area of a window without a system titlebar: a press moves the window and a
+/// double click zooms it, as on a system titlebar.
+fn window_drag_region(id: &'static str) -> Stateful<ui::Div> {
+    div()
+        .id(id)
+        .snapshot(id, Some("desktop.app_tabs"))
+        .h_full()
+        .flex_shrink(0.0)
+        .on_mouse_down(MouseButton::Left, |event, window, app| {
+            if event.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+            app.stop_propagation();
+        })
+}
+
+const STRIP_PADDING: f32 = 8.0;
+const STRIP_GAP: f32 = 4.0;
 const TAB_WIDTH: f32 = 200.0;
 const TAB_GAP: f32 = 4.0;
 const TAB_OVERSCAN: usize = 2;
@@ -1009,6 +1039,33 @@ mod tests {
             shell.mounted_tabs().len() <= 16,
             "{:?}",
             shell.mounted_tabs()
+        );
+    }
+
+    #[test]
+    fn a_window_controls_inset_clears_the_window_buttons_and_adds_drag_regions() {
+        let shell = Shell::with_tabs(3);
+        let regions = [
+            "desktop.app_tabs.window_controls",
+            "desktop.app_tabs.drag_region",
+        ];
+        assert!(regions.iter().all(|id| shell.bounds(id).is_none()));
+        shell.update(|shell, _, cx| {
+            shell.set_window_controls_inset(76.0);
+            cx.notify();
+        });
+        shell.frame();
+        let span = |id: &str| {
+            let bounds = shell.bounds(id).unwrap_or_else(|| panic!("{id}"));
+            (bounds.x, bounds.x + bounds.width)
+        };
+        assert_eq!(span(regions[0]), (8.0, 72.0));
+        assert_eq!(span("desktop.sidebar.collapse").0, 76.0);
+        let (_, new_end) = span("desktop.app_tabs.new");
+        let (drag_start, drag_end) = span(regions[1]);
+        assert!(
+            drag_start >= new_end && drag_end == 1272.0,
+            "{drag_start}..{drag_end}"
         );
     }
 

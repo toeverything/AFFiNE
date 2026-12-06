@@ -135,6 +135,33 @@ impl DesktopDocStore {
     /// Apply a Yjs V1 update originated by a mounted `Entity<PlaygroundView>` into the shared doc
     /// and queue it for the connected session.
     pub fn apply_remote_doc_update(&mut self, doc_id: &str, update: &[u8]) -> bool {
+        if !self.merge_doc_update(doc_id, update) {
+            return false;
+        }
+        self.enqueue_doc_update(doc_id, update.to_vec());
+        true
+    }
+
+    /// Merge a Yjs V1 update that another writer of the workspace already stored, such as
+    /// another window of the app. The session of this store does not write the update. When
+    /// the update adds to the document, the next write of the document carries its complete
+    /// state, so the session never holds an edit without the update under it.
+    pub fn apply_stored_doc_update(&mut self, doc_id: &str, update: &[u8]) -> bool {
+        let state = |store: &Self| {
+            let entry = store.docs.get(doc_id)?;
+            entry.session.encode_state_vector_v1().ok()
+        };
+        let before = state(self);
+        if !self.merge_doc_update(doc_id, update) {
+            return false;
+        }
+        if state(self) != before {
+            self.forget_writer_started(doc_id);
+        }
+        true
+    }
+
+    fn merge_doc_update(&mut self, doc_id: &str, update: &[u8]) -> bool {
         if update.is_empty() {
             return false;
         }
@@ -169,7 +196,6 @@ impl DesktopDocStore {
         if let Some(edges) = snap_edges {
             self.update_link_graph(doc_id, edges, trashed, rev, refs_changed);
         }
-        self.enqueue_doc_update(doc_id, update.to_vec());
         if title_changed || refs_changed {
             self.touch_meta();
         }

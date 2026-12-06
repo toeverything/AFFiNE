@@ -7,19 +7,18 @@ use std::{
 
 use affine_client::WorkspaceSession;
 use affine_desktop::{
-    DesktopAppState, DesktopShellView, DocViewMode, LocalWorkspaces, WebDesktopMountOptions,
-    cloud::DesktopInstanceLock, split_view::DesktopRoute,
+    DesktopAppState, DesktopShellView, DocViewMode, WebDesktopMountOptions,
+    split_view::DesktopRoute,
 };
 use affine_store::directory::DocMode;
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use ui_tokens::ThemeMode;
 
 use crate::{
     deep_link::{DeepLink, LinkRoute, WorkspaceTarget},
-    local_host::{HostClock, SqliteLocalStore},
+    local_host::HostClock,
+    session_pool::WorkspaceSessionPool,
 };
-
-const LOCK_FILE: &str = "affine-desktop.lock";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -78,10 +77,9 @@ fn civil_date(days: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// A started app before it has a window.
+/// A window of the started app before it has its shell.
 pub struct Boot {
-    lock: DesktopInstanceLock,
-    store: Rc<SqliteLocalStore>,
+    pool: Rc<WorkspaceSessionPool>,
     options: WebDesktopMountOptions,
     pub state: DesktopAppState,
     sessions: Vec<(String, WorkspaceSession)>,
@@ -89,84 +87,84 @@ pub struct Boot {
     now_ms: i64,
 }
 
-/// The running app. It holds the data directory lock until it drops.
+/// A window of the running app. The pool holds the data directory lock until it drops.
 pub struct Running {
-    _lock: DesktopInstanceLock,
-    store: Rc<SqliteLocalStore>,
-    workspaces: Rc<LocalWorkspaces>,
+    pub pool: Rc<WorkspaceSessionPool>,
+    pub window: u64,
 }
 
-/// Lock `data_dir` and read its local workspaces. The shell starts in the workspace of
-/// `link`, else on the route that the app showed last.
+/// Lock `data_dir` and read its local workspaces for the first window. The shell starts in
+/// the workspace of `link`, else on the route that the app showed last.
 pub fn boot(
     data_dir: &Path,
     link: Option<&WorkspaceTarget>,
     theme: ThemeMode,
     clock: HostClock,
 ) -> Result<Boot> {
-    std::fs::create_dir_all(data_dir).with_context(|| format!("create {}", data_dir.display()))?;
-    let lock = DesktopInstanceLock::try_acquire(&data_dir.join(LOCK_FILE))
-        .with_context(|| format!("another AFFiNE process uses {}", data_dir.display()))?;
-    let now_ms = clock();
-    let store = Rc::new(SqliteLocalStore::open(data_dir, clock)?);
-    let stored = store.load()?;
-    let mut options = WebDesktopMountOptions {
-        theme,
-        today_date: local_date(now_ms),
-        saved_tabs: store.saved_tabs(),
-        ..Default::default()
-    };
-    match link {
-        Some(target) => options.initial_workspace_id = Some(target.workspace_id.clone()),
-        None => {
-            if let Some((workspace, doc)) = store.route() {
-                options.initial_workspace_id = Some(workspace);
-                options.initial_doc_id = doc;
+    WorkspaceSessionPool::open(data_dir, &[], clock)?.boot(link, theme)
+}
+
+impl WorkspaceSessionPool {
+    /// Save the open windows and read the local workspaces for a new window.
+    pub fn boot(self: &Rc<Self>, link: Option<&WorkspaceTarget>, theme: ThemeMode) -> Result<Boot> {
+        self.save()?;
+        let now_ms = (self.clock)();
+        let stored = self.store.load()?;
+        let mut options = WebDesktopMountOptions {
+            theme,
+            today_date: local_date(now_ms),
+            saved_tabs: self.store.saved_tabs(),
+            ..Default::default()
+        };
+        match link {
+            Some(target) => options.initial_workspace_id = Some(target.workspace_id.clone()),
+            None => {
+                if let Some((workspace, doc)) = self.store.route() {
+                    options.initial_workspace_id = Some(workspace);
+                    options.initial_doc_id = doc;
+                }
             }
         }
+        let (state, sessions) = options.build_state(Some(&stored), now_ms)?;
+        Ok(Boot {
+            pool: self.clone(),
+            options,
+            state,
+            sessions,
+            link: link.cloned(),
+            now_ms,
+        })
     }
-    let (state, sessions) = options.build_state(Some(&stored), now_ms)?;
-    Ok(Boot {
-        lock,
-        store,
-        options,
-        state,
-        sessions,
-        link: link.cloned(),
-        now_ms,
-    })
 }
 
 impl Boot {
-    /// Build the shell, make the store write its workspaces, and open the link.
+    /// Build the shell, make the pool write its workspaces, and open the link.
     pub fn mount(self, cx: &mut ui::Context<DesktopShellView>) -> (DesktopShellView, Running) {
         let mut shell = self.options.mount_shell(self.state, cx);
-        let workspaces =
-            shell.bind_local_workspaces(self.sessions, self.store.clone(), self.now_ms, cx);
+        let (window, store) = self.pool.window_store();
+        let workspaces = shell.bind_local_workspaces(self.sessions, store, self.now_ms, cx);
+        self.pool.add_window(window, cx.weak_entity(), workspaces);
         if let Some(target) = &self.link {
             open_target(&mut shell, target);
         }
         let running = Running {
-            _lock: self.lock,
-            store: self.store,
-            workspaces,
+            pool: self.pool,
+            window,
         };
         (shell, running)
     }
 }
 
 impl Running {
-    /// Write every change and move it into the database files. The databases stay open, so
-    /// the app can keep running and try again after a failure.
+    /// Write every change of every window and move it into the database files. The databases
+    /// stay open, so the app can keep running and try again after a failure.
     pub fn save(&self) -> Result<()> {
-        self.workspaces.save();
-        self.store.flush()
+        self.pool.save()
     }
 
     /// Write every change and close the databases.
     pub fn close(&self) -> Result<()> {
-        self.workspaces.save();
-        self.store.close()
+        self.pool.close()
     }
 }
 
@@ -223,7 +221,7 @@ pub fn open_target(shell: &mut DesktopShellView, target: &WorkspaceTarget) -> bo
 mod tests {
     use super::*;
     use blocksuite_playground_doc::read::BlockContent;
-    use ui::{AppContext as _, Application, HeadlessPlatform};
+    use ui::{App, AppContext as _, Application, Entity, HeadlessPlatform};
 
     const NOW_MS: i64 = 1_764_400_000_000;
     const TITLE: &str = "Native desktop notes";
@@ -367,6 +365,136 @@ mod tests {
         running.close().unwrap();
         drop(running);
         assert_page_reopens(&dir, &workspace, &doc_id);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn paragraphs(shell: &DesktopShellView, doc_id: &str) -> Vec<String> {
+        let entry = shell
+            .state
+            .store
+            .get_doc(doc_id)
+            .expect("the page is missing");
+        let root = entry
+            .snapshot
+            .root
+            .as_ref()
+            .expect("the page has no root block");
+        root.walk()
+            .filter_map(|node| match &node.content {
+                BlockContent::Paragraph { text, .. } if !text.plain.is_empty() => {
+                    Some(text.plain.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn update_rows(dir: &Path, workspace: &str) -> i64 {
+        use sqlx::{Connection as _, Row as _};
+        let url = format!(
+            "sqlite://{}?mode=ro",
+            dir.join(format!("workspaces/workspace/local/{workspace}.db"))
+                .display()
+        );
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut db = sqlx::SqliteConnection::connect(&url).await.unwrap();
+            let rows = sqlx::query("SELECT count(*) FROM updates")
+                .fetch_one(&mut db)
+                .await
+                .unwrap()
+                .get(0);
+            db.close().await.unwrap();
+            rows
+        })
+    }
+
+    #[test]
+    fn two_windows_merge_concurrent_edits_once_and_close_one_at_a_time() {
+        let dir = fresh_dir("windows");
+        let pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
+        let app = headless();
+        let mount = |boot: Boot| {
+            app.update(|cx| {
+                let mut running = None;
+                let shell = cx.new(|cx| {
+                    let (shell, mounted) = boot.mount(cx);
+                    running = Some(mounted);
+                    shell
+                });
+                (shell, running.unwrap())
+            })
+        };
+        let (a, first) = mount(pool.boot(None, ThemeMode::Light).unwrap());
+        let (workspace, doc_id) = app.update(|cx| a.update(cx, |shell, _| edit_new_page(shell)));
+        // The second window reads what the first one wrote.
+        let (b, second) = mount(pool.boot(None, ThemeMode::Light).unwrap());
+        assert_eq!(pool.window_count(), 2);
+        let shown = |cx: &App, shell: &Entity<DesktopShellView>| {
+            let title = shell
+                .read(cx)
+                .state
+                .store
+                .get_doc(&doc_id)
+                .unwrap()
+                .meta
+                .title
+                .clone();
+            (title, paragraphs(shell.read(cx), &doc_id))
+        };
+        app.update(|cx| assert_eq!(shown(cx, &b), (TITLE.into(), vec![BODY.to_owned()])));
+        // The second window has an unsaved edit when the edit of the first one arrives.
+        app.update(|cx| {
+            b.update(cx, |shell, _| {
+                let now = shell.state.logical_clock_ms + 10;
+                assert!(shell.state.store.rename_doc(&doc_id, "Renamed in B", now));
+            });
+            a.update(cx, |shell, _| {
+                let now = shell.state.logical_clock_ms + 10;
+                let store = &mut shell.state.store;
+                store.append_paragraph(&doc_id, "From A", now).unwrap();
+            });
+        });
+        pool.save_window(first.window).unwrap();
+        app.update(|cx| pool.deliver(cx));
+        pool.save_window(second.window).unwrap();
+        app.update(|cx| pool.deliver(cx));
+        let merged = (
+            "Renamed in B".to_owned(),
+            vec![BODY.to_owned(), "From A".to_owned()],
+        );
+        app.update(|cx| {
+            assert_eq!(shown(cx, &a), merged);
+            assert_eq!(shown(cx, &b), merged);
+        });
+        // A merged update is not written again, so more saves write and send nothing.
+        let rows = update_rows(&dir, &workspace);
+        for _ in 0..2 {
+            pool.save().unwrap();
+            assert_eq!(pool.undelivered(), 0);
+            app.update(|cx| pool.deliver(cx));
+        }
+        assert_eq!(update_rows(&dir, &workspace), rows);
+
+        // Closing the first window keeps the databases open for the second one.
+        pool.save_window(first.window).unwrap();
+        pool.remove_window(first.window);
+        drop(first);
+        app.update(|cx| {
+            b.update(cx, |shell, _| {
+                let now = shell.state.logical_clock_ms + 20;
+                assert!(shell.state.store.rename_doc(&doc_id, "After A closed", now));
+            });
+        });
+        second.save().unwrap();
+        second.close().unwrap();
+        drop((second, pool));
+
+        let reopened = boot(&dir, None, ThemeMode::Light, clock()).unwrap();
+        let (c, _third) = mount(reopened);
+        app.update(|cx| {
+            let expected = ("After A closed".to_owned(), merged.1.clone());
+            assert_eq!(shown(cx, &c), expected);
+        });
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -6,7 +6,9 @@
 #![forbid(unsafe_code)]
 #![cfg(not(target_arch = "wasm32"))]
 
+pub mod compat_electron_storage;
 pub mod deep_link;
 pub mod launch;
 pub mod local_host;
 pub mod platform;
+pub mod session_pool;

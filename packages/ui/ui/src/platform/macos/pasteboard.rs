@@ -84,39 +84,26 @@ impl Pasteboard {
                 }
             }
 
-            // Next, check for a plain string.
-            if let Some(string_entry) = self.read_string_from_pasteboard() {
-                return Some(ClipboardItem {
-                    entries: vec![string_entry],
-                });
-            }
-
-            // Finally, try the various supported image types.
-            for format in ImageFormat::iter() {
-                if let Some(item) = self.read_image(format) {
-                    return Some(item);
-                }
-            }
+            // Rich text keeps its HTML. Otherwise an image comes before the string, because
+            // "Copy Image" also writes the file name or the URL of the image as a string.
+            let string = self.read_string_from_pasteboard();
+            let rich = matches!(&string, Some(ClipboardEntry::String(s)) if s.metadata.is_some());
+            let image = (!rich)
+                .then(|| ImageFormat::iter().find_map(|format| self.read_image(format)))
+                .flatten();
+            let entries: Vec<_> = image.into_iter().chain(string).collect();
+            (!entries.is_empty()).then_some(ClipboardItem { entries })
         }
-
-        None
     }
 
-    fn read_image(&self, format: ImageFormat) -> Option<ClipboardItem> {
+    fn read_image(&self, format: ImageFormat) -> Option<ClipboardEntry> {
         let ut_type = UTType::from(format);
-
-        let types = self.inner.types()?;
-        if types.containsObject(ut_type.inner()) {
-            self.data_for_type(ut_type.inner()).map(|bytes| {
-                let id = hash(&bytes);
-
-                ClipboardItem {
-                    entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
-                }
-            })
-        } else {
-            None
+        if !self.inner.types()?.containsObject(ut_type.inner()) {
+            return None;
         }
+        let bytes = self.data_for_type(ut_type.inner())?;
+        let id = hash(&bytes);
+        Some(ClipboardEntry::Image(Image { format, bytes, id }))
     }
 
     fn read_string_from_pasteboard(&self) -> Option<ClipboardEntry> {
@@ -233,71 +220,28 @@ impl Pasteboard {
     }
 }
 
-impl From<ImageFormat> for UTType {
-    fn from(value: ImageFormat) -> Self {
-        match value {
-            ImageFormat::Png => Self::png(),
-            ImageFormat::Jpeg => Self::jpeg(),
-            ImageFormat::Tiff => Self::tiff(),
-            ImageFormat::Webp => Self::webp(),
-            ImageFormat::Gif => Self::gif(),
-            ImageFormat::Bmp => Self::bmp(),
-            ImageFormat::Svg => Self::svg(),
-            ImageFormat::Ico => Self::ico(),
-            ImageFormat::Pnm => Self::pnm(),
-        }
-    }
-}
-
 // See https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/
 pub struct UTType(Retained<NSString>);
 
+impl From<ImageFormat> for UTType {
+    fn from(value: ImageFormat) -> Self {
+        Self(match value {
+            // PNG and TIFF are the rare formats with a built-in NSPasteboardType.
+            ImageFormat::Png => unsafe { NSPasteboardTypePNG }.retain(),
+            ImageFormat::Tiff => unsafe { NSPasteboardTypeTIFF }.retain(),
+            ImageFormat::Jpeg => NSString::from_str("public.jpeg"),
+            ImageFormat::Gif => NSString::from_str("com.compuserve.gif"),
+            ImageFormat::Webp => NSString::from_str("org.webmproject.webp"),
+            ImageFormat::Bmp => NSString::from_str("com.microsoft.bmp"),
+            ImageFormat::Svg => NSString::from_str("public.svg-image"),
+            ImageFormat::Ico => NSString::from_str("com.microsoft.ico"),
+            // https://en.wikipedia.org/w/index.php?title=Netpbm&oldid=1336679433
+            ImageFormat::Pnm => NSString::from_str("public.pbm"),
+        })
+    }
+}
+
 impl UTType {
-    pub fn png() -> Self {
-        // https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/png
-        Self(unsafe { NSPasteboardTypePNG }.retain()) // This is a rare case where there's a built-in NSPasteboardType
-    }
-
-    pub fn jpeg() -> Self {
-        // https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/jpeg
-        Self(NSString::from_str("public.jpeg"))
-    }
-
-    pub fn gif() -> Self {
-        // https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/gif
-        Self(NSString::from_str("com.compuserve.gif"))
-    }
-
-    pub fn webp() -> Self {
-        // https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/webp
-        Self(NSString::from_str("org.webmproject.webp"))
-    }
-
-    pub fn bmp() -> Self {
-        // https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/bmp
-        Self(NSString::from_str("com.microsoft.bmp"))
-    }
-
-    pub fn svg() -> Self {
-        // https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/svg
-        Self(NSString::from_str("public.svg-image"))
-    }
-
-    pub fn ico() -> Self {
-        // https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/ico
-        Self(NSString::from_str("com.microsoft.ico"))
-    }
-
-    pub fn tiff() -> Self {
-        // https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/tiff
-        Self(unsafe { NSPasteboardTypeTIFF }.retain()) // This is a rare case where there's a built-in NSPasteboardType
-    }
-
-    pub fn pnm() -> Self {
-        //https://en.wikipedia.org/w/index.php?title=Netpbm&oldid=1336679433 under Uniform Type Identifier
-        Self(NSString::from_str("public.pbm"))
-    }
-
     fn inner(&self) -> &NSString {
         &self.0
     }
@@ -306,6 +250,40 @@ impl UTType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_comes_before_its_name_and_rich_text_keeps_its_html() {
+        let board =
+            Pasteboard::new(unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] });
+        let png = UTType::from(ImageFormat::Png);
+        let html = NSString::from_str("public.html");
+        for (with_html, image_first) in [(false, true), (true, false)] {
+            board.inner.clearContents();
+            board
+                .inner
+                .setData_forType(Some(&NSData::with_bytes(b"png")), png.inner());
+            let text = NSData::with_bytes(b"photo.png");
+            board
+                .inner
+                .setData_forType(Some(&text), unsafe { NSPasteboardTypeString });
+            if with_html {
+                board
+                    .inner
+                    .setData_forType(Some(&NSData::with_bytes(b"<b>x</b>")), &html);
+            }
+            let item = board.read().unwrap();
+            let first_is_image = matches!(
+                item.entries(),
+                [ClipboardEntry::Image(image), ClipboardEntry::String(_)] if image.bytes == b"png"
+            );
+            assert_eq!(first_is_image, image_first, "html: {with_html}");
+            assert_eq!(item.text().as_deref(), Some("photo.png"));
+        }
+        unsafe {
+            let _: () = msg_send![&*board.inner, releaseGlobally];
+        }
+    }
+
     #[test]
     fn html_on_a_private_pasteboard_survives_plain_text_changes() {
         let board =
