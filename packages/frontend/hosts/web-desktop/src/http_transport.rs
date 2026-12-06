@@ -1,0 +1,99 @@
+use affine_client::remote::{RemoteError, RemoteFuture, RemoteResult};
+use affine_compat_v027::{
+    api_client::ApiHttpMethod,
+    http::{CredentialsMode, RawHttpRequest, RawHttpResponse, RawHttpTransport},
+};
+use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
+use wasm_bindgen::{JsCast as _, prelude::*};
+use wasm_bindgen_futures::JsFuture;
+
+#[wasm_bindgen]
+extern "C" {
+    pub type WebHttpTransport;
+
+    #[wasm_bindgen(method, catch)]
+    fn request(this: &WebHttpTransport, options: &Object) -> Result<Promise, JsValue>;
+}
+
+impl RawHttpTransport for WebHttpTransport {
+    fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
+        Box::pin(async move {
+            let options = request_options(request)?;
+            let promise = self
+                .request(&options)
+                .map_err(|_| RemoteError::TransientNetwork)?;
+            let response = JsFuture::from(promise)
+                .await
+                .map_err(|_| RemoteError::TransientNetwork)?;
+            decode_response(response)
+        })
+    }
+}
+
+fn request_options(request: RawHttpRequest) -> RemoteResult<Object> {
+    let options = Object::new();
+    let method = match request.method {
+        ApiHttpMethod::Get => "GET",
+        ApiHttpMethod::Head => "HEAD",
+        ApiHttpMethod::Post => "POST",
+        ApiHttpMethod::Delete => "DELETE",
+        ApiHttpMethod::Options => "OPTIONS",
+        ApiHttpMethod::Put => "PUT",
+    };
+    let credentials = match request.credentials_mode {
+        CredentialsMode::Omit => "omit",
+        CredentialsMode::SameOrigin => "same-origin",
+    };
+    let headers = Array::new();
+    for (name, value) in request.headers {
+        headers.push(&Array::of2(&name.into(), &value.into()));
+    }
+    for (key, value) in [
+        ("url", request.url.into()),
+        ("method", method.into()),
+        ("credentials", credentials.into()),
+        ("headers", headers.into()),
+    ] {
+        Reflect::set(&options, &key.into(), &value).map_err(|_| bridge_error())?;
+    }
+    if let Some(body) = request.body {
+        Reflect::set(&options, &"body".into(), &Uint8Array::from(body.as_slice()))
+            .map_err(|_| bridge_error())?;
+    }
+    Ok(options)
+}
+
+fn decode_response(response: JsValue) -> RemoteResult<RawHttpResponse> {
+    let get = |key: &str| Reflect::get(&response, &key.into()).map_err(|_| bridge_error());
+    let status = get("status")?
+        .as_f64()
+        .filter(|status| (100.0..=599.0).contains(status) && status.fract() == 0.0)
+        .ok_or_else(bridge_error)? as u16;
+    let headers = get("headers")?
+        .dyn_into::<Array>()
+        .map_err(|_| bridge_error())?
+        .iter()
+        .map(|entry| {
+            let pair = entry.dyn_into::<Array>().map_err(|_| bridge_error())?;
+            if pair.length() != 2 {
+                return Err(bridge_error());
+            }
+            let name = pair.get(0).as_string().ok_or_else(bridge_error)?;
+            let value = pair.get(1).as_string().ok_or_else(bridge_error)?;
+            Ok((name, value))
+        })
+        .collect::<RemoteResult<_>>()?;
+    let body = get("body")?
+        .dyn_into::<Uint8Array>()
+        .map_err(|_| bridge_error())?
+        .to_vec();
+    Ok(RawHttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+fn bridge_error() -> RemoteError {
+    RemoteError::Protocol("Invalid Web HTTP transport data".into())
+}

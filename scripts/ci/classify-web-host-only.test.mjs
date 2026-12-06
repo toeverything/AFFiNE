@@ -69,6 +69,7 @@ await test('Native Playground CI applies desktop gates under the correct conditi
     'cargo check --locked -p ui-tokens -p ui -p ui-kit -p blocksuite-editor -p playground --target wasm32-unknown-unknown',
     'cargo check --locked -p blocksuite-playground-doc --no-default-features --target wasm32-unknown-unknown',
     'cargo check --locked -p affine-store --no-default-features --target wasm32-unknown-unknown',
+    'cargo check --locked -p affine-web-desktop-host --lib --target wasm32-unknown-unknown',
     'cargo check --locked -p blocksuite-preview --no-default-features --features mermaid,wasm-worker --target wasm32-unknown-unknown',
     'cargo check --locked -p blocksuite-preview --no-default-features --features math,wasm-worker --target wasm32-unknown-unknown',
     'cargo check --locked -p blocksuite-preview --no-default-features --features typst,wasm-worker --target wasm32-unknown-unknown',

@@ -1,7 +1,4 @@
-//! `wasm32-unknown-unknown` Web Desktop mount entry and configuration.
-//!
-//! Provides the desktop shell mount (`wasm_desktop_main`) that `hosts/web/desktop/start.js`
-//! calls with the IndexedDB document store of the local workspaces.
+//! Web Desktop shell mounting and host configuration.
 
 use std::collections::BTreeMap;
 
@@ -598,10 +595,7 @@ pub fn web_desktop_workspace_ids() -> Vec<String> {
         .to_vec()
 }
 
-/// Mount the full multi-document [`crate::workbench::DesktopShellView`] on WebAssembly.
-///
-/// `store` keeps the workspaces in the browser. When it is absent, or when its documents do
-/// not decode, the shell shows the showcase workspaces in memory only.
+/// Mount Web Desktop. If the store is unavailable, the shell keeps the showcase in memory.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn wasm_desktop_main(
@@ -612,6 +606,33 @@ pub fn wasm_desktop_main(
     store: Option<WebDesktopStore>,
     now_ms: f64,
     host: Option<WebDesktopHost>,
+) -> Result<(), wasm_bindgen::JsError> {
+    mount_web_desktop_with_configure(
+        dark,
+        split_view,
+        workspace_id,
+        doc_id,
+        store,
+        now_ms,
+        host,
+        false,
+        |_, _| {},
+    )
+}
+
+/// Mount the shell and let the host attach its ports before the first frame.
+#[cfg(target_arch = "wasm32")]
+pub fn mount_web_desktop_with_configure(
+    dark: bool,
+    split_view: bool,
+    workspace_id: Option<String>,
+    doc_id: Option<String>,
+    store: Option<WebDesktopStore>,
+    now_ms: f64,
+    host: Option<WebDesktopHost>,
+    public_only: bool,
+    configure: impl FnOnce(&mut crate::DesktopShellView, &mut ui::Context<crate::DesktopShellView>)
+    + 'static,
 ) -> Result<(), wasm_bindgen::JsError> {
     use crate::workbench::LocalDocStore;
     use ui::AppContext as _;
@@ -629,8 +650,9 @@ pub fn wasm_desktop_main(
             .filter_map(|id| id.as_string().filter(|id| !id.is_empty()))
             .collect()
     };
-    let (initial_sign_in_intent, oauth_error, deep_link_client) =
-        crate::cloud::web::sign_in_intent();
+    let (initial_sign_in_intent, oauth_error, deep_link_client) = (!public_only)
+        .then(crate::cloud::web::sign_in_intent)
+        .unwrap_or_default();
     let options = WebDesktopMountOptions {
         editor_font: WebDesktopMountOptions::editor_font_from_storage(web_local_storage_get),
         theme: system_theme(dark),
@@ -740,6 +762,7 @@ pub fn wasm_desktop_main(
                     host.watch_system_theme(&callback.into_js_value().unchecked_into());
                 }
                 shell.use_web_chrome(host);
+                configure(&mut shell, cx);
                 if let Some((sessions, store, initial_blobs)) = local {
                     let workspaces = shell.bind_local_workspaces_with_blobs(
                         sessions,
@@ -771,10 +794,17 @@ pub fn wasm_desktop_main(
 }
 
 #[cfg(test)]
+pub(crate) use tests::TEST_PAGE_WIDTH;
+
+#[cfg(test)]
 mod tests {
+    std::thread_local! {
+        pub(crate) static TEST_PAGE_WIDTH: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn store_test_page_width(full_width: bool) {
-        super::TEST_PAGE_WIDTH.with_borrow_mut(|value| *value = Some(full_width.to_string()));
+        TEST_PAGE_WIDTH.with_borrow_mut(|value| *value = Some(full_width.to_string()));
     }
 
     use std::{cell::RefCell, rc::Rc};
@@ -1440,11 +1470,4 @@ mod tests {
         second.set_system_theme(ThemeMode::Light);
         assert_eq!(second.theme, ThemeMode::Light);
     }
-}
-
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static TEST_PAGE_WIDTH: std::cell::RefCell<Option<String>> = const {
-        std::cell::RefCell::new(None)
-    };
 }

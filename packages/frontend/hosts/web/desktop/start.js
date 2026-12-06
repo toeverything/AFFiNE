@@ -1,3 +1,4 @@
+import { createWebHttpTransport } from '../src/cloud-transport.js';
 import { createIdbWorkspaceStorage } from '../src/idb-storage.js';
 import { installDesktopExternalDrop } from './external-drop.js';
 
@@ -678,24 +679,55 @@ export async function startDesktop(
   }
   const params = new URLSearchParams(search);
   const split = params.get('split');
-  const openStore = ids => openStoreWithEnv(ids, env);
+  const { href, origin } = env.location ?? {};
+  const media = env.matchMedia?.('(prefers-color-scheme: dark)');
+  const transport =
+    origin && typeof env.fetch === 'function'
+      ? createWebHttpTransport({
+          origin,
+          fetchImpl: env.fetch.bind(env),
+          document: env.document,
+        })
+      : undefined;
+  const mountShell = (store, publicUrl) => {
+    const route = publicUrl ? new URLSearchParams() : params;
+    const args = [
+      media?.matches ?? prefersDark,
+      !publicUrl && (split === 'true' || split === '1'),
+      route.get('workspace') || undefined,
+      route.get('doc') || undefined,
+      store ?? undefined,
+      Date.now(),
+      desktopHost(env, route, media),
+    ];
+    if (wasm.mount_web_desktop_host) {
+      wasm.mount_web_desktop_host(
+        ...args,
+        transport,
+        publicUrl,
+        origin ?? '',
+        publicUrl ? () => leavePublicView(env, wasm) : undefined,
+        publicUrl
+          ? callback => env.addEventListener('online', callback)
+          : undefined
+      );
+    } else {
+      wasm.wasm_desktop_main(...args);
+    }
+  };
+  if (href && origin && wasm.is_web_desktop_public_url?.(href, origin)) {
+    mountShell(undefined, href);
+    return null;
+  }
+
   // Tabs of one origin read the stores and seed the empty workspaces one at a
   // time: a tab holds the lock until its seed writes commit or a write fails.
   // Later tabs can read any seed that committed. Without
   // `navigator.locks`, two seeds merge to the content of one seed.
   const mount = async () => {
-    const store = await openStore(wasm.web_desktop_workspace_ids());
-    const media = env.matchMedia?.('(prefers-color-scheme: dark)');
+    const store = await openStoreWithEnv(wasm.web_desktop_workspace_ids(), env);
     try {
-      wasm.wasm_desktop_main(
-        media?.matches ?? prefersDark,
-        split === 'true' || split === '1',
-        params.get('workspace') || undefined,
-        params.get('doc') || undefined,
-        store ?? undefined,
-        Date.now(),
-        desktopHost(env, params, media)
-      );
+      mountShell(store);
     } finally {
       store?.releaseInitialFrames?.();
     }
@@ -706,6 +738,26 @@ export async function startDesktop(
   return typeof locks?.request === 'function'
     ? locks.request(DESKTOP_START_LOCK, mount)
     : mount();
+}
+
+function leavePublicView(env, wasm) {
+  const { href, origin } = env.location;
+  const navigation = env.navigation;
+  const previous = navigation
+    ? navigation.entries()[navigation.currentEntry.index - 1]?.url
+    : env.document?.referrer;
+  if (previous && env.history.length > 1) {
+    const url = new URL(previous);
+    if (
+      url.origin === origin &&
+      url.href !== href &&
+      !wasm.is_web_desktop_public_url(url.href, origin)
+    ) {
+      env.history.back();
+      return;
+    }
+  }
+  env.location.replace(new URL('/desktop/', href).href);
 }
 
 /** Removes a closed split from the current URL without adding a history entry. */

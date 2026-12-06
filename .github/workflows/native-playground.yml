@@ -303,6 +303,7 @@ jobs:
           cargo check --locked -p ui-tokens -p ui -p ui-kit -p blocksuite-editor -p playground --target wasm32-unknown-unknown
           cargo check --locked -p blocksuite-playground-doc --no-default-features --target wasm32-unknown-unknown
           cargo check --locked -p affine-store --no-default-features --target wasm32-unknown-unknown
+          cargo check --locked -p affine-web-desktop-host --lib --target wasm32-unknown-unknown
           cargo check --locked -p blocksuite-preview --no-default-features --features mermaid,wasm-worker --target wasm32-unknown-unknown
           cargo check --locked -p blocksuite-preview --no-default-features --features math,wasm-worker --target wasm32-unknown-unknown
           cargo check --locked -p blocksuite-preview --no-default-features --features typst,wasm-worker --target wasm32-unknown-unknown
@@ -401,8 +402,8 @@ jobs:
           WASM_RUSTFLAGS="$(printf '%s\037%s\037%s' "--remap-path-prefix=$(cd ../.. && pwd)=/src" "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" "-Ctarget-feature=+simd128")"
 
           optimize_bundle() {
-            local name="$1" pkg="$2"
-            wasm-bindgen --target web --out-dir "$pkg" "$wasm_target/$name.wasm"
+            local name="$1" pkg="$2" input="${3:-$1}"
+            wasm-bindgen --target web --out-dir "$pkg" --out-name "$name" "$wasm_target/$input.wasm"
             wasm-opt -Oz --strip-debug --strip-producers \
               --enable-bulk-memory \
               --enable-nontrapping-float-to-int \
@@ -412,8 +413,15 @@ jobs:
               "$pkg/${name}_bg.wasm" -o "$pkg/${name}_bg.opt.wasm"
           }
 
-          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-desktop --lib --target wasm32-unknown-unknown --crate-type cdylib
-          optimize_bundle affine_desktop "$desktop_pkg"
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-release-size -p affine-web-desktop-host --lib --target wasm32-unknown-unknown
+          optimize_bundle affine_desktop "$desktop_pkg" affine_web_desktop_host
+          desktop_raw="$desktop_pkg/affine_desktop_bg.wasm"
+          desktop_opt="$desktop_pkg/affine_desktop_bg.opt.wasm"
+          echo "Desktop Wasm raw bytes $(wc -c < "$desktop_raw")"
+          echo "Desktop Wasm optimized bytes $(wc -c < "$desktop_opt")"
+          echo "Desktop Wasm gzip-9 bytes $(gzip -9 -c "$desktop_opt" | wc -c)"
+          echo "Desktop Wasm Brotli-11 bytes $(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$desktop_opt")"
+          echo "Desktop JS bytes $(wc -c < "$desktop_pkg/affine_desktop.js")"
 
           if [ "${DESKTOP_LEAF_ONLY:-false}" = "true" ]; then
             node scripts/check-snapshot-prefixes.mjs "$desktop_pkg/affine_desktop_bg.opt.wasm"

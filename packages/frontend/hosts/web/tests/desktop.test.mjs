@@ -398,6 +398,127 @@ void test('the desktop registers fonts in order, then, under the start lock, ope
   }
 });
 
+void test('a public Desktop URL mounts before workspace storage with a lazy transport even when offline', async () => {
+  const href =
+    'https://example.com/workspace/team/doc?workspace=private&split=1';
+  for (const onLine of [true, false]) {
+    const mounts = [];
+    const env = {
+      location: new URL(href),
+      navigator: { onLine },
+      fetch: () => assert.fail('startup must not fetch cloud data'),
+    };
+    const store = await startDesktop(
+      {
+        default: async () => {},
+        is_web_desktop_public_url(url, origin) {
+          assert.equal(url, href);
+          assert.equal(origin, env.location.origin);
+          return true;
+        },
+        mount_web_desktop_host: (...args) => mounts.push(args),
+        web_desktop_workspace_ids: () => assert.fail('private workspace IDs'),
+      },
+      [],
+      env.location.search,
+      false,
+      {},
+      () => assert.fail('private workspace store'),
+      { request: () => assert.fail('private workspace lock') },
+      env
+    );
+    assert.equal(store, null);
+    assert.equal(mounts.length, 1);
+    const [dark, split, workspace, doc, storage, , , transport, url, origin] =
+      mounts[0];
+    assert.deepEqual(
+      [dark, split, workspace, doc, storage],
+      [false, false, undefined, undefined, undefined]
+    );
+    assert.equal(typeof transport?.request, 'function');
+    assert.equal(url, href);
+    assert.equal(origin, env.location.origin);
+  }
+});
+
+void test('an offline workspace mounts with a transport and makes no cloud requests', async () => {
+  const location = new URL('https://example.com/desktop/');
+  const store = {};
+  const actual = await startDesktop(
+    {
+      default: async () => {},
+      web_desktop_workspace_ids: () => [],
+      is_web_desktop_public_url: () => false,
+      mount_web_desktop_host: (...args) => {
+        assert.equal(args[4], store);
+        assert.equal(typeof args[7]?.request, 'function');
+        assert.equal(args[8], undefined);
+      },
+    },
+    [],
+    '',
+    false,
+    {},
+    async () => store,
+    { request: (_name, run) => run() },
+    {
+      location,
+      navigator: { onLine: false },
+      fetch: () => assert.fail('private startup sent a cloud request'),
+    }
+  );
+  assert.equal(actual, store);
+});
+
+void test('the public Back callback returns to a same-origin entry or opens the persistent desktop', async () => {
+  const origin = 'https://example.com';
+  const share = `${origin}/workspace/team/doc`;
+  const desktop = `${origin}/desktop/`;
+  for (const { previous, referrer, expected } of [
+    { previous: desktop, expected: 'back' },
+    { referrer: desktop, expected: 'back' },
+    { previous: share, referrer: desktop, expected: desktop },
+    { previous: `${origin}/workspace/team/other`, expected: desktop },
+    { referrer: 'https://other.example/desktop/', expected: desktop },
+    { expected: desktop },
+  ]) {
+    const actions = [];
+    const location = Object.assign(new URL(share), {
+      replace: href => actions.push(href),
+    });
+    const env = {
+      location,
+      document: { referrer },
+      history: {
+        length: previous || referrer ? 2 : 1,
+        back: () => actions.push('back'),
+      },
+      navigation: previous
+        ? {
+            currentEntry: { index: 1 },
+            entries: () => [{ url: previous }, { url: share }],
+          }
+        : undefined,
+    };
+    await startDesktop(
+      {
+        default: async () => {},
+        is_web_desktop_public_url: href =>
+          new URL(href).pathname.startsWith('/workspace/'),
+        mount_web_desktop_host: (...args) => args[10](),
+      },
+      [],
+      '',
+      false,
+      {},
+      () => assert.fail('public startup opened workspace storage'),
+      undefined,
+      env
+    );
+    assert.deepEqual(actions, [expected]);
+  }
+});
+
 void test('a desktop URL passes its decoded target, mode and ordered selection IDs to Wasm', async () => {
   for (const [query, initialDocMode, blockIds, elementIds = []] of [
     ['', undefined, []],

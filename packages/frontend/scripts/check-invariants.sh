@@ -231,6 +231,8 @@ ALLOWED_DEPS = {
 }
 
 MOBILE_CLOUD = "packages/frontend/hosts/mobile-cloud"
+WEB_DESKTOP = "packages/frontend/hosts/web-desktop"
+COMPAT = "packages/frontend/compat-v027"
 ALLOWED_DEPS[MOBILE_CLOUD] = {"packages/common/store"}
 
 HOST_ALLOWED = UI_ALL | BS_LOWER | {
@@ -248,6 +250,8 @@ def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
         return True
     if src_rel == MOBILE_CLOUD:
         return dep_rel in ALLOWED_DEPS[MOBILE_CLOUD]
+    if src_rel == WEB_DESKTOP:
+        return dep_rel in HOST_ALLOWED - {"packages/frontend/mobile"} or dep_rel == COMPAT
     if src_rel.startswith("packages/frontend/hosts/"):
         parts = src_rel.split("/")
         if len(parts) == 4 and parts[3]:
@@ -262,6 +266,8 @@ def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
 
 
 POSITIVE_FIXTURES = [
+    (WEB_DESKTOP, COMPAT),
+    (WEB_DESKTOP, "packages/frontend/desktop"),
     ("packages/frontend/hosts/android", MOBILE_CLOUD),
     ("packages/frontend/hosts/ios", MOBILE_CLOUD),
     (MOBILE_CLOUD, "packages/common/store"),
@@ -275,6 +281,10 @@ POSITIVE_FIXTURES = [
     ("packages/frontend/compat-v027", "packages/frontend/client"),
 ]
 NEGATIVE_FIXTURES = [
+    (WEB_DESKTOP, "packages/frontend/mobile"),
+    (WEB_DESKTOP, MOBILE_CLOUD),
+    (WEB_DESKTOP, "packages/frontend/hosts/ios"),
+    (WEB_DESKTOP, "packages/frontend/hosts/android"),
     ("packages/frontend/client", MOBILE_CLOUD),
     ("packages/frontend/mobile", MOBILE_CLOUD),
     ("packages/frontend/desktop", MOBILE_CLOUD),

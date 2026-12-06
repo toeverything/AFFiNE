@@ -193,6 +193,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "affine-web-desktop-host"
+version = "0.1.0"
+dependencies = [
+ "affine-client",
+ "affine-compat-v027",
+ "affine-desktop",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "ahash"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

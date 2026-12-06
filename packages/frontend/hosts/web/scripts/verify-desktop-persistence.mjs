@@ -20,7 +20,9 @@
  *      did, so both seed the workspace. With `navigator.locks`, the second tab reads the
  *      store that the first tab seeded. In both cases a third tab that opens after them
  *      shows the sidebar (document, collection, and tag counts) and the page of one seed.
- *   7. A click activates a sandboxed HTML preview. A wheel event over the preview
+ *   7. With an HttpOnly cookie, direct public links render text and an image without using
+ *      private storage or sending credentials. A private document returns an unavailable view.
+ *   8. A click activates a sandboxed HTML preview. A wheel event over the preview
  *      reaches the canvas and returns pointer hits to it under the desktop CSP.
  *
  * Use `--cpu-rate` to slow the browser tab that creates and reloads the documents.
@@ -49,6 +51,7 @@ import { basename, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
+import { publicImage, publicPages } from '../tests/desktop-public-fixture.mjs';
 import {
   closeBrowserResources,
   createChromiumHarness,
@@ -126,7 +129,11 @@ function staticFile(pkgDir, urlPath) {
   )) {
     fonts.set(name, join(serifDir, name));
   }
-  if (urlPath === '/desktop' || urlPath === '/desktop/')
+  if (
+    urlPath === '/desktop' ||
+    urlPath === '/desktop/' ||
+    /^\/workspace\/public-fixture\/(atlas|harbor)\/?$/.test(urlPath)
+  )
     return join(WEB_ROOT, 'desktop/index.html');
   if (urlPath === '/preview-workers.js') return PREVIEW_BRIDGE;
   if (urlPath === '/workers/pdf-worker.wasm')
@@ -247,8 +254,8 @@ const SIDEBAR = [0, 0, 258, HEIGHT];
 
 const isDark = (r, g, b) => r < 110 && g < 110 && b < 110;
 
-async function connect(debugPort) {
-  const target = await openPageTarget(debugPort);
+async function connect(debugPort, target = null, errors = [], cspIssues = []) {
+  target ??= await openPageTarget(debugPort);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((ok, fail) => {
     ws.addEventListener('open', ok, { once: true });
@@ -256,8 +263,6 @@ async function connect(debugPort) {
   });
   let nextId = 1;
   const pending = new Map();
-  const errors = [];
-  const cspIssues = [];
   /** @type {(() => void) | null} */
   let onLoad = null;
   ws.addEventListener('message', ev => {
@@ -265,9 +270,9 @@ async function connect(debugPort) {
     if (msg.method === 'Page.loadEventFired') {
       onLoad?.();
     } else if (msg.id && pending.has(msg.id)) {
-      const { ok, fail } = pending.get(msg.id);
+      const { method, ok, fail } = pending.get(msg.id);
       pending.delete(msg.id);
-      if (msg.error) fail(new Error(msg.error.message));
+      if (msg.error) fail(new Error(`${method}: ${msg.error.message}`));
       else ok(msg.result);
     } else if (msg.method === 'Runtime.exceptionThrown') {
       errors.push(
@@ -286,7 +291,7 @@ async function connect(debugPort) {
   const send = (method, params = {}) =>
     new Promise((ok, fail) => {
       const id = nextId++;
-      pending.set(id, { ok, fail });
+      pending.set(id, { method, ok, fail });
       ws.send(JSON.stringify({ id, method, params }));
     });
   const evaluate = async expression => {
@@ -350,7 +355,18 @@ async function connect(debugPort) {
     await send(method, params);
     await loaded;
   };
-  return { ws, send, load, evaluate, shot, click, key, errors, cspIssues };
+  return {
+    target,
+    ws,
+    send,
+    load,
+    evaluate,
+    shot,
+    click,
+    key,
+    errors,
+    cspIssues,
+  };
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -956,7 +972,11 @@ async function main() {
   const harness = createChromiumHarness({
     tmpPrefix: 'affine-desktop-persist-',
   });
-  const server = createServer(serveDesktop(args.pkg));
+  const publicFixture = publicDocumentFixture();
+  const serve = serveDesktop(args.pkg);
+  const server = createServer((req, res) => {
+    if (!publicFixture.handle(req, res)) serve(req, res);
+  });
   let page;
   try {
     await new Promise((ok, fail) => {
@@ -968,6 +988,15 @@ async function main() {
     );
     const url = `http://127.0.0.1:${port}/desktop?theme=light`;
     const debugPort = await harness.launchChromium(SWIFTSHADER_OPTIONS);
+
+    page = await connect(debugPort);
+    await checkPublicReader(page, url, publicFixture, save);
+    page.ws.close();
+    await checkPublicBack(debugPort, url, publicFixture, save);
+
+    page = await connect(debugPort);
+    await checkPublicReconnect(page, url, publicFixture, save);
+    page.ws.close();
 
     page = await connect(debugPort);
     if (args.cpuRate !== 1) {
@@ -999,6 +1028,388 @@ async function main() {
   } finally {
     await closeBrowserResources(harness, page?.ws, server);
   }
+}
+
+function publicDocumentFixture() {
+  const workspace = '/api/workspaces/public-fixture';
+  const blob = createHash('sha256').update(publicImage).digest('base64url');
+  const requests = [];
+  const fixture = {
+    requests,
+    revoked: false,
+    handle(req, res) {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/fixture-cookie') {
+        res.writeHead(200, {
+          'Set-Cookie':
+            'affine_session=fixture; Path=/; HttpOnly; SameSite=Lax',
+        });
+        res.end();
+        return true;
+      }
+      if (!url.pathname.startsWith(`${workspace}/`)) return false;
+      const { method, headers } = req;
+      const { pathname, searchParams } = url;
+      requests.push({
+        method,
+        pathname,
+        query: url.search,
+        cookie: headers.cookie,
+        authorization: headers.authorization,
+        csrf: headers['x-csrf-token'] ?? headers['x-affine-csrf-token'],
+      });
+      const doc = pathname.split('/')[5];
+      if (pathname === `${workspace}/blobs/v1/${blob}`) {
+        assert.equal(searchParams.get('sourceType'), 'currentDoc');
+        if (searchParams.get('docId') === 'atlas' && !fixture.revoked) {
+          res.writeHead(200, { 'Content-Type': 'image/png' }).end(publicImage);
+        } else {
+          res.writeHead(404).end();
+        }
+      } else if (
+        Object.hasOwn(publicPages, doc) &&
+        !(doc === 'atlas' && fixture.revoked)
+      ) {
+        if (pathname.endsWith('/root-doc')) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ name: 'DOC_NOT_FOUND' }));
+        } else {
+          res.writeHead(200, { 'Publish-Mode': 'page' });
+          res.end(method === 'HEAD' ? undefined : publicPages[doc]);
+        }
+      } else {
+        res.writeHead(404).end();
+      }
+      return true;
+    },
+  };
+  return fixture;
+}
+
+/** @param {Awaited<ReturnType<typeof connect>>} page */
+async function checkPublicReader(page, desktopUrl, fixture, save) {
+  const origin = new URL(desktopUrl).origin;
+  const share = doc => `${origin}/workspace/public-fixture/${doc}`;
+  await page.load('Page.navigate', { url: `${origin}/fixture-cookie` });
+  await page.send('Network.enable');
+  const { cookies } = await page.send('Network.getCookies', { urls: [origin] });
+  assert.ok(
+    cookies.some(cookie => cookie.name === 'affine_session' && cookie.httpOnly)
+  );
+
+  await page.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value: 'light' }],
+  });
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `
+      window.privateIdbAccesses = 0;
+      const privateIdb = window.indexedDB;
+      Object.defineProperty(window, 'indexedDB', {
+        get() {
+          window.privateIdbAccesses++;
+          return privateIdb;
+        }
+      });
+      window.pendingIntent = JSON.stringify({
+        payload: { kind: 'sign-in', email: 'lin@example.com' },
+        expiresAt: Date.now() + 60_000,
+      });
+      sessionStorage.setItem('affine:auth-intent', window.pendingIntent);
+    `,
+  });
+  async function open(doc) {
+    fixture.requests.length = 0;
+    await page.load('Page.navigate', { url: share(doc) });
+    assert.equal(await page.evaluate('location.href'), share(doc));
+  }
+  const verifyPrivateIsolation = async () => {
+    assert.equal(await page.evaluate('window.privateIdbAccesses'), 0);
+    assert.equal(
+      await page.evaluate(
+        "sessionStorage.getItem('affine:auth-intent') === window.pendingIntent"
+      ),
+      true
+    );
+    for (const request of fixture.requests) {
+      assert.ok(['GET', 'HEAD'].includes(request.method), request.method);
+      assert.equal(request.cookie, undefined, request.pathname);
+      assert.equal(request.authorization, undefined, request.pathname);
+      assert.equal(request.csrf, undefined, request.pathname);
+    }
+    assert.deepEqual(page.errors, []);
+    assert.deepEqual(page.cspIssues, []);
+  };
+  const blue = (r, g, b) => r < 60 && g > 70 && g < 125 && b > 175;
+  const imageBox = [275, 150, 1005, 600];
+  const bodyBox = [280, 100, 660, 190];
+  await open('atlas');
+  const atlas = await waitFor('public title, paragraph and image', async () => {
+    const png = await page.shot();
+    const img = decodePng(png);
+    return matching(img, imageBox, blue).length > 5000 &&
+      matching(img, bodyBox, isDark).length > 150
+      ? { png, img }
+      : null;
+  });
+  assert.deepEqual(
+    fixture.requests.map(r => r.method),
+    ['GET', 'GET', 'GET']
+  );
+  await verifyPrivateIsolation();
+  save('public-atlas.png', atlas.png);
+
+  await open('harbor');
+  const harbor = await waitFor(
+    'the second public page after its anonymous HEAD',
+    async () => {
+      if (!fixture.requests.some(r => r.method === 'HEAD')) return null;
+      const png = await page.shot();
+      const img = decodePng(png);
+      return matching(img, bodyBox, isDark).length > 150 &&
+        differentPixelRatio(atlas.img, img, bodyBox) > 0.01
+        ? { png, img }
+        : null;
+    }
+  );
+  assert.equal(matching(harbor.img, imageBox, blue).length, 0);
+  assert.deepEqual(
+    fixture.requests.map(r => r.method),
+    ['GET', 'GET', 'GET', 'HEAD']
+  );
+  await verifyPrivateIsolation();
+  save('public-harbor.png', harbor.png);
+
+  fixture.revoked = true;
+  await open('atlas');
+  const revoked = await waitFor(
+    'the revoked page message after HTTP 404',
+    async () => {
+      if (fixture.requests.length !== 1) return null;
+      const png = await page.shot();
+      const img = decodePng(png);
+      return matching(img, [410, 285, 880, 515], isDark).length > 400 &&
+        matching(img, bodyBox, isDark).length === 0
+        ? png
+        : null;
+    }
+  );
+  assert.deepEqual(
+    fixture.requests.map(r => r.method),
+    ['GET']
+  );
+  await verifyPrivateIsolation();
+  save('public-revoked.png', revoked);
+  console.log(
+    'Desktop public reader passed: two links, inline image, HTTP 404, anonymous GET and HEAD, zero IndexedDB and CSP violations'
+  );
+}
+
+/** Check both Back buttons and the same-origin history path. */
+async function checkPublicBack(debugPort, desktopUrl, fixture, save) {
+  const home = new URL('/desktop/', desktopUrl);
+  const share = new URL('/workspace/public-fixture/atlas', home).href;
+  for (const { name, revoked, fromDesktop } of [
+    { name: 'direct', revoked: false, fromDesktop: false },
+    { name: 'revoked', revoked: true, fromDesktop: false },
+    { name: 'history', revoked: false, fromDesktop: true },
+  ]) {
+    let page = await connect(debugPort);
+    try {
+      fixture.revoked = revoked;
+      fixture.requests.length = 0;
+      await page.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `
+          window.privateIdbAccesses = 0;
+          const privateIdb = window.indexedDB;
+          Object.defineProperty(window, 'indexedDB', {
+            get() {
+              window.privateIdbAccesses++;
+              return privateIdb;
+            }
+          });
+        `,
+      });
+      let expectedEntry;
+      if (fromDesktop) {
+        await page.load('Page.navigate', { url: desktopUrl });
+        await settledFrame(page);
+        const history = await page.send('Page.getNavigationHistory');
+        expectedEntry = history.entries[history.currentIndex].id;
+        await page.load('Runtime.evaluate', {
+          expression: `location.assign(${JSON.stringify(share)})`,
+        });
+        assert.equal(await page.evaluate('document.referrer'), '');
+      } else {
+        await page.load('Page.navigate', { url: share });
+      }
+      const back = await waitFor(
+        `${name} public Back button to render`,
+        async () => {
+          const img = decodePng(await page.shot());
+          if (revoked) {
+            const button = matching(
+              img,
+              [450, 380, 830, 530],
+              (r, g, b) => r < 80 && g > 100 && b > 190
+            );
+            if (button.length < 1000) return null;
+            const [x0, y0, x1, y1] = bounds(button);
+            return [(x0 + x1) / 2, (y0 + y1) / 2];
+          }
+          const image = matching(
+            img,
+            [350, 200, 850, 450],
+            (r, g, b) => r < 60 && g > 70 && g < 125 && b > 175
+          );
+          return image.length > 5000 ? [45, 23] : null;
+        }
+      );
+      assert.equal(await page.evaluate('window.privateIdbAccesses'), 0);
+      await page.click(back);
+      await waitFor(`${name} Back to open the desktop`, async () => {
+        try {
+          const history = await page.send('Page.getNavigationHistory');
+          const current = history.entries[history.currentIndex];
+          if (expectedEntry !== undefined) return current?.id === expectedEntry;
+          return (
+            current?.url &&
+            new URL(current.url).pathname === home.pathname &&
+            !history.entries.some(entry => entry.url === share)
+          );
+        } catch (error) {
+          // The page can have no active renderer while the navigation commits.
+          if (error.message.endsWith('Not attached to an active page'))
+            return false;
+          throw error;
+        }
+      });
+      if (fromDesktop) {
+        // The restored history entry can use a different renderer on the same target.
+        const { target, ws, errors, cspIssues } = page;
+        const detached = new Promise(resolve => {
+          ws.addEventListener('close', resolve, { once: true });
+        });
+        ws.close();
+        await detached;
+        page = await connect(debugPort, target, errors, cspIssues);
+        await page.send('Page.bringToFront');
+        const history = await page.send('Page.getNavigationHistory');
+        assert.equal(history.entries[history.currentIndex].id, expectedEntry);
+      }
+      const frame = await settledFrame(page);
+      assert.ok(await page.evaluate('window.privateIdbAccesses > 0'));
+      await waitFor(
+        'the desktop to open a seeded IndexedDB workspace',
+        async () => {
+          const stored = await readStore(page, MAIN_WORKSPACE);
+          return stored?.length > 0;
+        }
+      );
+      assert.deepEqual(page.errors, []);
+      assert.deepEqual(page.cspIssues, []);
+      save(`public-back-${name}.png`, frame.png);
+      console.log(`Desktop public Back passed for ${name}`);
+    } finally {
+      page.ws.close();
+    }
+  }
+  fixture.revoked = false;
+  console.log(
+    'Desktop public Back passed: direct, revoked, and same-origin history'
+  );
+}
+
+/** @param {Awaited<ReturnType<typeof connect>>} page */
+async function checkPublicReconnect(page, desktopUrl, fixture, save) {
+  const url = new URL('/workspace/public-fixture/atlas', desktopUrl).href;
+  fixture.requests.length = 0;
+  const network = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+  await page.send('Network.overrideNetworkState', {
+    ...network,
+    offline: true,
+  });
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `
+      window.readerClockReads = [];
+      window.publicRequestTimes = [];
+      const now = Date.now;
+      Date.now = () => {
+        if (window.readerClockMs === undefined) return now();
+        window.readerClockReads.push(window.readerClockMs);
+        return window.readerClockMs;
+      };
+      const fetch = window.fetch.bind(window);
+      window.fetch = (url, options) => {
+        if (window.readerClockMs !== undefined && new URL(url, location.href).pathname.startsWith('/api/')) {
+          window.publicRequestTimes.push(window.readerClockReads.at(-1));
+          window.readerClockReads.length = 0;
+          window.readerClockMs += 1;
+        }
+        return fetch(url, options);
+      };
+    `,
+  });
+  const failures = [];
+  const pause = event => {
+    const message = JSON.parse(String(event.data));
+    if (message.method !== 'Fetch.requestPaused') return;
+    failures.push(
+      page.send('Fetch.failRequest', {
+        requestId: message.params.requestId,
+        errorReason: 'InternetDisconnected',
+      })
+    );
+  };
+  page.ws.addEventListener('message', pause);
+  await page.send('Fetch.enable', {
+    patterns: [{ urlPattern: '*/api/workspaces/public-fixture/*' }],
+  });
+  await page.load('Page.navigate', { url });
+  await waitFor('the public reader network error', async () => {
+    if (!failures.length) return null;
+    const img = decodePng(await page.shot());
+    return matching(img, [410, 285, 880, 515], isDark).length > 400;
+  });
+  await Promise.all(failures);
+  assert.deepEqual(fixture.requests, []);
+  assert.equal(await page.evaluate('navigator.onLine'), false);
+  page.ws.removeEventListener('message', pause);
+  await page.send('Fetch.disable');
+  const now = await page.evaluate('window.readerClockMs = Date.now() + 60_000');
+  await page.send('Network.overrideNetworkState', {
+    ...network,
+    offline: false,
+  });
+  const frame = await waitFor(
+    'the same public page and image after rejoining the network',
+    async () => {
+      const png = await page.shot();
+      return matching(
+        decodePng(png),
+        [350, 200, 850, 450],
+        (r, g, b) => r < 60 && g > 70 && g < 125 && b > 175
+      ).length > 5000
+        ? png
+        : null;
+    }
+  );
+  assert.equal(await page.evaluate('location.href'), url);
+  assert.equal(await page.evaluate('navigator.onLine'), true);
+  assert.deepEqual(await page.evaluate('window.publicRequestTimes'), [
+    now,
+    null,
+    now + 2,
+  ]);
+  assert.deepEqual(
+    fixture.requests.map(request => request.method),
+    ['GET', 'GET', 'GET']
+  );
+  assert.deepEqual(page.errors, []);
+  assert.deepEqual(page.cspIssues, []);
+  save('public-reconnected.png', frame);
+  console.log(
+    'Desktop public reconnect passed: transport recovered and sampled the advanced browser clock for document and blob'
+  );
 }
 
 /**
@@ -1039,7 +1450,7 @@ function serveDesktop(pkgDir, reads) {
     if (reads && urlPath === '/desktop/start.js') {
       const source = readFileSync(file, 'utf8');
       const read =
-        'const store = await openStore(wasm.web_desktop_workspace_ids());';
+        'const store = await openStoreWithEnv(wasm.web_desktop_workspace_ids(), env);';
       assert.ok(source.includes(read), 'start.js opens the store');
       res.end(
         source.replace(

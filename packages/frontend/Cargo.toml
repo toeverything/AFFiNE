@@ -17,6 +17,7 @@ members = [
     "hosts/android",
     "hosts/ios",
     "hosts/mobile-cloud",
+    "hosts/web-desktop",
 ]
 default-members = [
     "../ui/tokens",
@@ -255,6 +256,8 @@ opt-level = 0
 [profile.dev.package.affine-mobile-cloud]
 opt-level = 0
 [profile.dev.package.affine-store]
+opt-level = 0
+[profile.dev.package.affine-web-desktop-host]
 opt-level = 0
 [profile.dev.package.blocksuite-editor]
 opt-level = 0

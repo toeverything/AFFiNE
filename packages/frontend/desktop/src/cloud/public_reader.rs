@@ -172,6 +172,8 @@ impl PublicReaderState {
 #[derive(Default)]
 pub(crate) struct PublicReaderRuntime {
     reader: Option<Box<dyn PublicDocReader>>,
+    on_public_back: Option<Box<dyn Fn()>>,
+    retry_on_online: bool,
     in_flight: bool,
     pending: Option<PublicDocAddress>,
     pending_visible_blobs: bool,
@@ -306,6 +308,21 @@ fn unpublished_public_doc() -> PublicReaderView {
 }
 
 impl DesktopShellView {
+    /// Navigate out of a public reader that the host opened directly.
+    pub fn set_public_back_handler(&mut self, handler: impl Fn() + 'static) {
+        self.public_reader_runtime.on_public_back = Some(Box::new(handler));
+    }
+
+    /// Reopen the current public document when the network returns.
+    pub fn public_reader_online(&mut self, cx: &mut Context<Self>) {
+        if (self.public_reader_runtime.retry_on_online
+            || matches!(self.public_reader.view, PublicReaderView::Loading))
+            && let Some(address) = self.public_reader.address.clone()
+        {
+            self.open_public_doc(address, cx);
+        }
+    }
+
     /// Open an anonymous published document in the isolated read-only viewer.
     /// If another fetch is in flight, queues the latest address to run once the reader returns.
     pub fn open_public_doc(&mut self, address: PublicDocAddress, cx: &mut Context<Self>) {
@@ -319,6 +336,7 @@ impl DesktopShellView {
         self.public_reader.address = Some(address.clone());
         self.release_public_image_assets(cx);
         self.public_reader.view = PublicReaderView::Loading;
+        self.public_reader_runtime.retry_on_online = false;
         self.public_reader.section_page = 0;
         self.public_reader.attempted_blobs.clear();
         cx.notify();
@@ -350,7 +368,9 @@ impl DesktopShellView {
 
         cx.spawn(async move |shell, cx| {
             let mut attempted_keys = BTreeSet::new();
-            let decoded = match reader.fetch_public_doc(&address).await {
+            let result = reader.fetch_public_doc(&address).await;
+            let retry_on_online = matches!(result, Err(RemoteError::TransientNetwork));
+            let decoded = match result {
                 Ok(bundle) => match decode_public_bundle(bundle) {
                     Ok(mut doc) => {
                         let mut image_keys = Vec::new();
@@ -421,6 +441,7 @@ impl DesktopShellView {
                 }
 
                 this.public_reader.view = decoded;
+                this.public_reader_runtime.retry_on_online = retry_on_online;
                 this.public_reader.attempted_blobs = attempted_keys;
                 this.public_reader_runtime.pending_visible_blobs = false;
                 this.fetch_missing_visible_public_blobs(cx);
@@ -616,8 +637,13 @@ impl DesktopShellView {
         }
     }
 
-    /// Close the anonymous reader and drop all decoded snapshots and blob bytes from memory.
+    /// Leave a direct link or close the reader inside the current workspace.
     pub fn close_public_doc(&mut self, cx: &mut Context<Self>) {
+        if let Some(leave) = &self.public_reader_runtime.on_public_back {
+            leave();
+            return;
+        }
+        self.public_reader_runtime.retry_on_online = false;
         self.public_reader.generation = self.public_reader.generation.wrapping_add(1);
         self.public_reader_runtime.pending = None;
         self.public_reader_runtime.pending_visible_blobs = false;

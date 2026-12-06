@@ -389,34 +389,29 @@ impl RowPresentation<'_, '_> {
     }
 
     fn section(&self, section: SidebarSection) -> ui::Stateful<ui::Div> {
-        let (snap_id, parent_id, add_snap_id, label) = match section {
+        let (snap_id, add_snap_id, label) = match section {
             SidebarSection::Favorites => (
                 ui::snap_id!("desktop.sidebar.sec.favorites"),
-                "desktop.sidebar.sec.favorites",
                 ui::snap_id!("desktop.sidebar.sec.favorites.add"),
                 "Favorites",
             ),
             SidebarSection::Folders => (
                 ui::snap_id!("desktop.sidebar.sec.folders"),
-                "desktop.sidebar.sec.folders",
                 ui::snap_id!("desktop.sidebar.sec.folders.add"),
                 "Organize",
             ),
             SidebarSection::Collections => (
                 ui::snap_id!("desktop.sidebar.sec.collections"),
-                "desktop.sidebar.sec.collections",
                 ui::snap_id!("desktop.sidebar.sec.collections.add"),
                 "Collections",
             ),
             SidebarSection::Tags => (
                 ui::snap_id!("desktop.sidebar.sec.tags"),
-                "desktop.sidebar.sec.tags",
                 ui::snap_id!("desktop.sidebar.sec.tags.add"),
                 "Tags",
             ),
             SidebarSection::Others => (
                 ui::snap_id!("desktop.sidebar.sec.others"),
-                "desktop.sidebar.sec.others",
                 ui::snap_id!("desktop.sidebar.sec.others.add"),
                 "Others",
             ),
@@ -455,6 +450,13 @@ impl RowPresentation<'_, '_> {
             | SidebarSection::Collections => {
                 let show = self.show_actions(&key);
                 self.hover_row(row, key).when(show, |el| {
+                    let parent_id = match section {
+                        SidebarSection::Favorites => "desktop.sidebar.sec.favorites",
+                        SidebarSection::Folders => "desktop.sidebar.sec.folders",
+                        SidebarSection::Collections => "desktop.sidebar.sec.collections",
+                        SidebarSection::Tags => "desktop.sidebar.sec.tags",
+                        SidebarSection::Others => "desktop.sidebar.sec.others",
+                    };
                     el.child(div().flex_1()).child(
                         self.action_button("add", TreeTarget::Section(section), true)
                             .snapshot(add_snap_id, Some(parent_id)),
