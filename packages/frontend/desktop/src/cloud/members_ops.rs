@@ -1,6 +1,9 @@
 //! Workspace members, leave-workspace guard, and invite-accept async orchestration.
 
-use affine_client::remote::{InviteLinkTtl, MemberQuery, MemberUserId, RemoteError, WorkspaceRole};
+use affine_client::remote::{
+    InviteLinkTtl, MemberQuery, MemberRowAction, MemberUserId, RemoteError, RemoteWorkspace,
+    WorkspaceRole, member_action_permissions,
+};
 use affine_store::AccountScope;
 use ui::Context;
 
@@ -23,7 +26,53 @@ impl DesktopShellView {
         self.collab_runtime.history = ports.history;
         self.collab_runtime.local_copy_host = ports.local_copy_host;
         self.public_reader_runtime.set_reader(ports.public_reader);
+        self.collab_runtime.catalog_observer = Some(cx.observe(&cx.entity(), |shell, _, cx| {
+            if shell.apply_collab_catalog_changes() {
+                cx.notify();
+            }
+        }));
         cx.notify();
+    }
+
+    /// Keep a server receipt until the cloud controller is available to update its catalog.
+    pub(crate) fn record_collab_catalog_change(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: &str,
+        workspace: Option<RemoteWorkspace>,
+    ) {
+        self.collab_runtime
+            .catalog_changes
+            .insert((scope.clone(), workspace_id.to_owned()), workspace);
+        self.apply_collab_catalog_changes();
+    }
+
+    fn apply_collab_catalog_changes(&mut self) -> bool {
+        let Some(runtime) = &mut self.cloud_runtime else {
+            return false;
+        };
+        let changes = std::mem::take(&mut self.collab_runtime.catalog_changes);
+        let mut changed = false;
+        for ((scope, workspace_id), workspace) in changes {
+            if self.cloud.access(&scope) != affine_client::AccountAccess::Active {
+                continue;
+            }
+            let Some(account) = self.cloud.accounts.get_mut(&scope) else {
+                continue;
+            };
+            if let Some(workspace) = workspace {
+                if !account.workspaces.iter().any(|ws| ws.id == workspace_id) {
+                    account.workspaces.push(workspace.clone());
+                    runtime.add_workspace_for_scope(&scope, workspace);
+                    changed = true;
+                }
+            } else {
+                account.workspaces.retain(|ws| ws.id != workspace_id);
+                runtime.remove_workspace_for_scope(&scope, &workspace_id);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn collab_state(&self) -> &DesktopCollabState {
@@ -43,6 +92,32 @@ impl DesktopShellView {
             binding.shell_id.clone(),
             ws.name.clone(),
         ))
+    }
+
+    /// Whether the signed-in account may run `action` on the listed member `user_id`, by the
+    /// shared member permission matrix. The panel must show the active cloud workspace.
+    pub(crate) fn member_action_allowed(&self, user_id: &str, action: MemberRowAction) -> bool {
+        let panel = &self.collab.members;
+        let Some((scope, workspace_id)) = panel.workspace.as_ref() else {
+            return false;
+        };
+        let active = self.active_cloud_workspace();
+        if scope.user_id.trim().is_empty()
+            || self.cloud.access(scope) != affine_client::AccountAccess::Active
+            || active.as_ref().map(|(s, w, _, _)| (s, w)) != Some((scope, workspace_id))
+        {
+            return false;
+        }
+        let member = panel
+            .members
+            .iter()
+            .find(|member| member.user_id.as_deref() == Some(user_id));
+        match (panel.capabilities.as_ref(), member) {
+            (Some(caps), Some(member)) => {
+                member_action_permissions(caps, member, &scope.user_id).contains(action)
+            }
+            _ => false,
+        }
     }
 
     pub fn load_workspace_members(&mut self, reset: bool, cx: &mut Context<Self>) {
@@ -346,12 +421,7 @@ impl DesktopShellView {
 
     pub fn approve_workspace_member(&mut self, user_id: String, cx: &mut Context<Self>) {
         if self.collab.members.is_busy()
-            || !self
-                .collab
-                .members
-                .capabilities
-                .as_ref()
-                .is_some_and(|caps| caps.users_manage)
+            || !self.member_action_allowed(&user_id, MemberRowAction::Approve)
         {
             return;
         }
@@ -397,15 +467,12 @@ impl DesktopShellView {
         role: WorkspaceRole,
         cx: &mut Context<Self>,
     ) {
-        if self.collab.members.is_busy()
-            || !matches!(role, WorkspaceRole::Admin | WorkspaceRole::Collaborator)
-            || !self
-                .collab
-                .members
-                .capabilities
-                .as_ref()
-                .is_some_and(|caps| caps.administrators_manage)
-        {
+        let action = match role {
+            WorkspaceRole::Admin => MemberRowAction::MakeAdmin,
+            WorkspaceRole::Collaborator => MemberRowAction::MakeCollaborator,
+            WorkspaceRole::Owner | WorkspaceRole::External => return,
+        };
+        if self.collab.members.is_busy() || !self.member_action_allowed(&user_id, action) {
             return;
         }
         let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
@@ -453,12 +520,7 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) {
         if self.collab.members.is_busy()
-            || !self
-                .collab
-                .members
-                .capabilities
-                .as_ref()
-                .is_some_and(|caps| caps.transfer_owner)
+            || !self.member_action_allowed(&user_id, MemberRowAction::TransferOwner)
         {
             return;
         }
@@ -473,12 +535,7 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) {
         if self.collab.members.is_busy()
-            || !self
-                .collab
-                .members
-                .capabilities
-                .as_ref()
-                .is_some_and(|caps| caps.users_manage)
+            || !self.member_action_allowed(&user_id, MemberRowAction::Remove)
         {
             return;
         }
@@ -501,6 +558,17 @@ impl DesktopShellView {
         let Some(confirm) = self.collab.members.confirm.take() else {
             return;
         };
+        let (user_id, action) = match confirm {
+            MemberConfirm::TransferOwnership { user_id, .. } => {
+                (user_id, MemberRowAction::TransferOwner)
+            }
+            MemberConfirm::RevokeMember { user_id, .. } => (user_id, MemberRowAction::Remove),
+            MemberConfirm::LeaveGuard { .. } => return,
+        };
+        if !self.member_action_allowed(&user_id, action) {
+            cx.notify();
+            return;
+        }
         let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
             return;
         };
@@ -513,30 +581,17 @@ impl DesktopShellView {
         cx.notify();
 
         cx.spawn(async move |shell, cx| {
-            let (result, notice) = match confirm {
-                MemberConfirm::TransferOwnership { user_id, .. } => {
-                    let id = MemberUserId(user_id);
-                    (
-                        port.transfer_ownership(&scope, &workspace_id, &id).await,
-                        "Ownership transferred.",
-                    )
-                }
-                MemberConfirm::RevokeMember { user_id, .. } => {
-                    let id = MemberUserId(user_id);
-                    (
-                        port.revoke_member(&scope, &workspace_id, &id).await,
-                        "Member removed.",
-                    )
-                }
-                MemberConfirm::LeaveGuard { .. } => {
-                    let _ = shell.update(cx, |this, cx| {
-                        this.collab_runtime.members = Some(port);
-                        this.collab.members.busy = false;
-                        this.drain_pending_invite_preview(cx);
-                        cx.notify();
-                    });
-                    return;
-                }
+            let id = MemberUserId(user_id);
+            let (result, notice) = if action == MemberRowAction::TransferOwner {
+                (
+                    port.transfer_ownership(&scope, &workspace_id, &id).await,
+                    "Ownership transferred.",
+                )
+            } else {
+                (
+                    port.revoke_member(&scope, &workspace_id, &id).await,
+                    "Member removed.",
+                )
             };
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.members = Some(port);

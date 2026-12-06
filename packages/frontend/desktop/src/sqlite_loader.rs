@@ -598,6 +598,7 @@ pub fn open_sqlite_workspace(path: impl AsRef<Path>) -> Result<(DesktopDocStore,
         workspace_buckets: BTreeMap::new(),
         derived: crate::doc_store::DerivedCache::default(),
         writer: None,
+        frozen_workspace_id: None,
         sqlite_backing: Some(SqliteLazyBacking::new(path, space_id, blob_count)),
     };
     store.reindex_all();

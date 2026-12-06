@@ -5,11 +5,11 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     future::poll_fn,
     rc::Rc,
     sync::{Arc, Mutex},
-    task::Poll,
+    task::{Poll, Waker},
 };
 
 use affine_client::{
@@ -20,15 +20,15 @@ use affine_client::{
     enable_cloud::SourceFuture,
     host::PlatformKind,
     remote::{
-        AccountProfile, CaptchaProof, CatalogPort, DocHistoryEntry, DocHistoryPage, DocHistoryPort,
-        DocHistorySnapshot, DocPublicationPort, DocShareState, InviteEntryStatus, InviteLinkInfo,
-        InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, LoginExchange, LoginMethod,
-        LoginPreflight, MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, OAuthStart,
-        PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader,
-        PublicDocSummary, PublicDocViewMode, Quota, RefreshAttempt, RemoteError, RemoteFuture,
-        RemoteWorkspace, ServerProbe, ServerProbePort, SessionCredentials, SessionGrant,
-        SessionInfo, SessionPort, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
-        WorkspaceRole,
+        AcceptInviteOutcome, AccountProfile, CaptchaProof, CatalogPort, DocHistoryEntry,
+        DocHistoryPage, DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState,
+        InviteConfirmationReason, InviteEntryStatus, InviteLinkInfo, InviteLinkTtl, InviteOutcome,
+        InvitePreview, InviteToken, LoginExchange, LoginMethod, LoginPreflight, MemberInviteStatus,
+        MemberPage, MemberQuery, MemberUserId, OAuthStart, PublicDocAddress, PublicDocBlob,
+        PublicDocBundle, PublicDocHead, PublicDocReader, PublicDocSummary, PublicDocViewMode,
+        Quota, RefreshAttempt, RemoteError, RemoteFuture, RemoteWorkspace, ServerProbe,
+        ServerProbePort, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
+        WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
     },
 };
 use affine_desktop::{
@@ -46,9 +46,10 @@ use blocksuite_playground_doc::{
     schema::{BlockSpec, ParagraphType},
     session::PageDocSession,
 };
+use playground::editor_session::{DocPoint, DocumentSelection};
 use ui::{
     AppContext, Application, ApplicationHandle, Bounds, Context, HeadlessPlatform, HeadlessWindow,
-    Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    Keystroke, PlatformWindow, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use ui_tokens::ThemeMode;
 
@@ -184,6 +185,10 @@ struct MockCloudInner {
     workspace_queues: BTreeMap<(AccountScope, String), affine_desktop::doc_store::PendingUpdates>,
     workspace_docs: BTreeMap<(AccountScope, String), Vec<(String, String, Vec<u8>)>>,
     persisted_local_copies: Vec<(AccountScope, String, String, String, usize)>,
+    sqlite_copy_path: Option<std::path::PathBuf>,
+    persist_copy_gate: Option<Gate>,
+    fail_copy: bool,
+    workspace_open_gate: Option<Gate>,
 }
 
 impl MockCloud {
@@ -497,7 +502,11 @@ impl DesktopCloudHost for MockCloud {
             );
         }
         let _ = bucket.directory.db_mut().drain_pending_updates();
+        let gate = self.inner.borrow().workspace_open_gate.clone();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
             Ok(DesktopCloudWorkspace {
                 session,
                 editor_updates: queue,
@@ -532,15 +541,63 @@ impl DesktopLocalCopyHost for MockCloud {
         local_copy_id: &'a str,
         local_name: &'a str,
         docs: &'a [(String, Vec<u8>)],
+        blobs: &'a [(String, String, Vec<u8>)],
     ) -> SourceFuture<'a, ()> {
-        self.inner.borrow_mut().persisted_local_copies.push((
+        let mut inner = self.inner.borrow_mut();
+        inner.persisted_local_copies.push((
             scope.clone(),
             remote_workspace_id.to_owned(),
             local_copy_id.to_owned(),
             local_name.to_owned(),
             docs.len(),
         ));
-        Box::pin(async { Ok(()) })
+        let path = inner.sqlite_copy_path.clone();
+        let gate = inner.persist_copy_gate.clone();
+        let fail = inner.fail_copy;
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            if fail {
+                return Err(affine_client::ClientError::Store(
+                    "Cannot store the copy".into(),
+                ));
+            }
+            if let Some(path) = path {
+                write_workspace_sqlite(&path, local_copy_id, docs, &[], blobs)
+                    .map_err(|error| affine_client::ClientError::Store(error.to_string()))?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct Gate(Rc<RefCell<(bool, Option<Waker>)>>);
+
+impl Gate {
+    async fn wait(&self) {
+        poll_fn(|cx| {
+            let mut state = self.0.borrow_mut();
+            if state.0 {
+                Poll::Ready(())
+            } else {
+                state.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    fn open(&self) {
+        let waker = {
+            let mut state = self.0.borrow_mut();
+            state.0 = true;
+            state.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
     }
 }
 
@@ -557,6 +614,14 @@ struct MockMembersInner {
     accept_result: Result<MemberInviteStatus, RemoteError>,
     preview_workspace_name: Option<String>,
     left_calls: Vec<(AccountScope, String)>,
+    member_writes: Vec<String>,
+    accept_calls: Vec<(AccountScope, String)>,
+    confirm_calls: Vec<(AccountScope, String)>,
+    pending_reason: Option<InviteConfirmationReason>,
+    confirmation_results: VecDeque<Result<AcceptInviteOutcome, RemoteError>>,
+    accept_gate: Option<Gate>,
+    leave_gate: Option<Gate>,
+    leave_result: Result<(), RemoteError>,
 }
 
 impl Default for MockMembersInner {
@@ -594,6 +659,14 @@ impl Default for MockMembersInner {
             accept_result: Ok(MemberInviteStatus::Accepted),
             preview_workspace_name: Some("Design Team".into()),
             left_calls: Vec::new(),
+            member_writes: Vec::new(),
+            accept_calls: Vec::new(),
+            confirm_calls: Vec::new(),
+            pending_reason: None,
+            confirmation_results: VecDeque::new(),
+            accept_gate: None,
+            leave_gate: None,
+            leave_result: Ok(()),
         }
     }
 }
@@ -694,19 +767,71 @@ impl WorkspaceMembersPort for MockMembersPort {
 
     fn accept_invite<'a>(
         &'a mut self,
-        _: &'a AccountScope,
-        _: &'a InviteToken,
+        scope: &'a AccountScope,
+        token: &'a InviteToken,
     ) -> RemoteFuture<'a, MemberInviteStatus> {
-        let res = self.inner.borrow().accept_result.clone();
-        Box::pin(async move { res })
+        let mut inner = self.inner.borrow_mut();
+        inner
+            .accept_calls
+            .push((scope.clone(), token.as_str().into()));
+        let res = inner.accept_result.clone();
+        let gate = inner.accept_gate.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            res
+        })
+    }
+
+    fn accept_invite_outcome<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        token: &'a InviteToken,
+        workspace_id: Option<&'a str>,
+    ) -> RemoteFuture<'a, AcceptInviteOutcome> {
+        let pending = self.inner.borrow_mut().pending_reason.take();
+        Box::pin(async move {
+            assert_eq!(workspace_id, Some("ws-invited"));
+            let status = self.accept_invite(scope, token).await?;
+            Ok(pending.map_or_else(
+                || AcceptInviteOutcome::from_status("ws-invited", status),
+                |reason| {
+                    AcceptInviteOutcome::pending_confirmation(
+                        scope.clone(),
+                        "ws-invited",
+                        reason,
+                        None,
+                    )
+                },
+            ))
+        })
+    }
+
+    fn confirm_invite_acceptance<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        _: &'a InviteToken,
+        workspace_id: &'a str,
+    ) -> RemoteFuture<'a, AcceptInviteOutcome> {
+        let mut inner = self.inner.borrow_mut();
+        inner
+            .confirm_calls
+            .push((scope.clone(), workspace_id.into()));
+        let result = inner.confirmation_results.pop_front().unwrap();
+        Box::pin(async move { result })
     }
 
     fn approve_member<'a>(
         &'a mut self,
         _: &'a AccountScope,
         _: &'a str,
-        _: &'a MemberUserId,
+        user: &'a MemberUserId,
     ) -> RemoteFuture<'a, ()> {
+        self.inner
+            .borrow_mut()
+            .member_writes
+            .push(format!("approve {}", user.0));
         Box::pin(async { Ok(()) })
     }
 
@@ -714,9 +839,13 @@ impl WorkspaceMembersPort for MockMembersPort {
         &'a mut self,
         _: &'a AccountScope,
         _: &'a str,
-        _: &'a MemberUserId,
-        _: WorkspaceRole,
+        user: &'a MemberUserId,
+        role: WorkspaceRole,
     ) -> RemoteFuture<'a, ()> {
+        self.inner
+            .borrow_mut()
+            .member_writes
+            .push(format!("role {} {role:?}", user.0));
         Box::pin(async { Ok(()) })
     }
 
@@ -724,8 +853,12 @@ impl WorkspaceMembersPort for MockMembersPort {
         &'a mut self,
         _: &'a AccountScope,
         _: &'a str,
-        _: &'a MemberUserId,
+        user: &'a MemberUserId,
     ) -> RemoteFuture<'a, ()> {
+        self.inner
+            .borrow_mut()
+            .member_writes
+            .push(format!("transfer {}", user.0));
         Box::pin(async { Ok(()) })
     }
 
@@ -733,8 +866,12 @@ impl WorkspaceMembersPort for MockMembersPort {
         &'a mut self,
         _: &'a AccountScope,
         _: &'a str,
-        _: &'a MemberUserId,
+        user: &'a MemberUserId,
     ) -> RemoteFuture<'a, ()> {
+        self.inner
+            .borrow_mut()
+            .member_writes
+            .push(format!("remove {}", user.0));
         Box::pin(async { Ok(()) })
     }
 
@@ -743,11 +880,16 @@ impl WorkspaceMembersPort for MockMembersPort {
         scope: &'a AccountScope,
         ws: &'a str,
     ) -> RemoteFuture<'a, ()> {
-        self.inner
-            .borrow_mut()
-            .left_calls
-            .push((scope.clone(), ws.to_owned()));
-        Box::pin(async { Ok(()) })
+        let mut inner = self.inner.borrow_mut();
+        inner.left_calls.push((scope.clone(), ws.to_owned()));
+        let gate = inner.leave_gate.clone();
+        let result = inner.leave_result.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            result
+        })
     }
 }
 
@@ -2412,4 +2554,668 @@ fn public_reader_loads_over_batch_images_in_single_and_second_sections() {
             Some([0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 65].as_slice())
         );
     });
+}
+
+fn write_workspace_sqlite(
+    path: &std::path::Path,
+    workspace_id: &str,
+    docs: &[(String, Vec<u8>)],
+    deltas: &[(String, Vec<u8>)],
+    blobs: &[(String, String, Vec<u8>)],
+) -> anyhow::Result<()> {
+    use affine_store::sqlite::{DocRecord, SetBlob, SqliteDocStorage, millis_to_naive_utc};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let storage = SqliteDocStorage::new(path.to_string_lossy().into_owned());
+        storage.connect().await?;
+        storage.set_space_id(workspace_id).await?;
+        for (id, bytes) in docs {
+            storage
+                .set_doc_snapshot(&DocRecord {
+                    doc_id: id.clone(),
+                    bin: bytes.clone(),
+                    timestamp: millis_to_naive_utc(1_000),
+                })
+                .await?;
+        }
+        for (id, update) in deltas {
+            storage.push_update(id, update, 2_000).await?;
+        }
+        for (key, mime, bytes) in blobs {
+            storage
+                .set_blob(SetBlob {
+                    key: key.clone(),
+                    mime: mime.clone(),
+                    data: bytes.clone(),
+                })
+                .await?;
+        }
+        storage.checkpoint().await?;
+        storage.close().await;
+        Ok(())
+    })
+}
+
+fn open_collab(shell: &TestShell, cloud: &MockCloud, members: &MockMembersPort) {
+    shell.update(|view, _, cx| {
+        view.attach_cloud(cloud.controller(), cx);
+        view.attach_collab_ports(
+            DesktopCollabPorts {
+                members: Some(Box::new(members.clone())),
+                local_copy_host: Some(Box::new(cloud.clone())),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+}
+
+#[test]
+fn leave_local_copy_preserves_hot_cold_and_sqlite_only_documents_and_files() {
+    for fault in [
+        None,
+        Some("decode"),
+        Some("read"),
+        Some("missing blob"),
+        Some("write"),
+    ] {
+        let shell = TestShell::new();
+        let cloud = MockCloud::new("alice");
+        cloud.add_signed_in_account("alice");
+        let members = MockMembersPort::default();
+        let alice = scope("alice");
+        let hot = make_doc_snapshot("doc-hot", "Hot", &["Hot body"]);
+        let cold = make_doc_snapshot("doc-cold", "Cold", &["Cold body"]);
+        let sqlite_only = make_doc_snapshot("doc-file", "File", &["SQLite only"]);
+        let mut cold_page = PageDocSession::new("doc-cold", 8).unwrap();
+        cold_page.apply_remote_update_v1(&cold).unwrap();
+        let cold_state_vector = cold_page.encode_state_vector_v1().unwrap();
+        cold_page
+            .add_block(
+                "image",
+                BlockSpec::Image {
+                    source_id: "image-key".into(),
+                    caption: String::new(),
+                    width: 64.0,
+                    height: 64.0,
+                    xywh: None,
+                },
+                Some("note-1"),
+                None,
+                50,
+            )
+            .unwrap();
+        let cold_with_image = cold_page.encode_update_v1().unwrap();
+        let image_update = cold_page.encode_diff_v1(&cold_state_vector).unwrap();
+
+        cloud.inner.borrow_mut().workspace_docs.insert(
+            (alice.clone(), "ws-team".into()),
+            vec![
+                ("doc-hot".into(), "Hot".into(), hot.clone()),
+                ("doc-cold".into(), "Cold".into(), cold.clone()),
+            ],
+        );
+        open_collab(&shell, &cloud, &members);
+        shell.update(|view, _, cx| {
+            view.select_cloud_workspace(alice.clone(), "ws-team".into(), "Team".into(), cx);
+        });
+        let shell_id = shell.update(|view, _, _| view.state().store.active_workspace().id.clone());
+        let nonce = blocksuite_playground_doc::try_random_client_id().unwrap();
+        let dir = std::env::temp_dir().join(format!("affine-leave-copy-{nonce:x}"));
+        std::fs::create_dir(&dir).unwrap();
+        let input = dir.join("source.affine");
+        let output = dir.join("copy.affine");
+        let mut blobs = vec![
+            (
+                "image-key".to_owned(),
+                "image/png".to_owned(),
+                vec![1, 2, 3],
+            ),
+            (
+                "other-key".to_owned(),
+                "application/pdf".to_owned(),
+                vec![4, 5, 6],
+            ),
+        ];
+        if fault == Some("missing blob") {
+            blobs.remove(0);
+        }
+        if fault != Some("read") {
+            write_workspace_sqlite(
+                &input,
+                &shell_id,
+                &[
+                    ("doc-cold".into(), cold.clone()),
+                    (
+                        "doc-file".into(),
+                        if fault == Some("decode") {
+                            vec![255]
+                        } else {
+                            sqlite_only.clone()
+                        },
+                    ),
+                ],
+                &[("doc-cold".into(), image_update)],
+                &blobs,
+            )
+            .unwrap();
+        }
+        cloud.inner.borrow_mut().sqlite_copy_path = Some(if fault == Some("write") {
+            dir.clone()
+        } else {
+            output.clone()
+        });
+        shell.update(|view, _, cx| {
+            view.load_workspace_members(true, cx);
+        });
+        shell.update(|view, _, cx| {
+            let store = &mut view.state_mut().store;
+            assert!(store.toggle_favorite("doc-hot"));
+            let entry = store.docs.get_mut("doc-cold").unwrap();
+            entry.session = PageDocSession::new("doc-cold", 19).unwrap();
+            entry.hydration = affine_desktop::doc_store::DocHydrationState::Unchecked;
+            store.sqlite_backing = Some(affine_desktop::sqlite_loader::SqliteLazyBacking::new(
+                input,
+                shell_id.clone(),
+                blobs.len(),
+            ));
+            view.request_leave_workspace(cx);
+            view.resolve_leave_workspace(LeaveWorkspaceChoice::SaveLocalCopyThenLeave, cx);
+        });
+
+        if fault.is_some() {
+            assert!(members.inner.borrow().left_calls.is_empty(), "{fault:?}");
+            shell.update(|view, _, _| {
+                assert_eq!(view.state().store.active_workspace().id, shell_id);
+                assert!(view.collab_state().members.error().is_some(), "{fault:?}");
+            });
+        } else {
+            assert_eq!(
+                members.inner.borrow().left_calls.as_slice(),
+                [(alice, "ws-team".into())]
+            );
+            let (mut reopened, _) =
+                affine_desktop::DesktopDocStore::open_sqlite_file(&output).unwrap();
+            assert_eq!(reopened.active_workspace().id, "ws-team-local");
+            let backing = reopened.sqlite_backing.clone().unwrap();
+            for (id, expected) in [
+                ("doc-hot", hot),
+                ("doc-cold", cold_with_image),
+                ("doc-file", sqlite_only),
+            ] {
+                let stored = backing.load_doc_update(id).unwrap().unwrap();
+                let decode = blocksuite_playground_doc::crdt_v1::read_validated_snapshot_v1;
+                let actual = decode(id, &stored).unwrap();
+                let expected = decode(id, &expected).unwrap();
+                assert_eq!(actual.root, expected.root, "{id}");
+                assert_eq!(actual.detached, expected.detached, "{id}");
+            }
+            assert!(reopened.ensure_doc_hydrated("doc-cold").unwrap());
+            let mut copied_blobs = backing.load_all_blobs().unwrap();
+            copied_blobs.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(copied_blobs, blobs);
+        }
+        drop(shell);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn committed_leave_updates_only_the_departed_account_after_settings_close() {
+    for switch in [false, true] {
+        let shell = TestShell::new();
+        let cloud = MockCloud::new("alice");
+        cloud.add_signed_in_account("alice");
+        cloud.add_signed_in_account("bob");
+        let gate = Gate::default();
+        let members = MockMembersPort::default();
+        members.inner.borrow_mut().leave_gate = Some(gate.clone());
+        open_collab(&shell, &cloud, &members);
+        let mut ids = Vec::new();
+        for user in ["bob", "alice"] {
+            shell.update(|view, _, cx| {
+                view.select_cloud_workspace(scope(user), "ws-team".into(), "Team".into(), cx);
+            });
+            ids.push(shell.update(|view, _, _| view.state().store.active_workspace().id.clone()));
+        }
+        shell.update(|view, _, cx| {
+            view.state_mut().open_settings();
+            view.load_workspace_members(true, cx);
+        });
+        shell.update(|view, _, cx| view.request_leave_workspace(cx));
+        assert_eq!(
+            members.inner.borrow().left_calls.as_slice(),
+            [(scope("alice"), "ws-team".into())]
+        );
+        shell.update(|view, _, cx| {
+            view.state_mut().close_modal();
+            if switch {
+                view.select_cloud_workspace(scope("bob"), "ws-team".into(), "Team".into(), cx);
+            }
+        });
+        gate.open();
+        shell.run_parked();
+        shell.update(|view, _, _| {
+            assert!(view.state().modal.is_none());
+            let store = &view.state().store;
+            assert!(!store.workspaces.iter().any(|ws| ws.id == ids[1]));
+            assert!(store.workspaces.iter().any(|ws| ws.id == ids[0]));
+            if switch {
+                assert_eq!(store.active_workspace().id, ids[0]);
+            }
+        });
+    }
+}
+
+fn desktop_has_joined_workspace(shell: &TestShell, user: &str) -> bool {
+    let id = format!(
+        "desktop.sidebar.cloud_workspace.{}",
+        ui::hash(&(&scope(user), &"ws-invited".to_owned()))
+    );
+    shell.update(|view, _, cx| {
+        view.close_invite_modal(cx);
+        let sidebar = &mut view.state_mut().sidebar;
+        sidebar.open = true;
+        sidebar.workspace_menu_open = true;
+        cx.notify();
+    });
+    shell.run_parked();
+    shell.update(|_, window, _| {
+        let frame = window.frame_snapshot();
+        assert!(
+            frame
+                .elements
+                .contains_key("desktop.sidebar.workspace_menu")
+        );
+        frame.elements.contains_key(&id)
+    })
+}
+
+#[test]
+fn committed_invite_updates_its_account_after_close_or_account_change() {
+    for change in ["close", "switch", "revoke"] {
+        let shell = TestShell::new();
+        let cloud = MockCloud::new("alice");
+        cloud.add_signed_in_account("alice");
+        cloud.add_signed_in_account("bob");
+        let gate = Gate::default();
+        let members = MockMembersPort::default();
+        members.inner.borrow_mut().accept_gate = Some(gate.clone());
+        open_collab(&shell, &cloud, &members);
+        shell.update(|view, _, cx| {
+            view.select_cloud_workspace(scope("alice"), "ws-team".into(), "Team".into(), cx);
+        });
+        shell.update(|view, _, cx| view.open_invite(origin(), InviteToken::new("invite"), cx));
+        shell.update(|view, _, cx| view.accept_current_invite(cx));
+        assert_eq!(
+            members.inner.borrow().accept_calls.as_slice(),
+            [(scope("alice"), "invite".into())]
+        );
+        let opening_workspace = Gate::default();
+        if change == "switch" {
+            cloud.inner.borrow_mut().workspace_open_gate = Some(opening_workspace.clone());
+        }
+        shell.update(|view, _, cx| {
+            view.close_invite_modal(cx);
+            if change == "revoke" {
+                view.cloud_remote_error(scope("alice"), None, RemoteError::AccountDeleted, cx);
+            }
+            if change != "close" {
+                view.select_cloud_workspace(scope("bob"), "ws-team".into(), "Team".into(), cx);
+            }
+        });
+        gate.open();
+        shell.run_parked();
+        opening_workspace.open();
+        shell.run_parked();
+        shell.update(|view, _, _| assert!(view.collab_state().invite.is_none()));
+        assert_eq!(
+            desktop_has_joined_workspace(&shell, "alice"),
+            change != "revoke"
+        );
+        assert!(!desktop_has_joined_workspace(&shell, "bob"));
+    }
+}
+
+#[test]
+fn invite_confirmation_reads_again_without_accepting_again_after_reopen() {
+    for reason in [
+        InviteConfirmationReason::RateLimited,
+        InviteConfirmationReason::TransientNetwork,
+    ] {
+        let shell = TestShell::new();
+        let cloud = MockCloud::new("alice");
+        cloud.add_signed_in_account("alice");
+        let members = MockMembersPort::default();
+        {
+            let mut inner = members.inner.borrow_mut();
+            inner.pending_reason = Some(reason);
+            inner
+                .confirmation_results
+                .push_back(Err(RemoteError::TransientNetwork));
+            inner
+                .confirmation_results
+                .push_back(Ok(AcceptInviteOutcome::Accepted {
+                    workspace_id: "ws-invited".into(),
+                }));
+        }
+        open_collab(&shell, &cloud, &members);
+        shell.update(|view, _, cx| view.open_invite(origin(), InviteToken::new("invite"), cx));
+        shell.update(|view, _, cx| view.accept_current_invite(cx));
+        shell.update(|view, _, cx| {
+            assert!(
+                view.collab_state()
+                    .invite
+                    .as_ref()
+                    .unwrap()
+                    .is_pending_confirmation()
+            );
+            view.close_invite_modal(cx);
+            view.open_invite(origin(), InviteToken::new("invite"), cx);
+        });
+        shell.update(|view, _, cx| view.accept_current_invite(cx));
+        shell.update(|view, _, cx| {
+            assert!(
+                view.collab_state()
+                    .invite
+                    .as_ref()
+                    .unwrap()
+                    .is_pending_confirmation()
+            );
+            view.accept_current_invite(cx);
+        });
+        let inner = members.inner.borrow();
+        assert_eq!(
+            inner.accept_calls.as_slice(),
+            [(scope("alice"), "invite".into())]
+        );
+        assert_eq!(
+            inner.confirm_calls,
+            vec![(scope("alice"), "ws-invited".into()); 2]
+        );
+        assert!(desktop_has_joined_workspace(&shell, "alice"));
+    }
+}
+
+#[test]
+fn member_mutations_apply_the_signed_in_users_permissions() {
+    let shell = TestShell::new();
+    let cloud = MockCloud::new("alice");
+    cloud.add_signed_in_account("alice");
+    let members = MockMembersPort::default();
+    {
+        let mut inner = members.inner.borrow_mut();
+        inner.caps.administrators_manage = false;
+        inner.members[1].user_id = Some("alice".into());
+        inner.members[1].role = WorkspaceRole::Admin;
+        inner.members[2].role = WorkspaceRole::Admin;
+        inner.members[3].status = MemberInviteStatus::Pending;
+    }
+    open_collab(&shell, &cloud, &members);
+    shell.update(|view, _, cx| {
+        view.select_cloud_workspace(scope("alice"), "ws-team".into(), "Team".into(), cx);
+    });
+    shell.update(|view, _, cx| view.load_workspace_members(true, cx));
+    for id in ["alice", "u-0", "u-2", "u-3"] {
+        shell.update(|view, _, cx| {
+            view.approve_workspace_member(id.into(), cx);
+            view.update_workspace_member_role(id.into(), WorkspaceRole::Admin, cx);
+            view.update_workspace_member_role(id.into(), WorkspaceRole::Collaborator, cx);
+            view.request_transfer_ownership(id.into(), id.into(), cx);
+            view.confirm_member_action(cx);
+            if id != "u-3" {
+                view.request_revoke_member(id.into(), id.into(), cx);
+                view.confirm_member_action(cx);
+            }
+        });
+    }
+    assert!(members.inner.borrow().member_writes.is_empty());
+    shell.update(|view, _, cx| {
+        view.request_revoke_member("u-3".into(), "Pending".into(), cx);
+        view.confirm_member_action(cx);
+    });
+    assert_eq!(members.inner.borrow().member_writes, ["remove u-3"]);
+}
+
+fn enter_workbench_title(shell: &mut TestShell, text: &str) -> bool {
+    let bounds = shell.update(|_, window, _| {
+        window
+            .frame_snapshot()
+            .elements
+            .get("desktop.topbar.title")
+            .map(|item| item.bounds)
+    });
+    let Some(bounds) = bounds else {
+        return false;
+    };
+    shell.window.simulate_click(point(
+        px(bounds.x + bounds.width / 2.0),
+        px(bounds.y + bounds.height / 2.0),
+    ));
+    shell.run_parked();
+    shell.update(|_, window, _| {
+        assert!(
+            window
+                .frame_snapshot()
+                .elements
+                .contains_key("desktop.topbar.title_input")
+        );
+    });
+    let mut input = shell.window.take_input_handler().expect("title input");
+    input.replace_text_in_range(None, text);
+    shell.window.set_input_handler(input);
+    shell.app.update(|cx| {
+        ui::AnyWindowHandle::from(shell.handle)
+            .update(cx, |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            })
+            .expect("desktop window");
+    });
+    shell.run_parked();
+    true
+}
+
+#[test]
+fn leave_freezes_title_and_page_input_until_the_copy_and_leave_finish() {
+    for (pause_in_copy, fail) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut shell = TestShell::new();
+        let cloud = MockCloud::new("alice");
+        cloud.add_signed_in_account("alice");
+        let members = MockMembersPort::default();
+        let gate = Gate::default();
+        let nonce = blocksuite_playground_doc::try_random_client_id().unwrap();
+        let dir = std::env::temp_dir().join(format!("affine-leave-freeze-{nonce:x}"));
+        std::fs::create_dir(&dir).unwrap();
+        let output = dir.join("copy.affine");
+        let original = make_doc_snapshot("doc-draft", "Draft", &["Draft body"]);
+        let root = make_root_update("ws-team", "doc-draft", "Draft");
+        let db = WorkspaceDb::from_root_update_v1("ws-team", "alice", 8, &root, &[]).unwrap();
+        let mut session = WorkspaceSession::from_workspace_db(
+            db,
+            8,
+            affine_client::HostKind::Native,
+            "srv",
+            origin().as_str(),
+            100,
+        )
+        .unwrap();
+        let mut page = PageDocSession::new("doc-draft", 9).unwrap();
+        page.apply_remote_update_v1(&original).unwrap();
+        session.register_loaded_doc("doc-draft", page);
+        {
+            let mut inner = cloud.inner.borrow_mut();
+            inner.workspace_sessions.insert(
+                (scope("alice"), "ws-team".into()),
+                Arc::new(Mutex::new(session)),
+            );
+            inner.workspace_docs.insert(
+                (scope("alice"), "ws-team".into()),
+                vec![("doc-draft".into(), "Draft".into(), original.clone())],
+            );
+            inner.sqlite_copy_path = Some(output.clone());
+            if pause_in_copy {
+                inner.persist_copy_gate = Some(gate.clone());
+                inner.fail_copy = fail;
+            }
+        }
+        if !pause_in_copy {
+            let mut inner = members.inner.borrow_mut();
+            inner.leave_gate = Some(gate.clone());
+            if fail {
+                inner.leave_result = Err(RemoteError::TransientNetwork);
+            }
+        }
+        open_collab(&shell, &cloud, &members);
+        shell.update(|view, _, cx| {
+            view.select_cloud_workspace(scope("alice"), "ws-team".into(), "Team".into(), cx);
+        });
+        shell.update(|view, _, cx| {
+            view.state_mut().open_doc_in_active_pane("doc-draft");
+            assert!(view.state_mut().store.toggle_favorite("doc-draft"));
+            view.state_mut().open_settings();
+            view.load_workspace_members(true, cx);
+        });
+        shell.update(|view, _, cx| {
+            view.request_leave_workspace(cx);
+            view.resolve_leave_workspace(LeaveWorkspaceChoice::SaveLocalCopyThenLeave, cx);
+            view.state_mut().close_modal();
+            cx.notify();
+        });
+        shell.run_parked();
+        assert_eq!(cloud.inner.borrow().persisted_local_copies.len(), 1);
+        assert_eq!(
+            members.inner.borrow().left_calls.len(),
+            usize::from(!pause_in_copy)
+        );
+
+        assert!(!enter_workbench_title(&mut shell, "New draft title"));
+        shell.update(|view, window, cx| {
+            let editor = view
+                .editor_host()
+                .pane_entity(view.state().split.active().id)
+                .expect("page editor");
+            editor.update(cx, |page, cx| {
+                assert!(page.page_readonly());
+                let cursor = DocPoint::new("p-0", 1);
+                page.select_document_range(
+                    DocumentSelection {
+                        anchor: cursor.clone(),
+                        focus: cursor,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        if let Some(mut input) = shell.window.take_input_handler() {
+            input.replace_text_in_range(None, "New draft body");
+            shell.window.set_input_handler(input);
+        }
+        shell.update(|view, _, cx| {
+            view.sync_editors(cx);
+            let draft = view.state().store.get_doc("doc-draft").unwrap();
+            assert!(view.state().store.is_readonly_sqlite());
+            assert_eq!(draft.meta.title, "Draft");
+            let original = blocksuite_playground_doc::crdt_v1::read_validated_snapshot_v1(
+                "doc-draft",
+                &original,
+            )
+            .unwrap();
+            assert_eq!(draft.snapshot.root, original.root);
+        });
+
+        gate.open();
+        shell.run_parked();
+        if fail {
+            shell.update(|view, _, cx| {
+                assert!(!view.state().store.is_readonly_sqlite());
+                let editor = view
+                    .editor_host()
+                    .pane_entity(view.state().split.active().id)
+                    .expect("page editor");
+                assert!(!editor.read(cx).page_readonly());
+                assert!(view.collab_state().members.error().is_some());
+            });
+            assert!(enter_workbench_title(&mut shell, "New draft title"));
+            shell.update(|view, _, _| {
+                assert_eq!(
+                    view.state().store.get_doc("doc-draft").unwrap().meta.title,
+                    "New draft title"
+                );
+            });
+        } else {
+            shell.update(|view, _, _| {
+                assert!(!view.state().store.is_readonly_sqlite());
+                assert_eq!(view.state().store.active_workspace().id, "ws-team-local");
+                assert_eq!(
+                    view.state().store.get_doc("doc-draft").unwrap().meta.title,
+                    "Draft"
+                );
+            });
+            let (mut copy, _) = affine_desktop::DesktopDocStore::open_sqlite_file(&output).unwrap();
+            assert!(copy.ensure_doc_hydrated("doc-draft").unwrap());
+            let expected = blocksuite_playground_doc::crdt_v1::read_validated_snapshot_v1(
+                "doc-draft",
+                &original,
+            )
+            .unwrap();
+            assert_eq!(
+                copy.get_doc("doc-draft").unwrap().snapshot.root,
+                expected.root
+            );
+        }
+        drop(shell);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn terminal_invite_confirmation_errors_close_the_retry_and_clear_its_receipt() {
+    for (error, outcome) in [
+        (
+            RemoteError::InvalidOrExpiredInvite,
+            InviteOutcomeKind::ExpiredOrRevoked,
+        ),
+        (
+            RemoteError::InviteAccountMismatch,
+            InviteOutcomeKind::OtherAccount,
+        ),
+        (RemoteError::AlreadyMember, InviteOutcomeKind::AlreadyMember),
+        (
+            RemoteError::SeatLimitExceeded,
+            InviteOutcomeKind::SeatLimitReached,
+        ),
+    ] {
+        let shell = TestShell::new();
+        let cloud = MockCloud::new("alice");
+        cloud.add_signed_in_account("alice");
+        let members = MockMembersPort::default();
+        {
+            let mut inner = members.inner.borrow_mut();
+            inner.pending_reason = Some(InviteConfirmationReason::TransientNetwork);
+            inner.confirmation_results.push_back(Err(error));
+        }
+        open_collab(&shell, &cloud, &members);
+        shell.update(|view, _, cx| view.open_invite(origin(), InviteToken::new("invite"), cx));
+        shell.update(|view, _, cx| view.accept_current_invite(cx));
+        shell.update(|view, _, cx| view.accept_current_invite(cx));
+        shell.update(|view, _, cx| {
+            let invite = view.collab_state().invite.as_ref().unwrap();
+            assert_eq!(invite.outcome.as_ref(), Some(&outcome));
+            assert!(!invite.is_pending_confirmation());
+            view.accept_current_invite(cx);
+        });
+        assert_eq!(members.inner.borrow().accept_calls.len(), 1);
+        assert_eq!(members.inner.borrow().confirm_calls.len(), 1);
+        shell.update(|view, _, cx| {
+            view.close_invite_modal(cx);
+            view.open_invite(origin(), InviteToken::new("invite"), cx);
+        });
+        shell.update(|view, _, cx| view.accept_current_invite(cx));
+        assert_eq!(members.inner.borrow().accept_calls.len(), 2);
+        assert_eq!(members.inner.borrow().confirm_calls.len(), 1);
+    }
 }

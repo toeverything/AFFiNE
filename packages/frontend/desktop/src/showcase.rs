@@ -284,6 +284,7 @@ impl DesktopDocStore {
             workspace_buckets: BTreeMap::new(),
             derived: crate::doc_store::DerivedCache::default(),
             writer: None,
+            frozen_workspace_id: None,
             #[cfg(not(target_family = "wasm"))]
             sqlite_backing: None,
         }

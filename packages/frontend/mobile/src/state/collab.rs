@@ -2,12 +2,15 @@
 //! that a link opens, document publication, and document history. The panels keep what the
 //! server last confirmed. Host ports answer through `collab_actions.rs`.
 
+use std::collections::BTreeMap;
+
 use affine_client::{
     HistoryDiff, HistoryPreviewSession,
     remote::{
-        DocHistoryEntry, DocHistorySnapshot, DocShareState, InviteLinkInfo, InviteLinkTtl,
-        InvitePreview, InviteToken, MemberInviteStatus, PublicDocAddress, RemoteError,
-        WorkspaceCapabilities, WorkspaceMember, WorkspaceRole,
+        AcceptInviteOutcome, DocHistoryEntry, DocHistorySnapshot, DocShareState, InviteLinkInfo,
+        InviteLinkTtl, InvitePreview, InviteToken, MemberActionPermissions, MemberInviteStatus,
+        MemberRowAction, PublicDocAddress, RemoteError, WorkspaceCapabilities, WorkspaceMember,
+        WorkspaceRole, member_action_permissions,
     },
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -84,6 +87,18 @@ impl MemberAction {
     }
 }
 
+impl From<MemberRowAction> for MemberAction {
+    fn from(action: MemberRowAction) -> Self {
+        match action {
+            MemberRowAction::Approve => Self::Approve,
+            MemberRowAction::MakeAdmin => Self::MakeAdmin,
+            MemberRowAction::MakeCollaborator => Self::MakeCollaborator,
+            MemberRowAction::TransferOwner => Self::TransferOwner,
+            MemberRowAction::Remove => Self::Remove,
+        }
+    }
+}
+
 /// Steps of `Leave workspace`. A workspace with changes that have not reached the server asks
 /// how to handle them, as a sign-out does.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,42 +134,23 @@ pub struct MembersPanel {
 }
 
 impl MembersPanel {
-    pub fn is_self(&self, member: &WorkspaceMember) -> bool {
-        member.user_id.as_deref() == Some(self.scope.user_id.as_str())
+    /// The actions that the shared member permission matrix allows the signed-in account on
+    /// the member at `idx`. An account without a user ID gets none.
+    pub fn actions(&self, idx: usize) -> Vec<MemberAction> {
+        self.action_permissions(idx)
+            .to_actions()
+            .into_iter()
+            .map(MemberAction::from)
+            .collect()
     }
 
-    /// The actions that the server capabilities allow on the member at `idx`.
-    pub fn actions(&self, idx: usize) -> Vec<MemberAction> {
-        let (Some(caps), Some(member)) = (&self.capabilities, self.members.get(idx)) else {
-            return Vec::new();
-        };
-        if member.role == WorkspaceRole::Owner || member.user_id.is_none() || self.is_self(member) {
-            return Vec::new();
-        }
-        let mut actions = Vec::new();
-        let reviewing = matches!(
-            member.status,
-            MemberInviteStatus::UnderReview | MemberInviteStatus::NeedMoreSeatAndReview
-        );
-        if caps.users_manage && reviewing {
-            actions.push(MemberAction::Approve);
-        }
-        let accepted = member.status == MemberInviteStatus::Accepted;
-        if accepted && caps.administrators_manage {
-            match member.role {
-                WorkspaceRole::Collaborator => actions.push(MemberAction::MakeAdmin),
-                WorkspaceRole::Admin => actions.push(MemberAction::MakeCollaborator),
-                WorkspaceRole::Owner | WorkspaceRole::External => {}
+    pub(crate) fn action_permissions(&self, idx: usize) -> MemberActionPermissions {
+        match (&self.capabilities, self.members.get(idx)) {
+            (Some(caps), Some(member)) if !self.scope.user_id.trim().is_empty() => {
+                member_action_permissions(caps, member, &self.scope.user_id)
             }
+            _ => MemberActionPermissions::default(),
         }
-        if accepted && caps.transfer_owner && member.role != WorkspaceRole::External {
-            actions.push(MemberAction::TransferOwner);
-        }
-        if caps.users_manage && (member.role != WorkspaceRole::Admin || caps.administrators_manage)
-        {
-            actions.push(MemberAction::Remove);
-        }
-        actions
     }
 
     pub fn can_invite(&self) -> bool {
@@ -246,6 +242,12 @@ pub const fn ttl_key(ttl: InviteLinkTtl) -> &'static str {
 pub enum InviteResult {
     Accepted,
     UnderReview,
+    /// The server took the accept but did not confirm its result yet. `Accept` reads the
+    /// status again for this account and workspace, and writes nothing.
+    PendingConfirmation {
+        scope: AccountScope,
+        workspace_id: String,
+    },
     AlreadyMember,
     SeatLimitReached,
     ExpiredOrRevoked,
@@ -284,6 +286,7 @@ impl InviteResult {
             Self::SeatLimitReached => "seat_limit",
             Self::ExpiredOrRevoked => "expired",
             Self::OtherAccount => "other_account",
+            Self::PendingConfirmation { .. } => "pending_confirmation",
             Self::Failed => "failed",
         }
     }
@@ -297,13 +300,28 @@ impl InviteResult {
             Self::SeatLimitReached => strings.invite_seat_limit.into(),
             Self::ExpiredOrRevoked => strings.invite_expired.into(),
             Self::OtherAccount => strings.invite_other_account.into(),
-            Self::Failed => strings.request_failed.into(),
+            Self::PendingConfirmation { .. } | Self::Failed => strings.request_failed.into(),
         }
     }
 
-    /// A result that ends the invitation. `Failed` can try again.
+    /// A result that ends the invitation. `Failed` and `PendingConfirmation` can try again.
     pub const fn is_final(&self) -> bool {
-        !matches!(self, Self::Failed)
+        !matches!(self, Self::Failed | Self::PendingConfirmation { .. })
+    }
+
+    /// The result of an accept or of a confirmation read.
+    pub fn from_outcome(outcome: AcceptInviteOutcome) -> Self {
+        match outcome {
+            AcceptInviteOutcome::PendingConfirmation {
+                scope,
+                workspace_id,
+                ..
+            } => Self::PendingConfirmation {
+                scope,
+                workspace_id,
+            },
+            other => other.into_status().map_or(Self::Failed, Self::from_status),
+        }
     }
 }
 
@@ -400,6 +418,7 @@ pub struct CollabState {
     pub members: Option<MembersPanel>,
     pub invite_email: TextFieldState,
     pub invite: Option<InvitePanel>,
+    pub(crate) invite_confirmations: BTreeMap<(AccountScope, String), String>,
     pub share: Option<SharePanel>,
     pub history: Option<HistoryPanel>,
     generation: u64,
@@ -431,13 +450,12 @@ impl CollabState {
     /// Forget the answers that requests in flight bring back.
     fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.in_flight = None;
     }
 }
 
 impl MobileAppState {
     /// Scope and name of the active workspace, when it is a cloud workspace.
-    fn active_cloud_target(&self) -> Option<(AccountScope, String, String)> {
+    pub(crate) fn active_cloud_target(&self) -> Option<(AccountScope, String, String)> {
         let ws = self.active_workspace();
         let scope = workspace_account_scope(ws)?;
         Some((scope, ws.summary.id.clone(), ws.summary.name.clone()))
@@ -520,11 +538,21 @@ impl MobileAppState {
     /// Open the invitation of `token` on the server at `origin`.
     pub fn open_invite_sheet(&mut self, origin: CanonicalOrigin, token: InviteToken, now_ms: f64) {
         self.collab.invalidate();
+        let result = self.account_for_origin(&origin).and_then(|scope| {
+            let key = (scope.clone(), token.as_str().to_owned());
+            self.collab
+                .invite_confirmations
+                .get(&key)
+                .map(|workspace_id| InviteResult::PendingConfirmation {
+                    scope,
+                    workspace_id: workspace_id.clone(),
+                })
+        });
         self.collab.invite = Some(InvitePanel {
             token,
             origin,
             preview: None,
-            result: None,
+            result,
         });
         self.open_sheet_from(MobileSheet::InviteAccept, None, now_ms);
     }

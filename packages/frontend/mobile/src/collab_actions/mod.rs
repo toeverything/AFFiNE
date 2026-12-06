@@ -8,9 +8,10 @@ mod members;
 use affine_client::{
     ArchivedHistoryRevert,
     remote::{
-        DocHistoryPage, DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState,
-        InviteLinkInfo, InviteOutcome, InvitePreview, MemberInviteStatus, MemberPage,
-        PublicDocViewMode, RemoteError, RemoteResult, WorkspaceCapabilities, WorkspaceMembersPort,
+        AcceptInviteOutcome, DocHistoryPage, DocHistoryPort, DocHistorySnapshot,
+        DocPublicationPort, DocShareState, InviteLinkInfo, InviteOutcome, InvitePreview,
+        MemberPage, PublicDocViewMode, RemoteError, RemoteResult, WorkspaceCapabilities,
+        WorkspaceMembersPort,
     },
 };
 use ui::{ClipboardItem, Context};
@@ -47,7 +48,7 @@ pub(crate) enum CollabReply {
     Link(InviteLinkInfo),
     Invited(Vec<InviteOutcome>),
     Preview(InvitePreview),
-    Accepted(MemberInviteStatus),
+    Accepted(AcceptInviteOutcome),
     Left(Vec<WorkspaceData>),
     Share(DocShareState),
     History(DocHistoryPage),
@@ -61,6 +62,10 @@ type CollabRequest = Box<
 >;
 type CollabApply =
     Box<dyn FnOnce(&mut MobileShellView, CollabResult, &mut Context<MobileShellView>)>;
+/// Applies the answer of a request that changed the server. `current` is `false` when a newer
+/// panel replaced the panel of the request: the change still lands, the panel does not.
+type CollabCommit =
+    Box<dyn FnOnce(&mut MobileShellView, CollabResult, bool, &mut Context<MobileShellView>)>;
 
 pub(crate) fn members_port(
     host: &mut dyn MobileCloudHost,
@@ -128,8 +133,27 @@ impl MobileShellView {
         apply: CollabApply,
         cx: &mut Context<Self>,
     ) {
+        self.spawn_collab_commit(
+            request,
+            Box::new(|shell, result, current, cx| {
+                if current {
+                    apply(shell, result, cx);
+                }
+            }),
+            cx,
+        );
+    }
+
+    /// Run `request` as `spawn_collab` does, and give every answer to `commit`, also after a
+    /// newer panel replaced the panel of the request.
+    pub(crate) fn spawn_collab_commit(
+        &mut self,
+        request: CollabRequest,
+        commit: CollabCommit,
+        cx: &mut Context<Self>,
+    ) {
         let Some(shared) = self.cloud_host.clone() else {
-            apply(self, Err(CollabError::NotConnected), cx);
+            commit(self, Err(CollabError::NotConnected), true, cx);
             return;
         };
         let Some(generation) = self.state.collab.begin() else {
@@ -137,9 +161,10 @@ impl MobileShellView {
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.collab.finish(generation);
-            apply(
+            commit(
                 self,
                 Err(CollabError::Remote(RemoteError::TransientNetwork)),
+                true,
                 cx,
             );
             return;
@@ -151,14 +176,50 @@ impl MobileShellView {
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
-                if shell.state.collab.finish(generation) {
-                    apply(shell, result, cx);
-                }
-                shell.resume_queued_history(cx);
+                let current = shell.state.collab.finish(generation);
+                commit(shell, result, current, cx);
+                shell.resume_collab_sheet(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn resume_collab_sheet(&mut self, cx: &mut Context<Self>) {
+        let collab = &self.state.collab;
+        if collab.is_busy() {
+            return;
+        }
+        match self.state.active_sheet {
+            MobileSheet::Members
+                if collab.members.as_ref().is_some_and(|panel| {
+                    panel.capabilities.is_none() && panel.message.is_none()
+                }) =>
+            {
+                self.load_members_action(cx)
+            }
+            MobileSheet::Share
+                if collab
+                    .share
+                    .as_ref()
+                    .is_some_and(|panel| panel.share.is_none() && panel.message.is_none()) =>
+            {
+                self.load_share_action(cx)
+            }
+            MobileSheet::History => {
+                if collab
+                    .history
+                    .as_ref()
+                    .is_some_and(|panel| !panel.loaded && panel.message.is_none())
+                {
+                    self.load_history_action(false, cx);
+                } else {
+                    self.resume_queued_history(cx);
+                }
+            }
+            MobileSheet::InviteAccept => self.resume_invite_preview(cx),
+            _ => {}
+        }
     }
 
     pub(crate) fn collab_error_message(&self, error: &CollabError) -> CollabMessage {

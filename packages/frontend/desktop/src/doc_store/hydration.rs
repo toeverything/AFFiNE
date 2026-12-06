@@ -27,8 +27,17 @@ pub(crate) fn snapshot_summary(snapshot: &PageSnapshot) -> String {
 }
 
 impl DesktopDocStore {
-    /// Returns `true` when this store is backed by an opened read-only SQLite `.affine` file.
+    /// Whether the active workspace is read-only.
     pub fn is_readonly_sqlite(&self) -> bool {
+        self.has_readonly_sqlite_backing()
+            || self.frozen_workspace_id.as_deref() == Some(self.active_workspace().id.as_str())
+    }
+
+    pub(crate) fn set_workspace_frozen(&mut self, workspace_id: Option<String>) {
+        self.frozen_workspace_id = workspace_id;
+    }
+
+    pub(crate) fn has_readonly_sqlite_backing(&self) -> bool {
         #[cfg(not(target_family = "wasm"))]
         {
             self.sqlite_backing.is_some()

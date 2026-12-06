@@ -231,6 +231,7 @@ pub struct DesktopDocStore {
     pub(crate) workspace_buckets: BTreeMap<usize, WorkspaceBucket>,
     pub(crate) derived: DerivedCache,
     pub(crate) writer: Option<SessionWriter>,
+    pub(crate) frozen_workspace_id: Option<String>,
     #[cfg(not(target_family = "wasm"))]
     pub sqlite_backing: Option<crate::sqlite_loader::SqliteLazyBacking>,
 }

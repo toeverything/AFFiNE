@@ -1,13 +1,15 @@
 //! Collaboration port bundle and shell UI state for members, invites, publication, and history.
 
+use std::collections::BTreeMap;
+
 use affine_client::{
     enable_cloud::SourceFuture,
     history::{HistoryDiff, HistoryPreviewSession, HistoryRevertSession},
     remote::{
         DocHistoryEntry, DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState,
         InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
-        MemberInviteStatus, PublicDocReader, WorkspaceCapabilities, WorkspaceMember,
-        WorkspaceMembersPort,
+        MemberInviteStatus, PublicDocReader, RemoteWorkspace, WorkspaceCapabilities,
+        WorkspaceMember, WorkspaceMembersPort,
     },
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -17,6 +19,9 @@ pub const HISTORY_PAGE_SIZE: u32 = 20;
 
 /// Host hook for persisting a local copy before leaving a cloud workspace with unsynced edits.
 pub trait DesktopLocalCopyHost {
+    /// Store `docs` (`doc_id`, Yjs V1 update) and `blobs` (`key`, `mime`, bytes) as the local
+    /// workspace `local_copy_id`. Return only after the copy is durable.
+    #[allow(clippy::too_many_arguments)]
     fn persist_local_copy<'a>(
         &'a mut self,
         scope: &'a AccountScope,
@@ -24,6 +29,7 @@ pub trait DesktopLocalCopyHost {
         local_copy_id: &'a str,
         local_name: &'a str,
         docs: &'a [(String, Vec<u8>)],
+        blobs: &'a [(String, String, Vec<u8>)],
     ) -> SourceFuture<'a, ()>;
 }
 
@@ -45,6 +51,8 @@ pub(crate) struct DesktopCollabRuntime {
     pub(crate) publication: Option<Box<dyn DocPublicationPort>>,
     pub(crate) history: Option<Box<dyn DocHistoryPort>>,
     pub(crate) local_copy_host: Option<Box<dyn DesktopLocalCopyHost>>,
+    pub(crate) catalog_changes: BTreeMap<(AccountScope, String), Option<RemoteWorkspace>>,
+    pub(crate) catalog_observer: Option<ui::Subscription>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +168,9 @@ pub struct InviteModalState {
     pub preview: Option<InvitePreview>,
     pub outcome: Option<InviteOutcomeKind>,
     pub error: Option<String>,
+    /// An accepted invitation whose result the server did not confirm yet. The next accept
+    /// only reads the status for this account and workspace, and writes nothing.
+    pub(crate) pending_confirmation: Option<(AccountScope, String)>,
     pub(crate) generation: u64,
 }
 
@@ -170,6 +181,10 @@ impl InviteModalState {
 
     pub fn show_loading(&self) -> bool {
         self.loading && self.preview.is_none()
+    }
+
+    pub fn is_pending_confirmation(&self) -> bool {
+        self.pending_confirmation.is_some()
     }
 }
 
@@ -271,6 +286,7 @@ pub struct DesktopCollabState {
     pub invite: Option<InviteModalState>,
     pub(crate) next_invite_generation: u64,
     pub(crate) pending_invite: Option<(CanonicalOrigin, InviteToken)>,
+    pub(crate) invite_confirmations: BTreeMap<(AccountScope, String), String>,
     pub(crate) pending_invite_preview: Option<(AccountScope, InviteToken, u64)>,
     pub share: SharePublishState,
     pub(crate) pending_share_doc: Option<String>,

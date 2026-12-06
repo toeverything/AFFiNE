@@ -4,6 +4,7 @@
 
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     future::{Future, ready},
     pin::Pin,
     rc::Rc,
@@ -15,12 +16,13 @@ use std::{
 use affine_client::{
     AccessibilityRole, Scope, WorkspaceSyncStatus,
     remote::{
-        DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot, DocPublicationPort,
-        DocShareState, InviteEntryStatus, InviteLinkInfo, InviteLinkTtl, InviteOutcome,
-        InvitePreview, InviteToken, MemberInviteStatus, MemberPage, MemberQuery, MemberUserId,
-        PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader,
-        PublicDocSummary, PublicDocViewMode, RemoteError, RemoteFuture, WorkspaceCapabilities,
-        WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
+        AcceptInviteOutcome, DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot,
+        DocPublicationPort, DocShareState, InviteConfirmationReason, InviteEntryStatus,
+        InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
+        MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, PublicDocAddress, PublicDocBlob,
+        PublicDocBundle, PublicDocHead, PublicDocReader, PublicDocSummary, PublicDocViewMode,
+        RemoteError, RemoteFuture, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
+        WorkspaceRole,
     },
 };
 use affine_mobile::{
@@ -84,6 +86,11 @@ struct Server {
     calls: Vec<String>,
     preview: Option<InvitePreview>,
     accept: Option<Result<MemberInviteStatus, RemoteError>>,
+    accept_gate: Option<Gate>,
+    leave_gate: Option<Gate>,
+    accepted_scopes: Vec<AccountScope>,
+    pending_reason: Option<InviteConfirmationReason>,
+    confirmation_results: VecDeque<Result<AcceptInviteOutcome, RemoteError>>,
     share: Option<DocShareState>,
     history: Vec<DocHistoryEntry>,
     snapshots: Vec<(i64, Vec<u8>)>,
@@ -203,17 +210,61 @@ impl WorkspaceMembersPort for Ports {
 
     fn accept_invite<'a>(
         &'a mut self,
-        _scope: &'a AccountScope,
+        scope: &'a AccountScope,
         token: &'a InviteToken,
     ) -> RemoteFuture<'a, MemberInviteStatus> {
         self.call(format!("accept {}", token.as_str()));
+        let mut server = self.0.lock().unwrap();
+        server.accepted_scopes.push(scope.clone());
+        let gate = server.accept_gate.clone();
+        let result = server
+            .accept
+            .clone()
+            .unwrap_or(Err(RemoteError::TransientNetwork));
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            result
+        })
+    }
+
+    fn accept_invite_outcome<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        token: &'a InviteToken,
+        workspace_id: Option<&'a str>,
+    ) -> RemoteFuture<'a, AcceptInviteOutcome> {
+        let pending = self.0.lock().unwrap().pending_reason.take();
+        Box::pin(async move {
+            let id = match workspace_id {
+                Some(id) => id.to_owned(),
+                None => self.preview_invite(scope, token).await?.workspace_id,
+            };
+            let status = self.accept_invite(scope, token).await?;
+            Ok(match pending {
+                Some(reason) => {
+                    AcceptInviteOutcome::pending_confirmation(scope.clone(), id, reason, None)
+                }
+                None => AcceptInviteOutcome::from_status(id, status),
+            })
+        })
+    }
+
+    fn confirm_invite_acceptance<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        _: &'a InviteToken,
+        workspace_id: &'a str,
+    ) -> RemoteFuture<'a, AcceptInviteOutcome> {
+        self.call(format!("confirm {} {workspace_id}", scope.user_id));
         done(
             self.0
                 .lock()
                 .unwrap()
-                .accept
-                .clone()
-                .unwrap_or(Err(RemoteError::TransientNetwork)),
+                .confirmation_results
+                .pop_front()
+                .unwrap(),
         )
     }
 
@@ -268,7 +319,13 @@ impl WorkspaceMembersPort for Ports {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, ()> {
         self.call(format!("leave {workspace_id}"));
-        done(Ok(()))
+        let gate = self.0.lock().unwrap().leave_gate.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -917,7 +974,7 @@ fn invitations_preview_and_accept_with_every_outcome() {
         Option<Result<MemberInviteStatus, RemoteError>>,
         Option<InviteResult>,
         InviteResult,
-    ); 5] = [
+    ); 6] = [
         // `0.27.5` sends no status for a first visit to a public link.
         (
             None,
@@ -930,6 +987,12 @@ fn invitations_preview_and_accept_with_every_outcome() {
             Some(Ok(MemberInviteStatus::UnderReview)),
             None,
             InviteResult::UnderReview,
+        ),
+        (
+            None,
+            Some(Ok(MemberInviteStatus::NeedMoreSeat)),
+            None,
+            InviteResult::SeatLimitReached,
         ),
         (
             None,
@@ -2121,4 +2184,398 @@ fn public_reader_pages_long_documents_for_screen_readers() {
         )
     });
     assert!(!handled, "the last window has no next section");
+}
+
+fn invite_preview() -> InvitePreview {
+    InvitePreview {
+        workspace_id: "ws-invited".into(),
+        workspace_name: Some("Design".into()),
+        inviter_name: None,
+        email: None,
+        status: None,
+    }
+}
+
+fn add_bob_workspace(state: &mut MobileAppState) -> usize {
+    let bob = AccountScope {
+        user_id: "bob".into(),
+        ..scope()
+    };
+    state.register_signed_in_account(bob.clone(), "bob@example.com", "Cloud", 0.0);
+    state.close_sheet(0.0);
+    let idx = state.workspace_store.len();
+    state.workspace_store.push(WorkspaceData::empty(
+        Scope::new(&bob.user_id, bob.origin.as_str(), WS),
+        WorkspaceSummary {
+            id: WS.into(),
+            name: "Bob workspace".into(),
+            doc_count: 0,
+            is_cloud: true,
+        },
+        MobileLocale::En,
+    ));
+    idx
+}
+
+#[test]
+fn committed_invite_updates_its_account_after_sheet_close_or_account_change() {
+    for change in ["close", "switch", "sign out"] {
+        let gate = Gate::default();
+        let ports = Ports(Arc::new(Mutex::new(Server {
+            preview: Some(invite_preview()),
+            accept: Some(Ok(MemberInviteStatus::Accepted)),
+            accept_gate: Some(gate.clone()),
+            ..Default::default()
+        })));
+        let mut state = cloud_state(0);
+        let alice_idx = state.active_workspace_idx;
+        let bob_idx = add_bob_workspace(&mut state);
+        state.select_workspace(bob_idx, 0.0);
+        state.select_workspace(alice_idx, 0.0);
+        state.cloud.active_account = Some(scope());
+        let shell = Shell::new(state, Some(&ports));
+        shell.update(|v, cx| v.open_invite(scope().origin, InviteToken::new("tok"), cx));
+        shell.activate("mobile.sheet.invite.accept_btn");
+        assert_eq!(ports.0.lock().unwrap().accepted_scopes, [scope()]);
+        shell.update(|v, _| {
+            v.state.close_sheet(500.0);
+            if change == "sign out" {
+                v.state.request_sign_out(&scope(), 0, 500.0);
+            } else if change == "switch" {
+                v.state.select_workspace(bob_idx, 500.0);
+                v.state.cloud.active_account = Some(AccountScope {
+                    user_id: "bob".into(),
+                    ..scope()
+                });
+            }
+        });
+        gate.open();
+        shell.settle();
+        shell.read(|v| {
+            assert_eq!(v.state.active_sheet, MobileSheet::None);
+            let accounts: Vec<_> = v
+                .state
+                .workspace_store
+                .iter()
+                .filter(|ws| ws.summary.id == "ws-invited")
+                .map(|ws| ws.scope.account_id.as_str())
+                .collect();
+            if change == "sign out" {
+                assert!(accounts.is_empty());
+            } else {
+                assert_eq!(accounts, ["alice"]);
+            }
+        });
+    }
+}
+
+#[test]
+fn invite_confirmation_remains_read_only_after_transient_reads_and_sheet_reopen() {
+    for reason in [
+        InviteConfirmationReason::RateLimited,
+        InviteConfirmationReason::TransientNetwork,
+    ] {
+        let ports = Ports(Arc::new(Mutex::new(Server {
+            preview: Some(invite_preview()),
+            accept: Some(Ok(MemberInviteStatus::Accepted)),
+            pending_reason: Some(reason),
+            confirmation_results: VecDeque::from([
+                Err(RemoteError::TransientNetwork),
+                Ok(AcceptInviteOutcome::Accepted {
+                    workspace_id: "ws-invited".into(),
+                }),
+            ]),
+            ..Default::default()
+        })));
+        let shell = Shell::new(cloud_state(0), Some(&ports));
+        shell.update(|v, cx| v.open_invite(scope().origin, InviteToken::new("tok"), cx));
+        shell.activate("mobile.sheet.invite.accept_btn");
+        shell.read(|v| {
+            assert!(matches!(
+                &v.state.collab.invite.as_ref().unwrap().result,
+                Some(InviteResult::PendingConfirmation { scope: owner, workspace_id })
+                    if owner == &scope() && workspace_id == "ws-invited"
+            ))
+        });
+        shell.update(|v, cx| {
+            v.state.close_sheet(500.0);
+            v.open_invite(scope().origin, InviteToken::new("tok"), cx);
+        });
+        shell.activate("mobile.sheet.invite.accept_btn");
+        shell.activate("mobile.sheet.invite.accept_btn");
+        shell.read(|v| {
+            assert_eq!(
+                v.state.collab.invite.as_ref().unwrap().result,
+                Some(InviteResult::Accepted)
+            );
+            assert!(
+                v.state
+                    .workspace_store
+                    .iter()
+                    .any(|ws| { ws.summary.id == "ws-invited" && ws.scope.account_id == "alice" })
+            );
+        });
+        let server = ports.0.lock().unwrap();
+        assert_eq!(server.accepted_scopes, [scope()]);
+        assert_eq!(
+            server
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("confirm "))
+                .collect::<Vec<_>>(),
+            ["confirm alice ws-invited"; 2]
+        );
+    }
+}
+
+#[test]
+fn committed_leave_keeps_the_other_accounts_workspace_and_new_sheet() {
+    for change in ["close", "switch", "sign out"] {
+        let gate = Gate::default();
+        let ports = Ports(Arc::new(Mutex::new(Server {
+            capabilities: Some(capabilities(false, None, 4)),
+            members: team(4),
+            leave_gate: Some(gate.clone()),
+            ..Default::default()
+        })));
+        let mut state = cloud_state(0);
+        let alice_idx = state.active_workspace_idx;
+        let bob_idx = add_bob_workspace(&mut state);
+        state.select_workspace(bob_idx, 0.0);
+        state.select_workspace(alice_idx, 0.0);
+        state.cloud.active_account = Some(scope());
+        let shell = Shell::new(state, Some(&ports));
+        shell.activate("mobile.drawer.members_btn");
+        shell.activate("mobile.sheet.members.leave_btn");
+        shell.activate("mobile.sheet.members.leave.confirm");
+        shell.update(|v, _| {
+            v.state.close_sheet(500.0);
+            if change == "switch" {
+                v.state.select_workspace(bob_idx, 500.0);
+                v.state.cloud.active_account = Some(AccountScope {
+                    user_id: "bob".into(),
+                    ..scope()
+                });
+                v.state.open_workspace_drawer(None, 500.0);
+            } else if change == "sign out" {
+                v.state.request_sign_out(&scope(), 0, 500.0);
+            }
+        });
+        gate.open();
+        shell.settle();
+        shell.read(|v| {
+            let accounts: Vec<_> = v
+                .state
+                .workspace_store
+                .iter()
+                .filter(|ws| ws.summary.id == WS)
+                .map(|ws| ws.scope.account_id.as_str())
+                .collect();
+            assert_eq!(accounts, ["bob"]);
+            if change == "switch" {
+                assert_eq!(v.state.active_workspace().scope.account_id, "bob");
+                assert_eq!(v.state.active_sheet, MobileSheet::WorkspaceDrawer);
+            } else {
+                assert_eq!(v.state.active_sheet, MobileSheet::None);
+            }
+        });
+        assert_eq!(
+            ports
+                .0
+                .lock()
+                .unwrap()
+                .calls
+                .iter()
+                .filter(|c| c.starts_with("leave "))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn member_actions_recheck_actor_and_target_permissions_before_mutation() {
+    let ports = Ports(Arc::new(Mutex::new(Server {
+        capabilities: Some(capabilities(false, None, 4)),
+        members: vec![
+            member("alice", WorkspaceRole::Admin, MemberInviteStatus::Accepted),
+            member("owner", WorkspaceRole::Owner, MemberInviteStatus::Accepted),
+            member("bob", WorkspaceRole::Admin, MemberInviteStatus::Accepted),
+            member(
+                "pending",
+                WorkspaceRole::Collaborator,
+                MemberInviteStatus::Pending,
+            ),
+        ],
+        ..Default::default()
+    })));
+    let shell = Shell::new(cloud_state(0), Some(&ports));
+    shell.activate("mobile.drawer.members_btn");
+    for idx in 0..4 {
+        for action in [
+            "approve",
+            "make_admin",
+            "make_collaborator",
+            "transfer_owner",
+        ] {
+            let id = format!("mobile.sheet.members.member.{idx}.{action}");
+            shell.update(|v, cx| {
+                v.perform_a11y_action(&id, MobileA11yAction::Activate, cx);
+            });
+        }
+        if idx != 3 {
+            let id = format!("mobile.sheet.members.member.{idx}.remove");
+            for _ in 0..2 {
+                shell.update(|v, cx| {
+                    v.perform_a11y_action(&id, MobileA11yAction::Activate, cx);
+                });
+            }
+        }
+    }
+    let mutations = |calls: &[String]| {
+        calls
+            .iter()
+            .filter(|c| {
+                ["approve ", "role ", "transfer ", "remove "]
+                    .iter()
+                    .any(|prefix| c.starts_with(prefix))
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(mutations(&ports.0.lock().unwrap().calls).is_empty());
+    for _ in 0..2 {
+        shell.activate("mobile.sheet.members.member.3.remove");
+    }
+    assert_eq!(
+        mutations(&ports.0.lock().unwrap().calls),
+        ["remove pending"]
+    );
+}
+
+#[test]
+fn terminal_invite_confirmation_errors_close_the_retry_and_clear_its_receipt() {
+    for (error, expected) in [
+        (
+            RemoteError::InvalidOrExpiredInvite,
+            InviteResult::ExpiredOrRevoked,
+        ),
+        (
+            RemoteError::InviteAccountMismatch,
+            InviteResult::OtherAccount,
+        ),
+        (RemoteError::AlreadyMember, InviteResult::AlreadyMember),
+        (
+            RemoteError::SeatLimitExceeded,
+            InviteResult::SeatLimitReached,
+        ),
+    ] {
+        let ports = Ports(Arc::new(Mutex::new(Server {
+            preview: Some(invite_preview()),
+            accept: Some(Ok(MemberInviteStatus::Accepted)),
+            pending_reason: Some(InviteConfirmationReason::TransientNetwork),
+            confirmation_results: VecDeque::from([Err(error)]),
+            ..Default::default()
+        })));
+        let shell = Shell::new(cloud_state(0), Some(&ports));
+        shell.update(|v, cx| v.open_invite(scope().origin, InviteToken::new("tok"), cx));
+        shell.activate("mobile.sheet.invite.accept_btn");
+        shell.activate("mobile.sheet.invite.accept_btn");
+        shell.read(|v| {
+            let result = v.state.collab.invite.as_ref().unwrap().result.as_ref();
+            assert_eq!(result, Some(&expected));
+            assert!(result.is_some_and(InviteResult::is_final));
+        });
+        shell.update(|v, cx| {
+            v.state.close_sheet(500.0);
+            v.open_invite(scope().origin, InviteToken::new("tok"), cx);
+        });
+        shell.read(|v| assert!(v.state.collab.invite.as_ref().unwrap().result.is_none()));
+        shell.activate("mobile.sheet.invite.accept_btn");
+        let server = ports.0.lock().unwrap();
+        assert_eq!(server.accepted_scopes, [scope(), scope()]);
+        assert_eq!(
+            server
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("confirm "))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn leaving_one_account_resumes_the_new_members_share_and_history_sheets() {
+    for (trigger, sheet) in [
+        ("mobile.drawer.members_btn", MobileSheet::Members),
+        ("mobile.sheet.doc_action.share", MobileSheet::Share),
+        ("mobile.sheet.doc_action.history", MobileSheet::History),
+    ] {
+        let gate = Gate::default();
+        let ports = Ports(Arc::new(Mutex::new(Server {
+            capabilities: Some(capabilities(false, None, 4)),
+            members: team(4),
+            leave_gate: Some(gate.clone()),
+            share: Some(DocShareState {
+                doc_id: DOC.into(),
+                public: false,
+                mode: PublicDocViewMode::Page,
+                can_publish: true,
+                can_unpublish: false,
+            }),
+            ..Default::default()
+        })));
+        let mut state = cloud_state(0);
+        let bob_idx = add_bob_workspace(&mut state);
+        state.cloud.active_account = Some(scope());
+        let shell = Shell::new(state, Some(&ports));
+        shell.activate("mobile.drawer.members_btn");
+        shell.activate("mobile.sheet.members.leave_btn");
+        shell.activate("mobile.sheet.members.leave.confirm");
+        shell.update(|v, _| {
+            v.state.select_workspace(bob_idx, 500.0);
+            v.state.cloud.active_account = Some(AccountScope {
+                user_id: "bob".into(),
+                ..scope()
+            });
+            if sheet != MobileSheet::Members {
+                open_page(&mut v.state);
+            }
+        });
+        shell.activate(trigger);
+        let loaded = |v: &MobileShellView| {
+            assert_eq!(v.state.active_sheet, sheet);
+            let (owner, loaded) = match sheet {
+                MobileSheet::Members => {
+                    let panel = v.state.collab.members.as_ref().unwrap();
+                    (
+                        &panel.scope,
+                        panel.capabilities.is_some() && panel.members.len() == 4,
+                    )
+                }
+                MobileSheet::Share => {
+                    let panel = v.state.collab.share.as_ref().unwrap();
+                    (
+                        &panel.scope,
+                        panel
+                            .share
+                            .as_ref()
+                            .is_some_and(|value| value.doc_id == DOC),
+                    )
+                }
+                MobileSheet::History => {
+                    let panel = v.state.collab.history.as_ref().unwrap();
+                    (&panel.scope, panel.loaded)
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(owner.user_id, "bob");
+            loaded
+        };
+        assert!(!shell.read(loaded));
+        gate.open();
+        shell.settle();
+        assert!(shell.read(loaded));
+    }
 }

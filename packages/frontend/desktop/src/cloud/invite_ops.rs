@@ -2,7 +2,7 @@
 
 use affine_client::{
     auth::AccountAccess,
-    remote::{InviteToken, MemberInviteStatus, RemoteError, RemoteWorkspace},
+    remote::{AcceptInviteOutcome, InviteToken, MemberInviteStatus, RemoteError, RemoteWorkspace},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 use ui::Context;
@@ -48,6 +48,7 @@ impl DesktopShellView {
             outcome: None,
             error: missing_port
                 .then(|| "Workspace invitations are unavailable in this session.".to_owned()),
+            pending_confirmation: None,
             generation,
         });
         cx.notify();
@@ -168,19 +169,22 @@ impl DesktopShellView {
         .detach();
     }
 
+    /// Accept the open invitation, or, after an unconfirmed accept, read its status again.
     pub fn accept_current_invite(&mut self, cx: &mut Context<Self>) {
         let Some(invite) = self.collab.invite.as_ref() else {
             return;
         };
-        if invite.is_busy() {
+        if invite.is_busy() || invite.outcome.is_some() {
             return;
         }
         let Some(scope) = self.active_scope_for_origin(&invite.origin) else {
             return;
         };
         let token = invite.token.clone();
+        let key = (scope.clone(), token.as_str().to_owned());
+        let confirm_workspace = self.collab.invite_confirmations.get(&key).cloned();
         let generation = invite.generation;
-        let preview_ws = invite
+        let preview = invite
             .preview
             .as_ref()
             .map(|p| (p.workspace_id.clone(), p.workspace_name.clone()));
@@ -194,66 +198,56 @@ impl DesktopShellView {
         cx.notify();
 
         cx.spawn(async move |shell, cx| {
-            let result = port.accept_invite(&scope, &token).await;
+            let known_workspace = preview.as_ref().map(|(id, _)| id.as_str());
+            let result = match confirm_workspace.as_deref() {
+                Some(workspace_id) => {
+                    port.confirm_invite_acceptance(&scope, &token, workspace_id)
+                        .await
+                }
+                None => {
+                    port.accept_invite_outcome(&scope, &token, known_workspace)
+                        .await
+                }
+            };
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.members = Some(port);
-                let Some(invite) = this.collab.invite.as_mut() else {
-                    this.drain_pending_invite_preview(cx);
-                    cx.notify();
-                    return;
-                };
-                if invite.generation != generation {
-                    this.drain_pending_invite_preview(cx);
-                    cx.notify();
-                    return;
+                match &result {
+                    Ok(AcceptInviteOutcome::PendingConfirmation { workspace_id, .. }) => {
+                        this.collab
+                            .invite_confirmations
+                            .insert(key, workspace_id.clone());
+                    }
+                    Ok(_) => {
+                        this.collab.invite_confirmations.remove(&key);
+                    }
+                    Err(
+                        RemoteError::AlreadyMember
+                        | RemoteError::SeatLimitExceeded
+                        | RemoteError::InvalidOrExpiredInvite
+                        | RemoteError::InviteAccountMismatch,
+                    ) => {
+                        this.collab.invite_confirmations.remove(&key);
+                    }
+                    Err(_) => {}
                 }
-                invite.accepting = false;
-                match result {
-                    Ok(MemberInviteStatus::Accepted) => {
-                        let ws_name = preview_ws.as_ref().and_then(|(_, name)| name.clone());
-                        if let Some((ws_id, name)) = preview_ws {
-                            let display_name = name
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("Workspace")
-                                .to_owned();
-                            let remote = RemoteWorkspace {
-                                id: ws_id.clone(),
-                                name: display_name,
-                                read_only: false,
-                            };
-                            let account = this.cloud.accounts.entry(scope.clone()).or_default();
-                            if let Some(existing) =
-                                account.workspaces.iter_mut().find(|w| w.id == ws_id)
-                            {
-                                *existing = remote.clone();
-                            } else {
-                                account.workspaces.push(remote.clone());
-                            }
-                            if let Some(runtime) = this.cloud_runtime.as_mut() {
-                                runtime.add_workspace_for_scope(&scope, remote);
-                            }
-                        }
-                        invite.outcome = Some(InviteOutcomeKind::Accepted(ws_name));
-                    }
-                    Ok(other) => {
-                        invite.outcome = Some(InviteOutcomeKind::Status(other));
-                    }
-                    Err(RemoteError::AlreadyMember) => {
-                        invite.outcome = Some(InviteOutcomeKind::AlreadyMember);
-                    }
-                    Err(RemoteError::SeatLimitExceeded) => {
-                        invite.outcome = Some(InviteOutcomeKind::SeatLimitReached);
-                    }
-                    Err(RemoteError::InvalidOrExpiredInvite) => {
-                        invite.outcome = Some(InviteOutcomeKind::ExpiredOrRevoked);
-                    }
-                    Err(RemoteError::InviteAccountMismatch) => {
-                        invite.outcome = Some(InviteOutcomeKind::OtherAccount);
-                    }
-                    Err(error) => {
-                        invite.error = Some(error.to_string());
+                let is_current_account =
+                    this.active_scope_for_origin(&scope.origin).as_ref() == Some(&scope);
+                if let Ok(AcceptInviteOutcome::Accepted { workspace_id }) = &result {
+                    let name = preview
+                        .as_ref()
+                        .filter(|(id, _)| id == workspace_id)
+                        .and_then(|(_, name)| name.clone());
+                    this.add_joined_workspace(&scope, workspace_id, name.as_deref());
+                }
+                let current = this
+                    .collab
+                    .invite
+                    .as_mut()
+                    .filter(|invite| invite.generation == generation);
+                if let Some(invite) = current {
+                    invite.accepting = false;
+                    if is_current_account {
+                        apply_accept_result(invite, &scope, result, preview, confirm_workspace);
                     }
                 }
                 this.drain_pending_invite_preview(cx);
@@ -261,5 +255,74 @@ impl DesktopShellView {
             });
         })
         .detach();
+    }
+
+    /// Add the workspace that `scope` joined to its account. A signed-out or locked account
+    /// gets nothing, so a late answer never writes into another account.
+    fn add_joined_workspace(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: &str,
+        name: Option<&str>,
+    ) {
+        if self.cloud.access(scope) != AccountAccess::Active {
+            return;
+        }
+        let remote = RemoteWorkspace {
+            id: workspace_id.to_owned(),
+            name: name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Workspace")
+                .to_owned(),
+            read_only: false,
+        };
+        self.record_collab_catalog_change(scope, workspace_id, Some(remote));
+    }
+}
+
+fn apply_accept_result(
+    invite: &mut InviteModalState,
+    scope: &AccountScope,
+    result: Result<AcceptInviteOutcome, RemoteError>,
+    preview: Option<(String, Option<String>)>,
+    confirm_workspace: Option<String>,
+) {
+    invite.pending_confirmation = None;
+    match result {
+        Ok(AcceptInviteOutcome::Accepted { workspace_id }) => {
+            let name = preview
+                .filter(|(id, _)| id == &workspace_id)
+                .and_then(|(_, name)| name);
+            invite.outcome = Some(InviteOutcomeKind::Accepted(name));
+        }
+        Ok(AcceptInviteOutcome::PendingReview { status, .. }) => {
+            invite.outcome = Some(InviteOutcomeKind::Status(status));
+        }
+        Ok(AcceptInviteOutcome::NeedMoreSeat { .. }) => {
+            invite.outcome = Some(InviteOutcomeKind::Status(MemberInviteStatus::NeedMoreSeat));
+        }
+        Ok(AcceptInviteOutcome::PendingConfirmation { workspace_id, .. }) => {
+            invite.pending_confirmation = Some((scope.clone(), workspace_id));
+            invite.error = Some(
+                "The server did not confirm that you joined yet. Accept again to check.".to_owned(),
+            );
+        }
+        Err(RemoteError::AlreadyMember) => {
+            invite.outcome = Some(InviteOutcomeKind::AlreadyMember);
+        }
+        Err(RemoteError::SeatLimitExceeded) => {
+            invite.outcome = Some(InviteOutcomeKind::SeatLimitReached);
+        }
+        Err(RemoteError::InvalidOrExpiredInvite) => {
+            invite.outcome = Some(InviteOutcomeKind::ExpiredOrRevoked);
+        }
+        Err(RemoteError::InviteAccountMismatch) => {
+            invite.outcome = Some(InviteOutcomeKind::OtherAccount);
+        }
+        Err(error) => {
+            invite.pending_confirmation = confirm_workspace.map(|id| (scope.clone(), id));
+            invite.error = Some(error.to_string());
+        }
     }
 }

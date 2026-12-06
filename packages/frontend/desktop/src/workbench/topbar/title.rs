@@ -68,7 +68,7 @@ impl DesktopShellView {
             .is_some_and(|edit| edit.input.read(cx).buffer.composing())
     }
 
-    pub(in crate::workbench) fn finish_title_edit(&mut self, commit: bool, cx: &mut Context<Self>) {
+    pub(crate) fn finish_title_edit(&mut self, commit: bool, cx: &mut Context<Self>) {
         self.finish_title_edit_inner(commit, None, cx);
     }
 
@@ -85,7 +85,10 @@ impl DesktopShellView {
         let Some(edit) = self.title_edit.take() else {
             return;
         };
-        if commit && edit.target.workspace == self.state.store.active_workspace().id {
+        if commit
+            && !self.state.store.is_readonly_sqlite()
+            && edit.target.workspace == self.state.store.active_workspace().id
+        {
             let text = committed_text
                 .unwrap_or_else(|| edit.input.read(cx).buffer.clone().into_committed_text());
             if text != edit.original {

@@ -1,9 +1,8 @@
 //! Members, invitations, invitation links, and `Leave workspace`.
 
-use affine_client::Scope;
 use affine_client::remote::{
-    InviteEntryStatus, InviteToken, MemberInviteStatus, MemberQuery, MemberUserId,
-    PublicDocViewMode, WorkspaceRole,
+    AcceptInviteOutcome, InviteEntryStatus, InviteToken, MemberInviteStatus, MemberQuery,
+    MemberRowAction, MemberUserId, PublicDocViewMode, WorkspaceRole,
 };
 use affine_store::CanonicalOrigin;
 use ui::Context;
@@ -13,7 +12,7 @@ use crate::{
     MobileShellView,
     state::{
         CollabMessage, InviteResult, LeaveChoice, LeaveStep, MEMBER_PAGE_SIZE, MemberAction,
-        MobileSheet, WorkspaceData, WorkspaceSummary, workspace_pending_updates,
+        MobileSheet, workspace_pending_updates,
     },
 };
 
@@ -284,10 +283,24 @@ impl MobileShellView {
         if self.state.collab.is_busy() {
             return;
         }
+        let target = self.state.active_cloud_target();
         let Some(panel) = &mut self.state.collab.members else {
             return;
         };
-        if !panel.actions(idx).contains(&action) {
+        let permission = match action {
+            MemberAction::Approve => MemberRowAction::Approve,
+            MemberAction::MakeAdmin => MemberRowAction::MakeAdmin,
+            MemberAction::MakeCollaborator => MemberRowAction::MakeCollaborator,
+            MemberAction::TransferOwner => MemberRowAction::TransferOwner,
+            MemberAction::Remove => MemberRowAction::Remove,
+        };
+        if self.state.active_sheet != MobileSheet::Members
+            || target.as_ref().map(|(scope, ws, _)| (scope, ws))
+                != Some((&panel.scope, &panel.workspace_id))
+            || self.state.cloud.effective_access(&panel.scope)
+                != affine_client::AccountAccess::Active
+            || !panel.action_permissions(idx).contains(permission)
+        {
             return;
         }
         if action.needs_confirm() && panel.confirm != Some((idx, action)) {
@@ -347,17 +360,20 @@ impl MobileShellView {
         if self.state.collab.is_busy() {
             return;
         }
-        let pending = self
-            .state
-            .collab
-            .members
-            .as_ref()
-            .and_then(|p| self.state.scoped_workspace(&p.scope, &p.workspace_id))
-            .map_or(0, workspace_pending_updates);
+        let Some((active_scope, active_id, _)) = self.state.active_cloud_target() else {
+            return;
+        };
+        if self.state.active_sheet != MobileSheet::Members
+            || self.state.cloud.effective_access(&active_scope)
+                != affine_client::AccountAccess::Active
+        {
+            return;
+        }
+        let pending = workspace_pending_updates(self.state.active_workspace());
         let Some(panel) = &mut self.state.collab.members else {
             return;
         };
-        if !panel.can_leave() {
+        if panel.scope != active_scope || panel.workspace_id != active_id || !panel.can_leave() {
             return;
         }
         let choice = match (panel.leave, choice) {
@@ -383,12 +399,19 @@ impl MobileShellView {
         };
         let (scope, ws) = (panel.scope.clone(), panel.workspace_id.clone());
         let copies = if choice == LeaveChoice::SaveLocalCopy {
-            self.state.build_local_copy_of_workspace(&scope, &ws)
+            let copies = self.state.build_local_copy_of_workspace(&scope, &ws);
+            if copies.is_empty() {
+                if let Some(panel) = &mut self.state.collab.members {
+                    panel.message = Some(CollabMessage::error(strings.request_failed));
+                }
+                return;
+            }
+            copies
         } else {
             Vec::new()
         };
         let (left_scope, left_ws) = (scope.clone(), ws.clone());
-        self.spawn_collab(
+        self.spawn_collab_commit(
             Box::new(move |host| {
                 Box::pin(async move {
                     if !copies.is_empty() {
@@ -400,7 +423,9 @@ impl MobileShellView {
                     Ok(CollabReply::Left(copies))
                 })
             }),
-            Box::new(move |shell, result, cx| match result {
+            // The server applied the leave: keep the copies and drop the workspace of this
+            // account also when the sheet closed since.
+            Box::new(move |shell, result, current, cx| match result {
                 Ok(CollabReply::Left(copies)) => {
                     let now_ms = shell.now_ms(cx);
                     shell
@@ -409,7 +434,8 @@ impl MobileShellView {
                     #[cfg(not(target_family = "wasm"))]
                     let _ = shell.detach_inactive_workspace(now_ms);
                 }
-                other => shell.apply_members_reply(other, None),
+                other if current => shell.apply_members_reply(other, None),
+                _ => {}
             }),
             cx,
         );
@@ -461,7 +487,11 @@ impl MobileShellView {
         );
     }
 
+    /// Accept the open invitation, or, after an unconfirmed accept, read its status again.
     pub(crate) fn accept_invite_action(&mut self, cx: &mut Context<Self>) {
+        if self.state.active_sheet != MobileSheet::InviteAccept || self.state.collab.is_busy() {
+            return;
+        }
         let Some(panel) = &self.state.collab.invite else {
             return;
         };
@@ -479,25 +509,82 @@ impl MobileShellView {
             );
             return;
         };
-        self.spawn_collab(
+        let key = (scope.clone(), token.as_str().to_owned());
+        let confirm = self.state.collab.invite_confirmations.get(&key).cloned();
+        let confirm_workspace = confirm.clone();
+        let preview = panel
+            .preview
+            .as_ref()
+            .map(|p| (p.workspace_id.clone(), p.workspace_name.clone()));
+        let known = preview.as_ref().map(|(id, _)| id.clone());
+        let owner = scope.clone();
+        let origin = panel.origin.clone();
+        self.spawn_collab_commit(
             Box::new(move |host| {
                 Box::pin(async move {
-                    Ok(CollabReply::Accepted(
-                        members_port(host)?.accept_invite(&scope, &token).await?,
-                    ))
+                    let port = members_port(host)?;
+                    let outcome = match &confirm {
+                        Some(ws) => port.confirm_invite_acceptance(&scope, &token, ws).await?,
+                        None => {
+                            port.accept_invite_outcome(&scope, &token, known.as_deref())
+                                .await?
+                        }
+                    };
+                    Ok(CollabReply::Accepted(outcome))
                 })
             }),
-            Box::new(Self::apply_invite_reply),
+            // A joined workspace lands also when the sheet closed since.
+            Box::new(move |shell, result, current, cx| {
+                let terminal_error = matches!(&result, Err(CollabError::Remote(error))
+                    if InviteResult::from_error(error).is_final());
+                match &result {
+                    Ok(CollabReply::Accepted(AcceptInviteOutcome::PendingConfirmation {
+                        workspace_id,
+                        ..
+                    })) => {
+                        shell
+                            .state
+                            .collab
+                            .invite_confirmations
+                            .insert(key, workspace_id.clone());
+                    }
+                    Ok(CollabReply::Accepted(outcome)) => {
+                        if let AcceptInviteOutcome::Accepted { workspace_id } = outcome {
+                            let name = preview
+                                .filter(|(id, _)| id == workspace_id)
+                                .and_then(|(_, name)| name);
+                            shell.state.add_joined_workspace(&owner, workspace_id, name);
+                        }
+                        shell.state.collab.invite_confirmations.remove(&key);
+                    }
+                    _ if terminal_error => {
+                        shell.state.collab.invite_confirmations.remove(&key);
+                    }
+                    _ => {}
+                }
+                if current && shell.state.account_for_origin(&origin).as_ref() == Some(&owner) {
+                    if result.is_err()
+                        && !terminal_error
+                        && let Some(workspace_id) = confirm_workspace
+                        && let Some(panel) = &mut shell.state.collab.invite
+                    {
+                        panel.result = Some(InviteResult::PendingConfirmation {
+                            scope: owner,
+                            workspace_id,
+                        });
+                    } else {
+                        shell.apply_invite_reply(result, cx);
+                    }
+                }
+            }),
             cx,
         );
     }
 
     fn apply_invite_reply(&mut self, result: CollabResult, _cx: &mut Context<Self>) {
-        let locale = self.state.locale();
         let Some(panel) = &mut self.state.collab.invite else {
             return;
         };
-        let origin = panel.origin.clone();
         match result {
             Ok(CollabReply::Preview(preview)) => {
                 // A first visit to a public link has no membership yet (`status: None`).
@@ -508,34 +595,8 @@ impl MobileShellView {
                 };
                 panel.preview = Some(preview);
             }
-            Ok(CollabReply::Accepted(status)) => {
-                let result = InviteResult::from_status(status);
-                if result == InviteResult::Accepted
-                    && let Some(preview) = panel.preview.clone()
-                    && let Some(scope) = self.state.account_for_origin(&origin)
-                    && self
-                        .state
-                        .scoped_workspace(&scope, &preview.workspace_id)
-                        .is_none()
-                {
-                    let name = preview
-                        .workspace_name
-                        .clone()
-                        .unwrap_or_else(|| preview.workspace_id.clone());
-                    self.state.workspace_store.push(WorkspaceData::empty(
-                        Scope::new(&scope.user_id, scope.origin.as_str(), &preview.workspace_id),
-                        WorkspaceSummary {
-                            id: preview.workspace_id,
-                            name,
-                            doc_count: 0,
-                            is_cloud: true,
-                        },
-                        locale,
-                    ));
-                }
-                if let Some(panel) = &mut self.state.collab.invite {
-                    panel.result = Some(result);
-                }
+            Ok(CollabReply::Accepted(outcome)) => {
+                panel.result = Some(InviteResult::from_outcome(outcome));
             }
             Ok(_) => {}
             Err(CollabError::Remote(error)) => {

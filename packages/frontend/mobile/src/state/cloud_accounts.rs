@@ -351,8 +351,45 @@ impl MobileAppState {
             copies,
             now_ms,
         );
-        self.collab.members = None;
-        self.close_sheet(now_ms);
+        // Another sheet, or a sheet of another workspace, opened since the leave started.
+        let panel_matches = self
+            .collab
+            .members
+            .as_ref()
+            .is_some_and(|p| &p.scope == scope && p.workspace_id == workspace_id);
+        if panel_matches {
+            self.collab.members = None;
+            if self.active_sheet == MobileSheet::Members {
+                self.close_sheet(now_ms);
+            }
+        }
+    }
+
+    /// Add the cloud workspace `workspace_id` that `scope` joined, while `scope` is still a
+    /// signed-in account. A late answer never adds a workspace to another account.
+    pub(crate) fn add_joined_workspace(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: &str,
+        name: Option<String>,
+    ) {
+        if !self.cloud.accounts.contains_key(scope)
+            || self.cloud.effective_access(scope) != AccountAccess::Active
+            || self.scoped_workspace(scope, workspace_id).is_some()
+        {
+            return;
+        }
+        let locale = self.locale();
+        self.workspace_store.push(WorkspaceData::empty(
+            Scope::new(&scope.user_id, scope.origin.as_str(), workspace_id),
+            WorkspaceSummary {
+                id: workspace_id.to_owned(),
+                name: name.unwrap_or_else(|| workspace_id.to_owned()),
+                doc_count: 0,
+                is_cloud: true,
+            },
+            locale,
+        ));
     }
 
     /// Remove the workspaces that `removed` selects and add `copies`. The active workspace
