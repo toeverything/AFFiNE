@@ -59,8 +59,12 @@ fi
 archive=target/aarch64-apple-ios-sim/debug/libaffine_ios_host.a
 test -s "$archive"
 bytes=$(stat -f '%z' "$archive")
-echo "iOS staticlib libaffine_ios_host.a bytes: $bytes"
-test "$bytes" -le 650000000
+max_bytes=650000000
+headroom_bytes=$(( max_bytes - bytes ))
+bytes_mib=$(awk "BEGIN { printf \"%.2f\", $bytes / 1048576 }")
+headroom_mib=$(awk "BEGIN { printf \"%.2f\", $headroom_bytes / 1048576 }")
+echo "iOS staticlib libaffine_ios_host.a bytes: $bytes (${bytes_mib} MiB, max ${max_bytes}, headroom ${headroom_bytes} B / ${headroom_mib} MiB)"
+test "$bytes" -le "$max_bytes"
 echo "$(date -u +%FT%TZ) Rust staticlib ready"
 
 started=$SECONDS
@@ -72,4 +76,6 @@ if [[ "$enum_rc" -ne 0 ]]; then
 fi
 enum_pid=
 read -r sim_udid sim_state < "$state_dir/device"
-printf 'SIM_UDID=%s\nSIM_STATE=%s\n' "$sim_udid" "$sim_state" >> "$GITHUB_ENV"
+if [[ -n "${GITHUB_ENV:-}" ]]; then
+  printf 'SIM_UDID=%s\nSIM_STATE=%s\n' "$sim_udid" "$sim_state" >> "$GITHUB_ENV"
+fi

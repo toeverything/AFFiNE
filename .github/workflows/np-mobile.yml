@@ -476,8 +476,8 @@ jobs:
       - name: Verify real-browser Canary dual-shell staging, zero-empty-IDB guard, and crash fallback CRDT round-trip
         run: node hosts/web/scripts/verify-canary-dual-shell-browser.mjs /tmp/preview-wasm
 
-  android-host:
-    name: Android Thin Host (NDK .so Link & kotlinc)
+  android-thin-host:
+    name: Android Thin Host (NDK .so Link & APK)
     needs: changes
     if: >-
       needs.changes.outputs.backend-only != 'true' &&
@@ -517,14 +517,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: np-mobile-android-host
-          shared-key: np-mobile-android-host
-
-      - name: Install Linux fontconfig and freetype headers for host tests
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
+          key: np-mobile-android-ndk
+          shared-key: np-mobile-android-ndk
 
       - name: Link Android NDK arm64-v8a .so binary
         working-directory: packages/frontend
@@ -541,8 +535,75 @@ jobs:
           "$NDK_BIN/llvm-strip" --strip-unneeded "$DST"
           BYTES=$(stat -c '%s' "$DST")
           MAX_BYTES=165000000
-          echo "Stripped aarch64-linux-android libaffine_android_host.so bytes: ${BYTES} (max ${MAX_BYTES})"
+          HEADROOM_BYTES=$(( MAX_BYTES - BYTES ))
+          BYTES_MIB=$(awk "BEGIN { printf \"%.2f\", $BYTES / 1048576 }")
+          HEADROOM_MIB=$(awk "BEGIN { printf \"%.2f\", $HEADROOM_BYTES / 1048576 }")
+          echo "Stripped aarch64-linux-android libaffine_android_host.so bytes: ${BYTES} (${BYTES_MIB} MiB, max ${MAX_BYTES}, headroom ${HEADROOM_BYTES} B / ${HEADROOM_MIB} MiB)"
           test "$BYTES" -le "$MAX_BYTES"
+          READELF="$NDK_BIN/llvm-readelf" bash hosts/android/scripts/check-packed-relocs.sh "$DST"
+
+      - name: Package and sign Android debug APK
+        run: |
+          ./packages/frontend/hosts/android/scripts/package-debug-apk.sh /tmp/android-apk
+          rm -rf /tmp/android-apk/work
+          sha256sum /tmp/android-apk/AffineAndroidHost-debug.apk | tee /tmp/android-apk/AffineAndroidHost-debug.apk.sha256
+
+      - name: Upload signed Android debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: |
+            /tmp/android-apk/AffineAndroidHost-debug.apk
+            /tmp/android-apk/AffineAndroidHost-debug.apk.sha256
+          if-no-files-found: error
+
+  android-host-jni:
+    name: Android Host JNI & kotlinc
+    needs: changes
+    if: >-
+      needs.changes.outputs.backend-only != 'true' &&
+      needs.changes.outputs.web-wrapper-only != 'true' &&
+      needs.changes.outputs.web-host-only != 'true' &&
+      needs.changes.outputs.desktop-leaf-only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Kotlin compiler archive
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kotlin-compiler-2.1.20.zip
+          key: kotlinc-2.1.20-v1
+
+      - name: Install Kotlin compiler
+        run: |
+          archive="$RUNNER_TEMP/kotlin-compiler-2.1.20.zip"
+          checksum="a118197b0de55ffab2bc8d5cd03a5e39033cfb53383d6931bc761dec0784891a  $archive"
+          if [ ! -f "$archive" ] || ! printf '%s\n' "$checksum" | sha256sum --check --status; then
+            curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.1.20/kotlin-compiler-2.1.20.zip -o "$archive"
+            printf '%s\n' "$checksum" | sha256sum --check
+          fi
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" -version
+          echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/frontend -> target
+          key: np-mobile-android-jni
+          shared-key: np-mobile-android-jni
+
+      - name: Install Linux fontconfig and freetype headers for host tests
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
 
       - name: Compile Android thin host Kotlin sources with kotlinc and run real JNI parity check
         run: |
@@ -571,18 +632,6 @@ jobs:
           kotlin -J-Djava.library.path="$PWD/packages/frontend/target/debug" \
             -cp "/tmp/affine-android-kotlin:$ANDROID_JAR" \
             ImeHostParityCheckKt
-          ./packages/frontend/hosts/android/scripts/package-debug-apk.sh /tmp/android-apk
-          rm -rf /tmp/android-apk/work
-          sha256sum /tmp/android-apk/AffineAndroidHost-debug.apk | tee /tmp/android-apk/AffineAndroidHost-debug.apk.sha256
-
-      - name: Upload signed Android debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-debug-apk
-          path: |
-            /tmp/android-apk/AffineAndroidHost-debug.apk
-            /tmp/android-apk/AffineAndroidHost-debug.apk.sha256
-          if-no-files-found: error
 
   ios-device-check:
     name: iOS Device SDK Check (ui & affine-ios-host)
@@ -628,7 +677,7 @@ jobs:
       needs.changes.outputs.desktop-leaf-only != 'true' &&
       needs.changes.outputs.apple-specific == 'true'
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -731,6 +780,7 @@ jobs:
           # Give each task a process group so cancellation reaches its child processes.
           set -m
           run_parallel AffineIosHost swiftc "${swift_flags[@]}" \
+            -Xlinker -dead_strip \
             -o "$smoke_dir/AffineIosHost" packages/frontend/hosts/ios/Sources/*.swift &
           host_pid=$!
           run_parallel IosHostS3SmokeTest swiftc "${swift_flags[@]}" \
@@ -778,6 +828,9 @@ jobs:
           echo "swift_s=$swift_s"
           test -s "$smoke_dir/AffineIosHost"
           test -s "$smoke_dir/IosHostS3SmokeTest"
+          host_macho_bytes=$(stat -f '%z' "$smoke_dir/AffineIosHost")
+          host_macho_mib=$(awk "BEGIN { printf \"%.2f\", $host_macho_bytes / 1048576 }")
+          echo "iOS Simulator Mach-O (linked, -dead_strip) bytes: $host_macho_bytes (${host_macho_mib} MiB)"
           echo "Running iOS smoke tests on Simulator UDID: $SIM_UDID"
           smoke_started=$SECONDS
           if run_timed "Seven iOS smoke tests" env SIMCTL_CHILD_NSUnbufferedIO=YES \

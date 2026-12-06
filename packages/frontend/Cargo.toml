@@ -229,80 +229,49 @@ nonminimal_bool = "allow"
 async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
 
 [profile.dev]
+opt-level = "s"
 debug = 0
 incremental = false
 codegen-units = 16
 
-[profile.dev.package.merman]
-opt-level = "s"
-[profile.dev.package.merman-analysis]
-opt-level = "s"
-[profile.dev.package.merman-ascii]
-opt-level = "s"
-[profile.dev.package.merman-core]
-opt-level = "s"
-[profile.dev.package.merman-editor-core]
-opt-level = "s"
-[profile.dev.package.merman-elk-layered]
+[profile.dev.build-override]
 opt-level = 0
-[profile.dev.package.merman-layout-elk]
+
+# Keep internal crates at opt-level 0 for fast incremental builds while external target crates use "s".
+[profile.dev.package.affine-android-host]
 opt-level = 0
-[profile.dev.package.merman-markup]
-opt-level = "s"
-[profile.dev.package.merman-model]
-opt-level = "s"
-[profile.dev.package.merman-render]
-opt-level = "s"
-[profile.dev.package.merman-theme-contract]
-opt-level = "s"
-[profile.dev.package.typst]
-opt-level = "s"
-[profile.dev.package.typst-eval]
-opt-level = "s"
-[profile.dev.package.typst-html]
-opt-level = "s"
-[profile.dev.package.typst-layout]
-opt-level = "s"
-[profile.dev.package.typst-library]
-opt-level = "s"
-[profile.dev.package.typst-realize]
-opt-level = "s"
-[profile.dev.package.typst-svg]
-opt-level = "s"
-[profile.dev.package.typst-syntax]
-opt-level = "s"
-[profile.dev.package.typst-utils]
-opt-level = "s"
-[profile.dev.package.comemo]
-opt-level = "s"
-[profile.dev.package.wgpu-core]
-opt-level = "s"
-[profile.dev.package.wgpu-hal]
-opt-level = "s"
-[profile.dev.package.naga]
-opt-level = "s"
-[profile.dev.package.hayro]
-opt-level = "s"
-[profile.dev.package.hayro-interpret]
-opt-level = "s"
-[profile.dev.package.hayro-syntax]
-opt-level = "s"
-[profile.dev.package.hayro-font]
-opt-level = "s"
-[profile.dev.package.hayro-svg]
-opt-level = "s"
-[profile.dev.package.resvg]
-opt-level = "s"
-[profile.dev.package.usvg]
-opt-level = "s"
-[profile.dev.package.tiny-skia]
-opt-level = "s"
-[profile.dev.package.cosmic-text]
-opt-level = "s"
-[profile.dev.package.swash]
-opt-level = "s"
-[profile.dev.package.skrifa]
-opt-level = "s"
+[profile.dev.package.affine-client]
+opt-level = 0
+[profile.dev.package.affine-compat-v027]
+opt-level = 0
+[profile.dev.package.affine-desktop]
+opt-level = 0
+[profile.dev.package.affine-ios-host]
+opt-level = 0
+[profile.dev.package.affine-legacy-import]
+opt-level = 0
+[profile.dev.package.affine-mobile]
+opt-level = 0
+[profile.dev.package.affine-mobile-cloud]
+opt-level = 0
+[profile.dev.package.affine-store]
+opt-level = 0
+[profile.dev.package.blocksuite-editor]
+opt-level = 0
+[profile.dev.package.blocksuite-playground-doc]
+opt-level = 0
+[profile.dev.package.blocksuite-preview]
+opt-level = 0
+[profile.dev.package.frame-audit]
+opt-level = 0
+[profile.dev.package.playground]
+opt-level = 0
+[profile.dev.package.ui]
+opt-level = 0
+[profile.dev.package.ui-kit]
+opt-level = 0
+[profile.dev.package.ui-tokens]
+opt-level = 0
 
 [profile.test]
 debug = 0
