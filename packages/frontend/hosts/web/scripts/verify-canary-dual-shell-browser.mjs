@@ -24,6 +24,7 @@ import { createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 
 import {
+  callbackPaths,
   verifyAuthAssets,
   verifyColdAuthRoutes,
 } from './auth-verification.mjs';
@@ -333,6 +334,8 @@ async function connectTab(wsDebuggerUrl, label = 'tab') {
   });
   let nextId = 1;
   const pending = new Map();
+  const loads = new EventTarget();
+  let mainFrame;
   /** @type {Array<{ url: string, status: number }>} */
   const responses = [];
   ws.addEventListener('close', () => {
@@ -344,10 +347,23 @@ async function connectTab(wsDebuggerUrl, label = 'tab') {
   ws.addEventListener('message', ev => {
     const msg = JSON.parse(String(ev.data));
     if (msg.id && pending.has(msg.id)) {
-      const { ok, fail } = pending.get(msg.id);
+      const { ok, fail, stage } = pending.get(msg.id);
       pending.delete(msg.id);
-      if (msg.error) fail(new Error(msg.error.message));
+      if (msg.error) fail(new Error(`CDP [${stage}]: ${msg.error.message}`));
       else ok(msg.result);
+    } else if (
+      msg.method === 'Page.frameNavigated' &&
+      !msg.params.frame.parentId
+    ) {
+      mainFrame = msg.params.frame;
+    } else if (
+      msg.method === 'Page.lifecycleEvent' &&
+      msg.params.name === 'load'
+    ) {
+      const { frameId, loaderId } = msg.params;
+      if (mainFrame?.id === frameId && mainFrame.loaderId === loaderId) {
+        loads.dispatchEvent(new CustomEvent('load', { detail: mainFrame }));
+      }
     } else if (msg.method === 'Network.responseReceived') {
       responses.push({
         url: msg.params.response.url,
@@ -382,12 +398,84 @@ async function connectTab(wsDebuggerUrl, label = 'tab') {
   await send('Page.enable', {}, `${label}:Page.enable`);
   await send('Runtime.enable', {}, `${label}:Runtime.enable`);
   await send('Network.enable', {}, `${label}:Network.enable`);
-  const evalJs = async (expression, stage = `${label}:evalJs`) => {
+  mainFrame = (await send('Page.getFrameTree')).frameTree.frame;
+  await send('Page.setLifecycleEventsEnabled', { enabled: true });
+
+  // A load belongs to a specific document. Ignore the old document and any
+  // intermediate document that redirects before the shell can start.
+  async function afterNavigation(action, matchUrl, stage) {
+    const previousLoader = mainFrame.loaderId;
+    const listeners = new AbortController();
+    let timer;
+    try {
+      const loaded = new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `CDP [${stage}]: timed out waiting for the next page load`
+            )
+          );
+        }, 15000);
+        const options = { signal: listeners.signal };
+        loads.addEventListener(
+          'load',
+          event => {
+            const frame = /** @type {CustomEvent} */ (event).detail;
+            if (
+              frame.loaderId !== previousLoader &&
+              matchUrl(new URL(frame.url))
+            ) {
+              resolve(frame);
+            }
+          },
+          options
+        );
+        ws.addEventListener(
+          'close',
+          () => {
+            reject(new Error(`CDP WebSocket closed during ${stage}`));
+          },
+          options
+        );
+      });
+      await Promise.all([loaded, Promise.resolve().then(action)]);
+    } finally {
+      clearTimeout(timer);
+      listeners.abort();
+    }
+  }
+
+  function navigate(url, stage = `${label}:navigate`) {
+    const requested = new URL(url);
+    const callback = callbackPaths.includes(requested.pathname);
+    const matchUrl = loaded =>
+      loaded.origin === requested.origin &&
+      (callback
+        ? loaded.pathname === '/'
+        : loaded.pathname === requested.pathname &&
+          loaded.search === requested.search);
+    return afterNavigation(
+      async () => {
+        const result = await send('Page.navigate', { url }, stage);
+        if (result.errorText) {
+          throw new Error(`CDP [${stage}]: ${result.errorText}`);
+        }
+      },
+      matchUrl,
+      stage
+    );
+  }
+
+  const evalJs = async (
+    expression,
+    stage = `${label}:evalJs`,
+    awaitPromise = true
+  ) => {
     const res = await send(
       'Runtime.evaluate',
       {
         expression,
-        awaitPromise: true,
+        awaitPromise,
         returnByValue: true,
       },
       stage
@@ -399,7 +487,18 @@ async function connectTab(wsDebuggerUrl, label = 'tab') {
     }
     return res.result?.value;
   };
-  return { send, evalJs, responses };
+  return {
+    navigate,
+    afterNavigation,
+    reload: () =>
+      afterNavigation(
+        () => send('Page.reload'),
+        () => true,
+        `${label}:reload`
+      ),
+    evalJs,
+    responses,
+  };
 }
 
 async function waitFor(evalJs, expr, timeoutMs = 15000) {
@@ -414,20 +513,27 @@ async function waitFor(evalJs, expr, timeoutMs = 15000) {
 try {
   const debugPort = await harness.launchChromium();
   const tabAInfo = await openPageTarget(debugPort);
-  const tabA = await connectTab(tabAInfo.webSocketDebuggerUrl);
+  const tabA = await connectTab(tabAInfo.webSocketDebuggerUrl, 'tabA');
 
   await verifyAuthAssets(baseUrl, '/mobile');
-  await verifyColdAuthRoutes(tabA, baseUrl, waitFor);
+  await verifyColdAuthRoutes(
+    {
+      send: (method, params) =>
+        method === 'Page.reload'
+          ? tabA.reload()
+          : tabA.navigate(params.url, 'tabA:cold-auth'),
+      evalJs: tabA.evalJs,
+    },
+    baseUrl,
+    waitFor
+  );
 
   // 1. Navigating to an unknown/cloud workspace URL on Native Shell MUST NOT create an empty IndexedDB.
   console.log(
     '[phase 1/4] verify unknown/cloud workspace URL creates zero empty IndexedDBs'
   );
-  await tabA.send(
-    'Page.navigate',
-    {
-      url: `${baseUrl}/workspace/cloud-unregistered-ws/doc-404?shell=native`,
-    },
+  await tabA.navigate(
+    `${baseUrl}/workspace/cloud-unregistered-ws/doc-404?shell=native`,
     'phase1:navigate-unregistered'
   );
   await waitFor(
@@ -456,8 +562,9 @@ try {
   console.log(
     '[phase 2/4] seed legacy IndexedDB v3 workspace & verify cookie-immune /wasm + /pkg fetches'
   );
-  const newTarget = await openPageTarget(debugPort, `${baseUrl}/?shell=legacy`);
-  const tabB = await connectTab(newTarget.webSocketDebuggerUrl);
+  const newTarget = await openPageTarget(debugPort);
+  const tabB = await connectTab(newTarget.webSocketDebuggerUrl, 'tabB');
+  await tabB.navigate(`${baseUrl}/?shell=legacy`);
   await waitFor(
     tabB.evalJs,
     'Boolean(window.__AFFINE_LEGACY_SHELL__ && window.__AFFINE_LEGACY_SHELL__.ready)'
@@ -491,11 +598,8 @@ try {
   console.log(
     '[phase 3/4] native edit -> 2x WebGPU loss fallback -> legacy append'
   );
-  await tabA.send(
-    'Page.navigate',
-    {
-      url: `${baseUrl}/workspace/ws-ci-dual/doc-1?shell=native`,
-    },
+  await tabA.navigate(
+    `${baseUrl}/workspace/ws-ci-dual/doc-1?shell=native`,
     'phase3:navigate-native'
   );
   await waitFor(
@@ -553,9 +657,19 @@ try {
       });
       listeners[0]({ error: new Error('gpu-loss-1') });
     });
-    listeners[1]({ error: new Error('gpu-loss-2') });
+    window.triggerSecondGpuLoss = () => listeners[1]({ error: new Error('gpu-loss-2') });
   })()`,
-    'phase3:trigger-2x-webgpu-loss'
+    'phase3:recover-first-webgpu-loss'
+  );
+  await tabA.afterNavigation(
+    () =>
+      tabA.evalJs(
+        'window.triggerSecondGpuLoss()',
+        'phase3:trigger-fallback',
+        false
+      ),
+    url => url.origin === baseUrl && url.searchParams.get('shell') === 'legacy',
+    'phase3:load-legacy-fallback'
   );
 
   await waitFor(
@@ -575,9 +689,15 @@ try {
   console.log(
     '[phase 4/4] return to native shell & verify CRDT round-trip + createIfMissing'
   );
-  await tabA.evalJs(
-    `document.getElementById('return-native-link').click()`,
-    'phase4:click-return-native'
+  await tabA.afterNavigation(
+    () =>
+      tabA.evalJs(
+        'document.getElementById("return-native-link").click()',
+        'phase4:click-return-native',
+        false
+      ),
+    url => url.origin === baseUrl && url.searchParams.get('shell') === 'native',
+    'phase4:load-native-return'
   );
   await waitFor(
     expr => tabA.evalJs(expr, 'phase4:wait-native-return'),
@@ -593,11 +713,8 @@ try {
     'Para 3: Appended In Legacy',
   ]);
 
-  await tabA.send(
-    'Page.navigate',
-    {
-      url: `${baseUrl}/workspace/ws-ci-dual/doc-2-created-in-native?shell=native&create=1&title=Native%20Created&firstParagraph=Para%20A%3A%20Created%20Via%20Route`,
-    },
+  await tabA.navigate(
+    `${baseUrl}/workspace/ws-ci-dual/doc-2-created-in-native?shell=native&create=1&title=Native%20Created&firstParagraph=Para%20A%3A%20Created%20Via%20Route`,
     'phase4:navigate-create-route'
   );
   await waitFor(
@@ -614,11 +731,8 @@ try {
   // as missing (`null`) before either writes, then concurrently invoke `createIfMissing`
   // with distinct initial content. Verify only ONE update is persisted, both tabs load
   // the winning content, and a fresh reload preserves the same content.
-  await tabB.send(
-    'Page.navigate',
-    {
-      url: `${baseUrl}/workspace/ws-ci-dual/doc-1?shell=native`,
-    },
+  await tabB.navigate(
+    `${baseUrl}/workspace/ws-ci-dual/doc-1?shell=native`,
     'phase4:tabB-navigate-native'
   );
   await waitFor(
@@ -703,11 +817,8 @@ try {
       tabARaceRes.paragraphs[0] === 'Para Browser B'
   );
 
-  await tabA.send(
-    'Page.navigate',
-    {
-      url: `${baseUrl}/workspace/ws-ci-dual/doc-race-browser?shell=native`,
-    },
+  await tabA.navigate(
+    `${baseUrl}/workspace/ws-ci-dual/doc-race-browser?shell=native`,
     'phase4:reload-race-doc'
   );
   await waitFor(
