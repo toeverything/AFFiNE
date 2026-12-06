@@ -79,15 +79,14 @@ impl SqliteDocStorage {
                         .bind(space_id)
                         .execute(&mut *tx)
                         .await?;
-                    for table in [
-                        "updates",
-                        "snapshots",
-                        "clocks",
-                        "indexer_sync",
-                        "peer_clocks",
+                    for sql in [
+                        "UPDATE updates SET doc_id = $1 WHERE doc_id = $2;",
+                        "UPDATE snapshots SET doc_id = $1 WHERE doc_id = $2;",
+                        "UPDATE clocks SET doc_id = $1 WHERE doc_id = $2;",
+                        "UPDATE indexer_sync SET doc_id = $1 WHERE doc_id = $2;",
+                        "UPDATE peer_clocks SET doc_id = $1 WHERE doc_id = $2;",
                     ] {
-                        let sql = format!("UPDATE {table} SET doc_id = $1 WHERE doc_id = $2;");
-                        sqlx::query(&sql)
+                        sqlx::query(sql)
                             .bind(space_id)
                             .bind(&current_id)
                             .execute(&mut *tx)
@@ -355,9 +354,13 @@ impl SqliteDocStorage {
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         doc_id: &str,
     ) -> StoreResult<()> {
-        for table in ["updates", "snapshots", "clocks", "indexer_sync"] {
-            let sql = format!("DELETE FROM {table} WHERE doc_id = ?;");
-            sqlx::query(&sql).bind(doc_id).execute(&mut **tx).await?;
+        for sql in [
+            "DELETE FROM updates WHERE doc_id = ?;",
+            "DELETE FROM snapshots WHERE doc_id = ?;",
+            "DELETE FROM clocks WHERE doc_id = ?;",
+            "DELETE FROM indexer_sync WHERE doc_id = ?;",
+        ] {
+            sqlx::query(sql).bind(doc_id).execute(&mut **tx).await?;
         }
         sqlx::query(
             "INSERT INTO peer_clocks (peer, doc_id, cache_token) \

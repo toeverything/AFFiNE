@@ -259,7 +259,10 @@ impl SqliteDocStorage {
 mod tests {
     use std::borrow::Cow;
 
-    use sqlx::migrate::{Migration, Migrator};
+    use sqlx::{
+        AssertSqlSafe, SqlSafeStr,
+        migrate::{Migration, Migrator},
+    };
 
     use super::*;
     use crate::{
@@ -290,7 +293,7 @@ mod tests {
             mig3.version,
             mig3.description.clone(),
             mig3.migration_type,
-            Cow::Owned(format!("{} ", mig3.sql)),
+            AssertSqlSafe(format!("{} ", mig3.sql.as_str())).into_sql_str(),
             mig3.no_tx,
         );
         legacy_migrations.truncate(4);

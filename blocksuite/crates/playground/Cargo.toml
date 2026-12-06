@@ -47,7 +47,7 @@ ui = { path = "../../../packages/ui/ui", features = ["harness"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 jiff.workspace = true
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
-tokio-tungstenite = "0.26"
+tokio-tungstenite = "0.29"
 url.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]

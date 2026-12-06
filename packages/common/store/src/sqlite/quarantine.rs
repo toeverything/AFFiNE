@@ -558,9 +558,13 @@ impl SqliteDocStorage {
                         .await?;
                     }
                 } else {
-                    for table in ["updates", "snapshots", "clocks", "indexer_sync"] {
-                        let sql = format!("DELETE FROM {table} WHERE doc_id = $1");
-                        sqlx::query(&sql).bind(&doc_id).execute(&mut *tx).await?;
+                    for sql in [
+                        "DELETE FROM updates WHERE doc_id = $1",
+                        "DELETE FROM snapshots WHERE doc_id = $1",
+                        "DELETE FROM clocks WHERE doc_id = $1",
+                        "DELETE FROM indexer_sync WHERE doc_id = $1",
+                    ] {
+                        sqlx::query(sql).bind(&doc_id).execute(&mut *tx).await?;
                     }
                 }
             }

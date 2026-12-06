@@ -49,7 +49,6 @@ serde_json.workspace = true
 slotmap.workspace = true
 smallvec.workspace = true
 smol_str.workspace = true
-spin.workspace = true
 strum.workspace = true
 taffy.workspace = true
 thiserror.workspace = true

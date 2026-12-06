@@ -31,9 +31,9 @@ pdf = ["dep:hayro"]
 wasm-worker = ["dep:wasm-bindgen"]
 
 [dependencies]
-resvg = { version = "0.46.0", default-features = false, optional = true }
-usvg = { version = "0.46.0", default-features = false, optional = true }
-sha2 = "0.10"
+resvg = { version = "0.47.0", default-features = false, optional = true }
+usvg = { version = "0.47.0", default-features = false, optional = true }
+sha2 = "0.11"
 thiserror.workspace = true
 ttf-parser.workspace = true
 

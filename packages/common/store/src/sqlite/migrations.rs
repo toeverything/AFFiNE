@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use sqlx::{
-    Pool, Row,
+    AssertSqlSafe, Pool, Row, SqlSafeStr, SqlStr,
     migrate::{Migration, MigrationType, Migrator},
     sqlite::Sqlite,
 };
@@ -128,7 +128,7 @@ pub fn get_migrator() -> Migrator {
             } else {
                 MigrationType::Simple
             },
-            Cow::from(up),
+            SqlStr::from_static(up),
             false,
         ));
 
@@ -137,7 +137,7 @@ pub fn get_migrator() -> Migrator {
                 migrations.len() as i64 + 1,
                 Cow::from(name),
                 MigrationType::ReversibleDown,
-                Cow::from(down_sql),
+                SqlStr::from_static(down_sql),
                 false,
             ));
         }
@@ -179,12 +179,12 @@ pub async fn try_repair_migration_3_checksum(
     let applied_checksum: Vec<u8> = row.try_get("checksum")?;
     let expected_checksum = migration.checksum.as_ref();
 
-    let legacy_sql = format!("{} ", migration.sql);
+    let legacy_sql = format!("{} ", migration.sql.as_str());
     let legacy_migration = Migration::new(
         migration.version,
         migration.description.clone(),
         migration.migration_type,
-        Cow::Owned(legacy_sql),
+        AssertSqlSafe(legacy_sql).into_sql_str(),
         migration.no_tx,
     );
 

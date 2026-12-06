@@ -733,7 +733,10 @@ mod tests {
                 m3.version,
                 m3.description.clone(),
                 m3.migration_type,
-                Cow::Owned(format!("{} ", m3.sql)),
+                sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(format!(
+                    "{} ",
+                    m3.sql.as_str()
+                ))),
                 m3.no_tx,
             );
             migs.truncate(4);
