@@ -2,6 +2,8 @@
 //! the `HttpURLConnection` HTTP and WebSocket transport, sign-in callbacks, and the runtime
 //! that composes them with `affine-client` and the legacy adapters of `affine-compat-v027`.
 
+mod collab;
+mod collab_dispatch;
 mod host_calls;
 mod legacy;
 mod runtime;
@@ -10,6 +12,10 @@ mod vault;
 
 pub use affine_mobile_cloud::{callback, events};
 pub use callback::{AuthCallback, ParsedCallback, is_auth_callback, parse_auth_callback};
+pub use collab::{AndroidCloudMobileHost, active_mobile_cloud_host};
+#[cfg(test)]
+pub(crate) use collab_dispatch::active_cloud_test_guard;
+pub use collab_dispatch::active_public_doc_reader;
 pub use host_calls::{HostCallKind, HostCalls, HostGone, HostReply};
 pub use legacy::{LEGACY_REFRESH_ATTEMPT_PREFIX, LegacyImport};
 pub use runtime::{CloudCommand, CloudConfig, CloudRuntime, SignInAction};

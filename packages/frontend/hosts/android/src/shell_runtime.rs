@@ -71,6 +71,8 @@ impl AndroidEditorRuntime {
                         native_selection_ui: true,
                         native_suppresses_gpu_caret_and_selection: false,
                     });
+                    shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
+                    shell.set_public_reader(super::cloud::active_public_doc_reader());
                     shell
                 })
             },
@@ -629,5 +631,127 @@ mod tests {
         );
         drop((writer, reader));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shell_new_mounts_anonymous_public_reader_with_zero_startup_requests() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use affine_client::remote::PublicDocViewMode;
+        use affine_mobile::PublicReaderPhase;
+        use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+
+        use crate::cloud::{
+            CloudConfig, CloudRuntime, HostCallKind, HostReply, active_cloud_test_guard,
+        };
+
+        let _guard = active_cloud_test_guard();
+        // Anonymous startup with no signed-in account and no CloudRuntime panics nowhere.
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .expect("shell runtime");
+        let _ = rt.render_frame();
+        assert_eq!(rt.shell_route(), 1);
+
+        // Start CloudRuntime AFTER new_shell to exercise real late-binding through active_slot().
+        let dir = std::env::temp_dir().join(format!(
+            "affine-android-shell-public-reader-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cloud = CloudRuntime::start(CloudConfig {
+            installation_id: "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d".into(),
+            device_name: Some("Pixel".into()),
+            files_dir: dir.clone(),
+        })
+        .expect("cloud runtime");
+        assert!(
+            cloud.host().try_next().is_none(),
+            "starting cloud runtime after new_shell sends zero startup requests"
+        );
+
+        let mut page = PageDocSession::new("doc-pub", 1).expect("page session");
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Published Notes".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .expect("page root");
+        let update_v1 = page.encode_update_v1().expect("encode v1");
+
+        let host_calls = cloud.host().clone();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let (answered_tx, answered_rx) = std::sync::mpsc::channel();
+        let responder = std::thread::spawn(move || {
+            while let Some((id, kind)) = host_calls.next() {
+                if let HostCallKind::Http { headers, url, .. } = kind {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    assert!(
+                        headers
+                            .iter()
+                            .all(|(k, _)| !k.eq_ignore_ascii_case("authorization")
+                                && !k.eq_ignore_ascii_case("cookie")),
+                        "anonymous public doc fetch must carry zero credentials: {headers:?}"
+                    );
+                    let reply = if url.ends_with("/root-doc") {
+                        HostReply {
+                            status: 404,
+                            headers: Vec::new(),
+                            body: br#"{"name":"DOC_NOT_FOUND"}"#.to_vec(),
+                        }
+                    } else {
+                        HostReply {
+                            status: 200,
+                            headers: vec![("publish-mode".into(), "page".into())],
+                            body: update_v1.clone(),
+                        }
+                    };
+                    host_calls.complete(id, reply);
+                    let _ = answered_tx.send(());
+                }
+            }
+        });
+
+        let shell = rt.root.shell().expect("shell");
+        let opened = rt
+            .app
+            .update(|cx| {
+                shell.update(cx, |s, _, cx| {
+                    s.open_public_doc_url("https://app.affine.pro/workspace/ws-pub/doc-pub", cx)
+                })
+            })
+            .expect("open url");
+        assert!(opened);
+
+        // Two deterministic HTTP round-trips: doc update, then optional root-doc.
+        for _ in 0..2 {
+            let _ = rt.drain_tasks();
+            answered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("http reply");
+        }
+        let _ = rt.drain_tasks();
+
+        let phase = rt
+            .app
+            .update(|cx| shell.read_with(cx, |s, _| s.public_doc_viewer().map(|v| v.phase.clone())))
+            .expect("phase");
+        assert_eq!(
+            phase,
+            Some(PublicReaderPhase::Ready {
+                title: "Published Notes".into(),
+                mode: PublicDocViewMode::Page,
+            })
+        );
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+
+        cloud.close();
+        responder.join().expect("responder");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

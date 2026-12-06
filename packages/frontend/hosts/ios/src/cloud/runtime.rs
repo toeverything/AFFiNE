@@ -32,6 +32,11 @@ use serde_json::{Value, json};
 
 use super::{
     callback::{AuthCallback, parse_auth_callback},
+    collab::IosCloudMobileHost,
+    collab_dispatch::{
+        CloudDispatch, WorkerMsg, access_name, register_active_cloud, runtime_public_doc_reader,
+        step_name,
+    },
     events,
     host_calls::{HostCallKind, HostCalls},
     legacy::{LegacyImport, import_legacy_sessions},
@@ -104,77 +109,69 @@ pub struct CloudConfig {
 }
 
 pub struct CloudRuntime {
-    host: Arc<HostCalls>,
-    /// Each command carries the sign-in attempt ([`HostCalls::auth_attempt`]) at its send
-    /// time. An OAuth start, an email, a sign-in cancel, and `close` start a new attempt, so
-    /// a sign-in step that a later one replaced opens no sign-in page.
-    commands: Mutex<Option<mpsc::Sender<(CloudCommand, i64, u64)>>>,
+    dispatch: Arc<CloudDispatch>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl CloudRuntime {
     pub fn start(config: CloudConfig) -> std::io::Result<Self> {
         let host = Arc::new(HostCalls::default());
-        let (sender, receiver) = mpsc::channel::<(CloudCommand, i64, u64)>();
+        let (installation_id, device_name) = (
+            config.installation_id.to_ascii_lowercase(),
+            config.device_name.clone(),
+        );
+        let (sender, receiver) = mpsc::channel::<WorkerMsg>();
         let worker_host = host.clone();
         let worker = std::thread::Builder::new()
             .name("affine-cloud".into())
             .spawn(move || {
                 let mut worker = Worker::new(worker_host, config);
-                while let Ok((command, now_ms, attempt)) = receiver.recv() {
-                    worker.attempt = attempt;
-                    futures::executor::block_on(worker.run(command, now_ms));
+                while let Ok(msg) = receiver.recv() {
+                    worker.handle_msg(msg);
                 }
             })?;
-        Ok(Self {
+        let dispatch = Arc::new(CloudDispatch {
             host,
             commands: Mutex::new(Some(sender)),
+            installation_id,
+            device_name,
+        });
+        register_active_cloud(dispatch.clone());
+        Ok(Self {
+            dispatch,
             worker: Mutex::new(Some(worker)),
         })
     }
 
     pub fn host(&self) -> &Arc<HostCalls> {
-        &self.host
+        &self.dispatch.host
+    }
+
+    /// Builds a [`affine_mobile::state::MobileCloudHost`] bound directly to this runtime.
+    pub fn mobile_cloud_host(&self) -> Box<dyn affine_mobile::state::MobileCloudHost> {
+        Box::new(IosCloudMobileHost::bound(self.dispatch.clone()))
+    }
+
+    /// Builds a strictly anonymous [`affine_client::remote::PublicDocReader`] over this runtime's
+    /// HTTP transport.
+    pub fn public_doc_reader(&self) -> Box<dyn affine_client::remote::PublicDocReader + Send> {
+        runtime_public_doc_reader(self.dispatch.host.clone())
     }
 
     pub fn send(&self, command: CloudCommand, now_ms: i64) -> bool {
-        let commands = self
-            .commands
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let Some(sender) = commands.as_ref() else {
-            return false;
-        };
-        // The attempt rises under the lock, so the attempts keep the order of the queue.
-        let attempt = match &command {
-            CloudCommand::StartOAuth { .. }
-            | CloudCommand::SignIn {
-                action: SignInAction::Email(_) | SignInAction::Cancel,
-                ..
-            } => self.host.raise_auth_attempt(),
-            _ => self.host.auth_attempt(),
-        };
-        sender.send((command, now_ms, attempt)).is_ok()
+        self.dispatch.send_command(command, now_ms)
     }
 
     /// The current sign-in attempt. A host opens the page of an `authorize` or
     /// `appleAuthorize` event only while the `attempt` of the event is still this one.
     pub fn current_auth_attempt(&self) -> u64 {
-        self.host.auth_attempt()
+        self.dispatch.host.auth_attempt()
     }
 
     /// Stop the worker. Calls that wait for the host fail, and the host thread leaves
     /// [`HostCalls::next`] once it took the remaining calls.
     pub fn close(&self) {
-        let mut commands = self
-            .commands
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if commands.take().is_some() {
-            self.host.raise_auth_attempt();
-        }
-        drop(commands);
-        self.host.close();
+        self.dispatch.close();
         let worker = self
             .worker
             .lock()
@@ -195,28 +192,6 @@ impl Drop for CloudRuntime {
 /// A random session epoch below 2^53, so that JSON readers keep it exact.
 fn new_session_epoch() -> u64 {
     (uuid::Uuid::new_v4().as_u64_pair().0 % ((1 << 53) - 1)).max(1)
-}
-
-fn access_name(access: AccountAccess) -> &'static str {
-    match access {
-        AccountAccess::Active => "active",
-        AccountAccess::ReauthRequired => "reauth_required",
-        AccountAccess::VaultLocked => "vault_locked",
-        AccountAccess::Sealed => "sealed",
-        AccountAccess::SignedOut => "signed_out",
-    }
-}
-
-fn step_name(step: &SignInStep) -> &'static str {
-    match step {
-        SignInStep::Idle => "idle",
-        SignInStep::EnteringPassword { .. } => "entering_password",
-        SignInStep::EnteringCode { .. } => "entering_code",
-        SignInStep::WaitingMagicLink { .. } => "waiting_magic_link",
-        SignInStep::WaitingOAuth { .. } => "waiting_oauth",
-        SignInStep::SolvingCaptcha { .. } => "solving_captcha",
-        SignInStep::Authenticated => "authenticated",
-    }
 }
 
 struct Worker {
@@ -280,6 +255,38 @@ impl Worker {
 
     fn emit_error(&self, command: &str, err: &AuthError) {
         self.emit(json!({ "type": "error", "command": command, "message": err.to_string() }));
+    }
+
+    fn handle_msg(&mut self, msg: WorkerMsg) {
+        match msg {
+            WorkerMsg::Command(command, now_ms, attempt) => {
+                self.attempt = attempt;
+                futures::executor::block_on(self.run(command, now_ms));
+            }
+            WorkerMsg::LookupToken { scope, reply } => {
+                let token = self.auth.access_token(&scope).map(|token| {
+                    (
+                        token.to_owned(),
+                        self.auth.generation(&scope).unwrap_or_default(),
+                    )
+                });
+                let _ = reply.send(token);
+            }
+            WorkerMsg::HandleCollabUnauthorized {
+                scope,
+                observed_generation,
+                now_ms,
+                reply,
+            } => {
+                self.now_ms = now_ms;
+                self.adapter.set_now_ms(now_ms);
+                let refreshed =
+                    futures::executor::block_on(self.refresh_observed(&scope, observed_generation))
+                        .ok()
+                        .flatten();
+                let _ = reply.send(refreshed);
+            }
+        }
     }
 
     async fn run(&mut self, command: CloudCommand, now_ms: i64) {
@@ -655,8 +662,16 @@ impl Worker {
     }
 
     async fn refresh(&mut self, scope: &AccountScope) -> Result<(), AuthError> {
-        self.bind_account(scope);
         let observed = self.auth.generation(scope).unwrap_or_default();
+        self.refresh_observed(scope, observed).await.map(drop)
+    }
+
+    async fn refresh_observed(
+        &mut self,
+        scope: &AccountScope,
+        observed: u64,
+    ) -> Result<Option<String>, AuthError> {
+        self.bind_account(scope);
         let outcome = self
             .auth
             .refresh(&mut self.vault, &mut self.adapter, scope, observed)
@@ -676,9 +691,9 @@ impl Worker {
         };
         self.apply(vec![AuthEffect::ResumeSync {
             scope: scope.clone(),
-            access_token,
+            access_token: access_token.clone(),
         }]);
-        Ok(())
+        Ok(access_token)
     }
 
     fn connect_workspace(&mut self, scope: AccountScope, workspace_id: String, now_ms: i64) {
@@ -893,6 +908,7 @@ mod tests {
 
     #[test]
     fn oauth_callback_signs_in_and_rust_owns_the_refresh() {
+        let _guard = crate::cloud::active_cloud_test_guard();
         let runtime = CloudRuntime::start(CloudConfig {
             installation_id: INSTALLATION.into(),
             device_name: Some("Test iPhone".into()),
@@ -1124,6 +1140,7 @@ mod tests {
 
     #[test]
     fn two_accounts_keep_their_sockets_peer_events_reconnects_and_sign_outs_apart() {
+        let _guard = crate::cloud::active_cloud_test_guard();
         let mut keychain = FakeKeychain::default();
         let runtime = CloudRuntime::start(CloudConfig {
             installation_id: INSTALLATION.into(),
@@ -1581,6 +1598,7 @@ mod tests {
                 "idle",
             ),
         ];
+        let _guard = crate::cloud::active_cloud_test_guard();
         for (case, first, path, reply, replacements, later, expected, step) in cases {
             let runtime = CloudRuntime::start(CloudConfig {
                 installation_id: INSTALLATION.into(),
