@@ -97,6 +97,7 @@ pub(super) fn render_public_doc(
     let body = match (&viewer.phase, &viewer.editor) {
         (PublicReaderPhase::Ready { .. }, Some(editor)) => {
             let editor = editor.clone();
+            let shell = cx.entity().downgrade();
             div()
                 .id("mobile.public_doc.content")
                 .flex_1()
@@ -112,8 +113,21 @@ pub(super) fn render_public_doc(
                                     bounds.size.height.into(),
                                 );
                             });
-                            let mut element = ui::IntoElement::into_any_element(editor);
+                            let mut element = ui::IntoElement::into_any_element(editor.clone());
                             element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                            if let Some((generation, keys)) = shell.upgrade().and_then(|shell| {
+                                shell
+                                    .read(cx)
+                                    .public_view
+                                    .as_ref()?
+                                    .image_viewport(editor.read(cx), bounds.size)
+                            }) {
+                                cx.defer(move |cx| {
+                                    let _ = shell.update(cx, |shell, cx| {
+                                        shell.update_public_image_viewport(generation, keys, cx);
+                                    });
+                                });
+                            }
                             element
                         },
                         |_, mut element, window, cx| element.paint(window, cx),

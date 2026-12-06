@@ -4,7 +4,10 @@
 //! `WorkspaceSession`, SQLite, or IndexedDB handles. All fetched snapshots and
 //! blobs live strictly in memory and are dropped immediately on close.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use affine_client::remote::{
     PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocReader, PublicDocViewMode,
@@ -16,7 +19,7 @@ use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode},
     session::PageDocSession,
 };
-use ui::Context;
+use ui::{App, Context, Subscription};
 
 use crate::DesktopShellView;
 
@@ -38,11 +41,80 @@ pub struct PublicDocView {
     pub mode: PublicDocViewMode,
     pub title: String,
     pub paragraphs: Vec<PublicParagraph>,
-    pub blobs: BTreeMap<String, PublicDocBlob>,
+    pub blobs: BTreeMap<String, PublicImageBlob>,
     pub read_only: bool,
     pub page_readonly: bool,
     pub edgeless_readonly: bool,
     pub database_readonly: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicImageBlob {
+    pub bytes: PublicImageBytes,
+    pub content_type: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublicImageBytes {
+    Image(Arc<ui::Image>),
+    Other(Vec<u8>),
+}
+
+impl PublicImageBytes {
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Image(image) => &image.bytes,
+            Self::Other(bytes) => bytes,
+        }
+    }
+}
+
+impl PartialEq<Vec<u8>> for PublicImageBytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PublicImageBlob {
+    fn new(blob: PublicDocBlob) -> Self {
+        let bytes = match detect_image_format(&blob.bytes) {
+            Some(format) => {
+                PublicImageBytes::Image(Arc::new(ui::Image::from_bytes(format, blob.bytes)))
+            }
+            None => PublicImageBytes::Other(blob.bytes),
+        };
+        Self {
+            bytes,
+            content_type: blob.content_type,
+        }
+    }
+
+    pub fn image(&self) -> Option<&Arc<ui::Image>> {
+        match &self.bytes {
+            PublicImageBytes::Image(image) => Some(image),
+            PublicImageBytes::Other(_) => None,
+        }
+    }
+
+    fn remove_asset(&self, cx: &mut ui::App) {
+        if let Some(image) = self.image() {
+            Arc::clone(image).remove_asset(cx);
+        }
+    }
+}
+
+fn detect_image_format(bytes: &[u8]) -> Option<ui::ImageFormat> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some(ui::ImageFormat::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(ui::ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(ui::ImageFormat::Gif)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ui::ImageFormat::Webp)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,13 +168,14 @@ impl PublicReaderState {
     }
 }
 
-/// Isolated runtime owning ONLY the anonymous `PublicDocReader` port and queued address.
+/// Runtime for the anonymous reader and its in-memory assets.
 #[derive(Default)]
 pub(crate) struct PublicReaderRuntime {
     reader: Option<Box<dyn PublicDocReader>>,
     in_flight: bool,
     pending: Option<PublicDocAddress>,
     pending_visible_blobs: bool,
+    image_release: Option<Subscription>,
 }
 
 impl PublicReaderRuntime {
@@ -212,13 +285,39 @@ fn extract_block_text(block: &BlockNode) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+async fn fetch_public_image(
+    reader: &mut dyn PublicDocReader,
+    address: &PublicDocAddress,
+    key: &str,
+) -> Result<Option<PublicImageBlob>, RemoteError> {
+    match reader.fetch_public_blob(address, key).await {
+        Ok(blob) => Ok(Some(PublicImageBlob::new(blob))),
+        // A missing blob and an unpublished document can both return 404.
+        Err(RemoteError::PermissionRevoked) => reader.head_public_doc(address).await.map(|_| None),
+        Err(error) => Err(error),
+    }
+}
+
+fn unpublished_public_doc() -> PublicReaderView {
+    PublicReaderView::Unavailable {
+        not_public: true,
+        message: "This page is not published or is no longer available.".to_owned(),
+    }
+}
+
 impl DesktopShellView {
     /// Open an anonymous published document in the isolated read-only viewer.
     /// If another fetch is in flight, queues the latest address to run once the reader returns.
     pub fn open_public_doc(&mut self, address: PublicDocAddress, cx: &mut Context<Self>) {
+        self.public_reader_runtime
+            .image_release
+            .get_or_insert_with(|| {
+                cx.on_release(|shell, cx| shell.release_public_image_assets(cx))
+            });
         self.public_reader.generation = self.public_reader.generation.wrapping_add(1);
         let generation = self.public_reader.generation;
         self.public_reader.address = Some(address.clone());
+        self.release_public_image_assets(cx);
         self.public_reader.view = PublicReaderView::Loading;
         self.public_reader.section_page = 0;
         self.public_reader.attempted_blobs.clear();
@@ -265,12 +364,24 @@ impl DesktopShellView {
                                 }
                             }
                         }
+                        let mut unpublished = false;
                         for key in image_keys {
-                            if let Ok(blob) = reader.fetch_public_blob(&address, &key).await {
-                                doc.blobs.insert(key, blob);
+                            match fetch_public_image(reader.as_mut(), &address, &key).await {
+                                Ok(Some(blob)) => {
+                                    doc.blobs.insert(key, blob);
+                                }
+                                Err(RemoteError::PermissionRevoked | RemoteError::ReadOnly) => {
+                                    unpublished = true;
+                                    break;
+                                }
+                                _ => {}
                             }
                         }
-                        PublicReaderView::Ready(doc)
+                        if unpublished {
+                            unpublished_public_doc()
+                        } else {
+                            PublicReaderView::Ready(doc)
+                        }
                     }
                     Err(message) => PublicReaderView::Unavailable {
                         not_public: false,
@@ -278,10 +389,7 @@ impl DesktopShellView {
                     },
                 },
                 Err(RemoteError::PermissionRevoked | RemoteError::InvalidOrExpiredInvite) => {
-                    PublicReaderView::Unavailable {
-                        not_public: true,
-                        message: "This page is not published or is no longer available.".to_owned(),
-                    }
+                    unpublished_public_doc()
                 }
                 Err(error) => {
                     let text = error.to_string();
@@ -337,7 +445,7 @@ impl DesktopShellView {
         self.public_reader_runtime.in_flight = true;
 
         cx.spawn(async move |shell, cx| {
-            let result = reader.fetch_public_blob(&address, &key).await;
+            let result = fetch_public_image(reader.as_mut(), &address, &key).await;
             let _ = shell.update(cx, |this, cx| {
                 this.public_reader_runtime.reader = Some(reader);
                 this.public_reader_runtime.in_flight = false;
@@ -347,11 +455,20 @@ impl DesktopShellView {
                     this.start_public_doc_fetch(next_address, next_gen, cx);
                     return;
                 }
-                if this.public_reader.generation == generation
-                    && let Ok(blob) = result
-                    && let PublicReaderView::Ready(doc) = &mut this.public_reader.view
-                {
-                    doc.blobs.insert(key, blob);
+                if this.public_reader.generation == generation {
+                    match result {
+                        Ok(Some(blob))
+                            if let PublicReaderView::Ready(doc) = &mut this.public_reader.view =>
+                        {
+                            if let Some(old) = doc.blobs.insert(key, blob) {
+                                old.remove_asset(cx);
+                            }
+                        }
+                        Err(RemoteError::PermissionRevoked | RemoteError::ReadOnly) => {
+                            this.set_public_doc_unpublished(cx);
+                        }
+                        _ => {}
+                    }
                 }
                 if std::mem::take(&mut this.public_reader_runtime.pending_visible_blobs) {
                     this.fetch_missing_visible_public_blobs(cx);
@@ -403,9 +520,15 @@ impl DesktopShellView {
 
         cx.spawn(async move |shell, cx| {
             let mut loaded = Vec::with_capacity(missing_keys.len());
+            let mut unpublished = false;
             for key in missing_keys {
-                if let Ok(blob) = reader.fetch_public_blob(&address, &key).await {
-                    loaded.push((key, blob));
+                match fetch_public_image(reader.as_mut(), &address, &key).await {
+                    Ok(Some(blob)) => loaded.push((key, blob)),
+                    Err(RemoteError::PermissionRevoked | RemoteError::ReadOnly) => {
+                        unpublished = true;
+                        break;
+                    }
+                    _ => {}
                 }
             }
             let _ = shell.update(cx, |this, cx| {
@@ -417,11 +540,15 @@ impl DesktopShellView {
                     this.start_public_doc_fetch(next_address, next_gen, cx);
                     return;
                 }
-                if this.public_reader.generation == generation
+                if this.public_reader.generation == generation && unpublished {
+                    this.set_public_doc_unpublished(cx);
+                } else if this.public_reader.generation == generation
                     && let PublicReaderView::Ready(doc) = &mut this.public_reader.view
                 {
                     for (key, blob) in loaded {
-                        doc.blobs.insert(key, blob);
+                        if let Some(old) = doc.blobs.insert(key, blob) {
+                            old.remove_asset(cx);
+                        }
                     }
                     if doc.blobs.len() > PUBLIC_SECTION_PAGE_SIZE {
                         let start = this
@@ -443,7 +570,9 @@ impl DesktopShellView {
                             .cloned()
                             .collect();
                         for key in evicted {
-                            doc.blobs.remove(&key);
+                            if let Some(blob) = doc.blobs.remove(&key) {
+                                blob.remove_asset(cx);
+                            }
                             this.public_reader.attempted_blobs.remove(&key);
                         }
                     }
@@ -473,6 +602,20 @@ impl DesktopShellView {
         }
     }
 
+    fn set_public_doc_unpublished(&mut self, cx: &mut Context<Self>) {
+        self.release_public_image_assets(cx);
+        self.public_reader.view = unpublished_public_doc();
+        self.public_reader.attempted_blobs.clear();
+    }
+
+    fn release_public_image_assets(&self, cx: &mut App) {
+        if let PublicReaderView::Ready(doc) = &self.public_reader.view {
+            for blob in doc.blobs.values() {
+                blob.remove_asset(cx);
+            }
+        }
+    }
+
     /// Close the anonymous reader and drop all decoded snapshots and blob bytes from memory.
     pub fn close_public_doc(&mut self, cx: &mut Context<Self>) {
         self.public_reader.generation = self.public_reader.generation.wrapping_add(1);
@@ -481,6 +624,7 @@ impl DesktopShellView {
         self.public_reader.address = None;
         self.public_reader.section_page = 0;
         self.public_reader.attempted_blobs.clear();
+        self.release_public_image_assets(cx);
         self.public_reader.view = PublicReaderView::Closed;
         cx.notify();
     }

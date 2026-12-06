@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use affine_client::remote::{PublicDocBlob, PublicDocViewMode};
+use affine_client::remote::PublicDocViewMode;
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, StyledImage, div, px,
@@ -11,7 +11,9 @@ use ui::{
 use crate::{
     DesktopFlexExt, DesktopPalette, DesktopShellView,
     cloud::{
-        public_reader::{PUBLIC_SECTION_PAGE_SIZE, PublicParagraph, PublicReaderView},
+        public_reader::{
+            PUBLIC_SECTION_PAGE_SIZE, PublicImageBlob, PublicParagraph, PublicReaderView,
+        },
         view::action_button,
     },
 };
@@ -286,24 +288,10 @@ pub(crate) fn render_public_doc_reader(
     )
 }
 
-fn detect_image_format(bytes: &[u8]) -> Option<ui::ImageFormat> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some(ui::ImageFormat::Png)
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some(ui::ImageFormat::Jpeg)
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some(ui::ImageFormat::Gif)
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some(ui::ImageFormat::Webp)
-    } else {
-        None
-    }
-}
-
 fn render_public_paragraph(
     global_idx: usize,
     para: &PublicParagraph,
-    blobs: &BTreeMap<String, PublicDocBlob>,
+    blobs: &BTreeMap<String, PublicImageBlob>,
     palette: DesktopPalette,
 ) -> AnyElement {
     let Some(source_id) = para.image_source_id.as_deref() else {
@@ -347,10 +335,9 @@ fn render_public_paragraph(
         .gap(px(8.0));
 
     if let Some(blob) = blobs.get(source_id) {
-        if let Some(format) = detect_image_format(&blob.bytes) {
-            let image = Arc::new(ui::Image::from_bytes(format, blob.bytes.clone()));
+        if let Some(image) = blob.image() {
             card = card.child(
-                ui::img(image)
+                ui::img(Arc::clone(image))
                     .w_full()
                     .h(px(320.0))
                     .object_fit(ObjectFit::Contain)
@@ -360,7 +347,7 @@ fn render_public_paragraph(
             let summary = format!(
                 "Image ({}, {} bytes)",
                 blob.content_type.as_deref().unwrap_or("image"),
-                blob.bytes.len()
+                blob.bytes.as_slice().len()
             );
             card = card.child(
                 div()

@@ -402,6 +402,47 @@ impl PlaygroundView {
         self.layout.as_ref().map(|(_, layout)| layout.clone())
     }
 
+    /// Layout used to paint a note on the last Edgeless frame.
+    pub fn edgeless_note_layout(
+        &self,
+        block_id: &str,
+    ) -> Option<std::rc::Rc<crate::block_flow::FlowLayout>> {
+        self.edgeless.cached_note_layout(block_id)
+    }
+
+    /// Set image states from the host. A pending image keeps its placeholder.
+    pub fn set_embedded_image_blobs(
+        &mut self,
+        updates: impl IntoIterator<Item = (String, std::task::Poll<Option<Vec<u8>>>)>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::block_flow::{ImageSlot, decode_image};
+        use std::task::Poll;
+
+        let mut updates = updates.into_iter().peekable();
+        if updates.peek().is_none() {
+            return;
+        }
+        self.capture_reading_anchor();
+        for (source_id, update) in updates {
+            let slot = match update {
+                Poll::Pending => ImageSlot::Loading,
+                Poll::Ready(None) => ImageSlot::Unavailable,
+                Poll::Ready(Some(bytes)) => {
+                    let slot =
+                        decode_image(&bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
+                    self.state
+                        .blobs
+                        .extend_synced([(source_id.clone(), std::sync::Arc::new(bytes))]);
+                    slot
+                }
+            };
+            self.images.insert(source_id, slot);
+        }
+        self.env_rev += 1;
+        cx.notify();
+    }
+
     pub fn scroll_offset(&self) -> f32 {
         self.scroll_y
     }

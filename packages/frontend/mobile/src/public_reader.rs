@@ -4,48 +4,80 @@
 //! Closing the reader drops the bytes and the read-only editor.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    future::poll_fn,
     sync::{Arc, Mutex},
+    task::{Poll, Waker},
 };
 
 use affine_client::remote::{
-    PublicDocAddress, PublicDocBundle, PublicDocReader, PublicDocViewMode, RemoteError,
+    PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocReader, PublicDocViewMode,
+    RemoteError,
 };
 use affine_store::workspace_db::WorkspaceRootDoc;
 use blocksuite_playground_doc::{
-    read::BlockContent, schema::ParagraphType, session::WorkspaceSession as DocWorkspace,
+    DocResult,
+    read::{BlockContent, BlockNode},
+    schema::ParagraphType,
 };
 use playground::{
     FormFactor, PlaygroundMode, PlaygroundOptions, PlaygroundTheme, PlaygroundView,
+    block_flow::PageViewport,
+    edgeless::{
+        NOTE_CARD_PADDING, WorldRect, note_collapse, note_scale, parse_xywh, prop_f32,
+        rotated_bounds, spatial_blocks,
+    },
     room_client::DocState,
 };
-use ui::{AppContext as _, Context, Entity};
+use ui::{AppContext as _, Context, Entity, Pixels, Size, Task};
 use ui_tokens::ThemeMode;
 
 use crate::MobileShellView;
 
-pub(crate) type SharedPublicReader = Arc<Mutex<Option<Box<dyn PublicDocReader + Send>>>>;
+pub(crate) type SharedPublicReader = Arc<Mutex<ReaderSlot>>;
 
-/// Takes the reader out of its slot for one load and puts it back when dropped.
 struct ReaderCheckout {
     slot: SharedPublicReader,
     reader: Option<Box<dyn PublicDocReader + Send>>,
 }
 
+pub(crate) struct ReaderSlot {
+    reader: Option<Box<dyn PublicDocReader + Send>>,
+    waiter: Option<Waker>,
+}
+
 impl ReaderCheckout {
-    fn take(slot: &SharedPublicReader) -> Option<Self> {
-        let reader = slot.lock().unwrap_or_else(|e| e.into_inner()).take()?;
-        Some(Self {
-            slot: Arc::clone(slot),
-            reader: Some(reader),
+    async fn take(slot: SharedPublicReader) -> Self {
+        let reader = poll_fn(|cx| {
+            let mut state = slot.lock().unwrap_or_else(|e| e.into_inner());
+            match state.reader.take() {
+                Some(reader) => {
+                    state.waiter = None;
+                    Poll::Ready(reader)
+                }
+                None => {
+                    state.waiter = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
         })
+        .await;
+        Self {
+            slot,
+            reader: Some(reader),
+        }
     }
 }
 
 impl Drop for ReaderCheckout {
     fn drop(&mut self) {
-        if let Some(reader) = self.reader.take() {
-            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(reader);
+        let waiter = {
+            let mut state = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            state.reader = self.reader.take();
+            state.waiter.take()
+        };
+        if let Some(waiter) = waiter {
+            waiter.wake();
         }
     }
 }
@@ -74,8 +106,11 @@ pub struct PublicDocViewer {
     /// [`OUTLINE_PAGE`] lines.
     pub(crate) outline_page: usize,
     generation: u64,
-    /// The reader serves an earlier load. This address loads when it returns.
-    waiting: bool,
+    load: Option<Task<()>>,
+    image_request: Option<(String, Task<()>)>,
+    visible_images: Vec<String>,
+    image_keys: BTreeMap<String, String>,
+    attempted_images: BTreeSet<String>,
 }
 
 /// One heading or paragraph of the published page.
@@ -88,20 +123,154 @@ pub(crate) struct OutlineLine {
 /// Lines of the outline that one frame publishes to the accessibility tree. Longer documents
 /// page through `Next section` and `Previous section`.
 pub(crate) const OUTLINE_PAGE: usize = 200;
+const MAX_VISIBLE_IMAGE_KEYS: usize = 32;
 
 impl PublicDocViewer {
     /// The read-only editor of a loaded document.
     pub fn editor(&self) -> Option<&Entity<PlaygroundView>> {
         self.editor.as_ref()
     }
+
+    pub(crate) fn image_viewport(
+        &self,
+        editor: &PlaygroundView,
+        size: Size<Pixels>,
+    ) -> Option<(u64, Vec<String>)> {
+        if self.image_keys.is_empty() {
+            return None;
+        }
+        let mut keys = Vec::new();
+        let mut include = |block_id: &str| {
+            if let Some(key) = self.image_keys.get(block_id)
+                && !self.attempted_images.contains(key)
+                && !keys.contains(key)
+            {
+                keys.push(key.clone());
+            }
+            keys.len() < MAX_VISIBLE_IMAGE_KEYS
+        };
+        match editor.mode() {
+            PlaygroundMode::Page => {
+                let layout = editor.flow_layout()?;
+                let viewport = PageViewport {
+                    column_x: 0.0,
+                    scroll_y: editor.scroll_offset(),
+                    height: size.height.into(),
+                };
+                let start = layout
+                    .blocks
+                    .partition_point(|block| block.rect().bottom() <= viewport.scroll_y);
+                for block in &layout.blocks[start..] {
+                    if !viewport.intersects(&block.rect()) || !include(&block.block_id) {
+                        break;
+                    }
+                }
+            }
+            PlaygroundMode::Edgeless => {
+                let root = editor.page_snapshot()?.root.as_ref()?;
+                let viewport = editor.edgeless_camera().visible_world_bounds(size);
+                for block in spatial_blocks(root) {
+                    if !visit_visible_canvas_images(editor, block, viewport, &mut include) {
+                        break;
+                    }
+                }
+            }
+        }
+        (keys != self.visible_images).then_some((self.generation, keys))
+    }
 }
 
-/// What one load brings back: the published document and the images it shows.
+fn visit_visible_canvas_images(
+    editor: &PlaygroundView,
+    block: &BlockNode,
+    viewport: WorldRect,
+    include: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    match &block.content {
+        BlockContent::Image { .. } => {
+            if let Some(rect) = block
+                .props
+                .get("prop:xywh")
+                .and_then(|xywh| parse_xywh(xywh.as_str()?))
+                && rotated_image_intersects_viewport(
+                    rect,
+                    prop_f32(block, "prop:rotate", 0.0),
+                    viewport,
+                )
+            {
+                return include(&block.id);
+            }
+        }
+        BlockContent::Note { xywh, .. } => {
+            if let Some(layout) = editor.edgeless_note_layout(&block.id) {
+                let mut card = parse_xywh(xywh).unwrap_or(WorldRect::new(0.0, 0.0, 800.0, 95.0));
+                let scale = note_scale(block);
+                let padding = NOTE_CARD_PADDING * scale;
+                if !note_collapse(block) {
+                    card.h = card.h.max(layout.height * scale + 2.0 * padding);
+                }
+                let x = (card.x + padding).max(viewport.x);
+                let y = (card.y + padding).max(viewport.y);
+                let clip = WorldRect::new(
+                    x,
+                    y,
+                    (card.right() - padding).min(viewport.right()) - x,
+                    (card.bottom() - padding).min(viewport.bottom()) - y,
+                );
+                if !clip.is_empty() {
+                    let scroll = (clip.y - card.y - padding) / scale;
+                    let start = layout
+                        .blocks
+                        .partition_point(|block| block.rect().bottom() <= scroll);
+                    for block in &layout.blocks[start..] {
+                        let rect = block.rect();
+                        let world = WorldRect::new(
+                            card.x + padding + rect.x * scale,
+                            card.y + padding + rect.y * scale,
+                            rect.w * scale,
+                            rect.h * scale,
+                        );
+                        if world.y >= clip.bottom() {
+                            break;
+                        }
+                        if world.intersects(clip) && !include(&block.block_id) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+fn rotated_image_intersects_viewport(image: WorldRect, degrees: f32, viewport: WorldRect) -> bool {
+    if image.is_empty()
+        || viewport.is_empty()
+        || !rotated_bounds(image, degrees).intersects(viewport)
+    {
+        return false;
+    }
+
+    // The outer bounds check the viewport axes. Check the two image axes too.
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (image_x, image_y) = image.center();
+    let (view_x, view_y) = viewport.center();
+    let (dx, dy) = (view_x - image_x, view_y - image_y);
+    let (half_w, half_h) = (viewport.w * 0.5, viewport.h * 0.5);
+    let extent_x = half_w * cos.abs() + half_h * sin.abs();
+    let extent_y = half_w * sin.abs() + half_h * cos.abs();
+    (dx * cos + dy * sin).abs() < image.w * 0.5 + extent_x
+        && (dy * cos - dx * sin).abs() < image.h * 0.5 + extent_y
+}
+
+/// The published document and its image keys.
 struct LoadedDoc {
     bundle: PublicDocBundle,
     page_title: String,
     outline: Vec<OutlineLine>,
-    blobs: Vec<(String, Vec<u8>)>,
+    image_keys: BTreeMap<String, String>,
 }
 
 /// The title of the page in the published root document, or the title block of the page.
@@ -120,24 +289,20 @@ fn public_title(bundle: &PublicDocBundle, page_title: &str) -> String {
 }
 
 /// Load the published bytes into an in-memory document of the reader.
-fn load_public_doc(doc_state: &mut DocState, loaded: &LoadedDoc, title: &str) {
-    let address = &loaded.bundle.address;
-    let Ok(mut workspace) = DocWorkspace::new(&address.workspace_id, 1) else {
-        return;
-    };
-    let _ = workspace.create_page(&address.doc_id, title, 1);
-    if let Ok(page) = workspace.ensure_page(&address.doc_id) {
-        let _ = page.apply_remote_update_v1(&loaded.bundle.doc_update_v1);
-    }
-    for (key, bytes) in &loaded.blobs {
-        doc_state.blobs.insert(key.clone(), Arc::new(bytes.clone()));
-    }
-    doc_state.workspace = workspace;
+fn load_public_doc(bundle: &PublicDocBundle, title: &str) -> DocResult<DocState> {
+    let address = &bundle.address;
+    let mut state = DocState::new(&address.workspace_id, 1)?;
+    state.workspace.create_page(&address.doc_id, title, 1)?;
+    state
+        .workspace
+        .ensure_page(&address.doc_id)?
+        .apply_remote_update_v1(&bundle.doc_update_v1)?;
+    Ok(state)
 }
 
 /// What the published page holds: its image keys, its title block, and its outline.
 struct PageContents {
-    images: BTreeSet<String>,
+    images: BTreeMap<String, String>,
     title: String,
     outline: Vec<OutlineLine>,
 }
@@ -157,7 +322,7 @@ fn page_contents(bundle: &PublicDocBundle) -> Result<PageContents, RemoteError> 
             "the published document has no page".into(),
         ));
     };
-    let mut images = BTreeSet::new();
+    let mut images = BTreeMap::new();
     let mut outline = Vec::new();
     for block in std::iter::once(root)
         .chain(&snapshot.detached)
@@ -166,7 +331,7 @@ fn page_contents(bundle: &PublicDocBundle) -> Result<PageContents, RemoteError> 
         let line = match &block.content {
             BlockContent::Image { source_id, .. } => {
                 if !source_id.is_empty() {
-                    images.insert(source_id.clone());
+                    images.insert(block.id.clone(), source_id.clone());
                 }
                 None
             }
@@ -196,7 +361,10 @@ fn page_contents(bundle: &PublicDocBundle) -> Result<PageContents, RemoteError> 
 impl MobileShellView {
     /// Give the shell the anonymous reader of published documents.
     pub fn set_public_reader(&mut self, reader: Box<dyn PublicDocReader + Send>) {
-        self.public_reader = Some(Arc::new(Mutex::new(Some(reader))));
+        self.public_reader = Some(Arc::new(Mutex::new(ReaderSlot {
+            reader: Some(reader),
+            waiter: None,
+        })));
     }
 
     pub fn public_doc_viewer(&self) -> Option<&PublicDocViewer> {
@@ -218,6 +386,7 @@ impl MobileShellView {
     pub fn open_public_doc(&mut self, address: PublicDocAddress, cx: &mut Context<Self>) {
         self.public_generation = self.public_generation.wrapping_add(1);
         let generation = self.public_generation;
+        let previous_load = self.public_view.take().and_then(|viewer| viewer.load);
         self.public_view = Some(PublicDocViewer {
             address: address.clone(),
             phase: PublicReaderPhase::Loading,
@@ -225,20 +394,31 @@ impl MobileShellView {
             outline: Vec::new(),
             outline_page: 0,
             generation,
-            waiting: false,
+            load: None,
+            image_request: None,
+            visible_images: Vec::new(),
+            image_keys: BTreeMap::new(),
+            attempted_images: BTreeSet::new(),
         });
         let Some(slot) = &self.public_reader else {
             self.finish_public_load(generation, Err(RemoteError::TransientNetwork), cx);
             return;
         };
-        let Some(mut checkout) = ReaderCheckout::take(slot) else {
-            // An earlier load still holds the reader. This address loads when it returns.
-            if let Some(viewer) = &mut self.public_view {
-                viewer.waiting = true;
+        let slot = Arc::clone(slot);
+        let load = cx.spawn(async move |view, cx| {
+            if let Some(previous) = previous_load {
+                previous.await;
+                let current = view.update(cx, |shell, _| {
+                    shell
+                        .public_view
+                        .as_ref()
+                        .is_some_and(|v| v.generation == generation)
+                });
+                if !matches!(current, Ok(true)) {
+                    return;
+                }
             }
-            return;
-        };
-        cx.spawn(async move |view, cx| {
+            let mut checkout = ReaderCheckout::take(slot).await;
             let result = match checkout.reader.as_deref_mut() {
                 Some(reader) => load_published(reader, &address).await,
                 None => Err(RemoteError::TransientNetwork),
@@ -246,18 +426,12 @@ impl MobileShellView {
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
                 shell.finish_public_load(generation, result, cx);
-                if let Some(next) = shell
-                    .public_view
-                    .as_ref()
-                    .filter(|v| v.waiting)
-                    .map(|v| v.address.clone())
-                {
-                    shell.open_public_doc(next, cx);
-                }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        if let Some(viewer) = &mut self.public_view {
+            viewer.load = Some(load);
+        }
         cx.notify();
     }
 
@@ -288,6 +462,10 @@ impl MobileShellView {
             }
         };
         let title = public_title(&loaded.bundle, &loaded.page_title);
+        let Ok(doc_state) = load_public_doc(&loaded.bundle, &title) else {
+            viewer.phase = PublicReaderPhase::Unavailable { not_public: false };
+            return;
+        };
         let mode = loaded.bundle.mode;
         let mut options = PlaygroundOptions::for_form_factor(FormFactor::Phone);
         options.theme = match theme {
@@ -302,16 +480,109 @@ impl MobileShellView {
         options.page_readonly = true;
         options.edgeless_readonly = true;
         options.database_readonly = true;
-        let doc_id = loaded.bundle.address.doc_id.clone();
         let editor = cx.new(|cx| {
             let mut pv = PlaygroundView::with_options(options, cx);
-            pv.edit_document(cx, |doc_state| load_public_doc(doc_state, &loaded, &title));
-            pv.set_active_page_id(&doc_id, cx);
+            pv.set_document(doc_state, cx);
+            pv.set_embedded_image_blobs(
+                loaded
+                    .image_keys
+                    .values()
+                    .cloned()
+                    .map(|key| (key, Poll::Pending)),
+                cx,
+            );
             pv
         });
         viewer.editor = Some(editor);
         viewer.outline = loaded.outline;
+        viewer.image_keys = loaded.image_keys;
         viewer.phase = PublicReaderPhase::Ready { title, mode };
+    }
+
+    pub(crate) fn update_public_image_viewport(
+        &mut self,
+        generation: u64,
+        keys: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(viewer) = self
+            .public_view
+            .as_mut()
+            .filter(|v| v.generation == generation)
+        else {
+            return;
+        };
+        if viewer
+            .image_request
+            .as_ref()
+            .is_some_and(|(key, _)| !keys.contains(key))
+        {
+            viewer.image_request = None;
+        }
+        viewer.visible_images = keys;
+        self.fetch_visible_public_image(cx);
+    }
+
+    fn fetch_visible_public_image(&mut self, cx: &mut Context<Self>) {
+        let (Some(viewer), Some(slot)) = (&mut self.public_view, &self.public_reader) else {
+            return;
+        };
+        if viewer.image_request.is_some() {
+            return;
+        }
+        let Some(key) = viewer
+            .visible_images
+            .iter()
+            .find(|key| !viewer.attempted_images.contains(*key))
+            .cloned()
+        else {
+            return;
+        };
+        let address = viewer.address.clone();
+        let generation = viewer.generation;
+        let slot = Arc::clone(slot);
+        let request_key = key.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let mut checkout = ReaderCheckout::take(slot).await;
+            let result = match checkout.reader.as_deref_mut() {
+                Some(reader) => fetch_image(reader, &address, &request_key).await,
+                None => Err(RemoteError::TransientNetwork),
+            };
+            drop(checkout);
+            let _ = view.update(cx, |shell, cx| {
+                let Some(viewer) = shell
+                    .public_view
+                    .as_mut()
+                    .filter(|v| v.generation == generation && v.address == address)
+                else {
+                    return;
+                };
+                viewer.image_request = None;
+                viewer.attempted_images.insert(request_key.clone());
+                match result {
+                    Err(RemoteError::PermissionRevoked | RemoteError::ReadOnly) => {
+                        viewer.editor = None;
+                        viewer.image_keys.clear();
+                        viewer.visible_images.clear();
+                        viewer.outline.clear();
+                        viewer.phase = PublicReaderPhase::Unavailable { not_public: true };
+                    }
+                    result => {
+                        if let Some(editor) = &viewer.editor {
+                            let bytes = result.ok().flatten().map(|blob| blob.bytes);
+                            editor.update(cx, |editor, cx| {
+                                editor.set_embedded_image_blobs(
+                                    [(request_key, Poll::Ready(bytes))],
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        viewer.image_request = Some((key, task));
     }
 
     /// Move the accessibility window of the outline by one page. Return `false` at an end.
@@ -339,24 +610,34 @@ impl MobileShellView {
     }
 }
 
-/// Read the published document and the images that it shows. A missing image keeps its
-/// placeholder.
 async fn load_published(
     reader: &mut (dyn PublicDocReader + Send),
     address: &PublicDocAddress,
 ) -> Result<LoadedDoc, RemoteError> {
     let bundle = reader.fetch_public_doc(address).await?;
-    let contents = page_contents(&bundle)?;
-    let mut blobs = Vec::new();
-    for key in contents.images {
-        if let Ok(blob) = reader.fetch_public_blob(address, &key).await {
-            blobs.push((key, blob.bytes));
-        }
+    if &bundle.address != address {
+        return Err(RemoteError::Protocol(
+            "The public document address does not match.".into(),
+        ));
     }
+    let contents = page_contents(&bundle)?;
     Ok(LoadedDoc {
         bundle,
         page_title: contents.title,
         outline: contents.outline,
-        blobs,
+        image_keys: contents.images,
     })
+}
+
+async fn fetch_image(
+    reader: &mut (dyn PublicDocReader + Send),
+    address: &PublicDocAddress,
+    key: &str,
+) -> Result<Option<PublicDocBlob>, RemoteError> {
+    match reader.fetch_public_blob(address, key).await {
+        Ok(blob) => Ok(Some(blob)),
+        // A missing blob and an unpublished document can both return 404.
+        Err(RemoteError::PermissionRevoked) => reader.head_public_doc(address).await.map(|_| None),
+        Err(error) => Err(error),
+    }
 }
