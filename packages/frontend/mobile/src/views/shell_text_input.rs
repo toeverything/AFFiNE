@@ -6,8 +6,6 @@ use ui::{
     Bounds, Context, EntityInputHandler, Hsla, Pixels, Point, UTF16Selection, Window, px, size,
 };
 
-use crate::state::MobileSheet;
-
 use super::{MobileShellView, field_text};
 
 impl EntityInputHandler for MobileShellView {
@@ -61,11 +59,7 @@ impl EntityInputHandler for MobileShellView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        if self.state.active_sheet == MobileSheet::WorkspaceDrawer {
-            self.state.drawer_filter_preedit.clone()
-        } else {
-            self.state.search_preedit.clone()
-        }
+        self.state.active_marked_text_range()
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

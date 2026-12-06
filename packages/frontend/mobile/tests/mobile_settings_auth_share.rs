@@ -10,14 +10,15 @@ use std::{
     future::ready,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    task::{Poll, Waker},
     time::Duration,
 };
 
 use affine_client::{
-    DirectKind, HostKind, Origin, SignInStep, WorkspaceSession,
+    DEFAULT_CLOUD_SERVER_ID, DirectKind, HostKind, Origin, SignInStep, WorkspaceSession,
     remote::{
         CaptchaProof, LoginExchange, LoginMethod, LoginPreflight, OAuthStart, RefreshAttempt,
         RemoteError, RemoteFuture, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
@@ -31,8 +32,8 @@ use affine_mobile::{
 use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::json;
 use ui::{
-    Application, Bounds, HeadlessPlatform, WindowBounds, WindowHandle, WindowOptions, point,
-    prelude::*, px, size,
+    Application, Bounds, EntityInputHandler, HeadlessPlatform, WindowBounds, WindowHandle,
+    WindowOptions, point, prelude::*, px, size,
 };
 use ui_tokens::ThemeMode;
 
@@ -142,10 +143,47 @@ impl TestApp {
     }
 }
 
+struct PendingReply<T> {
+    reply: Option<Result<T, RemoteError>>,
+    waker: Option<Waker>,
+}
+
+impl<T: 'static> PendingReply<T> {
+    fn new() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            reply: None,
+            waker: None,
+        }))
+    }
+
+    fn wait(pending: Arc<Mutex<Self>>) -> RemoteFuture<'static, T> {
+        Box::pin(std::future::poll_fn(move |cx| {
+            let mut pending = pending.lock().unwrap();
+            if let Some(reply) = pending.reply.take() {
+                Poll::Ready(reply)
+            } else {
+                pending.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }))
+    }
+
+    fn resolve(pending: &Mutex<Self>, reply: Result<T, RemoteError>) {
+        let waker = {
+            let mut pending = pending.lock().unwrap();
+            pending.reply = Some(reply);
+            pending.waker.take().expect("request must be pending")
+        };
+        waker.wake();
+    }
+}
+
 struct CountingSessionPort {
     preflight_calls: Arc<AtomicUsize>,
     code_calls: Arc<AtomicUsize>,
     methods: Vec<LoginMethod>,
+    pending_preflight: Option<Arc<Mutex<PendingReply<LoginPreflight>>>>,
+    pending_oauth: Option<Arc<Mutex<PendingReply<OAuthStart>>>>,
 }
 
 impl SessionPort for CountingSessionPort {
@@ -156,6 +194,9 @@ impl SessionPort for CountingSessionPort {
         _captcha: Option<CaptchaProof>,
     ) -> RemoteFuture<'a, LoginPreflight> {
         self.preflight_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(pending) = self.pending_preflight.take() {
+            return PendingReply::wait(pending);
+        }
         Box::pin(ready(Ok(LoginPreflight {
             attempt_id: "att-1".to_string(),
             methods: self.methods.clone(),
@@ -188,6 +229,9 @@ impl SessionPort for CountingSessionPort {
         provider: &'a str,
         _redirect_uri: &'a str,
     ) -> RemoteFuture<'a, OAuthStart> {
+        if let Some(pending) = self.pending_oauth.take() {
+            return PendingReply::wait(pending);
+        }
         Box::pin(ready(Ok(OAuthStart {
             authorization_url: format!("{}/oauth/{provider}", origin.as_str()),
             state: "st-1".to_string(),
@@ -240,11 +284,18 @@ impl SessionPort for CountingSessionPort {
 
 struct CountingCloudHost {
     port: CountingSessionPort,
+    oauth_authorizations: Option<Arc<AtomicUsize>>,
 }
 
 impl MobileCloudHost for CountingCloudHost {
     fn session_port(&mut self) -> Option<&mut dyn SessionPort> {
         Some(&mut self.port)
+    }
+
+    fn on_oauth_authorize(&mut self, _provider: &str, _url: &str) {
+        if let Some(count) = &self.oauth_authorizations {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -312,7 +363,10 @@ fn sign_in_email_validation_blocks_invalid_and_dynamic_oauth_providers() {
                 preflight_calls: Arc::clone(&preflight_calls),
                 code_calls: Arc::clone(&code_calls),
                 methods: vec![LoginMethod::Password],
+                pending_preflight: None,
+                pending_oauth: None,
             },
+            oauth_authorizations: None,
         }));
     });
 
@@ -872,5 +926,308 @@ fn render_optional_visual_evidence_when_requested() {
             .mark_local_share_copied("ws-mobile-rust", "doc-arch");
         share_local.settle_animations(500.0);
         save_shot(&format!("share-local-{suffix}.png"), share_local);
+    }
+}
+
+#[test]
+fn sign_in_preflight_receipts_follow_the_sheet_that_submitted_them() {
+    let verification_code = || {
+        Ok(LoginPreflight {
+            attempt_id: "preflight-1".into(),
+            methods: vec![LoginMethod::VerificationCode],
+        })
+    };
+    for (scenario, reply, reopen, resubmit) in [
+        ("old success", verification_code(), true, false),
+        ("old error", Err(RemoteError::TransientNetwork), true, false),
+        ("close only", verification_code(), false, false),
+        ("new submission", verification_code(), true, true),
+    ] {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        state.open_settings();
+        let app = TestApp::launch_with_state(390, 844, state);
+        let pending = PendingReply::new();
+        let preflight_calls = Arc::new(AtomicUsize::new(0));
+        let code_calls = Arc::new(AtomicUsize::new(0));
+        app.update(|v, _| {
+            v.set_cloud_host(Box::new(CountingCloudHost {
+                port: CountingSessionPort {
+                    preflight_calls: Arc::clone(&preflight_calls),
+                    code_calls: Arc::clone(&code_calls),
+                    methods: vec![LoginMethod::VerificationCode],
+                    pending_preflight: Some(Arc::clone(&pending)),
+                    pending_oauth: None,
+                },
+                oauth_authorizations: None,
+            }));
+        });
+
+        app.click_id("mobile.settings.row.account");
+        app.update(|v, cx| {
+            v.state.cloud.email_field.set("old@example.com");
+            cx.notify();
+        });
+        app.click_id("mobile.sheet.sign_in.continue_btn");
+        assert_eq!(preflight_calls.load(Ordering::SeqCst), 1, "{scenario}");
+        assert!(
+            app.read(|v| v.state.cloud.cloud_request_in_flight),
+            "{scenario}"
+        );
+
+        app.update(|v, cx| {
+            v.state.close_sheet(0.0);
+            v.state.settle_animations(1_000.0);
+            cx.notify();
+        });
+        if reopen {
+            app.click_id("mobile.settings.row.account");
+            app.update(|v, cx| {
+                v.state.cloud.email_field.set("new@example.com");
+                cx.notify();
+            });
+        }
+
+        PendingReply::resolve(&pending, reply);
+        app.platform.run_until_parked();
+
+        app.read(|v| {
+            let cloud = &v.state.cloud;
+            assert!(!cloud.cloud_request_in_flight, "{scenario}");
+            assert_eq!(cloud.sign_in_error, None, "{scenario}");
+            assert_eq!(
+                cloud.sign_in_focused_field,
+                SignInField::Email,
+                "{scenario}"
+            );
+            if reopen {
+                assert_eq!(v.state.active_sheet, MobileSheet::SignIn, "{scenario}");
+                assert_eq!(cloud.email_field.text, "new@example.com", "{scenario}");
+                assert_eq!(
+                    cloud.sign_in_flow.as_ref().map(|flow| flow.step()),
+                    Some(&SignInStep::Idle),
+                    "{scenario}"
+                );
+            } else {
+                assert_eq!(v.state.active_sheet, MobileSheet::None, "{scenario}");
+                assert!(cloud.sign_in_flow.is_none(), "{scenario}");
+            }
+        });
+
+        if resubmit {
+            app.click_id("mobile.sheet.sign_in.continue_btn");
+            assert_eq!(preflight_calls.load(Ordering::SeqCst), 2, "{scenario}");
+            assert_eq!(code_calls.load(Ordering::SeqCst), 2, "{scenario}");
+            app.read(|v| {
+                let cloud = &v.state.cloud;
+                assert!(!cloud.cloud_request_in_flight, "{scenario}");
+                assert_eq!(cloud.sign_in_error, None, "{scenario}");
+                assert_eq!(cloud.sign_in_focused_field, SignInField::Code, "{scenario}");
+                assert!(matches!(
+                    cloud.sign_in_flow.as_ref().map(|flow| flow.step()),
+                    Some(SignInStep::EnteringCode { email, .. }) if email == "new@example.com"
+                ));
+            });
+        }
+    }
+}
+
+#[test]
+fn shell_ime_reads_and_clears_the_active_fields_utf16_marked_range() {
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    state.route = MobileRoute::Search;
+    state.search_query.clear();
+    state.set_drawer_filter("");
+    let app = TestApp::launch_with_state(390, 844, state);
+    app.app
+        .update(|cx| {
+            app.window_handle.update(cx, |v, window, cx| {
+                let cases = [
+                    (MobileSheet::None, SignInField::Email),
+                    (MobileSheet::WorkspaceDrawer, SignInField::Email),
+                    (MobileSheet::SignIn, SignInField::Email),
+                    (MobileSheet::SignIn, SignInField::Password),
+                    (MobileSheet::SignIn, SignInField::Code),
+                    (MobileSheet::SignIn, SignInField::Captcha),
+                    (MobileSheet::AddServer, SignInField::Email),
+                    (MobileSheet::Members, SignInField::Email),
+                ];
+                for (sheet, field) in cases {
+                    v.state.active_sheet = sheet;
+                    v.state.cloud.sign_in_focused_field = field;
+                    assert_eq!(v.marked_text_range(window, cx), None, "{sheet:?} {field:?}");
+                    v.replace_and_mark_text_in_range(None, "中🐈", None, window, cx);
+                    assert_eq!(
+                        v.marked_text_range(window, cx),
+                        Some(0..3),
+                        "{sheet:?} {field:?}"
+                    );
+                }
+
+                // Keep each composition active while switching fields, then clear one at a time.
+                for (sheet, field) in cases.into_iter().rev() {
+                    v.state.active_sheet = sheet;
+                    v.state.cloud.sign_in_focused_field = field;
+                    assert_eq!(
+                        v.marked_text_range(window, cx),
+                        Some(0..3),
+                        "{sheet:?} {field:?}"
+                    );
+                    v.unmark_text(window, cx);
+                    assert_eq!(v.marked_text_range(window, cx), None, "{sheet:?} {field:?}");
+                }
+            })
+        })
+        .expect("exercise shell input handler");
+}
+
+#[test]
+fn sign_in_replies_follow_the_server_that_submitted_them() {
+    const SELF_HOSTED: &str = "self-1";
+    const SELF_HOSTED_URL: &str = "https://cloud.example.com";
+
+    #[derive(Clone, Copy, Debug)]
+    enum Reply {
+        OAuth,
+        Code,
+        Error,
+    }
+
+    let code_reply = || LoginPreflight {
+        attempt_id: "preflight-1".into(),
+        methods: vec![LoginMethod::VerificationCode],
+    };
+    let selections: [(&[&str], bool); 3] = [
+        (&[DEFAULT_CLOUD_SERVER_ID], false),
+        (&[DEFAULT_CLOUD_SERVER_ID, SELF_HOSTED], false),
+        (&[SELF_HOSTED], true),
+    ];
+    for (servers, reply_is_current) in selections {
+        for reply in [Reply::OAuth, Reply::Code, Reply::Error] {
+            let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+            state
+                .cloud
+                .registry
+                .add_self_hosted_server(
+                    SELF_HOSTED,
+                    SELF_HOSTED_URL,
+                    Some(json!({ "version": "0.27.5", "oauthProviders": ["GitHub"] })),
+                )
+                .expect("add test server");
+            state.cloud.select_server(SELF_HOSTED);
+            state.open_sign_in_sheet(None, None, None, 0.0);
+            state.cloud.email_field.set("old@example.com");
+            state.settle_animations(500.0);
+
+            let app = TestApp::launch_with_state(390, 844, state);
+            let email = PendingReply::new();
+            let oauth = PendingReply::new();
+            let authorizations = Arc::new(AtomicUsize::new(0));
+            let preflight_calls = Arc::new(AtomicUsize::new(0));
+            app.update(|v, _| {
+                v.set_cloud_host(Box::new(CountingCloudHost {
+                    port: CountingSessionPort {
+                        preflight_calls: Arc::clone(&preflight_calls),
+                        code_calls: Arc::new(AtomicUsize::new(0)),
+                        methods: vec![LoginMethod::VerificationCode],
+                        pending_preflight: (!matches!(reply, Reply::OAuth))
+                            .then(|| Arc::clone(&email)),
+                        pending_oauth: matches!(reply, Reply::OAuth).then(|| Arc::clone(&oauth)),
+                    },
+                    oauth_authorizations: Some(Arc::clone(&authorizations)),
+                }));
+            });
+
+            app.click_id(match reply {
+                Reply::OAuth => "mobile.sheet.sign_in.oauth.github",
+                _ => "mobile.sheet.sign_in.continue_btn",
+            });
+            assert!(app.read(|v| v.state.cloud.cloud_request_in_flight));
+            for server in servers {
+                app.click_id(&format!("mobile.sheet.sign_in.server.{server}"));
+                app.read(|v| {
+                    assert_eq!(v.state.cloud.selected_server_id, *server);
+                    assert!(v.state.cloud.cloud_request_in_flight);
+                });
+            }
+
+            match reply {
+                Reply::OAuth => PendingReply::resolve(
+                    &oauth,
+                    Ok(OAuthStart {
+                        authorization_url: format!("{SELF_HOSTED_URL}/oauth/github"),
+                        state: "oauth-state".into(),
+                    }),
+                ),
+                Reply::Code => PendingReply::resolve(&email, Ok(code_reply())),
+                Reply::Error => PendingReply::resolve(&email, Err(RemoteError::TransientNetwork)),
+            }
+            app.platform.run_until_parked();
+
+            let scenario = format!("{servers:?} {reply:?}");
+            assert_eq!(
+                authorizations.load(Ordering::SeqCst),
+                usize::from(reply_is_current && matches!(reply, Reply::OAuth)),
+                "{scenario}"
+            );
+            app.read(|v| {
+                let cloud = &v.state.cloud;
+                assert!(!cloud.cloud_request_in_flight, "{scenario}");
+                assert_eq!(
+                    cloud.sign_in_error.is_some(),
+                    reply_is_current && matches!(reply, Reply::Error),
+                    "{scenario}"
+                );
+                let flow = cloud.sign_in_flow.as_ref().expect("sign-in flow");
+                match (reply_is_current, reply) {
+                    (true, Reply::OAuth) => assert!(
+                        matches!(flow.step(), SignInStep::WaitingOAuth { state, .. } if state == "oauth-state"),
+                        "{scenario}"
+                    ),
+                    (true, Reply::Code) => assert!(
+                        matches!(flow.step(), SignInStep::EnteringCode { email, .. } if email == "old@example.com"),
+                        "{scenario}"
+                    ),
+                    _ => assert_eq!(flow.step(), &SignInStep::Idle, "{scenario}"),
+                }
+                let expected_focus = if reply_is_current && matches!(reply, Reply::Code) {
+                    SignInField::Code
+                } else {
+                    SignInField::Email
+                };
+                assert_eq!(cloud.sign_in_focused_field, expected_focus, "{scenario}");
+            });
+
+            if !reply_is_current {
+                let before = preflight_calls.load(Ordering::SeqCst);
+                app.update(|v, cx| {
+                    v.state.cloud.email_field.set("new@example.com");
+                    cx.notify();
+                });
+                app.click_id("mobile.sheet.sign_in.continue_btn");
+                assert_eq!(
+                    preflight_calls.load(Ordering::SeqCst),
+                    before + 1,
+                    "{scenario}"
+                );
+                app.read(|v| {
+                    let cloud = &v.state.cloud;
+                    let flow = cloud.sign_in_flow.as_ref().expect("new sign-in flow");
+                    let server = cloud.selected_server_entry().expect("selected server");
+                    assert_eq!(
+                        flow.origin(),
+                        &CanonicalOrigin::parse(&server.base_url).unwrap()
+                    );
+                    assert!(
+                        matches!(
+                            flow.step(),
+                            SignInStep::EnteringCode { email, .. } if email == "new@example.com"
+                        ),
+                        "{scenario}"
+                    );
+                    assert_eq!(cloud.sign_in_focused_field, SignInField::Code, "{scenario}");
+                    assert!(!cloud.cloud_request_in_flight, "{scenario}");
+                });
+            }
+        }
     }
 }

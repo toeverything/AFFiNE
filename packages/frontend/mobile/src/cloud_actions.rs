@@ -106,6 +106,7 @@ impl MobileShellView {
         };
         flow.cancel();
 
+        let session_gen = self.state.cloud.sign_in_session_gen;
         cx.spawn(async move |view, cx| {
             let mut probed_version = None;
             let version_check = if already_verified {
@@ -135,26 +136,24 @@ impl MobileShellView {
                     None => Err("Server port is not connected.".to_string()),
                 },
             };
-            if let Ok(ref url) = res
-                && let Some(host) = checkout.as_mut()
-            {
-                host.on_oauth_authorize(provider.id(), url);
-            }
-            drop(checkout);
             let _ = view.update(cx, |shell, cx| {
-                let is_current = shell.state.cloud.finish_cloud_request(req_gen);
+                let is_current = shell.state.finish_sign_in_request(req_gen, session_gen);
                 if let Some(ver) = probed_version {
                     shell.state.cloud.record_server_version(&selected_id, ver);
                 }
                 if is_current {
-                    if shell.state.cloud.sign_in_flow.is_none() {
-                        shell.state.cloud.sign_in_flow = Some(flow);
+                    if let Ok(ref url) = res
+                        && let Some(host) = checkout.as_mut()
+                    {
+                        host.on_oauth_authorize(provider.id(), url);
                     }
+                    shell.state.cloud.sign_in_flow = Some(flow);
                     match res {
                         Ok(_) => shell.state.cloud.sign_in_error = None,
                         Err(err) => shell.state.cloud.sign_in_error = Some(err),
                     }
                 }
+                drop(checkout);
                 cx.notify();
             });
         })
@@ -211,6 +210,7 @@ impl MobileShellView {
         };
         flow.cancel();
 
+        let session_gen = self.state.cloud.sign_in_session_gen;
         cx.spawn(async move |view, cx| {
             let mut probed_version = None;
             let version_check = if already_verified {
@@ -244,14 +244,12 @@ impl MobileShellView {
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
-                let is_current = shell.state.cloud.finish_cloud_request(req_gen);
+                let is_current = shell.state.finish_sign_in_request(req_gen, session_gen);
                 if let Some(ver) = probed_version {
                     shell.state.cloud.record_server_version(&selected_id, ver);
                 }
                 if is_current {
-                    if shell.state.cloud.sign_in_flow.is_none() {
-                        shell.state.cloud.sign_in_flow = Some(flow);
-                    }
+                    shell.state.cloud.sign_in_flow = Some(flow);
                     match res {
                         Some(step_res) => {
                             let _ = shell
@@ -299,6 +297,7 @@ impl MobileShellView {
         let email = self.state.cloud.email_field.text.trim().to_string();
         let mut auth = self.state.cloud.checkout_auth();
 
+        let session_gen = self.state.cloud.sign_in_session_gen;
         cx.spawn(async move |view, cx| {
             enum SecretOutcome {
                 NoPort,
@@ -338,7 +337,7 @@ impl MobileShellView {
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
                 shell.state.cloud.return_auth(auth);
-                let is_current = shell.state.cloud.finish_cloud_request(req_gen);
+                let is_current = shell.state.finish_sign_in_request(req_gen, session_gen);
                 match outcome {
                     SecretOutcome::SignedIn(scope, session) => {
                         shell.state.apply_signed_in_account(
@@ -448,6 +447,7 @@ impl MobileShellView {
             self.state.cloud.finish_cloud_request(req_gen);
             return;
         };
+        let session_gen = self.state.cloud.sign_in_session_gen;
         cx.spawn(async move |view, cx| {
             let res = match checkout.as_mut().and_then(|h| h.session_port()) {
                 Some(port) => Some(run(&mut flow, port).await),
@@ -455,7 +455,7 @@ impl MobileShellView {
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
-                let is_current = shell.state.cloud.finish_cloud_request(req_gen);
+                let is_current = shell.state.finish_sign_in_request(req_gen, session_gen);
                 if is_current {
                     if shell.state.cloud.sign_in_flow.is_none() {
                         shell.state.cloud.sign_in_flow = Some(flow);

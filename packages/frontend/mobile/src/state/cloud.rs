@@ -251,6 +251,7 @@ pub struct CloudShellState {
     pub active_account: Option<AccountScope>,
     pub selected_server_id: String,
     pub sign_in_flow: Option<SignInFlow>,
+    pub(crate) sign_in_session_gen: u64,
     pub sign_in_focused_field: SignInField,
     pub sign_in_password_visible: bool,
     pub email_field: TextFieldState,
@@ -306,6 +307,7 @@ impl CloudShellState {
             active_account: None,
             selected_server_id: DEFAULT_CLOUD_SERVER_ID.to_string(),
             sign_in_flow: None,
+            sign_in_session_gen: 0,
             sign_in_focused_field: SignInField::Email,
             sign_in_password_visible: false,
             email_field: TextFieldState::default(),
@@ -552,6 +554,7 @@ impl CloudShellState {
     pub fn select_server(&mut self, server_id: &str) {
         if self.registry.get(server_id).is_some() && self.selected_server_id != server_id {
             self.selected_server_id = server_id.to_string();
+            self.sign_in_session_gen = self.sign_in_session_gen.wrapping_add(1);
             self.sign_in_flow = None;
             self.sign_in_error = None;
             self.sign_in_focused_field = SignInField::Email;

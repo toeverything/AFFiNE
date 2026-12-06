@@ -9,9 +9,7 @@ use affine_client::{
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
-use super::{
-    MobileAppState, MobileSheet, SignInField, TextFieldMut, WorkspaceDrawerGroup, cloud::*,
-};
+use super::{MobileAppState, MobileSheet, SignInField, WorkspaceDrawerGroup, cloud::*};
 
 impl CloudShellState {
     /// Resolves enabled OAuth providers for the currently selected server entry.
@@ -128,36 +126,6 @@ impl MobileAppState {
         ) || self.cloud.sign_in_focused_field == SignInField::Password
     }
 
-    pub(crate) fn active_cloud_text_field(&mut self) -> Option<TextFieldMut<'_>> {
-        match self.active_sheet {
-            MobileSheet::SignIn => {
-                let flow_step = self
-                    .cloud
-                    .sign_in_flow
-                    .as_ref()
-                    .map(|f| f.step().clone())
-                    .unwrap_or(SignInStep::Idle);
-                let field = match flow_step {
-                    SignInStep::EnteringPassword { .. } => &mut self.cloud.password_field,
-                    SignInStep::EnteringCode { .. } => &mut self.cloud.code_field,
-                    SignInStep::SolvingCaptcha { .. } => &mut self.cloud.captcha_field,
-                    _ => match self.cloud.sign_in_focused_field {
-                        SignInField::Password => &mut self.cloud.password_field,
-                        SignInField::Code => &mut self.cloud.code_field,
-                        SignInField::Captcha => &mut self.cloud.captcha_field,
-                        SignInField::ServerUrl => &mut self.cloud.server_url_field,
-                        SignInField::Email => &mut self.cloud.email_field,
-                    },
-                };
-                Some(field.as_mut(CLOUD_FIELD_TEXT_SIZE))
-            }
-            MobileSheet::AddServer => {
-                Some(self.cloud.server_url_field.as_mut(CLOUD_FIELD_TEXT_SIZE))
-            }
-            _ => None,
-        }
-    }
-
     /// Sync settings cache (`account_email`, `account_plan`) from `cloud.active_account`.
     pub fn sync_account_settings(&mut self) {
         let locale = self.locale();
@@ -256,7 +224,18 @@ impl MobileAppState {
         self.cloud.sign_in_password_visible = false;
         self.cloud.sign_in_focused_field = SignInField::Email;
         self.cloud.ensure_sign_in_flow();
+        self.show_sign_in_sheet(trigger_a11y_id, now_ms);
+    }
+
+    fn show_sign_in_sheet(&mut self, trigger_a11y_id: Option<&str>, now_ms: f64) {
+        self.cloud.sign_in_session_gen = self.cloud.sign_in_session_gen.wrapping_add(1);
         self.open_sheet_from(MobileSheet::SignIn, trigger_a11y_id, now_ms);
+    }
+
+    pub(crate) fn finish_sign_in_request(&mut self, req_gen: u64, session_gen: u64) -> bool {
+        self.cloud.finish_cloud_request(req_gen)
+            && self.active_sheet == MobileSheet::SignIn
+            && self.cloud.sign_in_session_gen == session_gen
     }
 
     pub fn open_add_server_sheet(&mut self, trigger_a11y_id: Option<&str>, now_ms: f64) -> bool {
@@ -327,7 +306,7 @@ impl MobileAppState {
                 self.cloud.sign_in_flow = None;
                 self.cloud.add_server_error = None;
                 self.cloud.ensure_sign_in_flow();
-                self.open_sheet_from(MobileSheet::SignIn, None, now_ms);
+                self.show_sign_in_sheet(None, now_ms);
                 Ok(server_id)
             }
             Err(err) => {
@@ -399,7 +378,7 @@ impl MobileAppState {
                 self.cloud.sign_in_flow = None;
                 self.cloud.add_server_error = None;
                 self.cloud.ensure_sign_in_flow();
-                self.open_sheet_from(MobileSheet::SignIn, None, now_ms);
+                self.show_sign_in_sheet(None, now_ms);
                 Ok(server_id)
             }
             Err(err) => {

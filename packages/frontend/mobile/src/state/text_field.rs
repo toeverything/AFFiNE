@@ -1,9 +1,10 @@
-//! UTF-16 editing of the single-line text fields of the shell: the `Search` query and the
-//! `WorkspaceDrawer` filter share one platform input handler and one set of edit rules.
+//! UTF-16 editing of the single-line text fields of the shell.
 
 use std::ops::Range;
 
-use super::{MobileAppState, MobileRoute, MobileSheet};
+use affine_client::SignInStep;
+
+use super::{CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileRoute, MobileSheet, SignInField};
 
 /// Where a caret key moves the caret of a text field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -216,41 +217,77 @@ impl TextFieldMut<'_> {
     }
 }
 
+enum ActiveTextField {
+    Search,
+    Drawer,
+    InviteEmail,
+    Cloud(SignInField),
+}
+
 impl MobileAppState {
-    /// The field that typed text goes to: a field of the open sign-in, server, or `Members`
-    /// sheet, the drawer filter while the drawer is open, else the query of the `Search` route.
-    pub(crate) fn active_text_field(&mut self) -> Option<TextFieldMut<'_>> {
-        if matches!(
-            self.active_sheet,
-            MobileSheet::SignIn | MobileSheet::AddServer
-        ) {
-            return self.active_cloud_text_field();
-        }
-        if self.active_sheet == MobileSheet::Members {
-            return Some(
-                self.collab
-                    .invite_email
-                    .as_mut(super::CLOUD_FIELD_TEXT_SIZE),
-            );
-        }
-        if self.active_sheet == MobileSheet::WorkspaceDrawer {
-            return Some(TextFieldMut {
-                text: &mut self.drawer_filter,
-                selection: &mut self.drawer_filter_selection,
-                reversed: &mut self.drawer_filter_reversed,
-                preedit: &mut self.drawer_filter_preedit,
-                text_size: DRAWER_FILTER_TEXT_SIZE,
-                scroll: self.drawer_filter_scroll,
-            });
-        }
-        (self.route == MobileRoute::Search).then(|| TextFieldMut {
-            text: &mut self.search_query,
-            selection: &mut self.search_selection,
-            reversed: &mut self.search_reversed,
-            preedit: &mut self.search_preedit,
-            text_size: SEARCH_TEXT_SIZE,
-            scroll: self.search_scroll,
+    fn active_text_field_kind(&self) -> Option<ActiveTextField> {
+        Some(match self.active_sheet {
+            MobileSheet::SignIn => {
+                let field = match self.cloud.sign_in_flow.as_ref().map(|flow| flow.step()) {
+                    Some(SignInStep::EnteringPassword { .. }) => SignInField::Password,
+                    Some(SignInStep::EnteringCode { .. }) => SignInField::Code,
+                    Some(SignInStep::SolvingCaptcha { .. }) => SignInField::Captcha,
+                    _ => self.cloud.sign_in_focused_field,
+                };
+                ActiveTextField::Cloud(field)
+            }
+            MobileSheet::AddServer => ActiveTextField::Cloud(SignInField::ServerUrl),
+            MobileSheet::Members => ActiveTextField::InviteEmail,
+            MobileSheet::WorkspaceDrawer => ActiveTextField::Drawer,
+            _ if self.route == MobileRoute::Search => ActiveTextField::Search,
+            _ => return None,
         })
+    }
+
+    pub(crate) fn active_marked_text_range(&self) -> Option<Range<usize>> {
+        let preedit = match self.active_text_field_kind()? {
+            ActiveTextField::Search => &self.search_preedit,
+            ActiveTextField::Drawer => &self.drawer_filter_preedit,
+            ActiveTextField::InviteEmail => &self.collab.invite_email.preedit,
+            ActiveTextField::Cloud(SignInField::Email) => &self.cloud.email_field.preedit,
+            ActiveTextField::Cloud(SignInField::Password) => &self.cloud.password_field.preedit,
+            ActiveTextField::Cloud(SignInField::Code) => &self.cloud.code_field.preedit,
+            ActiveTextField::Cloud(SignInField::Captcha) => &self.cloud.captcha_field.preedit,
+            ActiveTextField::Cloud(SignInField::ServerUrl) => &self.cloud.server_url_field.preedit,
+        };
+        preedit.clone()
+    }
+
+    pub(crate) fn active_text_field(&mut self) -> Option<TextFieldMut<'_>> {
+        let field = match self.active_text_field_kind()? {
+            ActiveTextField::Search => {
+                return Some(TextFieldMut {
+                    text: &mut self.search_query,
+                    selection: &mut self.search_selection,
+                    reversed: &mut self.search_reversed,
+                    preedit: &mut self.search_preedit,
+                    text_size: SEARCH_TEXT_SIZE,
+                    scroll: self.search_scroll,
+                });
+            }
+            ActiveTextField::Drawer => {
+                return Some(TextFieldMut {
+                    text: &mut self.drawer_filter,
+                    selection: &mut self.drawer_filter_selection,
+                    reversed: &mut self.drawer_filter_reversed,
+                    preedit: &mut self.drawer_filter_preedit,
+                    text_size: DRAWER_FILTER_TEXT_SIZE,
+                    scroll: self.drawer_filter_scroll,
+                });
+            }
+            ActiveTextField::InviteEmail => &mut self.collab.invite_email,
+            ActiveTextField::Cloud(SignInField::Email) => &mut self.cloud.email_field,
+            ActiveTextField::Cloud(SignInField::Password) => &mut self.cloud.password_field,
+            ActiveTextField::Cloud(SignInField::Code) => &mut self.cloud.code_field,
+            ActiveTextField::Cloud(SignInField::Captcha) => &mut self.cloud.captcha_field,
+            ActiveTextField::Cloud(SignInField::ServerUrl) => &mut self.cloud.server_url_field,
+        };
+        Some(field.as_mut(CLOUD_FIELD_TEXT_SIZE))
     }
 }
 
