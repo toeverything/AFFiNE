@@ -1,10 +1,12 @@
 //! Member row and confirmation banner helpers for `settings_modal/members.rs`.
 
 use affine_client::remote::{
-    MemberInviteStatus, WorkspaceCapabilities, WorkspaceMember, WorkspaceRole,
+    MemberActionPermissions, MemberInviteStatus, WorkspaceCapabilities, WorkspaceMember,
+    WorkspaceRole,
 };
 use ui::{
-    Div, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
+    Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use super::{MODAL_ID, SettingsModal, controls::section};
@@ -12,6 +14,71 @@ use crate::{
     DesktopFlexExt, DesktopPalette,
     cloud::{LeaveWorkspaceChoice, collab::MemberConfirm, view::action_button},
 };
+
+const AVATAR_SIZE: f32 = 28.0;
+const ROW_PADDING: f32 = 12.0;
+const ACTION_HEIGHT: f32 = 34.0;
+const ACTION_GAP: f32 = 8.0;
+
+fn row_permissions(
+    member: &WorkspaceMember,
+    caps: Option<&WorkspaceCapabilities>,
+) -> MemberActionPermissions {
+    let (Some(caps), Some(_)) = (caps, member.user_id.as_ref()) else {
+        return MemberActionPermissions::default();
+    };
+    let changeable = matches!(
+        member.role,
+        WorkspaceRole::Admin | WorkspaceRole::Collaborator
+    );
+    MemberActionPermissions {
+        can_approve: caps.users_manage
+            && matches!(
+                member.status,
+                MemberInviteStatus::UnderReview | MemberInviteStatus::Pending
+            ),
+        can_make_admin: caps.administrators_manage && member.role == WorkspaceRole::Collaborator,
+        can_make_collaborator: caps.administrators_manage && member.role == WorkspaceRole::Admin,
+        can_transfer_owner: caps.transfer_owner && changeable,
+        can_remove: caps.users_manage && member.role != WorkspaceRole::Owner,
+    }
+}
+
+/// The empty action container still takes the gap above it.
+pub(super) fn member_row_height(
+    member: &WorkspaceMember,
+    caps: Option<&WorkspaceCapabilities>,
+) -> f32 {
+    const LINE_HEIGHT: f32 = 22.0;
+    let header = if member
+        .email
+        .as_deref()
+        .is_some_and(|email| !email.is_empty())
+    {
+        2.0 * LINE_HEIGHT
+    } else {
+        AVATAR_SIZE
+    };
+    let actions = if row_permissions(member, caps).is_empty() {
+        0.0
+    } else {
+        ACTION_HEIGHT
+    };
+    2.0 + 2.0 * ROW_PADDING + header + ACTION_GAP + actions
+}
+
+fn member_action_button(
+    id: impl Into<SharedString>,
+    label: &str,
+    palette: DesktopPalette,
+    primary: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    action_button(id, label, palette, primary, disabled)
+        .whitespace_nowrap()
+        .flex_shrink(0.0)
+        .h(px(ACTION_HEIGHT))
+}
 
 impl SettingsModal {
     pub(super) fn render_member_row(
@@ -51,17 +118,23 @@ impl SettingsModal {
             MemberInviteStatus::AllocatingSeat => Some("Allocating seat"),
         };
 
-        let mut badges = div().flex().items_center().gap(px(6.0)).child(
-            div()
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(6.0))
-                .bg(palette.bg_pill)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.text_secondary)
-                .child(role_label),
-        );
+        let mut badges = div()
+            .flex()
+            .flex_shrink(0.0)
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(6.0))
+                    .bg(palette.bg_pill)
+                    .text_size(px(11.0))
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_secondary)
+                    .child(role_label),
+            );
         if let Some(status) = status_label {
             badges = badges.child(
                 div()
@@ -70,23 +143,20 @@ impl SettingsModal {
                     .rounded(px(6.0))
                     .bg(palette.accent_soft)
                     .text_size(px(11.0))
+                    .whitespace_nowrap()
                     .text_color(palette.accent)
                     .child(status),
             );
         }
 
-        let mut actions = div().flex().items_center().gap(px(6.0));
-        if let (Some(caps), Some(user_id)) = (caps, member.user_id.as_ref()) {
-            if caps.users_manage
-                && matches!(
-                    member.status,
-                    MemberInviteStatus::UnderReview | MemberInviteStatus::Pending
-                )
-            {
+        let mut actions = div().flex().items_center().gap(px(6.0)).min_w_0();
+        let permissions = row_permissions(member, caps);
+        if let Some(user_id) = member.user_id.as_ref() {
+            if permissions.can_approve {
                 let uid = user_id.clone();
                 let shell = self.shell.downgrade();
                 actions = actions.child(
-                    action_button(
+                    member_action_button(
                         format!("desktop.settings.members.approve.{idx}"),
                         "Approve",
                         palette,
@@ -99,21 +169,16 @@ impl SettingsModal {
                     }),
                 );
             }
-            if caps.administrators_manage
-                && matches!(
-                    member.role,
-                    WorkspaceRole::Admin | WorkspaceRole::Collaborator
-                )
-            {
-                let (next_role, label) = if member.role == WorkspaceRole::Admin {
-                    (WorkspaceRole::Collaborator, "Demote")
+            if let Some(next_role) = permissions.role_update() {
+                let label = if next_role == WorkspaceRole::Admin {
+                    "Make admin"
                 } else {
-                    (WorkspaceRole::Admin, "Make admin")
+                    "Demote"
                 };
                 let uid = user_id.clone();
                 let shell = self.shell.downgrade();
                 actions = actions.child(
-                    action_button(
+                    member_action_button(
                         format!("desktop.settings.members.role.{idx}"),
                         label,
                         palette,
@@ -127,17 +192,12 @@ impl SettingsModal {
                     }),
                 );
             }
-            if caps.transfer_owner
-                && matches!(
-                    member.role,
-                    WorkspaceRole::Admin | WorkspaceRole::Collaborator
-                )
-            {
+            if permissions.can_transfer_owner {
                 let uid = user_id.clone();
                 let target_label = display_name.clone();
                 let shell = self.shell.downgrade();
                 actions = actions.child(
-                    action_button(
+                    member_action_button(
                         format!("desktop.settings.members.transfer.{idx}"),
                         "Transfer",
                         palette,
@@ -151,12 +211,12 @@ impl SettingsModal {
                     }),
                 );
             }
-            if caps.users_manage && member.role != WorkspaceRole::Owner {
+            if permissions.can_remove {
                 let uid = user_id.clone();
                 let target_label = display_name.clone();
                 let shell = self.shell.downgrade();
                 actions = actions.child(
-                    action_button(
+                    member_action_button(
                         format!("desktop.settings.members.remove.{idx}"),
                         "Remove",
                         palette,
@@ -172,6 +232,14 @@ impl SettingsModal {
                 );
             }
         }
+        let actions = if permissions.is_empty() {
+            actions.into_any_element()
+        } else {
+            let mut actions = actions.id(("member-actions", idx));
+            actions.style().overflow.x = Some(ui::Overflow::Scroll);
+            actions.style().restrict_scroll_to_axis = Some(true);
+            actions.into_any_element()
+        };
 
         div()
             .snapshot(
@@ -179,13 +247,13 @@ impl SettingsModal {
                 Some(MODAL_ID),
             )
             .w_full()
-            .p(px(12.0))
+            .p(px(ROW_PADDING))
             .rounded(px(8.0))
             .border_1()
             .border_color(palette.border)
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(ACTION_GAP))
             .child(
                 div()
                     .flex()
@@ -197,10 +265,11 @@ impl SettingsModal {
                             .flex()
                             .items_start()
                             .gap(px(10.0))
+                            .flex_1()
                             .min_w_0()
                             .child(
                                 div()
-                                    .size(px(28.0))
+                                    .size(px(AVATAR_SIZE))
                                     .flex_shrink(0.0)
                                     .rounded(px(14.0))
                                     .bg(palette.accent_soft)
@@ -216,6 +285,7 @@ impl SettingsModal {
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .flex_1()
                                     .min_w_0()
                                     .child(
                                         div()

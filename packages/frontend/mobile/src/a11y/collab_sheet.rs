@@ -67,21 +67,22 @@ pub(super) fn append_collab_sheet_a11y_nodes(
                     ));
                 }
             }
+            // Leave space for member actions, pagination, and the leave controls.
+            rows.reserve_exact(panel.members.len() + 8);
             for (idx, member) in panel.members.iter().enumerate() {
                 let id = format!("mobile.sheet.members.member.{idx}");
-                rows.push(row(
-                    id.clone(),
-                    format!(
-                        "{} · {}",
-                        member_display_name(member, c),
-                        role_label(member.role, c)
-                    ),
-                    panel.selected == Some(idx),
-                ));
-                if panel.selected == Some(idx) {
+                let name = member_display_name(member, c);
+                let role = role_label(member.role, c);
+                let selected = panel.selected == Some(idx);
+                let mut label = String::with_capacity(name.len() + " · ".len() + role.len());
+                label.push_str(name);
+                label.push_str(" · ");
+                label.push_str(role);
+                rows.push(row(id, label, selected));
+                if selected {
                     for action in panel.actions(idx) {
                         rows.push(row(
-                            format!("{id}.{}", action.key()),
+                            format!("mobile.sheet.members.member.{idx}.{}", action.key()),
                             action.label(c),
                             false,
                         ));

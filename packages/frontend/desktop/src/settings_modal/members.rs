@@ -1,16 +1,22 @@
 //! Workspace members settings page (`WorkspaceMembersPort`).
+//!
+//! The member list builds only the rows inside the visible part of the page and a quarter viewport
+//! above and below it. Spacers in place of the other rows keep the page height, so the scroll
+//! offset and the rows on screen do not move when rows mount or unmount.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
-use affine_client::remote::{InviteEntryStatus, InviteLinkTtl, WorkspaceMember};
+use affine_client::remote::{InviteEntryStatus, InviteLinkTtl, WorkspaceCapabilities};
 use ui::{
     App, ClipboardItem, Div, FontWeight, InteractiveElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
+use ui_kit::VirtualList;
 
 use super::{
-    MODAL_ID, SettingsModal,
-    controls::{FocusStops, section},
+    MODAL_ID, Page, SettingsModal,
+    controls::{FocusStops, ScrollRegion, section},
+    members_rows::member_row_height,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette, DesktopShellView,
@@ -63,7 +69,6 @@ impl SettingsModal {
         let view = self.shell.read(app);
         let state = &view.collab.members;
         let caps = state.capabilities.clone();
-        let members = state.members.clone();
         let has_more = state.has_more;
         let busy = state.is_busy();
         let loading = state.loading;
@@ -157,7 +162,6 @@ impl SettingsModal {
         }
 
         sections.push(self.render_member_list_section(
-            &members,
             caps.as_ref(),
             &query,
             has_more,
@@ -421,8 +425,7 @@ impl SettingsModal {
     #[allow(clippy::too_many_arguments)]
     fn render_member_list_section(
         &self,
-        members: &[WorkspaceMember],
-        caps: Option<&affine_client::remote::WorkspaceCapabilities>,
+        caps: Option<&WorkspaceCapabilities>,
         query: &str,
         has_more: bool,
         busy: bool,
@@ -456,7 +459,17 @@ impl SettingsModal {
             );
         });
 
-        let mut list = div().flex().flex_col().gap(px(8.0)).child(search_input);
+        let page = ScrollRegion::use_state(Page::Members.id(), window, app);
+        let placement = window
+            .use_keyed_state("desktop.settings.members.rows", app, |_, _| {
+                Rc::new(Cell::new(RowsPlacement::default()))
+            })
+            .read(app)
+            .clone();
+        let fallback_viewport = f32::from(window.viewport_size().height);
+        let members = self.shell.read(app).collab.members.members.as_slice();
+
+        let mut list = div().flex().flex_col().gap(px(ROW_GAP)).child(search_input);
         if members.is_empty() {
             list = list.child(
                 div()
@@ -470,9 +483,52 @@ impl SettingsModal {
                     }),
             );
         } else {
-            for (idx, member) in members.iter().enumerate() {
-                list = list.child(self.render_member_row(idx, member, caps, busy, palette));
+            let rows = VirtualList::variable(
+                members
+                    .iter()
+                    .map(|member| member_row_height(member, caps) + ROW_GAP)
+                    .collect(),
+            );
+            let used = placement.get();
+            let viewport = if used.viewport > 0.0 {
+                used.viewport
+            } else {
+                fallback_viewport
+            };
+            let span = rows.window(viewport, page.offset() - used.top, viewport / 4.0);
+            let probe = canvas(
+                move |bounds, window, _| {
+                    let mask = window.content_mask().bounds;
+                    let next = RowsPlacement {
+                        top: f32::from(bounds.origin.y - mask.origin.y) + page.offset(),
+                        viewport: f32::from(mask.size.height),
+                    };
+                    placement.set(next);
+                    if (next.top - used.top).abs() > 0.5
+                        || (next.viewport - used.viewport).abs() > 0.5
+                    {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(0.0));
+            let mut block = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(ROW_GAP))
+                .pt(px(span.leading_spacer))
+                .pb(px(span.trailing_spacer))
+                .child(probe);
+            for idx in span.visible_range {
+                block =
+                    block.child(self.render_member_row(idx, &members[idx], caps, busy, palette));
             }
+            list = list.child(block);
         }
         if has_more {
             let more_shell = self.shell.downgrade();
@@ -492,4 +548,16 @@ impl SettingsModal {
         }
         section(Some("Members"), [list], palette)
     }
+}
+
+/// Gap between member rows.
+const ROW_GAP: f32 = 8.0;
+
+/// The member rows in the settings page at the last prepaint.
+#[derive(Clone, Copy, Default)]
+struct RowsPlacement {
+    /// Top of the rows in page content coordinates.
+    top: f32,
+    /// Height of the visible part of the page.
+    viewport: f32,
 }

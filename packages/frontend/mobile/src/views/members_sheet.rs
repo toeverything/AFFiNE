@@ -1,9 +1,18 @@
 //! `Members` sheet (members, invitations by email, the invitation link, member actions, and
 //! `Leave workspace`) and the invitation sheet that an invitation link opens. Each control
 //! appears only when the server capabilities allow it.
+//!
+//! The member list builds only the rows inside the sheet viewport and a quarter viewport above and
+//! below it, and the selected row. Spacers in place of the other rows keep the content height,
+//! so the scroll offset and the rows on screen do not move when rows mount or unmount.
 
-use ui::{Context, Direction, FocusHandle, IntoElement, ParentElement, Styled, Window, div, px};
-use ui_kit::LogicalStyled;
+use std::collections::HashMap;
+
+use ui::{
+    Context, Direction, EntityId, FocusHandle, IntoElement, ParentElement, Styled, Window, canvas,
+    div, px,
+};
+use ui_kit::{LogicalStyled, VirtualList};
 
 use crate::state::{
     CLOUD_FIELD_TEXT_SIZE, INVITE_LINK_TTLS, InviteResult, LeaveStep, MembersPanel, MobileAppState,
@@ -124,9 +133,61 @@ pub(super) fn render_members_content(
     }
 
     body = body.child(heading(c.members_title, palette, dir));
+    let shell = cx.entity_id();
+    let placements = &mut cx.default_global::<MemberRowsPlacement>().0;
+    let used = if let Some(placement) = placements.get(&shell) {
+        *placement
+    } else {
+        let placement = RowsPlacement::default();
+        placements.insert(shell, placement);
+        cx.on_release(move |_, app| {
+            app.default_global::<MemberRowsPlacement>().0.remove(&shell);
+        })
+        .detach();
+        placement
+    };
+    let selected = panel.selected.map(|index| SelectedRow {
+        index,
+        confirm: panel
+            .confirm
+            .filter(|(i, _)| *i == index)
+            .map(|(_, action)| action),
+        viewport_width: f32::from(window.viewport_size().width),
+    });
+    let measured = used.selected.filter(|(row, _)| Some(*row) == selected);
+    let rows = VirtualList::variable(
+        (0..panel.members.len())
+            .map(|idx| match measured {
+                Some((row, height)) if row.index == idx => height,
+                _ => member_row_height(panel, idx, strings),
+            })
+            .collect(),
+    );
+    let viewport = if used.viewport > 0.0 {
+        used.viewport
+    } else {
+        f32::from(window.viewport_size().height)
+    };
+    let scroll_y = state.sheet_scroll_y;
+    let span = rows.window(viewport, scroll_y - used.top, viewport / 4.0);
+    // The selected row stays mounted with its action buttons outside the window.
+    let pinned = panel
+        .selected
+        .filter(|idx| *idx < panel.members.len() && !span.visible_range.contains(idx));
+    let mut mounted: Vec<usize> = span.visible_range.collect();
+    if let Some(idx) = pinned {
+        let at = mounted.partition_point(|i| *i < idx);
+        mounted.insert(at, idx);
+    }
     let mut list = card(palette);
-    for idx in 0..panel.members.len() {
-        list = list.child(member_row(
+    let mut reached = 0.0;
+    for idx in mounted {
+        let top = rows.item_offset(idx).unwrap_or(reached);
+        if top > reached {
+            list = list.child(spacer(top - reached));
+        }
+        reached = top + rows.item_height(idx).unwrap_or(0.0);
+        let mut row = member_row(
             panel,
             idx,
             accepts_input,
@@ -135,7 +196,30 @@ pub(super) fn render_members_content(
             strings,
             a11y_bounds,
             cx,
-        ));
+        );
+        if let Some(key) = selected.filter(|key| key.index == idx) {
+            let probe = canvas(
+                move |bounds, window, app| {
+                    let height = f32::from(bounds.size.height);
+                    if height > 0.0 && measured.is_none_or(|(_, old)| (height - old).abs() > 0.5) {
+                        app.default_global::<MemberRowsPlacement>()
+                            .0
+                            .entry(shell)
+                            .or_default()
+                            .selected = Some((key, height));
+                        window.request_animation_frame();
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0();
+            row = div().relative().w_full().child(row).child(probe);
+        }
+        list = list.child(row);
+    }
+    if rows.total_height() > reached {
+        list = list.child(spacer(rows.total_height() - reached));
     }
     if panel.has_more {
         list = list.child(tappable(
@@ -156,7 +240,36 @@ pub(super) fn render_members_content(
             cx,
         ));
     }
-    body = body.child(list);
+    // The probe reads where the rows start in the sheet content: the card border is 1 px.
+    let probe = canvas(
+        move |bounds, window, app| {
+            let mask = window.content_mask().bounds;
+            let top = f32::from(bounds.origin.y - mask.origin.y) + scroll_y + 1.0;
+            let viewport = f32::from(mask.size.height);
+            let placement = app
+                .default_global::<MemberRowsPlacement>()
+                .0
+                .entry(shell)
+                .or_default();
+            placement.top = top;
+            placement.viewport = viewport;
+            if placement
+                .selected
+                .is_some_and(|(row, _)| Some(row) != selected)
+            {
+                placement.selected = None;
+            }
+            if (top - used.top).abs() > 0.5 || (viewport - used.viewport).abs() > 0.5 {
+                window.request_animation_frame();
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .inset_s(px(0.0), dir)
+    .size(px(0.0));
+    body = body.child(div().relative().w_full().child(list).child(probe));
 
     if let Some(message) = &panel.message {
         body = body.child(message_line(
@@ -270,6 +383,47 @@ fn invite_link_card(
     body
 }
 
+/// The list position in sheet content coordinates at the last prepaint.
+#[derive(Clone, Copy, Default)]
+struct RowsPlacement {
+    top: f32,
+    viewport: f32,
+    selected: Option<(SelectedRow, f32)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct SelectedRow {
+    index: usize,
+    confirm: Option<crate::state::MemberAction>,
+    viewport_width: f32,
+}
+
+#[derive(Default)]
+struct MemberRowsPlacement(HashMap<EntityId, RowsPlacement>);
+
+impl ui::Global for MemberRowsPlacement {}
+
+fn spacer(height: f32) -> ui::Div {
+    div().w_full().flex_shrink(0.0).h(px(height))
+}
+
+/// Height of the row that `member_row` builds: 8 px padding around the avatar, the name line,
+/// the email line when it differs from the name, and the badges, at least 56 px.
+/// Every row after the first has a 1 px top border. The selected row measures its action strip.
+fn member_row_height(panel: &MembersPanel, idx: usize, strings: &'static MobileStrings) -> f32 {
+    const NAME_LINE: f32 = 23.0;
+    const EMAIL_LINE: f32 = 2.0 + 19.0;
+    const BADGES: f32 = 1.0 + 4.0 + 18.0;
+    const AVATAR: f32 = 32.0;
+    let member = &panel.members[idx];
+    let name = member_display_name(member, strings.collab);
+    let email = member.email.as_deref().is_some_and(|e| e != name);
+    let text = NAME_LINE + if email { EMAIL_LINE } else { 0.0 };
+    let row = (16.0 + text.max(AVATAR).max(BADGES)).max(56.0);
+    let border = if idx > 0 { 1.0 } else { 0.0 };
+    border + row
+}
+
 #[allow(clippy::too_many_arguments)]
 fn member_row(
     panel: &MembersPanel,
@@ -323,7 +477,7 @@ fn member_row(
                 .child(email.to_string()),
         );
     }
-    let actions = panel.actions(idx);
+    let has_actions = !panel.action_permissions(idx).is_empty();
     let row = row_dir(dir)
         .items_start()
         .w_full()
@@ -342,11 +496,11 @@ fn member_row(
     wrap = wrap.child(tappable(
         row,
         id.clone(),
-        accepts_input && !actions.is_empty(),
+        accepts_input && has_actions,
         a11y_bounds,
         cx,
     ));
-    if panel.selected != Some(idx) || actions.is_empty() {
+    if panel.selected != Some(idx) || !has_actions {
         return wrap;
     }
     let mut strip = div()
@@ -374,7 +528,7 @@ fn member_row(
                 cx,
             ));
     } else {
-        for action in actions {
+        for action in panel.actions(idx) {
             let kind = if action.danger() {
                 ButtonKind::Danger
             } else {

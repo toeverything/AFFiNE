@@ -130,6 +130,7 @@ pub(super) fn heading(text: &str, palette: MobilePalette, dir: Direction) -> ui:
 pub(super) fn badge(text: &str, fg: Hsla, bg: Hsla) -> ui::Div {
     div()
         .flex_shrink(0.0)
+        .whitespace_nowrap()
         .px(px(8.0))
         .py(px(2.0))
         .rounded(px(10.0))
