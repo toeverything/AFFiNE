@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use affine_doc_loader::{WorkspaceFacts, project_workspace_root_facts_doc};
 use sqlx::PgConnection;
-use y_octo::{Doc, Value};
+use y_octo::{Doc, Map, Value};
 
 use super::{RuntimeError, RuntimeResult, is_ordinary_workspace_doc, load_current_doc_in};
 
@@ -50,6 +50,16 @@ pub(super) async fn load_workspace_root_in(
   )
 }
 
+pub(super) fn workspace_spaces(doc: &Doc) -> RuntimeResult<Option<Map>> {
+  if !doc.keys().iter().any(|key| key == "spaces") {
+    return Ok(None);
+  }
+  doc
+    .get_map("spaces")
+    .map(Some)
+    .map_err(|error| RuntimeError::SearchSourceInvalid(format!("legacy workspace spaces projection failed: {error}")))
+}
+
 pub(super) fn project_legacy_workspace(
   doc: &Doc,
   workspace_id: &str,
@@ -58,10 +68,7 @@ pub(super) fn project_legacy_workspace(
   let facts = project_workspace_root_facts_doc(doc)
     .map_err(|error| RuntimeError::SearchSourceInvalid(format!("legacy workspace root projection failed: {error}")))?;
   let mut aliases = BTreeMap::new();
-  if doc.keys().iter().any(|key| key == "spaces") {
-    let spaces = doc.get_map("spaces").map_err(|error| {
-      RuntimeError::SearchSourceInvalid(format!("legacy workspace spaces projection failed: {error}"))
-    })?;
+  if let Some(spaces) = workspace_spaces(doc)? {
     for document in &facts.documents {
       if let Some(Value::Doc(subdoc)) = spaces.get(&document.id) {
         let guid = subdoc.guid();

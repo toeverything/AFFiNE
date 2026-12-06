@@ -166,7 +166,7 @@ test('journal search merges legacy dates before filtering by date', async t => {
 });
 
 test.serial(
-  'journal search honors AI exclusions by logical and storage ID',
+  'journal search honors logical and storage ID exclusions across lifecycle migration',
   async t => {
     await using module = await createModule();
     const db = module.get(PrismaClient);
@@ -201,29 +201,41 @@ test.serial(
         },
       ],
     });
-    // Before lifecycle activation, spaces maps logical page IDs to storage GUIDs.
-    const changed = await db.$executeRaw`
-      UPDATE storage_reconciliation_checkpoints SET status = 'inactive'
-      WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global' AND status = 'active'
+    const [previous] = await db.$queryRaw<{ status: string }[]>`
+      SELECT status FROM storage_reconciliation_checkpoints
+      WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global'
     `;
+    const setStatus = (status: string) => db.$executeRaw`
+      INSERT INTO storage_reconciliation_checkpoints(kind, scope, status)
+      VALUES ('workspace_doc_lifecycle_activation', 'global', ${status})
+      ON CONFLICT (kind, scope) DO UPDATE SET status = excluded.status
+    `;
+    const search = (date?: string) =>
+      runtime.searchJournals(workspaceId, userId, 1, date);
+    const journalDate = '2026-01-03';
     try {
-      const search = () => runtime.searchJournals(workspaceId, userId, 1);
-      t.deepEqual(await search(), [
-        { docId: 'storage-alpha', journalDate: '2026-01-03' },
-      ]);
-      for (const docId of ['alpha', 'storage-alpha']) {
-        await db.aiWorkspaceIgnoredDocs.create({
-          data: { workspaceId, docId },
-        });
-        t.deepEqual(await search(), []);
-        await db.aiWorkspaceIgnoredDocs.deleteMany({
-          where: { workspaceId, docId },
-        });
-      }
+      await setStatus('inactive');
+      t.deepEqual(await search(), [{ docId: 'storage-alpha', journalDate }]);
+      await db.aiWorkspaceIgnoredDocs.create({
+        data: { workspaceId, docId: 'alpha' },
+      });
+      t.deepEqual(await search(), []);
+      await db.aiWorkspaceIgnoredDocs.updateMany({
+        where: { workspaceId, docId: 'alpha' },
+        data: { docId: 'storage-alpha' },
+      });
+      t.deepEqual(await search(), []);
+      await setStatus('active');
+      t.deepEqual(await search(), []);
+      t.deepEqual(await search(journalDate), []);
+      await db.aiWorkspaceIgnoredDocs.deleteMany({ where: { workspaceId } });
+      t.deepEqual(await search(), [{ docId: 'alpha', journalDate }]);
     } finally {
-      if (changed) {
+      if (previous) {
+        await setStatus(previous.status);
+      } else {
         await db.$executeRaw`
-          UPDATE storage_reconciliation_checkpoints SET status = 'active'
+          DELETE FROM storage_reconciliation_checkpoints
           WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global'
         `;
       }

@@ -7,7 +7,7 @@ use y_octo::{Any, Doc, ReadDoc, Value};
 
 use super::{
   BackendRuntime, RuntimeError, is_ordinary_workspace_doc,
-  legacy_workspace::{load_workspace_root_in, project_legacy_workspace},
+  legacy_workspace::{load_workspace_root_in, project_legacy_workspace, workspace_spaces},
   load_current_doc_in, load_doc_states_in,
   permission::PermissionAuthorizer,
   workspace_lifecycle_active_in,
@@ -99,22 +99,38 @@ impl BackendRuntime {
       .execute(&mut *tx)
       .await
       .map_err(|e| RuntimeError::database("configure journal lookup", e))?;
+    let ignored: BTreeSet<_> =
+      sqlx::query_scalar::<_, String>("SELECT doc_id FROM ai_workspace_ignored_docs WHERE workspace_id=$1")
+        .bind(&workspace_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| RuntimeError::database("load ignored journal documents", e))?
+        .into_iter()
+        .collect();
     let lifecycle_active = workspace_lifecycle_active_in(&mut tx).await?;
-    let (legacy, mut dates) = {
+    let properties_id = format!("db${workspace_id}$docProperties");
+    let properties = load_current_doc_in(&mut tx, &workspace_id, &properties_id).await?;
+    let (legacy, dates) = {
       let (root, revision) = load_workspace_root_in(&mut tx, &workspace_id).await?;
+      let mut dates = legacy_dates(&root);
+      if let Some(properties) = properties {
+        let properties = ReadDoc::from_update_v1(properties.blob)
+          .map_err(|e| RuntimeError::invalid_state(format!("workspace properties projection failed: {e}")))?;
+        merge_dates(&mut dates, &properties);
+      }
       let legacy = if lifecycle_active {
+        // Migration switches reads to logical IDs, but exclusions can still contain storage GUIDs.
+        if !ignored.is_empty()
+          && let Some(spaces) = workspace_spaces(&root)?
+        {
+          dates.retain(|id, _| !matches!(spaces.get(id), Some(Value::Doc(doc)) if ignored.contains(doc.guid())));
+        }
         None
       } else {
         Some(project_legacy_workspace(&root, &workspace_id, revision)?)
       };
-      (legacy, legacy_dates(&root))
+      (legacy, dates)
     };
-    let properties_id = format!("db${workspace_id}$docProperties");
-    if let Some(properties) = load_current_doc_in(&mut tx, &workspace_id, &properties_id).await? {
-      let properties = ReadDoc::from_update_v1(properties.blob)
-        .map_err(|e| RuntimeError::invalid_state(format!("workspace properties projection failed: {e}")))?;
-      merge_dates(&mut dates, &properties);
-    }
     let scope = doc_ids.map(BTreeSet::from_iter);
     let mut candidates = BTreeMap::new();
     for (id, journal_date) in dates {
@@ -129,11 +145,6 @@ impl BackendRuntime {
         candidates.insert(id.clone(), journal_date);
       }
     }
-    let ignored = sqlx::query_scalar::<_, String>("SELECT doc_id FROM ai_workspace_ignored_docs WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .fetch_all(&mut *tx)
-      .await
-      .map_err(|e| RuntimeError::database("load ignored journal documents", e))?;
     for id in ignored {
       candidates.remove(&id);
       if let Some(storage_id) = legacy.as_ref().and_then(|workspace| workspace.aliases.get(&id)) {
