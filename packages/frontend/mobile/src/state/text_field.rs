@@ -217,14 +217,21 @@ impl TextFieldMut<'_> {
 }
 
 impl MobileAppState {
-    /// The field that typed text goes to: the drawer filter while the drawer is open, else the
-    /// query of the `Search` route.
+    /// The field that typed text goes to: a field of the open sign-in, server, or `Members`
+    /// sheet, the drawer filter while the drawer is open, else the query of the `Search` route.
     pub(crate) fn active_text_field(&mut self) -> Option<TextFieldMut<'_>> {
         if matches!(
             self.active_sheet,
             MobileSheet::SignIn | MobileSheet::AddServer
         ) {
             return self.active_cloud_text_field();
+        }
+        if self.active_sheet == MobileSheet::Members {
+            return Some(
+                self.collab
+                    .invite_email
+                    .as_mut(super::CLOUD_FIELD_TEXT_SIZE),
+            );
         }
         if self.active_sheet == MobileSheet::WorkspaceDrawer {
             return Some(TextFieldMut {

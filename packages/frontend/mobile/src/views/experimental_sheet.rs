@@ -17,7 +17,7 @@ use super::{
 };
 
 /// A 44 × 26 pt switch whose knob sits at the inline end when `on`.
-fn switch(on: bool, palette: MobilePalette, dir: Direction) -> impl IntoElement {
+pub(super) fn switch(on: bool, palette: MobilePalette, dir: Direction) -> impl IntoElement {
     let track = row_dir(dir)
         .w(px(44.0))
         .h(px(26.0))

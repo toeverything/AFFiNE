@@ -15,7 +15,8 @@ use affine_client::{
     ServerRegistry, SignInFlow, SignInStep, SignOutGuard,
     enable_cloud::{EnableCloudSnapshot, TargetView},
     remote::{
-        BlobPort, CatalogPort, DocumentPeer, RemoteError, ServerProbePort, SessionInfo, SessionPort,
+        BlobPort, CatalogPort, DocHistoryPort, DocPublicationPort, DocumentPeer, RemoteError,
+        ServerProbePort, SessionInfo, SessionPort, WorkspaceMembersPort,
     },
     space_sync::AwarenessBridge,
 };
@@ -55,6 +56,18 @@ pub trait MobileCloudHost: Send {
         )))
     }
     fn on_oauth_authorize(&mut self, _provider: &str, _url: &str) {}
+    /// Members, invitations, and invitation links of cloud workspaces.
+    fn members_port(&mut self) -> Option<&mut dyn WorkspaceMembersPort> {
+        None
+    }
+    /// Publication of cloud documents.
+    fn publication_port(&mut self) -> Option<&mut dyn DocPublicationPort> {
+        None
+    }
+    /// History of cloud documents.
+    fn history_port(&mut self) -> Option<&mut dyn DocHistoryPort> {
+        None
+    }
     /// Durably persist `EnableCloudSnapshot` before `create_remote` sends any create request.
     fn persist_enable_cloud_snapshot<'a>(
         &'a mut self,

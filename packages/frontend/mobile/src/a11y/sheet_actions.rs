@@ -206,6 +206,12 @@ pub(super) fn perform_sheet_a11y_action(
                     state.close_sheet(now_ms);
                     ok
                 }
+                DocAction::Share => {
+                    state.open_share_sheet(&doc_id, Some("mobile.page.more_btn"), now_ms)
+                }
+                DocAction::History => {
+                    state.open_history_sheet(&doc_id, Some("mobile.page.more_btn"), now_ms)
+                }
                 DocAction::ViewInfo
                 | DocAction::LocationTrail
                 | DocAction::Toc
@@ -539,6 +545,11 @@ pub(super) fn perform_sheet_a11y_action(
             }
             false
         }
-        MobileSheet::None => false,
+        // The collaboration sheets start host requests in `perform_collab_a11y_action`.
+        MobileSheet::Members
+        | MobileSheet::InviteAccept
+        | MobileSheet::Share
+        | MobileSheet::History
+        | MobileSheet::None => false,
     }
 }

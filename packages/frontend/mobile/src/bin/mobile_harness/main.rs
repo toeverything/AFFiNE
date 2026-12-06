@@ -2,11 +2,13 @@
 //! - `audit-matrix`: 5 viewports × 2 themes × 3 locales = 30 states × 6 routes
 //! - `fps-replay`: 60 / 120 / 24 / 7 fps byte-identical terminal `FrameSnapshot` replay
 //! - `gallery --out <dir>`: 7 offscreen PNGs (`390×844 @ 2x = 780×1688`) in `< 5s`
+//! - `collab-gallery --out <dir>`: the collaboration sheets and the public reader in both themes
 //! - `scale-probe [--json <path>] [--png <dir>]`: 10 / 100 / 1,000-document frame costs and
 //!   work counters, or 1,000-document list PNGs
 
 mod audit_matrix;
 mod cloud_fixtures;
+mod collab_gallery;
 mod scale;
 mod shell_gallery;
 
@@ -126,6 +128,22 @@ impl MobileSession {
         let res = self.app.update(|cx| {
             self.window_handle.update(cx, |view, _, cx| {
                 let out = f(view.state_mut());
+                cx.notify();
+                out
+            })
+        })?;
+        self.platform.run_until_parked();
+        Ok(res)
+    }
+
+    /// Change the view with its context, as a host does.
+    pub(crate) fn update_view<R>(
+        &self,
+        f: impl FnOnce(&mut MobileShellView, &mut ui::Context<MobileShellView>) -> R,
+    ) -> Result<R> {
+        let res = self.app.update(|cx| {
+            self.window_handle.update(cx, |view, _, cx| {
+                let out = f(view, cx);
                 cx.notify();
                 out
             })
@@ -442,7 +460,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         bail!(
-            "usage: mobile-harness <audit-matrix [--jobs <n>] [--only <pattern>] [--snapshots <dir>] | fps-replay | gallery [--out <dir>] [--fast-png] | shell-gallery [--out <dir>] [--jobs <n>] [--only <pattern>] [--fast-png] | scale-probe [--json <path>] [--png <dir>]>"
+            "usage: mobile-harness <audit-matrix [--jobs <n>] [--only <pattern>] [--snapshots <dir>] | fps-replay | gallery [--out <dir>] [--fast-png] | shell-gallery [--out <dir>] [--jobs <n>] [--only <pattern>] [--fast-png] | collab-gallery [--out <dir>] [--only <pattern>] [--fast-png] | scale-probe [--json <path>] [--png <dir>]>"
         );
     };
     match cmd.as_str() {
@@ -473,6 +491,11 @@ fn main() -> Result<()> {
         "shell-gallery" => shell_gallery::run_shell_gallery(shell_gallery::parse_gallery_args(
             &mut args,
             "evidence/mobile-shell",
+            true,
+        )?),
+        "collab-gallery" => collab_gallery::run_collab_gallery(shell_gallery::parse_gallery_args(
+            &mut args,
+            "evidence/mobile-collab",
             true,
         )?),
         "scale-probe" => {

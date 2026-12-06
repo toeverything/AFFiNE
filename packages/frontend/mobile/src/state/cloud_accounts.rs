@@ -23,6 +23,21 @@ fn fallback_local_workspace(locale: MobileLocale) -> WorkspaceData {
     )
 }
 
+/// A decoupled offline local copy of the cloud workspace `ws` under the local ID `local_id`.
+fn local_copy_of(ws: &WorkspaceData, local_id: String, locale: MobileLocale) -> WorkspaceData {
+    let mut copy = ws.clone();
+    copy.summary.id = local_id.clone();
+    copy.summary.is_cloud = false;
+    copy.summary.name = format!(
+        "{} ({})",
+        ws.summary.name,
+        locale.strings().local_copy_suffix
+    );
+    copy.scope = Scope::new(LOCAL_USER_ID, "", &local_id);
+    copy.sync_status = WorkspaceSyncStatus::Offline;
+    copy
+}
+
 type StableWorkspaceKey = (String, String, bool, String);
 
 fn stable_workspace_key(ws: &WorkspaceData) -> StableWorkspaceKey {
@@ -222,25 +237,62 @@ impl MobileAppState {
 
     /// Build decoupled offline local copies of every cloud workspace owned by `scope` without mutating store.
     pub fn build_local_copies_for_scope(&self, scope: &AccountScope) -> Vec<WorkspaceData> {
+        let sources: Vec<_> = self
+            .workspace_store
+            .iter()
+            .filter(|ws| workspace_account_scope(ws).as_ref() == Some(scope))
+            .collect();
+        self.local_copies_of(&sources)
+    }
+
+    /// Local copies of `sources`, each under a local ID that no workspace and no other copy
+    /// uses: `<id>-local`, then `<id>-local-2`, `<id>-local-3`, and so on. Two accounts can
+    /// share a workspace ID, so their copies stay apart.
+    fn local_copies_of(&self, sources: &[&WorkspaceData]) -> Vec<WorkspaceData> {
         let locale = self.locale();
-        let mut local_copies = Vec::new();
-        for ws in &self.workspace_store {
-            if workspace_account_scope(ws).as_ref() == Some(scope) {
-                let mut copy = ws.clone();
-                let local_id = format!("{}-local", ws.summary.id);
-                copy.summary.id = local_id.clone();
-                copy.summary.is_cloud = false;
-                copy.summary.name = format!(
-                    "{} ({})",
-                    ws.summary.name,
-                    locale.strings().local_copy_suffix
-                );
-                copy.scope = Scope::new(LOCAL_USER_ID, "", &local_id);
-                copy.sync_status = WorkspaceSyncStatus::Offline;
-                local_copies.push(copy);
-            }
-        }
-        local_copies
+        let mut taken: Vec<String> = Vec::new();
+        sources
+            .iter()
+            .map(|ws| {
+                let base = format!("{}-local", ws.summary.id);
+                let free = |id: &String| {
+                    !taken.contains(id) && !self.workspace_store.iter().any(|w| w.summary.id == *id)
+                };
+                let mut local_id = base.clone();
+                let mut n = 1;
+                while !free(&local_id) {
+                    n += 1;
+                    local_id = format!("{base}-{n}");
+                }
+                taken.push(local_id.clone());
+                local_copy_of(ws, local_id, locale)
+            })
+            .collect()
+    }
+
+    /// A decoupled offline local copy of the cloud workspace `workspace_id` of `scope`.
+    pub(crate) fn build_local_copy_of_workspace(
+        &self,
+        scope: &AccountScope,
+        workspace_id: &str,
+    ) -> Vec<WorkspaceData> {
+        let sources: Vec<_> = self
+            .scoped_workspace(scope, workspace_id)
+            .into_iter()
+            .collect();
+        self.local_copies_of(&sources)
+    }
+
+    /// The cloud workspace `workspace_id` of the account `scope`. Two accounts can share a
+    /// workspace ID, so the account selects the entry.
+    pub(crate) fn scoped_workspace(
+        &self,
+        scope: &AccountScope,
+        workspace_id: &str,
+    ) -> Option<&WorkspaceData> {
+        self.workspace_store.iter().find(|ws| {
+            ws.summary.id == workspace_id && workspace_account_scope(ws).as_ref() == Some(scope)
+        })
     }
 
     pub(crate) fn insert_local_copies(&mut self, copies: Vec<WorkspaceData>) {
@@ -253,30 +305,22 @@ impl MobileAppState {
         }
     }
 
-    /// Persist a decoupled offline local copy of every cloud workspace owned by `scope`.
-    pub(crate) fn save_local_copy_for_scope(&mut self, scope: &AccountScope) {
-        let copies = self.build_local_copies_for_scope(scope);
-        self.insert_local_copies(copies);
-    }
-
     pub(crate) fn remove_account_and_cloud_workspaces(
         &mut self,
         scope: &AccountScope,
         save_local_copy: bool,
         now_ms: f64,
     ) {
-        let locale = self.locale();
-        let prev_active_key = self
-            .workspace_store
-            .get(self.active_workspace_idx)
-            .map(stable_workspace_key);
-        let active_was_removed =
-            workspace_account_scope(self.active_workspace()).as_ref() == Some(scope);
-        if save_local_copy {
-            self.save_local_copy_for_scope(scope);
-        }
-        self.workspace_store
-            .retain(|ws| workspace_account_scope(ws).as_ref() != Some(scope));
+        let copies = if save_local_copy {
+            self.build_local_copies_for_scope(scope)
+        } else {
+            Vec::new()
+        };
+        self.remove_workspaces(
+            &|ws| workspace_account_scope(ws).as_ref() == Some(scope),
+            copies,
+            now_ms,
+        );
         self.cloud.accounts.remove(scope);
         self.cloud.active_sessions.remove(scope);
         self.cloud.sign_out_error = None;
@@ -288,6 +332,45 @@ impl MobileAppState {
                 .find(|a| a.access != AccountAccess::Sealed)
                 .map(|a| a.scope.clone());
         }
+        self.sync_account_settings();
+    }
+
+    /// Drop the cloud workspace `workspace_id` that the account `scope` left, keep `copies` as local
+    /// workspaces, and close its sheets.
+    pub(crate) fn leave_cloud_workspace(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: &str,
+        copies: Vec<WorkspaceData>,
+        now_ms: f64,
+    ) {
+        self.remove_workspaces(
+            &|ws| {
+                ws.summary.id == workspace_id && workspace_account_scope(ws).as_ref() == Some(scope)
+            },
+            copies,
+            now_ms,
+        );
+        self.collab.members = None;
+        self.close_sheet(now_ms);
+    }
+
+    /// Remove the workspaces that `removed` selects and add `copies`. The active workspace
+    /// keeps its index when it stays; otherwise the first unsealed local workspace opens.
+    fn remove_workspaces(
+        &mut self,
+        removed: &dyn Fn(&WorkspaceData) -> bool,
+        copies: Vec<WorkspaceData>,
+        now_ms: f64,
+    ) {
+        let locale = self.locale();
+        let prev_active_key = self
+            .workspace_store
+            .get(self.active_workspace_idx)
+            .map(stable_workspace_key);
+        let active_was_removed = removed(self.active_workspace());
+        self.insert_local_copies(copies);
+        self.workspace_store.retain(|ws| !removed(ws));
         if self.workspace_store.is_empty() {
             self.workspace_store.push(fallback_local_workspace(locale));
         }
@@ -324,7 +407,6 @@ impl MobileAppState {
             self.tab_anim_start_ms = now_ms;
             self.sync_route_from_history();
         }
-        self.sync_account_settings();
     }
 
     fn switch_away_from_sealed_workspace(&mut self, now_ms: f64) {

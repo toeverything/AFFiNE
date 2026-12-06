@@ -1,10 +1,13 @@
 //! Localized UI strings for `en`, `zh-Hans`, and `ar` (RTL) mobile shell views.
+//! `collab` holds the copy of the collaboration sheets.
 
+mod collab;
 mod locales;
 
 use affine_client::WorkspaceSyncStatus;
 use ui::Direction;
 
+pub use collab::CollabStrings;
 use locales::{AR_STRINGS, EN_STRINGS, ZH_STRINGS};
 
 /// Supported showcase and audit locales for the mobile shell.
@@ -68,6 +71,8 @@ impl MobileLocale {
 /// Static localized copy for all mobile shell routes and sheets.
 #[derive(Clone, Copy, Debug)]
 pub struct MobileStrings {
+    /// Copy of the collaboration sheets.
+    pub collab: &'static CollabStrings,
     pub tab_home: &'static str,
     pub tab_explorer: &'static str,
     pub tab_journals: &'static str,

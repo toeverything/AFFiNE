@@ -3,21 +3,26 @@
 
 mod account_sheet;
 mod cloud_sheets;
+mod collab_widgets;
 mod doc_info_sheet;
 mod drawer;
 mod experimental_sheet;
 mod explorer;
 mod explorer_rows;
 mod field_text;
+mod history_sheet;
 mod journal_conflicts;
 mod journal_date_strip;
 mod journals;
+mod members_sheet;
 mod page;
 mod page_directory;
 mod page_editor;
 mod palette;
+mod public_doc_reader;
 mod search;
 mod settings;
+mod share_sheet;
 mod sheet;
 mod sheet_actions;
 mod sign_in_sheet;
@@ -121,6 +126,9 @@ pub struct MobileShellView {
     last_safe_area: SafeAreaMetrics,
     last_measured_breadcrumb: Option<(String, Option<u64>, f32, BreadcrumbBarLayout)>,
     page_editor: page_editor::EmbeddedPageEditor,
+    pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
+    pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
+    pub(crate) public_generation: u64,
 }
 
 impl MobileShellView {
@@ -159,6 +167,9 @@ impl MobileShellView {
             last_safe_area: SafeAreaMetrics::default(),
             last_measured_breadcrumb: None,
             page_editor: page_editor::EmbeddedPageEditor::default(),
+            public_reader: None,
+            public_view: None,
+            public_generation: 0,
         }
     }
 
@@ -212,7 +223,9 @@ impl MobileShellView {
         cx: &mut Context<Self>,
     ) -> bool {
         let now_ms = self.now_ms(cx);
-        if action == MobileA11yAction::Activate && self.perform_async_cloud_a11y_action(node_id, cx)
+        if action == MobileA11yAction::Activate
+            && (self.perform_collab_a11y_action(node_id, cx)
+                || self.perform_async_cloud_a11y_action(node_id, cx))
         {
             cx.notify();
             return true;
@@ -471,6 +484,10 @@ impl Render for MobileShellView {
         #[cfg(not(target_family = "wasm"))]
         self.detach_inactive_workspace(now_ms);
         window.set_touch_gestures_enabled(true);
+        if self.public_view.is_some() {
+            return self.render_public_doc_screen(window, cx);
+        }
+        self.resume_invite_preview(cx);
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);
 
@@ -636,7 +653,7 @@ impl Render for MobileShellView {
         if (editor_mounted
             || matches!(
                 self.state.active_sheet,
-                MobileSheet::SignIn | MobileSheet::AddServer
+                MobileSheet::SignIn | MobileSheet::AddServer | MobileSheet::Members
             ))
             && !matches!(
                 self.state.active_sheet,
@@ -751,6 +768,6 @@ impl Render for MobileShellView {
             .h(px(0.0)),
         );
 
-        root
+        root.into_any_element()
     }
 }

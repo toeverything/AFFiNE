@@ -434,6 +434,7 @@ pub fn seed_showcase_state(
         page_session: Default::default(),
         sheet_extent: Default::default(),
         cloud: Default::default(),
+        collab: Default::default(),
     };
     // The seeded query reads as typed: the caret sits after it.
     let end = state.search_query.encode_utf16().count();

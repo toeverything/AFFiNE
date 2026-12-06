@@ -34,6 +34,9 @@ pub enum DocAction {
     ViewInfo,
     LocationTrail,
     Toc,
+    /// `Share` and `History` of a document in a cloud workspace.
+    Share,
+    History,
     JournalConflicts,
     Trash,
 }
@@ -46,6 +49,8 @@ impl DocAction {
             Self::ViewInfo => "mobile.sheet.doc_action.view_info",
             Self::LocationTrail => "mobile.sheet.doc_action.location_trail",
             Self::Toc => "mobile.sheet.doc_action.toc",
+            Self::Share => "mobile.sheet.doc_action.share",
+            Self::History => "mobile.sheet.doc_action.history",
             Self::JournalConflicts => "mobile.sheet.doc_action.journal_conflicts",
             Self::Trash => "mobile.sheet.doc_action.trash",
         }
@@ -60,6 +65,8 @@ impl DocAction {
             Self::ViewInfo => strings.view_info,
             Self::LocationTrail => strings.location_trail_title,
             Self::Toc => strings.view_toc,
+            Self::Share => strings.collab.share_title,
+            Self::History => strings.collab.history_title,
             Self::JournalConflicts => strings.journal_conflicts,
             Self::Trash => strings.move_to_trash,
         }
@@ -223,6 +230,9 @@ impl MobileAppState {
             DocAction::LocationTrail,
             DocAction::Toc,
         ];
+        if self.active_workspace_is_cloud() && !doc.trashed {
+            rows.extend([DocAction::Share, DocAction::History]);
+        }
         if doc
             .journal_date
             .as_deref()

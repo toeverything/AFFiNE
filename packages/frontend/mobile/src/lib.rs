@@ -11,10 +11,12 @@ pub mod a11y;
 mod cloud_actions;
 mod cloud_migration_actions;
 mod cloud_source;
+mod collab_actions;
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;
 mod explorer_model;
 mod home_model;
+pub mod public_reader;
 mod shell_actions;
 pub mod showcase;
 pub mod state;
@@ -32,6 +34,7 @@ pub use a11y::{
     InMemoryPlatformAccessibility, MobileA11yAction, SafeAreaMetrics, build_accessibility_tree,
     perform_a11y_action, perform_a11y_action_with_viewport, validate_accessibility_tree,
 };
+pub use public_reader::{PublicDocViewer, PublicReaderPhase};
 pub use showcase::seed_showcase_state;
 pub use state::{
     BackOutcome, ExperimentalFlag, MobileAppState, MobileBackCoordinator, MobileCollection,

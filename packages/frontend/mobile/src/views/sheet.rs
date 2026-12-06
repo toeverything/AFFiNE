@@ -562,6 +562,52 @@ pub(super) fn render_active_sheet(
                 cx,
             ));
         }
+        MobileSheet::Members => {
+            content = content.child(super::members_sheet::render_members_content(
+                state,
+                accepts_input,
+                text_focus,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+        }
+        MobileSheet::InviteAccept => {
+            content = content.child(super::members_sheet::render_invite_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::Share => {
+            content = content.child(super::share_sheet::render_share_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
+        MobileSheet::History => {
+            content = content.child(super::history_sheet::render_history_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
         MobileSheet::WorkspaceDrawer | MobileSheet::None => {}
     }
 

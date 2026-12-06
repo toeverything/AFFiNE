@@ -48,6 +48,8 @@ pub(super) fn insert_sheet_a11y_nodes(
     let mut cols: Vec<Vec<(String, String, bool, f32)>> = Vec::new();
     // Rows of `cols` that switch a setting on and off: their flag is `checked`.
     let mut switch_rows = false;
+    // Rows that do nothing now: no permission, or a request in flight.
+    let mut disabled_rows: Vec<String> = Vec::new();
     match state.active_sheet {
         MobileSheet::LocationAndTrail => {
             let derivation = state.derive_breadcrumb();
@@ -423,6 +425,17 @@ pub(super) fn insert_sheet_a11y_nodes(
                     44.0,
                 ),
             ];
+            if state.active_workspace_is_cloud() {
+                items.insert(
+                    3,
+                    (
+                        "mobile.drawer.members_btn".to_string(),
+                        strings.collab.members_title.to_string(),
+                        false,
+                        44.0,
+                    ),
+                );
+            }
             if !compact && !state.active_workspace().summary.is_cloud {
                 items.push((
                     "mobile.drawer.enable_cloud_btn".to_string(),
@@ -484,6 +497,17 @@ pub(super) fn insert_sheet_a11y_nodes(
         | MobileSheet::ConfirmSignOut
         | MobileSheet::EnableCloud => {
             super::cloud_sheet::append_cloud_sheet_a11y_nodes(
+                state,
+                strings,
+                &mut intro_nodes,
+                &mut cols,
+            );
+        }
+        MobileSheet::Members
+        | MobileSheet::InviteAccept
+        | MobileSheet::Share
+        | MobileSheet::History => {
+            disabled_rows = super::collab_sheet::append_collab_sheet_a11y_nodes(
                 state,
                 strings,
                 &mut intro_nodes,
@@ -647,6 +671,7 @@ pub(super) fn insert_sheet_a11y_nodes(
                     name,
                     value: None,
                     state: AccessibilityState {
+                        disabled: disabled_rows.contains(&id),
                         selected: selected && !switch_rows,
                         checked: switch_rows.then_some(selected),
                         ..AccessibilityState::default()

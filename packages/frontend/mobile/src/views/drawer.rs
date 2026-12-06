@@ -218,6 +218,27 @@ pub(super) fn render_workspace_drawer(
         }));
     }
 
+    let members_btn = state.active_workspace_is_cloud().then(|| {
+        super::collab_widgets::tappable(
+            div()
+                .h(px(44.0))
+                .min_w(px(44.0))
+                .px(px(12.0))
+                .rounded(px(14.0))
+                .bg(palette.bg_pill)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .text_color(palette.text_primary)
+                .child(strings.collab.members_title),
+            "mobile.drawer.members_btn".to_string(),
+            accepts_input,
+            a11y_bounds,
+            cx,
+        )
+    });
+
     let ws_card = row_dir(dir)
         .w_full()
         .p(px(12.0))
@@ -258,6 +279,7 @@ pub(super) fn render_workspace_drawer(
                     ),
                 ),
         )
+        .children(members_btn)
         .child(switch_ws_btn);
 
     // Live filter field + New Document action row.

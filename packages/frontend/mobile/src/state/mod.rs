@@ -5,6 +5,7 @@ mod cloud;
 mod cloud_accounts;
 mod cloud_migration;
 mod cloud_ops;
+mod collab;
 mod derived;
 mod page_session;
 mod text_field;
@@ -23,13 +24,15 @@ use ui_tokens::ThemeMode;
 
 pub use affine_store::directory::DocMode;
 pub(crate) use cloud::{
-    CLOUD_FIELD_TEXT_SIZE, enable_cloud_phase_step, format_auth_error, format_client_error,
+    CLOUD_FIELD_TEXT_SIZE, avatar_initials, enable_cloud_phase_step, format_auth_error,
+    format_client_error,
 };
 pub use cloud::{
     CloudShellState, CollaboratorBadge, HostFuture, MobileAccountInfo, MobileCloudHost,
     MobileOAuthProvider, MobileReleaseChannel, SignInField, TextFieldState, WorkspaceDrawerGroup,
     is_supported_server_version, official_cloud_url, workspace_account_scope,
 };
+pub(crate) use cloud_accounts::workspace_pending_updates;
 pub use cloud_migration::{
     LocalWorkspaceCopySource, StoredWorkspace, advance_enable_cloud_prepare,
 };
@@ -38,6 +41,12 @@ pub(crate) use cloud_migration::{
     complete_saving_local_copy_sign_out_on_host, create_remote_workspace_with_port,
     drive_enable_cloud_fenced_switch, drive_enable_cloud_initial_copy,
     poll_enable_cloud_switch_step, prepare_and_create_on_host,
+};
+pub use collab::{
+    CollabMessage, CollabState, HISTORY_PAGE_SIZE, HistoryPanel, HistoryTab, INVITE_LINK_TTLS,
+    InvitePanel, InviteResult, LeaveChoice, LeaveStep, MEMBER_PAGE_SIZE, MemberAction,
+    MembersPanel, RestoreStep, SharePanel, collab_error_text, member_display_name, role_label,
+    status_label, ttl_key, ttl_label,
 };
 pub use derived::WorkStats;
 pub(crate) use derived::cached;
@@ -130,6 +139,10 @@ pub enum MobileSheet {
     Account,
     ConfirmSignOut,
     EnableCloud,
+    Members,
+    InviteAccept,
+    Share,
+    History,
 }
 
 impl MobileSheet {
@@ -152,6 +165,10 @@ impl MobileSheet {
             Self::Account => strings.account_title,
             Self::ConfirmSignOut => strings.confirm_sign_out_title,
             Self::EnableCloud => strings.enable_cloud_title,
+            Self::Members => strings.collab.members_title,
+            Self::InviteAccept => strings.collab.invite_accept_title,
+            Self::Share => strings.collab.share_title,
+            Self::History => strings.collab.history_title,
             Self::None => "",
         }
     }
@@ -423,6 +440,7 @@ pub struct MobileAppState {
     pub drawer_filter_scroll: FieldScroll,
     pub page_session: PageSession,
     pub cloud: CloudShellState,
+    pub collab: CollabState,
 }
 
 impl MobileAppState {
@@ -625,8 +643,10 @@ impl MobileAppState {
 
     pub fn close_sheet(&mut self, now_ms: f64) {
         if self.active_sheet != MobileSheet::None {
-            self.closing_sheet = Some(self.active_sheet);
+            let closed = self.active_sheet;
+            self.closing_sheet = Some(closed);
             self.active_sheet = MobileSheet::None;
+            self.release_collab_sheet(closed);
             self.pending_delete_target = None;
             self.focused_a11y_id = self.sheet_trigger_a11y_id.take();
             self.sheet_motion.close(now_ms);

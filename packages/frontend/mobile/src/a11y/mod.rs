@@ -3,6 +3,7 @@
 
 mod actions;
 mod cloud_sheet;
+mod collab_sheet;
 mod explorer;
 mod page;
 mod routes;

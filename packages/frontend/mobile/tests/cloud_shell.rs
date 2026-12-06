@@ -3355,18 +3355,20 @@ mod memory_peer {
     ));
 }
 
-/// Run ready UI work at the same scheduler time until `done`. SQLite completes on its own
-/// executor, so each round also yields to it. A move that never reaches the step fails.
+/// Run ready UI work at the same scheduler time until `done`.
+/// SQLite runs on the Tokio runtime. Its result wakes the UI task that waits for it, and the
+/// scheduler unparks this thread for each task that it queues. So the thread parks only while
+/// no UI work is ready, and it checks `done` again after each wake. A wake that comes before
+/// the park leaves the token set, so the park returns at once.
 #[cfg(not(target_family = "wasm"))]
-async fn pump(platform: &HeadlessPlatform, mut done: impl FnMut() -> bool) {
-    for _ in 0..100_000 {
+fn pump(platform: &HeadlessPlatform, mut done: impl FnMut() -> bool) {
+    loop {
+        platform.run_until_parked();
         if done() {
             return;
         }
-        platform.run_until_parked();
-        tokio::task::yield_now().await;
+        std::thread::park();
     }
-    panic!("the move did not reach the step");
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -3516,8 +3518,7 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect
         if upload_fails {
             pump(&platform, || {
                 !read(&|v, _| v.state.cloud.cloud_request_in_flight)
-            })
-            .await;
+            });
             assert!(read(&|v, c| {
                 let ws = v.state.active_workspace();
                 v.state.cloud.enable_cloud_error.is_some()
@@ -3531,8 +3532,7 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect
                 read(&|v, c| {
                     c.drive_target_queue.len() == 1 || !v.state.cloud.cloud_request_in_flight
                 })
-            })
-            .await;
+            });
             {
                 let c = ctrl.lock().unwrap();
                 assert_eq!(
@@ -3557,8 +3557,7 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect
                 read(&|v, c| {
                     c.drive_target_queue.is_empty() || !v.state.cloud.cloud_request_in_flight
                 })
-            })
-            .await;
+            });
             assert!(read(&|v, _| {
                 v.state.active_workspace_id() == "ws-mobile-rust"
                     && v.state.is_workspace_write_fenced("ws-mobile-rust")
@@ -3567,8 +3566,7 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect
             poll_covered.resolve(Ok(()));
             pump(&platform, || {
                 !read(&|v, _| v.state.cloud.cloud_request_in_flight)
-            })
-            .await;
+            });
             assert!(read(&|v, _| {
                 let ws = v.state.active_workspace();
                 ws.summary.id == "ws-async-cloud"
@@ -3732,16 +3730,15 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
                 })
             })
             .unwrap();
-        let mut stored = false;
-        for _ in 0..100_000 {
-            stored = store.storage().get_blob(&key).await.unwrap().is_some();
-            if stored {
+        // The write runs on the Tokio runtime. Its end wakes the UI task, which unparks this
+        // thread. See `pump`.
+        loop {
+            platform.run_until_parked();
+            if store.storage().get_blob(&key).await.unwrap().is_some() {
                 break;
             }
-            platform.run_until_parked();
-            tokio::task::yield_now().await;
+            std::thread::park();
         }
-        assert!(stored, "the shell writes the imported PNG to SQLite");
         app.update(|cx| view.update(cx, |v, _, _| v.disconnect_workspace(2_200).unwrap()))
             .unwrap();
         store.close().await;
@@ -3828,8 +3825,7 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
         };
         pump(&platform, || {
             read(&|v, c| c.create_calls == 1 || !v.state.cloud.cloud_request_in_flight)
-        })
-        .await;
+        });
         if held {
             switch_to_b();
             assert!(read(&|v, _| {
@@ -3843,8 +3839,7 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
         }));
         pump(&platform, || {
             !read(&|v, _| v.state.cloud.cloud_request_in_flight)
-        })
-        .await;
+        });
         app.update(|cx| {
             view.update(cx, |v, _, _| {
                 let c = ctrl.lock().unwrap();

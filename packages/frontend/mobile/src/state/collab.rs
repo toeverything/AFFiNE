@@ -1,0 +1,708 @@
+//! Collaboration panels of the mobile shell: workspace members and invitations, the invitation
+//! that a link opens, document publication, and document history. The panels keep what the
+//! server last confirmed. Host ports answer through `collab_actions.rs`.
+
+use affine_client::{
+    HistoryDiff, HistoryPreviewSession,
+    remote::{
+        DocHistoryEntry, DocHistorySnapshot, DocShareState, InviteLinkInfo, InviteLinkTtl,
+        InvitePreview, InviteToken, MemberInviteStatus, PublicDocAddress, RemoteError,
+        WorkspaceCapabilities, WorkspaceMember, WorkspaceRole,
+    },
+};
+use affine_store::{AccountScope, CanonicalOrigin};
+
+use super::{MobileAppState, MobileSheet, TextFieldState, workspace_account_scope};
+use crate::strings::{CollabStrings, MobileStrings};
+
+/// Members that one request lists.
+pub const MEMBER_PAGE_SIZE: u32 = 20;
+/// History entries that one request lists.
+pub const HISTORY_PAGE_SIZE: u32 = 20;
+
+/// An answer that a panel shows below its controls.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CollabMessage {
+    pub text: String,
+    pub error: bool,
+}
+
+impl CollabMessage {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: false,
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: true,
+        }
+    }
+}
+
+/// A change to one member that the member row offers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemberAction {
+    Approve,
+    MakeAdmin,
+    MakeCollaborator,
+    TransferOwner,
+    Remove,
+}
+
+impl MemberAction {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::MakeAdmin => "make_admin",
+            Self::MakeCollaborator => "make_collaborator",
+            Self::TransferOwner => "transfer_owner",
+            Self::Remove => "remove",
+        }
+    }
+
+    pub const fn label(self, strings: &CollabStrings) -> &'static str {
+        match self {
+            Self::Approve => strings.member_approve,
+            Self::MakeAdmin => strings.member_make_admin,
+            Self::MakeCollaborator => strings.member_make_collaborator,
+            Self::TransferOwner => strings.member_transfer_owner,
+            Self::Remove => strings.member_remove,
+        }
+    }
+
+    /// A transfer and a removal ask for a confirmation first.
+    pub const fn needs_confirm(self) -> bool {
+        matches!(self, Self::TransferOwner | Self::Remove)
+    }
+
+    pub const fn danger(self) -> bool {
+        matches!(self, Self::Remove)
+    }
+}
+
+/// Steps of `Leave workspace`. A workspace with changes that have not reached the server asks
+/// how to handle them, as a sign-out does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LeaveStep {
+    Confirm,
+    Unsynced { pending: usize },
+}
+
+/// How `Leave workspace` handles changes that have not reached the server.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LeaveChoice {
+    Leave,
+    SaveLocalCopy,
+    Discard,
+}
+
+/// The `Members` sheet of one cloud workspace.
+pub struct MembersPanel {
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub scope: AccountScope,
+    pub capabilities: Option<WorkspaceCapabilities>,
+    pub members: Vec<WorkspaceMember>,
+    pub total_count: u32,
+    pub has_more: bool,
+    pub invite_link: Option<InviteLinkInfo>,
+    pub link_ttl: InviteLinkTtl,
+    /// The member row that shows its actions.
+    pub selected: Option<usize>,
+    pub confirm: Option<(usize, MemberAction)>,
+    pub leave: Option<LeaveStep>,
+    pub message: Option<CollabMessage>,
+}
+
+impl MembersPanel {
+    pub fn is_self(&self, member: &WorkspaceMember) -> bool {
+        member.user_id.as_deref() == Some(self.scope.user_id.as_str())
+    }
+
+    /// The actions that the server capabilities allow on the member at `idx`.
+    pub fn actions(&self, idx: usize) -> Vec<MemberAction> {
+        let (Some(caps), Some(member)) = (&self.capabilities, self.members.get(idx)) else {
+            return Vec::new();
+        };
+        if member.role == WorkspaceRole::Owner || member.user_id.is_none() || self.is_self(member) {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        let reviewing = matches!(
+            member.status,
+            MemberInviteStatus::UnderReview | MemberInviteStatus::NeedMoreSeatAndReview
+        );
+        if caps.users_manage && reviewing {
+            actions.push(MemberAction::Approve);
+        }
+        let accepted = member.status == MemberInviteStatus::Accepted;
+        if accepted && caps.administrators_manage {
+            match member.role {
+                WorkspaceRole::Collaborator => actions.push(MemberAction::MakeAdmin),
+                WorkspaceRole::Admin => actions.push(MemberAction::MakeCollaborator),
+                WorkspaceRole::Owner | WorkspaceRole::External => {}
+            }
+        }
+        if accepted && caps.transfer_owner && member.role != WorkspaceRole::External {
+            actions.push(MemberAction::TransferOwner);
+        }
+        if caps.users_manage && (member.role != WorkspaceRole::Admin || caps.administrators_manage)
+        {
+            actions.push(MemberAction::Remove);
+        }
+        actions
+    }
+
+    pub fn can_invite(&self) -> bool {
+        self.capabilities.as_ref().is_some_and(|c| c.users_manage)
+    }
+
+    /// An owner transfers the workspace before leaving it.
+    pub fn can_leave(&self) -> bool {
+        self.capabilities.as_ref().is_some_and(|c| !c.is_owner)
+    }
+
+    /// `{count} members`, or `{count} of {limit} seats` when the server reports a seat limit.
+    pub fn count_label(&self, strings: &CollabStrings) -> String {
+        let count = self
+            .capabilities
+            .as_ref()
+            .map_or(self.total_count, |c| c.member_count.max(self.total_count));
+        match self.capabilities.as_ref().and_then(|c| c.seat_limit) {
+            Some(limit) => strings
+                .members_seats
+                .replace("{count}", &count.to_string())
+                .replace("{limit}", &limit.to_string()),
+            None => strings.members_count.replace("{count}", &count.to_string()),
+        }
+    }
+}
+
+pub fn member_display_name<'a>(member: &'a WorkspaceMember, strings: &'a CollabStrings) -> &'a str {
+    member
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .or(member.email.as_deref())
+        .unwrap_or(strings.unknown_editor)
+}
+
+pub const fn role_label(role: WorkspaceRole, strings: &CollabStrings) -> &'static str {
+    match role {
+        WorkspaceRole::Owner => strings.role_owner,
+        WorkspaceRole::Admin => strings.role_admin,
+        WorkspaceRole::Collaborator => strings.role_collaborator,
+        WorkspaceRole::External => strings.role_external,
+    }
+}
+
+/// The label of a membership that is not accepted yet.
+pub const fn status_label(
+    status: MemberInviteStatus,
+    strings: &CollabStrings,
+) -> Option<&'static str> {
+    match status {
+        MemberInviteStatus::Accepted => None,
+        MemberInviteStatus::Pending => Some(strings.status_pending),
+        MemberInviteStatus::UnderReview | MemberInviteStatus::NeedMoreSeatAndReview => {
+            Some(strings.status_under_review)
+        }
+        MemberInviteStatus::NeedMoreSeat => Some(strings.status_need_seat),
+        MemberInviteStatus::AllocatingSeat => Some(strings.status_allocating_seat),
+    }
+}
+
+pub const INVITE_LINK_TTLS: [InviteLinkTtl; 4] = [
+    InviteLinkTtl::OneDay,
+    InviteLinkTtl::ThreeDays,
+    InviteLinkTtl::OneWeek,
+    InviteLinkTtl::OneMonth,
+];
+
+pub const fn ttl_label(ttl: InviteLinkTtl, strings: &CollabStrings) -> &'static str {
+    match ttl {
+        InviteLinkTtl::OneDay => strings.ttl_one_day,
+        InviteLinkTtl::ThreeDays => strings.ttl_three_days,
+        InviteLinkTtl::OneWeek => strings.ttl_one_week,
+        InviteLinkTtl::OneMonth => strings.ttl_one_month,
+    }
+}
+
+pub const fn ttl_key(ttl: InviteLinkTtl) -> &'static str {
+    match ttl {
+        InviteLinkTtl::OneDay => "1d",
+        InviteLinkTtl::ThreeDays => "3d",
+        InviteLinkTtl::OneWeek => "1w",
+        InviteLinkTtl::OneMonth => "1m",
+    }
+}
+
+/// The result of an invitation, as the invitation sheet tells it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InviteResult {
+    Accepted,
+    UnderReview,
+    AlreadyMember,
+    SeatLimitReached,
+    ExpiredOrRevoked,
+    OtherAccount,
+    Failed,
+}
+
+impl InviteResult {
+    /// The result of a status that `accept_invite` or `preview_invite` reports.
+    pub fn from_status(status: MemberInviteStatus) -> Self {
+        match status {
+            MemberInviteStatus::Accepted => Self::Accepted,
+            MemberInviteStatus::Pending
+            | MemberInviteStatus::UnderReview
+            | MemberInviteStatus::NeedMoreSeatAndReview
+            | MemberInviteStatus::AllocatingSeat => Self::UnderReview,
+            MemberInviteStatus::NeedMoreSeat => Self::SeatLimitReached,
+        }
+    }
+
+    pub fn from_error(error: &RemoteError) -> Self {
+        match error {
+            RemoteError::AlreadyMember => Self::AlreadyMember,
+            RemoteError::SeatLimitExceeded => Self::SeatLimitReached,
+            RemoteError::InvalidOrExpiredInvite => Self::ExpiredOrRevoked,
+            RemoteError::InviteAccountMismatch => Self::OtherAccount,
+            _ => Self::Failed,
+        }
+    }
+
+    pub const fn key(&self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::UnderReview => "under_review",
+            Self::AlreadyMember => "already_member",
+            Self::SeatLimitReached => "seat_limit",
+            Self::ExpiredOrRevoked => "expired",
+            Self::OtherAccount => "other_account",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn text(&self, strings: &CollabStrings, workspace: &str) -> String {
+        match self {
+            Self::Accepted if workspace.trim().is_empty() => strings.invite_joined.into(),
+            Self::Accepted => strings.invite_accepted.replace("{workspace}", workspace),
+            Self::UnderReview => strings.invite_under_review.into(),
+            Self::AlreadyMember => strings.invite_already_member.into(),
+            Self::SeatLimitReached => strings.invite_seat_limit.into(),
+            Self::ExpiredOrRevoked => strings.invite_expired.into(),
+            Self::OtherAccount => strings.invite_other_account.into(),
+            Self::Failed => strings.request_failed.into(),
+        }
+    }
+
+    /// A result that ends the invitation. `Failed` can try again.
+    pub const fn is_final(&self) -> bool {
+        !matches!(self, Self::Failed)
+    }
+}
+
+/// The invitation sheet that an invitation link opens.
+pub struct InvitePanel {
+    pub token: InviteToken,
+    /// The server of the link. The account of this server answers the invitation.
+    pub origin: CanonicalOrigin,
+    pub preview: Option<InvitePreview>,
+    pub result: Option<InviteResult>,
+}
+
+impl InvitePanel {
+    pub fn workspace_label(&self) -> String {
+        self.preview
+            .as_ref()
+            .map(|p| {
+                p.workspace_name
+                    .clone()
+                    .unwrap_or_else(|| p.workspace_id.clone())
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// The `Share` sheet of one cloud document.
+pub struct SharePanel {
+    pub workspace_id: String,
+    pub doc_id: String,
+    pub scope: AccountScope,
+    pub share: Option<DocShareState>,
+    pub message: Option<CollabMessage>,
+}
+
+impl SharePanel {
+    pub fn address(&self) -> PublicDocAddress {
+        PublicDocAddress {
+            origin: self.scope.origin.clone(),
+            workspace_id: self.workspace_id.clone(),
+            doc_id: self.doc_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryTab {
+    Preview,
+    Changes,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RestoreStep {
+    Idle,
+    Confirm,
+    Restoring,
+}
+
+/// The `History` sheet of one cloud document. It keeps at most one parsed version in memory,
+/// and it writes nothing to SQLite.
+pub struct HistoryPanel {
+    pub workspace_id: String,
+    pub doc_id: String,
+    pub scope: AccountScope,
+    pub entries: Vec<DocHistoryEntry>,
+    pub has_more: bool,
+    pub loaded: bool,
+    pub selected: Option<usize>,
+    pub preview: HistoryPreviewSession,
+    /// The bytes of the selected version, for a restore.
+    pub snapshot: Option<DocHistorySnapshot>,
+    pub diff: Option<HistoryDiff>,
+    pub tab: HistoryTab,
+    pub restore: RestoreStep,
+    pub message: Option<CollabMessage>,
+    /// The selection waits for the request in flight to end before it loads.
+    pub queued: bool,
+}
+
+impl HistoryPanel {
+    /// Drop the selected version and its parsed preview.
+    pub fn clear_preview(&mut self) {
+        self.queued = false;
+        self.preview.close();
+        self.snapshot = None;
+        self.diff = None;
+        self.restore = RestoreStep::Idle;
+    }
+}
+
+/// Requests of the collaboration panels. Each answer carries the generation of its request,
+/// so a late answer to a closed or replaced panel changes nothing.
+#[derive(Default)]
+pub struct CollabState {
+    pub members: Option<MembersPanel>,
+    pub invite_email: TextFieldState,
+    pub invite: Option<InvitePanel>,
+    pub share: Option<SharePanel>,
+    pub history: Option<HistoryPanel>,
+    generation: u64,
+    in_flight: Option<u64>,
+}
+
+impl CollabState {
+    pub fn is_busy(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub(crate) fn begin(&mut self) -> Option<u64> {
+        if self.in_flight.is_some() {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.in_flight = Some(self.generation);
+        Some(self.generation)
+    }
+
+    /// End request `generation`. Return `false` when a newer panel replaced its own.
+    pub(crate) fn finish(&mut self, generation: u64) -> bool {
+        if self.in_flight == Some(generation) {
+            self.in_flight = None;
+        }
+        self.generation == generation
+    }
+
+    /// Forget the answers that requests in flight bring back.
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.in_flight = None;
+    }
+}
+
+impl MobileAppState {
+    /// Scope and name of the active workspace, when it is a cloud workspace.
+    fn active_cloud_target(&self) -> Option<(AccountScope, String, String)> {
+        let ws = self.active_workspace();
+        let scope = workspace_account_scope(ws)?;
+        Some((scope, ws.summary.id.clone(), ws.summary.name.clone()))
+    }
+
+    /// Whether the active workspace offers the cloud sheets (`Members`, `Share`, `History`).
+    pub fn active_workspace_is_cloud(&self) -> bool {
+        self.active_cloud_target().is_some()
+    }
+
+    /// Open `Members` for the active cloud workspace. Return `false` for a local workspace.
+    pub fn open_members_sheet(&mut self, trigger: Option<&str>, now_ms: f64) -> bool {
+        let Some((scope, workspace_id, workspace_name)) = self.active_cloud_target() else {
+            return false;
+        };
+        self.collab.invalidate();
+        self.collab.invite_email.clear();
+        self.collab.members = Some(MembersPanel {
+            workspace_id,
+            workspace_name,
+            scope,
+            capabilities: None,
+            members: Vec::new(),
+            total_count: 0,
+            has_more: false,
+            invite_link: None,
+            link_ttl: InviteLinkTtl::OneWeek,
+            selected: None,
+            confirm: None,
+            leave: None,
+            message: None,
+        });
+        self.open_sheet_from(MobileSheet::Members, trigger, now_ms);
+        true
+    }
+
+    /// Open `Share` for `doc_id` of the active cloud workspace.
+    pub fn open_share_sheet(&mut self, doc_id: &str, trigger: Option<&str>, now_ms: f64) -> bool {
+        let Some((scope, workspace_id, _)) = self.active_cloud_target() else {
+            return false;
+        };
+        self.collab.invalidate();
+        self.collab.share = Some(SharePanel {
+            workspace_id,
+            doc_id: doc_id.to_string(),
+            scope,
+            share: None,
+            message: None,
+        });
+        self.open_sheet_from(MobileSheet::Share, trigger, now_ms);
+        true
+    }
+
+    /// Open `History` for `doc_id` of the active cloud workspace.
+    pub fn open_history_sheet(&mut self, doc_id: &str, trigger: Option<&str>, now_ms: f64) -> bool {
+        let Some((scope, workspace_id, _)) = self.active_cloud_target() else {
+            return false;
+        };
+        self.collab.invalidate();
+        self.collab.history = Some(HistoryPanel {
+            workspace_id,
+            doc_id: doc_id.to_string(),
+            scope,
+            entries: Vec::new(),
+            has_more: false,
+            loaded: false,
+            selected: None,
+            preview: HistoryPreviewSession::default(),
+            snapshot: None,
+            diff: None,
+            tab: HistoryTab::Preview,
+            restore: RestoreStep::Idle,
+            message: None,
+            queued: false,
+        });
+        self.open_sheet_from(MobileSheet::History, trigger, now_ms);
+        true
+    }
+
+    /// Open the invitation of `token` on the server at `origin`.
+    pub fn open_invite_sheet(&mut self, origin: CanonicalOrigin, token: InviteToken, now_ms: f64) {
+        self.collab.invalidate();
+        self.collab.invite = Some(InvitePanel {
+            token,
+            origin,
+            preview: None,
+            result: None,
+        });
+        self.open_sheet_from(MobileSheet::InviteAccept, None, now_ms);
+    }
+
+    /// The signed-in account of the server at `origin`, if there is one.
+    pub fn account_for_origin(&self, origin: &CanonicalOrigin) -> Option<AccountScope> {
+        self.cloud
+            .active_account
+            .as_ref()
+            .filter(|scope| &scope.origin == origin)
+            .or_else(|| {
+                self.cloud
+                    .accounts
+                    .keys()
+                    .find(|scope| &scope.origin == origin)
+            })
+            .filter(|scope| {
+                self.cloud.effective_access(scope) == affine_client::AccountAccess::Active
+            })
+            .cloned()
+    }
+
+    /// Release what a closed collaboration sheet holds. A closed `History` drops its parsed
+    /// version at once.
+    pub(crate) fn release_collab_sheet(&mut self, sheet: MobileSheet) {
+        match sheet {
+            MobileSheet::History => {
+                if let Some(panel) = &mut self.collab.history {
+                    panel.clear_preview();
+                    panel.selected = None;
+                }
+                self.collab.invalidate();
+            }
+            MobileSheet::Members => {
+                self.collab.invite_email.clear();
+                self.collab.invalidate();
+            }
+            MobileSheet::Share | MobileSheet::InviteAccept => self.collab.invalidate(),
+            _ => {}
+        }
+    }
+}
+
+/// Text of the error `error` in the collaboration sheets.
+pub fn collab_error_text(error: &RemoteError, strings: &MobileStrings) -> String {
+    let c = strings.collab;
+    match error {
+        RemoteError::SeatLimitExceeded => c.invite_seat_limit.into(),
+        RemoteError::OwnerCannotLeave => c.owner_cannot_leave.into(),
+        RemoteError::InvalidOrExpiredInvite => c.invite_expired.into(),
+        RemoteError::InviteAccountMismatch => c.invite_other_account.into(),
+        RemoteError::AlreadyMember => c.invite_already_member.into(),
+        RemoteError::PermissionRevoked | RemoteError::ReadOnly => c.publish_no_permission.into(),
+        RemoteError::SessionExpired => strings.sign_in_to_resume.into(),
+        _ => c.request_failed.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(user: &str, role: WorkspaceRole, status: MemberInviteStatus) -> WorkspaceMember {
+        WorkspaceMember {
+            user_id: Some(user.into()),
+            email: Some(format!("{user}@example.com")),
+            name: None,
+            avatar_url: None,
+            role,
+            status,
+            created_at_ms: None,
+            has_password: None,
+        }
+    }
+
+    fn panel(caps: WorkspaceCapabilities, members: Vec<WorkspaceMember>) -> MembersPanel {
+        MembersPanel {
+            workspace_id: "ws".into(),
+            workspace_name: "Team".into(),
+            scope: AccountScope {
+                origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+                user_id: "me".into(),
+            },
+            capabilities: Some(caps),
+            total_count: members.len() as u32,
+            members,
+            has_more: false,
+            invite_link: None,
+            link_ttl: InviteLinkTtl::OneWeek,
+            selected: None,
+            confirm: None,
+            leave: None,
+            message: None,
+        }
+    }
+
+    fn caps(owner: bool, admin: bool, seat_limit: Option<u32>) -> WorkspaceCapabilities {
+        WorkspaceCapabilities {
+            users_read: true,
+            users_manage: owner || admin,
+            administrators_manage: owner,
+            transfer_owner: owner,
+            is_owner: owner,
+            is_admin: admin,
+            seat_limit,
+            member_count: 4,
+            is_selfhosted: true,
+        }
+    }
+
+    #[test]
+    fn member_actions_and_counts_follow_the_server_capabilities() {
+        use MemberAction::*;
+        use MemberInviteStatus::*;
+        use WorkspaceRole::*;
+        let members = vec![
+            member("me", Owner, Accepted),
+            member("ada", Collaborator, Accepted),
+            member("bo", Admin, Accepted),
+            member("cy", Collaborator, UnderReview),
+        ];
+        let strings = crate::strings::MobileLocale::En.strings().collab;
+        let cases: [(WorkspaceCapabilities, [&[MemberAction]; 4], &str); 3] = [
+            (
+                caps(true, false, None),
+                [
+                    &[],
+                    &[MakeAdmin, TransferOwner, Remove],
+                    &[MakeCollaborator, TransferOwner, Remove],
+                    &[Approve, Remove],
+                ],
+                "4 members",
+            ),
+            (
+                caps(false, true, Some(10)),
+                [&[], &[Remove], &[], &[Approve, Remove]],
+                "4 of 10 seats",
+            ),
+            (caps(false, false, None), [&[], &[], &[], &[]], "4 members"),
+        ];
+        for (caps, expected, count) in cases {
+            let panel = panel(caps, members.clone());
+            for (idx, actions) in expected.iter().enumerate() {
+                assert_eq!(panel.actions(idx), actions.to_vec(), "{idx}");
+            }
+            assert_eq!(panel.count_label(strings), count);
+        }
+    }
+
+    #[test]
+    fn invite_results_map_statuses_and_errors() {
+        for (status, result) in [
+            (MemberInviteStatus::Accepted, InviteResult::Accepted),
+            (MemberInviteStatus::UnderReview, InviteResult::UnderReview),
+            (
+                MemberInviteStatus::NeedMoreSeat,
+                InviteResult::SeatLimitReached,
+            ),
+        ] {
+            assert_eq!(InviteResult::from_status(status), result);
+        }
+        for (error, result) in [
+            (RemoteError::AlreadyMember, InviteResult::AlreadyMember),
+            (
+                RemoteError::SeatLimitExceeded,
+                InviteResult::SeatLimitReached,
+            ),
+            (
+                RemoteError::InvalidOrExpiredInvite,
+                InviteResult::ExpiredOrRevoked,
+            ),
+            (
+                RemoteError::InviteAccountMismatch,
+                InviteResult::OtherAccount,
+            ),
+            (RemoteError::TransientNetwork, InviteResult::Failed),
+        ] {
+            assert_eq!(InviteResult::from_error(&error), result);
+        }
+    }
+}
