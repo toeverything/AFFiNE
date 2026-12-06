@@ -542,6 +542,7 @@ impl core::fmt::Display for BlockSnapshotId<'_> {
 }
 
 /// A block placed in world space.
+#[derive(Clone)]
 pub struct FlowBlock {
     pub block_id: String,
     pub is_title_block: bool,
@@ -655,7 +656,7 @@ pub struct FlowInput<'a> {
     pub doc_directory: Option<&'a dyn crate::directory::WorkspaceDocDirectory>,
     /// Transient committed draft from an open equation editor (zero CRDT writeback).
     pub equation_draft: Option<&'a EquationDraft>,
-    /// Bumped whenever `page_titles`, `images`, or `pdf_previews` change.
+    /// Bumped whenever `page_titles` or `pdf_previews` change.
     pub env_rev: u64,
     /// Explicit layout direction supplied by the host shell.
     pub direction: ui::Direction,

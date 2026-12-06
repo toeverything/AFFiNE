@@ -588,6 +588,26 @@ pub enum ImageSlot {
     Ready(Arc<RenderImage>),
 }
 
+impl ImageSlot {
+    /// Deterministic `(state, image_id)` tag for per-block layout caching.
+    /// `Loading` shares tag `0` with an absent slot because both render the same placeholder.
+    pub fn fingerprint(&self) -> (u8, usize) {
+        match self {
+            Self::Loading => (0, 0),
+            Self::Unavailable => (1, 0),
+            Self::Ready(img) => (2, img.id.0),
+        }
+    }
+}
+
+/// Fingerprint of `source_id` in `images`, treating an absent entry identically to `Loading`.
+pub fn image_slot_fingerprint(
+    images: &std::collections::HashMap<String, ImageSlot>,
+    source_id: &str,
+) -> (u8, usize) {
+    images.get(source_id).map_or((0, 0), ImageSlot::fingerprint)
+}
+
 /// Maximum encoded image payload decoded on the UI thread, matching the room relay's
 /// 64 MiB blob limit so existing workspace images up to [`blocksuite_playground_doc::MAX_BLOB_BYTES`]
 /// remain readable (picker admission enforces its own stricter limit separately).

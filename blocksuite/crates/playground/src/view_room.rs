@@ -254,7 +254,6 @@ impl PlaygroundView {
                     }
                     if matches!(self.images.get(source_id), Some(ImageSlot::Unavailable)) {
                         self.images.insert(source_id.clone(), ImageSlot::Loading);
-                        self.env_rev += 1;
                     }
                 }
                 effects
@@ -271,7 +270,6 @@ impl PlaygroundView {
                 let slot = decode_image(&bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
                 self.state.blobs.insert(source_id.clone(), Arc::new(bytes));
                 self.images.insert(source_id, slot);
-                self.env_rev += 1;
                 blob_arrived = true;
                 Ok(RoomEffects::default())
             }
@@ -289,7 +287,6 @@ impl PlaygroundView {
                         && !matches!(self.images.get(&source_id), Some(ImageSlot::Unavailable))
                     {
                         self.images.insert(source_id, ImageSlot::Unavailable);
-                        self.env_rev += 1;
                     }
                 }
                 Ok(RoomEffects::default())

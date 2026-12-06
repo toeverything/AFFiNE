@@ -556,6 +556,7 @@ impl PlaygroundView {
         self.flow.database_state.mobile_readonly = self.database_readonly;
         self.flow.database_state.clock_ms = self.local_calendar_now(cx).0;
         self.layout = None;
+        self.images.discard_dirty_tracking();
         self.reset_document_interaction();
         self.last_opened_link_url = None;
         self.last_link_popup_caret = None;

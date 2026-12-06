@@ -18,6 +18,7 @@ mod bookmark_block;
 mod code_preview;
 mod display_sig;
 mod embed_blocks;
+mod image_relayout;
 mod inline;
 mod layout;
 #[cfg(not(target_arch = "wasm32"))]
@@ -53,11 +54,11 @@ pub use code_preview::{
     has_pdf_page_provider, notify_preview_wakeup, query_code_preview_provider,
     register_code_preview_provider, subscribe_preview_wakeup,
 };
-pub use display_sig::block_drawn_link_snapshot;
+pub use display_sig::{block_drawn_link_snapshot, collect_image_affected_blocks};
 pub use embed_blocks::civil_from_days;
 pub use inline::{
     ImageSlot, InlineAlign, InlineBaseline, InlineLayout, InlineStyle, decode_image,
-    decode_image_with_dimensions, layout_inline,
+    decode_image_with_dimensions, image_slot_fingerprint, layout_inline,
 };
 pub use layout::BlockFlow;
 #[cfg(not(target_arch = "wasm32"))]

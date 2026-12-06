@@ -488,7 +488,9 @@ impl PlaygroundView {
     /// Revisions of the page titles, decoded media and previews that
     /// [`Self::prepare_preview_scene`] reads, as `(env_rev, preview_rev)`.
     pub fn preview_revisions(&self) -> (u64, u64) {
-        let preview_rev = block_flow::preview_revision().wrapping_add(self.pdf_viewer.preview_rev);
+        let preview_rev = block_flow::preview_revision()
+            .wrapping_add(self.pdf_viewer.preview_rev)
+            .wrapping_add(self.images.rev());
         (self.env_rev, preview_rev)
     }
 

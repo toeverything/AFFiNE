@@ -100,6 +100,8 @@ pub(crate) struct ImageStore {
     missing_bytes: BTreeSet<String>,
     access_gen: HashMap<String, u64>,
     gen_counter: u64,
+    rev: u64,
+    dirty_sources: Option<BTreeSet<String>>,
     pending_dropped: HashMap<ImageId, Arc<RenderImage>>,
     download_sink: Option<BlobDownloadFn>,
 }
@@ -145,21 +147,46 @@ impl ImageStore {
         self.queue_retired(img);
     }
 
+    pub(crate) fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    pub(crate) fn discard_dirty_tracking(&mut self) {
+        self.dirty_sources = None;
+    }
+
+    pub(crate) fn take_dirty_sources(&mut self) -> Option<BTreeSet<String>> {
+        self.dirty_sources.replace(BTreeSet::new())
+    }
+
     /// Insert or replace an image slot, queueing any superseded decoded [`RenderImage`]
-    /// for cross-frame GPU atlas reclamation.
-    pub(crate) fn insert(&mut self, source_id: String, slot: ImageSlot) {
+    /// for cross-frame GPU atlas reclamation. Returns `true` when the visual slot changed.
+    pub(crate) fn insert(&mut self, source_id: String, slot: ImageSlot) -> bool {
         self.missing_bytes.remove(&source_id);
         self.gen_counter = self.gen_counter.wrapping_add(1);
         self.access_gen.insert(source_id.clone(), self.gen_counter);
+        let old_fp = self
+            .slots
+            .get(&source_id)
+            .map_or((0, 0), ImageSlot::fingerprint);
+        let new_fp = slot.fingerprint();
+        let changed = old_fp != new_fp;
         let new_id = match &slot {
             ImageSlot::Ready(img) => Some(img.id),
             _ => None,
         };
-        if let Some(ImageSlot::Ready(old)) = self.slots.insert(source_id, slot)
+        if let Some(ImageSlot::Ready(old)) = self.slots.insert(source_id.clone(), slot)
             && Some(old.id) != new_id
         {
             self.queue_retired(old);
         }
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+            if let Some(dirty) = &mut self.dirty_sources {
+                dirty.insert(source_id);
+            }
+        }
+        changed
     }
 
     /// Mark a source with no bytes yet, so an arrival can replace its error placeholder.
@@ -167,9 +194,9 @@ impl ImageStore {
         if self.missing_bytes.contains(&source_id) {
             return false;
         }
-        self.insert(source_id.clone(), ImageSlot::Unavailable);
+        let changed = self.insert(source_id.clone(), ImageSlot::Unavailable);
         self.missing_bytes.insert(source_id);
-        true
+        changed
     }
 
     pub(crate) fn needs_decode(&self, source_id: &str) -> bool {
@@ -180,13 +207,24 @@ impl ImageStore {
     pub(crate) fn remove(&mut self, source_id: &str) {
         self.missing_bytes.remove(source_id);
         self.access_gen.remove(source_id);
+        let old_fp = self
+            .slots
+            .get(source_id)
+            .map_or((0, 0), ImageSlot::fingerprint);
         if let Some(ImageSlot::Ready(old)) = self.slots.remove(source_id) {
             self.queue_retired(old);
+        }
+        if old_fp != (0, 0) {
+            self.rev = self.rev.wrapping_add(1);
+            if let Some(dirty) = &mut self.dirty_sources {
+                dirty.insert(source_id.to_string());
+            }
         }
     }
 
     /// Clear all slots on document switch and queue every decoded image for GPU reclamation.
     pub(crate) fn clear(&mut self) {
+        let had_entries = !self.slots.is_empty();
         let retired: Vec<Arc<RenderImage>> = self
             .slots
             .drain()
@@ -200,6 +238,10 @@ impl ImageStore {
         }
         self.missing_bytes.clear();
         self.access_gen.clear();
+        self.discard_dirty_tracking();
+        if had_entries {
+            self.rev = self.rev.wrapping_add(1);
+        }
     }
 
     /// Reconcile cached images against the active page's `referenced` blob set using the
@@ -323,6 +365,11 @@ impl ImageStore {
     #[cfg(test)]
     pub(crate) fn reset_pending_for_test(&mut self) {
         self.pending_dropped.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dirty_sources_len_for_test(&self) -> Option<usize> {
+        self.dirty_sources.as_ref().map(BTreeSet::len)
     }
 }
 

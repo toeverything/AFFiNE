@@ -14,7 +14,7 @@ use super::*;
 /// World-space page layout with per-block reuse across passes.
 #[derive(Default)]
 pub struct BlockFlow {
-    bodies: HashMap<String, (u64, Rc<BlockBody>)>,
+    pub(super) bodies: HashMap<String, (u64, Rc<BlockBody>)>,
     database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
     database_authoring_hits: HashMap<String, Vec<crate::database::DatabaseAuthoringHit>>,
     database_popover_anchors: HashMap<String, crate::database::DatabasePopoverAnchor>,
@@ -321,20 +321,19 @@ impl BlockFlow {
 }
 
 impl<'a> FlowPass<'a> {
-    fn body(
-        &mut self,
-        key: &str,
-        content: &dyn std::fmt::Debug,
-        build: impl FnOnce(&mut Self) -> BlockBody,
-    ) -> Rc<BlockBody> {
+    fn reuse_clean_body(&mut self, key: &str) -> Option<Rc<BlockBody>> {
         if self.dirty.is_some_and(|ids| !ids.contains(key))
             && let Some((id, cached)) = self.previous.remove_entry(key)
         {
             self.stats.reused += 1;
             let body = cached.1.clone();
             self.next.insert(id, cached);
-            return body;
+            return Some(body);
         }
+        None
+    }
+
+    pub(super) fn finish_fingerprint(&self, content: &dyn std::fmt::Debug) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         super::surface_ref::hash_debug(content, &mut hasher);
         self.input.width.to_bits().hash(&mut hasher);
@@ -349,8 +348,15 @@ impl<'a> FlowPass<'a> {
         if let Some(c) = self.text_color_override {
             (c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()).hash(&mut hasher);
         }
-        let fingerprint = hasher.finish();
+        hasher.finish()
+    }
 
+    fn body_with_hash(
+        &mut self,
+        key: &str,
+        fingerprint: u64,
+        build: impl FnOnce(&mut Self) -> BlockBody,
+    ) -> Rc<BlockBody> {
         let body = match self.previous.get(key) {
             Some((previous, body)) if *previous == fingerprint => {
                 self.stats.reused += 1;
@@ -364,6 +370,179 @@ impl<'a> FlowPass<'a> {
         self.next
             .insert(key.to_string(), (fingerprint, body.clone()));
         body
+    }
+
+    fn body(
+        &mut self,
+        key: &str,
+        content: &dyn std::fmt::Debug,
+        build: impl FnOnce(&mut Self) -> BlockBody,
+    ) -> Rc<BlockBody> {
+        if let Some(body) = self.reuse_clean_body(key) {
+            return body;
+        }
+        let fingerprint = self.finish_fingerprint(content);
+        self.body_with_hash(key, fingerprint, build)
+    }
+
+    pub(super) fn node_fingerprint_hash(
+        &self,
+        node: &BlockNode,
+        width: f32,
+        list_depth: usize,
+        align: BlockAlign,
+    ) -> u64 {
+        let draft_for_node = self.input.equation_draft.filter(|d| match d {
+            EquationDraft::Block { block_id, .. } | EquationDraft::Inline { block_id, .. } => {
+                block_id == &node.id
+            }
+        });
+        let preview_rev =
+            super::preview::node_preview_fingerprint(node, draft_for_node, self.input.pdf_previews);
+        let embed_preview = match &node.content {
+            BlockContent::EmbedLinkedDoc { page_id, .. }
+            | BlockContent::EmbedSyncedDoc { page_id, .. } => {
+                self.input.doc_directory.and_then(|dir| {
+                    dir.doc_preview(&crate::directory::EditorDocId::from(page_id.as_str()))
+                })
+            }
+            _ => None,
+        };
+        let surface_ref_sig = match &node.content {
+            BlockContent::SurfaceRef { reference, .. } => {
+                super::surface_ref::surface_ref_fingerprint(
+                    self.input.snapshot,
+                    self.input.doc_directory,
+                    reference,
+                    &node.id,
+                )
+            }
+            _ => 0,
+        };
+        let block_utc_offset = embed_preview
+            .as_ref()
+            .filter(|p| p.updated_at_ms > 0)
+            .map_or(self.input.utc_offset_minutes, |p| {
+                self.input.utc_offset_for(p.updated_at_ms)
+            });
+        let db_sig = matches!(node.content, BlockContent::Database(_)).then(|| {
+            let off = i64::from(self.input.utc_offset_for(self.database_state.clock_ms));
+            let day = self
+                .database_state
+                .clock_ms
+                .saturating_add(off * 60_000)
+                .div_euclid(86_400_000);
+            (
+                self.database_state.state_for(&node.id),
+                self.database_state.mobile_readonly,
+                day,
+            )
+        });
+        let code_preview_sig = match &node.content {
+            BlockContent::Code { language, text, .. }
+                if self.code_preview_blocks.contains(&node.id) =>
+            {
+                Some(
+                    CodePreviewKind::from_language(language)
+                        .map_or_else(super::preview_revision, |k| {
+                            super::code_preview::code_preview_revision(k, text)
+                        }),
+                )
+            }
+            _ => None,
+        };
+        let table_focused = matches!(node.content, BlockContent::Table(_))
+            && self.focused_table_block == Some(node.id.as_str());
+        let embed_card_state = matches!(node.content, BlockContent::ExternalEmbed { .. })
+            .then(|| self.effective_embed_state(&node.id));
+        let local_collapsed = matches!(
+            node.content,
+            BlockContent::Paragraph {
+                kind: blocksuite_playground_doc::schema::ParagraphType::Text
+                    | blocksuite_playground_doc::schema::ParagraphType::Quote,
+                ..
+            }
+        ) && !node.children.is_empty()
+            && self.local_collapsed.contains(&node.id);
+        let image_preview_sig = self
+            .image_resize_preview
+            .filter(|(id, _, _)| *id == node.id)
+            .map(|(_, w, h)| (w.to_bits(), h.to_bits()));
+        let extra_prop_sig: u8 = match &node.content {
+            BlockContent::Bookmark { .. } => {
+                match node.props.get("prop:style").and_then(|v| v.as_str()) {
+                    Some("list") => 1,
+                    Some("vertical") => 2,
+                    Some("cube") => 3,
+                    _ => 0,
+                }
+            }
+            BlockContent::Code { .. } => {
+                let ln = match node.props.get("prop:lineNumber").and_then(|v| v.as_bool()) {
+                    None => 0,
+                    Some(false) => 1,
+                    Some(true) => 2,
+                };
+                let col = u8::from(
+                    node.props
+                        .get("prop:collapsed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                );
+                ln | (col << 2)
+            }
+            BlockContent::Callout { .. } => match node.children.first().map(|c| &c.content) {
+                Some(BlockContent::Paragraph { kind, .. }) => (*kind as u8).wrapping_add(1),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        let linked_doc_alias =
+            matches!(&node.content, BlockContent::EmbedLinkedDoc { .. }).then(|| {
+                ["prop:title", "prop:description"]
+                    .map(|key| node.props.get(key).and_then(|value| value.as_str()))
+            });
+        let doc_display_sig = self.input.doc_directory.and_then(|dir| {
+            super::display_sig::block_doc_display_signature(
+                node,
+                dir,
+                &self.input.snapshot.doc_id,
+                self.embed_depth,
+                &self.visited_embeds,
+            )
+        });
+        let image_sig = super::display_sig::block_image_signature(
+            node,
+            self.input.images,
+            self.input.doc_directory,
+            &self.input.snapshot.doc_id,
+            self.embed_depth,
+            &self.visited_embeds,
+        );
+        let caption_draft_for_node = self.caption_draft.filter(|d| d.block_id == node.id);
+        let fingerprint = (
+            &node.content,
+            node.children.is_empty(),
+            width.to_bits(),
+            list_depth,
+            align,
+            preview_rev,
+            draft_for_node,
+            embed_preview,
+            block_utc_offset,
+            surface_ref_sig,
+            db_sig,
+            (
+                code_preview_sig,
+                table_focused,
+                embed_card_state,
+                local_collapsed,
+                image_preview_sig,
+                (extra_prop_sig, linked_doc_alias, doc_display_sig, image_sig),
+                caption_draft_for_node,
+            ),
+        );
+        self.finish_fingerprint(&fingerprint)
     }
 
     /// Place `nodes` as siblings at horizontal offset `x` within `max_right`, collapsing
@@ -399,157 +578,14 @@ impl<'a> FlowPass<'a> {
                 | BlockContent::List { text_align, .. } => text_align.unwrap_or(inherited_align),
                 _ => inherited_align,
             };
-            let draft_for_node = self.input.equation_draft.filter(|d| match d {
-                EquationDraft::Block { block_id, .. } | EquationDraft::Inline { block_id, .. } => {
-                    block_id == &node.id
-                }
-            });
-            let preview_rev = super::preview::node_preview_fingerprint(
-                node,
-                draft_for_node,
-                self.input.pdf_previews,
-            );
-            let embed_preview = match &node.content {
-                BlockContent::EmbedLinkedDoc { page_id, .. }
-                | BlockContent::EmbedSyncedDoc { page_id, .. } => {
-                    self.input.doc_directory.and_then(|dir| {
-                        dir.doc_preview(&crate::directory::EditorDocId::from(page_id.as_str()))
-                    })
-                }
-                _ => None,
+            let body = if let Some(cached) = self.reuse_clean_body(&node.id) {
+                cached
+            } else {
+                let fp = self.node_fingerprint_hash(node, width, list_depth, align);
+                self.body_with_hash(&node.id, fp, |pass| {
+                    pass.block_body(node, width, list_depth, align)
+                })
             };
-            let surface_ref_sig = match &node.content {
-                BlockContent::SurfaceRef { reference, .. }
-                    if !(self.dirty.is_some_and(|ids| !ids.contains(&node.id))
-                        && self.previous.contains_key(&node.id)) =>
-                {
-                    super::surface_ref::surface_ref_fingerprint(
-                        self.input.snapshot,
-                        self.input.doc_directory,
-                        reference,
-                        &node.id,
-                    )
-                }
-                _ => 0,
-            };
-            let block_utc_offset = embed_preview
-                .as_ref()
-                .filter(|p| p.updated_at_ms > 0)
-                .map_or(self.input.utc_offset_minutes, |p| {
-                    self.input.utc_offset_for(p.updated_at_ms)
-                });
-            let db_sig = matches!(node.content, BlockContent::Database(_)).then(|| {
-                let off = i64::from(self.input.utc_offset_for(self.database_state.clock_ms));
-                let day = self
-                    .database_state
-                    .clock_ms
-                    .saturating_add(off * 60_000)
-                    .div_euclid(86_400_000);
-                (
-                    self.database_state.state_for(&node.id),
-                    self.database_state.mobile_readonly,
-                    day,
-                )
-            });
-            let code_preview_sig = match &node.content {
-                BlockContent::Code { language, text, .. }
-                    if self.code_preview_blocks.contains(&node.id) =>
-                {
-                    Some(
-                        CodePreviewKind::from_language(language)
-                            .map_or_else(super::preview_revision, |k| {
-                                super::code_preview::code_preview_revision(k, text)
-                            }),
-                    )
-                }
-                _ => None,
-            };
-            let table_focused = matches!(node.content, BlockContent::Table(_))
-                && self.focused_table_block == Some(node.id.as_str());
-            let embed_card_state = matches!(node.content, BlockContent::ExternalEmbed { .. })
-                .then(|| self.effective_embed_state(&node.id));
-            let local_collapsed = matches!(
-                node.content,
-                BlockContent::Paragraph {
-                    kind: blocksuite_playground_doc::schema::ParagraphType::Text
-                        | blocksuite_playground_doc::schema::ParagraphType::Quote,
-                    ..
-                }
-            ) && !node.children.is_empty()
-                && self.local_collapsed.contains(&node.id);
-            let image_preview_sig = self
-                .image_resize_preview
-                .filter(|(id, _, _)| *id == node.id)
-                .map(|(_, w, h)| (w.to_bits(), h.to_bits()));
-            let extra_prop_sig: u8 = match &node.content {
-                BlockContent::Bookmark { .. } => {
-                    match node.props.get("prop:style").and_then(|v| v.as_str()) {
-                        Some("list") => 1,
-                        Some("vertical") => 2,
-                        Some("cube") => 3,
-                        _ => 0,
-                    }
-                }
-                BlockContent::Code { .. } => {
-                    let ln = match node.props.get("prop:lineNumber").and_then(|v| v.as_bool()) {
-                        None => 0,
-                        Some(false) => 1,
-                        Some(true) => 2,
-                    };
-                    let col = u8::from(
-                        node.props
-                            .get("prop:collapsed")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false),
-                    );
-                    ln | (col << 2)
-                }
-                BlockContent::Callout { .. } => match node.children.first().map(|c| &c.content) {
-                    Some(BlockContent::Paragraph { kind, .. }) => (*kind as u8).wrapping_add(1),
-                    _ => 0,
-                },
-                _ => 0,
-            };
-            let linked_doc_alias = matches!(&node.content, BlockContent::EmbedLinkedDoc { .. })
-                .then(|| {
-                    ["prop:title", "prop:description"]
-                        .map(|key| node.props.get(key).and_then(|value| value.as_str()))
-                });
-            let doc_display_sig = self.input.doc_directory.and_then(|dir| {
-                super::display_sig::block_doc_display_signature(
-                    node,
-                    dir,
-                    &self.input.snapshot.doc_id,
-                    self.embed_depth,
-                    &self.visited_embeds,
-                )
-            });
-            let caption_draft_for_node = self.caption_draft.filter(|d| d.block_id == node.id);
-            let fingerprint = (
-                &node.content,
-                node.children.is_empty(),
-                width.to_bits(),
-                list_depth,
-                align,
-                preview_rev,
-                draft_for_node,
-                embed_preview,
-                block_utc_offset,
-                surface_ref_sig,
-                db_sig,
-                (
-                    code_preview_sig,
-                    table_focused,
-                    embed_card_state,
-                    local_collapsed,
-                    image_preview_sig,
-                    (extra_prop_sig, linked_doc_alias, doc_display_sig),
-                    caption_draft_for_node,
-                ),
-            );
-            let body = self.body(&node.id, &fingerprint, |pass| {
-                pass.block_body(node, width, list_depth, align)
-            });
             let gap = match self.pending_margin {
                 None => body.margin_top,
                 Some(previous) => previous.max(body.margin_top),
@@ -581,7 +617,7 @@ impl<'a> FlowPass<'a> {
                         blocksuite_playground_doc::schema::ParagraphType::Text
                         | blocksuite_playground_doc::schema::ParagraphType::Quote,
                     ..
-                } => (!local_collapsed, 0),
+                } => (!self.local_collapsed.contains(&node.id), 0),
                 BlockContent::Paragraph { collapsed, .. } => (!collapsed, 0),
                 BlockContent::Database(_) | BlockContent::Unknown(_) => (false, 0),
                 _ => (true, 0),

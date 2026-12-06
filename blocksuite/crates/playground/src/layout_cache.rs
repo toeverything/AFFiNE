@@ -50,6 +50,7 @@ pub(crate) struct LayoutKey {
     draft_hash: u64,
     db_revision: u64,
     table_focus_hash: u64,
+    images_rev: u64,
     environment: LayoutEnvironment,
 }
 
@@ -278,7 +279,6 @@ impl PlaygroundView {
                 {
                     let slot = decode_image(bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
                     self.images.insert(source_id, slot);
-                    self.env_rev += 1;
                 }
             } else if let Some(room) = &self.room
                 && !self.blob_fetches.contains_key(&source_id)
@@ -291,8 +291,8 @@ impl PlaygroundView {
                     },
                 );
                 room.link.send(RoomCommand::FetchBlob(source_id));
-            } else if self.room.is_none() && self.images.mark_missing(source_id) {
-                self.env_rev += 1;
+            } else if self.room.is_none() {
+                self.images.mark_missing(source_id);
             }
         }
     }
@@ -532,6 +532,7 @@ impl PlaygroundView {
             draft_hash,
             db_revision: self.flow.database_state.revision(),
             table_focus_hash,
+            images_rev: self.images.rev(),
             environment: LayoutEnvironment {
                 width_bits: width.to_bits(),
                 theme: self.theme,
@@ -547,13 +548,83 @@ impl PlaygroundView {
         if let Some((cached, layout)) = &self.layout
             && *cached == key
         {
+            let _ = self.images.take_dirty_sources();
             return Some(layout.clone());
         }
+        let dirty_sources = self.images.take_dirty_sources();
         let snapshot = self.preedit_snapshot().map(Rc::new).unwrap_or(snapshot);
+        self.flow.database_state.mobile_readonly = self.database_readonly;
+        self.flow.database_state.clock_ms = now_ms;
+        let offset_at = self.utc_offset_resolver();
+        let doc_dir = self
+            .custom_doc_directory
+            .as_deref()
+            .unwrap_or(&self.default_doc_directory);
+        let flow_input = FlowInput {
+            typography: Some(self.editor_typography),
+            snapshot: &snapshot,
+            width,
+            theme: self.theme,
+            page_titles: &self.page_titles,
+            images: &self.images,
+            pdf_previews: Some(&self.pdf_previews),
+            doc_directory: Some(doc_dir),
+            equation_draft: equation_draft.as_ref(),
+            env_rev: self.env_rev,
+            direction: window.layout_direction(),
+            form_factor: self.form_factor,
+            utc_offset_minutes,
+            utc_offset_at: Some(&offset_at),
+        };
+
+        let images_untracked = self
+            .layout
+            .as_ref()
+            .is_some_and(|(old, _)| old.images_rev != key.images_rev)
+            && dirty_sources.is_none();
+        let images_only = dirty_sources.is_some()
+            && self.layout.as_ref().is_some_and(|(old, _)| {
+                old.doc_rev == key.doc_rev
+                    && old.draft_hash == key.draft_hash
+                    && old.db_revision == key.db_revision
+                    && old.table_focus_hash == key.table_focus_hash
+                    && old.environment == key.environment
+                    && self.flow.focused_table_block.as_deref() == focused_table
+                    && self.dirty_text.as_ref().is_some_and(BTreeSet::is_empty)
+            });
+        let (img_dirty, can_fast_patch) = match dirty_sources {
+            Some(ref sources)
+                if !sources.is_empty()
+                    && (images_only
+                        || self
+                            .layout
+                            .as_ref()
+                            .is_some_and(|(old, _)| old.environment == key.environment)) =>
+            {
+                crate::block_flow::collect_image_affected_blocks(&snapshot, Some(doc_dir), sources)
+            }
+            _ => (BTreeSet::new(), false),
+        };
+        if images_only
+            && can_fast_patch
+            && let Some((_, old_layout)) = self.layout.as_ref()
+            && let Some(patched) =
+                self.flow
+                    .relayout_image_blocks(old_layout, &flow_input, &img_dirty, window)
+        {
+            self.active_note_flow.invalidate();
+            let layout = Rc::new(patched);
+            self.layout = Some((key, layout.clone()));
+            return Some(layout);
+        }
+
         let old = self.layout.as_ref().map(|(old, _)| old);
         let draft_changed = old.is_some_and(|old| old.draft_hash != key.draft_hash);
         let same_environment = old.is_some_and(|old| old.environment == key.environment);
-        let mut dirty = self.dirty_text.take().filter(|_| same_environment);
+        let mut dirty = self
+            .dirty_text
+            .take()
+            .filter(|_| same_environment && !images_untracked);
         if draft_changed {
             // A changed equation draft marks only its block dirty, so one keystroke lays out
             // one block. A closed equation editor names no block: the pass lays out all blocks.
@@ -574,35 +645,14 @@ impl PlaygroundView {
         }
         if let Some(set) = &mut dirty {
             set.append(&mut db_dirty);
+            let mut img_dirty = img_dirty;
+            set.append(&mut img_dirty);
         }
-        self.flow.database_state.mobile_readonly = self.database_readonly;
-        self.flow.database_state.clock_ms = now_ms;
-        let offset_at = self.utc_offset_resolver();
-        let doc_dir = self
-            .custom_doc_directory
-            .as_deref()
-            .unwrap_or(&self.default_doc_directory);
         self.active_note_flow.invalidate();
-        let layout = Rc::new(self.flow.layout_changed(
-            &FlowInput {
-                typography: Some(self.editor_typography),
-                snapshot: &snapshot,
-                width,
-                theme: self.theme,
-                page_titles: &self.page_titles,
-                images: &self.images,
-                pdf_previews: Some(&self.pdf_previews),
-                doc_directory: Some(doc_dir),
-                equation_draft: equation_draft.as_ref(),
-                env_rev: self.env_rev,
-                direction: window.layout_direction(),
-                form_factor: self.form_factor,
-                utc_offset_minutes,
-                utc_offset_at: Some(&offset_at),
-            },
-            window,
-            dirty.as_ref(),
-        ));
+        let layout = Rc::new(
+            self.flow
+                .layout_changed(&flow_input, window, dirty.as_ref()),
+        );
         self.dirty_text = Some(BTreeSet::new());
         self.layout = Some((key, layout.clone()));
         Some(layout)

@@ -15,6 +15,7 @@ impl PlaygroundView {
             }
             self.editor_typography = EditorTypography::new(style, self.editor_font_size());
             self.layout = None;
+            self.images.discard_dirty_tracking();
             cx.notify();
         }
     }
@@ -28,6 +29,7 @@ impl PlaygroundView {
         if typography != self.editor_typography {
             self.editor_typography = typography;
             self.layout = None;
+            self.images.discard_dirty_tracking();
             cx.notify();
         }
     }

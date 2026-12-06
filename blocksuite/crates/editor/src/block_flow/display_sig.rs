@@ -1,17 +1,20 @@
 use std::{
-    collections::{BTreeSet, hash_map::DefaultHasher},
+    collections::{BTreeSet, HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
 };
 
 use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode, RichText},
+    read::{BlockContent, BlockNode, PageSnapshot, RichText},
     schema::ParagraphType,
 };
 use y_octo::{Any, TextDeltaOp};
 
 use crate::directory::{EditorDocId, WorkspaceDocDirectory};
 
-use super::embed_blocks::MAX_SYNCED_RECURSION_DEPTH;
+use super::{
+    embed_blocks::MAX_SYNCED_RECURSION_DEPTH,
+    inline::{ImageSlot, image_slot_fingerprint},
+};
 
 pub(super) fn block_doc_display_signature(
     node: &BlockNode,
@@ -184,6 +187,291 @@ fn hash_synced_flow(
             collapsed_heading = Some(level);
         }
     }
+}
+
+pub(super) fn block_image_signature(
+    node: &BlockNode,
+    images: &HashMap<String, ImageSlot>,
+    doc_directory: Option<&dyn WorkspaceDocDirectory>,
+    host_doc_id: &str,
+    embed_depth: usize,
+    visited_embeds: &BTreeSet<String>,
+) -> Option<u64> {
+    let mut hasher = None;
+    hash_node_images(
+        node,
+        images,
+        doc_directory,
+        host_doc_id,
+        embed_depth,
+        visited_embeds,
+        &mut hasher,
+    );
+    hasher.map(|h| h.finish())
+}
+
+fn hash_node_images(
+    node: &BlockNode,
+    images: &HashMap<String, ImageSlot>,
+    doc_directory: Option<&dyn WorkspaceDocDirectory>,
+    host_doc_id: &str,
+    embed_depth: usize,
+    visited_embeds: &BTreeSet<String>,
+    hasher: &mut Option<DefaultHasher>,
+) {
+    match &node.content {
+        BlockContent::Image { source_id, .. } => {
+            let h = hasher.get_or_insert_with(DefaultHasher::new);
+            source_id.hash(h);
+            image_slot_fingerprint(images, source_id).hash(h);
+        }
+        BlockContent::EmbedSyncedDoc { page_id, .. } => {
+            let Some(dir) = doc_directory else {
+                return;
+            };
+            let mut visited = visited_embeds.clone();
+            visited.insert(host_doc_id.to_string());
+            if embed_depth >= MAX_SYNCED_RECURSION_DEPTH || visited.contains(page_id) {
+                return;
+            }
+            let Some(target_snap) = dir.doc_snapshot(&EditorDocId::from(page_id.as_str())) else {
+                return;
+            };
+            let Some(root) = &target_snap.root else {
+                return;
+            };
+            visited.insert(page_id.clone());
+            let mut preview_nodes: Vec<&BlockNode> = Vec::new();
+            for child in &root.children {
+                if child.is_edgeless_only() {
+                    continue;
+                }
+                match &child.content {
+                    BlockContent::Note { hidden: true, .. } => continue,
+                    BlockContent::Note { .. } => {
+                        preview_nodes.extend(child.children.iter());
+                    }
+                    _ => preview_nodes.push(child),
+                }
+            }
+            hash_synced_images(
+                &preview_nodes,
+                images,
+                dir,
+                page_id,
+                embed_depth + 1,
+                &visited,
+                hasher,
+            );
+        }
+        _ => {}
+    }
+}
+
+fn hash_synced_images(
+    nodes: &[&BlockNode],
+    images: &HashMap<String, ImageSlot>,
+    dir: &dyn WorkspaceDocDirectory,
+    doc_id: &str,
+    embed_depth: usize,
+    visited: &BTreeSet<String>,
+    hasher: &mut Option<DefaultHasher>,
+) {
+    let mut collapsed_heading: Option<u8> = None;
+    for &node in nodes {
+        if let Some(level) = collapsed_heading {
+            match node.heading_level() {
+                Some(next) if next <= level => collapsed_heading = None,
+                _ => continue,
+            }
+        }
+        if node.is_edgeless_only() {
+            continue;
+        }
+        hash_node_images(
+            node,
+            images,
+            Some(dir),
+            doc_id,
+            embed_depth,
+            visited,
+            hasher,
+        );
+        let shows_children = match &node.content {
+            BlockContent::List { collapsed, .. } => !collapsed,
+            BlockContent::Paragraph {
+                kind: ParagraphType::Text | ParagraphType::Quote,
+                ..
+            } => true,
+            BlockContent::Paragraph { collapsed, .. } => !collapsed,
+            BlockContent::Database(_) | BlockContent::Unknown(_) => false,
+            _ => true,
+        };
+        if shows_children && !node.children.is_empty() {
+            let children: Vec<&BlockNode> = node.children.iter().collect();
+            hash_synced_images(&children, images, dir, doc_id, embed_depth, visited, hasher);
+        }
+        if let (
+            Some(level),
+            BlockContent::Paragraph {
+                collapsed: true, ..
+            },
+        ) = (node.heading_level(), &node.content)
+        {
+            collapsed_heading = Some(level);
+        }
+    }
+}
+
+fn synced_doc_uses_any_image(
+    page_id: &str,
+    dir: Option<&dyn WorkspaceDocDirectory>,
+    host_doc_id: &str,
+    embed_depth: usize,
+    visited_embeds: &BTreeSet<String>,
+    dirty_sources: &BTreeSet<String>,
+) -> bool {
+    let Some(dir) = dir else {
+        return false;
+    };
+    let mut visited = visited_embeds.clone();
+    visited.insert(host_doc_id.to_string());
+    if embed_depth >= MAX_SYNCED_RECURSION_DEPTH || visited.contains(page_id) {
+        return false;
+    }
+    let Some(target_snap) = dir.doc_snapshot(&EditorDocId::from(page_id)) else {
+        return false;
+    };
+    let Some(root) = &target_snap.root else {
+        return false;
+    };
+    visited.insert(page_id.to_string());
+    for node in root.walk() {
+        if node.is_edgeless_only() {
+            continue;
+        }
+        match &node.content {
+            BlockContent::Image { source_id, .. } if dirty_sources.contains(source_id) => {
+                return true;
+            }
+            BlockContent::EmbedSyncedDoc { page_id, .. }
+                if synced_doc_uses_any_image(
+                    page_id,
+                    Some(dir),
+                    &target_snap.doc_id,
+                    embed_depth + 1,
+                    &visited,
+                    dirty_sources,
+                ) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Find every Page-visible block id in `snapshot` that references a `source_id` in `dirty_sources`,
+/// along with whether every affected block is a childless `affine:image` outside any `affine:callout`
+/// (eligible for in-place `FlowLayout` Y-offset patching without a full flow pass).
+pub fn collect_image_affected_blocks(
+    snapshot: &PageSnapshot,
+    doc_directory: Option<&dyn WorkspaceDocDirectory>,
+    dirty_sources: &BTreeSet<String>,
+) -> (BTreeSet<String>, bool) {
+    let mut affected = BTreeSet::new();
+    let mut can_fast_patch = true;
+    if dirty_sources.is_empty() {
+        return (affected, can_fast_patch);
+    }
+    let Some(root) = snapshot.root.as_ref() else {
+        return (affected, can_fast_patch);
+    };
+    let visited = BTreeSet::new();
+
+    fn visit_nodes(
+        nodes: &[BlockNode],
+        in_callout: bool,
+        doc_id: &str,
+        doc_directory: Option<&dyn WorkspaceDocDirectory>,
+        visited: &BTreeSet<String>,
+        dirty_sources: &BTreeSet<String>,
+        affected: &mut BTreeSet<String>,
+        can_fast_patch: &mut bool,
+    ) {
+        for node in nodes {
+            if node.is_edgeless_only() {
+                continue;
+            }
+            match &node.content {
+                BlockContent::Image { source_id, .. } if dirty_sources.contains(source_id) => {
+                    affected.insert(node.id.clone());
+                    if in_callout || !node.children.is_empty() {
+                        *can_fast_patch = false;
+                    }
+                }
+                BlockContent::EmbedSyncedDoc { page_id, .. }
+                    if synced_doc_uses_any_image(
+                        page_id,
+                        doc_directory,
+                        doc_id,
+                        0,
+                        visited,
+                        dirty_sources,
+                    ) =>
+                {
+                    affected.insert(node.id.clone());
+                    *can_fast_patch = false;
+                }
+                _ => {}
+            }
+            if !node.children.is_empty() {
+                let child_in_callout =
+                    in_callout || matches!(node.content, BlockContent::Callout { .. });
+                visit_nodes(
+                    &node.children,
+                    child_in_callout,
+                    doc_id,
+                    doc_directory,
+                    visited,
+                    dirty_sources,
+                    affected,
+                    can_fast_patch,
+                );
+            }
+        }
+    }
+
+    for child in &root.children {
+        if child.is_edgeless_only() {
+            continue;
+        }
+        match &child.content {
+            BlockContent::Note { hidden: true, .. } => continue,
+            BlockContent::Note { .. } => visit_nodes(
+                &child.children,
+                false,
+                &snapshot.doc_id,
+                doc_directory,
+                &visited,
+                dirty_sources,
+                &mut affected,
+                &mut can_fast_patch,
+            ),
+            _ => visit_nodes(
+                std::slice::from_ref(child),
+                false,
+                &snapshot.doc_id,
+                doc_directory,
+                &visited,
+                dirty_sources,
+                &mut affected,
+                &mut can_fast_patch,
+            ),
+        }
+    }
+    (affected, can_fast_patch)
 }
 
 const ALL_DOC_LINK_ICONS: [crate::directory::DocLinkIcon; 7] = [

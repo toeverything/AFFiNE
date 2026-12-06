@@ -162,6 +162,9 @@ impl PlaygroundView {
         self.touch_selection_menu_open = false;
         self.edgeless_readonly_selection_target = None;
         self.mode = target;
+        if target == PlaygroundMode::Edgeless {
+            self.images.discard_dirty_tracking();
+        }
         self.dirty_text = None;
         self.context_paste_task = None;
         self.context_menu_target = None;
@@ -234,6 +237,7 @@ impl PlaygroundView {
         self.flow.database_state.mobile_readonly = self.database_readonly;
         self.flow.database_state.clock_ms = self.local_calendar_now(cx).0;
         self.layout = None;
+        self.images.discard_dirty_tracking();
         self.reset_presentation();
         self.edgeless = crate::edgeless::EdgelessCanvasState::new();
         self.active_touch_owner = crate::TouchStrokeOwner::None;
@@ -419,28 +423,48 @@ impl PlaygroundView {
         use crate::block_flow::{ImageSlot, decode_image};
         use std::task::Poll;
 
-        let mut updates = updates.into_iter().peekable();
-        if updates.peek().is_none() {
-            return;
-        }
-        self.capture_reading_anchor();
+        let mut any_changed = false;
+        let mut anchor_captured = false;
         for (source_id, update) in updates {
-            let slot = match update {
-                Poll::Pending => ImageSlot::Loading,
-                Poll::Ready(None) => ImageSlot::Unavailable,
+            let changed = match update {
+                Poll::Pending => {
+                    self.state.blobs.remove(&source_id);
+                    self.images.insert(source_id, ImageSlot::Loading)
+                }
+                Poll::Ready(None) => {
+                    self.state.blobs.remove(&source_id);
+                    self.images.insert(source_id, ImageSlot::Unavailable)
+                }
                 Poll::Ready(Some(bytes)) => {
-                    let slot =
-                        decode_image(&bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
-                    self.state
+                    if self
+                        .state
                         .blobs
-                        .extend_synced([(source_id.clone(), std::sync::Arc::new(bytes))]);
-                    slot
+                        .get(&source_id)
+                        .is_some_and(|existing| existing.as_slice() == bytes.as_slice())
+                        && !self.images.needs_decode(&source_id)
+                    {
+                        false
+                    } else {
+                        let slot =
+                            decode_image(&bytes).map_or(ImageSlot::Unavailable, ImageSlot::Ready);
+                        self.state
+                            .blobs
+                            .extend_synced([(source_id.clone(), std::sync::Arc::new(bytes))]);
+                        self.images.insert(source_id, slot)
+                    }
                 }
             };
-            self.images.insert(source_id, slot);
+            if changed {
+                if !anchor_captured {
+                    self.capture_reading_anchor();
+                    anchor_captured = true;
+                }
+                any_changed = true;
+            }
         }
-        self.env_rev += 1;
-        cx.notify();
+        if any_changed {
+            cx.notify();
+        }
     }
 
     pub fn scroll_offset(&self) -> f32 {
@@ -1236,5 +1260,1167 @@ mod tests {
                 );
             }
         });
+    }
+
+    fn encode_test_png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+        let mut out = Vec::new();
+        let mut cursor = std::io::Cursor::new(&mut out);
+        img.write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode png");
+        out
+    }
+
+    fn build_403_block_image_doc(same_height: bool) -> crate::DocState {
+        let mut state = crate::DocState::new("img-403", 7).expect("doc state");
+        state
+            .workspace
+            .create_page(crate::HOME_PAGE_ID, "Public Image Test", 1)
+            .unwrap();
+        let page = state
+            .workspace
+            .ensure_page(crate::HOME_PAGE_ID)
+            .expect("home page");
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Public Image Test".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            1,
+        )
+        .unwrap();
+        let (w, h) = if same_height {
+            (320.0, 200.0)
+        } else {
+            (0.0, 0.0)
+        };
+        for i in 0..201 {
+            page.add_block(
+                &format!("p-{i}"),
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!("Paragraph {i}: unchanged prose block."),
+                },
+                Some("note"),
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                &format!("img-{i}"),
+                BlockSpec::Image {
+                    source_id: format!("blob-{i}"),
+                    caption: String::new(),
+                    width: w,
+                    height: h,
+                    xywh: None,
+                },
+                Some("note"),
+                None,
+                1,
+            )
+            .unwrap();
+        }
+        state
+    }
+
+    #[test]
+    fn embedded_image_blob_arrival_relayouts_only_target_blocks_and_matches_full_layout_403_blocks()
+    {
+        use std::task::Poll;
+
+        for (case_name, same_height, png_w, png_h) in [
+            ("same_height", true, 320, 200),
+            ("height_changed", false, 320, 480),
+        ] {
+            let h =
+                EmbeddedTestHarness::new(390, 844, 0.0, 0.0, 390.0, 844.0, PlaygroundMode::Page);
+            let doc = build_403_block_image_doc(same_height);
+            h.app.update(|cx| {
+                h.editor.update(cx, |v, cx| {
+                    v.set_document(doc, cx);
+                    v.set_embedded_image_blobs(
+                        (0..201).map(|i| (format!("blob-{i}"), Poll::Pending)),
+                        cx,
+                    );
+                });
+            });
+            h.hw.request_frame();
+
+            let before = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+            assert_eq!(before.blocks.len(), 403, "{case_name}: expected 403 blocks");
+            assert_eq!(before.stats.laid_out, 403, "{case_name}: cold layout");
+
+            // Empty and unreferenced updates cause 0 relayouts.
+            h.app.update(|cx| {
+                h.editor.update(cx, |v, cx| {
+                    v.set_embedded_image_blobs(std::iter::empty(), cx);
+                });
+            });
+            h.hw.request_frame();
+            let after_empty = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+            assert!(
+                std::rc::Rc::ptr_eq(&before, &after_empty),
+                "{case_name}: empty update must reuse exact FlowLayout Rc"
+            );
+
+            let unref_png = encode_test_png(64, 64, [1, 2, 3, 255]);
+            h.app.update(|cx| {
+                h.editor.update(cx, |v, cx| {
+                    v.set_embedded_image_blobs(
+                        [(
+                            "unreferenced-blob".to_string(),
+                            Poll::Ready(Some(unref_png)),
+                        )],
+                        cx,
+                    );
+                });
+            });
+            h.hw.request_frame();
+            let after_unref = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+            assert_eq!(
+                after_unref.stats.laid_out, 0,
+                "{case_name}: unreferenced blob must lay out 0 blocks"
+            );
+
+            // Arrive a single image in the middle of the 403-block document.
+            let target_png = encode_test_png(png_w, png_h, [10, 120, 220, 255]);
+            h.app.update(|cx| {
+                h.editor.update(cx, |v, cx| {
+                    v.set_embedded_image_blobs(
+                        [("blob-50".to_string(), Poll::Ready(Some(target_png.clone())))],
+                        cx,
+                    );
+                });
+            });
+            h.hw.request_frame();
+
+            let after_one = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+            assert_eq!(
+                after_one.stats.laid_out, 1,
+                "{case_name}: single image arrival must relayout 1/403 blocks"
+            );
+            assert_eq!(
+                after_one.stats.reused, 402,
+                "{case_name}: remaining 402 blocks must be reused"
+            );
+            assert!(
+                after_one.block("img-50").unwrap().body.is_resizable_image(),
+                "{case_name}: arrived image must render decoded bitmap"
+            );
+            if same_height {
+                assert_eq!(
+                    after_one.block("p-51").unwrap().y,
+                    before.block("p-51").unwrap().y,
+                    "{case_name}: same-height arrival must preserve downstream Y coordinates"
+                );
+            } else {
+                assert_ne!(
+                    after_one.block("img-50").unwrap().body.height,
+                    before.block("img-50").unwrap().body.height,
+                    "{case_name}: expected image height to change"
+                );
+            }
+
+            // Duplicate blob arrival must trigger 0 layout work and keep exact Rc.
+            h.app.update(|cx| {
+                h.editor.update(cx, |v, cx| {
+                    v.set_embedded_image_blobs(
+                        [("blob-50".to_string(), Poll::Ready(Some(target_png.clone())))],
+                        cx,
+                    );
+                });
+            });
+            h.hw.request_frame();
+            let after_dup = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+            assert!(
+                std::rc::Rc::ptr_eq(&after_one, &after_dup),
+                "{case_name}: duplicate blob must not trigger a relayout pass"
+            );
+
+            // Verify 0.0 px Y-coordinate parity against a fresh cold full layout.
+            let full_h =
+                EmbeddedTestHarness::new(390, 844, 0.0, 0.0, 390.0, 844.0, PlaygroundMode::Page);
+            let full_doc = build_403_block_image_doc(same_height);
+            full_h.app.update(|cx| {
+                full_h.editor.update(cx, |v, cx| {
+                    v.set_document(full_doc, cx);
+                    v.set_embedded_image_blobs(
+                        (0..201).map(|i| {
+                            let val = if i == 50 {
+                                Poll::Ready(Some(target_png.clone()))
+                            } else {
+                                Poll::Pending
+                            };
+                            (format!("blob-{i}"), val)
+                        }),
+                        cx,
+                    );
+                });
+            });
+            full_h.hw.request_frame();
+            let full_layout = full_h
+                .app
+                .update(|cx| full_h.editor.read(cx).flow_layout().unwrap());
+            assert_eq!(after_one.blocks.len(), full_layout.blocks.len());
+            assert_eq!(
+                after_one.height, full_layout.height,
+                "{case_name}: total document height must match full relayout with 0 px error"
+            );
+            for (inc, full) in after_one.blocks.iter().zip(full_layout.blocks.iter()) {
+                assert_eq!(inc.block_id, full.block_id);
+                assert_eq!(
+                    inc.y, full.y,
+                    "{case_name}: block `{}` y mismatch ({} vs {})",
+                    inc.block_id, inc.y, full.y
+                );
+                assert_eq!(inc.body.height, full.body.height);
+            }
+        }
+    }
+
+    #[test]
+    fn embedded_image_blob_shared_source_replace_and_remove_revert_to_placeholder() {
+        use std::task::Poll;
+
+        let build_shared_doc = || {
+            let mut state = crate::DocState::new("img-shared", 8).expect("doc state");
+            state
+                .workspace
+                .create_page(crate::HOME_PAGE_ID, "Shared Source", 1)
+                .unwrap();
+            let page = state
+                .workspace
+                .ensure_page(crate::HOME_PAGE_ID)
+                .expect("home page");
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Shared Source".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "img-a",
+                BlockSpec::Image {
+                    source_id: "blob-shared".into(),
+                    caption: String::new(),
+                    width: 0.0,
+                    height: 0.0,
+                    xywh: None,
+                },
+                Some("note"),
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "p-mid",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Between shared images".into(),
+                },
+                Some("note"),
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "img-b",
+                BlockSpec::Image {
+                    source_id: "blob-shared".into(),
+                    caption: String::new(),
+                    width: 0.0,
+                    height: 0.0,
+                    xywh: None,
+                },
+                Some("note"),
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "p-tail",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Tail paragraph".into(),
+                },
+                Some("note"),
+                None,
+                1,
+            )
+            .unwrap();
+            state
+        };
+
+        let h = EmbeddedTestHarness::new(800, 700, 0.0, 0.0, 800.0, 700.0, PlaygroundMode::Page);
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_document(build_shared_doc(), cx);
+                v.set_embedded_image_blobs([("blob-shared".to_string(), Poll::Pending)], cx);
+            });
+        });
+        h.hw.request_frame();
+
+        // 1. Arrive blob-shared: both img-a and img-b refresh (2/5 blocks laid out).
+        let png_small = encode_test_png(200, 100, [30, 140, 200, 255]);
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_embedded_image_blobs(
+                    [("blob-shared".to_string(), Poll::Ready(Some(png_small)))],
+                    cx,
+                );
+            });
+        });
+        h.hw.request_frame();
+        let after_first = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+        assert_eq!(after_first.stats.laid_out, 2);
+        assert_eq!(after_first.stats.reused, 3);
+        assert_eq!(after_first.block("img-a").unwrap().body.height, 100.0);
+        assert_eq!(after_first.block("img-b").unwrap().body.height, 100.0);
+
+        // 2. Replace blob-shared with taller PNG: both refresh and downstream Y shifts accurately.
+        let png_tall = encode_test_png(240, 320, [200, 60, 40, 255]);
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_embedded_image_blobs(
+                    [(
+                        "blob-shared".to_string(),
+                        Poll::Ready(Some(png_tall.clone())),
+                    )],
+                    cx,
+                );
+            });
+        });
+        h.hw.request_frame();
+        let after_replace = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+        assert_eq!(after_replace.stats.laid_out, 2);
+        assert_eq!(after_replace.block("img-a").unwrap().body.height, 320.0);
+        assert_eq!(after_replace.block("img-b").unwrap().body.height, 320.0);
+        assert_eq!(
+            after_replace.block("p-mid").unwrap().y,
+            after_first.block("p-mid").unwrap().y + 220.0
+        );
+        assert_eq!(
+            after_replace.block("p-tail").unwrap().y,
+            after_first.block("p-tail").unwrap().y + 440.0
+        );
+
+        // 3. Delete via Poll::Pending -> reverts to Loading placeholder (270px) and clears blob bytes.
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_embedded_image_blobs([("blob-shared".to_string(), Poll::Pending)], cx);
+            });
+        });
+        h.hw.request_frame();
+        let after_pending = h.app.update(|cx| {
+            let v = h.editor.read(cx);
+            assert!(v.state.blobs.get("blob-shared").is_none());
+            v.flow_layout().unwrap()
+        });
+        assert_eq!(after_pending.stats.laid_out, 2);
+        assert!(
+            !after_pending
+                .block("img-a")
+                .unwrap()
+                .body
+                .is_resizable_image()
+        );
+        assert!(
+            !after_pending
+                .block("img-b")
+                .unwrap()
+                .body
+                .is_resizable_image()
+        );
+        assert_eq!(after_pending.block("img-a").unwrap().body.height, 270.0);
+
+        // 4. Delete via Poll::Ready(None) -> reverts to 78px Unavailable card.
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_embedded_image_blobs([("blob-shared".to_string(), Poll::Ready(None))], cx);
+            });
+        });
+        h.hw.request_frame();
+        let after_unavailable = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+        assert_eq!(after_unavailable.stats.laid_out, 2);
+        assert_eq!(after_unavailable.block("img-a").unwrap().body.height, 78.0);
+        assert_eq!(
+            after_unavailable.block("img-a").unwrap().body.plain,
+            "Image loading failed."
+        );
+
+        // 5. Re-delivering png_tall after removal decodes and restores Ready image.
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_embedded_image_blobs(
+                    [("blob-shared".to_string(), Poll::Ready(Some(png_tall)))],
+                    cx,
+                );
+            });
+        });
+        h.hw.request_frame();
+        let after_restore = h.app.update(|cx| h.editor.read(cx).flow_layout().unwrap());
+        assert_eq!(after_restore.stats.laid_out, 2);
+        assert!(
+            after_restore
+                .block("img-a")
+                .unwrap()
+                .body
+                .is_resizable_image()
+        );
+        assert_eq!(after_restore.block("img-a").unwrap().body.height, 320.0);
+    }
+
+    #[test]
+    fn embedded_image_blob_refreshes_edgeless_blocks_and_synced_doc_without_full_relayout() {
+        use std::task::Poll;
+
+        // A. Edgeless mode: surface image arrival updates only that image block (last_frame_relayouts == 1).
+        let eh =
+            EmbeddedTestHarness::new(800, 600, 0.0, 0.0, 800.0, 600.0, PlaygroundMode::Edgeless);
+        let mut ed_doc = crate::DocState::new("ed-img", 9).expect("doc state");
+        ed_doc
+            .workspace
+            .create_page(crate::HOME_PAGE_ID, "Board", 1)
+            .unwrap();
+        {
+            let page = ed_doc
+                .workspace
+                .ensure_page(crate::HOME_PAGE_ID)
+                .expect("home page");
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Board".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "note-1",
+                BlockSpec::Note {
+                    xywh: Some("[0,0,360,200]".into()),
+                },
+                Some("root"),
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "note-p1",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Unchanged note text".into(),
+                },
+                Some("note-1"),
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block("surf", BlockSpec::Surface, Some("root"), None, 1)
+                .unwrap();
+            page.add_block(
+                "surf-img-1",
+                BlockSpec::Image {
+                    source_id: "ed-blob-1".into(),
+                    caption: String::new(),
+                    width: 240.0,
+                    height: 160.0,
+                    xywh: Some("[400,20,240,160]".into()),
+                },
+                Some("surf"),
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "surf-img-2",
+                BlockSpec::Image {
+                    source_id: "ed-blob-2".into(),
+                    caption: String::new(),
+                    width: 240.0,
+                    height: 160.0,
+                    xywh: Some("[400,220,240,160]".into()),
+                },
+                Some("surf"),
+                None,
+                1,
+            )
+            .unwrap();
+        }
+        eh.app.update(|cx| {
+            eh.editor.update(cx, |v, cx| {
+                v.set_document(ed_doc, cx);
+                v.set_embedded_image_blobs(
+                    [
+                        ("ed-blob-1".to_string(), Poll::Pending),
+                        ("ed-blob-2".to_string(), Poll::Pending),
+                    ],
+                    cx,
+                );
+            });
+        });
+        eh.hw.request_frame();
+
+        let png = encode_test_png(240, 160, [40, 180, 90, 255]);
+        eh.app.update(|cx| {
+            eh.editor.update(cx, |v, cx| {
+                v.set_embedded_image_blobs([("ed-blob-1".to_string(), Poll::Ready(Some(png)))], cx);
+            });
+        });
+        eh.hw.request_frame();
+        eh.app.update(|cx| {
+            let v = eh.editor.read(cx);
+            assert_eq!(
+                v.edgeless.last_frame_relayouts, 1,
+                "only surf-img-1 should relayout on ed-blob-1 arrival"
+            );
+            let s1 = v
+                .edgeless
+                .cached_surface_block_layout("surf-img-1")
+                .expect("surf-img-1 layout");
+            assert!(s1.blocks[0].body.is_resizable_image());
+            let s2 = v
+                .edgeless
+                .cached_surface_block_layout("surf-img-2")
+                .expect("surf-img-2 layout");
+            assert!(!s2.blocks[0].body.is_resizable_image());
+        });
+
+        // B. Page EmbedSyncedDoc referencing a child page with an image refreshes ONLY the embed block.
+        let ph = EmbeddedTestHarness::new(800, 600, 0.0, 0.0, 800.0, 600.0, PlaygroundMode::Page);
+        let mut sync_doc = crate::DocState::new("synced-img", 10).expect("doc state");
+        sync_doc
+            .workspace
+            .create_page("child-doc", "Child", 1)
+            .unwrap();
+        if let Some(child) = sync_doc.workspace.page_mut("child-doc") {
+            child
+                .add_block(
+                    "c-root",
+                    BlockSpec::Page {
+                        title: "Child".into(),
+                    },
+                    None,
+                    None,
+                    1,
+                )
+                .unwrap();
+            child
+                .add_block(
+                    "c-note",
+                    BlockSpec::Note { xywh: None },
+                    Some("c-root"),
+                    None,
+                    1,
+                )
+                .unwrap();
+            child
+                .add_block(
+                    "c-img",
+                    BlockSpec::Image {
+                        source_id: "synced-blob".into(),
+                        caption: String::new(),
+                        width: 0.0,
+                        height: 0.0,
+                        xywh: None,
+                    },
+                    Some("c-note"),
+                    None,
+                    1,
+                )
+                .unwrap();
+        }
+        sync_doc
+            .workspace
+            .create_page(crate::HOME_PAGE_ID, "Host", 1)
+            .unwrap();
+        if let Some(home) = sync_doc.workspace.ensure_page(crate::HOME_PAGE_ID).ok() {
+            home.add_block(
+                "h-root",
+                BlockSpec::Page {
+                    title: "Host".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            home.add_block(
+                "h-note",
+                BlockSpec::Note { xywh: None },
+                Some("h-root"),
+                None,
+                1,
+            )
+            .unwrap();
+            home.add_block(
+                "h-p1",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Sibling paragraph".into(),
+                },
+                Some("h-note"),
+                None,
+                1,
+            )
+            .unwrap();
+            home.add_block(
+                "h-synced",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: "child-doc".into(),
+                    caption: String::new(),
+                },
+                Some("h-note"),
+                None,
+                1,
+            )
+            .unwrap();
+        }
+        ph.app.update(|cx| {
+            ph.editor.update(cx, |v, cx| {
+                v.set_document(sync_doc, cx);
+                v.set_embedded_image_blobs([("synced-blob".to_string(), Poll::Pending)], cx);
+            });
+        });
+        ph.hw.request_frame();
+        let before_sync = ph
+            .app
+            .update(|cx| ph.editor.read(cx).flow_layout().unwrap());
+        let before_h = before_sync.block("h-synced").unwrap().body.height;
+
+        let tall_png = encode_test_png(300, 400, [80, 90, 210, 255]);
+        ph.app.update(|cx| {
+            ph.editor.update(cx, |v, cx| {
+                v.set_embedded_image_blobs(
+                    [("synced-blob".to_string(), Poll::Ready(Some(tall_png)))],
+                    cx,
+                );
+            });
+        });
+        ph.hw.request_frame();
+        let after_sync = ph
+            .app
+            .update(|cx| ph.editor.read(cx).flow_layout().unwrap());
+        assert_eq!(after_sync.stats.laid_out, 1);
+        assert_eq!(after_sync.stats.reused, 2);
+        assert!(after_sync.block("h-synced").unwrap().body.height > before_h);
+    }
+
+    #[test]
+    fn edgeless_multi_page_image_delivery_keeps_dirty_tracking_empty_and_matches_page_cold_layout()
+    {
+        use std::task::Poll;
+
+        let build_multi_page_doc = || {
+            let mut state = crate::DocState::new("edgeless-5p", 11).expect("doc state");
+            for p in 0..5 {
+                let page_id = format!("page-{p}");
+                state
+                    .workspace
+                    .create_page(&page_id, &format!("Page {p}"), 1)
+                    .unwrap();
+                let page = state.workspace.ensure_page(&page_id).expect("page");
+                let root_id = format!("root-{p}");
+                let note_id = format!("note-{p}");
+                page.add_block(
+                    &root_id,
+                    BlockSpec::Page {
+                        title: format!("Board {p}"),
+                    },
+                    None,
+                    None,
+                    1,
+                )
+                .unwrap();
+                page.add_block(
+                    &note_id,
+                    BlockSpec::Note {
+                        xywh: Some("[0,0,400,600]".into()),
+                    },
+                    Some(&root_id),
+                    None,
+                    1,
+                )
+                .unwrap();
+                page.add_block(
+                    &format!("p{p}-head"),
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: format!("Page {p} header"),
+                    },
+                    Some(&note_id),
+                    None,
+                    1,
+                )
+                .unwrap();
+                for i in 0..40 {
+                    page.add_block(
+                        &format!("p{p}-img-{i}"),
+                        BlockSpec::Image {
+                            source_id: format!("p{p}-blob-{i}"),
+                            caption: String::new(),
+                            width: 0.0,
+                            height: 0.0,
+                            xywh: None,
+                        },
+                        Some(&note_id),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                }
+                for m in 0..5 {
+                    page.add_block(
+                        &format!("p{p}-miss-{m}"),
+                        BlockSpec::Image {
+                            source_id: format!("p{p}-miss-blob-{m}"),
+                            caption: String::new(),
+                            width: 0.0,
+                            height: 0.0,
+                            xywh: None,
+                        },
+                        Some(&note_id),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                }
+                page.add_block(
+                    &format!("p{p}-tail"),
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: format!("Page {p} tail"),
+                    },
+                    Some(&note_id),
+                    None,
+                    1,
+                )
+                .unwrap();
+            }
+            state
+        };
+
+        let eh =
+            EmbeddedTestHarness::new(420, 800, 0.0, 0.0, 420.0, 800.0, PlaygroundMode::Edgeless);
+        eh.app.update(|cx| {
+            eh.editor.update(cx, |v, cx| {
+                v.set_document(build_multi_page_doc(), cx);
+            });
+        });
+
+        for p in 0..5 {
+            let page_id = format!("page-{p}");
+            let ready_blobs: Vec<_> = (0..40)
+                .map(|i| {
+                    let h = 120 + ((p * 40 + i) % 5) as u32 * 25;
+                    let png = encode_test_png(220, h, [(p * 41) as u8, (i * 6) as u8, 180, 255]);
+                    (format!("p{p}-blob-{i}"), Poll::Ready(Some(png)))
+                })
+                .collect();
+            let missing_blobs: Vec<_> = (0..5)
+                .map(|m| (format!("p{p}-miss-blob-{m}"), Poll::Ready(None)))
+                .collect();
+            eh.app.update(|cx| {
+                eh.editor.update(cx, |v, cx| {
+                    v.switch_active_page(&page_id, None, false, cx);
+                    v.set_embedded_image_blobs(ready_blobs.into_iter().chain(missing_blobs), cx);
+                });
+            });
+            eh.hw.request_frame();
+            eh.app.update(|cx| {
+                let v = eh.editor.read(cx);
+                assert!(
+                    v.layout.is_none(),
+                    "Edgeless mode should not retain Page layout"
+                );
+                assert_eq!(
+                    v.images.dirty_sources_len_for_test(),
+                    None,
+                    "Edgeless page {p} must keep dirty_sources unarmed (0 retained IDs)"
+                );
+            });
+        }
+
+        // Switch back to Page mode on page-4 and verify 0 px Y parity against a cold Page layout.
+        eh.app.update(|cx| {
+            eh.editor.update(cx, |v, cx| {
+                v.set_mode_immediate(PlaygroundMode::Page, cx);
+            });
+        });
+        eh.hw.request_frame();
+        let switched_layout = eh.app.update(|cx| {
+            let v = eh.editor.read(cx);
+            assert_eq!(
+                v.images.dirty_sources_len_for_test(),
+                Some(0),
+                "Page layout arms empty dirty tracking once built"
+            );
+            v.flow_layout().unwrap()
+        });
+
+        let cold_h =
+            EmbeddedTestHarness::new(420, 800, 0.0, 0.0, 420.0, 800.0, PlaygroundMode::Page);
+        let p4_ready: Vec<_> = (0..40)
+            .map(|i| {
+                let h = 120 + ((4 * 40 + i) % 5) as u32 * 25;
+                let png = encode_test_png(220, h, [(4 * 41) as u8, (i * 6) as u8, 180, 255]);
+                (format!("p4-blob-{i}"), Poll::Ready(Some(png)))
+            })
+            .collect();
+        let p4_missing: Vec<_> = (0..5)
+            .map(|m| (format!("p4-miss-blob-{m}"), Poll::Ready(None)))
+            .collect();
+        cold_h.app.update(|cx| {
+            cold_h.editor.update(cx, |v, cx| {
+                v.set_document(build_multi_page_doc(), cx);
+                v.switch_active_page("page-4", None, false, cx);
+                v.set_embedded_image_blobs(p4_ready.into_iter().chain(p4_missing), cx);
+            });
+        });
+        cold_h.hw.request_frame();
+        let cold_layout = cold_h
+            .app
+            .update(|cx| cold_h.editor.read(cx).flow_layout().unwrap());
+
+        assert_eq!(switched_layout.blocks.len(), cold_layout.blocks.len());
+        assert_eq!(switched_layout.height, cold_layout.height);
+        for (inc, full) in switched_layout.blocks.iter().zip(cold_layout.blocks.iter()) {
+            assert_eq!(inc.block_id, full.block_id);
+            assert_eq!(inc.y, full.y);
+            assert_eq!(inc.body.height, full.body.height);
+        }
+    }
+
+    #[test]
+    fn image_store_clear_with_cached_layout_falls_back_to_full_relayout() {
+        use std::task::Poll;
+
+        let mut doc = crate::DocState::new("img-clear", 12).expect("doc state");
+        doc.workspace
+            .create_page(crate::HOME_PAGE_ID, "Clear Fallback", 1)
+            .unwrap();
+        let page = doc
+            .workspace
+            .ensure_page(crate::HOME_PAGE_ID)
+            .expect("home page");
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Clear Fallback".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "p-top",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Before cleared image".into(),
+            },
+            Some("note"),
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "img-0",
+            BlockSpec::Image {
+                source_id: "clear-blob-0".into(),
+                caption: String::new(),
+                width: 0.0,
+                height: 0.0,
+                xywh: None,
+            },
+            Some("note"),
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "p-bottom",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "After cleared image".into(),
+            },
+            Some("note"),
+            None,
+            1,
+        )
+        .unwrap();
+
+        let h = EmbeddedTestHarness::new(800, 600, 0.0, 0.0, 800.0, 600.0, PlaygroundMode::Page);
+        let png = encode_test_png(240, 180, [60, 130, 210, 255]);
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_document(doc, cx);
+                v.set_embedded_image_blobs(
+                    [("clear-blob-0".to_string(), Poll::Ready(Some(png)))],
+                    cx,
+                );
+            });
+        });
+        h.hw.request_frame();
+        let before = h.app.update(|cx| {
+            let v = h.editor.read(cx);
+            assert_eq!(v.images.dirty_sources_len_for_test(), Some(0));
+            v.flow_layout().unwrap()
+        });
+        assert!(before.block("img-0").unwrap().body.is_resizable_image());
+        assert_eq!(before.block("img-0").unwrap().body.height, 180.0);
+
+        // Clearing ImageStore directly while preserving `self.layout` disarms incremental tracking,
+        // so `ensure_layout` falls back to `dirty = None` (full per-block fingerprint check rather
+        // than `dirty = Some(empty)` reusing the stale image body).
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.images.clear();
+                assert!(v.layout.is_some());
+                assert_eq!(v.images.dirty_sources_len_for_test(), None);
+                cx.notify();
+            });
+        });
+        h.hw.request_frame();
+
+        let after_clear = h.app.update(|cx| {
+            let v = h.editor.read(cx);
+            assert_eq!(v.images.dirty_sources_len_for_test(), Some(0));
+            v.flow_layout().unwrap()
+        });
+        assert_eq!(after_clear.stats.laid_out, 1);
+        assert_eq!(after_clear.stats.reused, after_clear.blocks.len() - 1);
+        assert!(
+            !after_clear
+                .block("img-0")
+                .unwrap()
+                .body
+                .is_resizable_image()
+        );
+        assert_eq!(after_clear.block("img-0").unwrap().body.height, 270.0);
+        assert_eq!(
+            after_clear.block("p-bottom").unwrap().y,
+            before.block("p-bottom").unwrap().y + (270.0 - 180.0)
+        );
+    }
+
+    #[test]
+    fn same_page_edgeless_mode_switch_discards_dirty_tracking_across_source_id_replacements() {
+        use std::task::Poll;
+
+        let build_doc = |round: usize| {
+            let mut state = crate::DocState::new("same-page-mode", 13).expect("doc state");
+            state
+                .workspace
+                .create_page(crate::HOME_PAGE_ID, "Same Page Mode Switch", 1)
+                .unwrap();
+            let page = state
+                .workspace
+                .ensure_page(crate::HOME_PAGE_ID)
+                .expect("home page");
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Same Page Mode Switch".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note {
+                    xywh: Some("[0,0,420,800]".into()),
+                },
+                Some("root"),
+                None,
+                1,
+            )
+            .unwrap();
+            for i in 0..40 {
+                page.add_block(
+                    &format!("p-{i}"),
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: format!("Paragraph {i} around image."),
+                    },
+                    Some("note"),
+                    None,
+                    1,
+                )
+                .unwrap();
+                page.add_block(
+                    &format!("img-{i}"),
+                    BlockSpec::Image {
+                        source_id: format!("r{round}-blob-{i}"),
+                        caption: String::new(),
+                        width: 0.0,
+                        height: 0.0,
+                        xywh: None,
+                    },
+                    Some("note"),
+                    None,
+                    1,
+                )
+                .unwrap();
+            }
+            state
+        };
+
+        let round_blobs = |round: usize| -> Vec<(String, Poll<Option<Vec<u8>>>)> {
+            (0..40)
+                .map(|i| {
+                    let key = format!("r{round}-blob-{i}");
+                    if i % 8 == round % 8 {
+                        (key, Poll::Ready(None))
+                    } else {
+                        let h = 110 + ((round * 13 + i * 7) % 6) as u32 * 30;
+                        let png =
+                            encode_test_png(220, h, [(round * 37) as u8, (i * 5) as u8, 190, 255]);
+                        (key, Poll::Ready(Some(png)))
+                    }
+                })
+                .collect()
+        };
+
+        let h = EmbeddedTestHarness::new(420, 844, 0.0, 0.0, 420.0, 844.0, PlaygroundMode::Page);
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_document(build_doc(0), cx);
+                v.set_embedded_image_blobs(round_blobs(0), cx);
+            });
+        });
+        h.hw.request_frame();
+        let initial_rev = h.app.update(|cx| {
+            let v = h.editor.read(cx);
+            let layout = v.flow_layout().unwrap();
+            assert_eq!(layout.blocks.len(), 81);
+            assert_eq!(v.images.dirty_sources_len_for_test(), Some(0));
+            v.images.rev()
+        });
+
+        // Switch the same page into Edgeless mode: tracking must disarm while preserved `layout` stays clean.
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_mode_immediate(PlaygroundMode::Edgeless, cx);
+            });
+        });
+        h.hw.request_frame();
+        let mut prev_rev = h.app.update(|cx| {
+            let v = h.editor.read(cx);
+            assert!(v.layout.is_some());
+            assert_eq!(v.images.dirty_sources_len_for_test(), None);
+            v.images.rev()
+        });
+        assert_eq!(prev_rev, initial_rev);
+
+        // Replace all 40 image sourceIds for 5 rounds on the same page in Edgeless mode.
+        for round in 1..=5 {
+            let updates = round_blobs(round);
+            h.app.update(|cx| {
+                h.editor.update(cx, |v, cx| {
+                    if let Some(page) = v.state.workspace.page_mut(crate::HOME_PAGE_ID) {
+                        for i in 0..40 {
+                            page.set_block_prop(
+                                &format!("img-{i}"),
+                                "prop:sourceId",
+                                y_octo::SessionValue::Any(y_octo::Any::String(format!(
+                                    "r{round}-blob-{i}"
+                                ))),
+                                100 + (round * 40 + i) as u64,
+                            )
+                            .unwrap();
+                        }
+                    }
+                    v.refresh_document();
+                    v.set_embedded_image_blobs(updates, cx);
+                });
+            });
+            h.hw.request_frame();
+            prev_rev = h.app.update(|cx| {
+                let v = h.editor.read(cx);
+                assert_eq!(
+                    v.images.dirty_sources_len_for_test(),
+                    None,
+                    "Edgeless round {round} must not accumulate dirty_sources"
+                );
+                assert!(
+                    v.images.rev() > prev_rev,
+                    "Edgeless round {round} must keep advancing images.rev()"
+                );
+                v.images.rev()
+            });
+        }
+
+        // Switch back to Page mode and check all 81 blocks match a fresh cold layout with 0 px error.
+        h.app.update(|cx| {
+            h.editor.update(cx, |v, cx| {
+                v.set_mode_immediate(PlaygroundMode::Page, cx);
+            });
+        });
+        h.hw.request_frame();
+        let switched_layout = h.app.update(|cx| {
+            let v = h.editor.read(cx);
+            assert_eq!(v.images.dirty_sources_len_for_test(), Some(0));
+            v.flow_layout().unwrap()
+        });
+
+        let cold_h =
+            EmbeddedTestHarness::new(420, 844, 0.0, 0.0, 420.0, 844.0, PlaygroundMode::Page);
+        cold_h.app.update(|cx| {
+            cold_h.editor.update(cx, |v, cx| {
+                v.set_document(build_doc(5), cx);
+                v.set_embedded_image_blobs(round_blobs(5), cx);
+            });
+        });
+        cold_h.hw.request_frame();
+        let cold_layout = cold_h
+            .app
+            .update(|cx| cold_h.editor.read(cx).flow_layout().unwrap());
+
+        assert_eq!(switched_layout.blocks.len(), 81);
+        assert_eq!(switched_layout.blocks.len(), cold_layout.blocks.len());
+        assert_eq!(switched_layout.height, cold_layout.height);
+        for (inc, full) in switched_layout.blocks.iter().zip(cold_layout.blocks.iter()) {
+            assert_eq!(inc.block_id, full.block_id);
+            assert_eq!(inc.x, full.x);
+            assert_eq!(inc.y, full.y);
+            assert_eq!(inc.body.width, full.body.width);
+            assert_eq!(inc.body.height, full.body.height);
+        }
     }
 }

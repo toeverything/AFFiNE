@@ -83,6 +83,7 @@ struct ActiveNoteFlowKey {
     snapshot_rev: u64,
     database_rev: u64,
     env_rev: u64,
+    images_rev: u64,
     inner_width_bits: u32,
     theme: crate::PlaygroundTheme,
     direction: ui::Direction,
@@ -129,6 +130,7 @@ impl PlaygroundView {
             snapshot_rev: self.page().map_or(0, |p| p.revision()),
             database_rev: self.flow.database_state.revision(),
             env_rev: self.env_rev,
+            images_rev: self.images.rev(),
             inner_width_bits: inner_width.to_bits(),
             theme: self.theme,
             direction: window.layout_direction(),
@@ -161,6 +163,7 @@ impl PlaygroundView {
             .layout_nodes(&note_node.children, &flow_input, window);
         // The pass replaced the Page bodies and hit caches, so the Page lays out again.
         self.layout = None;
+        self.images.discard_dirty_tracking();
         self.active_note_flow.key = Some(key);
         self.active_note_flow.passes += 1;
     }
