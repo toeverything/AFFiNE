@@ -4,6 +4,7 @@ mod external_drop;
 mod view;
 mod view_callout_bar;
 mod view_caption;
+mod view_chrome;
 mod view_code_toolbar;
 mod view_context_menu;
 mod view_edits;

@@ -2,6 +2,9 @@ use std::ops::Range;
 
 use y_octo::{TextAttributes, TextDeltaOp, TextInsert};
 
+use super::PageDocSession;
+use crate::DocResult;
+
 struct Span<'a> {
     end: usize,
     embeds_before: usize,
@@ -9,10 +12,17 @@ struct Span<'a> {
     inline_object: bool,
 }
 
-/// Maps search offsets in the rendered text to UTF-16 positions in a live Y.Text.
+impl Span<'_> {
+    fn live_offset(&self, visible: usize) -> usize {
+        visible + self.embeds_before
+    }
+}
+
+/// Maps UTF-16 offsets between plain search text and a live Y.Text.
 pub struct TextReplacementSpans<'a> {
     spans: Vec<Span<'a>>,
     surrogate_interiors: Vec<usize>,
+    live_len: usize,
 }
 
 impl<'a> TextReplacementSpans<'a> {
@@ -53,7 +63,41 @@ impl<'a> TextReplacementSpans<'a> {
         source.is_empty().then_some(Self {
             spans,
             surrogate_interiors,
+            live_len: end + embeds_before,
         })
+    }
+
+    /// Resolve a nonempty search match. Exclude embeds adjacent to its endpoints.
+    pub fn live_range(&self, visible: Range<usize>) -> Option<Range<usize>> {
+        if visible.is_empty() {
+            return None;
+        }
+        let start = self.spans.partition_point(|span| span.end <= visible.start);
+        let end = self.spans.partition_point(|span| span.end < visible.end);
+        Some(
+            self.spans.get(start)?.live_offset(visible.start)
+                ..self.spans.get(end)?.live_offset(visible.end),
+        )
+    }
+
+    /// Project a live Y.Text range onto the plain text. Embeds have no plain width.
+    pub fn visible_range(&self, live: Range<usize>) -> Option<Range<usize>> {
+        let visible_offset = |offset| {
+            if offset > self.live_len {
+                return None;
+            }
+            let index = self
+                .spans
+                .partition_point(|span| span.live_offset(span.end) < offset);
+            let previous_end = index
+                .checked_sub(1)
+                .and_then(|previous| self.spans.get(previous))
+                .map_or(0, |span| span.end);
+            Some(self.spans.get(index).map_or(previous_end, |span| {
+                offset.saturating_sub(span.embeds_before).max(previous_end)
+            }))
+        };
+        Some(visible_offset(live.start)?..visible_offset(live.end)?)
     }
 
     /// Return a splice only when both endpoints bound full scalars in a single text run.
@@ -70,7 +114,7 @@ impl<'a> TextReplacementSpans<'a> {
         }
         let mut delta = vec![
             TextDeltaOp::Retain {
-                retain: (range.start + span.embeds_before) as u64,
+                retain: span.live_offset(range.start) as u64,
                 format: None,
             },
             TextDeltaOp::Delete {
@@ -84,6 +128,14 @@ impl<'a> TextReplacementSpans<'a> {
             });
         }
         Some(delta)
+    }
+}
+
+impl PageDocSession {
+    /// Read the live text runs for offset conversion.
+    pub fn editable_text_delta(&self, id: &str) -> DocResult<Vec<TextDeltaOp>> {
+        let target = self.editable_text_target(id)?;
+        Ok(self.session.read_text_delta(&target)?)
     }
 }
 
@@ -118,6 +170,12 @@ mod tests {
             text("g", Some(style.clone())),
         ];
         let spans = TextReplacementSpans::new(&delta, "Ꭰ😀cd  efg").unwrap();
+        assert_eq!(spans.live_range(0..3), Some(0..3));
+        assert_eq!(spans.live_range(3..5), Some(4..6));
+        assert_eq!(spans.live_range(0..5), Some(0..6));
+        assert_eq!(spans.visible_range(3..4), Some(3..3));
+        assert_eq!(spans.visible_range(4..6), Some(3..5));
+        assert_eq!(spans.visible_range(0..12), None);
         assert_eq!(
             spans.splice(3..5, "ok"),
             Some(vec![

@@ -8,6 +8,7 @@ pub(super) struct ReplaceReport {
     pub(super) query: String,
     replaced: usize,
     skipped: usize,
+    replacement_len: usize,
 }
 
 impl ReplaceReport {
@@ -87,6 +88,13 @@ impl PlaygroundView {
                 if let Some(find) = &mut self.page_find {
                     if advance {
                         find.matches.step(false);
+                        find.matches.track_active(
+                            self.page_id
+                                .as_deref()
+                                .and_then(|id| self.state.workspace.page(id)),
+                        );
+                    } else if !all && report.replaced > 0 {
+                        find.matches.advance_after_replace(report.replacement_len);
                     }
                     find.report = Some(report);
                 }
@@ -126,6 +134,7 @@ impl PlaygroundView {
             query: input.query().into(),
             replaced: 0,
             skipped: 0,
+            replacement_len: replacement.encode_utf16().count(),
         };
         let mut edits = Vec::new();
         let mut title = None;

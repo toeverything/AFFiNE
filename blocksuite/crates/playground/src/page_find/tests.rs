@@ -230,6 +230,68 @@ fn fixture(line_count: usize) -> DocState {
 }
 
 #[test]
+fn page_find_keeps_the_active_match_after_block_and_text_edits() {
+    let session = open(1280, 800, PlaygroundOptions::default());
+    session.view(|view, cx| view.set_document(fixture(4), cx));
+    session.frame();
+    find_shortcut(&session);
+    set_query(&session, "line");
+    session.frame();
+    assert!(key(&session, "enter", Modifiers::default()));
+
+    let active = || {
+        session.view(|view, _| {
+            let find = &view.page_find.as_ref().unwrap().matches;
+            let layout = view.flow_layout().unwrap();
+            let (block, range, _) = find.replacement_hits(&layout, false).next().unwrap();
+            (find.count(), block.block_id.clone(), range)
+        })
+    };
+    assert_eq!(active(), ((2, 3), "line-2".into(), 5..9));
+
+    session.view(|view, cx| {
+        let page = view.page_mut().unwrap();
+        page.add_block(
+            "new-first",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "line".into(),
+            },
+            Some("note"),
+            Some(0),
+            1000,
+        )
+        .unwrap();
+        view.refresh_document();
+        cx.notify();
+    });
+    session.frame();
+    assert_eq!(active(), ((3, 4), "line-2".into(), 5..9));
+
+    session.view(|view, cx| {
+        let page = view.page_mut().unwrap();
+        page.delete_block_subtree("note", "line-1", 1100).unwrap();
+        page.insert_text("line-2", "prop:text", 5, "line 😀 ", 1200)
+            .unwrap();
+        view.refresh_document();
+        cx.notify();
+    });
+    session.frame();
+    assert_eq!(active(), ((3, 4), "line-2".into(), 13..17));
+
+    session.view(|view, cx| {
+        view.page_mut()
+            .unwrap()
+            .delete_block_subtree("note", "line-2", 1300)
+            .unwrap();
+        view.refresh_document();
+        cx.notify();
+    });
+    session.frame();
+    assert_eq!(active(), ((2, 2), "line-3".into(), 5..9));
+}
+
+#[test]
 fn passive_find_updates_keep_the_reading_position() {
     let session = open(1280, 800, PlaygroundOptions::default());
     session.view(|view, cx| view.set_document(fixture(60), cx));
@@ -705,4 +767,200 @@ fn page_replace_1024_block_batch() {
         "Page Replace all (1024 blocks, 1024 matches): median {:.3} ms",
         elapsed[elapsed.len() / 2]
     );
+}
+
+#[cfg(test)]
+mod match_identity {
+    use super::*;
+
+    #[test]
+    fn page_find_tracks_and_replaces_the_original_hit_with_inline_embeds() {
+        use y_octo::{Any, TextDeltaOp, TextInsert};
+
+        let session = open(1280, 800, PlaygroundOptions::default());
+        for (head_embeds, middle_embeds) in [(0, 0), (1, 0), (6, 0), (0, 1)] {
+            let mut doc = fixture(1);
+            let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+            let text = |s: &str| TextDeltaOp::Insert {
+                insert: TextInsert::Text(s.into()),
+                format: None,
+            };
+            let embeds = |count| TextDeltaOp::Insert {
+                insert: TextInsert::Embed(vec![Any::True; count]),
+                format: None,
+            };
+            let mut delta = vec![TextDeltaOp::Delete {
+                delete: "first marker".len() as u64,
+            }];
+            if head_embeds > 0 {
+                delta.push(embeds(head_embeds));
+            }
+            delta.push(text("hit "));
+            if middle_embeds > 0 {
+                delta.push(embeds(middle_embeds));
+            }
+            delta.push(text("hit"));
+            page.apply_text_delta("line-0", "prop:text", &delta, 1000)
+                .unwrap();
+
+            session.view(|view, cx| view.set_document(doc, cx));
+            session.frame();
+            open_replace_shortcut(&session);
+            set_query(&session, "hit");
+            session.frame();
+            assert!(key(&session, "enter", Modifiers::default()));
+            session.view(|view, cx| {
+                view.page_mut()
+                    .unwrap()
+                    .insert_text(
+                        "line-0",
+                        "prop:text",
+                        (4 + head_embeds + middle_embeds) as u64,
+                        "hit 🐈 ",
+                        2000,
+                    )
+                    .unwrap();
+                view.refresh_document();
+                cx.notify();
+            });
+            session.frame();
+            session.view(|view, _| {
+                assert_eq!(view.block_text("line-0"), Some("hit hit 🐈 hit"));
+                let find = &view.page_find.as_ref().unwrap().matches;
+                let layout = view.flow_layout().unwrap();
+                let (block, range, _) = find.replacement_hits(&layout, false).next().unwrap();
+                assert_eq!(find.count(), (3, 3));
+                assert_eq!((block.block_id.as_str(), range), ("line-0", 11..14));
+                let (_, rect, _) = find.active_rect(&layout).unwrap();
+                let text = block.body.text.as_ref().unwrap();
+                let embeds = head_embeds + middle_embeds;
+                let (_, left, right) = text.layout.selection_spans(11 + embeds, 14 + embeds)[0];
+                assert_eq!((rect.x, rect.w), (block.x + text.x + left, right - left));
+            });
+            assert!(key(&session, "tab", Modifiers::default()));
+            set_replacement(&session, "X");
+            assert!(key(&session, "enter", Modifiers::default()));
+            session.view(|view, _| {
+                assert_eq!(view.block_text("line-0"), Some("hit hit 🐈 X"));
+            });
+            assert!(key(&session, "escape", Modifiers::default()));
+        }
+    }
+
+    #[test]
+    fn page_find_moves_to_the_first_table_hit_when_the_active_block_is_deleted() {
+        let session = open(1280, 800, PlaygroundOptions::default());
+        let mut doc = fixture(1);
+        doc.workspace
+            .ensure_page(HOME_PAGE_ID)
+            .unwrap()
+            .add_block(
+                "later",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "later marker".into(),
+                },
+                Some("note"),
+                None,
+                1000,
+            )
+            .unwrap();
+        session.view(|view, cx| view.set_document(doc, cx));
+        session.frame();
+        find_shortcut(&session);
+        set_query(&session, "marker");
+        session.frame();
+        session.view(|view, cx| {
+            view.page_mut()
+                .unwrap()
+                .delete_block_subtree("note", "line-0", 1100)
+                .unwrap();
+            view.refresh_document();
+            cx.notify();
+        });
+        session.frame();
+        session.view(|view, _| {
+            let find = &view.page_find.as_ref().unwrap().matches;
+            let layout = view.flow_layout().unwrap();
+            let (block, range, is_cell) = find.replacement_hits(&layout, false).next().unwrap();
+            assert_eq!(find.count(), (1, 2));
+            assert_eq!(
+                (block.block_id.as_str(), range, is_cell),
+                ("table", 5..11, true)
+            );
+        });
+    }
+
+    #[test]
+    fn page_find_keeps_the_active_table_match_after_cell_text_edits() {
+        let session = open(1280, 800, PlaygroundOptions::default());
+        session.view(|view, cx| view.set_document(fixture(1), cx));
+        session.frame();
+        find_shortcut(&session);
+        set_query(&session, "marker");
+        session.frame();
+        assert!(key(&session, "enter", Modifiers::default()));
+        session.view(|view, cx| {
+            view.page_mut()
+                .unwrap()
+                .splice_table_cell_text("table", "row-0", "col-0", 5, 0, "marker 😀 ", 1000)
+                .unwrap();
+            view.refresh_document();
+            cx.notify();
+        });
+        session.frame();
+        session.view(|view, _| {
+            let find = &view.page_find.as_ref().unwrap().matches;
+            let layout = view.flow_layout().unwrap();
+            let (block, range, is_cell) = find.replacement_hits(&layout, false).next().unwrap();
+            assert_eq!(find.count(), (3, 3));
+            assert_eq!(block.block_id, "table");
+            assert_eq!(range, 15..21);
+            assert!(is_cell);
+        });
+    }
+
+    #[test]
+    fn page_replace_advances_past_matching_replacement_text_and_skips_mixed_marks() {
+        let session = open(1280, 800, PlaygroundOptions::default());
+        session.view(|view, cx| view.set_document(replace_fixture(2), cx));
+        session.frame();
+        open_replace_shortcut(&session);
+        set_query(&session, "marker");
+        assert!(key(&session, "tab", Modifiers::default()));
+        set_replacement(&session, "marker marker");
+        session.frame();
+        for (count, replaced, block, range) in [
+            ((3, 6), "Replaced 1", "line-0", 20..26),
+            (
+                (4, 6),
+                "Replaced 0, skipped 1 formatted or unsupported match",
+                "line-1",
+                4..10,
+            ),
+            ((6, 7), "Replaced 1", "line-1", 20..26),
+        ] {
+            assert!(key(&session, "enter", Modifiers::default()));
+            let frame = session.frame().0;
+            assert_eq!(
+                frame.elements["overlay.page_find.replace_status"]
+                    .text
+                    .as_deref(),
+                Some(replaced)
+            );
+            session.view(|view, _| {
+                let find = &view.page_find.as_ref().unwrap().matches;
+                let layout = view.flow_layout().unwrap();
+                let (next, actual, _) = find.replacement_hits(&layout, false).next().unwrap();
+                assert_eq!(find.count(), count);
+                assert_eq!(next.block_id, block);
+                assert_eq!(actual, range);
+            });
+        }
+        session.view(|view, _| {
+            for block in ["line-0", "line-1"] {
+                assert_eq!(view.block_text(block), Some("Ꭰ😀 marker marker · marker"));
+            }
+        });
+    }
 }

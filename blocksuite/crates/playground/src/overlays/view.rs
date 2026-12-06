@@ -1,14 +1,11 @@
 use std::{ops::Range, time::Duration};
 
-use blocksuite_playground_doc::read::PageSnapshot;
-use ui::{AnyElement, ClipboardItem, Context, KeyDownEvent, MouseDownEvent, Window};
+use ui::{ClipboardItem, Context, KeyDownEvent, MouseDownEvent, Window};
 
 use crate::{
     PlaygroundMode, PlaygroundView,
-    block_flow::{FlowKind, FlowLayout, PagePaint},
-    directory::linked_surface_ref_owner,
+    block_flow::FlowKind,
     editor_session::{DocPoint, DocumentSelection},
-    theme::Palette,
 };
 
 use super::*;
@@ -19,91 +16,6 @@ impl PlaygroundView {
     /// Popovers, hover and block-control state of the Page view.
     pub fn overlays(&self) -> &Overlays {
         &self.overlays
-    }
-
-    pub(crate) fn overlay_scene<'a>(
-        &self,
-        snapshot: &'a PageSnapshot,
-        layout: &'a FlowLayout,
-        direction: ui::Direction,
-        selection: Option<&'a SelectionFormat>,
-        local_collapsed: &'a std::collections::BTreeSet<String>,
-    ) -> OverlayScene<'a> {
-        self.overlay_scene_with_transform(
-            snapshot,
-            layout,
-            direction,
-            selection,
-            None,
-            local_collapsed,
-        )
-    }
-
-    pub(crate) fn overlay_scene_with_transform<'a>(
-        &self,
-        snapshot: &'a PageSnapshot,
-        layout: &'a FlowLayout,
-        direction: ui::Direction,
-        selection: Option<&'a SelectionFormat>,
-        screen_transform: Option<OverlayScreenTransform>,
-        local_collapsed: &'a std::collections::BTreeSet<String>,
-    ) -> OverlayScene<'a> {
-        let focused_code_block = self.focused_code_block_id(layout);
-        let selected_image_block = self.selected_image_block_id(layout);
-        let selected_attachment_block = self.selected_attachment_block_id(layout);
-        let selected_bookmark_block = self.selected_bookmark_block_id(layout);
-        let selected_embed_block = self.selected_embed_block_id(layout).or_else(|| {
-            self.shown_surface_ref_block_id(layout)
-                .filter(|_| screen_transform.is_none())
-        });
-        let selected_callout_block = self.selected_callout_block_id(layout);
-        let selected_latex_block = self.selected_latex_block_id(layout);
-        let topbar_height = self.topbar_height();
-        let avail_win_h = (self.window_size.1 - self.ime_insets.last_bottom).max(topbar_height);
-        let bottom_toolbar_inset = self.overlays.keyboard_toolbar_reserved_height(avail_win_h);
-        let (dx, dy) = self.view_window_offset();
-        let screen_transform = screen_transform.map(|t| OverlayScreenTransform {
-            origin: (t.origin.0 - dx, t.origin.1 - dy),
-            pivot: (t.pivot.0 - dx, t.pivot.1 - dy),
-            ..t
-        });
-        let surface_ref_owner = selected_embed_block
-            .and_then(|id| linked_surface_ref_owner(snapshot, self.doc_directory(), id));
-        OverlayScene {
-            snapshot,
-            surface_ref_owner,
-            layout,
-            geometry: self.current_page_geometry(self.window_size.0),
-            window: self.window_size,
-            pane_origin: self.pane_origin(),
-            bottom_inset: self.ime_insets.last_bottom,
-            bottom_toolbar_inset,
-            scroll_y: blocksuite_editor::scroll::snap_device_pixel(
-                self.scroll_y,
-                self.last_scale_factor,
-            ),
-            direction,
-            form_factor: self.form_factor,
-            is_touch: self.is_touch_host(),
-            focused_code_block,
-            selected_image_block,
-            can_download_blobs: self
-                .toolbar_can_download(selected_attachment_block.and_then(|id| snapshot.block(id))),
-            selected_attachment_block,
-            selected_bookmark_block,
-            selected_embed_block,
-            selected_callout_block,
-            selected_latex_block,
-            selection,
-            selection_inside_callout: self.overlays.toolbar_submenu()
-                == Some(ToolbarSubmenu::TurnInto)
-                && self.format_selection_inside_callout(snapshot, layout),
-            screen_transform,
-            suppress_floating_format_buttons: self.native_selection_ui,
-            page_readonly: self.mode == PlaygroundMode::Page && self.page_readonly,
-            local_collapsed,
-            topbar_height,
-        }
     }
 
     /// Feed one event to the overlays and carry out what it asks for: document edits
@@ -740,61 +652,5 @@ impl PlaygroundView {
         let result = call(self.overlays.active_text_field_mut()?);
         self.sync_link_input(input, window, cx);
         Some(result)
-    }
-
-    /// Build what the overlays draw inside the page viewport for this frame, and the
-    /// per-block paint state.
-    pub(crate) fn overlay_page_layer(
-        &mut self,
-        layout: &std::rc::Rc<FlowLayout>,
-        palette: &Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (PagePaint, Vec<AnyElement>) {
-        let Some(snapshot) = self.snapshot.clone() else {
-            return Default::default();
-        };
-        let now_ms = self.now_ms(cx);
-        // The toolbar waits for a plain selection drag to finish.
-        let drag_hides_toolbar = self.editor.dragging
-            && (self.editor.drag_mode == crate::editor_session::DragSelectionMode::Character
-                || self.editor.drag_moved);
-        let selection =
-            (!self.page_readonly && !drag_hides_toolbar && !self.page_find_has_focus(window, cx))
-                .then(|| {
-                    self.selection_format(layout)
-                        .or_else(|| self.standalone_link_selection_format(layout))
-                        .or_else(|| self.table_cell_selection_format(layout))
-                })
-                .flatten();
-        if !self.page_readonly {
-            self.sync_link_popup_for_caret(layout, now_ms);
-        }
-        self.overlays.set_database_readonly(self.database_readonly);
-        let local_collapsed = self.flow.local_collapsed.clone();
-        let scene = self.overlay_scene(
-            &snapshot,
-            layout,
-            window.layout_direction(),
-            selection.as_ref(),
-            &local_collapsed,
-        );
-        let input = self.link_input_state();
-        let layer = self
-            .overlays
-            .page_layer(&scene, palette, now_ms, window, cx);
-        // The toolbar, and its link field with it, goes when the selection does.
-        if input != self.link_input_state() {
-            window.notify_text_input_changed(&self.editor_focus);
-            window.notify_text_selection_changed(&self.editor_focus);
-        }
-        if self.overlays.slash_menu().is_none() {
-            self.editor.slash_trigger = None;
-            self.slash_preview_timer = None;
-        }
-        if self.overlays.linked_doc_menu().is_none() {
-            self.editor.linked_doc_trigger = None;
-        }
-        layer
     }
 }

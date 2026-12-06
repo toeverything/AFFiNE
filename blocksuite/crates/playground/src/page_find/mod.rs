@@ -158,12 +158,15 @@ impl PlaygroundView {
             find.match_case = !find.match_case;
             find.report = None;
         }
-        find.matches.sync(
+        find.matches.sync_with_document(
             snapshot,
             self.doc_rev,
             &layout,
             find.input.read(cx).query(),
             find.match_case,
+            self.page_id
+                .as_deref()
+                .and_then(|id| self.state.workspace.page(id)),
         );
         match action {
             FindBarAction::Previous => find.matches.step(true),
@@ -178,6 +181,13 @@ impl PlaygroundView {
                 return;
             }
             _ => {}
+        }
+        if matches!(action, FindBarAction::Previous | FindBarAction::Next) {
+            find.matches.track_active(
+                self.page_id
+                    .as_deref()
+                    .and_then(|id| self.state.workspace.page(id)),
+            );
         }
         self.reveal_find_match(&layout, window, cx);
         cx.notify();
@@ -202,12 +212,15 @@ impl PlaygroundView {
         else {
             return;
         };
-        match find.matches.sync(
+        match find.matches.sync_with_document(
             snapshot,
             self.doc_rev,
             layout,
             find.input.read(cx).query(),
             find.match_case,
+            self.page_id
+                .as_deref()
+                .and_then(|id| self.state.workspace.page(id)),
         ) {
             FindUpdate::Query => {
                 if !find
@@ -220,6 +233,7 @@ impl PlaygroundView {
                 self.reveal_find_match(layout, window, cx);
             }
             FindUpdate::Layout => find.scroll = None,
+            FindUpdate::Replacement => self.reveal_find_match(layout, window, cx),
             FindUpdate::Unchanged => {}
         }
         let now = self.now_ms(cx);

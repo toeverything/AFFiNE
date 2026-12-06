@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use ui::{
     AnyElement, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, ShapedLine, Subscription,
+    FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, ShapedLine, SnapshotId, Subscription,
     UTF16Selection, Window, canvas, div, point, prelude::*, px, size, svg,
 };
 use ui_tokens::icons;
@@ -276,7 +276,8 @@ pub fn find_bar(
     let focused = input.read(cx).focus.is_focused(window);
     let field = input_field(
         input.clone(),
-        "overlay.page_find.query",
+        "pf-query",
+        ui::snap_id!("overlay.page_find.query"),
         "Find in page",
         room,
         palette,
@@ -286,35 +287,37 @@ pub fn find_bar(
     let replace_open = replacement.is_some();
 
     let keys_dispatch = dispatch.clone();
-    let button = |id, label, action, content, active, enabled: bool| {
-        let dispatch = dispatch.clone();
-        div()
-            .id(id)
-            .w(px(BUTTON_WIDTH))
-            .h(px(30.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.0))
-            .text_size(px(13.0))
-            .text_color(if active { palette.brand } else { palette.icon })
-            .when(active, |el| el.bg(palette.brand.opacity(0.13)))
-            .when(!enabled, |el| el.opacity(0.38))
-            .when(enabled, |el| {
-                let hover = palette.hover;
-                el.cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .on_click(move |_, window, cx| dispatch(action, window, cx))
-            })
-            .snapshot(id, Some(PANEL))
-            .snapshot_text(label)
-            .child(content)
-    };
+    let button =
+        |id: &'static str, snapshot: SnapshotId, label, action, content, active, enabled: bool| {
+            let dispatch = dispatch.clone();
+            div()
+                .id(id)
+                .w(px(BUTTON_WIDTH))
+                .h(px(30.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .text_size(px(13.0))
+                .text_color(if active { palette.brand } else { palette.icon })
+                .when(active, |el| el.bg(palette.brand.opacity(0.13)))
+                .when(!enabled, |el| el.opacity(0.38))
+                .when(enabled, |el| {
+                    let hover = palette.hover;
+                    el.cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .on_click(move |_, window, cx| dispatch(action, window, cx))
+                })
+                .snapshot(snapshot, Some(PANEL))
+                .snapshot_text(label)
+                .child(content)
+        };
 
     let toggle = layout.can_replace.then(|| {
         button(
-            "overlay.page_find.toggle_replace",
+            "pf-toggle-replace",
+            ui::snap_id!("overlay.page_find.toggle_replace"),
             if replace_open {
                 "Hide replace"
             } else {
@@ -341,7 +344,7 @@ pub fn find_bar(
         .children(toggle);
     let replacement_key_field = replacement.clone();
     let panel = div()
-        .id(PANEL)
+        .id("pf-panel")
         .absolute()
         .right(px(layout.right))
         .top(px(layout.top))
@@ -397,7 +400,10 @@ pub fn find_bar(
             window.prevent_default();
             cx.stop_propagation();
         })
-        .snapshot(PANEL, Some(crate::block_flow::PAGE_SURFACE_ID));
+        .snapshot(
+            ui::snap_id!("overlay.page_find"),
+            Some(crate::block_flow::PAGE_SURFACE_ID),
+        );
     let row = row
         .child(
             div()
@@ -428,12 +434,13 @@ pub fn find_bar(
                 .flex()
                 .justify_center()
                 .text_color(palette.text_secondary)
-                .snapshot("overlay.page_find.count", Some(PANEL))
+                .snapshot(ui::snap_id!("overlay.page_find.count"), Some(PANEL))
                 .snapshot_text(badge.as_str())
                 .child(badge),
         )
         .child(button(
-            "overlay.page_find.case",
+            "pf-case",
+            ui::snap_id!("overlay.page_find.case"),
             "Match case",
             FindBarAction::ToggleCase,
             div().child("Aa").into_any_element(),
@@ -441,7 +448,8 @@ pub fn find_bar(
             true,
         ))
         .child(button(
-            "overlay.page_find.previous",
+            "pf-previous",
+            ui::snap_id!("overlay.page_find.previous"),
             "Previous match",
             FindBarAction::Previous,
             icon(icons::ARROW_UP_BIG, palette.icon),
@@ -449,7 +457,8 @@ pub fn find_bar(
             count.1 > 0,
         ))
         .child(button(
-            "overlay.page_find.next",
+            "pf-next",
+            ui::snap_id!("overlay.page_find.next"),
             "Next match",
             FindBarAction::Next,
             icon(icons::ARROW_DOWN_BIG, palette.icon),
@@ -457,7 +466,8 @@ pub fn find_bar(
             count.1 > 0,
         ))
         .child(button(
-            "overlay.page_find.close",
+            "pf-close",
+            ui::snap_id!("overlay.page_find.close"),
             "Close find",
             FindBarAction::Close,
             icon(icons::CLOSE, palette.icon),
@@ -469,14 +479,15 @@ pub fn find_bar(
         let focused = replacement.read(cx).focus.is_focused(window);
         let field = input_field(
             replacement,
-            "overlay.page_find.replacement",
+            "pf-replacement",
+            ui::snap_id!("overlay.page_find.replacement"),
             "Replace with",
             (layout.width - 170.0).max(1.0),
             palette,
             window,
             cx,
         );
-        let replace_button = |id, label, action| {
+        let replace_button = |id: &'static str, snapshot: SnapshotId, label, action| {
             let dispatch = dispatch.clone();
             div()
                 .id(id)
@@ -493,7 +504,7 @@ pub fn find_bar(
                         .hover(move |style| style.bg(hover))
                         .on_click(move |_, window, cx| dispatch(action, window, cx))
                 })
-                .snapshot(id, Some(PANEL))
+                .snapshot(snapshot, Some(PANEL))
                 .snapshot_text(label)
                 .child(label)
         };
@@ -520,12 +531,14 @@ pub fn find_bar(
                             .child(field),
                     )
                     .child(replace_button(
-                        "overlay.page_find.replace",
+                        "pf-replace",
+                        ui::snap_id!("overlay.page_find.replace"),
                         "Replace",
                         FindBarAction::Replace,
                     ))
                     .child(replace_button(
-                        "overlay.page_find.replace_all",
+                        "pf-replace-all",
+                        ui::snap_id!("overlay.page_find.replace_all"),
                         "Replace all",
                         FindBarAction::ReplaceAll,
                     )),
@@ -536,7 +549,10 @@ pub fn find_bar(
                         .pb(px(7.0))
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .snapshot("overlay.page_find.replace_status", Some(PANEL))
+                        .snapshot(
+                            ui::snap_id!("overlay.page_find.replace_status"),
+                            Some(PANEL),
+                        )
                         .snapshot_text(layout.status.as_str())
                         .child(layout.status),
                 )
@@ -548,6 +564,7 @@ pub fn find_bar(
 fn input_field(
     input: Entity<FindBarInput>,
     id: &'static str,
+    snapshot: SnapshotId,
     placeholder: &'static str,
     room: f32,
     palette: &Palette,
@@ -634,7 +651,7 @@ fn input_field(
             .left(px(0.0))
             .size_full(),
         )
-        .snapshot(id, Some(PANEL))
+        .snapshot(snapshot, Some(PANEL))
         .snapshot_text(shown.as_str())
         .into_any_element()
 }
