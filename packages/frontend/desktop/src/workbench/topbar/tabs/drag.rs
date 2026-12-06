@@ -1,4 +1,6 @@
-//! Horizontal drag-reordering of app tabs within their pinned or unpinned section.
+//! Drags of app tabs: one window listener reorders a tab inside its pinned or unpinned
+//! section and, when the pointer leaves the strip, drops the document of the tab on a
+//! sidebar target.
 
 use std::{cell::Cell, ops::Range, rc::Rc};
 
@@ -7,7 +9,7 @@ use ui::{
     KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Styled, Window, div, px,
 };
 
-use crate::split_view::{SplitLayout, TabItem};
+use crate::split_view::{PaneId, SplitLayout, TabItem};
 
 use super::{
     DesktopPalette, DesktopShellView, StripLayout, TAB_GAP, TAB_HEIGHT, TAB_RING, TabStripScroll,
@@ -46,6 +48,8 @@ impl StripBounds {
 #[derive(Clone)]
 pub(super) struct TabDrag {
     pub(super) tab_id: u64,
+    /// The pane that holds the strip at the press. Tab IDs are local to a pane.
+    pane: PaneId,
     origin_x: f32,
     pub(super) active: bool,
     pub(super) canceled: bool,
@@ -55,9 +59,10 @@ pub(super) struct TabDrag {
 }
 
 impl TabDrag {
-    pub(super) fn new(tab_id: u64, origin_x: f32) -> Self {
+    pub(super) fn new(tab_id: u64, origin_x: f32, pane: PaneId) -> Self {
         Self {
             tab_id,
+            pane,
             origin_x,
             active: false,
             canceled: false,
@@ -132,8 +137,15 @@ pub(super) fn drop_indicator_x(layout: &StripLayout, from_pinned: bool, insert_a
 
 /// Moves `tab_id` to `insert_at` (clamped inside its pinned/unpinned section) while keeping
 /// the active tab ID and split panes unchanged. Returns `true` if the order changed.
-pub(super) fn move_app_tab(split: &mut SplitLayout, tab_id: u64, insert_at: usize) -> bool {
+pub(super) fn move_app_tab(
+    split: &mut SplitLayout,
+    (pane_id, tab_id): (PaneId, u64),
+    insert_at: usize,
+) -> bool {
     let pane = &mut split.panes[0];
+    if pane.id != pane_id {
+        return false;
+    }
     let Some(from_index) = pane.tab_index(tab_id) else {
         return false;
     };
@@ -231,6 +243,7 @@ pub(super) fn cancel_on_escape(
         cx.notify();
         (stored.drag_focus.clone(), previous)
     });
+    shell_entity.update(app, |shell, cx| shell.cancel_drag(cx));
     restore_focus(previous_focus, &drag_focus, shell_entity, window, app);
     window.prevent_default();
     app.stop_propagation();
@@ -242,7 +255,7 @@ pub(super) fn cancel_on_escape(
 #[allow(clippy::too_many_arguments)]
 fn next_drop_target(
     split: &SplitLayout,
-    tab_id: u64,
+    (pane_id, tab_id): (PaneId, u64),
     pointer_x: f32,
     pointer_y: f32,
     bounds: StripBounds,
@@ -253,7 +266,7 @@ fn next_drop_target(
     if !bounds.window_contains(pointer_x, pointer_y) {
         return Some((None, false));
     }
-    let pane = &split.panes[0];
+    let pane = split.panes.first().filter(|pane| pane.id == pane_id)?;
     let from_index = pane.tab_index(tab_id)?;
     let viewport_x = pointer_x - bounds.origin_x - TAB_RING;
     if !bounds.contains_y(pointer_y) || viewport_x < 0.0 {
@@ -295,67 +308,74 @@ pub(super) fn register_window_drag_listeners(
                 cx.notify();
                 (stored.drag_focus.clone(), previous)
             });
+            move_shell.update(app, |shell, cx| shell.end_tab_drag(None, window, cx));
             restore_focus(previous_focus, &drag_focus, &move_shell, window, app);
             return;
         }
         let pointer_x = f32::from(event.position.x);
         let pointer_y = f32::from(event.position.y);
-        let (
-            tab_id,
-            origin_x,
-            was_active,
-            canceled,
-            current_drop,
-            was_in_spacer,
-            scroll_x,
-            drag_focus,
-        ) = {
+        let bounds = move_bounds.get();
+        if move_shell.read(app).tab_drag_canceled() {
+            move_state.update(app, |stored, cx| {
+                if let Some(drag) = stored.drag.as_mut().filter(|drag| !drag.canceled) {
+                    (drag.active, drag.canceled) = (false, true);
+                    (drag.drop_index, drag.in_spacer) = (None, false);
+                    cx.notify();
+                }
+            });
+        }
+        let (drag, scroll_x, drag_focus) = {
             let stored = move_state.read(app);
             let Some(drag) = &stored.drag else {
                 return;
             };
-            (
-                drag.tab_id,
-                drag.origin_x,
-                drag.active,
-                drag.canceled,
-                drag.drop_index,
-                drag.in_spacer,
-                stored.scroll_x,
-                stored.drag_focus.clone(),
-            )
+            (drag.clone(), stored.scroll_x, stored.drag_focus.clone())
         };
-        if canceled {
+        if drag.canceled {
             app.stop_propagation();
             return;
         }
-        let active = was_active || (pointer_x - origin_x).abs() > DRAG_THRESHOLD;
+        // Leaving the strip starts a drag too, so a straight vertical drag can drop outside.
+        let escaped = !bounds.contains_y(pointer_y);
+        let active = drag.active || (pointer_x - drag.origin_x).abs() > DRAG_THRESHOLD || escaped;
         if !active {
             return;
         }
+        let pane = drag.pane;
         let Some((drop_index, in_spacer)) = next_drop_target(
             &move_shell.read(app).state.split,
-            tab_id,
+            (pane, drag.tab_id),
             pointer_x,
             pointer_y,
-            move_bounds.get(),
+            bounds,
             scroll_x,
-            current_drop,
-            was_in_spacer,
+            drag.drop_index,
+            drag.in_spacer,
         ) else {
             let previous = move_state.update(app, |stored, cx| {
                 cx.notify();
                 stored.drag.take().and_then(|drag| drag.previous_focus)
             });
+            move_shell.update(app, |shell, cx| shell.end_tab_drag(None, window, cx));
             restore_focus(previous, &drag_focus, &move_shell, window, app);
             return;
         };
-        let previous_focus = if !was_active {
+        let previous_focus = if !drag.active {
             let prev = window.focused(app);
             window.focus(&drag_focus, app);
             prev
         } else {
             None
+        };
+        // A target outside the strip takes the drop over the sticky tab target.
+        let active_window = window.is_window_active();
+        let outside = move_shell.update(app, |shell, cx| {
+            shell.move_tab_drag(event.position, escaped, active_window, cx)
+        });
+        let (drop_index, in_spacer) = if outside {
+            (None, false)
+        } else {
+            (drop_index, in_spacer)
         };
         move_state.update(app, |stored, cx| {
             if let Some(drag) = &mut stored.drag {
@@ -393,6 +413,7 @@ pub(super) fn register_window_drag_listeners(
             return;
         };
         if !drag.active && !drag.canceled {
+            shell_entity.update(app, |shell, cx| shell.end_tab_drag(None, window, cx));
             return;
         }
         let previous_focus = drag.previous_focus.take();
@@ -400,18 +421,28 @@ pub(super) fn register_window_drag_listeners(
         let pointer_x = f32::from(event.position.x);
         let pointer_y = f32::from(event.position.y);
         let bounds = strip_bounds.get();
-        if drag.active && !drag.canceled && bounds.window_contains(pointer_x, pointer_y) {
+        // A cancel since the last move (a lost window focus, a modal dialog) holds too.
+        let shell = shell_entity.read(app);
+        let live = drag.active
+            && !drag.canceled
+            && window.is_window_active()
+            && !shell.tab_drag_canceled()
+            && !shell.has_blocking_modal();
+        let outside = (live && !bounds.contains_y(pointer_y)).then_some(event.position);
+        let dropped_outside =
+            shell_entity.update(app, |shell, cx| shell.end_tab_drag(outside, window, cx));
+        if live && !dropped_outside && bounds.window_contains(pointer_x, pointer_y) {
             shell_entity.update(app, |shell, cx| {
                 if let Some((Some(insert_at), _)) = next_drop_target(
                     &shell.state.split,
-                    drag.tab_id,
+                    (drag.pane, drag.tab_id),
                     pointer_x,
                     pointer_y,
                     bounds,
                     scroll_x,
                     drag.drop_index,
                     drag.in_spacer,
-                ) && move_app_tab(&mut shell.state.split, drag.tab_id, insert_at)
+                ) && move_app_tab(&mut shell.state.split, (drag.pane, drag.tab_id), insert_at)
                 {
                     shell.save_local_workspaces();
                     cx.notify();
@@ -452,6 +483,25 @@ mod tests {
         }
         layout.sync_app_tab();
         layout
+    }
+
+    #[test]
+    fn tab_moves_match_the_strip_pane_and_the_local_tab_id() {
+        let mut split = test_layout(0, 3);
+        let scope = Scope::new("u", "https://app.affine.pro", "ws");
+        split.open_in_split(scope, DesktopRoute::AllDocs, DocViewMode::Page);
+        let (strip, other) = (split.panes[0].id, split.panes[1].id);
+        // Each pane numbers its tabs from 1, so both panes hold a tab 1.
+        assert_eq!(split.panes[1].tabs[0].id, split.panes[0].tabs[0].id);
+        let tab = split.panes[0].tabs[0].id;
+        assert!(!move_app_tab(&mut split, (other, tab), 3));
+        assert!(move_app_tab(&mut split, (strip, tab), 3));
+        let ids: Vec<_> = split.panes[0].tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids, [2, 3, 1]);
+        // Closing the first pane moves the strip to another pane: the old pane ID misses.
+        assert!(split.close_pane(0));
+        assert!(!move_app_tab(&mut split, (strip, tab), 0));
+        assert!(move_app_tab(&mut split, (other, tab), 0));
     }
 
     #[test]

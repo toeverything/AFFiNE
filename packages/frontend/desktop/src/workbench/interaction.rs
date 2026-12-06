@@ -161,59 +161,6 @@ impl DesktopShellView {
         cx.notify();
     }
 
-    fn move_organize_pointer(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.sidebar_rows.drag.as_mut() else {
-            return false;
-        };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.sidebar_rows.drag = None;
-            cx.notify();
-            return false;
-        }
-        if drag.canceled {
-            return true;
-        }
-        let was_active = drag.active;
-        if !drag.cross_threshold(event.position) {
-            return false;
-        }
-        let candidate = self.sidebar_rows.drag_rows.target_at(event.position);
-        if candidate != drag.target || !was_active {
-            drag.target = candidate.filter(|target| {
-                drag.belongs_to(&self.state.store)
-                    && target.accepts(&drag.source, &self.state.store)
-            });
-            cx.notify();
-        }
-        true
-    }
-
-    fn drop_organize_pointer(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.sidebar_rows.drag.take() else {
-            return false;
-        };
-        if !drag.active && !drag.canceled {
-            return false;
-        }
-        if !drag.canceled
-            && drag.belongs_to(&self.state.store)
-            && let Some(target) = self.sidebar_rows.drag_rows.target_at(event.position)
-        {
-            self.sync_editors(cx);
-            if target.drop(&drag.source, &mut self.state.store) {
-                if let Some(folder) = target.placement().and_then(|p| p.expanded_folder()) {
-                    self.state
-                        .sidebar
-                        .expanded_folders
-                        .insert(folder.to_owned());
-                }
-                self.flush_persistence();
-            }
-        }
-        cx.notify();
-        true
-    }
-
     pub(super) fn capture_header_overlay_key(
         &mut self,
         event: &KeyDownEvent,
@@ -246,14 +193,9 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key == "escape"
-            && let Some(drag) = self.sidebar_rows.drag.as_mut()
-        {
-            drag.canceled = true;
-            drag.target = None;
+        if event.keystroke.key == "escape" && self.cancel_drag_on_escape(cx) {
             window.prevent_default();
             cx.stop_propagation();
-            cx.notify();
             return;
         }
         if capture_trash_confirm_key(self, event, window, cx) {
@@ -311,6 +253,17 @@ impl DesktopShellView {
             cx.stop_propagation();
             cx.notify();
         }
+    }
+
+    /// Whether a dialog or an overlay covers the workbench and takes the pointer.
+    pub(crate) fn has_blocking_modal(&self) -> bool {
+        let state = &self.state;
+        state.quick_search.open
+            || state.modal.is_some()
+            || state.collection_editor.is_some()
+            || state.peek_view.is_open()
+            || self.header_overlay.is_some()
+            || self.cloud.dialog.is_some()
     }
 
     fn tab_through_properties(
@@ -723,22 +676,23 @@ pub(super) fn pointer_capture(
             }
             cx.stop_propagation();
             cx.notify();
-        } else if this.move_organize_pointer(event, cx) {
+        } else if this.move_drag_pointer(event, window, cx) {
             cx.stop_propagation();
         } else {
             this.move_sidebar_pointer(event, sidebar_top, window, cx);
         }
     });
-    let on_up = cx.listener(|this, event: &MouseUpEvent, _, cx| {
+    let on_up = cx.listener(|this, event: &MouseUpEvent, window, cx| {
         if let Some(drag) = this.resize.take() {
             drag.finish(Some(event.position.x.into()), this);
             drag.finish(None, this);
             cx.stop_propagation();
             cx.notify();
-        } else if this.drop_organize_pointer(event, cx) {
+        } else if this.drop_drag_pointer(event, window, cx) {
             cx.stop_propagation();
         }
     });
+    let shell = cx.entity();
     div()
         .absolute()
         .inset_0()
@@ -752,7 +706,9 @@ pub(super) fn pointer_capture(
         .child(
             canvas(
                 |_, _, _| (),
-                move |_, (), window, _| {
+                move |_, (), window, app| {
+                    let active = window.is_window_active();
+                    shell.update(app, |shell, cx| shell.refresh_drag_target(active, cx));
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                         if phase == DispatchPhase::Capture {
                             on_move(e, w, cx);

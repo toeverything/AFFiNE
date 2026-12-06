@@ -9,23 +9,21 @@ use ui_kit::{VirtualList, VirtualWindow};
 
 use crate::{
     DesktopPalette,
+    dnd::{DndState, sidebar_drop_row},
     doc_store::{DesktopDocStore, DocViews, FolderChild, SidebarFolderTree},
     sidebar::{SidebarSection, SidebarState},
     split_view::DesktopRoute,
     workbench::DesktopShellView,
 };
 
-mod drag;
 mod favorites;
 mod linked;
 mod open;
 mod row_shell;
 mod rows;
-pub(crate) use drag::SidebarDrag;
-use drag::{DragRows, drop_row};
 use favorites::{FavoriteRows, push_favorite_rows};
 use linked::LinkedRows;
-pub(crate) use linked::{DocPath, DocRoot};
+pub(crate) use linked::{DocPath, DocRoot, can_expand};
 use open::{RowOpenMode, click_open_mode, open_sidebar_route};
 pub(crate) use row_shell::nav_row;
 use rows::render_row;
@@ -213,8 +211,6 @@ pub struct SidebarRowIndex {
     viewport_height: f32,
     builds: u64,
     last_window: Option<VirtualWindow>,
-    pub(crate) drag: Option<SidebarDrag>,
-    pub(crate) drag_rows: DragRows,
 }
 
 impl SidebarRowIndex {
@@ -324,15 +320,15 @@ pub(crate) enum FavoriteExpansion {
 }
 
 /// The expansion state of an expandable sidebar row.
-#[derive(Clone)]
-pub(super) enum Expand {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Expand {
     Folder(String),
     Group(TreeGroup),
     Favorite(FavoriteExpansion),
 }
 
 impl Expand {
-    fn is_open(&self, sidebar: &SidebarState) -> bool {
+    pub(crate) fn is_open(&self, sidebar: &SidebarState) -> bool {
         match self {
             Self::Folder(id) => sidebar.expanded_folders.contains(id),
             Self::Group(group) => sidebar.expanded_groups.contains(group),
@@ -340,7 +336,7 @@ impl Expand {
         }
     }
 
-    fn toggle(&self, sidebar: &mut SidebarState) {
+    pub(crate) fn toggle(&self, sidebar: &mut SidebarState) {
         match self {
             Self::Folder(id) => sidebar.toggle_folder(id),
             Self::Group(group) => {
@@ -710,6 +706,7 @@ pub(crate) fn render_tree_rows(
     index: &mut SidebarRowIndex,
     sidebar: &mut SidebarState,
     store: &DesktopDocStore,
+    dnd: &DndState,
     active_route: &DesktopRoute,
     viewport_height: f32,
     palette: DesktopPalette,
@@ -717,7 +714,6 @@ pub(crate) fn render_tree_rows(
 ) -> ui::Div {
     let views = store.views();
     index.sync(sidebar, store, &views);
-    index.drag_rows = DragRows::default();
     index.viewport_height = viewport_height;
     sidebar.scroll_y = sidebar.scroll_y.clamp(0.0, index.max_scroll());
     let Some(list) = &index.list else {
@@ -741,7 +737,8 @@ pub(crate) fn render_tree_rows(
             continue;
         };
         let element = render_row(&row, sidebar, store, &views, active_route, palette, cx);
-        col = col.child(drop_row(&row, element, index, store, &views, palette, cx));
+        let row = sidebar_drop_row(&row, element, dnd, store, &views, sidebar, palette, cx);
+        col = col.child(row);
     }
     if window.visible_range.end < index.rows.len() {
         col = col.child(div().w_full().h(px(window.trailing_spacer - ROW_GAP)));

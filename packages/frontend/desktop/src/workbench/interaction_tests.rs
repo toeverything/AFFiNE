@@ -626,8 +626,10 @@ fn local_workspace_reopens_organize_after_cross_folder_drop() {
 async fn tied_organize_drop_shows_insertion_and_reopens_in_local_workspace_and_sqlite() {
     use std::rc::Rc;
 
-    use affine_client::{SqliteWorkspaceStore, organize::FolderDrop};
+    use affine_client::SqliteWorkspaceStore;
     use affine_store::workspace_db::{FolderRow, WorkspaceDb, WorkspaceDbTableName};
+
+    use crate::dnd::{DropZone, Edge};
 
     use super::{LocalDocStore, peek_lifecycle_tests::MemoryStore};
 
@@ -653,10 +655,7 @@ async fn tied_organize_drop_shows_insertion_and_reopens_in_local_workspace_and_s
         }
     };
 
-    for (anchor, fraction, placement) in [
-        ("A", 0.9, FolderDrop::After("A")),
-        ("B", 0.1, FolderDrop::Before("B")),
-    ] {
+    for (anchor, fraction, edge) in [("A", 0.9, Edge::After), ("B", 0.1, Edge::Before)] {
         let disk = Rc::new(MemoryStore::default());
         let open =
             || DesktopAppState::open_local(&disk.0.borrow(), ThemeMode::Light, date, now).unwrap();
@@ -717,14 +716,14 @@ async fn tied_organize_drop_shows_insertion_and_reopens_in_local_workspace_and_s
             }));
         app.window.request_frame();
         app.shell(|shell, _, _| {
+            let target = shell
+                .dnd
+                .session
+                .as_ref()
+                .and_then(|drag| drag.target.as_ref());
             assert_eq!(
-                shell
-                    .sidebar_rows
-                    .drag
-                    .as_ref()
-                    .and_then(|drag| drag.target.as_ref())
-                    .and_then(|target| target.placement()),
-                Some(placement)
+                target.map(|target| (&target.zone, target.edge)),
+                Some((&DropZone::Folder(anchor.into()), edge))
             );
         });
         app.up(to);

@@ -9,6 +9,7 @@
 
 pub mod cloud;
 mod confirm_modal;
+mod dnd;
 pub mod doc_store;
 pub use affine_client::draft_store;
 pub mod editor_host;

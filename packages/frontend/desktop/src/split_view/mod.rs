@@ -9,6 +9,13 @@ mod pane;
 
 pub use pane::{DesktopRoute, DocViewMode, PaneId, PaneState, TabItem};
 
+/// The side of a pane where a drop opens a new split view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum SplitEdge {
+    Left,
+    Right,
+}
+
 const MAX_CLOSED_TABS: usize = 16;
 
 #[derive(Clone, Debug)]
@@ -491,6 +498,37 @@ impl SplitLayout {
             self.active_pane = last;
         }
         self.active_pane
+    }
+
+    /// Open `route` in a new split view at the `edge` side of pane `target` and focus it.
+    /// Returns the index of the new pane, or `None` when the layout has `MAX_PANES` panes
+    /// or no pane `target`.
+    pub fn open_in_split_at(
+        &mut self,
+        scope: Scope,
+        target: PaneId,
+        edge: SplitEdge,
+        route: DesktopRoute,
+        mode: DocViewMode,
+    ) -> Option<usize> {
+        let at = self.split_insert_index(target, edge)?;
+        let mut pane = self.new_pane(scope, route, mode);
+        if at == 0 {
+            // The first pane holds the app tabs.
+            self.panes[0].swap_tab_strip(&mut pane);
+        }
+        self.panes.insert(at, pane);
+        self.active_pane = at;
+        Some(at)
+    }
+
+    /// The index that [`Self::open_in_split_at`] gives the new pane.
+    pub(crate) fn split_insert_index(&self, target: PaneId, edge: SplitEdge) -> Option<usize> {
+        if self.panes.len() >= Self::MAX_PANES {
+            return None;
+        }
+        let index = self.panes.iter().position(|pane| pane.id == target)?;
+        Some(index + usize::from(edge == SplitEdge::Right))
     }
 
     pub(crate) fn replace_active_split(

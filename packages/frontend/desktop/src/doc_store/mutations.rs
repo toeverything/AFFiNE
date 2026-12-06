@@ -17,6 +17,7 @@ use blocksuite_playground_doc::{
     session::PageDocSession,
     try_random_client_id,
 };
+use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use super::template::clone_template_body;
 pub(super) use super::template::{read_root_workspace_name, write_root_workspace_name};
@@ -361,6 +362,62 @@ impl DesktopDocStore {
         }
         self.touch_meta();
         true
+    }
+
+    /// Add a `LinkedPage` reference to `child` in a new paragraph at the end of the note of
+    /// `parent`, like `0.27.5` `DocsService.addLinkedDoc`. Returns whether `parent` changed.
+    pub(crate) fn link_child_doc(&mut self, parent: &str, child: &str, now_ms: i64) -> bool {
+        if parent == child
+            || self.is_readonly_sqlite()
+            || !self.get_doc(child).is_some_and(|entry| !entry.meta.trashed)
+            || !self.ensure_doc_hydrated(parent).unwrap_or(false)
+        {
+            return false;
+        }
+        let Some(entry) = self.get_doc(parent).filter(|entry| !entry.meta.trashed) else {
+            return false;
+        };
+        let note = entry.note_id.clone();
+        let (Ok(client_id), Ok(state)) = (try_random_client_id(), entry.session.encode_update_v1())
+        else {
+            return false;
+        };
+        if note.is_empty() || entry.meta.outgoing_refs.iter().any(|id| id == child) {
+            return false;
+        }
+        let Ok(mut page) = PageDocSession::new(parent, client_id) else {
+            return false;
+        };
+        if page.apply_remote_update_v1(&state).is_err() {
+            return false;
+        }
+        let now = now_ms.max(0) as u64;
+        let block = format!("p-{client_id:x}");
+        let reference = Any::Object(Box::new(
+            [
+                ("type".into(), Any::String("LinkedPage".into())),
+                ("pageId".into(), Any::String(child.to_owned())),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let commit = page.structural_edit(now, |page| {
+            let spec = BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            };
+            page.add_block(&block, spec, Some(&note), None, now)?;
+            let insert = TextDeltaOp::Insert {
+                insert: TextInsert::Text(" ".into()),
+                format: Some(TextAttributes::from([("reference".into(), reference)])),
+            };
+            page.apply_text_delta(&block, "prop:text", &[insert], now)?;
+            Ok(())
+        });
+        match commit {
+            Ok(Some(commit)) => self.apply_remote_doc_update(parent, &commit.update),
+            _ => false,
+        }
     }
 
     /// Soft-delete a document into Trash.

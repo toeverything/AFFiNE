@@ -206,13 +206,16 @@ pub(super) fn render_tab_range(
                 .focus_visible(move |style| style.bg(palette.bg_active))
                 .on_mouse_down(MouseButton::Left, {
                     let state = menu_state.clone();
-                    move |event, _, app| {
-                        state.update(app, |stored, _| {
+                    cx.listener(move |shell, event: &ui::MouseDownEvent, window, cx| {
+                        // The press fixes the pane, the tab, and its document for the drag.
+                        let pane = shell.state.split.panes[0].id;
+                        state.update(cx, |stored, _| {
                             stored.suppressed_click_tab = None;
-                            stored.drag =
-                                Some(super::drag::TabDrag::new(tab_id, event.position.x.into()));
+                            let x = event.position.x.into();
+                            stored.drag = Some(super::drag::TabDrag::new(tab_id, x, pane));
                         });
-                    }
+                        shell.begin_tab_drag(pane, tab_id, event.position, window);
+                    })
                 })
                 .on_click(cx.listener({
                     let state = menu_state.clone();

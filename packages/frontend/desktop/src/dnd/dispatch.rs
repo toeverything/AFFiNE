@@ -1,0 +1,299 @@
+//! What a drop does: each target maps to one existing store or layout command.
+
+use affine_client::organize::{DropSource, FolderDrop};
+use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef};
+use ui::{Context, Window};
+
+use super::{DragEntity, DragOrigin, DragSource, DropTarget, DropZone, Edge};
+use crate::{
+    DesktopAppState,
+    split_view::{DesktopRoute, PaneId, SplitEdge},
+    workbench::DesktopShellView,
+};
+
+/// The badge of the drag preview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DropEffect {
+    Move,
+    Link,
+}
+
+/// A drop that the target accepts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum DropPlan {
+    /// Place a row or a document in the Organize tree, or tag a document.
+    Organize {
+        source: OrganizeSource,
+        drop: Placement,
+    },
+    /// Move or add a favorite next to another favorite.
+    Favorite {
+        source: FavoriteRef,
+        anchor: FavoriteRef,
+        after: bool,
+    },
+    /// Add a favorite to the empty Favorites section.
+    AddFavorite(FavoriteRef),
+    /// Add a document to the documents of a collection. The rules stay.
+    Collection { collection: String, doc: String },
+    /// Link `child` from `parent` as a linked document.
+    LinkChild { parent: String, child: String },
+    /// Ask to move a document to the trash.
+    Trash(String),
+    /// Open a document in a new split view beside a pane.
+    Split {
+        pane: PaneId,
+        edge: SplitEdge,
+        doc: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum OrganizeSource {
+    Row(String),
+    Doc(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Placement {
+    Before(String),
+    After(String),
+    Inside(String),
+    Root,
+    Tag(String),
+}
+
+impl Placement {
+    fn folder_drop(&self) -> FolderDrop<'_> {
+        match self {
+            Self::Before(id) => FolderDrop::Before(id),
+            Self::After(id) => FolderDrop::After(id),
+            Self::Inside(id) => FolderDrop::Inside(id),
+            Self::Root => FolderDrop::Root,
+            Self::Tag(id) => FolderDrop::Tag(id),
+        }
+    }
+}
+
+impl OrganizeSource {
+    fn drop_source(&self) -> DropSource<'_> {
+        match self {
+            Self::Row(id) => DropSource::Row(id),
+            Self::Doc(id) => DropSource::Doc(id),
+        }
+    }
+}
+
+impl DropPlan {
+    pub(crate) fn effect(&self) -> DropEffect {
+        match self {
+            Self::Organize {
+                source: OrganizeSource::Row(_),
+                drop,
+            } if !matches!(drop, Placement::Tag(_)) => DropEffect::Move,
+            Self::Favorite { .. } | Self::Trash(_) => DropEffect::Move,
+            _ => DropEffect::Link,
+        }
+    }
+}
+
+impl DragSource {
+    /// The source of a drop onto the Organize tree or onto a tag.
+    fn organize(&self) -> Option<OrganizeSource> {
+        match (&self.origin, &self.entity) {
+            (DragOrigin::TreeRow(id), _) => Some(OrganizeSource::Row(id.clone())),
+            (_, DragEntity::Doc(id)) => Some(OrganizeSource::Doc(id.clone())),
+            _ => None,
+        }
+    }
+
+    /// The favorite that a drop into the Favorites section adds or moves.
+    fn favorite_ref(&self) -> FavoriteRef {
+        if let DragOrigin::Favorite(target) = &self.origin {
+            return target.clone();
+        }
+        let (kind, id) = match &self.entity {
+            DragEntity::Doc(id) => (FavoriteKind::Doc, id),
+            DragEntity::Folder(id) => (FavoriteKind::Folder, id),
+            DragEntity::Collection(id) => (FavoriteKind::Collection, id),
+            DragEntity::Tag(id) => (FavoriteKind::Tag, id),
+        };
+        FavoriteRef::new(kind, id.as_str())
+    }
+}
+
+/// The drop of `source` on `target`, or `None` when the target refuses it or the drop would
+/// change nothing.
+pub(crate) fn plan(
+    source: &DragSource,
+    target: &DropTarget,
+    state: &DesktopAppState,
+) -> Option<DropPlan> {
+    let store = &state.store;
+    if store.is_readonly_sqlite() {
+        return None;
+    }
+    let doc = source.doc_id();
+    let link_child = |parent: &str| {
+        let child = doc?;
+        let linked = store
+            .get_doc(parent)
+            .is_some_and(|entry| entry.meta.outgoing_refs.iter().any(|id| id == child));
+        (parent != child
+            && !linked
+            && state.is_openable_doc(parent)
+            && state.is_openable_doc(child))
+        .then(|| DropPlan::LinkChild {
+            parent: parent.to_owned(),
+            child: child.to_owned(),
+        })
+    };
+    let organize = |drop: Placement| {
+        let source = source.organize()?;
+        store
+            .can_drop_folder_row(source.drop_source(), drop.folder_drop())
+            .then_some(DropPlan::Organize { source, drop })
+    };
+    match (&target.zone, target.edge) {
+        (DropZone::Pane(pane), _) => {
+            let doc = doc.filter(|_| !matches!(source.origin, DragOrigin::AppTab { .. }))?;
+            let edge = target.split?;
+            (state.is_openable_doc(doc) && state.split.split_insert_index(*pane, edge).is_some())
+                .then(|| DropPlan::Split {
+                    pane: *pane,
+                    edge,
+                    doc: doc.to_owned(),
+                })
+        }
+        (DropZone::Trash, _) => doc
+            .filter(|doc| state.is_openable_doc(doc))
+            .map(|doc| DropPlan::Trash(doc.to_owned())),
+        (DropZone::EmptyFavorites, _) => {
+            let favorite = source.favorite_ref();
+            let exists = doc.is_none_or(|doc| state.is_openable_doc(doc));
+            (exists && !store.is_favorite(&favorite)).then_some(DropPlan::AddFavorite(favorite))
+        }
+        (DropZone::Favorite(anchor), Edge::Inside) if anchor.kind == FavoriteKind::Doc => {
+            link_child(&anchor.id)
+        }
+        (DropZone::Favorite(anchor), edge) => {
+            let favorite = source.favorite_ref();
+            let after = edge == Edge::After;
+            let position = if after {
+                FavoritePosition::After(anchor)
+            } else {
+                FavoritePosition::Before(anchor)
+            };
+            store
+                .can_place_favorite(&favorite, position)
+                .then(|| DropPlan::Favorite {
+                    source: favorite,
+                    anchor: anchor.clone(),
+                    after,
+                })
+        }
+        (DropZone::Collection(collection), _) => {
+            let doc = doc.filter(|doc| state.is_openable_doc(doc))?;
+            let record = store.collection_record(collection)?;
+            (!record.allow_list.iter().any(|id| id == doc)).then(|| DropPlan::Collection {
+                collection: collection.clone(),
+                doc: doc.to_owned(),
+            })
+        }
+        (DropZone::DocLink { doc: parent, .. }, Edge::Inside) | (DropZone::Doc(parent), _) => {
+            link_child(parent)
+        }
+        (DropZone::DocLink { link, .. } | DropZone::Folder(link), Edge::Before) => {
+            organize(Placement::Before(link.clone()))
+        }
+        (DropZone::DocLink { link, .. } | DropZone::Folder(link), Edge::After) => {
+            organize(Placement::After(link.clone()))
+        }
+        (DropZone::Folder(id), Edge::Inside) => organize(Placement::Inside(id.clone())),
+        (DropZone::Root, _) => organize(Placement::Root),
+        (DropZone::Tag(id), _) => {
+            let tagged = |doc: &str| {
+                store
+                    .get_doc(doc)
+                    .is_some_and(|entry| entry.meta.tags.iter().any(|tag| tag == id))
+            };
+            let doc = match source.organize()? {
+                OrganizeSource::Doc(doc) => doc,
+                OrganizeSource::Row(row) => store
+                    .folder_rows
+                    .iter()
+                    .find(|r| r.id == row && r.folder_type == "doc")?
+                    .data
+                    .clone(),
+            };
+            if tagged(&doc) {
+                return None;
+            }
+            organize(Placement::Tag(id.clone()))
+        }
+    }
+}
+
+impl DesktopShellView {
+    /// Run the command of `plan`. Returns whether it changed the workspace or the layout, or
+    /// opened the trash confirmation.
+    pub(super) fn apply_drop(
+        &mut self,
+        plan: DropPlan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let store = &mut self.state.store;
+        let changed = match &plan {
+            DropPlan::Organize { source, drop } => {
+                let placed = store.drop_folder_row(source.drop_source(), drop.folder_drop());
+                if placed && let Placement::Inside(folder) = drop {
+                    self.state.sidebar.expanded_folders.insert(folder.clone());
+                }
+                placed
+            }
+            DropPlan::Favorite {
+                source,
+                anchor,
+                after,
+            } => {
+                let position = if *after {
+                    FavoritePosition::After(anchor)
+                } else {
+                    FavoritePosition::Before(anchor)
+                };
+                store.place_favorite(source, position)
+            }
+            DropPlan::AddFavorite(target) => store.toggle_favorite_target(target),
+            DropPlan::Collection { collection, doc } => store
+                .add_doc_to_collection(collection, doc)
+                .unwrap_or(false),
+            DropPlan::LinkChild { parent, child } => {
+                self.state.logical_clock_ms += 10;
+                let now = self.state.logical_clock_ms;
+                self.state.store.link_child_doc(parent, child, now)
+            }
+            DropPlan::Trash(doc) => return self.confirm_drag_to_trash(doc, window, cx),
+            DropPlan::Split { pane, edge, doc } => {
+                let Some(mode) = self.state.openable_doc_mode(doc) else {
+                    return false;
+                };
+                let scope = self.state.current_scope();
+                let route = DesktopRoute::Doc(doc.clone());
+                let opened = self
+                    .state
+                    .split
+                    .open_in_split_at(scope, *pane, *edge, route, mode);
+                if opened.is_some() {
+                    window.focus(&self.peek_focus.active_pane_focus, cx);
+                }
+                opened.is_some()
+            }
+        };
+        if changed {
+            self.flush_persistence();
+            cx.notify();
+        }
+        changed
+    }
+}

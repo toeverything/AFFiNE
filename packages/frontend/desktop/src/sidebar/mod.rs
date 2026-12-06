@@ -190,7 +190,7 @@ impl DesktopShellView {
             sidebar,
             store,
             &self.cloud,
-            rows,
+            (rows, &self.dnd),
             active_route,
             width,
             height,
@@ -206,7 +206,7 @@ impl DesktopShellView {
                 sidebar,
                 store,
                 &self.cloud,
-                rows,
+                (rows, &self.dnd),
                 active_route,
                 width,
                 height,
@@ -223,7 +223,7 @@ pub(crate) fn render_sidebar(
     sidebar: &mut SidebarState,
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
-    rows: &mut SidebarRowIndex,
+    (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
     active_route: &DesktopRoute,
     width: f32,
     viewport_height: f32,
@@ -231,7 +231,16 @@ pub(crate) fn render_sidebar(
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
     let tree_height = (viewport_height - TREE_TOP - FOOTER_HEIGHT - 1.0).max(0.0);
-    let tree = render_tree_rows(rows, sidebar, store, active_route, tree_height, palette, cx);
+    let tree = render_tree_rows(
+        rows,
+        sidebar,
+        store,
+        dnd,
+        active_route,
+        tree_height,
+        palette,
+        cx,
+    );
     let journal_selected = match active_route {
         DesktopRoute::Journals => true,
         DesktopRoute::Doc(id) => store

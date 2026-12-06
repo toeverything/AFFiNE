@@ -36,6 +36,25 @@ impl HeaderOverlay {
 }
 
 impl DesktopShellView {
+    /// Ask to move `doc` to the trash after a drop on the Trash row. Confirm checks the
+    /// document and the write access again before it writes.
+    pub(crate) fn confirm_drag_to_trash(
+        &mut self,
+        doc: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pane = self.state.split.active();
+        let target = DocTarget {
+            workspace: self.state.store.active_workspace().id.clone(),
+            pane: pane.id,
+            tab: pane.active_tab().id,
+            doc: doc.to_owned(),
+        };
+        self.show_header_overlay(HeaderOverlay::trash(target, cx), window, cx);
+        self.header_overlay.is_some()
+    }
+
     fn confirm_header_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(overlay) = self.header_overlay.as_ref().filter(|overlay| {
             matches!(overlay.kind, OverlayKind::Trash(_)) && overlay.is_current(self)

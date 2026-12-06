@@ -91,6 +91,7 @@ pub struct DesktopShellView {
     pub(crate) editor_host: DesktopEditorHost,
     pending_block: Option<PendingBlockLink>,
     pub(crate) sidebar_rows: SidebarRowIndex,
+    pub(crate) dnd: crate::dnd::DndState,
     pub(crate) focus_handle: FocusHandle,
     quick_search_focus: FocusHandle,
     settings_focus: FocusHandle,
@@ -136,6 +137,7 @@ impl DesktopShellView {
             editor_host: DesktopEditorHost::new(),
             pending_block: None,
             sidebar_rows: SidebarRowIndex::default(),
+            dnd: crate::dnd::DndState::new(cx),
             #[cfg(not(target_family = "wasm"))]
             connection: None,
             local: None,
@@ -435,7 +437,7 @@ impl Render for DesktopShellView {
             }
             _ => {}
         }
-        self.sidebar_rows.drag_rows = Default::default();
+        self.dnd.hits.clear();
         self.update_sidebar_hover_availability(vp_w);
         let drawer_open = compact && self.state.sidebar.open;
         let sidebar_w = if self.state.sidebar.open && !compact {
@@ -565,6 +567,8 @@ impl Render for DesktopShellView {
                         .child(content),
                 );
 
+            let pane_id = self.state.split.panes[idx].id;
+            pane_el = pane_el.children(crate::dnd::pane_drop_zone(&self.dnd, pane_id));
             if !last {
                 pane_el = pane_el.child(
                     div()
@@ -751,6 +755,8 @@ impl Render for DesktopShellView {
         if cloud_open {
             root = root.child(crate::cloud::view::modal(palette, cx));
         }
+        root = root.child(self.dnd.preview.clone());
+        root = root.children(crate::dnd::render_split_indicator(&self.dnd, palette));
         root = root.child(pointer_capture(
             self.resize.is_some(),
             native_tabs_h + HEADER_HEIGHT,

@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use affine_store::directory::DocMode;
 use ui::{
-    AnyElement, App, BoxShadow, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, hsla, prelude::FluentBuilder as _, px,
-    svg,
+    AnyElement, App, BoxShadow, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, hsla,
+    prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
@@ -17,6 +17,7 @@ use super::{
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, SPLIT_ICON_SVG,
     STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG,
+    dnd::{DragOrigin, DragSource},
     doc_store::{DesktopDocMeta, DisplayPreference, DocViews, ExplorerPropertySnapshot},
     theme_color, theme_tokens_for,
 };
@@ -124,6 +125,18 @@ fn doc_item(
         .min_w_0()
         .cursor_pointer();
     let mut base = base.on_click(controls.row_click(id.clone(), order.clone(), writable));
+    if writable && !selecting {
+        let (shell, source) = (
+            controls.shell.clone(),
+            DragSource::doc(&id, DragOrigin::List),
+        );
+        base = base.on_mouse_down(MouseButton::Left, move |event, window, app| {
+            let source = source.clone();
+            shell.update(app, |shell, _| {
+                shell.begin_drag(source, event.position, window)
+            });
+        });
+    }
     base.interactivity()
         .on_aux_click(controls.row_aux_click(id.clone()));
 

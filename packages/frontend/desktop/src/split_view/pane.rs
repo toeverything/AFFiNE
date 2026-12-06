@@ -479,6 +479,20 @@ impl PaneState {
         }
     }
 
+    /// Exchange the tabs with `other`. Each pane keeps the route and mode that it shows.
+    pub(super) fn swap_tab_strip(&mut self, other: &mut Self) {
+        let mine = (self.active_route().clone(), self.active_mode());
+        let theirs = (other.active_route().clone(), other.active_mode());
+        std::mem::swap(&mut self.tabs, &mut other.tabs);
+        std::mem::swap(&mut self.active_tab, &mut other.active_tab);
+        std::mem::swap(&mut self.inactive_history, &mut other.inactive_history);
+        std::mem::swap(&mut self.next_tab_id, &mut other.next_tab_id);
+        let tab = self.active_tab_mut();
+        (tab.route, tab.mode) = mine;
+        let tab = other.active_tab_mut();
+        (tab.route, tab.mode) = theirs;
+    }
+
     pub(super) fn take_tabs_from(&mut self, mut closed: Self) {
         closed.active_tab_mut().route = self.active_route().clone();
         closed.active_tab_mut().mode = self.active_mode();
