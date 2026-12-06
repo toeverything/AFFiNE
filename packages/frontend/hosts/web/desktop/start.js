@@ -1,4 +1,5 @@
 import { createIdbWorkspaceStorage } from '../src/idb-storage.js';
+import { installDesktopExternalDrop } from './external-drop.js';
 
 const defaultFonts = [
   'Inter-VariableFont_slnt,wght.ttf',
@@ -698,6 +699,7 @@ export async function startDesktop(
     } finally {
       store?.releaseInitialFrames?.();
     }
+    installDesktopExternalDrop(wasm, preview, env);
     await store?.seeded;
     return store;
   };

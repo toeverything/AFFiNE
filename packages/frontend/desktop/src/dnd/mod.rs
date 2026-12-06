@@ -25,12 +25,19 @@ mod dispatch;
 mod editor_bridge;
 #[cfg(test)]
 mod editor_bridge_tests;
+mod external;
+#[cfg(test)]
+mod external_tests;
 #[cfg(test)]
 mod guard_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_file_drop;
 mod preview;
 mod targets;
 #[cfg(test)]
 mod tests;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod wasm_external_drop;
 
 pub(crate) use preview::{DragPreview, render_split_indicator};
 pub(crate) use targets::{HitRegistry, pane_drop_zone, sidebar_drop_row};
@@ -229,17 +236,40 @@ pub(crate) struct DndState {
     pub(crate) hits: HitRegistry,
     pub(crate) preview: Entity<DragPreview>,
     generation: u64,
+    external_hover: Option<PaneId>,
+    pending_external_drop: Option<external::PendingExternalDrop>,
+    #[cfg(not(target_arch = "wasm32"))]
+    native_drag_canceled: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    native_hover_was_active: bool,
     /// Store writes of drops, for tests and benchmarks.
     pub(crate) writes: u64,
 }
 
 impl DndState {
     pub(crate) fn new(cx: &mut Context<DesktopShellView>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let shell = cx.weak_entity();
         Self {
             session: None,
             hits: HitRegistry::default(),
-            preview: cx.new(|_| DragPreview::default()),
+            preview: cx.new(|_| {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    DragPreview::with_shell(shell)
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    DragPreview::default()
+                }
+            }),
             generation: 0,
+            external_hover: None,
+            pending_external_drop: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            native_drag_canceled: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            native_hover_was_active: false,
             writes: 0,
         }
     }
@@ -266,7 +296,10 @@ impl DesktopShellView {
         position: Point<Pixels>,
         window: &Window,
     ) {
-        if window.last_input_was_touch() || self.state.store.is_readonly_sqlite() {
+        if window.last_input_was_touch()
+            || self.state.store.is_readonly_sqlite()
+            || self.dnd.external_hover.is_some()
+        {
             return;
         }
         let generation = self.dnd.next_generation();
@@ -288,7 +321,10 @@ impl DesktopShellView {
         window: &Window,
     ) {
         self.dnd.session = None;
-        if window.last_input_was_touch() || self.state.store.is_readonly_sqlite() {
+        if window.last_input_was_touch()
+            || self.state.store.is_readonly_sqlite()
+            || self.dnd.external_hover.is_some()
+        {
             return;
         }
         let Some(doc) = self.app_tab_doc(pane, tab).map(str::to_owned) else {
@@ -343,6 +379,13 @@ impl DesktopShellView {
     /// Escape cancels the drag here, except the drag of an app tab: the tab strip takes that
     /// key and cancels both its reorder and the drag.
     pub(crate) fn cancel_drag_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cancel_external_drop(cx) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.dnd.native_drag_canceled = cx.has_active_drag();
+            }
+            return true;
+        }
         !self.dnd.session.as_ref().is_some_and(|s| s.external) && self.cancel_drag(cx)
     }
 
@@ -425,6 +468,7 @@ impl DesktopShellView {
     /// and rows that scrolled, expanded, or moved under a pointer that stands still take the
     /// drop. Window focus changes draw the window again, so they come here too.
     pub(crate) fn refresh_drag_target(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        self.refresh_external_drop(window_active, cx);
         if self.dnd.is_dragging() && self.check_drag(window_active, cx) {
             self.retarget_drag(cx);
         }

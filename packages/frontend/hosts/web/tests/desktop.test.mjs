@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
 
+import { installDesktopExternalDrop } from '../desktop/external-drop.js';
 import {
   clearDesktopSplit,
   DESKTOP_START_LOCK,
@@ -2305,4 +2306,185 @@ void test('a lazy desktop store writes a page that it did not load after a store
     Uint8Array.of(1),
     Uint8Array.of(3),
   ]);
+});
+
+void test('external desktop drops use protected types, read one file at a time, and cancel stale work', async () => {
+  const handlers = new Map();
+  const shield = [];
+  const calls = [];
+  const canvas = {
+    clientWidth: 600,
+    clientHeight: 400,
+    getBoundingClientRect: () => ({
+      left: 20,
+      top: 10,
+      width: 300,
+      height: 200,
+    }),
+  };
+  const win = {
+    document: { querySelector: () => canvas },
+    innerWidth: 320,
+    innerHeight: 210,
+    addEventListener: (name, handler) => handlers.set(name, handler),
+  };
+  installDesktopExternalDrop(
+    {
+      web_external_drop_hover: (...at) => calls.push(['hover', ...at]),
+      web_external_drop_begin: (...at) => (calls.push(['begin', ...at]), 1),
+      web_external_drop_cancel: () => calls.push(['cancel']),
+      web_external_drop_file: (_, name) => calls.push(['file', name]),
+      web_external_drop_finish: (_, urls, rejected) =>
+        calls.push(['finish', urls, rejected]),
+    },
+    { setExternalDragShield: active => shield.push(active) },
+    win
+  );
+  const emit = (name, dataTransfer) =>
+    handlers.get(name)({
+      type: name,
+      clientX: 120,
+      clientY: 85,
+      dataTransfer,
+      preventDefault() {
+        calls.push(['prevent']);
+      },
+    });
+  const protectedTransfer = {
+    types: ['Files', 'text/uri-list'],
+    get files() {
+      throw new Error('hover read the files');
+    },
+    getData() {
+      assert.fail('hover read the data');
+    },
+  };
+  emit('dragenter', protectedTransfer);
+  emit('dragover', protectedTransfer);
+  assert.deepEqual(calls.splice(0), [
+    ['prevent'],
+    ['hover', 200, 150],
+    ['prevent'],
+    ['hover', 200, 150],
+  ]);
+  assert.deepEqual(shield, [true]);
+
+  const read = [];
+  const file = (name, size, arrayBuffer, type = '') => ({
+    name,
+    type,
+    size,
+    arrayBuffer() {
+      read.push(name);
+      return arrayBuffer();
+    },
+  });
+  const mib = 1024 * 1024;
+  let release;
+  const first = new Promise(resolve => {
+    release = resolve;
+  });
+  const drop = emit('drop', {
+    types: protectedTransfer.types,
+    files: [
+      file('ok.png', 32 * mib, () => first),
+      file('image-over.png', 32 * mib + 1, () =>
+        assert.fail('large image read')
+      ),
+      file('empty', 0, () => assert.fail('empty file read')),
+      file('bad', 1, () => Promise.reject(new Error('file read failed'))),
+      file('ok.pdf', 64 * mib, () => new ArrayBuffer(1)),
+      file('ok.svg', 64 * mib, () => new ArrayBuffer(1), 'image/svg+xml'),
+      file('attachment-over', 64 * mib + 1, () =>
+        assert.fail('large attachment read')
+      ),
+    ],
+    getData: () =>
+      '# links\r\nhttps://example.com\r\nhttps://example.com/\nfile:///tmp/local',
+  });
+  assert.deepEqual(read, ['ok.png']);
+  assert.deepEqual(shield, [true, false]);
+  release(new ArrayBuffer(1));
+  await drop;
+  assert.deepEqual(read, ['ok.png', 'bad', 'ok.pdf', 'ok.svg']);
+  assert.deepEqual(calls.splice(0), [
+    ['prevent'],
+    ['cancel'],
+    ['begin', 200, 150],
+    ['file', 'ok.png'],
+    ['file', 'ok.pdf'],
+    ['file', 'ok.svg'],
+    ['finish', ['https://example.com/'], 4],
+    ['cancel'],
+  ]);
+
+  let late;
+  const delayed = emit('drop', {
+    types: ['Files'],
+    files: [
+      file(
+        'late',
+        1,
+        () =>
+          new Promise(resolve => {
+            late = resolve;
+          })
+      ),
+    ],
+    getData: () => '',
+  });
+  handlers.get('keydown')({ key: 'Escape' });
+  late(new ArrayBuffer(1));
+  await delayed;
+  assert.deepEqual(calls, [['prevent'], ['begin', 200, 150], ['cancel']]);
+});
+
+void test('Escape keeps an external drag canceled across child transitions until it ends', async () => {
+  const handlers = new Map();
+  const shield = [];
+  let begins = 0;
+  const canvas = {
+    clientWidth: 320,
+    clientHeight: 240,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 240 }),
+  };
+  installDesktopExternalDrop(
+    {
+      web_external_drop_hover: () => true,
+      web_external_drop_cancel: () => {},
+      web_external_drop_begin: () => {
+        begins++;
+      },
+    },
+    { setExternalDragShield: active => shield.push(active) },
+    {
+      document: { querySelector: () => canvas },
+      innerWidth: 320,
+      innerHeight: 240,
+      addEventListener: (name, handler) => handlers.set(name, handler),
+    }
+  );
+  const emit = (type, data = {}) =>
+    handlers.get(type)({
+      type,
+      clientX: 100,
+      clientY: 100,
+      dataTransfer: { types: ['Files'] },
+      preventDefault() {},
+      ...data,
+    });
+  for (const end of ['drop', 'dragend', 'dragleave', 'blur']) {
+    shield.length = 0;
+    emit('dragenter');
+    emit('keydown', { key: 'Escape' });
+    emit('dragenter', { relatedTarget: canvas });
+    emit('dragleave', { relatedTarget: canvas });
+    emit('dragover');
+    assert.deepEqual(shield, [true, false]);
+    await emit(end, { clientX: 0, relatedTarget: null });
+    assert.equal(begins, 0);
+    emit('dragenter');
+    assert.deepEqual(shield, [true, false, true]);
+    emit('dragend');
+  }
 });

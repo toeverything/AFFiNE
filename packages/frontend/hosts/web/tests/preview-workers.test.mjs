@@ -70,6 +70,8 @@ function createFakeDom() {
     },
   };
   globalThis.document = {
+    body: embedLayer,
+    hasFocus: () => true,
     getElementById(id) {
       return id === 'embed-layer' ? embedLayer : null;
     },
@@ -78,6 +80,7 @@ function createFakeDom() {
       const listeners = new Map();
       const el = {
         tagName: tag.toUpperCase(),
+        dataset: {},
         style: {},
         src: '',
         setAttribute(k, v) {
@@ -942,6 +945,48 @@ void test('dispose terminates math, mermaid, typst, and pdf workers, fails pendi
     );
     assert.equal(env.workers[5].posted[0].op, 'register_font');
     assert.equal(env.workers[6].posted[0].op, 'register_font');
+  } finally {
+    env.restore();
+  }
+});
+
+void test('external drag shield restores an interactive frame and blur clears it', async () => {
+  const env = createFakeDom();
+  try {
+    const bridge = installPlaygroundPreviewBridge({});
+    bridge.mountHtmlEmbed('file-drop', '<p>Preview</p>', {
+      x: 20,
+      y: 20,
+      w: 100,
+      h: 100,
+    });
+    const iframe = env.children[0];
+    globalThis.window.emit('pointerdown', { clientX: 50, clientY: 50 });
+    assert.equal(iframe.style.pointerEvents, 'auto');
+    bridge.setExternalDragShield(true);
+    bridge.setExternalDragShield(true);
+    assert.equal(iframe.style.pointerEvents, 'none');
+    assert.equal(env.children.length, 2);
+    assert.equal(env.children[1].dataset.externalDragShield, '');
+    assert.equal(env.children[1].getAttribute('aria-hidden'), 'true');
+    iframe.emit('pointerleave', {});
+    bridge.setExternalDragShield(false);
+    bridge.setExternalDragShield(false);
+    assert.equal(env.children.length, 1);
+    assert.equal(iframe.style.pointerEvents, 'auto');
+    globalThis.document.activeElement = iframe;
+    globalThis.window.emit('blur', {});
+    await Promise.resolve();
+    assert.equal(iframe.style.pointerEvents, 'auto');
+    globalThis.document.activeElement = null;
+    globalThis.window.emit('blur', {});
+    await Promise.resolve();
+    assert.equal(iframe.style.pointerEvents, 'none');
+    bridge.setExternalDragShield(true);
+    assert.equal(globalThis.window.listenerCount('blur'), 1);
+    bridge.dispose();
+    assert.equal(globalThis.window.listenerCount('blur'), 0);
+    assert.equal(env.children.length, 0);
   } finally {
     env.restore();
   }

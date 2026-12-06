@@ -21,6 +21,7 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
   let mermaidFontsSent = 0;
   let typstFontsSent = 0;
   let interactiveEmbedId = null;
+  let externalDragShield = null;
 
   function syncMermaidFonts(worker) {
     while (mermaidFontsSent < registeredFonts.length) {
@@ -40,8 +41,30 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
 
   function applyEmbedPointerEvents() {
     for (const [id, entry] of mountedHtmlEmbeds.entries()) {
-      entry.iframe.style.pointerEvents = interactiveEmbedId === id ? 'auto' : 'none';
+      entry.iframe.style.pointerEvents =
+        !externalDragShield && interactiveEmbedId === id ? 'auto' : 'none';
     }
+  }
+
+  function setExternalDragShield(active) {
+    if (active === Boolean(externalDragShield)) return;
+    if (active) {
+      const doc = globalThis.document;
+      const shield = doc.createElement('div');
+      shield.dataset.externalDragShield = '';
+      shield.setAttribute('aria-hidden', 'true');
+      Object.assign(shield.style, {
+        position: 'fixed',
+        inset: '0',
+        zIndex: '2147483647',
+      });
+      doc.body.append(shield);
+      externalDragShield = shield;
+    } else {
+      externalDragShield.remove();
+      externalDragShield = null;
+    }
+    applyEmbedPointerEvents();
   }
 
   function deactivateInteractiveEmbed() {
@@ -56,6 +79,7 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
   }
 
   const onWindowPointerDown = event => {
+    if (externalDragShield) return;
     let hitId = null;
     for (const [id, entry] of mountedHtmlEmbeds.entries()) {
       if (entry.iframe.style.display === 'none') continue;
@@ -96,7 +120,46 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
       : `${EMBED_WHEEL_BRIDGE}${html}`;
   };
 
-  const onWindowWheel = () => deactivateInteractiveEmbed();
+  function forwardWheel(canvas, init) {
+    if (canvas && typeof globalThis.WheelEvent === 'function') {
+      canvas.dispatchEvent(new globalThis.WheelEvent('wheel', {
+        ...init,
+        bubbles: true,
+        cancelable: true,
+      }));
+    }
+  }
+
+  const onWindowWheel = event => {
+    if (interactiveEmbedId === null || externalDragShield) return;
+    deactivateInteractiveEmbed();
+    const canvas = globalThis.document?.querySelector?.('canvas');
+    if (canvas && event.target !== canvas) {
+      event.preventDefault();
+      forwardWheel(canvas, {
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+      });
+    }
+  };
+
+  const onWindowBlur = () => {
+    queueMicrotask(() => {
+      const doc = globalThis.document;
+      const ownFrame = mountedHtmlEmbeds.get(interactiveEmbedId)?.iframe;
+      if (!ownFrame || doc?.activeElement !== ownFrame || !doc.hasFocus()) {
+        deactivateInteractiveEmbed();
+      }
+    });
+  };
+
   const onWindowMessage = event => {
     const data = event?.data;
     if (!data || data.type !== '__affine_embed_wheel') return;
@@ -110,23 +173,17 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
     if (!matchedIframe) return;
     deactivateInteractiveEmbed();
     const canvas = globalThis.document?.querySelector?.('canvas');
-    if (canvas && typeof globalThis.WheelEvent === 'function') {
-      const r =
-        typeof matchedIframe.getBoundingClientRect === 'function'
-          ? matchedIframe.getBoundingClientRect()
-          : { left: 0, top: 0 };
-      canvas.dispatchEvent(
-        new globalThis.WheelEvent('wheel', {
-          deltaX: Number(data.dx) || 0,
-          deltaY: Number(data.dy) || 0,
-          deltaMode: Number(data.dm) || 0,
-          clientX: (Number(r.left) || 0) + (Number(data.cx) || 0),
-          clientY: (Number(r.top) || 0) + (Number(data.cy) || 0),
-          bubbles: true,
-          cancelable: true,
-        })
-      );
-    }
+    const r =
+      typeof matchedIframe.getBoundingClientRect === 'function'
+        ? matchedIframe.getBoundingClientRect()
+        : { left: 0, top: 0 };
+    forwardWheel(canvas, {
+      deltaX: Number(data.dx) || 0,
+      deltaY: Number(data.dy) || 0,
+      deltaMode: Number(data.dm) || 0,
+      clientX: (Number(r.left) || 0) + (Number(data.cx) || 0),
+      clientY: (Number(r.top) || 0) + (Number(data.cy) || 0),
+    });
   };
 
   if (typeof globalThis.window?.addEventListener === 'function') {
@@ -135,8 +192,8 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
     });
     globalThis.window.addEventListener('wheel', onWindowWheel, {
       capture: true,
-      passive: true,
     });
+    globalThis.window.addEventListener('blur', onWindowBlur);
     globalThis.window.addEventListener('message', onWindowMessage);
   }
   function dispose() {
@@ -147,9 +204,11 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
       globalThis.window.removeEventListener('wheel', onWindowWheel, {
         capture: true,
       });
+      globalThis.window.removeEventListener('blur', onWindowBlur);
       globalThis.window.removeEventListener('message', onWindowMessage);
     }
     interactiveEmbedId = null;
+    setExternalDragShield(false);
     for (const entry of mountedHtmlEmbeds.values()) {
       entry.iframe.remove?.();
       URL.revokeObjectURL(entry.blobUrl);
@@ -733,7 +792,7 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
         iframe.style.pointerEvents = 'none';
         if (typeof iframe.addEventListener === 'function') {
           iframe.addEventListener('pointerleave', () => {
-            if (interactiveEmbedId === id) {
+            if (!externalDragShield && interactiveEmbedId === id) {
               deactivateInteractiveEmbed();
             }
           });
@@ -804,6 +863,7 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
         }
       }
     },
+    setExternalDragShield,
     dispose,
   };
   if (globalThis.window) {

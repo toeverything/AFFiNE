@@ -10,7 +10,7 @@ use crate::{
 
 use super::{
     AttachmentToolbarAction, BlockMenuAction, DocEdit, ImageResizeSide, ImageToolbarAction,
-    OverlayEvent, find_parent,
+    OverlayEvent, external_drop::attachment_spec, find_parent,
 };
 
 fn sniff_image_mime_and_ext(bytes: &[u8]) -> (&'static str, &'static str) {
@@ -434,8 +434,6 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> blocksuite_playground_doc::DocResult {
-        use blocksuite_playground_doc::schema::BlockSpec;
-
         if !self.validate_media_pick_delivery(request_id, ignore_pending, true) || bytes.is_empty()
         {
             return Ok(());
@@ -444,42 +442,13 @@ impl PlaygroundView {
             self.show_timed_context_toast("Attachment exceeds 64 MB limit", cx);
             return Ok(());
         }
-        let trimmed_name = name.trim();
-        let trimmed_mime = mime_type.trim();
-        let is_pdf = bytes.len() >= 5
-            && bytes.starts_with(b"%PDF-")
-            && (trimmed_mime.eq_ignore_ascii_case("application/pdf")
-                || trimmed_name.to_ascii_lowercase().ends_with(".pdf"));
-        let resolved_name = if trimmed_name.is_empty() {
-            if is_pdf {
-                "document.pdf".to_string()
-            } else {
-                "attachment".to_string()
-            }
-        } else {
-            trimmed_name.to_string()
-        };
-        let resolved_mime = if is_pdf {
-            "application/pdf".to_string()
-        } else if trimmed_mime.is_empty() {
-            "application/octet-stream".to_string()
-        } else {
-            trimmed_mime.to_string()
-        };
         let source_id = super::sha256_base64url(bytes);
         let shared_bytes = std::sync::Arc::new(bytes.to_vec());
         self.state
             .blobs
             .insert(source_id.clone(), shared_bytes.clone());
         self.queue_blob_upload(source_id.clone(), shared_bytes, cx);
-        let spec = BlockSpec::Attachment {
-            name: resolved_name,
-            size: bytes.len() as i64,
-            mime_type: resolved_mime,
-            source_id,
-            embed: is_pdf,
-            caption: String::new(),
-        };
+        let spec = attachment_spec(bytes, name, mime_type, source_id);
         self.commit_picked_media_block(spec, ignore_pending, true, window, cx)
     }
 

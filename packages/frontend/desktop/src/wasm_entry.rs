@@ -723,9 +723,10 @@ pub fn wasm_desktop_main(
         if let Err(err) = crate::register_desktop_fonts(cx) {
             wasm_bindgen::throw_str(&format!("failed to register desktop fonts on web: {err:#}"));
         }
-        if let Err(err) = cx.open_window(ui::WindowOptions::default(), |_, cx| {
+        if let Err(err) = cx.open_window(ui::WindowOptions::default(), |window, cx| {
             cx.new(|cx| {
                 let mut shell = options.mount_shell(state, cx);
+                crate::dnd::wasm_external_drop::bind(window.to_async(cx), cx.weak_entity());
                 if let Some(host) = &host {
                     let shell = cx.weak_entity();
                     let app = cx.to_async();

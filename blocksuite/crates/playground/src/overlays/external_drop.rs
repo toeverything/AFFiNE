@@ -10,6 +10,7 @@
 use std::{collections::HashMap, rc::Rc};
 
 use blocksuite_playground_doc::{
+    DocError,
     fractional_index::{generate_key_between, validate_order_key},
     read::{BlockContent, BlockNode, PageSnapshot},
     schema::BlockSpec,
@@ -43,6 +44,7 @@ pub enum ExternalDropPlace {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalDocDrop {
     pub place: ExternalDropPlace,
+    note_fallback: Option<(String, f32, f32)>,
     /// The drop line of a flow, or the frame of the card on the canvas, in window coordinates.
     pub indicator: Bounds<Pixels>,
     /// The visible canvas of the view in window coordinates. The indicator clips to it.
@@ -227,20 +229,29 @@ impl PlaygroundView {
         doc_id: &str,
         position: Point<Pixels>,
     ) -> Option<ExternalDocDrop> {
+        if doc_id.is_empty() || self.page_id.as_deref() == Some(doc_id) {
+            return None;
+        }
+        self.external_media_drop(position, Self::canvas_card(doc_id).1, false)
+    }
+
+    /// Resolve a drop against the last painted editor viewport. Save the canvas fallback
+    /// only when the host releases the pointer and starts to read the files.
+    pub fn external_media_drop(
+        &mut self,
+        position: Point<Pixels>,
+        canvas_card_size: (f32, f32),
+        freeze_note_fallback: bool,
+    ) -> Option<ExternalDocDrop> {
         let (origin, canvas) = self.canvas_rect_cached();
         let viewport = Bounds::new(origin, canvas);
-        if doc_id.is_empty()
-            || self.page_id.as_deref() == Some(doc_id)
-            || !viewport.contains(&position)
-        {
+        if !viewport.contains(&position) || !self.accepts_external_media() {
             return None;
         }
         let snapshot = self.snapshot.clone()?;
+        let mut note_fallback = None;
         let (place, indicator) = match self.mode {
             PlaygroundMode::Page => {
-                if self.page_readonly {
-                    return None;
-                }
                 let layout = self.layout.as_ref()?.1.clone();
                 let column_x = self.current_page_geometry(self.window_size.0).column_x;
                 let (_, world_y) = self.window_to_page_world(position, column_x);
@@ -261,9 +272,6 @@ impl PlaygroundView {
                 (place, line)
             }
             PlaygroundMode::Edgeless => {
-                if self.is_edgeless_write_readonly() {
-                    return None;
-                }
                 let camera = self.edgeless.camera;
                 let world = camera.screen_to_world(position, origin);
                 let (wx, wy) = (f32::from(world.x), f32::from(world.y));
@@ -288,6 +296,9 @@ impl PlaygroundView {
                     });
                 match note_flow {
                     Some((item, layout)) => {
+                        if freeze_note_fallback {
+                            note_fallback = Some((item.id.clone(), wx, wy));
+                        }
                         let local_y = (wy - item.rect.y) / item.scale - NOTE_CARD_PADDING;
                         let (place, (x, y, width)) = flow_gap(
                             &mut self.external_drop_gaps,
@@ -311,7 +322,7 @@ impl PlaygroundView {
                         (place, line)
                     }
                     None => {
-                        let (_, (w, h)) = Self::canvas_card(doc_id);
+                        let (w, h) = canvas_card_size;
                         let frame =
                             Bounds::new(position, size(px(w * camera.zoom), px(h * camera.zoom)));
                         (ExternalDropPlace::Canvas { x: wx, y: wy }, frame)
@@ -321,6 +332,7 @@ impl PlaygroundView {
         };
         Some(ExternalDocDrop {
             place,
+            note_fallback,
             indicator,
             viewport,
         })
@@ -341,8 +353,13 @@ impl PlaygroundView {
         let card = self.fresh_block_id();
         let now = self.now_ms(cx) as u64;
         match drop.place {
-            ExternalDropPlace::Flow { parent_id, index } => {
-                self.drop_into_flow(doc_id, card, parent_id, index, now, window, cx)
+            ExternalDropPlace::Flow { .. } => {
+                let spec = BlockSpec::EmbedLinkedDoc {
+                    page_id: doc_id.to_owned(),
+                    style: "horizontal".into(),
+                    caption: String::new(),
+                };
+                self.write_external_blocks(drop.place, vec![(card, spec)], Vec::new(), window, cx)
             }
             ExternalDropPlace::Canvas { x, y } => {
                 self.drop_on_canvas(doc_id, card, (x, y), now, cx)
@@ -350,51 +367,185 @@ impl PlaygroundView {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn drop_into_flow(
+    fn external_file_spec(name: &str, mime: &str, bytes: &[u8]) -> Option<(BlockSpec, String)> {
+        if bytes.is_empty() || bytes.len() > 64 * 1024 * 1024 {
+            return None;
+        }
+        use image::ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
+
+        let image = matches!(
+            image::guess_format(bytes),
+            Ok(Png | Jpeg | WebP | Gif | Bmp)
+        );
+        let source_id = super::sha256_base64url(bytes);
+        let spec = if image {
+            if bytes.len() > 32 * 1024 * 1024 {
+                return None;
+            }
+            let (_, width, height) = crate::block_flow::decode_image_with_dimensions(bytes)?;
+            let w = f64::from(width.max(1)).min(720.0);
+            let h = (f64::from(height.max(1)) * w / f64::from(width.max(1)))
+                .round()
+                .max(1.0);
+            BlockSpec::Image {
+                source_id: source_id.clone(),
+                caption: String::new(),
+                width: w,
+                height: h,
+                xywh: None,
+            }
+        } else {
+            attachment_spec(bytes, name, mime, source_id.clone())
+        };
+        Some((spec, source_id))
+    }
+
+    fn accepts_external_media(&self) -> bool {
+        self.overlays.image_lightbox().is_none()
+            && !self.pdf_viewer.is_open()
+            && match self.mode {
+                PlaygroundMode::Page => !self.page_readonly,
+                PlaygroundMode::Edgeless => !self.is_edgeless_write_readonly(),
+            }
+    }
+
+    /// Insert the accepted files and URLs at the resolved drop point as one undo step.
+    pub fn drop_external_media(
         &mut self,
-        doc_id: &str,
-        card: String,
-        parent_id: String,
-        index: usize,
-        now: u64,
+        target: ExternalDocDrop,
+        files: Vec<(String, String, Vec<u8>)>,
+        urls: Vec<String>,
+        mut rejected: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(parent) = self.snapshot.as_ref().and_then(|s| s.block(&parent_id)) else {
+        if !self.accepts_external_media() {
+            return false;
+        }
+        let place = match target.note_fallback {
+            Some((note, x, y)) if self.is_note_locked(&note) => ExternalDropPlace::Canvas { x, y },
+            _ => target.place,
+        };
+        let mut blocks = Vec::new();
+        let mut blobs = Vec::new();
+        for (name, mime, bytes) in files {
+            if let Some((spec, id)) = Self::external_file_spec(&name, &mime, &bytes) {
+                blocks.push((self.fresh_block_id(), spec));
+                blobs.push((id, bytes));
+            } else {
+                rejected += 1;
+            }
+        }
+        for url in urls {
+            let Some(url) = crate::clipboard::sanitize::sanitize_url(&url) else {
+                continue;
+            };
+            let Some(rest) = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+            else {
+                continue;
+            };
+            if rest.split(['/', '?', '#']).next().is_none_or(str::is_empty)
+                || url.chars().any(char::is_whitespace)
+            {
+                continue;
+            }
+            let spec = BlockSpec::Bookmark {
+                url,
+                title: None,
+                description: None,
+            };
+            blocks.push((self.fresh_block_id(), spec));
+        }
+        let written =
+            !blocks.is_empty() && self.write_external_blocks(place, blocks, blobs, window, cx);
+        if rejected != 0 {
+            self.show_timed_context_toast("Some dropped files could not be added", cx);
+        }
+        written
+    }
+
+    fn write_external_blocks(
+        &mut self,
+        place: ExternalDropPlace,
+        blocks: Vec<(String, BlockSpec)>,
+        blobs: Vec<(String, Vec<u8>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.clone() else {
             return false;
         };
-        let index = index.min(parent.children.len());
-        // A card after a collapsed heading opens the heading, so that the card shows.
-        let headings =
-            covering_collapsed_headings_for_slot(&parent.children, index, None, |_| false);
-        let before = self.selection_snapshot();
-        let spec = BlockSpec::EmbedLinkedDoc {
-            page_id: doc_id.to_owned(),
-            style: "horizontal".into(),
-            caption: String::new(),
+        let flow = match &place {
+            ExternalDropPlace::Flow { parent_id, index } => {
+                let Some(parent) = snapshot.block(parent_id) else {
+                    return false;
+                };
+                let index = (*index).min(parent.children.len());
+                let headings =
+                    covering_collapsed_headings_for_slot(&parent.children, index, None, |_| false);
+                Some((parent_id.as_str(), index, headings))
+            }
+            ExternalDropPlace::Canvas { .. } => None,
         };
+        let top = self
+            .edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .map(|item| item.index.as_str())
+            .filter(|index| validate_order_key(index).is_ok())
+            .max()
+            .map(str::to_owned);
+        let now = self.now_ms(cx) as u64;
+        let before = self.selection_snapshot();
         let Ok(page) = self.page_mut() else {
             return false;
         };
         let _ = page.stop_capturing();
         let edit = |page: &mut blocksuite_playground_doc::session::PageDocSession| {
-            for heading in &headings {
-                page.set_block_prop(
-                    heading,
-                    "prop:collapsed",
-                    SessionValue::Any(Any::False),
-                    now,
-                )?;
+            if let Some((parent, index, headings)) = &flow {
+                for heading in headings {
+                    page.set_block_prop(
+                        heading,
+                        "prop:collapsed",
+                        SessionValue::Any(Any::False),
+                        now,
+                    )?;
+                }
+                for (offset, (card, spec)) in blocks.iter().enumerate() {
+                    page.add_block(
+                        card,
+                        spec.clone(),
+                        Some(parent),
+                        Some((index + offset) as u64),
+                        now,
+                    )?;
+                }
+            } else if let ExternalDropPlace::Canvas { x, y } = place {
+                let surface = page.ensure_surface_block(now)?;
+                let mut top = top.clone();
+                let mut y = f64::from(y);
+                for (card, spec) in &blocks {
+                    let (w, h) = match spec {
+                        // The canvas lays out media in a column at least 60 px wide. A
+                        // narrower frame clips a small centered image out of that column.
+                        BlockSpec::Image { width, height, .. } => (width.max(60.0), *height),
+                        BlockSpec::Bookmark { .. } => (752.0, 116.0),
+                        BlockSpec::Attachment { embed: true, .. } => (320.0, 420.0),
+                        _ => (320.0, 72.0),
+                    };
+                    let index = generate_key_between(top.as_deref(), None)
+                        .map_err(DocError::InvalidState)?;
+                    page.add_block(card, spec.clone(), Some(&surface), None, now)?;
+                    page.set_block_xywh(card, [f64::from(x), y, w, h], now)?;
+                    page.set_block_index(card, &index, now)?;
+                    top = Some(index);
+                    y += h + 16.0;
+                }
             }
-            page.add_block(
-                &card,
-                spec.clone(),
-                Some(&parent_id),
-                Some(index as u64),
-                now,
-            )
-            .map(drop)
+            Ok(())
         };
         let Ok(Some(commit)) = page.structural_edit(now, edit) else {
             return false;
@@ -403,6 +554,11 @@ impl PlaygroundView {
             let _ = page.set_undo_selection_snapshot(before);
         }
         let _ = page.stop_capturing();
+        for (source_id, bytes) in blobs {
+            let bytes = std::sync::Arc::new(bytes);
+            self.state.blobs.insert(source_id.clone(), bytes.clone());
+            self.queue_blob_upload(source_id, bytes, cx);
+        }
         match self.mode {
             PlaygroundMode::Page => self.did_edit(Some(commit), None, window, cx),
             PlaygroundMode::Edgeless => self.did_edgeless_doc_commit(commit, cx),
@@ -520,6 +676,44 @@ impl PlaygroundView {
 }
 
 /// The document that a linked or synced card shows.
+pub(super) fn attachment_spec(
+    bytes: &[u8],
+    name: &str,
+    mime_type: &str,
+    source_id: String,
+) -> BlockSpec {
+    let trimmed_name = name.trim();
+    let trimmed_mime = mime_type.trim();
+    let is_pdf = bytes.len() >= 5
+        && bytes.starts_with(b"%PDF-")
+        && (trimmed_mime.eq_ignore_ascii_case("application/pdf")
+            || trimmed_name.to_ascii_lowercase().ends_with(".pdf"));
+    let resolved_name = if trimmed_name.is_empty() {
+        if is_pdf {
+            "document.pdf".to_string()
+        } else {
+            "attachment".to_string()
+        }
+    } else {
+        trimmed_name.to_string()
+    };
+    let resolved_mime = if is_pdf {
+        "application/pdf".to_string()
+    } else if trimmed_mime.is_empty() {
+        "application/octet-stream".to_string()
+    } else {
+        trimmed_mime.to_string()
+    };
+    BlockSpec::Attachment {
+        name: resolved_name,
+        size: bytes.len() as i64,
+        mime_type: resolved_mime,
+        source_id,
+        embed: is_pdf,
+        caption: String::new(),
+    }
+}
+
 fn card_doc(node: &BlockNode) -> Option<&str> {
     match &node.content {
         BlockContent::EmbedLinkedDoc { page_id, .. }
@@ -673,6 +867,78 @@ mod tests {
         session.undo();
         assert_eq!(children(&session, "showcase-note")[index], "showcase-quote");
         assert!(block(&session, card).is_none());
+    }
+
+    #[test]
+    fn external_drop_inserts_files_and_urls_at_one_gap_with_one_undo() {
+        let session = open(1280, 800, PlaygroundTheme::Light);
+        let quote = element(&session.frame(), "page.block.showcase-quote").bounds;
+        let position = point(px(quote.x + 40.0), px(quote.y + 2.0));
+        let before = children(&session, "showcase-note");
+        let index = before
+            .iter()
+            .position(|id| id == "showcase-quote")
+            .expect("quote");
+        update(&session, |view, window, cx| {
+            let target = view
+                .external_media_drop(position, (320.0, 180.0), true)
+                .expect("drop point");
+            assert!(view.drop_external_media(
+                target,
+                vec![
+                    ("paper.pdf".into(), String::new(), b"%PDF-sample".to_vec()),
+                    ("notes.txt".into(), "text/plain".into(), b"Notes".to_vec()),
+                    ("empty.txt".into(), String::new(), Vec::new()),
+                ],
+                vec!["https://example.com/".into(), "file:///tmp/notes".into()],
+                0,
+                window,
+                cx,
+            ));
+            let source = super::super::sha256_base64url(b"Notes");
+            assert_eq!(
+                view.state.blobs.get(&source).map(|bytes| bytes.as_slice()),
+                Some(&b"Notes"[..])
+            );
+        });
+        let after = children(&session, "showcase-note");
+        assert_eq!(after.len(), before.len() + 3);
+        assert_eq!(&after[..index], &before[..index]);
+        assert_eq!(&after[index + 3..], &before[index..]);
+        let flavours = after[index..index + 3]
+            .iter()
+            .map(|id| block(&session, id).expect("dropped block").flavour)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            flavours,
+            ["affine:attachment", "affine:attachment", "affine:bookmark"]
+        );
+        session.undo();
+        assert_eq!(children(&session, "showcase-note"), before);
+    }
+
+    #[test]
+    fn external_drop_accepts_unsupported_images_as_attachments() {
+        for (name, mime, bytes) in [
+            (
+                "diagram.svg",
+                "image/svg+xml",
+                &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..],
+            ),
+            ("photo.tiff", "image/tiff", &b"II*\0\x08\0\0\0"[..]),
+            ("photo.heic", "image/heic", &b"\0\0\0\x18ftypheic"[..]),
+        ] {
+            let (spec, _) = PlaygroundView::external_file_spec(name, mime, bytes)
+                .expect("unsupported image is an attachment");
+            assert!(matches!(
+                spec,
+                BlockSpec::Attachment { name: actual, mime_type, embed: false, .. }
+                    if actual == name && mime_type == mime
+            ));
+        }
+        let mut large_png = vec![0; 32 * 1024 * 1024 + 1];
+        large_png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        assert!(PlaygroundView::external_file_spec("image.png", "image/png", &large_png).is_none());
     }
 
     #[test]
@@ -954,6 +1220,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn external_drop_uses_the_frozen_canvas_point_if_the_note_locks_during_the_read() {
+        let session = open(1280, 800, PlaygroundTheme::Light);
+        to_edgeless(&session, None);
+        update(&session, |view, window, cx| {
+            let note = view
+                .edgeless
+                .authoring
+                .painted_items
+                .iter()
+                .find(|item| item.kind == SpatialItemKind::Note)
+                .expect("painted note")
+                .id
+                .clone();
+            let world = note_item_rect_center(view, &note);
+            let origin = view.canvas_rect_cached().0;
+            let at = view
+                .edgeless
+                .camera
+                .world_to_screen(point(px(world.0), px(world.1)), origin);
+            let target = view
+                .external_media_drop(at, (320.0, 180.0), true)
+                .expect("drop point");
+            assert!(matches!(target.place, ExternalDropPlace::Flow { .. }));
+            let (_, x, y) = target.note_fallback.as_ref().expect("fallback point");
+            let expected = (*x, *y);
+            view.page_mut()
+                .expect("page")
+                .set_block_prop(
+                    &note,
+                    "prop:lockedBySelf",
+                    SessionValue::Any(Any::True),
+                    NOW,
+                )
+                .expect("lock note");
+            view.refresh_document();
+            assert!(view.drop_external_media(
+                target,
+                vec![],
+                vec!["https://example.com/frozen-note".into()],
+                0,
+                window,
+                cx,
+            ));
+            let root = view
+                .page_snapshot()
+                .and_then(|snapshot| snapshot.root.as_ref())
+                .expect("root");
+            let surface = root
+                .children
+                .iter()
+                .find(|node| matches!(node.content, BlockContent::Surface { .. }))
+                .expect("surface");
+            let bookmark = surface
+                .children
+                .iter()
+                .find(|node| matches!(&node.content, BlockContent::Bookmark { url, .. } if url == "https://example.com/frozen-note"))
+                .expect("canvas bookmark");
+            let frame = parse_xywh(bookmark.props["prop:xywh"].as_str().expect("frame"))
+                .expect("coordinates");
+            assert_eq!((frame.x, frame.y), expected);
+        });
     }
 
     fn note_item_rect_center(view: &PlaygroundView, note: &str) -> (f32, f32) {

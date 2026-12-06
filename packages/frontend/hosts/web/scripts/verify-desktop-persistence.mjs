@@ -32,11 +32,15 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
@@ -125,6 +129,17 @@ function staticFile(pkgDir, urlPath) {
   if (urlPath === '/desktop' || urlPath === '/desktop/')
     return join(WEB_ROOT, 'desktop/index.html');
   if (urlPath === '/preview-workers.js') return PREVIEW_BRIDGE;
+  if (urlPath === '/workers/pdf-worker.wasm')
+    return join(pkgDir, 'pdf-worker.wasm');
+  if (
+    [
+      '/workers/pdf-worker.js',
+      '/workers/preview-worker-core.js',
+      '/wasm-scalar-rpc.js',
+    ].includes(urlPath)
+  ) {
+    return join(WEB_ROOT, 'src', urlPath.slice(1));
+  }
   if (urlPath.startsWith('/assets/fonts/'))
     return fonts.get(decodeURIComponent(basename(urlPath)));
   for (const [prefix, dir] of [
@@ -516,6 +531,13 @@ async function createPage(page, workspaceId, title, body) {
   return docId;
 }
 
+/** Wait for Chromium to commit a frame before the next input. */
+function commitFrame(page) {
+  return page.evaluate(
+    'new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))'
+  );
+}
+
 /** @param {Awaited<ReturnType<typeof connect>>} page */
 async function checkHtmlPreviewWheel(page) {
   const x = 920;
@@ -545,23 +567,19 @@ async function checkHtmlPreviewWheel(page) {
   );
   // Wait for Chromium's compositor to commit the newly mounted embed and
   // updated `pointer-events` / focus state before dispatching CDP wheel input.
-  const commitFrame = () =>
-    page.evaluate(
-      'new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))'
-    );
-  await commitFrame();
+  await commitFrame(page);
   const hit = `document.elementFromPoint(${x}, ${y})`;
   const iframe = "document.querySelector('#embed-layer iframe')";
   assert.equal(await page.evaluate(`${hit}?.tagName`), 'CANVAS');
   await page.click([x, y]);
   assert.equal(await page.evaluate(`${iframe}?.style.pointerEvents`), 'auto');
   assert.equal(await page.evaluate(`${hit} === ${iframe}`), true);
-  await commitFrame();
+  await commitFrame(page);
   await page.click([x, y]);
   await waitFor('the HTML preview iframe to focus', () =>
     page.evaluate(`document.activeElement === ${iframe}`)
   );
-  await commitFrame();
+  await commitFrame(page);
 
   await page.send('Input.dispatchMouseEvent', {
     type: 'mouseWheel',
@@ -587,6 +605,282 @@ async function checkHtmlPreviewWheel(page) {
   console.log(
     'HTML preview wheel passed: +90 reached the canvas, pointer hits returned to it, and Chromium reported zero CSP violations'
   );
+}
+
+/** Save Chromium compositor frames with their original capture times. */
+async function recordExternalDrop(page, dir) {
+  if (!dir) return async () => {};
+  mkdirSync(dir, { recursive: true });
+  const frames = [];
+  const receive = event => {
+    const message = JSON.parse(event.data);
+    if (message.method !== 'Page.screencastFrame') return;
+    const { data, metadata, sessionId } = message.params;
+    void page.send('Page.screencastFrameAck', { sessionId });
+    frames.push({ time: metadata.timestamp, data });
+  };
+  page.ws.addEventListener('message', receive);
+  await page.send('Page.startScreencast', { format: 'jpeg', quality: 90 });
+  return async () => {
+    await page.send('Page.stopScreencast');
+    page.ws.removeEventListener('message', receive);
+    const files = frames.flatMap(({ time, data }, index) => {
+      const name = `frame-${index}.jpg`;
+      writeFileSync(join(dir, name), Buffer.from(data, 'base64'));
+      const next = frames[index + 1]?.time;
+      return next > time
+        ? [`file ${name}`, `duration ${next - time}`]
+        : [`file ${name}`];
+    });
+    writeFileSync(join(dir, 'frames.txt'), files.join('\n') + '\n');
+  };
+}
+
+/**
+ * Send Chromium drag data through the native input pipeline. Chromium exposes
+ * local files to the page only when the drag ends in a drop.
+ * @param {Awaited<ReturnType<typeof connect>>} page
+ * @param {string} url
+ * @param {(name: string, png: Buffer) => void} save
+ */
+async function checkExternalDrop(page, url, save) {
+  const fixtures = mkdtempSync(join(tmpdir(), 'affine-drop-'));
+  let stopRecording;
+  const transfer = (files, uri = '') => ({
+    items: uri ? [{ mimeType: 'text/uri-list', data: uri }] : [],
+    files,
+    dragOperationsMask: 1,
+  });
+  const input = (type, data, x = 1080, y = 385) =>
+    page.send('Input.dispatchDragEvent', { type, x, y, data });
+  const shield = () =>
+    page.evaluate("!!document.querySelector('[data-external-drag-shield]')");
+  try {
+    const id = await routeDoc(page, SCRATCH_WORKSPACE);
+    const route = new URL(url);
+    route.search = new URLSearchParams({
+      workspace: SCRATCH_WORKSPACE,
+      doc: id,
+      mode: 'edgeless',
+      split: '1',
+      theme: 'light',
+    }).toString();
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await page.load('Page.navigate', { url: String(route) });
+    const light = await settledFrame(page);
+    save('external-drop-light-before.png', light.png);
+
+    const entries = [
+      ['Blue.png', readFileSync(join(REPO_ROOT, 'tests/fixtures/blue.png'))],
+      [
+        'Sample.pdf',
+        readFileSync(
+          join(REPO_ROOT, 'packages/common/native/fixtures/sample.pdf')
+        ),
+      ],
+      ['Notes.txt', Buffer.from('A desktop file drop.')],
+    ];
+    const filePaths = entries.map(([name, bytes]) => {
+      const path = join(fixtures, name);
+      writeFileSync(path, bytes);
+      return path;
+    });
+    const expected = entries.map(
+      ([, bytes]) =>
+        createHash('sha256').update(bytes).digest('base64url') + '='
+    );
+    const blocks = async () =>
+      [
+        ...(await readStore(page, SCRATCH_WORKSPACE, id))
+          .map('blocks')
+          .values(),
+      ].filter(block => block instanceof Map);
+    const media = async () =>
+      (await blocks()).filter(block =>
+        expected.includes(block.get('prop:sourceId'))
+      );
+    const blobData = () =>
+      page.evaluate(`(async () => {
+        const read = req => new Promise((ok, fail) => {
+          req.onsuccess = () => ok(req.result);
+          req.onerror = () => fail(req.error);
+        });
+        const db = await read(indexedDB.open('local:workspace:${SCRATCH_WORKSPACE}'));
+        try {
+          const store = db.transaction('blobData').objectStore('blobData');
+          const keys = ${JSON.stringify(expected)};
+          const rows = await Promise.all(keys.map(key => read(store.get(key))));
+          return rows.map(row => row ? Array.from(new Uint8Array(row.data)) : null);
+        } finally {
+          db.close();
+        }
+      })()`);
+
+    await page.evaluate(`window.__playgroundPreview.mountHtmlEmbed(
+      'drop-test', '<!doctype html><title>Static HTML preview</title>',
+      { x: 780, y: 230, w: 370, h: 130 }
+    )`);
+    const frame = "document.querySelector('#embed-layer iframe')";
+    await page.click([810, 270]);
+    assert.equal(await page.evaluate(`${frame}?.style.pointerEvents`), 'auto');
+    const files = transfer(filePaths);
+    stopRecording = await recordExternalDrop(
+      page,
+      process.env.AFFINE_EXTERNAL_DROP_FRAMES
+    );
+    await input('dragEnter', files, 960, 385);
+    await waitFor('the drag shield', shield);
+    assert.equal(await page.evaluate(`${frame}?.style.pointerEvents`), 'none');
+    await commitFrame(page);
+    await input('dragOver', files, 1080, 270);
+    await commitFrame(page);
+    save('external-drop-light-page-hover.png', await page.shot());
+    await page.key('Escape', 'Escape', 27);
+    assert.equal(await shield(), false);
+    assert.equal(await page.evaluate(`${frame}?.style.pointerEvents`), 'auto');
+    await input('dragOver', files);
+    assert.equal(await shield(), false);
+    await input('drop', files);
+    assert.deepEqual(await media(), []);
+    // Chromium can suppress drop when the target declines the drag. Reload
+    // to end that CDP gesture and check the document before a new drag.
+    await page.load('Page.reload');
+    await settledFrame(page);
+    assert.deepEqual(await media(), []);
+
+    await input('dragEnter', files, 960, 385);
+    await waitFor('the drag shield after re-entry', shield);
+    await commitFrame(page);
+    await input('dragOver', files);
+    await input('drop', files);
+    assert.equal(await shield(), false);
+    await waitFor(
+      'the three dropped files',
+      async () => (await media()).length === 3
+    );
+    assert.deepEqual(
+      (await media()).map(block => [
+        block.get('sys:flavour'),
+        block.get('prop:sourceId'),
+      ]),
+      [
+        ['affine:image', expected[0]],
+        ['affine:attachment', expected[1]],
+        ['affine:attachment', expected[2]],
+      ]
+    );
+    save('external-drop-light-after.png', (await settledFrame(page)).png);
+    await stopRecording();
+    stopRecording = undefined;
+    await page.load('Page.reload');
+    await settledFrame(page);
+    assert.deepEqual(
+      (await media()).map(block => block.get('prop:sourceId')),
+      expected
+    );
+    assert.deepEqual(
+      await blobData(),
+      entries.map(([, bytes]) => [...bytes])
+    );
+
+    const upper = join(fixtures, 'too-large.pdf');
+    const empty = join(fixtures, 'empty.txt');
+    writeFileSync(upper, '');
+    truncateSync(upper, 64 * 1024 * 1024 + 1);
+    writeFileSync(empty, '');
+    const link = 'https://example.com/drop';
+    for (const data of [
+      transfer([], link),
+      transfer(
+        [upper, empty, filePaths[2]],
+        'file:///tmp/notes\r\nhttps://example.com/mixed'
+      ),
+    ]) {
+      await input('dragEnter', data);
+      await input('dragOver', data);
+      await input('drop', data);
+      assert.equal(await shield(), false);
+    }
+    await waitFor('the URL and mixed drop', async () => {
+      const urls = new Set(
+        (await blocks()).map(block => block.get('prop:url'))
+      );
+      return urls.has(link) && urls.has('https://example.com/mixed');
+    });
+    const afterMixed = await blocks();
+    assert.equal(
+      afterMixed.filter(block => block.get('prop:url') === link).length,
+      1
+    );
+    assert.equal(
+      afterMixed.filter(
+        block => block.get('prop:url') === 'https://example.com/mixed'
+      ).length,
+      1
+    );
+    assert.equal(
+      afterMixed.filter(block => block.get('prop:sourceId') === expected[2])
+        .length,
+      2
+    );
+    assert.ok(
+      afterMixed.every(
+        block =>
+          !['too-large.pdf', 'empty.txt'].includes(block.get('prop:name'))
+      )
+    );
+    assert.deepEqual(page.cspIssues, []);
+
+    route.searchParams.set('theme', 'dark');
+    await page.load('Page.navigate', { url: String(route) });
+    await settledFrame(page);
+    // Move the note down to leave an open area on the canvas above it.
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x: 275,
+      y: 180,
+      deltaX: 0,
+      deltaY: -330,
+    });
+    const darkBefore = await settledFrame(page);
+    save('external-drop-dark-before.png', darkBefore.png);
+    const image = transfer([filePaths[0]]);
+    const hasCanvasImage = async () =>
+      (await blocks()).some(block => {
+        if (block.get('prop:sourceId') !== expected[0]) return false;
+        const frame = block.get('prop:xywh');
+        if (typeof frame !== 'string') return false;
+        const [, , width, height] = JSON.parse(frame);
+        return width >= 12 && height === 12;
+      });
+    assert.equal(await hasCanvasImage(), false);
+    await input('dragEnter', image, 390, 150);
+    await commitFrame(page);
+    await input('dragOver', image, 390, 150);
+    await commitFrame(page);
+    save('external-drop-dark-edgeless-hover.png', await page.shot());
+    await input('drop', image, 390, 150);
+    await waitFor('the Edgeless image on the canvas', hasCanvasImage);
+    const darkAfter = await settledFrame(page);
+    assert.ok(
+      differentPixelRatio(darkBefore.img, darkAfter.img, [390, 150, 450, 180]) >
+        0,
+      'the dropped image is visible at the canvas drop point'
+    );
+    save('external-drop-dark-after.png', darkAfter.png);
+    assert.equal(await shield(), false);
+    console.log(
+      'External drop passed: inactive Page pane, Edgeless canvas, cold reload, URLs, limits, and cancel'
+    );
+  } finally {
+    await stopRecording?.();
+    rmSync(fixtures, { force: true, recursive: true });
+  }
 }
 
 /**
@@ -681,6 +975,7 @@ async function main() {
     }
     await checkPersistence(page, url, save);
     await checkHtmlPreviewWheel(page);
+    await checkExternalDrop(page, url, save);
     page.ws.close();
 
     page = await connect(debugPort);

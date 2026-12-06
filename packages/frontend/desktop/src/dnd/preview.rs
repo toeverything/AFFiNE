@@ -29,6 +29,8 @@ const SPLIT_BAR_WIDTH: f32 = 3.0;
 /// the drop. It renders on its own, so a pointer move does not build the shell again.
 pub(crate) struct DragPreview {
     pub(super) visible: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    shell: Option<ui::WeakEntity<crate::workbench::DesktopShellView>>,
     position: Point<Pixels>,
     icon: &'static [u8],
     title: SharedString,
@@ -42,6 +44,8 @@ impl Default for DragPreview {
     fn default() -> Self {
         Self {
             visible: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            shell: None,
             position: Point::default(),
             icon: DOC_ICON_SVG,
             title: SharedString::default(),
@@ -53,6 +57,24 @@ impl Default for DragPreview {
 }
 
 impl DragPreview {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn with_shell(shell: ui::WeakEntity<crate::workbench::DesktopShellView>) -> Self {
+        Self {
+            shell: Some(shell),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn show_external(
+        &mut self,
+        drop: Option<ExternalDocDrop>,
+        theme: ThemeMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme = theme;
+        self.set_editor_drop(drop, cx);
+    }
+
     pub(super) fn show(
         &mut self,
         state: &DesktopAppState,
@@ -139,71 +161,73 @@ impl DragPreview {
 
 impl Render for DragPreview {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if !self.visible {
-            return div().into_any_element();
-        }
+        let root = div().absolute().top_0().left_0().size_full();
+        #[cfg(not(target_arch = "wasm32"))]
+        let root = super::native_file_drop::receive(root, self.shell.clone());
         let palette = palette_for(self.theme);
-        let badge = self.effect.map(|effect| {
-            let label = match effect {
-                DropEffect::Move => "Move",
-                DropEffect::Link => "Link",
+        let capsule = self.visible.then(|| {
+            let badge = self.effect.map(|effect| {
+                let label = match effect {
+                    DropEffect::Move => "Move",
+                    DropEffect::Link => "Link",
+                };
+                div()
+                    .id("desktop.dnd.preview.badge")
+                    .snapshot("desktop.dnd.preview.badge", Some("desktop.dnd.preview"))
+                    .snapshot_text(label)
+                    .flex_shrink(0.0)
+                    .h(px(18.0))
+                    .px(px(6.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .bg(palette.accent_soft)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.accent)
+                    .child(label)
+            });
+            let capsule = div()
+                .id("desktop.dnd.preview")
+                .snapshot("desktop.dnd.preview", Some("desktop.shell.root"))
+                .absolute()
+                .top(self.position.y + px(POINTER_OFFSET.1));
+            // Near the right window edge the preview goes to the left of the pointer.
+            let width = window.viewport_size().width;
+            let capsule = if self.position.x + px(POINTER_OFFSET.0 + FLIP_MARGIN) > width {
+                capsule.right(width - self.position.x + px(POINTER_OFFSET.0))
+            } else {
+                capsule.left(self.position.x + px(POINTER_OFFSET.0))
             };
-            div()
-                .id("desktop.dnd.preview.badge")
-                .snapshot("desktop.dnd.preview.badge", Some("desktop.dnd.preview"))
-                .snapshot_text(label)
-                .flex_shrink(0.0)
-                .h(px(18.0))
-                .px(px(6.0))
-                .rounded(px(4.0))
+            capsule
+                .h(px(30.0))
+                .pl(px(8.0))
+                .pr(px(6.0))
                 .flex()
                 .items_center()
-                .bg(palette.accent_soft)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.accent)
-                .child(label)
+                .gap(px(6.0))
+                .rounded(px(8.0))
+                .bg(palette.bg_elevated)
+                .border(px(0.5))
+                .border_color(palette.border)
+                .shadow(theme_shadow(self.theme, "--affine-popover-shadow"))
+                .child(
+                    svg()
+                        .data(self.icon)
+                        .size(px(16.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.text_secondary),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.0))
+                        .text_color(palette.text_primary)
+                        .child(self.title.clone()),
+                )
+                .children(badge)
         });
-        let capsule = div()
-            .id("desktop.dnd.preview")
-            .snapshot("desktop.dnd.preview", Some("desktop.shell.root"))
-            .absolute()
-            .top(self.position.y + px(POINTER_OFFSET.1));
-        // Near the right window edge the preview goes to the left of the pointer.
-        let width = window.viewport_size().width;
-        let capsule = if self.position.x + px(POINTER_OFFSET.0 + FLIP_MARGIN) > width {
-            capsule.right(width - self.position.x + px(POINTER_OFFSET.0))
-        } else {
-            capsule.left(self.position.x + px(POINTER_OFFSET.0))
-        };
-        let capsule = capsule
-            .h(px(30.0))
-            .pl(px(8.0))
-            .pr(px(6.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .rounded(px(8.0))
-            .bg(palette.bg_elevated)
-            .border(px(0.5))
-            .border_color(palette.border)
-            .shadow(theme_shadow(self.theme, "--affine-popover-shadow"))
-            .child(
-                svg()
-                    .data(self.icon)
-                    .size(px(16.0))
-                    .flex_shrink(0.0)
-                    .text_color(palette.text_secondary),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.0))
-                    .text_color(palette.text_primary)
-                    .child(self.title.clone()),
-            )
-            .children(badge);
         let indicator = self.editor_drop.as_ref().map(|drop| {
             let area = drop.viewport;
             let mark = drop.indicator;
@@ -238,13 +262,8 @@ impl Render for DragPreview {
                 .overflow_hidden()
                 .child(mark)
         });
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .children(indicator)
-            .child(capsule)
+        root.children(indicator)
+            .children(capsule)
             .into_any_element()
     }
 }
