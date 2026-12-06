@@ -531,6 +531,30 @@ export function toDegree(radian: number) {
   return (radian * 180) / Math.PI;
 }
 
+/**
+ * Rotates `point` about `origin` onto the nearest multiple of `stepDegrees`,
+ * keeping its distance to `origin`.
+ * Returns `point` unchanged when it coincides with `origin`.
+ */
+export function snapPointToAngle(
+  origin: IVec,
+  point: IVec,
+  stepDegrees = 15
+): IVec {
+  const dx = point[0] - origin[0];
+  const dy = point[1] - origin[1];
+  const radius = Math.hypot(dx, dy);
+  if (radius === 0) return point;
+
+  const step = toRadian(stepDegrees);
+  const snapped = Math.round(Math.atan2(dy, dx) / step) * step;
+
+  return [
+    origin[0] + radius * Math.cos(snapped),
+    origin[1] + radius * Math.sin(snapped),
+  ];
+}
+
 // 0 means x axis, 1 means y axis
 export function isOverlap(
   line1: IVec[],

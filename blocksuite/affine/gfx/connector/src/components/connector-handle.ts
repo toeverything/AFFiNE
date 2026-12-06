@@ -19,7 +19,11 @@ import { css, html, LitElement } from 'lit';
 import { property, query } from 'lit/decorators.js';
 import { styleMap } from 'lit/directives/style-map.js';
 
-import type { ConnectionOverlay } from '../connector-manager';
+import {
+  type ConnectionOverlay,
+  getConnectorSnapOrigin,
+} from '../connector-manager';
+import { resolveConnectorDragPoint } from '../connector-snap';
 
 const SIZE = 12;
 const HALF_SIZE = SIZE / 2;
@@ -83,15 +87,32 @@ export class EdgelessConnectorHandle extends WithDisposable(LitElement) {
   private _capPointerDown(e: PointerEvent, connection: 'target' | 'source') {
     const { gfx, connector, slots, _disposables } = this;
     e.stopPropagation();
+    const otherSide = connection === 'source' ? 'target' : 'source';
     _disposables.addFromEvent(document, 'pointermove', e => {
       const point = gfx.viewport.toModelCoordFromClientCoord([e.x, e.y]);
-      const isStartPointer = connection === 'source';
-      const otherSideId = connector[isStartPointer ? 'target' : 'source'].id;
+      const otherSideId = connector[otherSide].id;
 
-      connector[connection] = this.connectionOverlay.renderConnector(
+      // Resolve the opposite endpoint on each move so remote edits stay in sync.
+      const snap = resolveConnectorDragPoint({
+        origin: e.shiftKey
+          ? getConnectorSnapOrigin(connector, otherSide, id =>
+              gfx.getElementById(id)
+            )
+          : undefined,
         point,
-        otherSideId ? [otherSideId] : []
-      );
+        shift: e.shiftKey,
+      });
+
+      if (snap.snapped) {
+        // snapping produces a free point: no element binding or highlight
+        this.connectionOverlay.clear();
+        connector[connection] = { position: snap.point };
+      } else {
+        connector[connection] = this.connectionOverlay.renderConnector(
+          point,
+          otherSideId ? [otherSideId] : []
+        );
+      }
       this.requestUpdate();
     });
 
