@@ -382,6 +382,7 @@
   "com.affine.auth.sign.add-selfhosted.title": "自托管 AFFiNE",
   "com.affine.auth.sign.add-selfhosted": "连接到你的 AFFiNE 服务器",
   "com.affine.auth.sign.add-selfhosted.baseurl": "AFFiNE 服务器地址",
+  "com.affine.auth.sign.add-selfhosted.saved-servers": "选择已保存的服务器",
   "com.affine.auth.sign.add-selfhosted.connect-button": "连接",
   "com.affine.auth.sign.add-selfhosted.error": "无法连接至服务器。",
   "com.affine.auth.sign.add-selfhosted.public-http": "本应用仅允许通过 http 连接局域网内的服务器。请使用 https:// 地址，或改用服务器的局域网 IP 地址或 .local 名称。",
