@@ -12,7 +12,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -21,14 +21,16 @@ use std::{
 };
 
 use affine_client::SqliteWorkspaceStore;
-use affine_desktop::{LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore, StoredWorkspaces};
-use affine_store::sqlite::SetBlob;
-use anyhow::{Context as _, Result, anyhow};
+use affine_desktop::{LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore, StoredDocs, StoredWorkspaces};
+use affine_store::sqlite::{SetBlob, SqliteDocStorage, resolve_workspace_db_path};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 const INDEX_FILE: &str = "local-workspaces.json";
+const REGISTRY_DOC: &str = "workspaces";
 const SPACE_TYPE: &str = "workspace";
 const LOCAL_PEER: &str = "local";
 const BLOB_MIME: &str = "application/octet-stream";
@@ -75,6 +77,7 @@ pub struct SqliteLocalStore {
     stores: RefCell<BTreeMap<String, Arc<SqliteWorkspaceStore>>>,
     queue: RefCell<VecDeque<Write>>,
     error: RefCell<Option<String>>,
+    quarantined: RefCell<BTreeMap<String, String>>,
 }
 
 impl SqliteLocalStore {
@@ -101,39 +104,133 @@ impl SqliteLocalStore {
             stores: RefCell::default(),
             queue: RefCell::default(),
             error: RefCell::default(),
+            quarantined: RefCell::default(),
         })
     }
 
     /// Every document of every allowlisted workspace, and the workspace registry.
     pub fn load(&self) -> Result<StoredWorkspaces> {
+        self.load_workspaces(false)
+    }
+
+    pub(crate) fn load_for_boot(&self) -> Result<StoredWorkspaces> {
+        self.load_workspaces(true)
+    }
+
+    fn load_workspaces(&self, include_unregistered: bool) -> Result<StoredWorkspaces> {
         let index = self.latest(LocalIndex::clone);
         let mut stored = StoredWorkspaces::new();
         for workspace in &index.workspaces {
-            let store = self.store(workspace)?;
-            let docs = self.runtime.block_on(async {
-                let mut docs = BTreeMap::new();
-                for doc in store.storage().list_doc_ids().await? {
-                    if let Some(record) = store.storage().get_doc(&doc).await? {
-                        docs.insert(doc, vec![record.bin]);
+            if self.is_deleted(workspace) || self.is_quarantined(workspace) {
+                continue;
+            }
+            match self.read_workspace(workspace) {
+                Ok(docs) => {
+                    stored.insert(workspace.clone(), docs);
+                }
+                Err(error) => self.quarantine(workspace, &error),
+            }
+        }
+        self.load_registry(&index, &mut stored, include_unregistered)?;
+        Ok(stored)
+    }
+
+    fn read_workspace(&self, workspace: &str) -> Result<StoredDocs> {
+        let path = workspace_path(&self.data_dir, workspace)?;
+        ensure!(
+            fs::metadata(&path)?.is_file(),
+            "the workspace database is not a file"
+        );
+        self.runtime.block_on(async {
+            let storage = SqliteDocStorage::open_read_only(path.to_string_lossy());
+            let docs = read_docs(&storage, workspace).await;
+            storage.close().await;
+            docs.with_context(|| format!("read {}", path.display()))
+        })
+    }
+
+    fn load_registry(
+        &self,
+        index: &LocalIndex,
+        stored: &mut StoredWorkspaces,
+        include_unregistered: bool,
+    ) -> Result<()> {
+        let mut registry: StoredDocs = index
+            .registry
+            .iter()
+            .map(|(doc, bytes)| Ok((doc.clone(), vec![STANDARD.decode(bytes)?])))
+            .collect::<Result<_>>()
+            .context("decode the workspace registry")?;
+        let mut entries: Vec<Value> = registry
+            .get(REGISTRY_DOC)
+            .and_then(|frames| frames.last())
+            .and_then(|frame| serde_json::from_slice(frame).ok())
+            .unwrap_or_default();
+        if !include_unregistered && self.quarantined.borrow().is_empty() && index.deleted.is_empty()
+        {
+            if !registry.is_empty() {
+                stored.insert(LOCAL_REGISTRY_WORKSPACE_ID.to_owned(), registry);
+            }
+            return Ok(());
+        }
+        entries.retain(|entry| {
+            entry["id"].as_str().is_some_and(|id| {
+                !index.deleted.iter().any(|deleted| deleted == id) && !self.is_quarantined(id)
+            })
+        });
+        if include_unregistered {
+            for id in &index.workspaces {
+                if stored.contains_key(id) && !entries.iter().any(|entry| entry["id"] == *id) {
+                    entries.push(registry_entry(id, "Local workspace"));
+                }
+            }
+            if entries.is_empty() && !self.quarantined.borrow().is_empty() {
+                for number in 1.. {
+                    let id = format!("local-recovery-{number}");
+                    if index.workspaces.contains(&id) || index.deleted.contains(&id) {
+                        continue;
+                    }
+                    match workspace_path(&self.data_dir, &id)?.symlink_metadata() {
+                        Ok(_) => continue,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            entries.push(registry_entry(&id, "Local workspace"));
+                            break;
+                        }
+                        Err(error) => return Err(error).context("find a path for a new workspace"),
                     }
                 }
-                anyhow::Ok(docs)
-            });
-            stored.insert(
-                workspace.clone(),
-                docs.with_context(|| format!("load workspace `{workspace}`"))?,
-            );
+            }
         }
-        if !index.registry.is_empty() {
-            let registry = index
-                .registry
-                .iter()
-                .map(|(doc, bytes)| Ok((doc.clone(), vec![STANDARD.decode(bytes)?])))
-                .collect::<Result<_>>()
-                .context("decode the workspace registry")?;
+        if entries.is_empty() && include_unregistered {
+            registry.remove(REGISTRY_DOC);
+        } else if !entries.is_empty() || registry.contains_key(REGISTRY_DOC) {
+            registry.insert(REGISTRY_DOC.to_owned(), vec![serde_json::to_vec(&entries)?]);
+        }
+        if !registry.is_empty() {
             stored.insert(LOCAL_REGISTRY_WORKSPACE_ID.to_owned(), registry);
         }
-        Ok(stored)
+        Ok(())
+    }
+
+    /// Workspace databases the host could not read. The original files stay in place.
+    pub fn quarantined_workspaces(&self) -> BTreeMap<String, String> {
+        self.quarantined.borrow().clone()
+    }
+
+    pub(crate) fn is_quarantined(&self, workspace: &str) -> bool {
+        self.quarantined.borrow().contains_key(workspace)
+    }
+
+    pub(crate) fn quarantine(&self, workspace: &str, error: &anyhow::Error) {
+        let message = format!("AFFiNE isolated workspace `{workspace}`: {error:#}");
+        eprintln!("{message}");
+        *self.error.borrow_mut() = Some(message.clone());
+        self.quarantined
+            .borrow_mut()
+            .insert(workspace.to_owned(), message);
+        self.queue
+            .borrow_mut()
+            .retain(|write| write.workspace() != workspace);
     }
 
     /// The app tabs that the store kept, as JSON by workspace ID.
@@ -143,10 +240,15 @@ impl SqliteLocalStore {
 
     /// The workspace and the document that the app showed last.
     pub fn route(&self) -> Option<(String, Option<String>)> {
-        self.latest(|index| index.route.clone())
+        self.latest(|index| {
+            index
+                .route
+                .clone()
+                .filter(|(id, _)| !self.is_quarantined(id))
+        })
     }
 
-    /// The last write error, if one happened since the previous call.
+    /// The last storage error since the previous call.
     pub fn take_error(&self) -> Option<String> {
         self.error.borrow_mut().take()
     }
@@ -196,9 +298,36 @@ impl SqliteLocalStore {
         &self.data_dir
     }
 
-    /// Run `future` on the SQLite runtime.
-    pub(crate) fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
-        self.runtime.block_on(future)
+    pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+
+    pub(crate) fn known_workspaces(&self) -> BTreeSet<String> {
+        self.latest(|index| {
+            index
+                .workspaces
+                .iter()
+                .chain(&index.deleted)
+                .cloned()
+                .collect()
+        })
+    }
+
+    pub(crate) fn register_import(&self, id: &str, name: &str) -> Result<()> {
+        let mut entries = self.latest(|index| read_registry(index.registry.get(REGISTRY_DOC)))?;
+        if !entries.iter().any(|entry| entry["id"] == id) {
+            entries.push(registry_entry(id, name));
+        }
+        let encoded = STANDARD.encode(serde_json::to_vec(&entries)?);
+        let pending = self.pending_index.borrow().clone();
+        let result = self.edit_index(|index| {
+            index.workspaces.push(id.to_owned());
+            index.registry.insert(REGISTRY_DOC.to_owned(), encoded);
+        });
+        if result.is_err() {
+            *self.pending_index.borrow_mut() = pending;
+        }
+        result
     }
 
     fn store(&self, workspace: &str) -> Result<Arc<SqliteWorkspaceStore>> {
@@ -278,6 +407,10 @@ impl SqliteLocalStore {
 
     /// Allowlist `workspace` before its database gets its first document.
     fn allow(&self, workspace: &str) -> Result<()> {
+        ensure!(
+            !self.is_quarantined(workspace),
+            "workspace `{workspace}` is isolated"
+        );
         self.edit_index(|index| {
             if !index.workspaces.iter().any(|id| id == workspace) {
                 index.workspaces.push(workspace.to_owned());
@@ -331,11 +464,20 @@ impl LocalDocStore for SqliteLocalStore {
     fn push_update(&self, workspace_id: &str, doc_id: &str, update: Vec<u8>) {
         if workspace_id == LOCAL_REGISTRY_WORKSPACE_ID {
             let result = self.edit_index(|index| {
-                index
-                    .registry
-                    .insert(doc_id.to_owned(), STANDARD.encode(&update));
+                let bytes = if doc_id == REGISTRY_DOC && !self.quarantined.borrow().is_empty() {
+                    preserve_quarantined_registry(index, &update, &self.quarantined.borrow())
+                } else {
+                    None
+                };
+                index.registry.insert(
+                    doc_id.to_owned(),
+                    STANDARD.encode(bytes.as_deref().unwrap_or(&update)),
+                );
             });
             self.report(result);
+            return;
+        }
+        if self.is_quarantined(workspace_id) {
             return;
         }
         self.enqueue(Write::Update {
@@ -346,7 +488,7 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn delete_doc(&self, workspace_id: &str, doc_id: &str) {
-        if !self.allows(workspace_id) {
+        if !self.allows(workspace_id) || self.is_quarantined(workspace_id) {
             return;
         }
         self.enqueue(Write::Delete {
@@ -362,7 +504,7 @@ impl LocalDocStore for SqliteLocalStore {
     }
 
     fn load_blobs(&self, workspace_id: &str) -> StoredBlobs {
-        if !self.allows(workspace_id) {
+        if !self.allows(workspace_id) || self.is_quarantined(workspace_id) {
             return StoredBlobs::new();
         }
         let result = self.store(workspace_id).and_then(|store| {
@@ -426,6 +568,9 @@ impl LocalDocStore for SqliteLocalStore {
     /// Forget a deleted workspace and keep a tombstone of it. Its database stays on disk, and
     /// no later start opens or imports it.
     fn clear_workspace_blobs(&self, workspace_id: &str) {
+        if self.is_quarantined(workspace_id) {
+            return;
+        }
         self.queue
             .borrow_mut()
             .retain(|write| write.workspace() != workspace_id);
@@ -475,6 +620,77 @@ impl Write {
     }
 }
 
+pub(crate) fn workspace_path(data_dir: &Path, id: &str) -> Result<PathBuf> {
+    ensure!(
+        id != LOCAL_REGISTRY_WORKSPACE_ID,
+        "the workspace ID is reserved"
+    );
+    Ok(resolve_workspace_db_path(
+        data_dir, SPACE_TYPE, LOCAL_PEER, id,
+    )?)
+}
+
+pub(crate) async fn read_docs(storage: &SqliteDocStorage, id: &str) -> Result<StoredDocs> {
+    ensure!(
+        storage.validate_required_tables().await?,
+        "workspace tables are missing"
+    );
+    let space_id = storage.get_space_id().await?;
+    ensure!(
+        space_id.as_deref().is_none_or(|space_id| space_id == id),
+        "workspace ID does not match `{id}`"
+    );
+    // Prepare the native read queries even if this database has no documents or blobs.
+    storage.get_doc_readonly("").await?;
+    storage.get_blob("").await?;
+    storage.list_blobs().await?;
+    let mut docs = StoredDocs::new();
+    for doc in storage.list_doc_ids().await? {
+        if let Some(record) = storage.get_doc_readonly(&doc).await? {
+            docs.insert(doc, vec![record.bin]);
+        }
+    }
+    Ok(docs)
+}
+
+pub(crate) fn workspace_registry(id: &str, name: &str) -> Result<StoredWorkspaces> {
+    let bytes = serde_json::to_vec(&[registry_entry(id, name)])?;
+    Ok(BTreeMap::from([(
+        LOCAL_REGISTRY_WORKSPACE_ID.to_owned(),
+        BTreeMap::from([(REGISTRY_DOC.to_owned(), vec![bytes])]),
+    )]))
+}
+
+fn registry_entry(id: &str, name: &str) -> Value {
+    json!({ "id": id, "name": name, "cloud": false })
+}
+
+fn read_registry(encoded: Option<&String>) -> Result<Vec<Value>> {
+    encoded.map_or_else(
+        || Ok(Vec::new()),
+        |encoded| Ok(serde_json::from_slice(&STANDARD.decode(encoded)?)?),
+    )
+}
+
+fn preserve_quarantined_registry(
+    index: &LocalIndex,
+    update: &[u8],
+    quarantined: &BTreeMap<String, String>,
+) -> Option<Vec<u8>> {
+    let mut entries: Vec<Value> = serde_json::from_slice(update).ok()?;
+    let saved = read_registry(index.registry.get(REGISTRY_DOC)).ok()?;
+    for (position, entry) in saved.into_iter().enumerate() {
+        if entry["id"]
+            .as_str()
+            .is_some_and(|id| quarantined.contains_key(id))
+            && !entries.iter().any(|incoming| incoming["id"] == entry["id"])
+        {
+            entries.insert(position.min(entries.len()), entry);
+        }
+    }
+    serde_json::to_vec(&entries).ok()
+}
+
 /// A `FULL` checkpoint, then a check that the database file holds every WAL frame.
 async fn checkpoint(store: &SqliteWorkspaceStore) -> Result<()> {
     store.checkpoint().await?;
@@ -522,6 +738,80 @@ mod tests {
             .unwrap_or_default();
         store.close().unwrap();
         ids
+    }
+
+    #[test]
+    fn isolated_workspace_writes_do_not_block_healthy_workspaces() {
+        for pending in [false, true] {
+            let (dir, store) = fresh(&format!("isolated-write-{pending}"));
+            store.push_update("isolated", "original", page("original"));
+            store.push_update("healthy", "original", page("original"));
+            store.close().unwrap();
+            drop(store);
+            fs::write(workspace_path(&dir, "isolated").unwrap(), b"damaged").unwrap();
+
+            let store = SqliteLocalStore::open(&dir, clock()).unwrap();
+            if pending {
+                let blocked = dir.join("local-workspaces.json.tmp");
+                fs::create_dir(&blocked).unwrap();
+                store.push_update("isolated", "pending", page("pending"));
+                assert!(store.flush().is_err());
+                fs::remove_dir(blocked).unwrap();
+            }
+            assert!(!store.load().unwrap().contains_key("isolated"));
+            assert!(store.quarantined_workspaces().contains_key("isolated"));
+
+            store.push_update("isolated", "late", page("late"));
+            assert!(store.put_blob("isolated", "late", b"late").is_err());
+            store.push_update("healthy", "new", page("new"));
+            store.flush().unwrap();
+            store.close().unwrap();
+            drop(store);
+
+            assert_eq!(doc_ids(&dir, "healthy"), ["new", "original"]);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn clearing_an_isolated_workspace_keeps_its_registry_and_allows_recovery() {
+        let (dir, store) = fresh("isolated-clear");
+        let registry = serde_json::to_vec(&[registry_entry("isolated", "Original name")]).unwrap();
+        store.push_update(LOCAL_REGISTRY_WORKSPACE_ID, REGISTRY_DOC, registry.clone());
+        store.push_update("isolated", "original", page("original"));
+        store
+            .put_blob("isolated", "image", b"original image")
+            .unwrap();
+        store.close().unwrap();
+        drop(store);
+
+        let path = workspace_path(&dir, "isolated").unwrap();
+        let backup = fs::read(&path).unwrap();
+        fs::write(&path, b"damaged").unwrap();
+        let store = SqliteLocalStore::open(&dir, clock()).unwrap();
+        assert!(!store.load().unwrap().contains_key("isolated"));
+        assert!(store.quarantined_workspaces().contains_key("isolated"));
+        store.clear_workspace_blobs("isolated");
+        assert!(store.allows("isolated"));
+        assert!(!store.is_deleted("isolated"));
+        store.close().unwrap();
+        drop(store);
+        assert_eq!(fs::read(&path).unwrap(), b"damaged");
+
+        fs::write(path, backup).unwrap();
+        let reopened = SqliteLocalStore::open(&dir, clock()).unwrap();
+        let stored = reopened.load().unwrap();
+        assert_eq!(
+            stored[LOCAL_REGISTRY_WORKSPACE_ID][REGISTRY_DOC],
+            [registry]
+        );
+        assert_eq!(stored["isolated"]["original"].len(), 1);
+        assert_eq!(
+            &**reopened.load_blobs("isolated")["image"],
+            b"original image"
+        );
+        reopened.close().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -17,15 +17,17 @@ use std::{
 };
 
 use affine_desktop::{
-    DesktopShellView, LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore, LocalWorkspaces,
-    cloud::DesktopInstanceLock,
+    DesktopShellView, DesktopWorkspace, LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore,
+    LocalWorkspaces, WorkspaceKind, cloud::DesktopInstanceLock,
 };
 use anyhow::{Context as _, Result};
 use serde_json::Value;
 use ui::{App, WeakEntity};
 
 use crate::{
-    compat_electron_storage,
+    compat_electron_storage::{IMPORTED_NAME, Import},
+    deep_link::WorkspaceTarget,
+    launch::open_target,
     local_host::{HostClock, SqliteLocalStore},
 };
 
@@ -36,6 +38,7 @@ pub struct WorkspaceSessionPool {
     _lock: DesktopInstanceLock,
     pub(crate) store: Rc<SqliteLocalStore>,
     pub(crate) clock: HostClock,
+    pub(crate) electron_dirs: RefCell<Vec<PathBuf>>,
     windows: RefCell<Vec<PoolWindow>>,
     outbox: RefCell<VecDeque<Shared>>,
     next_window: Cell<u64>,
@@ -46,6 +49,7 @@ struct PoolWindow {
     id: u64,
     shell: WeakEntity<DesktopShellView>,
     workspaces: Rc<LocalWorkspaces>,
+    pending_link: Rc<RefCell<Option<WorkspaceTarget>>>,
 }
 
 /// A document update that one window wrote, for the other windows.
@@ -57,28 +61,81 @@ struct Shared {
 }
 
 impl WorkspaceSessionPool {
-    /// Lock `data_dir`, open its store, and copy the local workspaces of `electron_dirs` that
-    /// the store does not have yet.
+    /// Lock `data_dir` and open its store. Import starts after the first window mounts.
     pub fn open(data_dir: &Path, electron_dirs: &[PathBuf], clock: HostClock) -> Result<Rc<Self>> {
         std::fs::create_dir_all(data_dir)
             .with_context(|| format!("create {}", data_dir.display()))?;
         let lock = DesktopInstanceLock::try_acquire(&data_dir.join(LOCK_FILE))
             .with_context(|| format!("another AFFiNE process uses {}", data_dir.display()))?;
         let store = Rc::new(SqliteLocalStore::open(data_dir, clock.clone())?);
-        for adopted in compat_electron_storage::adopt(&store, electron_dirs) {
-            if let Err(error) = adopted {
-                eprintln!("AFFiNE could not copy a workspace of the Electron app: {error:#}");
-            }
-        }
         Ok(Rc::new(Self {
             _lock: lock,
             store,
             clock,
+            electron_dirs: RefCell::new(electron_dirs.to_vec()),
             windows: RefCell::default(),
             outbox: RefCell::default(),
             next_window: Cell::new(1),
             wake: RefCell::default(),
         }))
+    }
+
+    pub(crate) fn publish_import(&self, import: Import, cx: &mut App) -> Result<()> {
+        if !import.publish(&self.store)? {
+            return Ok(());
+        }
+        let now_ms = (self.clock)();
+        let workspace = DesktopWorkspace {
+            id: import.id.clone(),
+            name: IMPORTED_NAME.to_owned(),
+            kind: WorkspaceKind::Local,
+        };
+        let targets: Vec<_> = self
+            .windows
+            .borrow()
+            .iter()
+            .map(|window| (window.shell.clone(), window.pending_link.clone()))
+            .collect();
+        for (shell, pending_link) in targets {
+            if let Ok(Err(error)) = shell.update(cx, |shell, cx| {
+                shell.append_local_workspace(
+                    workspace.clone(),
+                    &import.docs,
+                    &import.blobs,
+                    now_ms,
+                    cx,
+                )?;
+                let link = pending_link.borrow().clone();
+                if link.as_ref().is_some_and(|target| {
+                    target.workspace_id == workspace.id && open_target(shell, target)
+                }) {
+                    pending_link.borrow_mut().take();
+                    shell.sync_editors(cx);
+                    cx.notify();
+                }
+                anyhow::Ok(())
+            }) {
+                eprintln!(
+                    "AFFiNE could not show workspace `{}`: {error:#}",
+                    workspace.id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn show_import_error(&self, cx: &mut App) {
+        let targets: Vec<_> = self
+            .windows
+            .borrow()
+            .iter()
+            .map(|window| window.shell.clone())
+            .collect();
+        for shell in targets {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.show_local_workspace_read_error(cx);
+            });
+        }
     }
 
     /// Call `wake` when a window wrote an update that [`Self::deliver`] must give to the
@@ -108,11 +165,13 @@ impl WorkspaceSessionPool {
         id: u64,
         shell: WeakEntity<DesktopShellView>,
         workspaces: Rc<LocalWorkspaces>,
+        pending_link: Option<WorkspaceTarget>,
     ) {
         self.windows.borrow_mut().push(PoolWindow {
             id,
             shell,
             workspaces,
+            pending_link: Rc::new(RefCell::new(pending_link)),
         });
     }
 
@@ -153,6 +212,9 @@ impl WorkspaceSessionPool {
             let Some(shared) = self.outbox.borrow_mut().pop_front() else {
                 return;
             };
+            if self.store.is_quarantined(&shared.workspace) {
+                continue;
+            }
             let targets: Vec<_> = self
                 .windows
                 .borrow()
@@ -220,6 +282,9 @@ impl LocalDocStore for WindowStore {
                 pool.store.push_update(workspace_id, doc_id, update);
                 return;
             }
+            if pool.store.is_quarantined(workspace_id) {
+                return;
+            }
             pool.store.push_update(workspace_id, doc_id, update.clone());
             pool.outbox.borrow_mut().push_back(Shared {
                 from: self.window,
@@ -277,6 +342,9 @@ impl LocalDocStore for WindowStore {
 
     fn clear_workspace_blobs(&self, workspace_id: &str) {
         self.live(workspace_id, |pool| {
+            if pool.store.is_quarantined(workspace_id) {
+                return;
+            }
             pool.outbox
                 .borrow_mut()
                 .retain(|shared| shared.workspace != workspace_id);

@@ -12,11 +12,13 @@ use affine_desktop::{
 };
 use affine_store::directory::DocMode;
 use anyhow::Result;
+use futures::{StreamExt as _, channel::mpsc};
 use ui_tokens::ThemeMode;
 
 use crate::{
+    compat_electron_storage::prepare_all,
     deep_link::{DeepLink, LinkRoute, WorkspaceTarget},
-    local_host::HostClock,
+    local_host::{HostClock, workspace_registry},
     session_pool::WorkspaceSessionPool,
 };
 
@@ -109,23 +111,49 @@ impl WorkspaceSessionPool {
     pub fn boot(self: &Rc<Self>, link: Option<&WorkspaceTarget>, theme: ThemeMode) -> Result<Boot> {
         self.save()?;
         let now_ms = (self.clock)();
-        let stored = self.store.load()?;
+        let mut stored = self.store.load_for_boot()?;
         let mut options = WebDesktopMountOptions {
             theme,
             today_date: local_date(now_ms),
             saved_tabs: self.store.saved_tabs(),
             ..Default::default()
         };
-        match link {
-            Some(target) => options.initial_workspace_id = Some(target.workspace_id.clone()),
-            None => {
-                if let Some((workspace, doc)) = self.store.route() {
-                    options.initial_workspace_id = Some(workspace);
-                    options.initial_doc_id = doc;
-                }
+        let set_route = |options: &mut WebDesktopMountOptions| {
+            if let Some(target) = link {
+                options.initial_workspace_id = Some(target.workspace_id.clone());
+            } else {
+                let (workspace, doc) = self.store.route().unzip();
+                options.initial_workspace_id = workspace;
+                options.initial_doc_id = doc.flatten();
             }
-        }
-        let (state, sessions) = options.build_state(Some(&stored), now_ms)?;
+        };
+        set_route(&mut options);
+        let (state, sessions) = match options.build_state(Some(&stored), now_ms) {
+            Ok(ready) => ready,
+            Err(error) => {
+                // Find which workspace the shell could not decode. Keep the other workspaces.
+                let mut isolated = false;
+                for (id, docs) in &stored {
+                    if id == affine_desktop::LOCAL_REGISTRY_WORKSPACE_ID {
+                        continue;
+                    }
+                    let mut single = workspace_registry(id, "Local workspace")?;
+                    single.insert(id.clone(), docs.clone());
+                    if let Err(error) =
+                        DesktopAppState::open_local(&single, theme, &options.today_date, now_ms)
+                    {
+                        self.store.quarantine(id, &error);
+                        isolated = true;
+                    }
+                }
+                if !isolated {
+                    return Err(error);
+                }
+                stored = self.store.load_for_boot()?;
+                set_route(&mut options);
+                options.build_state(Some(&stored), now_ms)?
+            }
+        };
         Ok(Boot {
             pool: self.clone(),
             options,
@@ -135,6 +163,40 @@ impl WorkspaceSessionPool {
             now_ms,
         })
     }
+
+    fn start_electron_import(self: &Rc<Self>, cx: &ui::Context<DesktopShellView>) {
+        let dirs = self.electron_dirs.take();
+        if dirs.is_empty() {
+            return;
+        }
+        let pool = Rc::downgrade(self);
+        cx.spawn(async move |_, cx| {
+            let Some(owner) = pool.upgrade() else { return };
+            let mut showed_error = !owner.store.quarantined_workspaces().is_empty();
+            let (send, mut received) = mpsc::channel(0);
+            owner.store.runtime_handle().spawn(prepare_all(
+                owner.store.data_dir().to_owned(),
+                dirs,
+                owner.store.known_workspaces(),
+                (owner.clock)(),
+                send,
+            ));
+            drop(owner);
+            while let Some(result) = received.next().await {
+                let Some(owner) = pool.upgrade() else { return };
+                let result =
+                    result.and_then(|import| cx.update(|cx| owner.publish_import(import, cx)));
+                if let Err(error) = result {
+                    eprintln!("AFFiNE could not import an Electron workspace: {error:#}");
+                    if !showed_error {
+                        cx.update(|cx| owner.show_import_error(cx));
+                        showed_error = true;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
 }
 
 impl Boot {
@@ -143,9 +205,12 @@ impl Boot {
         let mut shell = self.options.mount_shell(self.state, cx);
         let (window, store) = self.pool.window_store();
         let workspaces = shell.bind_local_workspaces(self.sessions, store, self.now_ms, cx);
-        self.pool.add_window(window, cx.weak_entity(), workspaces);
-        if let Some(target) = &self.link {
-            open_target(&mut shell, target);
+        let pending_link = self.link.filter(|target| !open_target(&mut shell, target));
+        self.pool
+            .add_window(window, cx.weak_entity(), workspaces, pending_link);
+        self.pool.start_electron_import(cx);
+        if !self.pool.store.quarantined_workspaces().is_empty() {
+            shell.show_local_workspace_read_error(cx);
         }
         let running = Running {
             pool: self.pool,

@@ -26,6 +26,7 @@ use blocksuite_playground_doc::{session::PageDocSession, try_random_client_id};
 use ui::{Context, Entity};
 use ui_tokens::ThemeMode;
 
+mod append;
 mod deferred;
 
 use super::{DesktopAppState, DesktopShellView, registry, topbar::SavedTabs};
