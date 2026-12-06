@@ -1,3 +1,6 @@
+use std::collections::BTreeSet;
+
+use blocksuite_playground_doc::read::{BlockContent, BlockNode};
 use playground::{BlockLink, ParsedBlockLink};
 use ui::{Context, Modifiers};
 
@@ -45,12 +48,151 @@ pub(super) fn build_share_doc_url(
     base: ShareUrlBase<'_>,
     target: &DocTarget,
     mode: Option<DocViewMode>,
+    selection: Option<&PeekSelection>,
 ) -> String {
     let (origin, web) = match base {
         ShareUrlBase::Web(origin) => (origin, true),
         ShareUrlBase::Native(origin) => (origin, false),
     };
-    build_doc_link_url(origin, &target.workspace, &target.doc, mode, None, web)
+    build_doc_link_url(origin, &target.workspace, &target.doc, mode, selection, web)
+}
+
+/// Returns the active editor selection for `target` in `mode`, matching `0.27.5`
+/// `getSelectedNodes`: non-empty Page block/text selections populate `block_ids`,
+/// while Edgeless selections split block nodes and surface elements apart.
+pub(super) fn current_share_selection(
+    shell: &DesktopShellView,
+    target: &DocTarget,
+    mode: DocViewMode,
+    cx: &Context<DesktopShellView>,
+) -> Option<PeekSelection> {
+    let editor = shell.editor_host.pane_entity(target.pane)?;
+    let view = editor.read(cx);
+    if view.active_doc_id() != Some(target.doc.as_str()) {
+        return None;
+    }
+    let snapshot = view.page_snapshot()?;
+    match mode {
+        DocViewMode::Edgeless => {
+            let selected = view.edgeless_selection();
+            if selected.is_empty() {
+                return None;
+            }
+            let surface_ids: BTreeSet<&str> = snapshot
+                .root
+                .as_ref()
+                .into_iter()
+                .flat_map(BlockNode::walk)
+                .flat_map(|node| match &node.content {
+                    BlockContent::Surface { elements, .. } => elements.as_slice(),
+                    _ => &[],
+                })
+                .map(|element| element.id.as_str())
+                .collect();
+            let mut block_ids = Vec::new();
+            let mut element_ids = Vec::new();
+            for id in selected {
+                if snapshot.block(id).is_some() {
+                    block_ids.push(id.clone());
+                } else if surface_ids.contains(id.as_str()) {
+                    element_ids.push(id.clone());
+                }
+            }
+            (!block_ids.is_empty() || !element_ids.is_empty()).then_some(PeekSelection {
+                block_ids,
+                element_ids,
+            })
+        }
+        DocViewMode::Page => {
+            let blocks = view.block_selection();
+            if !blocks.is_empty() {
+                let mut seen = BTreeSet::new();
+                let mut block_ids = Vec::new();
+                for id in blocks {
+                    if snapshot
+                        .block(id)
+                        .is_some_and(|node| !matches!(node.content, BlockContent::Page { .. }))
+                        && seen.insert(id.as_str())
+                    {
+                        block_ids.push(id.clone());
+                    }
+                }
+                return (!block_ids.is_empty()).then_some(PeekSelection {
+                    block_ids,
+                    element_ids: Vec::new(),
+                });
+            }
+            let sel = view.document_selection()?;
+            if sel.empty() {
+                return None;
+            }
+            if sel.anchor.block_id == sel.focus.block_id {
+                let valid = snapshot
+                    .block(&sel.anchor.block_id)
+                    .is_some_and(|node| !matches!(node.content, BlockContent::Page { .. }));
+                return valid.then(|| PeekSelection {
+                    block_ids: vec![sel.anchor.block_id.clone()],
+                    element_ids: Vec::new(),
+                });
+            }
+            let root = snapshot.root.as_ref()?;
+            let ordered = collect_page_ordered_blocks(root);
+            let block_ids =
+                highest_selected_block_ids(&ordered, &sel.anchor.block_id, &sel.focus.block_id)?;
+            (!block_ids.is_empty()).then_some(PeekSelection {
+                block_ids,
+                element_ids: Vec::new(),
+            })
+        }
+    }
+}
+
+fn collect_page_ordered_blocks(root: &BlockNode) -> Vec<(&str, usize)> {
+    fn visit<'a>(node: &'a BlockNode, depth: usize, out: &mut Vec<(&'a str, usize)>) {
+        out.push((node.id.as_str(), depth));
+        for child in &node.children {
+            visit(child, depth + 1, out);
+        }
+    }
+    let mut ordered = Vec::new();
+    for note in root
+        .children
+        .iter()
+        .filter(|node| node.is_page_visible_note())
+    {
+        for child in &note.children {
+            visit(child, 0, &mut ordered);
+        }
+    }
+    ordered
+}
+
+/// Filters a pre-order block range to its highest-level ancestors, matching
+/// BlockSuite `getSelectedModelsCommand({ mode: 'highest' })` (`range-manager.ts:115`).
+fn highest_selected_block_ids(
+    ordered: &[(&str, usize)],
+    anchor_id: &str,
+    focus_id: &str,
+) -> Option<Vec<String>> {
+    let anchor_idx = ordered.iter().position(|(id, _)| *id == anchor_id)?;
+    let focus_idx = ordered.iter().position(|(id, _)| *id == focus_id)?;
+    let (start, end) = if anchor_idx <= focus_idx {
+        (anchor_idx, focus_idx)
+    } else {
+        (focus_idx, anchor_idx)
+    };
+    let mut block_ids = Vec::new();
+    let mut kept_depth: Option<usize> = None;
+    for &(id, depth) in ordered.get(start..=end)? {
+        if let Some(parent_depth) = kept_depth
+            && depth > parent_depth
+        {
+            continue;
+        }
+        kept_depth = Some(depth);
+        block_ids.push(id.to_owned());
+    }
+    Some(block_ids)
 }
 
 impl DesktopShellView {
@@ -587,10 +729,48 @@ mod tests {
                 ),
             ] {
                 assert_eq!(
-                    build_share_doc_url(base, &target, mode),
+                    build_share_doc_url(base, &target, mode, None),
                     format!("https://example.com{path}{suffix}")
                 );
             }
+            let selection = PeekSelection {
+                block_ids: vec!["blk-1".into()],
+                element_ids: vec!["el-2".into()],
+            };
+            assert_eq!(
+                build_share_doc_url(base, &target, Some(DocViewMode::Edgeless), Some(&selection)),
+                format!(
+                    "https://example.com{path}{separator}mode=edgeless&blockIds=blk-1&elementIds=el-2"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn nested_text_selection_keeps_highest_ancestors_in_both_directions() {
+        let ordered = [
+            ("l-1", 0),
+            ("inside-l1", 1),
+            ("deep-inside-l1", 2),
+            ("l-2", 0),
+            ("inside-l2", 1),
+            ("l-3", 0),
+        ];
+        for (anchor, focus, expected) in [
+            ("l-1", "l-2", vec!["l-1", "l-2"]),
+            ("l-2", "l-1", vec!["l-1", "l-2"]),
+            ("inside-l1", "l-2", vec!["inside-l1", "l-2"]),
+            ("l-2", "inside-l1", vec!["inside-l1", "l-2"]),
+            ("l-1", "deep-inside-l1", vec!["l-1"]),
+            ("deep-inside-l1", "l-1", vec!["l-1"]),
+            ("l-1", "l-3", vec!["l-1", "l-2", "l-3"]),
+        ] {
+            let expected: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+            assert_eq!(
+                highest_selected_block_ids(&ordered, anchor, focus),
+                Some(expected),
+                "{anchor} -> {focus}"
+            );
         }
     }
 }

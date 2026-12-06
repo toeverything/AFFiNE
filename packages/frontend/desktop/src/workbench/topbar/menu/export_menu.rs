@@ -1,4 +1,7 @@
-use ui::{Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px};
+use ui::{
+    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
 use ui_tokens::{ThemeMode, icons};
 
 use crate::{
@@ -7,8 +10,8 @@ use crate::{
 };
 
 use super::{
-    ControlId, DesktopPalette, DesktopShellView, DocTarget, OverlayKind, OverlayScroll, button,
-    glyph,
+    ControlId, DesktopPalette, DesktopShellView, DocTarget, OverlayKind, OverlayScroll,
+    ShareOverlayBounds, button, glyph,
 };
 
 pub(super) struct ExportSubmenu {
@@ -167,6 +170,7 @@ pub(super) fn submenu(
             &submenu.scroll,
             target,
             is_page,
+            false,
             palette,
             cx,
         ));
@@ -181,7 +185,8 @@ pub(super) fn share_tabs(
 ) -> impl IntoElement {
     div()
         .flex()
-        .gap(px(4.0))
+        .gap(px(12.0))
+        .h(px(28.0))
         .flex_shrink(0.0)
         .border_b_1()
         .border_color(palette.border)
@@ -191,11 +196,33 @@ pub(super) fn share_tabs(
                 ("desktop.header.share.tab_export", "Export", true),
             ]
             .map(|(id, label, export)| {
-                button(
-                    id,
-                    false,
-                    palette,
-                    cx.listener(move |shell, _, _, cx| {
+                let active = export == export_selected;
+                div()
+                    .id(id)
+                    .snapshot(id, Some("desktop.header.share"))
+                    .snapshot_text(label)
+                    .h_full()
+                    .px(px(4.0))
+                    .pb(px(6.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    })
+                    .border_b(px(2.0))
+                    .border_color(if active {
+                        palette.accent
+                    } else {
+                        ui::transparent_black()
+                    })
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(palette.text_primary))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(overlay) = &mut shell.header_overlay {
                             overlay.kind = if export {
                                 OverlayKind::ShareExport(OverlayScroll::default())
@@ -203,21 +230,14 @@ pub(super) fn share_tabs(
                                 OverlayKind::Share {
                                     choices: false,
                                     copied: false,
+                                    picking_server: false,
+                                    bounds: ShareOverlayBounds::default(),
                                 }
                             };
                             cx.notify();
                         }
-                    }),
-                )
-                .snapshot_text(label)
-                .px(px(12.0))
-                .text_size(px(14.0))
-                .text_color(if export == export_selected {
-                    palette.accent
-                } else {
-                    palette.text_secondary
-                })
-                .child(label)
+                    }))
+                    .child(label)
             }),
         )
 }
@@ -237,16 +257,25 @@ pub(super) fn share_panel(
         .min_h(px(0.0))
         .child(
             div()
+                .id("desktop.header.share.export_desc")
+                .snapshot(
+                    "desktop.header.share.export_desc",
+                    Some("desktop.header.share"),
+                )
+                .snapshot_text("Download a static copy of your doc to share with others")
                 .flex_shrink(0.0)
-                .text_size(px(14.0))
+                .px(px(6.0))
+                .text_size(px(12.0))
+                .line_height(px(20.0))
                 .text_color(palette.text_secondary)
-                .child("Export this document as a file."),
+                .child("Download a static copy of your doc to share with others"),
         )
         .child(scroll_rows(
             "desktop.header.share.export_scroll",
             scroll,
             target,
             is_page,
+            true,
             palette,
             cx,
         ))
@@ -257,10 +286,11 @@ fn scroll_rows(
     scroll: &OverlayScroll,
     target: &DocTarget,
     is_page: bool,
+    share_tab: bool,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement {
-    let rows = rows_for(target, is_page, palette, cx);
+    let rows = rows_for(target, is_page, share_tab, palette, cx);
     scroll
         .viewport(rows, cx.entity_id())
         .id(id)
@@ -271,6 +301,7 @@ fn scroll_rows(
 fn rows_for(
     target: &DocTarget,
     is_page: bool,
+    share_tab: bool,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> Div {
@@ -281,12 +312,31 @@ fn rows_for(
         .children(available(is_page).flat_map(|(format, id, label, icon)| {
             let target = target.clone();
             let separator = (format == ExportFormat::Print).then(|| {
-                div()
-                    .h(px(1.0))
-                    .my(px(4.0))
-                    .flex_shrink(0.0)
-                    .bg(palette.border)
-                    .into_any_element()
+                if share_tab {
+                    div()
+                        .id("desktop.header.share.print_desc")
+                        .snapshot(
+                            "desktop.header.share.print_desc",
+                            Some("desktop.header.share.export_scroll"),
+                        )
+                        .snapshot_text("Print a paper copy")
+                        .px(px(6.0))
+                        .pt(px(8.0))
+                        .pb(px(4.0))
+                        .flex_shrink(0.0)
+                        .text_size(px(12.0))
+                        .line_height(px(20.0))
+                        .text_color(palette.text_secondary)
+                        .child("Print a paper copy")
+                        .into_any_element()
+                } else {
+                    div()
+                        .h(px(1.0))
+                        .my(px(4.0))
+                        .flex_shrink(0.0)
+                        .bg(palette.border)
+                        .into_any_element()
+                }
             });
             let row = button(
                 ControlId::new(id, ui::snap_id!("desktop.header.export.{id}")),

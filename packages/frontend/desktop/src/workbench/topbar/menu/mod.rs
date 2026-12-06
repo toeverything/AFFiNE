@@ -1,25 +1,28 @@
 mod export_menu;
 mod import_dialog;
+mod share_copy_link;
+mod share_menu;
 mod share_publish;
 mod trash_confirm;
 
+use std::{cell::Cell, rc::Rc};
+
 use affine_store::directory::DocMode;
 use ui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
-    DesktopFlexExt, split_view::DocViewMode, state::DocInspectorTab,
+    DesktopFlexExt, WorkspaceKind, split_view::DocViewMode, state::DocInspectorTab,
     views_extra::render_doc_info_body,
 };
 
 use ui_tokens::icons;
 
 use super::{
-    ControlId, DesktopPalette, DesktopShellView, DocTarget, SPLIT_BREAKPOINT, backdrop, button,
-    doc_link::{ShareUrlBase, build_share_doc_url},
-    glyph, icon_button,
+    APP_TABS_HEIGHT, ControlId, DesktopPalette, DesktopShellView, DocTarget, HEADER_HEIGHT,
+    SPLIT_BREAKPOINT, backdrop, button, doc_link, glyph, icon_button,
 };
 
 use trash_confirm::{OverlayScroll, TrashConfirm, center_dialog};
@@ -27,6 +30,14 @@ use trash_confirm::{OverlayScroll, TrashConfirm, center_dialog};
 pub(in crate::workbench) struct HeaderOverlay {
     target: DocTarget,
     kind: OverlayKind,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ShareOverlayBounds {
+    pub(super) card: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) copy_group: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) modes: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) dropdown: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 enum OverlayKind {
@@ -44,6 +55,8 @@ enum OverlayKind {
     Share {
         choices: bool,
         copied: bool,
+        picking_server: bool,
+        bounds: ShareOverlayBounds,
     },
 }
 
@@ -89,6 +102,8 @@ impl HeaderOverlay {
             kind: OverlayKind::Share {
                 choices: false,
                 copied: false,
+                picking_server: false,
+                bounds: ShareOverlayBounds::default(),
             },
         }
     }
@@ -149,14 +164,48 @@ impl DesktopShellView {
             return;
         }
         self.finish_title_edit(true, cx);
-        let share_doc =
-            matches!(overlay.kind, OverlayKind::Share { .. }).then(|| overlay.target.doc.clone());
+        let is_cloud = self.state.store.active_workspace().kind == WorkspaceKind::Cloud;
+        let share_doc = (is_cloud && matches!(overlay.kind, OverlayKind::Share { .. }))
+            .then(|| overlay.target.doc.clone());
         self.header_overlay = Some(overlay);
         self.update_shell_focus(Some(self.header_focus.clone()), window, cx);
         if let Some(doc_id) = share_doc {
             self.load_doc_share_state(&doc_id, cx);
         }
         cx.notify();
+    }
+
+    pub(in crate::workbench) fn dismiss_header_overlay_sublayer(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(overlay) = &mut self.header_overlay else {
+            return false;
+        };
+        let dismissed = match &mut overlay.kind {
+            OverlayKind::Share {
+                choices,
+                picking_server,
+                bounds,
+                ..
+            } => {
+                if *choices {
+                    *choices = false;
+                    bounds.dropdown.set(None);
+                    true
+                } else if *picking_server {
+                    *picking_server = false;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if dismissed {
+            cx.notify();
+        }
+        dismissed
     }
 
     pub fn close_header_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -240,7 +289,12 @@ fn run_menu_action(
             if shell.state.web_chrome {
                 shell.save_local_workspaces();
                 crate::wasm_entry::open_document_tab(
-                    &build_share_doc_url(ShareUrlBase::Web(""), target, None),
+                    &doc_link::build_share_doc_url(
+                        doc_link::ShareUrlBase::Web(""),
+                        target,
+                        None,
+                        None,
+                    ),
                     "_blank",
                     "noopener",
                 );
@@ -509,11 +563,15 @@ pub(in crate::workbench) fn render_header_overlay(
         let card = prompt.render(target, shell, size, palette, cx);
         return Some(center_dialog(card, palette, cx));
     }
-    let (title, max_width) = match overlay.kind {
-        OverlayKind::Info => ("Page information", 504.0),
-        OverlayKind::Share { .. } | OverlayKind::ShareExport(_) => ("Share", 480.0),
-        OverlayKind::Menu { .. } | OverlayKind::Trash(_) | OverlayKind::Import(_) => return None,
-    };
+    if matches!(
+        overlay.kind,
+        OverlayKind::Share { .. } | OverlayKind::ShareExport(_)
+    ) {
+        return share_menu::render(shell, target, size, palette, cx);
+    }
+    if !matches!(overlay.kind, OverlayKind::Info) {
+        return None;
+    }
     let heading = div()
         .flex()
         .flex_shrink(0.0)
@@ -521,7 +579,7 @@ pub(in crate::workbench) fn render_header_overlay(
         .justify_between()
         .text_size(px(18.0))
         .font_weight(ui::FontWeight::SEMIBOLD)
-        .child(title)
+        .child("Page information")
         .child(icon_button(
             "desktop.header.dialog.close",
             icons::CLOSE.svg.as_bytes(),
@@ -533,7 +591,7 @@ pub(in crate::workbench) fn render_header_overlay(
         .id("desktop.header.dialog")
         .snapshot("desktop.header.dialog", Some("desktop.shell.root"))
         .track_focus(&shell.header_focus)
-        .w(px((width - 32.0).clamp(0.0, max_width)))
+        .w(px((width - 32.0).clamp(0.0, 504.0)))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -547,125 +605,15 @@ pub(in crate::workbench) fn render_header_overlay(
         ))
         .text_color(palette.text_primary)
         .occlude()
-        .child(heading);
+        .child(heading)
+        .child(render_doc_info_body(
+            cx.entity(),
+            target.doc.clone(),
+            target.workspace.clone(),
+            shell.header_focus.clone(),
+            palette,
+        ));
     card.style().max_size.height = Some(px((height - 32.0).max(0.0)).into());
-    match overlay.kind {
-        OverlayKind::Info => {
-            card = card.child(render_doc_info_body(
-                cx.entity(),
-                target.doc.clone(),
-                target.workspace.clone(),
-                shell.header_focus.clone(),
-                palette,
-            ));
-        }
-        OverlayKind::ShareExport(ref scroll) => {
-            let is_page = shell.state.split.panes[target.pane_index(shell)?].active_mode()
-                == DocViewMode::Page;
-            card = card
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(export_menu::share_tabs(true, palette, cx))
-                .child(export_menu::share_panel(
-                    target, scroll, is_page, palette, cx,
-                ));
-        }
-        OverlayKind::Share { choices, copied } => {
-            let mode = shell.state.split.panes[target.pane_index(shell)?].active_mode();
-            let default = (mode == DocViewMode::Edgeless).then_some(mode);
-            let origin = if shell.state.web_chrome {
-                playground::default_block_link_origin()
-            } else {
-                shell
-                    .editor_host
-                    .workspace_origins
-                    .get(&target.workspace)
-                    .cloned()
-                    .unwrap_or_else(playground::default_block_link_origin)
-            };
-            let base = if shell.state.web_chrome {
-                ShareUrlBase::Web(&origin)
-            } else {
-                ShareUrlBase::Native(&origin)
-            };
-            let publish_section =
-                share_publish::render_publish_to_web_section(shell, &target.doc, palette, cx);
-            let copy = |id, label, mode| {
-                let link = build_share_doc_url(base, target, mode);
-                button(
-                    id,
-                    false,
-                    palette,
-                    cx.listener(move |shell, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                        if let Some(overlay) = &mut shell.header_overlay {
-                            overlay.kind = OverlayKind::Share {
-                                choices: false,
-                                copied: true,
-                            };
-                        }
-                        cx.notify();
-                    }),
-                )
-                .px(px(12.0))
-                .text_size(px(14.0))
-                .child(label)
-            };
-            let name = shell
-                .state
-                .route_title(&crate::split_view::DesktopRoute::Doc(target.doc.clone()));
-            card = card
-                .child(export_menu::share_tabs(false, palette, cx))
-                .child(div().truncate().child(name))
-                .children(publish_section)
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(4.0))
-                        .child(
-                            copy(
-                                "desktop.header.share.copy",
-                                if copied { "Link copied" } else { "Copy link" },
-                                default,
-                            )
-                            .flex_1()
-                            .text_color(palette.accent),
-                        )
-                        .child(icon_button(
-                            "desktop.header.share.modes",
-                            crate::CHEVRON_DOWN_SVG,
-                            false,
-                            palette,
-                            cx.listener(move |shell, _, _, cx| {
-                                if let Some(overlay) = &mut shell.header_overlay {
-                                    overlay.kind = OverlayKind::Share {
-                                        choices: !choices,
-                                        copied: false,
-                                    };
-                                }
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .children(choices.then(|| {
-                    div().flex().flex_col().gap(px(4.0)).children(
-                        [
-                            (
-                                "desktop.header.share.page",
-                                "Copy Page link",
-                                DocViewMode::Page,
-                            ),
-                            (
-                                "desktop.header.share.edgeless",
-                                "Copy Edgeless link",
-                                DocViewMode::Edgeless,
-                            ),
-                        ]
-                        .map(|(id, label, mode)| copy(id, label, Some(mode))),
-                    )
-                }));
-        }
-        OverlayKind::Menu { .. } | OverlayKind::Trash(_) | OverlayKind::Import(_) => return None,
-    }
     Some(center_dialog(card, palette, cx))
 }
 
@@ -751,7 +699,9 @@ mod tests {
                                     shell.header_overlay.as_ref().unwrap().kind,
                                     OverlayKind::Share {
                                         choices: false,
-                                        copied: true
+                                        copied: true,
+                                        picking_server: false,
+                                        ..
                                     }
                                 ));
                             })

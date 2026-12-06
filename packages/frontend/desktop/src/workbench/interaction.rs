@@ -167,6 +167,11 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "escape" && self.dismiss_header_overlay_sublayer(cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         // Only the information dialog mounts Properties under this focus scope.
         if let Some(reverse) = tab_direction(event)
             && self.move_properties_focus(&self.header_focus, true, reverse, window, cx)
