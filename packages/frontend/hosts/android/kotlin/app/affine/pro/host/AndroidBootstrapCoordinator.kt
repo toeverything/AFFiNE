@@ -124,14 +124,16 @@ class AndroidBootstrapCoordinator(
   }
 
   /**
-   * First allowlisted local workspace that `outcome` mounted, which the shell shows in place of
-   * the showcase. Returns null before an import or when no allowlisted workspace mounted.
+   * Allowlisted local workspaces that `outcome` mounted, in allowlist order, which the shell
+   * lists in place of the showcase. Empty before an import or when no allowlisted workspace
+   * mounted.
    */
-  fun shellWorkspaceId(outcome: BootstrapOutcome): String? {
+  fun shellWorkspaceIds(outcome: BootstrapOutcome): List<String> {
     val handle = handleProvider()
-    if (handle == 0L || !outcome.imported) return null
+    if (handle == 0L || !outcome.imported) return emptyList()
     return parseJsonStringArray(NativeBridge.nativeGetAllowlistedWorkspaceIdsJson(handle))
-      .firstOrNull { it.isNotEmpty() && it !in outcome.failedWorkspaceIds }
+      .filter { it.isNotEmpty() && it !in outcome.failedWorkspaceIds }
+      .distinct()
   }
 
   /** What a bootstrap retry runs. */
@@ -156,6 +158,23 @@ class AndroidBootstrapCoordinator(
       current.isComplete -> Retry.RESTART
       else -> Retry.FAILED_WORKSPACES
     }
+
+    /** Encodes [values] as a JSON array of strings. */
+    internal fun toJsonStringArray(values: List<String>): String =
+      values.joinToString(separator = ",", prefix = "[", postfix = "]") { value ->
+        buildString {
+          append('"')
+          for (ch in value) {
+            when {
+              ch == '"' -> append("\\\"")
+              ch == '\\' -> append("\\\\")
+              ch < ' ' -> append("\\u%04x".format(ch.code))
+              else -> append(ch)
+            }
+          }
+          append('"')
+        }
+      }
 
     internal fun parseJsonStringArray(rawJson: String): List<String> {
       val len = NativeBridge.nativeJsonStringArrayLen(rawJson)

@@ -31,7 +31,7 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCreateHost(
 }
 
 /// Creates a host whose root view is the mobile shell. It shows the showcase workspaces until
-/// `nativeShellMountWorkspace` mounts a local workspace.
+/// `nativeShellMountWorkspaces` mounts the local workspaces.
 ///
 /// # Safety
 /// `env` must be a valid `JNIEnv*`; `language_tag` must be null or a valid `jstring`.
@@ -78,52 +78,62 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellAccess
     }
 }
 
-/// Replaces the showcase with the allowlisted local workspace
-/// `<filesDir>/workspaces/<spaceType>/<peer>/<spaceId>.db` (created when absent).
+/// Replaces the showcase with the allowlisted local workspaces `space_ids_json` (a JSON array of
+/// workspace IDs) under `<filesDir>/workspaces/workspace/local/`, and mounts the one that the
+/// shell showed last, else the first. A database is created when absent.
 ///
 /// # Safety
 /// `env` must be a valid `JNIEnv*`; the strings must be null or valid `jstring`s.
 #[unsafe(no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellMountWorkspace(
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellMountWorkspaces(
     env: JniEnvPtr,
     _class: JClass,
     handle: JLong,
     files_dir: JString,
-    space_type: JString,
-    peer: JString,
-    space_id: JString,
-    name: JString,
+    space_ids_json: JString,
     now_ms: JLong,
 ) -> JBoolean {
-    let (Some(dir), Some(space_type), Some(peer), Some(space_id)) = (unsafe {
+    let (Some(dir), Some(ids)) = (unsafe {
         (
             read_jstring_utf8(env, files_dir),
-            read_jstring_utf8(env, space_type),
-            read_jstring_utf8(env, peer),
-            read_jstring_utf8(env, space_id),
+            read_jstring_utf8(env, space_ids_json),
         )
     }) else {
         return 0;
     };
-    let name = unsafe { read_jstring_utf8(env, name) }.unwrap_or_else(|| space_id.clone());
+    let Ok(space_ids) = serde_json::from_str::<Vec<String>>(&ids) else {
+        return 0;
+    };
     let mounted = with_editor_mut(handle, |ed| {
-        ed.mount_shell_workspace(
-            Path::new(&dir),
-            &space_type,
-            &peer,
-            &space_id,
-            &name,
-            now_ms,
-        )
+        ed.mount_shell_workspaces(Path::new(&dir), &space_ids, now_ms)
     })
     .unwrap_or(false);
     let _ = with_host_mut(handle, |host| host.surface.request_frame());
     u8::from(mounted)
 }
 
-/// Commits the shell's local changes to the mounted workspace now; the host also commits them
-/// every second. Returns the number of written rows (`0` without pending changes), or `-1` when
+/// Opens an `affine://workspace/`, `affine://share/`, or `affine://invite/` link, or the same
+/// path of a server, in the shell. Returns `false` for another URL. The URL is never logged.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*`; `url` must be null or a valid `jstring`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellOpenUrl(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    url: JString,
+) -> JBoolean {
+    let Some(url) = (unsafe { read_jstring_utf8(env, url) }) else {
+        return 0;
+    };
+    let opened = with_editor_mut(handle, |ed| ed.open_shell_url(&url)).unwrap_or(false);
+    let _ = with_host_mut(handle, |host| host.surface.request_frame());
+    u8::from(opened)
+}
+
+/// Commits the shell's changes to the mounted workspace now; the shell also syncs them every
+/// second. Returns the number of written rows (`0` without pending changes), or `-1` when
 /// no workspace is mounted or the commit fails.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellFlushWorkspace(

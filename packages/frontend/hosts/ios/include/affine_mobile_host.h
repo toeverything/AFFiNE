@@ -237,16 +237,22 @@ bool affine_ios_host_handle_back(AffineIosHost *host);
 /* Free with affine_ios_string_free. */
 char *affine_ios_host_shell_accessibility_json(const AffineIosHost *host);
 
-bool affine_ios_host_shell_mount_workspace(
+bool affine_ios_host_shell_mount_workspaces(
     AffineIosHost *host,
     const char *base_dir,
-    const char *space_type,
-    const char *peer,
-    const char *space_id,
-    const char *name,
+    const char *space_ids_json,
     int64_t now_ms);
 
 int64_t affine_ios_host_shell_flush_workspace(AffineIosHost *host);
+
+char *affine_ios_host_shell_ingest_share(
+    AffineIosHost *host,
+    const char *space_id,
+    const char *request_json,
+    const uint8_t *blob_ptr,
+    size_t blob_len);
+
+bool affine_ios_host_shell_open_url(AffineIosHost *host, const char *url);
 
 void affine_ios_host_destroy(AffineIosHost *host);
 

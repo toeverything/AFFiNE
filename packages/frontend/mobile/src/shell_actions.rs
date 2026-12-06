@@ -54,12 +54,7 @@ impl MobileShellView {
         #[cfg(not(target_family = "wasm"))]
         if let Some(connection) = &self.connection {
             let now_ms = (connection.now_ms)();
-            if let Some(ws) = self
-                .state
-                .workspace_store
-                .iter()
-                .find(|ws| ws.scope.workspace_id == connection.workspace_id)
-            {
+            if let Some(ws) = connection.workspace(&self.state) {
                 bridge.sync_from_workspace(ws, now_ms)?;
             }
             return connection.save_before_detach(&mut bridge, now_ms);

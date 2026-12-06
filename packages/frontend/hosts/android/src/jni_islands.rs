@@ -7,6 +7,7 @@ use core::ffi::c_void;
 
 use affine_store::share_ingest::{
     MAX_SHARE_ATTACHMENT_BYTES, ShareIngestAttachmentSpec, ShareIngestRequest, SharePayloadKind,
+    ingest_share_item_into_sqlite,
 };
 use playground::overlays::{SharedNoteBlockItem, SharedNoteBlockKind};
 
@@ -445,6 +446,60 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeIngestShare
     let editor_writable = editor_state.as_ref().map(|(w, _)| *w);
     let active_doc_id = editor_state.and_then(|(_, d)| d);
     let targets_active_editor_doc = explicit_doc_id.is_some() && explicit_doc_id == active_doc_id;
+
+    // The shell's mounted local workspace takes shares through its own store owner and then
+    // shows them; no second store writes its database.
+    let shell_workspace =
+        crate::editor_runtime::with_editor_mut(handle, |ed| ed.shell_local_workspace_id())
+            .flatten()
+            .filter(|space_id| {
+                explicit_ws_key.as_deref().is_none_or(|key| {
+                    key == crate::storage::AndroidSqliteBridge::connection_key(
+                        affine_store::SpaceType::Workspace,
+                        "local",
+                        space_id,
+                    )
+                })
+            });
+    if let Some(space_id) = shell_workspace {
+        if targets_active_editor_doc && editor_writable == Some(false) {
+            return 0;
+        }
+        let pending = with_host_mut(handle, |host| host.islands.share_queue.peek_pending())
+            .unwrap_or_default();
+        if pending.is_empty() {
+            return 0;
+        }
+        let committed: Vec<String> = crate::editor_runtime::with_editor_mut(handle, |ed| {
+            ed.write_shell_workspace(&space_id, |db_path, runtime| {
+                pending
+                    .iter()
+                    .filter(|item| {
+                        let doc_id = explicit_doc_id.clone().unwrap_or_else(|| {
+                            format!("share-doc-{}", sanitize_doc_id_component(&item.id))
+                        });
+                        let req = build_share_ingest_request(item, &doc_id, effective_now_ms);
+                        runtime
+                            .block_on(ingest_share_item_into_sqlite(
+                                db_path,
+                                &space_id,
+                                &req,
+                                &item.attachment_bytes,
+                            ))
+                            .is_ok()
+                    })
+                    .map(|item| item.id.clone())
+                    .collect()
+            })
+        })
+        .flatten()
+        .unwrap_or_default();
+        let count = committed.len().min(i32::MAX as usize) as JInt;
+        let _ = with_host_mut(handle, |host| {
+            host.islands.share_queue.mark_consumed(&committed)
+        });
+        return count;
+    }
 
     let Some((sqlite_committed_items, fallback_live_candidates)) = with_host_mut(handle, |host| {
         let pending = host.islands.share_queue.peek_pending();

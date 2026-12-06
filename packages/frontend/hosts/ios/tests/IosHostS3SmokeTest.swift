@@ -1861,7 +1861,9 @@ struct IosHostS3SmokeTest {
     for (id, node) in nodes where id.hasPrefix(prefix) {
       guard let b = node["bounds"] as? [String: Double] else { continue }
       let rect = CGRect(x: b["x"] ?? 0, y: b["y"] ?? 0, width: b["width"] ?? 0, height: b["height"] ?? 0)
-      if rect.width > 0, rect.height > 0, best.map({ rect.minY < $0.minY }) ?? true {
+      // The top node wins, then the leading one: the order of the dictionary changes per run.
+      let wins = best.map { rect.minY < $0.minY || (rect.minY == $0.minY && rect.minX < $0.minX) }
+      if rect.width > 0, rect.height > 0, wins ?? true {
         best = rect
       }
     }
@@ -1964,7 +1966,7 @@ struct IosHostS3SmokeTest {
       }
       guard let shell else { return nil }
       let mounted = base.path.withCString { dir in
-        affine_ios_host_shell_mount_workspace(shell, dir, "workspace", "local", "ws-local", "Local", 1_764_000_000_000)
+        affine_ios_host_shell_mount_workspaces(shell, dir, "[\"ws-local\"]", 1_764_000_000_000)
       }
       requireS3(mounted, "shell must mount the local SQLite workspace")
       _ = affine_ios_host_render_frame(shell, 0.1)

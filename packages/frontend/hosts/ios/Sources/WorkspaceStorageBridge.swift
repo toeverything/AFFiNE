@@ -15,6 +15,9 @@ final class WorkspaceStorageBridge: @unchecked Sendable {
   let spaceId: String
   private let lock = NSLock()
   private var handle: OpaquePointer?
+  /// Writes a share item through the shell while it shows this workspace, so its store stays
+  /// the only writer. Returns `nil` when the shell does not show this workspace.
+  var shellIngest: (@Sendable (String, Data) -> String?)?
 
   init(
     spaceType: String,
@@ -203,6 +206,9 @@ final class WorkspaceStorageBridge: @unchecked Sendable {
   }
 
   func ingestShareItem(requestJson: String, blobBytes: Data) -> String? {
+    if let outcome = shellIngest?(requestJson, blobBytes) {
+      return outcome
+    }
     lock.lock()
     defer { lock.unlock() }
     guard let handle else { return nil }

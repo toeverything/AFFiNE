@@ -1846,6 +1846,8 @@ final class MetalHostViewController:
 {
   let root: MetalHostRoot
   private var shellWorkspaceMounted = false
+  /// Shell links that arrived before the host existed.
+  private var pendingShellUrls: [URL] = []
 
   init(root: MetalHostRoot = .shell) {
     self.root = root
@@ -1941,9 +1943,11 @@ final class MetalHostViewController:
   var shareExtension: ShareExtensionBridge { shareExtensionBridge }
   var paywall: AffinePaywallBridge { paywallBridge }
 
-  /// Routes incoming `affine://authentication?...` sign-in callbacks to the Rust cloud runtime
-  /// and `affine://share-inbox` URLs to the share drain, without exposing any raw host
-  /// pointers outside the view controller. The URL is never logged.
+  /// Routes incoming `affine://authentication?...` sign-in callbacks to the Rust cloud runtime,
+  /// `affine://share-inbox` URLs to the share drain, and `affine://workspace/`, `share/`, and
+  /// `invite/` links to the shell, without exposing any raw host pointers outside the view
+  /// controller. A shell link that arrives before the host exists waits for it. The URL is
+  /// never logged.
   @discardableResult
   func handleIncomingUrl(_ url: URL) -> Bool {
     guard url.scheme?.lowercased() == "affine" else {
@@ -1952,6 +1956,14 @@ final class MetalHostViewController:
     switch url.host?.lowercased() ?? "" {
     case "authentication":
       return cloudBridge?.handleOpenUrl(url) ?? false
+    case "workspace", "share", "invite":
+      guard let handle = hostHandle else {
+        pendingShellUrls.append(url)
+        return true
+      }
+      let opened = url.absoluteString.withCString { affine_ios_host_shell_open_url(handle, $0) }
+      wakeDisplayLink()
+      return opened
     case "share-inbox":
       guard let handle = hostHandle else {
         return false
@@ -1965,6 +1977,27 @@ final class MetalHostViewController:
     }
   }
 
+  /// Writes one share item through the shell while it shows `spaceId`; `nil` otherwise.
+  private func ingestIntoShell(spaceId: String, request: String, blob: Data) -> String? {
+    guard shellWorkspaceMounted, let handle = hostHandle else {
+      return nil
+    }
+    let ptr: UnsafeMutablePointer<CChar>? = spaceId.withCString { cSpace in
+      request.withCString { cRequest in
+        blob.withUnsafeBytes { raw in
+          affine_ios_host_shell_ingest_share(
+            handle, cSpace, cRequest, raw.bindMemory(to: UInt8.self).baseAddress, blob.count)
+        }
+      }
+    }
+    guard let ptr else {
+      return nil
+    }
+    defer { affine_ios_string_free(ptr) }
+    wakeDisplayLink()
+    return String(cString: ptr)
+  }
+
   private func drainPendingShareInboxInBackground() {
     guard bootstrapCompleted else {
       return
@@ -1975,6 +2008,18 @@ final class MetalHostViewController:
         .compactMap { bootstrapCoordinator.workspace(id: $0) }
         .first
     let mountedMap = bootstrapCoordinator.mountedWorkspacesSnapshot()
+    for (spaceId, workspace) in mountedMap {
+      // The drain runs on a background queue; the shell lives on the main thread.
+      workspace.shellIngest = { [weak self] request, blob in
+        let controller = self
+        let ingest: @Sendable () -> String? = {
+          MainActor.assumeIsolated {
+            controller?.ingestIntoShell(spaceId: spaceId, request: request, blob: blob)
+          }
+        }
+        return Thread.isMainThread ? ingest() : DispatchQueue.main.sync(execute: ingest)
+      }
+    }
     shareExtensionBridge.drainInBackground(
       workspace: activeWorkspace,
       mountedWorkspaces: mountedMap,
@@ -2037,6 +2082,11 @@ final class MetalHostViewController:
     hostHandle = handle
     hostView.hostHandle = handle
     hostView.attachTextInputObserver()
+    let shellUrls = pendingShellUrls
+    pendingShellUrls = []
+    for url in shellUrls {
+      handleIncomingUrl(url)
+    }
 
     if let handle {
       let rawSelf = Unmanaged.passUnretained(self).toOpaque()
@@ -2686,20 +2736,26 @@ final class MetalHostViewController:
     bootstrapCoordinator.checkpointAllPassive()
   }
 
-  /// Shows the last used, else the first, allowlisted local workspace that bootstrap mounted in
-  /// the shell in place of the showcase.
+  /// Lists the allowlisted local workspaces that bootstrap opened in the shell in place of the
+  /// showcase. Rust mounts the one that the shell showed last, else the legacy last used one,
+  /// which comes first, else the first.
   private func mountShellWorkspaceIfNeeded() {
     let lastUsed = bootstrapCoordinator.lastSnapshot?.entries["last_workspace_id"]
-    let candidates = (lastUsed.map { [$0] } ?? []) + bootstrapCoordinator.allowlistedLocalIds
-    guard root == .shell, !shellWorkspaceMounted, let handle = hostHandle,
-      let spaceId = candidates.first(where: { bootstrapCoordinator.workspace(id: $0) != nil }),
-      let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    var spaceIds: [String] = []
+    for id in (lastUsed.map { [$0] } ?? []) + bootstrapCoordinator.allowlistedLocalIds
+    where bootstrapCoordinator.workspace(id: id) != nil && !spaceIds.contains(id) {
+      spaceIds.append(id)
+    }
+    guard root == .shell, !shellWorkspaceMounted, let handle = hostHandle, !spaceIds.isEmpty,
+      let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+      let idsData = try? JSONSerialization.data(withJSONObject: spaceIds),
+      let idsJson = String(data: idsData, encoding: .utf8)
     else {
       return
     }
     shellWorkspaceMounted = documents.path.withCString { base in
-      spaceId.withCString { id in
-        affine_ios_host_shell_mount_workspace(handle, base, "workspace", "local", id, id, Self.nowMs)
+      idsJson.withCString { ids in
+        affine_ios_host_shell_mount_workspaces(handle, base, ids, Self.nowMs)
       }
     }
     affine_ios_host_request_frame(handle)

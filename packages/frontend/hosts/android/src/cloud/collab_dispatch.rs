@@ -44,12 +44,24 @@ use futures::channel::oneshot;
 
 use super::{
     host_calls::HostCalls,
-    runtime::{CloudCommand, SignInAction},
-    transport::AndroidHttpTransport,
+    runtime::{CloudCommand, SharedPeer, SignInAction},
+    transport::{AndroidHttpTransport, PeerKey},
 };
 
 pub(super) enum WorkerMsg {
     Command(CloudCommand, i64, u64),
+    /// Connect the peer that a workspace session of the shell holds.
+    AttachPeer {
+        key: PeerKey,
+        slot: SharedPeer,
+    },
+    /// The workspace session of `slot` left its workspace.
+    ReleasePeer {
+        key: PeerKey,
+        slot: SharedPeer,
+    },
+    /// Send the frames and the events that a workspace session's calls queued.
+    PumpPeer(PeerKey),
     LookupToken {
         scope: AccountScope,
         reply: oneshot::Sender<Option<(String, u64)>>,
@@ -105,6 +117,12 @@ impl CloudDispatch {
         let mut adapter = self.unscoped_adapter();
         adapter.bind_bearer(Some((scope.clone(), token)));
         adapter
+    }
+
+    /// Hand `msg` to the worker. Returns `false` once the runtime closed.
+    pub(super) fn send_msg(&self, msg: WorkerMsg) -> bool {
+        self.clone_sender()
+            .is_some_and(|sender| sender.send(msg).is_ok())
     }
 
     pub(super) fn send_command(&self, command: CloudCommand, now_ms: i64) -> bool {

@@ -3730,7 +3730,7 @@ fun main() {
     var saved = ""
     try {
       checkEq(
-        NativeBridge.nativeShellMountWorkspace(first, shellBase.absolutePath, "workspace", "local", "ws-local", "Local", 10L),
+        NativeBridge.nativeShellMountWorkspaces(first, shellBase.absolutePath, """["ws-local"]""", 10L),
         true,
         "seq33 shell mounts the local SQLite workspace",
       )
@@ -3749,7 +3749,7 @@ fun main() {
     val reopened = openShell()
     try {
       checkEq(
-        NativeBridge.nativeShellMountWorkspace(reopened, shellBase.absolutePath, "workspace", "local", "ws-local", "Local", 2_000L),
+        NativeBridge.nativeShellMountWorkspaces(reopened, shellBase.absolutePath, """["ws-local"]""", 2_000L),
         true,
         "seq33 reopened shell mounts the workspace",
       )
@@ -3845,14 +3845,14 @@ fun main() {
       val fresh = coordinator.completeWithProbePayload(
         """{"origin":"https://localhost","length":0,"keys":[],"entries":{},"idbTouchCount":0}""",
       )
-      checkEq(coordinator.shellWorkspaceId(fresh), null, "seq33 fresh install keeps the showcase")
+      checkEq(coordinator.shellWorkspaceIds(fresh), emptyList<String>(), "seq33 fresh install keeps the showcase")
       val listed = coordinator.completeWithProbePayload(
         """{"origin":"https://localhost","length":1,"keys":["affine-local-workspace"],"entries":{"affine-local-workspace":"[\"ws-local\"]"},"idbTouchCount":0}""",
       )
-      val workspaceId = coordinator.shellWorkspaceId(listed)
-      checkEq(workspaceId, "ws-local", "seq33 retried bootstrap finds the mounted allowlisted workspace")
+      val workspaceIds = coordinator.shellWorkspaceIds(listed)
+      checkEq(workspaceIds, listOf("ws-local"), "seq33 retried bootstrap finds the mounted allowlisted workspace")
       checkEq(
-        NativeBridge.nativeShellMountWorkspace(bootShell, shellBase.absolutePath, "workspace", "local", workspaceId!!, workspaceId, 3_000L),
+        NativeBridge.nativeShellMountWorkspaces(bootShell, shellBase.absolutePath, AndroidBootstrapCoordinator.toJsonStringArray(workspaceIds), 3_000L),
         true,
         "seq33 retried bootstrap mounts the workspace in the running host",
       )

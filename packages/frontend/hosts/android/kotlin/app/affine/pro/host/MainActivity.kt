@@ -402,15 +402,13 @@ object NativeBridge {
   ): Long
   external fun nativeShellRoute(handle: Long): Int
   external fun nativeShellAccessibilityJson(handle: Long): String?
-  external fun nativeShellMountWorkspace(
+  external fun nativeShellMountWorkspaces(
     handle: Long,
     filesDir: String,
-    spaceType: String,
-    peer: String,
-    spaceId: String,
-    name: String,
+    spaceIdsJson: String,
     nowMs: Long,
   ): Boolean
+  external fun nativeShellOpenUrl(handle: Long, url: String): Boolean
   external fun nativeShellFlushWorkspace(handle: Long): Long
   external fun nativeShellSetSystemDark(handle: Long, dark: Boolean): Boolean
   external fun nativeTakePendingOpenUrl(handle: Long): String?
@@ -3453,6 +3451,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     }
     startCloudRuntime()
     forwardAuthCallback(intent)
+    forwardShellLink(intent)
   }
 
   /**
@@ -3504,10 +3503,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     return handled
   }
 
+  /**
+   * Pass an `affine://workspace/`, `affine://share/`, or `affine://invite/` link to the shell.
+   * Rust reads only IDs from it and waits with a workspace link until the shell mounted its
+   * workspaces; the host never logs the URL.
+   */
+  private fun forwardShellLink(intent: Intent?): Boolean {
+    val data = intent?.dataString ?: return false
+    if (nativeHandle == 0L || !isShellLink(data)) return false
+    val opened = NativeBridge.nativeShellOpenUrl(nativeHandle, data)
+    if (opened) {
+      intent.data = null
+      requestFrameAndSchedule()
+    }
+    return opened
+  }
+
+  private fun isShellLink(url: String): Boolean = runCatching {
+    val uri = Uri.parse(url)
+    uri.scheme.equals("affine", ignoreCase = true) &&
+      (uri.host?.lowercase() in setOf("workspace", "share", "invite"))
+  }.getOrDefault(false)
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
     forwardAuthCallback(intent)
+    forwardShellLink(intent)
     bootstrap.onLifecycleEntry(
       retry = { retryBootstrapIfNeeded(manual = false) },
       drainShares = ::drainPendingShareIntentIfReady,
@@ -3659,19 +3681,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     requestFrameAndSchedule()
   }
 
-  /** Mounts the shell workspace of [outcome]; `null` when the outcome opened none. */
+  /**
+   * Lists the shell workspaces of [outcome] in the shell and mounts the one that it showed
+   * last, else the first; `null` when the outcome opened none.
+   */
   private fun mountShellWorkspace(outcome: BootstrapOutcome): Boolean? {
     if (nativeHandle == 0L) return null
-    val workspaceId = bootstrapCoordinator.shellWorkspaceId(outcome) ?: return null
-    return NativeBridge.nativeShellMountWorkspace(
+    val workspaceIds = bootstrapCoordinator.shellWorkspaceIds(outcome)
+    if (workspaceIds.isEmpty()) return null
+    val mounted = NativeBridge.nativeShellMountWorkspaces(
       nativeHandle,
       filesDir.absolutePath,
-      "workspace",
-      "local",
-      workspaceId,
-      workspaceId,
+      AndroidBootstrapCoordinator.toJsonStringArray(workspaceIds),
       System.currentTimeMillis(),
     )
+    if (mounted) forwardShellLink(intent)
+    return mounted
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

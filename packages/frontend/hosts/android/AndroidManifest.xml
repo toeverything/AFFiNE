@@ -22,6 +22,14 @@
         <category android:name="android.intent.category.BROWSABLE" />
         <data android:scheme="affine" android:host="authentication" />
       </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="affine" android:host="workspace" />
+        <data android:scheme="affine" android:host="share" />
+        <data android:scheme="affine" android:host="invite" />
+      </intent-filter>
     </activity>
     <activity
       android:name=".ShareReceiverActivity"

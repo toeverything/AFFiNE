@@ -1,7 +1,7 @@
-//! The cloud composition root of the iOS host.
+//! The cloud composition root of the Android host.
 //!
 //! `CloudRuntime` owns one worker thread. The thread holds the `AuthCoordinator`, the
-//! `IosCredentialVault`, one `CompatV027Adapter` (the session, catalog, and blob ports of the
+//! `AndroidCredentialVault`, one `CompatV027Adapter` (the session, catalog, and blob ports of the
 //! legacy server), the `SignInFlow` of the open sign-in sheet, and the document peers with
 //! their sockets. Commands run one at a time, so the coordinator and the vault never see two
 //! writes at once. Each command carries the host time; Rust reads no clock.
@@ -18,30 +18,34 @@ use std::{
 use affine_client::{
     auth::{
         AccountAccess, AuthCoordinator, AuthEffect, AuthError, ConnectionAuth, RefreshOutcome,
-        SignInFlow, SignInStep, SignOutChoice, SignOutGuard, SignOutProgress,
+        SignInFlow, SignOutChoice, SignOutGuard, SignOutProgress,
     },
     remote::{DocumentPeer, PeerInput, RemoteError, SessionGrant},
 };
 use affine_compat_v027::{
     CompatV027Adapter,
     http::{HttpClient, NativeClient, NativePlatform},
-    peer::LegacyDocumentPeer,
 };
-use affine_store::{AccountScope, CanonicalOrigin, IdConverter, PeerSyncEvent, SpaceKind};
+use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::{Value, json};
+
+mod peers;
+
+pub(crate) use peers::SharedPeer;
+pub use peers::shell_cloud_binder;
 
 use super::{
     callback::{AuthCallback, parse_auth_callback},
-    collab::IosCloudMobileHost,
+    collab::AndroidCloudMobileHost,
     collab_dispatch::{
-        CloudDispatch, WorkerMsg, access_name, register_active_cloud, runtime_public_doc_reader,
-        step_name,
+        CloudDispatch, WorkerMsg, access_name, current_dispatch, register_active_cloud,
+        runtime_public_doc_reader, step_name,
     },
     events,
     host_calls::{HostCallKind, HostCalls},
     legacy::{LegacyImport, import_legacy_sessions},
-    transport::{IosHttpTransport, PeerKey, WsBridge, WsFrame},
-    vault::IosCredentialVault,
+    transport::{AndroidHttpTransport, PeerKey, WsBridge, WsFrame},
+    vault::AndroidCredentialVault,
 };
 
 /// A sign-in sheet action.
@@ -69,11 +73,6 @@ pub enum CloudCommand {
     },
     /// An `affine://authentication` callback from a URL open or an authentication session.
     OpenUrl(String),
-    /// The authorization code of a native Sign in with Apple sheet.
-    AppleCredential {
-        code: String,
-        state: String,
-    },
     /// A request with the current credential answered `401`.
     Refresh(AccountScope),
     ConnectWorkspace {
@@ -106,6 +105,8 @@ pub enum CloudCommand {
 pub struct CloudConfig {
     pub installation_id: String,
     pub device_name: Option<String>,
+    /// `Context.filesDir`, the parent of `datastore/auth-sessions.preferences_pb`.
+    pub files_dir: std::path::PathBuf,
 }
 
 pub struct CloudRuntime {
@@ -149,7 +150,7 @@ impl CloudRuntime {
 
     /// Builds a [`affine_mobile::state::MobileCloudHost`] bound directly to this runtime.
     pub fn mobile_cloud_host(&self) -> Box<dyn affine_mobile::state::MobileCloudHost> {
-        Box::new(IosCloudMobileHost::bound(self.dispatch.clone()))
+        Box::new(AndroidCloudMobileHost::bound(self.dispatch.clone()))
     }
 
     /// Builds a strictly anonymous [`affine_client::remote::PublicDocReader`] over this runtime's
@@ -196,13 +197,13 @@ fn new_session_epoch() -> u64 {
 
 struct Worker {
     host: Arc<HostCalls>,
-    vault: IosCredentialVault,
-    adapter: CompatV027Adapter<IosHttpTransport>,
-    probe: IosHttpTransport,
+    vault: AndroidCredentialVault,
+    adapter: CompatV027Adapter<AndroidHttpTransport>,
+    probe: AndroidHttpTransport,
     auth: AuthCoordinator,
     flow: Option<SignInFlow>,
     sockets: WsBridge,
-    peers: BTreeMap<PeerKey, LegacyDocumentPeer>,
+    peers: BTreeMap<PeerKey, SharedPeer>,
     /// The account whose access token the adapter sends.
     bearer: Option<AccountScope>,
     now_ms: i64,
@@ -214,13 +215,13 @@ impl Worker {
     fn new(host: Arc<HostCalls>, config: CloudConfig) -> Self {
         let client = HttpClient::Native(NativeClient {
             installation_id: config.installation_id.to_ascii_lowercase(),
-            platform: NativePlatform::Ios,
+            platform: NativePlatform::Android,
             device_name: config.device_name,
         });
         Self {
-            vault: IosCredentialVault::new(host.clone()),
-            adapter: CompatV027Adapter::new(IosHttpTransport::new(host.clone()), client, 0),
-            probe: IosHttpTransport::new(host.clone()),
+            vault: AndroidCredentialVault::new(host.clone(), &config.files_dir),
+            adapter: CompatV027Adapter::new(AndroidHttpTransport::new(host.clone()), client, 0),
+            probe: AndroidHttpTransport::new(host.clone()),
             auth: AuthCoordinator::new(),
             flow: None,
             sockets: WsBridge::new(host.clone()),
@@ -263,6 +264,12 @@ impl Worker {
                 self.attempt = attempt;
                 futures::executor::block_on(self.run(command, now_ms));
             }
+            WorkerMsg::AttachPeer { key, slot } => {
+                let now_ms = self.now_ms;
+                self.attach_peer(key, slot, now_ms);
+            }
+            WorkerMsg::ReleasePeer { key, slot } => self.release_peer(&key, &slot),
+            WorkerMsg::PumpPeer(key) => self.pump_peer(&key),
             WorkerMsg::LookupToken { scope, reply } => {
                 let token = self.auth.access_token(&scope).map(|token| {
                     (
@@ -297,7 +304,6 @@ impl Worker {
             CloudCommand::StartOAuth { .. } => "startOAuth",
             CloudCommand::SignIn { .. } => "signIn",
             CloudCommand::OpenUrl(_) => "openUrl",
-            CloudCommand::AppleCredential { .. } => "appleCredential",
             CloudCommand::Refresh(_) => "refresh",
             CloudCommand::ConnectWorkspace { .. } => "connectWorkspace",
             CloudCommand::DisconnectWorkspace { .. } => "disconnectWorkspace",
@@ -313,9 +319,6 @@ impl Worker {
             }
             CloudCommand::SignIn { origin, action } => self.sign_in(origin, action, now_ms).await,
             CloudCommand::OpenUrl(url) => self.open_url(&url).await,
-            CloudCommand::AppleCredential { code, state } => {
-                self.complete_oauth(code, &state).await
-            }
             CloudCommand::Refresh(scope) => self.refresh(&scope).await,
             CloudCommand::ConnectWorkspace {
                 scope,
@@ -341,8 +344,12 @@ impl Worker {
             CloudCommand::Tick => {
                 let keys: Vec<PeerKey> = self.peers.keys().cloned().collect();
                 for key in keys {
-                    if let Some(peer) = self.peers.get_mut(&key) {
-                        let _ = self.sockets.tick(&key, peer, now_ms);
+                    if let Some(slot) = self.peers.get(&key).cloned() {
+                        let _ = self.sockets.tick(
+                            &key,
+                            peers::peer_of(&mut peers::lock(&slot)),
+                            now_ms,
+                        );
                         self.drain_peer(&key);
                     }
                 }
@@ -402,6 +409,10 @@ impl Worker {
             if self.auth.access(&scope) != AccountAccess::Active {
                 self.emit_account(&scope);
             }
+        }
+        // A damaged entry stays in place. The shell hears which account it is.
+        for scope in self.vault.unreadable_accounts().unwrap_or_default() {
+            self.emit_scoped("vaultEntryUnreadable", &scope);
         }
         imports.map(drop).map_err(AuthError::Vault)
     }
@@ -469,9 +480,11 @@ impl Worker {
                         self.adapter.bind_bearer(Some((scope.clone(), token)));
                         self.bearer = Some(scope.clone());
                     }
-                    for (key, peer) in &mut self.peers {
+                    for (key, slot) in &self.peers {
                         if key.scope == scope {
                             let auth = ConnectionAuth::Native(access_token.as_deref());
+                            let mut held = peers::lock(slot);
+                            let peer = peers::peer_of(&mut held);
                             let _ = peer.on_input(PeerInput::CredentialsChanged(auth), self.now_ms);
                             self.sockets.pump(key, peer);
                         }
@@ -552,15 +565,9 @@ impl Worker {
             return Ok(());
         }
         let url = started?;
-        let state = match flow.step() {
-            SignInStep::WaitingOAuth { state, .. } => state.clone(),
-            _ => String::new(),
-        };
-        let event = if provider.eq_ignore_ascii_case("apple") {
-            json!({ "type": "appleAuthorize", "state": state, "attempt": attempt })
-        } else {
-            json!({ "type": "authorize", "url": url, "callbackScheme": "affine", "attempt": attempt })
-        };
+        // Every provider, Apple included, signs in through a Custom Tab and returns through
+        // `affine://authentication`.
+        let event = json!({ "type": "authorize", "url": url, "callbackScheme": "affine", "attempt": attempt });
         self.host.post_auth(event.to_string(), attempt);
         self.emit_step();
         Ok(())
@@ -695,104 +702,11 @@ impl Worker {
         }]);
         Ok(access_token)
     }
-
-    fn connect_workspace(&mut self, scope: AccountScope, workspace_id: String, now_ms: i64) {
-        if self.auth.workspace_access(&scope, &workspace_id) == AccountAccess::Sealed {
-            self.apply(vec![AuthEffect::Seal {
-                scope,
-                workspace_id: Some(workspace_id),
-            }]);
-            return;
-        }
-        let mut peer = LegacyDocumentPeer::new(
-            scope.clone(),
-            SpaceKind::Workspace(workspace_id.clone()),
-            IdConverter::new(workspace_id.clone()),
-        );
-        let token = self.auth.access_token(&scope).map(str::to_owned);
-        let auth = ConnectionAuth::Native(token.as_deref());
-        let _ = peer.on_input(PeerInput::Connect(auth), now_ms);
-        let key = PeerKey {
-            scope,
-            workspace_id,
-        };
-        // A second connect of the same workspace of the same account replaces its socket.
-        self.sockets.close(&key);
-        self.sockets.pump(&key, &mut peer);
-        self.peers.insert(key, peer);
-        self.emit_peer_count();
-    }
-
-    /// Tell the host how many workspaces are connected, so it ticks only while one is.
-    fn emit_peer_count(&self) {
-        self.emit(json!({ "type": "syncPeers", "count": self.peers.len() }));
-    }
-
-    fn socket(&mut self, connection: u64, frame: &WsFrame, now_ms: i64) {
-        let Some(key) = self.sockets.owner(connection).cloned() else {
-            return;
-        };
-        let Some(peer) = self.peers.get_mut(&key) else {
-            return;
-        };
-        let _ = self.sockets.deliver(connection, frame, peer, now_ms);
-        let state = format!("{:?}", peer.state());
-        let pending = peer.pending_pushes();
-        self.emit(json!({
-            "type": "workspaceSync",
-            "origin": key.scope.origin.as_str(),
-            "userId": key.scope.user_id,
-            "workspaceId": key.workspace_id,
-            "connection": connection,
-            "state": state,
-            "pendingPushes": pending,
-        }));
-        self.drain_peer(&key);
-    }
-
-    /// Send the events of a peer to the shell.
-    fn drain_peer(&mut self, key: &PeerKey) {
-        let Some(peer) = self.peers.get_mut(key) else {
-            return;
-        };
-        for event in peer.drain_events() {
-            if !self.on_peer_event(key, &event) {
-                return;
-            }
-        }
-    }
-
-    /// Send one peer event to the shell, and return `false` when the event closed the peer.
-    ///
-    /// An expired session asks the account to sign in again. A revoked permission for one
-    /// document keeps the workspace connected. A revoked permission for the workspace seals it,
-    /// stops its sync, and closes its socket.
-    fn on_peer_event(&mut self, key: &PeerKey, event: &PeerSyncEvent) -> bool {
-        self.emit(events::peer_event(key, event));
-        match event {
-            PeerSyncEvent::AuthRequired { .. } => {
-                self.auth.on_session_expired(&key.scope);
-                self.emit_account(&key.scope);
-            }
-            PeerSyncEvent::PermissionRevoked { address: None } => {
-                let effects = self
-                    .auth
-                    .on_permission_revoked(&key.scope, Some(&key.workspace_id));
-                self.apply(effects);
-                if self.peers.remove(key).is_some() {
-                    self.sockets.close(key);
-                    self.emit_peer_count();
-                }
-                return false;
-            }
-            _ => {}
-        }
-        true
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use affine_store::PeerSyncEvent;
     use serde_json::Value;
 
     use super::*;
@@ -801,7 +715,7 @@ mod tests {
 
     use crate::cloud::{
         host_calls::HostReply,
-        vault::tests::{FakeKeychain, drive, record},
+        vault::tests::{FakeKeystore, drive, record, temp_files_dir},
     };
 
     const NOW: i64 = 1_700_000_000_000;
@@ -826,10 +740,10 @@ mod tests {
         })
     }
 
-    /// The scripted host: a Keychain double and a server that answers by path. It returns
+    /// The scripted host: a Keystore double and a server that answers by path. It returns
     /// the events and the HTTP requests in order, until `until` accepts an event.
     struct ScriptedHost {
-        keychain: FakeKeychain,
+        keystore: FakeKeystore,
         requests: Vec<(String, Vec<(String, String)>, Value)>,
         /// The socket calls in order.
         sockets: Vec<HostCallKind>,
@@ -891,7 +805,7 @@ mod tests {
                         self.sockets.push(kind);
                         continue;
                     }
-                    _ => match self.keychain.answer(&kind) {
+                    _ => match self.keystore.answer(&kind) {
                         Some(reply) => reply,
                         None => continue,
                     },
@@ -909,14 +823,16 @@ mod tests {
     #[test]
     fn oauth_callback_signs_in_and_rust_owns_the_refresh() {
         let _guard = crate::cloud::active_cloud_test_guard();
+        let files = temp_files_dir("runtime");
         let runtime = CloudRuntime::start(CloudConfig {
             installation_id: INSTALLATION.into(),
-            device_name: Some("Test iPhone".into()),
+            device_name: Some("Test Pixel".into()),
+            files_dir: files.clone(),
         })
         .expect("runtime");
         let host = runtime.host().clone();
         let mut server = ScriptedHost {
-            keychain: FakeKeychain::default(),
+            keystore: FakeKeystore::default(),
             requests: Vec::new(),
             sockets: Vec::new(),
             refresh_status: 200,
@@ -975,7 +891,7 @@ mod tests {
             exchange.2["installationId"],
             INSTALLATION.to_ascii_lowercase()
         );
-        assert_eq!(exchange.2["platform"], "ios");
+        assert_eq!(exchange.2["platform"], "android");
         for event in &events {
             let text = event.to_string();
             assert!(
@@ -1003,15 +919,15 @@ mod tests {
             &attempt
         ));
 
-        // A locked device keeps the account: the refresh reports the lock, never a sign-out.
-        server.keychain.locked = true;
+        // A key out of reach keeps the account: the refresh reports it, never a sign-out.
+        server.keystore.locked = true;
         runtime.send(CloudCommand::Refresh(scope.clone()), NOW + 2);
         let events = server.serve(&host, |e| kind(e) == "error");
         assert_eq!(
             events.last().map(|e| e["command"].clone()),
             Some(json!("refresh"))
         );
-        server.keychain.locked = false;
+        server.keystore.locked = false;
         runtime.send(CloudCommand::Restore, NOW + 3);
         let events = server.serve(&host, |e| kind(e) == "account");
         assert_eq!(
@@ -1032,12 +948,15 @@ mod tests {
             events.last().map(|e| e["command"].clone()),
             Some(json!("refresh"))
         );
+        let store = crate::datastore::PreferencesDataStore::load_from_file(
+            &crate::datastore::auth_datastore_path(&files),
+        )
+        .expect("datastore");
         assert!(
-            server
-                .keychain
-                .items
+            store
                 .keys()
-                .any(|(service, _)| service == crate::cloud::vault::VAULT_SERVICE)
+                .any(|key| key.starts_with(crate::cloud::vault::VAULT_KEY_PREFIX)),
+            "a rejected refresh keeps the record"
         );
 
         // A sign-out with unsynced changes asks first. Saving a local copy keeps the session
@@ -1075,14 +994,18 @@ mod tests {
                 .any(|(url, ..)| url.ends_with(&format!("/api/auth/sessions/{SESSION}"))),
             "the sign-out ends the server session"
         );
-        let vault_items: Vec<_> = server
-            .keychain
-            .items
-            .keys()
-            .filter(|(service, _)| service == crate::cloud::vault::VAULT_SERVICE)
-            .map(|(_, account)| account.clone())
-            .collect();
-        assert_eq!(vault_items, vec![format!("retired|{}|u1", origin.as_str())]);
+        let store = crate::datastore::PreferencesDataStore::load_from_file(
+            &crate::datastore::auth_datastore_path(&files),
+        )
+        .expect("datastore");
+        let entry = store
+            .get_string(&format!(
+                "{}{}|u1",
+                crate::cloud::vault::VAULT_KEY_PREFIX,
+                origin.as_str()
+            ))
+            .expect("tombstone");
+        assert!(entry.contains("\"sealed\":null"), "{entry}");
 
         // A new sign-in after the sign-out, then a sign-out without unsynced changes, which
         // ends at once.
@@ -1108,6 +1031,7 @@ mod tests {
 
         runtime.close();
         assert_eq!(host.next(), None);
+        let _ = std::fs::remove_dir_all(&files);
     }
 
     const SESSION_A: &str = "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6a";
@@ -1141,10 +1065,12 @@ mod tests {
     #[test]
     fn two_accounts_keep_their_sockets_peer_events_reconnects_and_sign_outs_apart() {
         let _guard = crate::cloud::active_cloud_test_guard();
-        let mut keychain = FakeKeychain::default();
+        let files = temp_files_dir("two-accounts");
+        let keystore = FakeKeystore::default();
         let runtime = CloudRuntime::start(CloudConfig {
             installation_id: INSTALLATION.into(),
             device_name: None,
+            files_dir: files.clone(),
         })
         .expect("runtime");
         let origin = CanonicalOrigin::parse("https://app.affine.pro").expect("origin");
@@ -1165,15 +1091,15 @@ mod tests {
             records.push(stored);
         }
         let seed = Arc::new(HostCalls::default());
-        let mut vault = IosCredentialVault::new(seed.clone());
+        let mut vault = AndroidCredentialVault::new(seed.clone(), &files);
         for stored in records {
             drive(&seed, vault.compare_and_swap(None, stored), |k| {
-                keychain.answer(k)
+                keystore.answer(k)
             })
             .expect("seed");
         }
         let mut server = ScriptedHost {
-            keychain,
+            keystore,
             requests: Vec::new(),
             sockets: Vec::new(),
             refresh_status: 200,
@@ -1367,12 +1293,14 @@ mod tests {
     #[test]
     fn revoked_workspace_reconnects_only_after_access_returns() {
         let host = Arc::new(HostCalls::default());
-        let mut keychain = FakeKeychain::default();
+        let keystore = FakeKeystore::default();
+        let files = temp_files_dir("revocations");
         let mut worker = Worker::new(
             host.clone(),
             CloudConfig {
                 installation_id: INSTALLATION.into(),
                 device_name: None,
+                files_dir: files.clone(),
             },
         );
         let scope = AccountScope {
@@ -1382,11 +1310,11 @@ mod tests {
         drive(
             &host,
             worker.vault.compare_and_swap(None, record(&scope, 1, 7)),
-            |call| keychain.answer(call),
+            |call| keystore.answer(call),
         )
         .expect("seed");
         drive(&host, worker.run(CloudCommand::Restore, NOW), |call| {
-            keychain.answer(call)
+            keystore.answer(call)
         });
         assert_eq!(worker.auth.access(&scope), AccountAccess::Active);
         worker.connect_workspace(scope.clone(), "ws".into(), NOW);
@@ -1456,7 +1384,6 @@ mod tests {
             worker.auth.workspace_access(&scope, "ws"),
             AccountAccess::Sealed
         );
-
         worker.connect_workspace(scope.clone(), key.workspace_id.clone(), NOW);
         let (events, calls) = posted(&host);
         assert!(worker.peers.is_empty());
@@ -1483,6 +1410,7 @@ mod tests {
         assert!(matches!(calls.as_slice(), [HostCallKind::WsOpen { .. }]));
         assert_eq!(worker.peers.len(), 2);
         assert!(worker.peers.contains_key(&key));
+        let _ = std::fs::remove_dir_all(&files);
     }
 
     /// Take the host calls up to the HTTP request to `path` and hold it without a reply. The
@@ -1562,7 +1490,7 @@ mod tests {
                 google.clone(),
                 vec![start("Apple")],
                 vec![(OAUTH, apple)],
-                vec!["apple:apple"],
+                vec![APPLE_URL],
                 "waiting_oauth",
             ),
             (
@@ -1600,14 +1528,16 @@ mod tests {
         ];
         let _guard = crate::cloud::active_cloud_test_guard();
         for (case, first, path, reply, replacements, later, expected, step) in cases {
+            let files = temp_files_dir(&format!("replaced-{}", case.replace(' ', "-")));
             let runtime = CloudRuntime::start(CloudConfig {
                 installation_id: INSTALLATION.into(),
                 device_name: None,
+                files_dir: files.clone(),
             })
             .expect("runtime");
             let host = runtime.host().clone();
             let mut server = ScriptedHost {
-                keychain: Default::default(),
+                keystore: Default::default(),
                 requests: Vec::new(),
                 sockets: Vec::new(),
                 refresh_status: 200,
@@ -1648,6 +1578,7 @@ mod tests {
                 Some(json!("waiting_oauth"))
             );
             runtime.close();
+            let _ = std::fs::remove_dir_all(&files);
         }
     }
 
@@ -1655,11 +1586,13 @@ mod tests {
     fn host_takes_no_authorize_queued_before_a_cancel_or_a_new_start() {
         let origin = CanonicalOrigin::parse("https://app.affine.pro").expect("origin");
         for replacement in ["cancel", "apple"] {
+            let files = temp_files_dir(&format!("queued-{replacement}"));
             let mut worker = Worker::new(
                 Arc::new(HostCalls::default()),
                 CloudConfig {
                     installation_id: INSTALLATION.into(),
                     device_name: None,
+                    files_dir: files.clone(),
                 },
             );
             let host = worker.host.clone();
@@ -1707,7 +1640,7 @@ mod tests {
             let expected: Vec<String> = if replacement == "cancel" {
                 vec![]
             } else {
-                vec!["apple:apple".to_owned()]
+                vec![APPLE_URL.to_owned()]
             };
             assert_eq!(pages(&events), expected, "{replacement}: {events:?}");
             let steps: Vec<_> = events
@@ -1725,6 +1658,7 @@ mod tests {
                 vec![json!("waiting_oauth"), json!(last)],
                 "{replacement}"
             );
+            let _ = std::fs::remove_dir_all(&files);
         }
     }
 
@@ -1765,11 +1699,13 @@ mod tests {
             ),
         ];
         for (case, commands, methods, expected, steps) in cases {
+            let files = temp_files_dir(&format!("restart-{}", case.replace(' ', "-")));
             let mut worker = Worker::new(
                 Arc::new(HostCalls::default()),
                 CloudConfig {
                     installation_id: INSTALLATION.into(),
                     device_name: None,
+                    files_dir: files.clone(),
                 },
             );
             let host = worker.host.clone();
@@ -1811,28 +1747,30 @@ mod tests {
                 1,
                 "{case}: {requests:?}"
             );
+            let _ = std::fs::remove_dir_all(&files);
         }
     }
 
-    const LEGACY_SESSION: &str = r#"{"version":1,"tokenType":"Bearer","accessToken":"live","accessExpiresAt":817293600.0,"refreshToken":"refresh-live","refreshExpiresAt":"2027-01-01T00:00:00.000Z","session":{"id":"sess","absoluteExpiresAt":"2027-05-01T00:00:00.000Z"}}"#;
+    const LEGACY_SESSION: &str = r#"{"version":1,"tokenType":"Bearer","accessToken":"live","accessExpiresAt":1700000300000,"refreshToken":"refresh-live","refreshExpiresAt":"2027-01-01T00:00:00.000Z","session":{"id":"sess","absoluteExpiresAt":"2027-05-01T00:00:00.000Z"}}"#;
 
     #[test]
-    fn locked_legacy_item_keeps_vault_accounts_and_imports_once_after_unlock() {
-        use crate::auth::KEYCHAIN_TOKEN_SERVICE;
+    fn locked_legacy_entry_keeps_vault_accounts_and_imports_once_after_unlock() {
+        use crate::datastore::{AUTH_TOKEN_KEY_PREFIX, auth_datastore_path, update_file_string};
         let cloud = "https://app.affine.pro";
         let self_hosted = AccountScope {
             origin: CanonicalOrigin::parse("https://self.example.com").expect("origin"),
             user_id: "a".into(),
         };
-        let legacy = (KEYCHAIN_TOKEN_SERVICE.to_owned(), cloud.to_owned());
         for with_vault_account in [true, false] {
+            let files = temp_files_dir(&format!("locked-restore-{with_vault_account}"));
             let host = Arc::new(HostCalls::default());
-            let mut keychain = FakeKeychain::default();
+            let mut keystore = FakeKeystore::default();
             let mut worker = Worker::new(
                 host.clone(),
                 CloudConfig {
                     installation_id: INSTALLATION.into(),
                     device_name: None,
+                    files_dir: files.clone(),
                 },
             );
             if with_vault_account {
@@ -1841,15 +1779,20 @@ mod tests {
                     worker
                         .vault
                         .compare_and_swap(None, record(&self_hosted, 1, 7)),
-                    |call| keychain.answer(call),
+                    |call| keystore.answer(call),
                 )
                 .expect("seed");
             }
-            keychain
-                .items
-                .insert(legacy.clone(), LEGACY_SESSION.as_bytes().to_vec());
+            let path = auth_datastore_path(&files);
+            let key = format!(
+                "{AUTH_TOKEN_KEY_PREFIX}{}",
+                affine_compat_v027::auth::legacy_storage_endpoint_key(cloud)
+            );
+            let envelope = FakeKeystore::seal(cloud, LEGACY_SESSION.as_bytes());
+            update_file_string(&path, &key, &envelope).expect("seed legacy");
+            let before = std::fs::read(&path).expect("datastore");
             let probes = std::cell::Cell::new(0);
-            let restore = |worker: &mut Worker, keychain: &mut FakeKeychain| {
+            let restore = |worker: &mut Worker, keystore: &FakeKeystore| {
                 let mut events = Vec::new();
                 drive(
                     &host,
@@ -1863,7 +1806,7 @@ mod tests {
                             probes.set(probes.get() + 1);
                             Some(json_reply(json!({"user": {"id": "u1"}})))
                         }
-                        call => keychain.answer(call),
+                        call => keystore.answer(call),
                     },
                 );
                 // `drive` takes only the events posted before its last host call.
@@ -1897,9 +1840,8 @@ mod tests {
             let u1 = (format!("{cloud}|u1"), "active".to_owned());
 
             // Locked: the vault account still reports its state, and the error reaches the host.
-            keychain.locked = true;
-            let before = keychain.items.clone();
-            let events = restore(&mut worker, &mut keychain);
+            keystore.locked = true;
+            let events = restore(&mut worker, &keystore);
             let expected = if with_vault_account {
                 vec![a("vault_locked")]
             } else {
@@ -1913,11 +1855,11 @@ mod tests {
                 "{events:?}"
             );
             assert_eq!(probes.get(), 0);
-            assert_eq!(keychain.items, before);
+            assert_eq!(std::fs::read(&path).expect("datastore"), before);
 
             // Without the lock: one import, and each account resumes once.
-            keychain.locked = false;
-            let events = restore(&mut worker, &mut keychain);
+            keystore.locked = false;
+            let events = restore(&mut worker, &keystore);
             let mut expected = vec![u1.clone()];
             if with_vault_account {
                 expected.push(a("active"));
@@ -1927,13 +1869,213 @@ mod tests {
             assert!(events.iter().all(|e| kind(e) != "error"), "{events:?}");
             assert_eq!(probes.get(), 1);
 
-            // A later launch imports nothing again and keeps the legacy item.
-            restore(&mut worker, &mut keychain);
+            // A later launch imports nothing again and keeps the legacy entry.
+            restore(&mut worker, &keystore);
             assert_eq!(probes.get(), 1);
-            assert_eq!(
-                keychain.items.get(&legacy).map(Vec::as_slice),
-                Some(LEGACY_SESSION.as_bytes())
+            let store = worker.vault.datastore().expect("datastore");
+            assert_eq!(store.get_string(&key), Some(envelope.as_str()));
+            let _ = std::fs::remove_dir_all(&files);
+        }
+    }
+
+    #[test]
+    fn restore_reports_a_damaged_vault_entry_and_loads_the_other_accounts() {
+        let files = temp_files_dir("damaged-restore");
+        let host = Arc::new(HostCalls::default());
+        let keystore = FakeKeystore::default();
+        let mut worker = Worker::new(
+            host.clone(),
+            CloudConfig {
+                installation_id: INSTALLATION.into(),
+                device_name: None,
+                files_dir: files.clone(),
+            },
+        );
+        let healthy = AccountScope {
+            origin: CanonicalOrigin::parse("https://app.affine.pro").expect("origin"),
+            user_id: "healthy".into(),
+        };
+        drive(
+            &host,
+            worker.vault.compare_and_swap(None, record(&healthy, 1, 7)),
+            |call| keystore.answer(call),
+        )
+        .expect("seed");
+        let damaged = format!(
+            "{}https://app.affine.pro|damaged",
+            crate::cloud::vault::VAULT_KEY_PREFIX
+        );
+        crate::datastore::update_file_string(
+            &crate::datastore::auth_datastore_path(&files),
+            &damaged,
+            "{not json",
+        )
+        .expect("seed damaged");
+        let mut events = Vec::new();
+        drive(
+            &host,
+            worker.run(CloudCommand::Restore, NOW),
+            |call| match call {
+                HostCallKind::Event(text) => {
+                    events.push(serde_json::from_str::<Value>(text).expect("event JSON"));
+                    None
+                }
+                call => keystore.answer(call),
+            },
+        );
+        events.extend(posted(&host).0);
+        assert_eq!(worker.auth.access(&healthy), AccountAccess::Active);
+        let reported: Vec<_> = events
+            .iter()
+            .filter(|e| kind(e) != "account")
+            .map(|e| (e["type"].clone(), e["userId"].clone()))
+            .collect();
+        assert_eq!(
+            reported,
+            vec![(json!("vaultEntryUnreadable"), json!("damaged"))]
+        );
+        let store = worker.vault.datastore().expect("datastore");
+        assert_eq!(store.get_string(&damaged), Some("{not json"));
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
+    #[test]
+    fn shell_binder_shares_the_runtime_peer_with_the_workspace_session() {
+        use affine_client::remote::PushUpdate;
+        use affine_mobile::host_sync_bridge::CloudTarget;
+        use affine_store::{LocalSeq, PushIntent};
+
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let files = temp_files_dir("shell-binder");
+        let keystore = FakeKeystore::default();
+        let runtime = CloudRuntime::start(CloudConfig {
+            installation_id: INSTALLATION.into(),
+            device_name: None,
+            files_dir: files.clone(),
+        })
+        .expect("runtime");
+        let origin = CanonicalOrigin::parse("https://app.affine.pro").expect("origin");
+        let a = AccountScope {
+            origin: origin.clone(),
+            user_id: "a".into(),
+        };
+        let mut stored = record(&a, 1, 31);
+        stored.session.id = SESSION_A.into();
+        stored.credential = StoredCredential::Tokens {
+            access_token: "token-a".into(),
+            refresh_token: "refresh-a".into(),
+            access_expires_at_ms: None,
+        };
+        let seed = Arc::new(HostCalls::default());
+        let mut vault = AndroidCredentialVault::new(seed.clone(), &files);
+        drive(&seed, vault.compare_and_swap(None, stored), |k| {
+            keystore.answer(k)
+        })
+        .expect("seed");
+        let mut server = ScriptedHost {
+            keystore,
+            requests: Vec::new(),
+            sockets: Vec::new(),
+            refresh_status: 200,
+        };
+        let host = runtime.host().clone();
+        runtime.send(CloudCommand::Restore, NOW);
+        server.serve(&host, |e| kind(e) == "account");
+
+        // The binder attaches the peer of the workspace session to the worker, which opens its
+        // socket with the token of the account.
+        let mut binder = shell_cloud_binder();
+        let mut binding = binder(&CloudTarget {
+            scope: &a,
+            space_id: "shared",
+            server_id: "affine-cloud",
+        })
+        .expect("binding");
+        server.serve(&host, |e| kind(e) == "syncPeers" && e["count"] == 1);
+        let opens = ws_opens(&server);
+        let [(socket, ref bearer)] = opens[..] else {
+            panic!("one socket: {opens:?}");
+        };
+        assert_eq!(bearer, "Bearer token-a");
+        for frame in [
+            WsFrame::Opened,
+            WsFrame::Text(HANDSHAKE.into()),
+            WsFrame::Text(r#"40{"sid":"sio-a"}"#.into()),
+        ] {
+            runtime.send(
+                CloudCommand::Socket {
+                    connection: socket,
+                    frame,
+                },
+                NOW + 1,
             );
         }
+        barrier(&runtime, &mut server, &host, NOW + 1);
+
+        // A remote invalidation reaches the shell event and the session's peer alike.
+        runtime.send(
+            CloudCommand::Socket {
+                connection: socket,
+                frame: WsFrame::Text(
+                    r#"42["space:broadcast-doc-invalidation",{"spaceType":"workspace","spaceId":"shared","inventoryChanged":true}]"#.into(),
+                ),
+            },
+            NOW + 2,
+        );
+        server.serve(&host, |e| {
+            kind(e) == "peerEvent" && e["event"] == "invalidated"
+        });
+        let events = binding.peer.drain_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PeerSyncEvent::Invalidated { .. })),
+            "{events:?}"
+        );
+
+        // A push of the session lands in the peer that the worker drives.
+        binding
+            .peer
+            .push(
+                PushUpdate {
+                    address: DocAddress {
+                        scope: a.clone(),
+                        route: DocRoute::Workspace {
+                            id: "shared".into(),
+                            resource: WorkspaceResource::Page("doc-1".into()),
+                        },
+                    },
+                    seq: LocalSeq(1),
+                    update_v1: vec![1, 0],
+                    intent: PushIntent::Update,
+                },
+                NOW + 3,
+            )
+            .expect("push");
+        runtime.send(
+            CloudCommand::Socket {
+                connection: socket,
+                frame: WsFrame::Text("2".into()),
+            },
+            NOW + 4,
+        );
+        let events = server.serve(&host, |e| kind(e) == "workspaceSync");
+        let synced = events.last().expect("workspaceSync");
+        assert_eq!(
+            synced["pendingPushes"],
+            json!(binding.peer.pending_pushes())
+        );
+        assert!(binding.peer.pending_pushes() > 0, "{synced}");
+
+        // Leaving the workspace releases the peer and closes its socket.
+        server.sockets.clear();
+        let release = binding.release.take().expect("release");
+        release();
+        server.serve(&host, |e| kind(e) == "syncPeers" && e["count"] == 0);
+        assert_eq!(
+            server.sockets,
+            vec![HostCallKind::WsClose { connection: socket }]
+        );
+        runtime.close();
     }
 }

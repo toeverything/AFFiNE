@@ -2,31 +2,30 @@
 //!
 //! The shell owns routes, sheets, Search input, and the embedded page editor. The runtime
 //! routes text input to whichever of them has focus, runs the platform back action through
-//! `MobileBackCoordinator`, and keeps one local SQLite workspace in step with the shell: it
-//! loads each page when the shell opens it and commits edits every second.
+//! `MobileBackCoordinator`, and hands the shell's workspaces to one [`HostSyncBridge`]: it
+//! mounts the workspace that the shell selects, loads each page when the shell opens it, and
+//! syncs edits through the shell's connected workspace.
 
 use std::{
     path::Path,
-    rc::Rc,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use affine_mobile::{
     BackOutcome, MobileBackCoordinator, MobileRoute, MobileSheet, MobileShellView, MobileTab,
     NativeSelectionUi, ThemePreference,
+    host_sync_bridge::{
+        DeepLink, HostSyncBridge, LocalWorkspace, open_reader_link, parse_deep_link,
+    },
 };
 use playground::{FormFactor, PlaygroundTheme};
-use ui::AppContext;
+use ui::{AppContext, Context};
 
 use super::{
     editor_runtime::AndroidEditorRuntime,
-    runtime_root::{MountedWorkspace, RuntimeRoot, ShellHost},
-    shell_workspace::{ShellLaunch, ShellWorkspace},
+    runtime_root::{RuntimeRoot, ShellHost},
+    shell_workspace::{ShellLaunch, TokioStoreRuntime},
 };
-
-/// Interval between commits of the shell's edits to its SQLite workspace.
-const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Route of the shell as a C-ABI code.
 pub(crate) fn route_code(route: &MobileRoute) -> u8 {
@@ -52,7 +51,10 @@ impl AndroidEditorRuntime {
         let state = launch.showcase_state();
         let host = ShellHost {
             a11y: affine_mobile::InMemoryPlatformAccessibility::new(),
-            workspace: None,
+            sync: None,
+            runtime: None,
+            epoch: None,
+            pending_links: Vec::new(),
         };
         let sink = host.a11y.clone();
         Self::open(
@@ -173,7 +175,9 @@ impl AndroidEditorRuntime {
     }
 
     /// `Some(true)` when a shell text field has focus, `Some(false)` when a sheet covers the
-    /// shell without one, and `None` when the shell takes no part in text input.
+    /// shell without one, and `None` when the shell takes no part in text input. A sheet with a
+    /// field (the drawer filter, sign-in, server, and `Members` fields) takes text once its field
+    /// holds the focus.
     fn shell_text_focus(&self) -> Option<bool> {
         let shell = self.root.shell()?;
         self.app
@@ -184,8 +188,7 @@ impl AndroidEditorRuntime {
                         MobileSheet::None => {
                             (s.state.route == MobileRoute::Search && focused).then_some(true)
                         }
-                        MobileSheet::WorkspaceDrawer => Some(focused),
-                        _ => Some(false),
+                        _ => Some(focused && s.has_text_field()),
                     }
                 })
             })
@@ -206,129 +209,180 @@ impl AndroidEditorRuntime {
         serde_json::to_string(&tree).ok()
     }
 
-    fn mounted_workspace(&self) -> Option<Rc<ShellWorkspace>> {
-        let mounted = self.shell.as_ref()?.workspace.as_ref()?;
-        Some(Rc::clone(&mounted.store))
+    /// Run `f` with the shell's workspace bridge, the shell, and the host time in Unix epoch
+    /// milliseconds. `None` before the host mounted its workspaces.
+    fn with_shell_sync<R>(
+        &mut self,
+        f: impl FnOnce(
+            &mut HostSyncBridge,
+            &mut MobileShellView,
+            i64,
+            &mut Context<MobileShellView>,
+        ) -> R,
+    ) -> Option<R> {
+        let shell = self.root.shell()?;
+        let host = self.shell.as_mut()?;
+        let (epoch_ms, epoch) = host.epoch?;
+        let mut sync = host.sync.take()?;
+        let out = self.app.update(|cx| {
+            let elapsed = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(epoch);
+            let now_ms = epoch_ms.saturating_add(elapsed.as_millis().min(i64::MAX as u128) as i64);
+            shell.update(cx, |s, _, cx| f(&mut sync, s, now_ms, cx))
+        });
+        if let Some(host) = self.shell.as_mut() {
+            host.sync = Some(sync);
+        }
+        out.ok()
     }
 
-    /// Replace the showcase with the local workspace
-    /// `<base_dir>/workspaces/<space_type>/<peer>/<space_id>.db`. Only the root document and
-    /// `db$*` tables load now; pages load when the shell opens them.
-    pub(crate) fn mount_shell_workspace(
+    /// Replace the showcase with the allowlisted local workspaces `space_ids` of
+    /// `<base_dir>/workspaces/workspace/local/` and mount the one that the shell showed last,
+    /// else the first. Only its root document and `db$*` tables load now; pages load when the
+    /// shell opens them.
+    pub(crate) fn mount_shell_workspaces(
         &mut self,
         base_dir: &Path,
-        space_type: &str,
-        peer: &str,
-        space_id: &str,
-        name: &str,
+        space_ids: &[String],
         now_ms: i64,
     ) -> bool {
         let Some(shell) = self.root.shell() else {
             return false;
         };
-        if self.shell.as_ref().is_none_or(|h| h.workspace.is_some()) {
+        if self.shell.as_ref().is_none_or(|h| h.sync.is_some()) {
             return false;
         }
-        let now = self.app.update(|cx| cx.background_executor().now());
-        let Ok((workspace, bridge)) =
-            ShellWorkspace::open(base_dir, space_type, peer, space_id, now_ms, now)
-        else {
+        let Ok(runtime) = TokioStoreRuntime::new() else {
             return false;
         };
-        let store = Rc::new(workspace);
-        let autosave_store = Rc::clone(&store);
+        let entries: Vec<LocalWorkspace> = space_ids
+            .iter()
+            .map(|id| LocalWorkspace {
+                space_id: id.clone(),
+                name: id.clone(),
+            })
+            .collect();
+        let mut sync = HostSyncBridge::new(Box::new(runtime.clone()), base_dir);
+        // Cloud workspaces sync through the peers of the cloud runtime.
+        sync.set_cloud_binder(super::cloud::shell_cloud_binder());
         let mounted = self.app.update(|cx| {
-            let attached = shell.update(cx, |s, _, cx| {
-                let launch = ShellLaunch {
-                    locale: s.state.locale(),
-                    today: s.state.today_date.clone(),
-                    dark: s.state.system_dark,
-                };
-                *s.state_mut() = launch.local_workspace_state(space_id, name);
-                let attached = s.attach_workspace_bridge(bridge, now_ms).is_ok();
-                cx.notify();
-                attached
-            });
-            // The task awaits the scheduler timer directly, so the drain that fires the timer
-            // also runs the commit on the main thread. No background task sits in between.
-            let clock = cx.background_executor().scheduler_executor();
-            let autosave = cx.spawn(async move |cx| {
-                loop {
-                    clock.timer(AUTOSAVE_INTERVAL).await;
-                    let now_ms = autosave_store.now_ms(clock.now());
-                    let committed = shell.update(cx, |s, _, _| {
-                        // A failed commit keeps the changes pending for the next tick.
-                        let _ = autosave_store.commit(s, now_ms);
-                    });
-                    if committed.is_err() {
-                        break;
-                    }
-                }
-            });
-            (matches!(attached, Ok(true)), autosave)
+            let now = cx.background_executor().now();
+            shell
+                .update(cx, |s, _, cx| {
+                    let mounted = sync.mount(s, &entries, now_ms, cx).is_ok();
+                    cx.notify();
+                    mounted
+                })
+                .map(|mounted| mounted.then_some(now))
         });
-        let (true, autosave) = mounted else {
+        let Ok(Some(now)) = mounted else {
             return false;
         };
-        if let Some(host) = self.shell.as_mut() {
-            host.workspace = Some(MountedWorkspace {
-                store,
-                _autosave: autosave,
-            });
+        let Some(host) = self.shell.as_mut() else {
+            return false;
+        };
+        host.sync = Some(sync);
+        host.runtime = Some(runtime);
+        host.epoch = Some((now_ms, now));
+        let links = std::mem::take(&mut host.pending_links);
+        for link in links {
+            let _ = self
+                .with_shell_sync(|sync, s, now_ms, cx| sync.open_deep_link(s, link, now_ms, cx));
         }
+        // A page that a link opened loads before the first frame shows it.
+        self.sync_shell_workspace();
         self.window.request_frame_now();
         true
     }
 
-    /// Load the page that the shell shows from SQLite before it renders. A page loads once; a
-    /// page whose load failed loads again when the shell shows it the next time.
-    pub(crate) fn hydrate_shown_page(&mut self) {
-        let (Some(shell), Some(store)) = (self.root.shell(), self.mounted_workspace()) else {
-            return;
-        };
-        let _ = self.app.update(|cx| {
-            let now_ms = store.now_ms(cx.background_executor().now());
-            shell.update(cx, |s, _, cx| {
-                let shown = match &s.state.route {
-                    MobileRoute::Page(doc_id) => Some(doc_id.clone()),
-                    _ => None,
-                };
-                if !store.needs_load(shown.as_deref()) {
-                    return;
-                }
-                let Some(doc_id) = shown else {
-                    return;
-                };
-                let Some(Ok(mut bridge)) = s.take_workspace_bridge(now_ms) else {
-                    return;
-                };
-                let loaded = store.hydrate(&mut bridge, &doc_id, now_ms);
-                if s.attach_workspace_bridge(bridge, now_ms).is_ok() && loaded {
-                    cx.notify();
-                }
-            })
+    /// Mount the workspace that the shell selected, then load the page that it shows from
+    /// SQLite before it renders.
+    pub(crate) fn sync_shell_workspace(&mut self) {
+        let _ = self.with_shell_sync(|sync, s, now_ms, cx| {
+            let switched = sync.reconcile(s, now_ms, cx);
+            if sync.hydrate_shown_page(s, now_ms) || switched {
+                cx.notify();
+            }
         });
     }
 
-    /// Commit the shell's local changes to the mounted SQLite workspace now.
+    /// Commit the shell's changes to the mounted SQLite workspace now.
     /// Returns the number of written rows, or `-1` when nothing is mounted or the commit fails.
     pub(crate) fn flush_shell_workspace(&mut self) -> i64 {
-        let (Some(shell), Some(store)) = (self.root.shell(), self.mounted_workspace()) else {
-            return -1;
-        };
-        self.app
-            .update(|cx| {
-                let now_ms = store.now_ms(cx.background_executor().now());
-                shell.read_with(cx, |s, _| store.commit(s, now_ms))
-            })
-            .ok()
+        // A frame moves the page editor's last edits into the shell first.
+        self.window.request_frame_now();
+        self.with_shell_sync(|sync, s, now_ms, _| sync.flush(s, now_ms))
             .and_then(Result::ok)
             .map_or(-1, |n| n.min(i64::MAX as usize) as i64)
+    }
+
+    /// ID of the mounted local workspace.
+    pub(crate) fn shell_local_workspace_id(&self) -> Option<String> {
+        let key = self.shell.as_ref()?.sync.as_ref()?.mounted()?;
+        key.account.is_none().then(|| key.space_id.clone())
+    }
+
+    /// Commit the shell's edits, run `write` on the closed database of the shown local
+    /// workspace `space_id` with the store runtime, and mount the workspace again, so the shell
+    /// shows what `write` added. `None` when `space_id` is not the shown local workspace.
+    pub(crate) fn write_shell_workspace<R>(
+        &mut self,
+        space_id: &str,
+        write: impl FnOnce(&Path, &TokioStoreRuntime) -> R,
+    ) -> Option<R> {
+        let runtime = self.shell.as_ref()?.runtime.clone()?;
+        self.window.request_frame_now();
+        let written = self
+            .with_shell_sync(|sync, s, now_ms, cx| {
+                let written =
+                    sync.write_detached(s, space_id, now_ms, cx, |path| write(path, &runtime));
+                cx.notify();
+                written.ok()
+            })
+            .flatten();
+        self.window.request_frame_now();
+        written
+    }
+
+    /// Open an `affine://` or server link in the shell. A workspace link waits for the mount.
+    /// Returns `false` for a URL that is not a shell link.
+    pub(crate) fn open_shell_url(&mut self, url: &str) -> bool {
+        let (Some(link), Some(shell)) = (parse_deep_link(url), self.root.shell()) else {
+            return false;
+        };
+        let opened = match link {
+            DeepLink::Workspace { .. } if self.shell.as_ref().is_some_and(|h| h.sync.is_none()) => {
+                if let Some(host) = self.shell.as_mut() {
+                    host.pending_links.push(link);
+                }
+                true
+            }
+            DeepLink::Workspace { .. } => self
+                .with_shell_sync(|sync, s, now_ms, cx| sync.open_deep_link(s, link, now_ms, cx))
+                .unwrap_or(false),
+            link => self
+                .app
+                .update(|cx| {
+                    shell.update(cx, |s, _, cx| {
+                        let opened = open_reader_link(s, link, cx);
+                        cx.notify();
+                        opened
+                    })
+                })
+                .unwrap_or(false),
+        };
+        self.sync_shell_workspace();
+        self.window.request_frame_now();
+        opened
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn node_center(rt: &AndroidEditorRuntime, prefix: &str) -> Option<(f32, f32)> {
@@ -337,7 +391,12 @@ mod tests {
         tree.nodes
             .values()
             .filter(|n| n.id.starts_with(prefix) && n.bounds.width > 0.0 && n.bounds.height > 0.0)
-            .min_by(|a, b| a.bounds.y.total_cmp(&b.bounds.y))
+            .min_by(|a, b| {
+                a.bounds
+                    .y
+                    .total_cmp(&b.bounds.y)
+                    .then(a.bounds.x.total_cmp(&b.bounds.x))
+            })
             .map(|n| {
                 (
                     n.bounds.x + n.bounds.width * 0.5,
@@ -388,22 +447,64 @@ mod tests {
             .ok()
     }
 
-    /// Load page `doc_id` the way `hydrate_shown_page` does, without showing it.
-    fn load_page(rt: &mut AndroidEditorRuntime, doc_id: &str) -> bool {
-        let (Some(shell), Some(store)) = (rt.root.shell(), rt.mounted_workspace()) else {
-            return false;
-        };
-        rt.app
+    fn mount(
+        rt: &mut AndroidEditorRuntime,
+        base: &std::path::Path,
+        ids: &[&str],
+        now_ms: i64,
+    ) -> bool {
+        let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        rt.mount_shell_workspaces(base, &ids, now_ms)
+    }
+
+    fn mounted_id(rt: &AndroidEditorRuntime) -> Option<String> {
+        let key = rt.shell.as_ref()?.sync.as_ref()?.mounted()?;
+        Some(key.space_id.clone())
+    }
+
+    fn completed_ticks(rt: &AndroidEditorRuntime) -> u64 {
+        rt.shell
+            .as_ref()
+            .and_then(|h| h.sync.as_ref())
+            .map_or(0, HostSyncBridge::completed_ticks)
+    }
+
+    fn with_shell<R>(
+        rt: &mut AndroidEditorRuntime,
+        f: impl FnOnce(&mut MobileShellView) -> R,
+    ) -> R {
+        let shell = rt.root.shell().expect("shell");
+        let out = rt
+            .app
             .update(|cx| {
-                shell.update(cx, |s, _, _| {
-                    let Some(Ok(mut bridge)) = s.take_workspace_bridge(10) else {
-                        return false;
-                    };
-                    let loaded = store.hydrate(&mut bridge, doc_id, 10);
-                    s.attach_workspace_bridge(bridge, 10).is_ok() && loaded
+                shell.update(cx, |s, _, cx| {
+                    let out = f(s);
+                    cx.notify();
+                    out
                 })
             })
-            .unwrap_or(false)
+            .expect("shell update");
+        let _ = rt.render_frame();
+        out
+    }
+
+    /// Type `text` into a new page of the shown workspace and return to Home.
+    fn write_page(rt: &mut AndroidEditorRuntime, id: u64, text: &str) {
+        tap(rt, id, "mobile.tab.new_page");
+        assert_eq!(rt.shell_route(), 5);
+        focus_page_text(rt);
+        rt.commit_text_utf16(&units(text), 1);
+        back_to_home(rt);
+    }
+
+    /// Open the first page of Home and return its text.
+    fn read_first_page(rt: &mut AndroidEditorRuntime, id: u64) -> String {
+        tap(rt, id, "mobile.home.doc.");
+        assert_eq!(rt.shell_route(), 5);
+        focus_page_text(rt);
+        let text = String::from_utf16_lossy(&rt.utf16_text());
+        back_to_home(rt);
+        text
     }
 
     /// Pages that the bridge's session holds in memory.
@@ -539,97 +640,366 @@ mod tests {
         let _ = rt.render_frame();
         assert!(!rt.shell_search_focused() && !rt.shell_blocks_text_input());
         assert_eq!(rt.shell_route(), 1);
+
+        // The sign-in sheet focuses its field, so the keyboard text reaches the email field.
+        open_sheet(&mut rt, MobileSheet::SignIn);
+        assert!(rt.shell_search_focused() && !rt.shell_blocks_text_input());
+        rt.commit_text_utf16(&units("lin@example.com"), 1);
+        let email = rt
+            .root
+            .shell()
+            .and_then(|shell| {
+                rt.app
+                    .update(|cx| shell.read_with(cx, |s, _| s.state.cloud.email_field.text.clone()))
+                    .ok()
+            })
+            .unwrap_or_default();
+        assert_eq!(email, "lin@example.com");
     }
 
     #[test]
-    fn shell_local_workspace_loads_pages_on_open_and_autosaves_every_second() {
-        let base = std::env::temp_dir().join(format!(
-            "affine-android-shell-workspace-{}",
-            std::process::id()
-        ));
+    fn shell_workspaces_switch_tick_and_restore_through_one_store_owner() {
+        let base =
+            std::env::temp_dir().join(format!("affine-android-shell-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let texts = ["Durable 本地", "Second page"];
         let mut writer =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("shell runtime");
-        assert!(writer.mount_shell_workspace(&base, "workspace", "local", "ws-local", "本地", 10));
+        assert!(mount(&mut writer, &base, &["ws-a", "ws-b"], 10));
+        assert!(
+            !mount(&mut writer, &base, &["ws-a", "ws-b"], 11),
+            "one mount per shell"
+        );
         let _ = writer.render_frame();
+        assert_eq!(mounted_id(&writer).as_deref(), Some("ws-a"));
         assert!(
             node_center(&writer, "mobile.home.doc.").is_none(),
             "no showcase rows"
         );
-        for (id, text) in (1..).zip(texts) {
-            tap(&mut writer, id, "mobile.tab.new_page");
-            assert_eq!(writer.shell_route(), 5);
-            focus_page_text(&mut writer);
-            writer.commit_text_utf16(&units(text), 1);
-            // A commit while a sheet covers the page never reaches the stored page.
-            open_sheet(&mut writer, MobileSheet::DocActions);
-            writer.commit_text_utf16(&units("LEAK"), 1);
-            assert!(writer.handle_back(), "back closes the sheet");
-            let _ = writer.render_frame();
-            back_to_home(&mut writer);
-        }
+        let listed = with_shell(&mut writer, |s| s.state.workspace_store.len());
+        assert_eq!(listed, 2, "every allowlisted workspace is listed");
 
-        // A page whose load fails is not retried while it stays shown, and is tried again once
-        // the shell shows it again.
-        let mut early =
-            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
-                .expect("early shell");
-        assert!(early.mount_shell_workspace(&base, "workspace", "local", "ws-local", "Local", 15));
-        let early_store = early.mounted_workspace().expect("early workspace");
-        for attempt in 0..2 {
-            assert!(
-                early_store.needs_load(Some("missing-page")),
-                "attempt {attempt}"
-            );
-            assert!(
-                !load_page(&mut early, "missing-page"),
-                "a missing page fails to load"
-            );
-            assert!(
-                !early_store.needs_load(Some("missing-page")),
-                "no retry while shown"
-            );
-            assert!(!early_store.needs_load(None), "no page shows");
-        }
-        drop(early);
-
-        // One second of scheduler time commits both pages without an explicit flush. The drain
-        // fires the due timer and runs the autosave task in the same call; the task then arms
-        // the next tick, so the drain reports a pending timer.
+        write_page(&mut writer, 1, "Durable A");
+        // One second of scheduler time runs the shell's sync tick, which commits page A.
         writer
             .dispatcher
             .advance_test_clock(std::time::Duration::from_millis(1_100));
-        assert!(
-            writer.drain_tasks().is_some(),
-            "one drain commits and arms the next tick"
-        );
+        while completed_ticks(&writer) == 0 {
+            let _ = writer.drain_tasks();
+            std::thread::yield_now();
+        }
 
-        // A second runtime on the same database loads no page at mount and one page on open.
+        // Switching commits A, closes its store, drops its cached pages, and mounts B.
+        with_shell(&mut writer, |s| s.state.select_workspace(1, 2.0));
+        assert_eq!(mounted_id(&writer).as_deref(), Some("ws-b"));
+        let a_cached = with_shell(&mut writer, |s| {
+            s.state.workspace_store[0].doc_crdt_updates().len()
+        });
+        assert_eq!(a_cached, 0, "the switch frees the pages of A");
+        write_page(&mut writer, 2, "Durable B");
+        assert!(writer.flush_shell_workspace() > 0, "flush commits page B");
+        assert_eq!(writer.flush_shell_workspace(), 0, "nothing stays pending");
+        drop(writer);
+
+        // A restart mounts B, the workspace of the last session, and decodes no page.
         let mut reader =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("reader shell");
-        assert!(reader.mount_shell_workspace(&base, "workspace", "local", "ws-local", "本地", 20));
+        assert!(mount(&mut reader, &base, &["ws-a", "ws-b"], 20));
         let _ = reader.render_frame();
-        assert_eq!(loaded_pages(&reader), 0, "mount decodes no page");
-        tap(&mut reader, 30, "mobile.home.doc.");
-        assert_eq!(reader.shell_route(), 5);
+        assert_eq!(mounted_id(&reader).as_deref(), Some("ws-b"));
+        assert_eq!(loaded_pages(&reader), 0, "a cold mount decodes no page");
+        assert_eq!(read_first_page(&mut reader, 30), "Durable B");
         assert_eq!(
             loaded_pages(&reader),
             1,
             "opening a page loads only that page"
         );
-        focus_page_text(&mut reader);
-        let shown = String::from_utf16_lossy(&reader.utf16_text());
-        assert!(texts.contains(&shown.as_str()), "reader shows {shown:?}");
-
+        with_shell(&mut reader, |s| s.state.select_workspace(0, 3.0));
+        assert_eq!(mounted_id(&reader).as_deref(), Some("ws-a"));
         assert_eq!(
-            writer.flush_shell_workspace(),
-            0,
-            "autosave left no pending change"
+            read_first_page(&mut reader, 31),
+            "Durable A",
+            "the tick committed A"
         );
-        drop((writer, reader));
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shell_share_ingest_writes_through_the_mounted_workspace_and_keeps_the_open_page_edit() {
+        use affine_store::share_ingest::{
+            ShareIngestRequest, SharePayloadKind, ingest_share_item_into_sqlite,
+        };
+        let base =
+            std::env::temp_dir().join(format!("affine-android-shell-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .expect("shell runtime");
+        assert!(mount(&mut rt, &base, &["ws-share"], 10));
+        let _ = rt.render_frame();
+        // An edit in the open page that no tick or flush committed yet.
+        tap(&mut rt, 1, "mobile.tab.new_page");
+        focus_page_text(&mut rt);
+        rt.commit_text_utf16(&units("In flight"), 1);
+        // The share intent writes a page while the shell's store is detached, then the shell
+        // mounts it again and lists the page.
+        let request = ShareIngestRequest {
+            share_id: "share-1".into(),
+            import_attempt_id: "attempt-1".into(),
+            doc_id: "doc-shared".into(),
+            kind: SharePayloadKind::Text,
+            title: "Shared note".into(),
+            text_or_url: "From the share sheet".into(),
+            secondary_text: String::new(),
+            tag_ids: Vec::new(),
+            collection_id: None,
+            attachments: Vec::new(),
+            client_id: 0,
+            now_ms: 1_764_000_000_500,
+        };
+        let ingested = rt.write_shell_workspace("ws-share", |db_path, runtime| {
+            runtime
+                .block_on(ingest_share_item_into_sqlite(
+                    db_path,
+                    "ws-share",
+                    &request,
+                    &[],
+                ))
+                .is_ok()
+        });
+        assert_eq!(ingested, Some(true));
+        assert_eq!(
+            rt.write_shell_workspace("ws-other", |_, _| ()),
+            None,
+            "only the shown local workspace takes writes"
+        );
+        let titles = with_shell(&mut rt, |s| {
+            s.state
+                .active_workspace()
+                .docs()
+                .iter()
+                .map(|d| d.title.clone())
+                .collect::<Vec<_>>()
+        });
+        assert!(titles.iter().any(|t| t == "Shared note"), "{titles:?}");
+        assert_eq!(rt.shell_route(), 5, "the page stays open");
+        focus_page_text(&mut rt);
+        assert_eq!(String::from_utf16_lossy(&rt.utf16_text()), "In flight");
+        let MobileRoute::Page(page_id) = with_shell(&mut rt, |s| s.state.route.clone()) else {
+            panic!("the page stays open");
+        };
+        drop(rt);
+        // No tick or flush ran after the share write, so the stored edit is the one that the shell
+        // committed before the share write.
+        let check = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("check runtime");
+        let stored = check.block_on(async {
+            let store =
+                affine_client::SqliteWorkspaceStore::open(&base, "workspace", "local", "ws-share")
+                    .await
+                    .expect("store");
+            let doc = store.storage().get_doc(&page_id).await.expect("page");
+            store.close().await;
+            doc.map(|record| record.bin).unwrap_or_default()
+        });
+        assert!(
+            stored.windows(9).any(|w| w == b"In flight"),
+            "the edit reached SQLite before the share write"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shell_links_open_pages_readers_and_invites_and_wait_for_the_mount() {
+        let base =
+            std::env::temp_dir().join(format!("affine-android-shell-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut writer =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .expect("writer shell");
+        assert!(mount(&mut writer, &base, &["ws-link"], 10));
+        let _ = writer.render_frame();
+        write_page(&mut writer, 1, "Linked page");
+        assert!(writer.flush_shell_workspace() > 0);
+        let doc_id = with_shell(&mut writer, |s| {
+            s.state.active_workspace().docs()[0].id.clone()
+        });
+        drop(writer);
+
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .expect("shell runtime");
+        let _ = rt.render_frame();
+        for url in [
+            "affine://authentication?method=oauth&payload=%7B%7D",
+            "affine://share-inbox",
+            "affine://workspace/..%2Fws-link/doc",
+            "file:///etc/passwd",
+        ] {
+            assert!(!rt.open_shell_url(url), "{url}");
+        }
+        // A workspace link waits for the mount, then opens its page.
+        assert!(rt.open_shell_url(&format!("affine://workspace/ws-link/{doc_id}")));
+        assert_eq!(rt.shell_route(), 1);
+        assert!(mount(&mut rt, &base, &["ws-link"], 20));
+        let _ = rt.render_frame();
+        assert_eq!(rt.shell_route(), 5, "the link opened its page");
+        focus_page_text(&mut rt);
+        assert_eq!(String::from_utf16_lossy(&rt.utf16_text()), "Linked page");
+        back_to_home(&mut rt);
+        // A link to a workspace that the shell does not list opens nothing on its own.
+        assert!(!rt.open_shell_url("affine://workspace/ws-other/doc"));
+
+        // A share link reads the published page; the reader holds no workspace session.
+        assert!(rt.open_shell_url("affine://share/ws-pub/doc-pub"));
+        let address = with_shell(&mut rt, |s| {
+            s.public_doc_viewer().map(|v| {
+                (
+                    v.address.origin.as_str().to_owned(),
+                    v.address.doc_id.clone(),
+                )
+            })
+        });
+        let official = with_shell(&mut rt, |s| s.state.cloud.official_cloud_url().to_owned());
+        assert_eq!(address, Some((official, "doc-pub".to_owned())));
+        with_shell(&mut rt, MobileShellView::close_public_doc);
+
+        // An invitation without a signed-in account waits in its sheet for a sign-in.
+        assert!(rt.open_shell_url("affine://invite/tok-1"));
+        let pending = with_shell(&mut rt, |s| {
+            (
+                s.state.active_sheet,
+                s.state.collab.invite.as_ref().map(|p| p.preview.is_none()),
+            )
+        });
+        assert_eq!(pending, (MobileSheet::InviteAccept, Some(true)));
+        assert_eq!(
+            mounted_id(&rt).as_deref(),
+            Some("ws-link"),
+            "links switch no account"
+        );
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn android_shell_signs_in_to_the_android_official_server() {
+        use affine_client::{PlatformKind, official_cloud_base_url};
+        let rt = AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+            .expect("shell runtime");
+        let shell = rt.root.shell().expect("shell");
+        let (platform, channel, url) = rt
+            .app
+            .update(|cx| {
+                shell.read_with(cx, |s, _| {
+                    let cloud = &s.state.cloud;
+                    (
+                        cloud.registry.platform(),
+                        cloud.release_channel,
+                        cloud.official_cloud_url().to_owned(),
+                    )
+                })
+            })
+            .expect("shell state");
+        assert_eq!(platform, PlatformKind::Android);
+        assert_eq!(url, official_cloud_base_url(PlatformKind::Android, channel));
+        assert_ne!(url, official_cloud_base_url(PlatformKind::Ios, channel));
+    }
+
+    fn sign_in_and_list_cloud_notebook(rt: &mut AndroidEditorRuntime) {
+        let account = affine_store::AccountScope {
+            origin: affine_store::CanonicalOrigin::parse("https://app.affine.pro").expect("origin"),
+            user_id: "alice".into(),
+        };
+        with_shell(rt, |s| {
+            s.state
+                .register_signed_in_account(account.clone(), "lin@example.com", "Cloud", 0.0);
+            s.state.cloud.active_account = Some(account);
+            s.state
+                .workspace_store
+                .push(affine_mobile::WorkspaceData::empty(
+                    affine_client::Scope::new("alice", "https://app.affine.pro", "cloud-notebook"),
+                    affine_mobile::WorkspaceSummary {
+                        id: "cloud-notebook".into(),
+                        name: "Cloud Notebook".into(),
+                        doc_count: 0,
+                        is_cloud: true,
+                    },
+                    affine_mobile::MobileLocale::En,
+                ));
+        });
+    }
+
+    #[test]
+    fn shell_mounts_a_cloud_workspace_offline_and_restores_it_once_the_catalog_lists_it() {
+        // No cloud runtime runs while this test does.
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let base =
+            std::env::temp_dir().join(format!("affine-android-shell-cloud-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // A cloud workspace that the catalog lists mounts through the production binder without
+        // a running cloud runtime and keeps its edits.
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .expect("shell runtime");
+        assert!(mount(&mut rt, &base, &["ws-local"], 10));
+        sign_in_and_list_cloud_notebook(&mut rt);
+        with_shell(&mut rt, |s| s.state.select_workspace(1, 20.0));
+        rt.sync_shell_workspace();
+        assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
+        write_page(&mut rt, 1, "Cloud page");
+        assert!(
+            rt.flush_shell_workspace() > 0,
+            "the cloud page reaches SQLite"
+        );
+        drop(rt);
+        // Two restarts before the catalog arrives show the local workspace and keep the choice.
+        for now_ms in [30, 40] {
+            let mut rt =
+                AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                    .expect("shell runtime");
+            assert!(mount(&mut rt, &base, &["ws-local"], now_ms));
+            assert_eq!(mounted_id(&rt).as_deref(), Some("ws-local"));
+            drop(rt);
+        }
+        // Once the catalog lists it, the cloud workspace mounts again and decodes no page.
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .expect("shell runtime");
+        assert!(mount(&mut rt, &base, &["ws-local"], 50));
+        sign_in_and_list_cloud_notebook(&mut rt);
+        rt.sync_shell_workspace();
+        assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
+        assert_eq!(loaded_pages(&rt), 0, "a restored mount decodes no page");
+        assert_eq!(read_first_page(&mut rt, 2), "Cloud page");
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shell_workspace_links_open_their_page_in_the_view_mode_of_the_link() {
+        use affine_mobile::state::DocMode;
+        let base =
+            std::env::temp_dir().join(format!("affine-android-shell-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .expect("shell runtime");
+        assert!(mount(&mut rt, &base, &["ws-link"], 10));
+        write_page(&mut rt, 1, "A local notebook page");
+        let id = with_shell(&mut rt, |s| s.state.active_workspace().docs()[0].id.clone());
+        for (query, mode) in [("page", DocMode::Page), ("edgeless", DocMode::Edgeless)] {
+            assert!(rt.open_shell_url(&format!("affine://workspace/ws-link/{id}?mode={query}")));
+            assert_eq!(rt.shell_route(), 5, "{query}");
+            let shown = with_shell(&mut rt, |s| s.state.page_view_mode(&id));
+            assert_eq!(shown, mode, "{query}");
+            back_to_home(&mut rt);
+        }
+        drop(rt);
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -24,6 +24,7 @@ pub mod ffi_editor;
 pub mod ffi_islands;
 pub mod ffi_s3;
 pub mod ffi_selection;
+pub mod ffi_shell;
 pub mod ffi_text;
 pub mod haptics;
 pub mod keyboard_insets;

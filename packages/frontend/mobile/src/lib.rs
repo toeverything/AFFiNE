@@ -16,6 +16,8 @@ mod collab_actions;
 mod connected_workspace;
 mod explorer_model;
 mod home_model;
+#[cfg(not(target_family = "wasm"))]
+pub mod host_sync_bridge;
 pub mod public_reader;
 mod shell_actions;
 pub mod showcase;

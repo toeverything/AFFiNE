@@ -18,7 +18,7 @@ pub(crate) use collab_dispatch::active_cloud_test_guard;
 pub use collab_dispatch::active_public_doc_reader;
 pub use host_calls::{HostCallKind, HostCalls, HostGone, HostReply};
 pub use legacy::{LEGACY_REFRESH_ATTEMPT_PREFIX, LegacyImport};
-pub use runtime::{CloudCommand, CloudConfig, CloudRuntime, SignInAction};
+pub use runtime::{CloudCommand, CloudConfig, CloudRuntime, SignInAction, shell_cloud_binder};
 pub use transport::{AndroidHttpTransport, PeerKey, SOCKET_PATH, WsBridge, WsFrame};
 pub use vault::{AndroidCredentialVault, VAULT_KEY_PREFIX};
 

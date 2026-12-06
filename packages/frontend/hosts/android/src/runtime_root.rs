@@ -4,14 +4,15 @@
 //! `InputConnection`, selection handles, and selection actions reach the root editor, or the
 //! shell's embedded editor while the shell shows a `Page` route.
 
-use std::rc::Rc;
-
+use affine_mobile::host_sync_bridge::HostSyncBridge;
 use affine_mobile::{InMemoryPlatformAccessibility, MobileRoute, MobileSheet, MobileShellView};
 use anyhow::Context as _;
 use playground::PlaygroundView;
-use ui::{AnyWindowHandle, App, AppContext, Context, Entity, Task, Window, WindowHandle};
+use ui::{
+    AnyWindowHandle, App, AppContext, Context, Entity, Window, WindowHandle, scheduler::Instant,
+};
 
-use super::shell_workspace::ShellWorkspace;
+use super::shell_workspace::TokioStoreRuntime;
 
 /// Root view type mounted in the embedded window.
 #[derive(Clone, Copy)]
@@ -82,11 +83,12 @@ impl EditorView {
 /// Host-side state of a mounted shell.
 pub(crate) struct ShellHost {
     pub(crate) a11y: InMemoryPlatformAccessibility,
-    pub(crate) workspace: Option<MountedWorkspace>,
-}
-
-/// Local workspace behind the shell, and the task that commits its edits every second.
-pub(crate) struct MountedWorkspace {
-    pub(crate) store: Rc<ShellWorkspace>,
-    pub(crate) _autosave: Task<()>,
+    /// The owner of the shown workspace's SQLite store, once the host mounted its workspaces.
+    pub(crate) sync: Option<HostSyncBridge>,
+    /// The runtime of that store, for writes that run while the store is detached.
+    pub(crate) runtime: Option<TokioStoreRuntime>,
+    /// Unix epoch milliseconds and scheduler time of the mount.
+    pub(crate) epoch: Option<(i64, Instant)>,
+    /// Workspace links that wait for the mount.
+    pub(crate) pending_links: Vec<affine_mobile::host_sync_bridge::DeepLink>,
 }

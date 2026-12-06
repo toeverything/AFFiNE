@@ -257,7 +257,7 @@ impl AndroidEditorRuntime {
         if !self.is_dirty() {
             return false;
         }
-        self.hydrate_shown_page();
+        self.sync_shell_workspace();
         self.window.request_frame_now();
         true
     }
@@ -393,7 +393,7 @@ impl AndroidEditorRuntime {
             force: None,
         };
         let _ = self.window.dispatch_input(PlatformInput::Touch(event));
-        self.hydrate_shown_page();
+        self.sync_shell_workspace();
         self.window.request_frame_now();
         if matches!(touch_phase, TouchPhase::Ended) {
             self.request_keyboard_for_search_focus();
