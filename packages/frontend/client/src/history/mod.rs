@@ -8,5 +8,5 @@ pub use preview::{
 };
 pub use revert::{
     ArchivedHistoryRevert, HistoryArchiveRequest, HistoryRevertBaseline, HistoryRevertError,
-    PreparedHistoryRevert, prepare_revert,
+    HistoryRevertSession, PreparedHistoryRevert, prepare_revert,
 };

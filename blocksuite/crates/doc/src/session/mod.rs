@@ -28,12 +28,13 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use y_octo::{
-    Any, DocOptions, DocSession, RelativePosition, SessionCommit, SessionConfig, SessionOriginKind,
-    SessionReadValue, SessionTxOrigin, SessionUndoConfig, SessionValue, StateVector,
-    TextAttributes, TextDeltaOp, TextInsert, TypePath, TypeTarget, UndoStackId, YTypeKind,
+    Any, DocOptions, DocSession, JwstCodecError, RelativePosition, SessionCommit, SessionConfig,
+    SessionOriginKind, SessionReadValue, SessionTxOrigin, SessionUndoConfig, SessionValue,
+    StateVector, TextAttributes, TextDeltaOp, TextInsert, TypePath, TypeTarget, UndoStackId,
+    YTypeKind,
 };
 
-use crate::{DocError, DocResult, schema::BlockSpec, validate_client_id};
+use crate::{DocError, DocResult, read::PageSnapshot, schema::BlockSpec, validate_client_id};
 
 /// Default Undo capture merge timeout (500ms) driven by explicit `now_ms`.
 pub const DEFAULT_UNDO_CAPTURE_TIMEOUT_MS: u64 = 500;
@@ -226,21 +227,30 @@ pub struct PageDocSession {
 
 impl PageDocSession {
     pub fn new(page_id: impl Into<String>, client_id: u64) -> DocResult<Self> {
+        Self::with_undo(page_id.into(), client_id, true)
+    }
+
+    fn with_undo(page_id: String, client_id: u64, enable_undo: bool) -> DocResult<Self> {
         let client_id = validate_client_id(client_id)?;
-        let options = DocOptions::from_identity(client_id, page_id.into());
-        let mut session = DocSession::with_config(
-            options,
-            SessionConfig {
-                undo: SessionUndoConfig::Custom,
-            },
-        );
+        let options = DocOptions::from_identity(client_id, page_id).auto_gc(enable_undo);
+        let undo = if enable_undo {
+            SessionUndoConfig::Custom
+        } else {
+            SessionUndoConfig::Disabled
+        };
+        let mut session = DocSession::with_config(options, SessionConfig { undo });
         let blocks_id = session.ensure_root("blocks", YTypeKind::Map)?;
         let blocks_target = TypeTarget::from(blocks_id);
-        let undo_stack_id = session.create_undo_stack(
-            std::slice::from_ref(&blocks_target),
-            DEFAULT_UNDO_CAPTURE_TIMEOUT_MS,
-            &[SessionTxOrigin::Tracked],
-        )?;
+        let undo_stack_id = if enable_undo {
+            session.create_undo_stack(
+                std::slice::from_ref(&blocks_target),
+                DEFAULT_UNDO_CAPTURE_TIMEOUT_MS,
+                &[SessionTxOrigin::Tracked],
+            )?
+        } else {
+            // The read-only page never leaves read_history_snapshot_v1.
+            UndoStackId(u32::MAX)
+        };
         Ok(Self {
             session,
             undo_stack_id,
@@ -252,6 +262,20 @@ impl PageDocSession {
             order_key_counter: Cell::new(0),
             last_text_deletion: None,
         })
+    }
+
+    pub(crate) fn read_history_snapshot_v1(doc_id: &str, bytes: &[u8]) -> DocResult<PageSnapshot> {
+        let mut page = Self::with_undo(doc_id.into(), 1, false)?;
+        page.apply_remote_update_v1(bytes)?;
+        // The session owns the only document. Read the snapshot before taking the document
+        // out of the session to check for pending updates.
+        let snapshot = page.read_page_snapshot();
+        if page.session.into_doc()?.has_pending_updates() {
+            return Err(
+                JwstCodecError::IncompleteDocument("snapshot has pending updates".into()).into(),
+            );
+        }
+        snapshot
     }
 
     pub(super) fn next_jittered_order_key(

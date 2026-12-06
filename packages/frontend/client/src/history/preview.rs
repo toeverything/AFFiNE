@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use blocksuite_playground_doc::{
     DocError,
-    crdt_v1::validate_crdt_snapshot_v1,
+    crdt_v1::read_validated_snapshot_v1,
     read::{BlockContent, BlockNode, PageSnapshot},
     session::PageDocSession,
 };
@@ -23,10 +23,8 @@ impl HistoryPreviewSession {
         snapshot: &DocHistorySnapshot,
     ) -> Result<&PageSnapshot, DocError> {
         self.close();
-        validate_crdt_snapshot_v1(&snapshot.update_v1)?;
-        let mut page = PageDocSession::new(doc_id, 1)?;
-        page.apply_remote_update_v1(&snapshot.update_v1)?;
-        Ok(self.current.insert(page.read_page_snapshot()?))
+        let page = read_validated_snapshot_v1(doc_id, &snapshot.update_v1)?;
+        Ok(self.current.insert(page))
     }
 
     pub fn current(&self) -> Option<&PageSnapshot> {
@@ -226,11 +224,12 @@ fn line_diff(before: &str, after: &str) -> Vec<HistoryLineChange> {
         lines.extend(old.iter().map(|line| Removed((*line).into())));
         lines.extend(new.iter().map(|line| Added((*line).into())));
     } else {
-        let mut common = vec![0u32; cells];
+        // The shorter middle has at most 999 lines at this limit.
+        let mut common = vec![0u16; cells];
         for (i, a) in old.iter().enumerate().rev() {
             for (j, b) in new.iter().enumerate().rev() {
                 common[i * width + j] = if a == b {
-                    common[(i + 1) * width + j + 1] + 1
+                    common[(i + 1) * width + j + 1].saturating_add(1)
                 } else {
                     common[(i + 1) * width + j].max(common[i * width + j + 1])
                 };

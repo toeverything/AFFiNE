@@ -1,16 +1,18 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
-use affine_store::{AccountScope, PushIntent, StoreError, workspace_db::PendingDocUpdate};
+use affine_store::{
+    AccountScope, PushIntent, blob::compute_sha256_hex, workspace_db::PendingDocUpdate,
+};
 use blocksuite_playground_doc::{
     DocError,
-    crdt_v1::{revert_crdt_update_v1, validate_crdt_own_diff_v1, validate_crdt_snapshot_v1},
+    crdt_v1::{read_validated_snapshot_v1, revert_crdt_update_v1, validate_crdt_own_diff_v1},
     session::PageDocSession,
 };
 use thiserror::Error;
 
 use crate::{
     ClientError, EditorDocId, WorkspaceSession,
-    remote::{DocHistoryEntry, DocHistoryPort, DocHistorySnapshot, RemoteResult},
+    remote::{DocHistoryEntry, DocHistoryPort, DocHistorySnapshot, RemoteError, RemoteResult},
     session::rotate_page_client_if_required,
 };
 
@@ -18,6 +20,10 @@ use crate::{
 pub enum HistoryRevertError {
     #[error("Invalid history snapshot")]
     InvalidSnapshot(#[source] DocError),
+    #[error("The history snapshot has no page root")]
+    MissingPageRoot,
+    #[error("A recovery is already in progress")]
+    RecoveryInProgress,
     #[error("The snapshot timestamp differs from the archive request")]
     VersionMismatch,
     #[error("The document changed before recovery")]
@@ -26,6 +32,8 @@ pub enum HistoryRevertError {
     AuthChanged,
     #[error("Cannot read the live document")]
     LiveDocument(#[source] DocError),
+    #[error("Cannot read the directory title")]
+    Directory(#[source] affine_store::StoreError),
     #[error("Cannot generate a recovery update")]
     Compensation(#[source] DocError),
     #[error("Cannot queue the recovery update")]
@@ -36,11 +44,34 @@ pub enum HistoryRevertError {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct HistoryRevertBaseline {
+    page: PageState,
+    context: Arc<RevertContext>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PageState {
     sv_v1: Vec<u8>,
     // At its own clocks, y-octo writes zero new structs and its canonical delete set.
     normalized_delete_set_v1: Vec<u8>,
+}
+
+impl PageState {
+    fn read(page: &PageDocSession) -> Result<Self, DocError> {
+        let sv_v1 = page.encode_state_vector_v1()?;
+        let normalized_delete_set_v1 = page.encode_diff_v1(&sv_v1)?;
+        Ok(Self {
+            sv_v1,
+            normalized_delete_set_v1,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RevertContext {
     scope: AccountScope,
     auth_generation: u64,
+    workspace_id: String,
+    doc_id: String,
 }
 
 #[derive(Debug)]
@@ -64,48 +95,138 @@ impl HistoryArchiveRequest {
     }
 }
 
+/// Keep one recovery session per history panel. Clear it when the account, workspace, or document changes.
+/// A failed request leaves an active recovery intact, even if the panels share a session.
+#[derive(Default)]
+pub struct HistoryRevertSession {
+    state: Arc<Mutex<RevertState>>,
+}
+
+#[derive(Default)]
+struct RevertState {
+    context: Option<Arc<RevertContext>>,
+    in_flight: Weak<()>,
+    last_success: Option<CompletedRevert>,
+}
+
+struct CompletedRevert {
+    target_hash: String,
+    page: PageState,
+}
+
 pub struct PreparedHistoryRevert {
     baseline: HistoryRevertBaseline,
     archive: HistoryArchiveRequest,
-    target_v1: Vec<u8>,
+    current_v1: Vec<u8>,
+    delta: Vec<u8>,
+    target_hash: String,
+    session: Arc<Mutex<RevertState>>,
+    _flight: Arc<()>,
 }
 
-/// Check the target snapshot and capture the baseline before the caller archives the live state.
-/// Use the history entry and snapshot fetched for this live page and workspace.
+impl HistoryRevertSession {
+    pub fn clear(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.context = None;
+        state.last_success = None;
+    }
+}
+
+/// Check the snapshot and prepare the delta before the archive request.
+/// Return `None` when the live page already has the requested version.
 pub fn prepare_revert(
+    recovery: &HistoryRevertSession,
     live: &PageDocSession,
     scope: &AccountScope,
     auth_generation: u64,
     workspace_id: &str,
     entry: &DocHistoryEntry,
     snapshot: DocHistorySnapshot,
-) -> Result<PreparedHistoryRevert, HistoryRevertError> {
+) -> Result<Option<PreparedHistoryRevert>, HistoryRevertError> {
     if snapshot.timestamp_ms != entry.timestamp_ms {
         return Err(HistoryRevertError::VersionMismatch);
     }
-    validate_crdt_snapshot_v1(&snapshot.update_v1).map_err(HistoryRevertError::InvalidSnapshot)?;
-    let sv_v1 = live
-        .encode_state_vector_v1()
+    if live.inner().tx_depth() != 0 {
+        return Err(HistoryRevertError::ConcurrentModification);
+    }
+    let page = PageState::read(live).map_err(HistoryRevertError::LiveDocument)?;
+    validate_crdt_own_diff_v1(&page.sv_v1, &page.normalized_delete_set_v1)
         .map_err(HistoryRevertError::LiveDocument)?;
-    let normalized_delete_set_v1 = live
-        .encode_diff_v1(&sv_v1)
+    let target_hash = compute_sha256_hex(&snapshot.update_v1);
+    let requested = RevertContext {
+        scope: scope.clone(),
+        auth_generation,
+        workspace_id: workspace_id.into(),
+        doc_id: live.guid().into(),
+    };
+    {
+        let state = recovery.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.in_flight.upgrade().is_some() {
+            return Err(HistoryRevertError::RecoveryInProgress);
+        }
+        if state.context.as_deref() == Some(&requested)
+            && state
+                .last_success
+                .as_ref()
+                .is_some_and(|last| target_hash == last.target_hash && page == last.page)
+        {
+            return Ok(None);
+        }
+    }
+
+    let target = read_validated_snapshot_v1(live.guid(), &snapshot.update_v1)
+        .map_err(HistoryRevertError::InvalidSnapshot)?;
+    if target.root.is_none() {
+        return Err(HistoryRevertError::MissingPageRoot);
+    }
+    drop(target);
+
+    let current_v1 = live
+        .encode_update_v1()
         .map_err(HistoryRevertError::LiveDocument)?;
-    validate_crdt_own_diff_v1(&sv_v1, &normalized_delete_set_v1)
-        .map_err(HistoryRevertError::LiveDocument)?;
-    Ok(PreparedHistoryRevert {
+    if current_v1 == snapshot.update_v1 {
+        return Ok(None);
+    }
+    let delta = revert_crdt_update_v1(&current_v1, &snapshot.update_v1)
+        .map_err(HistoryRevertError::Compensation)?;
+    if delta == [0, 0] {
+        return Ok(None);
+    }
+
+    let (context, flight) = {
+        let mut state = recovery.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.in_flight.upgrade().is_some() {
+            return Err(HistoryRevertError::RecoveryInProgress);
+        }
+        let context = match &state.context {
+            Some(context) if **context == requested => Arc::clone(context),
+            _ => {
+                let context = Arc::new(requested);
+                state.context = Some(Arc::clone(&context));
+                state.last_success = None;
+                context
+            }
+        };
+        let flight = Arc::new(());
+        state.in_flight = Arc::downgrade(&flight);
+        (context, flight)
+    };
+    Ok(Some(PreparedHistoryRevert {
         baseline: HistoryRevertBaseline {
-            sv_v1,
-            normalized_delete_set_v1,
-            scope: scope.clone(),
-            auth_generation,
+            page,
+            context: Arc::clone(&context),
         },
         archive: HistoryArchiveRequest {
-            workspace_id: workspace_id.into(),
-            doc_id: live.guid().into(),
+            workspace_id: context.workspace_id.clone(),
+            doc_id: context.doc_id.clone(),
             entry: entry.clone(),
         },
-        target_v1: snapshot.update_v1,
-    })
+        current_v1,
+        delta,
+        target_hash,
+        session: Arc::clone(&recovery.state),
+        _flight: flight,
+    }))
 }
 
 impl PreparedHistoryRevert {
@@ -117,8 +238,18 @@ impl PreparedHistoryRevert {
         self,
         port: &mut impl DocHistoryPort,
     ) -> RemoteResult<ArchivedHistoryRevert> {
+        let active = self
+            .session
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .context
+            .as_ref()
+            .is_some_and(|context| Arc::ptr_eq(context, &self.baseline.context));
+        if !active {
+            return Err(RemoteError::Protocol("The recovery context changed".into()));
+        }
         port.archive_before_recover(
-            &self.baseline.scope,
+            &self.baseline.context.scope,
             self.archive.workspace_id(),
             self.archive.doc_id(),
             self.archive.entry(),
@@ -146,9 +277,15 @@ impl ArchivedHistoryRevert {
         let PreparedHistoryRevert {
             baseline,
             archive,
-            target_v1,
+            current_v1,
+            delta,
+            target_hash,
+            session,
+            _flight,
         } = self.0;
-        if &baseline.scope != active_scope || baseline.auth_generation != active_auth_generation {
+        let context = baseline.context;
+        let mut state = session.lock().unwrap_or_else(|err| err.into_inner());
+        if &context.scope != active_scope || context.auth_generation != active_auth_generation {
             return Err(HistoryRevertError::AuthChanged);
         }
         #[cfg(feature = "cloud-sync")]
@@ -161,7 +298,12 @@ impl ArchivedHistoryRevert {
             return Err(HistoryRevertError::AuthChanged);
         }
         let doc_id = archive.doc_id;
-        if archive.workspace_id != workspace.space_id() || workspace.is_permanently_deleted(&doc_id)
+        if !state
+            .context
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &context))
+            || archive.workspace_id != workspace.space_id()
+            || workspace.is_permanently_deleted(&doc_id)
         {
             return Err(HistoryRevertError::ConcurrentModification);
         }
@@ -172,26 +314,15 @@ impl ArchivedHistoryRevert {
         if live.guid() != doc_id || live.inner().tx_depth() != 0 {
             return Err(HistoryRevertError::ConcurrentModification);
         }
-        let sv_v1 = live
-            .encode_state_vector_v1()
-            .map_err(HistoryRevertError::LiveDocument)?;
-        if sv_v1 != baseline.sv_v1
-            || live
-                .encode_diff_v1(&sv_v1)
-                .map_err(HistoryRevertError::LiveDocument)?
-                != baseline.normalized_delete_set_v1
-        {
+        let current = PageState::read(live).map_err(HistoryRevertError::LiveDocument)?;
+        if current != baseline.page {
             return Err(HistoryRevertError::ConcurrentModification);
         }
-
-        let current_v1 = live
-            .encode_update_v1()
-            .map_err(HistoryRevertError::LiveDocument)?;
-        let delta = revert_crdt_update_v1(&current_v1, &target_v1)
-            .map_err(HistoryRevertError::Compensation)?;
-        if delta == [0, 0] {
-            return Ok(false);
-        }
+        let before_title = live
+            .read_page_snapshot()
+            .map_err(HistoryRevertError::LiveDocument)?
+            .title()
+            .to_owned();
 
         // Validate the application before either queue or the live page changes.
         let mut staged = PageDocSession::new(&doc_id, live.client_id())
@@ -207,9 +338,34 @@ impl ArchivedHistoryRevert {
             .apply_remote_update_v1(&delta)
             .map_err(HistoryRevertError::Compensation)?;
         let update = staged
-            .encode_diff_v1(&sv_v1)
+            .encode_diff_v1(&current.sv_v1)
             .map_err(HistoryRevertError::Compensation)?;
+        let after_title = staged
+            .read_page_snapshot()
+            .map_err(HistoryRevertError::Compensation)?
+            .title()
+            .to_owned();
         drop(staged);
+
+        // Keep the directory locked from the title check through a rename.
+        let shared_directory = workspace.directory.shared_directory();
+        let directory = shared_directory
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let listed = directory
+            .db()
+            .root()
+            .get_page(&doc_id)
+            .map_err(HistoryRevertError::Directory)?
+            .ok_or(HistoryRevertError::ConcurrentModification)?;
+        let directory = if before_title == after_title || listed.title == after_title {
+            drop(directory);
+            None
+        } else if listed.title == before_title {
+            Some(directory)
+        } else {
+            return Err(HistoryRevertError::ConcurrentModification);
+        };
 
         let push = workspace
             .push_local_doc_update(&doc_id, update.as_slice(), PushIntent::Update, now_ms)
@@ -238,19 +394,15 @@ impl ArchivedHistoryRevert {
             HistoryRevertError::QueuedRecovery(ClientError::Store(err.to_string()))
         })?;
         let revision = live.revision();
-        let root_update = if snapshot.root.is_some() {
-            match workspace
-                .directory
-                .lock_directory()
+        let page = PageState::read(live).map_err(|err| {
+            HistoryRevertError::QueuedRecovery(ClientError::Store(err.to_string()))
+        })?;
+        let root_update = match directory {
+            Some(mut directory) => directory
                 .db_mut()
-                .rename_page(&doc_id, snapshot.title())
-            {
-                Ok(update) => update,
-                Err(StoreError::DocNotFound(_)) => None,
-                Err(error) => return Err(HistoryRevertError::QueuedRecovery(error.into())),
-            }
-        } else {
-            None
+                .rename_page(&doc_id, &after_title)
+                .map_err(|error| HistoryRevertError::QueuedRecovery(error.into()))?,
+            _ => None,
         };
         workspace.directory.upsert_doc_snapshot(
             &EditorDocId::new(doc_id),
@@ -268,6 +420,7 @@ impl ArchivedHistoryRevert {
                 .map_err(HistoryRevertError::QueuedRecovery)?;
             workspace.drain_directory_updates_stamped(push);
         }
+        state.last_success = Some(CompletedRevert { target_hash, page });
         Ok(true)
     }
 }

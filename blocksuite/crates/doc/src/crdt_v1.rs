@@ -7,7 +7,7 @@ use y_octo::{
     revert_update_v1, validate_update_v1,
 };
 
-use crate::DocResult;
+use crate::{DocResult, read::PageSnapshot, session::PageDocSession};
 
 fn is_empty_crdt_update(bin: &[u8]) -> bool {
     bin.is_empty() || bin == [0, 0]
@@ -42,6 +42,11 @@ pub fn validate_crdt_snapshot_v1(snapshot: &[u8]) -> DocResult {
         );
     }
     Ok(())
+}
+
+/// Decode a complete V1 snapshot once and return its read-only page.
+pub fn read_validated_snapshot_v1(doc_id: &str, snapshot: &[u8]) -> DocResult<PageSnapshot> {
+    PageDocSession::read_history_snapshot_v1(doc_id, snapshot)
 }
 
 /// Check that a diff encoded at the document's own clocks has only integrated deletions.
