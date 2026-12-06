@@ -1,32 +1,35 @@
 //! Connected workspace lifecycle of the mobile shell.
 
-use crate::{MobileShellView, MobileWorkspaceBridge};
+use crate::{MobileShellView, MobileWorkspaceBridge, shell_actions::try_workspace_bridge};
 use affine_client::{ClientError, ClientResult, SqliteSyncHost};
 use affine_store::PeerSyncEvent;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use ui::Context;
 
 pub(crate) struct ConnectedWorkspace {
     pub(crate) workspace_id: String,
     pub(crate) host: SqliteSyncHost,
     pub(crate) now_ms: Box<dyn Fn() -> i64>,
+    // A cloud move can keep the bridge between reads. Count only scheduled sync and media work.
+    work: Arc<()>,
     _timer: ui::Task<()>,
 }
 
 impl ConnectedWorkspace {
+    pub(crate) fn has_pending_work(&self) -> bool {
+        Arc::strong_count(&self.work) > 1
+    }
+
     pub(crate) fn save_before_detach(
         &self,
-        bridge: Arc<Mutex<MobileWorkspaceBridge>>,
+        bridge: &mut MobileWorkspaceBridge,
         now_ms: i64,
     ) -> ClientResult<()> {
-        ui::block_on(
-            self.host
-                .run_tick(bridge, move |bridge, runtime, store, _, _| {
-                    runtime.block_on(bridge.commit_to_store(store, now_ms))?;
-                    Ok(Vec::new())
-                }),
-        )?;
-        Ok(())
+        self.host.save_local_with(|runtime, store| {
+            runtime
+                .block_on(bridge.commit_to_store(store, now_ms))
+                .map(|_| ())
+        })
     }
 }
 
@@ -62,6 +65,7 @@ impl MobileShellView {
             workspace_id: workspace_id.clone(),
             host: host.clone(),
             now_ms: Box::new(sync_time.clone()),
+            work: Arc::new(()),
             _timer: cx.spawn(async move |view, cx| {
                 loop {
                     clock.timer(SqliteSyncHost::INTERVAL).await;
@@ -70,17 +74,21 @@ impl MobileShellView {
                         if shell.state.active_workspace_id() != workspace_id {
                             return None;
                         }
+                        let connection = shell.connection.as_ref()?;
                         let shared = shell.workspace_bridge.as_ref()?;
-                        let merged = shared
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .sync_from_state(&shell.state, time);
-                        Some(merged.map(|_| Arc::clone(shared)))
+                        if connection.has_pending_work() {
+                            return Some(Ok(None));
+                        }
+                        let Ok(mut bridge) = try_workspace_bridge(shared) else {
+                            return Some(Ok(None));
+                        };
+                        let merged = bridge.sync_from_state(&shell.state, time);
+                        Some(merged.map(|_| Some((Arc::clone(shared), connection.work.clone()))))
                     }) else {
                         break;
                     };
                     let (ticked, result) = match prepared {
-                        Ok(bridge) => {
+                        Ok(Some((bridge, work))) => {
                             let result = host
                                 .run_tick(
                                     Arc::clone(&bridge),
@@ -91,8 +99,9 @@ impl MobileShellView {
                                     },
                                 )
                                 .await;
-                            (Some(bridge), result)
+                            (Some((bridge, work)), result)
                         }
+                        Ok(None) => continue,
                         Err(error) => (None, Err(error)),
                     };
                     if view
@@ -101,7 +110,7 @@ impl MobileShellView {
                             // when the projection changed something the shell shows.
                             if shell.state.active_workspace_id() == workspace_id
                                 && let Some(bridge) = &shell.workspace_bridge
-                                && ticked.as_ref().is_some_and(|t| Arc::ptr_eq(t, bridge))
+                                && ticked.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(t, bridge))
                                 && bridge
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
@@ -114,6 +123,7 @@ impl MobileShellView {
                     {
                         break;
                     }
+                    drop(ticked);
                     completed(result);
                 }
             }),
@@ -124,7 +134,7 @@ impl MobileShellView {
     /// Write the media that the shell imported into the connected workspace to SQLite now,
     /// instead of at the next tick. A failed write stays queued for the tick.
     pub(crate) fn store_imported_media(&self, cx: &mut Context<Self>) {
-        let (Some(connection), Some(bridge)) = (&self.connection, &self.workspace_bridge) else {
+        let (Some(connection), Some(shared)) = (&self.connection, &self.workspace_bridge) else {
             return;
         };
         let Some(ws) = self
@@ -135,16 +145,22 @@ impl MobileShellView {
         else {
             return;
         };
-        bridge
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .queue_local_blobs(ws);
-        let (host, bridge) = (connection.host.clone(), Arc::clone(bridge));
+        // A tick or a media write already owns the bridge. The next tick queues these bytes
+        // from the workspace if the current operation does not write them.
+        if connection.has_pending_work() {
+            return;
+        }
+        let Ok(mut bridge) = try_workspace_bridge(shared) else {
+            return;
+        };
+        bridge.queue_local_blobs(ws);
+        let work = connection.work.clone();
+        let (host, bridge) = (connection.host.clone(), Arc::clone(shared));
         cx.spawn(async move |_, _| {
             let _ = host
-                .run_tick(bridge, |bridge, runtime, store, _, _| {
-                    runtime.block_on(bridge.store_pending_blobs(store))?;
-                    Ok(Vec::new())
+                .run_local(bridge, move |bridge, runtime, store| {
+                    let _work = work;
+                    runtime.block_on(bridge.store_pending_blobs(store))
                 })
                 .await;
         })
@@ -153,6 +169,7 @@ impl MobileShellView {
 
     pub fn disconnect_workspace(&mut self, now_ms: i64) -> ClientResult<()> {
         self.prepare_workspace_detach(now_ms)?;
+        self.clear_history_revert();
         self.connection = None;
         self.workspace_bridge = None;
         Ok(())

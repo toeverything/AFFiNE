@@ -3373,7 +3373,7 @@ fn pump(platform: &HeadlessPlatform, mut done: impl FnMut() -> bool) {
 
 #[cfg(not(target_family = "wasm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect() {
+async fn enable_cloud_copies_an_unopened_page_and_png_after_busy_detach() {
     use affine_client::{
         HostKind, MemoryHostBridge, PickedMediaInput, SqliteSyncHost, SqliteWorkspaceStore,
     };
@@ -3445,11 +3445,45 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect
                         let inserted = v
                             .ingest_media_into_active_page(&input, media_id, 1_200, cx)
                             .expect("import the PNG through the shell");
-                        v.disconnect_workspace(1_300).unwrap();
+                        assert_eq!(
+                            v.take_workspace_bridge(1_300)
+                                .unwrap()
+                                .err()
+                                .unwrap()
+                                .to_string(),
+                            "store error: workspace sync is in progress",
+                        );
+                        assert!(
+                            ui::block_on(store.get_blob(&inserted.blob.key))
+                                .unwrap()
+                                .is_none()
+                        );
+                        assert!(
+                            ui::block_on(store.storage().get_doc_updates(&id))
+                                .unwrap()
+                                .is_empty()
+                        );
                         inserted.blob.key
                     })
                 })
                 .unwrap();
+            pump(&platform, || {
+                app.update(|cx| {
+                    view.update(cx, |v, _, _| match v.take_workspace_bridge(1_300) {
+                        Some(Ok(_)) => true,
+                        Some(Err(error)) => {
+                            assert_eq!(
+                                error.to_string(),
+                                "store error: workspace sync is in progress"
+                            );
+                            false
+                        }
+                        None => panic!("the bridge must stay mounted when busy"),
+                    })
+                })
+                .unwrap()
+            });
+            assert_eq!(store.get_blob(&key).await.unwrap().unwrap().data, file);
             store.close().await;
             (id, media_id.to_string(), key)
         };
@@ -3460,6 +3494,7 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect
                 .await
                 .unwrap(),
         );
+        assert_eq!(store.get_blob(&key).await.unwrap().unwrap().data, file);
         let mut session = store
             .load_workspace_session("alice", 42, HostKind::Native, SERVER, WS_URL, 2_000)
             .await
@@ -3580,9 +3615,426 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_immediate_disconnect
 }
 
 #[cfg(not(target_family = "wasm"))]
+#[test]
+fn busy_tick_keeps_the_workspace_mounted_and_switch_retry_saves_it() {
+    use affine_client::{MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore};
+    use affine_mobile::MobileWorkspaceBridge;
+
+    const WORKSPACE: &str = "ws-mobile-rust";
+    const SERVER: &str = "affine-cloud";
+    const URL: &str = "https://app.affine.pro";
+    const KEY: &str = "tick-detach-png";
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (store, mut session) = runtime.block_on(async {
+        let store = Arc::new(
+            SqliteWorkspaceStore::open_in_memory(WORKSPACE)
+                .await
+                .unwrap(),
+        );
+        let session = store
+            .load_workspace_session("alice", 61, HostKind::Native, SERVER, URL, 1_000)
+            .await
+            .unwrap();
+        (store, session)
+    });
+    session
+        .bind_document_peer(Box::new(
+            memory_peer::MemoryDocumentPeer::with_empty_server(),
+        ))
+        .unwrap();
+
+    // Keep the worker queued so the test controls when it can write.
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = runtime.spawn_blocking(move || wait.recv().unwrap());
+    let host = SqliteSyncHost::new(
+        store.clone(),
+        Arc::new(Mutex::new(MemoryHostBridge::new(
+            HostKind::Native,
+            "mobile",
+        ))),
+        URL.into(),
+        runtime.handle().clone(),
+    );
+    let completed = Rc::new(std::cell::Cell::new(0));
+    let (platform, app, view, _) = spawn_test_shell(
+        seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01"),
+        None,
+    );
+    app.update(|cx| {
+        view.update(cx, |v, _, cx| {
+            let completed = completed.clone();
+            v.connect_workspace(
+                MobileWorkspaceBridge::new(session),
+                host,
+                1_100,
+                move |result| {
+                    result.unwrap();
+                    completed.set(completed.get() + 1);
+                },
+                cx,
+            )
+            .unwrap();
+            v.state
+                .active_workspace_mut()
+                .put_local_blob(KEY, "image/png", ONE_PIXEL_PNG.to_vec());
+            cx.notify();
+        })
+    })
+    .unwrap();
+    platform.run_until_parked();
+    platform.advance_clock(Duration::from_secs(1));
+    platform.run_until_parked();
+
+    let select_other = || {
+        app.update(|cx| {
+            view.update(cx, |v, _, cx| {
+                v.state.select_workspace(1, 1_300.0);
+                cx.notify();
+            })
+        })
+        .unwrap();
+        platform.windows()[0].request_frame();
+        platform.run_until_parked();
+    };
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            let error = v
+                .take_workspace_bridge(1_200)
+                .unwrap()
+                .err()
+                .expect("the tick owns the bridge");
+            assert_eq!(
+                error.to_string(),
+                "store error: workspace sync is in progress"
+            );
+        })
+    })
+    .unwrap();
+    select_other();
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert_eq!(v.state.active_workspace_id(), WORKSPACE);
+        })
+    })
+    .unwrap();
+    assert!(runtime.block_on(store.get_blob(KEY)).unwrap().is_none());
+    assert_eq!(completed.get(), 0);
+
+    release.send(()).unwrap();
+    runtime.block_on(worker).unwrap();
+    pump(&platform, || completed.get() == 1);
+    platform.advance_clock(Duration::from_secs(1));
+    pump(&platform, || completed.get() == 2);
+    select_other();
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert_ne!(v.state.active_workspace_id(), WORKSPACE);
+            assert!(v.workspace_bridge().is_none());
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        runtime.block_on(store.get_blob(KEY)).unwrap().unwrap().data,
+        ONE_PIXEL_PNG
+    );
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn disconnect_waits_for_peer_update_projection() {
+    verify_peer_projection_before_detach(false);
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn workspace_switch_waits_for_peer_update_projection() {
+    verify_peer_projection_before_detach(true);
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn verify_peer_projection_before_detach(switch_workspace: bool) {
+    use affine_client::{MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore};
+    use affine_mobile::{MobileDocBlock, MobileWorkspaceBridge};
+    use blocksuite_playground_doc::{
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+
+    const WORKSPACE: &str = "ws-mobile-rust";
+    const URL: &str = "https://app.affine.pro";
+    const BLOCK: &str = "peer-paragraph";
+    const TEXT: &str = "Paragraph from the peer";
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (store, mut session) = runtime.block_on(async {
+        let store = Arc::new(
+            SqliteWorkspaceStore::open_in_memory(WORKSPACE)
+                .await
+                .unwrap(),
+        );
+        let session = store
+            .load_workspace_session("alice", 61, HostKind::Native, "affine-cloud", URL, 1_000)
+            .await
+            .unwrap();
+        (store, session)
+    });
+    let peer = memory_peer::MemoryDocumentPeer::default();
+    session.bind_document_peer(Box::new(peer.clone())).unwrap();
+
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
+    let other = state.workspace_store[1].scope.workspace_id.clone();
+    let mut bridge = MobileWorkspaceBridge::new(session);
+    bridge.sync_into_state(&mut state, 1_000);
+    let (doc, _) = bridge
+        .create_and_open_document(&mut state, "Shared", None, 1_010)
+        .unwrap();
+    let doc_id = doc.id.as_str().to_owned();
+    let mut replica = PageDocSession::new(&doc_id, 62).unwrap();
+    replica
+        .apply_remote_update_v1(&state.active_workspace().doc_crdt_updates()[&doc_id])
+        .unwrap();
+    let base = replica.encode_state_vector_v1().unwrap();
+    let page = replica.read_page_snapshot().unwrap();
+    let note = page
+        .root
+        .as_ref()
+        .unwrap()
+        .walk()
+        .find(|node| node.is_page_visible_note())
+        .unwrap();
+    replica
+        .add_block(
+            BLOCK,
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: TEXT.into(),
+            },
+            Some(&note.id),
+            None,
+            1_020,
+        )
+        .unwrap();
+    let updated = PeerSyncEvent::Updated {
+        address: bridge.session().doc_address(&doc_id).unwrap(),
+        updates_v1: vec![replica.encode_diff_v1(&base).unwrap()],
+        timestamp_ms: 1_020,
+    };
+    peer.set_event(updated.clone());
+
+    let host = SqliteSyncHost::new(
+        store,
+        Arc::new(Mutex::new(MemoryHostBridge::new(
+            HostKind::Native,
+            "mobile",
+        ))),
+        URL.into(),
+        runtime.handle().clone(),
+    );
+    let (platform, app, view, _) = spawn_test_shell(state, None);
+    let completed = Rc::new(RefCell::new(Vec::new()));
+    app.update(|cx| {
+        view.update(cx, |shell, _, cx| {
+            let completed = completed.clone();
+            shell
+                .connect_workspace(
+                    bridge,
+                    host,
+                    1_100,
+                    move |result| {
+                        completed.borrow_mut().push(result.unwrap());
+                    },
+                    cx,
+                )
+                .unwrap();
+        })
+    })
+    .unwrap();
+    platform.run_until_parked();
+
+    // Queue the tick ahead of a barrier on the only blocking worker. Leave the UI
+    // scheduler paused while the worker applies the update and reaches the barrier.
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocker = runtime.spawn_blocking(move || wait.recv());
+    platform.advance_clock(Duration::from_secs(1));
+    platform.run_until_parked();
+    let barrier = runtime.spawn_blocking(|| {});
+    release.send(()).unwrap();
+    runtime.block_on(blocker).unwrap().unwrap();
+    runtime.block_on(barrier).unwrap();
+
+    let projected = |shell: &MobileShellView| {
+        shell.state.workspace_store[0].doc(&doc_id).unwrap().blocks.iter().any(|block|
+            matches!(block, MobileDocBlock::Paragraph { id, text } if id == BLOCK && text == TEXT)
+        )
+    };
+    let detach = |after_projection: bool| {
+        app.update(|cx| {
+            view.update(cx, |shell, _, cx| {
+                if switch_workspace {
+                    shell.state.open_sheet(MobileSheet::WorkspaceSelector, 0.0);
+                    let switched = shell.perform_a11y_action(
+                        &format!("mobile.sheet.ws.{other}"),
+                        MobileA11yAction::Activate,
+                        cx,
+                    );
+                    assert_eq!(
+                        switched, after_projection,
+                        "workspace switch must wait for projection"
+                    );
+                } else {
+                    let result = shell.disconnect_workspace(2_200);
+                    if after_projection {
+                        result.unwrap();
+                    } else {
+                        assert_eq!(
+                            result
+                                .expect_err("disconnect must wait for projection")
+                                .to_string(),
+                            "store error: workspace sync is in progress"
+                        );
+                    }
+                }
+            })
+        })
+        .unwrap();
+    };
+
+    app.update(|cx| {
+        view.update(cx, |shell, _, _| {
+            let bridge = shell.workspace_bridge().unwrap();
+            assert!(
+                bridge
+                    .session()
+                    .doc_snapshot(&doc_id)
+                    .unwrap()
+                    .block(BLOCK)
+                    .is_some()
+            );
+            assert!(!projected(shell));
+            assert!(completed.borrow().is_empty());
+        })
+    })
+    .unwrap();
+    detach(false);
+    app.update(|cx| {
+        view.update(cx, |shell, _, _| {
+            assert_eq!(shell.state.active_workspace_id(), WORKSPACE);
+            assert!(shell.workspace_bridge().is_some());
+        })
+    })
+    .unwrap();
+
+    platform.run_until_parked();
+    assert_eq!(*completed.borrow(), [vec![updated]]);
+    app.update(|cx| view.update(cx, |shell, _, _| assert!(projected(shell))))
+        .unwrap();
+    detach(true);
+    platform.run_until_parked();
+    app.update(|cx| {
+        view.update(cx, |shell, _, _| {
+            assert!(projected(shell));
+            assert!(shell.workspace_bridge().is_none());
+            if switch_workspace {
+                assert_eq!(shell.state.active_workspace_id(), other);
+            }
+        })
+    })
+    .unwrap();
+    assert_eq!(completed.borrow().len(), 1);
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn take_bridge_writes_while_transport_is_held() {
+    use affine_client::{MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore};
+    use affine_mobile::MobileWorkspaceBridge;
+
+    const WORKSPACE: &str = "ws-mobile-rust";
+    const URL: &str = "https://app.affine.pro";
+    const KEY: &str = "detach-png";
+    let store = Arc::new(
+        SqliteWorkspaceStore::open_in_memory(WORKSPACE)
+            .await
+            .unwrap(),
+    );
+    let mut session = store
+        .load_workspace_session("alice", 61, HostKind::Native, "affine-cloud", URL, 1_000)
+        .await
+        .unwrap();
+    session
+        .bind_document_peer(Box::new(
+            memory_peer::MemoryDocumentPeer::with_empty_server(),
+        ))
+        .unwrap();
+    let transport = Arc::new(Mutex::new(MemoryHostBridge::new(
+        HostKind::Native,
+        "mobile",
+    )));
+    let host = SqliteSyncHost::new(
+        store.clone(),
+        transport.clone(),
+        URL.into(),
+        tokio::runtime::Handle::current(),
+    );
+    let (_, app, view, _) = spawn_test_shell(
+        seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01"),
+        None,
+    );
+    app.update(|cx| {
+        view.update(cx, |v, _, cx| {
+            v.connect_workspace(MobileWorkspaceBridge::new(session), host, 1_100, |_| {}, cx)
+                .unwrap();
+            v.state
+                .active_workspace_mut()
+                .put_local_blob(KEY, "image/png", ONE_PIXEL_PNG.to_vec());
+        })
+    })
+    .unwrap();
+
+    let (held, ready) = std::sync::mpsc::sync_channel(0);
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _guard = transport.lock().unwrap();
+        held.send(()).unwrap();
+        // Fail the test, rather than hang it, if a change makes the save need this mutex.
+        wait.recv_timeout(Duration::from_secs(5))
+    });
+    ready.recv().unwrap();
+    let start = ui::clock_now();
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            v.take_workspace_bridge(1_200).unwrap().unwrap();
+        })
+    })
+    .unwrap();
+    let elapsed = start.elapsed();
+    release
+        .send(())
+        .expect("the store write must finish before the transport is released");
+    worker.join().unwrap().unwrap();
+    eprintln!(
+        "detached under transport contention in {:.3} ms",
+        elapsed.as_secs_f64() * 1_000.0
+    );
+    assert_eq!(
+        store.get_blob(KEY).await.unwrap().unwrap().data,
+        ONE_PIXEL_PNG
+    );
+}
+
+#[cfg(not(target_family = "wasm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnect_returns_a_blob_write_error_and_keeps_the_blob_for_retry() {
-    use affine_client::{MemoryHostBridge, PickedMediaInput, SqliteSyncHost, SqliteWorkspaceStore};
+    use affine_client::{MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore};
     use affine_mobile::MobileWorkspaceBridge;
 
     const SERVER: &str = "affine-cloud";
@@ -3630,39 +4082,47 @@ async fn disconnect_returns_a_blob_write_error_and_keeps_the_blob_for_retry() {
     platform.windows()[0].request_frame();
     platform.run_until_parked();
 
-    store.close().await;
-    let retry_store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, WORKSPACE)
+    const KEY: &str = "retry-image";
+    let write_lock = store
+        .storage()
+        .acquire_immediate_write_lock()
         .await
         .unwrap();
-    let key = app
-        .update(|cx| {
-            view.update(cx, |v, _, cx| {
-                let input = PickedMediaInput {
-                    filename: "one-pixel.png".into(),
-                    mime_type: "image/png".into(),
-                    bytes: ONE_PIXEL_PNG.to_vec(),
-                    dimensions: Some((1, 1)),
-                    caption: String::new(),
-                };
-                let key = v
-                    .ingest_media_into_active_page(&input, "retry-image", 1_200, cx)
-                    .expect("import the PNG through the shell")
-                    .blob
-                    .key;
-                assert!(v.disconnect_workspace(1_300).is_err());
-                let mut bridge = v.workspace_bridge_mut().expect("the bridge stays mounted");
-
-                // Retry with a shell state that cannot queue the blob again.
-                let clean = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
-                assert!(clean.active_workspace().local_blobs().is_empty());
-                ui::block_on(bridge.flush_session_mutations(&clean, &retry_store, 1_400)).unwrap();
-                key
-            })
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            v.state
+                .active_workspace_mut()
+                .put_local_blob(KEY, "image/png", ONE_PIXEL_PNG.to_vec());
+            let error = v.disconnect_workspace(1_300).unwrap_err().to_string();
+            assert!(error.contains("database is locked"), "{error}");
+            assert!(v.workspace_bridge().is_some());
         })
+    })
+    .unwrap();
+    assert!(store.get_blob(KEY).await.unwrap().is_none());
+    write_lock.release().await.unwrap();
+
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            // The retry must write the bytes still held by the bridge.
+            v.state
+                .active_workspace_mut()
+                .put_local_blob(KEY, "image/png", Vec::new());
+            v.disconnect_workspace(1_400).unwrap();
+            v.disconnect_workspace(1_500).unwrap();
+            assert!(v.take_workspace_bridge(1_600).is_none());
+        })
+    })
+    .unwrap();
+    store.close().await;
+    let reopened = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, WORKSPACE)
+        .await
         .unwrap();
-    let blob = retry_store.storage().get_blob(&key).await.unwrap().unwrap();
-    assert_eq!(blob.data, ONE_PIXEL_PNG);
-    retry_store.close().await;
+    assert_eq!(
+        reopened.get_blob(KEY).await.unwrap().unwrap().data,
+        ONE_PIXEL_PNG
+    );
+    reopened.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3739,8 +4199,21 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
             }
             std::thread::park();
         }
-        app.update(|cx| view.update(cx, |v, _, _| v.disconnect_workspace(2_200).unwrap()))
-            .unwrap();
+        pump(&platform, || {
+            app.update(|cx| {
+                view.update(cx, |v, _, _| match v.disconnect_workspace(2_200) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        assert_eq!(
+                            error.to_string(),
+                            "store error: workspace sync is in progress"
+                        );
+                        false
+                    }
+                })
+            })
+            .unwrap()
+        });
         store.close().await;
         key
     };
@@ -3827,6 +4300,16 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
             read(&|v, c| c.create_calls == 1 || !v.state.cloud.cloud_request_in_flight)
         });
         if held {
+            app.update(|cx| {
+                view.update(cx, |v, _, _| {
+                    let error = v.take_workspace_bridge(2_900).unwrap().err().unwrap();
+                    assert_eq!(
+                        error.to_string(),
+                        "store error: workspace sync is in progress"
+                    );
+                })
+            })
+            .unwrap();
             switch_to_b();
             assert!(read(&|v, _| {
                 v.state.active_workspace_id() == "ws-local-other" && v.workspace_bridge().is_none()

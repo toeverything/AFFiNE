@@ -1330,9 +1330,8 @@ fn history_page() -> PageDocSession {
 
 #[cfg(not(target_family = "wasm"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn history_previews_in_memory_compares_and_restores_or_reports_a_conflict_or_unsynced_edits()
-{
-    use affine_client::{HistoryBlockChange, HostKind, SqliteWorkspaceStore};
+async fn history_previews_restores_once_and_rejects_conflicts_or_unsynced_edits() {
+    use affine_client::{HistoryBlockChange, HostKind, MemoryHostBridge, SqliteWorkspaceStore};
     use affine_mobile::{
         MobileWorkspaceBridge,
         state::{HistoryTab, RestoreStep},
@@ -1573,6 +1572,38 @@ async fn history_previews_in_memory_compares_and_restores_or_reports_a_conflict_
                 assert!(!message.error, "{message:?}");
                 assert_eq!(archives, 1);
                 assert_eq!(restored.as_ref(), Some(&old_json));
+                shell.update(|v, _| {
+                    let mut bridge = v.workspace_bridge_mut().unwrap();
+                    let session = bridge.session_mut();
+                    let mut transport = MemoryHostBridge::new(HostKind::Native, "mobile");
+                    session.on_ws_open(&mut transport, WS_URL, 4_100).unwrap();
+                    // The peer reports the missing page, then acknowledges the queued restore.
+                    session.on_tick(&mut transport, WS_URL, 4_101).unwrap();
+                    session.on_tick(&mut transport, WS_URL, 4_102).unwrap();
+                    assert!(!session.has_pending_push(DOC));
+                });
+                ports.0.lock().unwrap().calls.clear();
+                shell.activate("mobile.sheet.history.entry.20");
+                shell.activate("mobile.sheet.history.restore_btn");
+                shell.activate("mobile.sheet.history.restore_confirm");
+                shell.read(|v| {
+                    let panel = v.state.collab.history.as_ref().unwrap();
+                    assert_eq!(panel.restore, RestoreStep::Idle);
+                    assert!(panel.selected.is_none());
+                    assert!(panel.preview.current().is_none());
+                    let message = panel.message.as_ref().unwrap();
+                    assert!(!message.error);
+                    assert_eq!(message.text, MobileLocale::En.strings().collab.history_same);
+                });
+                assert!(
+                    !ports
+                        .0
+                        .lock()
+                        .unwrap()
+                        .calls
+                        .iter()
+                        .any(|c| c.starts_with("archive "))
+                );
             }
             "conflict" => {
                 assert!(message.error, "{message:?}");

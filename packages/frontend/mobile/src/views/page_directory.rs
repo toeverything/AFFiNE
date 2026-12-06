@@ -7,14 +7,15 @@ use std::{
     rc::Rc,
 };
 
-use affine_client::Origin;
+use affine_client::{Origin, domain::CivilDate};
 use affine_store::workspace_db::derive_page_id_for_op;
 use playground::directory::{
-    DirectoryError, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode, EditorDocPreview,
-    EditorDocSummary, MatchedDocSummary, WorkspaceDocDirectory, match_exact_substring_utf16,
+    DirectoryError, DocQueryPage, DocQueryRequest, EditorDocDisplay, EditorDocId, EditorDocMode,
+    EditorDocPreview, EditorDocSummary, JournalDay, MatchedDocSummary, WorkspaceDocDirectory,
+    match_exact_substring_utf16,
 };
 
-use crate::state::{MobileAppState, MobileDocRecord};
+use crate::state::{DocMode, MobileAppState, MobileDocRecord};
 
 /// Host-level event emitted by the embedded `PlaygroundView` or its `WorkspaceDocDirectory`.
 #[derive(Clone, Debug)]
@@ -32,6 +33,7 @@ pub(super) enum EditorShellEvent {
 pub(super) struct MobileDirShared {
     docs: Vec<EditorDocSummary>,
     previews: HashMap<String, EditorDocPreview>,
+    displays: HashMap<String, EditorDocDisplay>,
     create_intents: HashMap<String, (EditorDocSummary, bool)>,
     /// Workspace of the snapshot, which scopes the IDs of new documents.
     workspace_id: String,
@@ -139,6 +141,13 @@ impl WorkspaceDocDirectory for MobileShellDocDirectory {
             updated_at_ms: 1_764_002_000,
         };
         shared.docs.push(summary.clone());
+        shared.displays.insert(
+            id.clone(),
+            EditorDocDisplay {
+                mode,
+                journal: None,
+            },
+        );
         if let Some(intent) = intent_id {
             shared
                 .create_intents
@@ -200,18 +209,37 @@ impl WorkspaceDocDirectory for MobileShellDocDirectory {
     fn doc_preview(&self, id: &EditorDocId) -> Option<EditorDocPreview> {
         self.shared.borrow().previews.get(id.as_str()).cloned()
     }
+
+    fn doc_display(&self, id: &EditorDocId) -> Option<EditorDocDisplay> {
+        self.shared.borrow().displays.get(id.as_str()).copied()
+    }
 }
 
 fn directory_entry(
     doc: &MobileDocRecord,
     locale: crate::strings::MobileLocale,
-) -> (EditorDocSummary, EditorDocPreview) {
+    today: Option<CivilDate>,
+) -> (EditorDocSummary, EditorDocPreview, EditorDocDisplay) {
     let title = doc.display_title(locale);
+    let mode = match doc.primary_mode {
+        DocMode::Page => EditorDocMode::Page,
+        DocMode::Edgeless => EditorDocMode::Edgeless,
+    };
+    let journal = doc
+        .journal_date
+        .as_deref()
+        .and_then(CivilDate::parse)
+        .zip(today)
+        .map(|(date, today)| match date.cmp(&today) {
+            std::cmp::Ordering::Less => JournalDay::Past,
+            std::cmp::Ordering::Equal => JournalDay::Today,
+            std::cmp::Ordering::Greater => JournalDay::Future,
+        });
     (
         EditorDocSummary {
             id: EditorDocId::new(doc.id.clone()),
             title: title.clone(),
-            mode: EditorDocMode::Page,
+            mode,
             updated_at_ms: doc.updated_at_ms,
         },
         EditorDocPreview {
@@ -220,19 +248,21 @@ fn directory_entry(
             updated_at_ms: doc.updated_at_ms,
             revision: doc.clock,
         },
+        EditorDocDisplay { mode, journal },
     )
 }
 
 /// Refresh the shared directory snapshot from the active workspace's non-trashed docs. With
 /// `since` as `(docs revision, bulk revision)` of the same workspace, only the documents changed
 /// after it are refreshed in place, unless one of them joined or left the directory; otherwise
-/// the snapshot is rebuilt.
+/// the snapshot is rebuilt. Return whether any reference title or icon changed.
 pub(super) fn sync_directory_snapshot(
     state: &MobileAppState,
     shared: &Rc<RefCell<MobileDirShared>>,
     since: Option<(u64, u64)>,
-) {
+) -> bool {
     let locale = state.locale();
+    let today = CivilDate::parse(&state.today_date);
     let ws = state.active_workspace();
     let mut directory = shared.borrow_mut();
     if directory.workspace_id != ws.summary.id {
@@ -252,25 +282,39 @@ pub(super) fn sync_directory_snapshot(
                 .into_iter()
                 .filter_map(|id| ws.doc(id))
                 .filter(|d| !d.trashed);
+            let mut display_changed = false;
             for doc in active {
-                let (summary, preview) = directory_entry(doc, locale);
+                let (summary, preview, display) = directory_entry(doc, locale, today);
                 if let Some(slot) = directory.docs.iter_mut().find(|d| d.id == summary.id) {
                     *slot = summary;
                 }
+                display_changed |= directory.displays.insert(doc.id.clone(), display)
+                    != Some(display)
+                    || directory
+                        .previews
+                        .get(&doc.id)
+                        .is_none_or(|old| old.title != preview.title);
                 directory.previews.insert(doc.id.clone(), preview);
             }
-            return;
+            return display_changed;
         }
     }
     directory.docs.clear();
-    directory.previews.clear();
+    let old_previews = std::mem::take(&mut directory.previews);
+    let old_displays = std::mem::take(&mut directory.displays);
     let ids = ws.docs().iter().map(|doc| doc.id.clone());
     directory.reserved_ids.extend(ids);
+    let mut title_changed = false;
     for doc in ws.docs().iter().filter(|d| !d.trashed) {
-        let (summary, preview) = directory_entry(doc, locale);
+        let (summary, preview, display) = directory_entry(doc, locale, today);
+        title_changed |= old_previews
+            .get(&doc.id)
+            .is_none_or(|old| old.title != preview.title);
         directory.docs.push(summary);
         directory.previews.insert(doc.id.clone(), preview);
+        directory.displays.insert(doc.id.clone(), display);
     }
+    title_changed || old_displays != directory.displays
 }
 
 /// Drain pending open/create events emitted by the embedded `PlaygroundView` into `MobileAppState`.

@@ -43,7 +43,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use affine_client::{AccessibilityTree, PlatformAccessibility};
+use affine_client::{
+    AccessibilityTree, PlatformAccessibility, Scope, history::HistoryRevertSession,
+};
+use affine_store::AccountScope;
 use ui::{
     App, Bounds, Context, Direction, EntityInputHandler, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, Styled,
@@ -113,6 +116,8 @@ pub(super) fn row_dir(dir: Direction) -> ui::Div {
 /// Root GPU UI view for the L4 mobile product shell.
 pub struct MobileShellView {
     pub state: MobileAppState,
+    pub(crate) history_revert: HistoryRevertSession,
+    pub(crate) history_revert_context: Option<HistoryRevertContext>,
     pub(crate) workspace_bridge: Option<Arc<Mutex<crate::workspace_bridge::MobileWorkspaceBridge>>>,
     pub(crate) cloud_host: Option<Arc<Mutex<Option<Box<dyn crate::state::MobileCloudHost>>>>>,
     #[cfg(not(target_family = "wasm"))]
@@ -129,6 +134,14 @@ pub struct MobileShellView {
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
     pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
     pub(crate) public_generation: u64,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct HistoryRevertContext {
+    pub(crate) workspace: Scope,
+    pub(crate) account: Option<AccountScope>,
+    pub(crate) generation: Option<u64>,
+    pub(crate) doc_id: String,
 }
 
 impl MobileShellView {
@@ -154,6 +167,8 @@ impl MobileShellView {
         );
         Self {
             state,
+            history_revert: HistoryRevertSession::default(),
+            history_revert_context: None,
             workspace_bridge: None,
             cloud_host: None,
             #[cfg(not(target_family = "wasm"))]
@@ -483,6 +498,7 @@ impl Render for MobileShellView {
         let now_ms = self.now_ms(cx);
         #[cfg(not(target_family = "wasm"))]
         self.detach_inactive_workspace(now_ms);
+        self.refresh_history_revert_context();
         window.set_touch_gestures_enabled(true);
         if self.public_view.is_some() {
             return self.render_public_doc_screen(window, cx);

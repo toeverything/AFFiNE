@@ -363,6 +363,14 @@ fn toc_entries(pv: &PlaygroundView) -> Vec<TocEntry> {
         .collect()
 }
 
+struct DirectorySnapshot {
+    workspace_id: String,
+    docs_rev: u64,
+    bulk_rev: u64,
+    locale: crate::strings::MobileLocale,
+    today: String,
+}
+
 /// Encapsulates `MobileShellView`'s embedded `PlaygroundView` entity and incremental CRDT sync
 /// bookkeeping (`encode_diff_v1` via state vector, zero whole-doc rebuild on remote updates).
 #[derive(Default)]
@@ -372,8 +380,7 @@ pub(super) struct EmbeddedPageEditor {
     loaded_doc: Option<(String, String)>,
     /// CRDT cache revision of the loaded document that the editor content already contains.
     synced_crdt_rev: Option<u64>,
-    /// `(workspace id, docs revision, bulk revision, locale)` of the last directory snapshot.
-    dir_snapshot: Option<(String, u64, u64, crate::strings::MobileLocale)>,
+    dir_snapshot: Option<DirectorySnapshot>,
     last_seen_view_sv: Vec<u8>,
     last_doc_rev: u64,
     /// Gates last applied to the editor; `None` until the first sync of a new editor.
@@ -440,15 +447,26 @@ impl EmbeddedPageEditor {
             ws.doc_bulk_revision(),
             state.locale(),
         );
-        let snapshot = self
-            .dir_snapshot
-            .as_ref()
-            .filter(|(id, _, bulk, loc)| id == ws_id && *bulk == bulk_rev && *loc == locale);
-        if snapshot.is_none_or(|(_, docs, _, _)| *docs != docs_rev) {
-            let since = snapshot.map(|(_, docs, bulk, _)| (*docs, *bulk));
-            sync_directory_snapshot(state, &self.dir, since);
-            self.dir_snapshot = Some((ws_id.to_string(), docs_rev, bulk_rev, locale));
-        }
+        let snapshot = self.dir_snapshot.as_ref().filter(|snapshot| {
+            snapshot.workspace_id == ws_id
+                && snapshot.bulk_rev == bulk_rev
+                && snapshot.locale == locale
+                && snapshot.today == state.today_date
+        });
+        let display_changed = if snapshot.is_none_or(|snapshot| snapshot.docs_rev != docs_rev) {
+            let since = snapshot.map(|snapshot| (snapshot.docs_rev, snapshot.bulk_rev));
+            let changed = sync_directory_snapshot(state, &self.dir, since);
+            self.dir_snapshot = Some(DirectorySnapshot {
+                workspace_id: ws_id.to_owned(),
+                docs_rev,
+                bulk_rev,
+                locale,
+                today: state.today_date.clone(),
+            });
+            changed
+        } else {
+            false
+        };
 
         let form_factor = if content_w >= 720.0 {
             FormFactor::Tablet
@@ -552,6 +570,7 @@ impl EmbeddedPageEditor {
         let crdt_rev = ws.doc_crdt_revision(doc_id);
         let remote_changed =
             !switched_doc && crdt_rev.is_some() && crdt_rev != self.synced_crdt_rev;
+        let directory_only = display_changed && entity.read(cx).doc_rev() == self.last_doc_rev;
 
         self.syncing.set(true);
         let (doc_rev, next_sv) = entity.update(cx, |pv, cx| {
@@ -584,14 +603,19 @@ impl EmbeddedPageEditor {
                         let _ = page.apply_remote_update_v1(update);
                     }
                 });
+            } else if display_changed {
+                // Run a layout pass. Block fingerprints reuse bodies whose links did not change.
+                pv.edit_document(cx, |_| ());
             }
             if let Some(heading) = reveal {
                 pv.reveal_outline_heading(heading, cx);
             }
             let doc_rev = pv.doc_rev();
             // The state vector only changes together with the document revision.
-            let next_sv =
-                (switched_doc || remote_changed || doc_rev != self.last_doc_rev).then(|| {
+            let next_sv = (switched_doc
+                || remote_changed
+                || (!directory_only && doc_rev != self.last_doc_rev))
+                .then(|| {
                     pv.document()
                         .workspace
                         .page(doc_id)
@@ -604,6 +628,8 @@ impl EmbeddedPageEditor {
             self.loaded_doc = Some((ws.scope.workspace_id.clone(), doc_id.to_string()));
             self.synced_crdt_rev = crdt_rev;
             self.last_seen_view_sv = next_sv.unwrap_or_default();
+            self.last_doc_rev = doc_rev;
+        } else if directory_only {
             self.last_doc_rev = doc_rev;
         } else if doc_rev != self.last_doc_rev {
             self.synced_crdt_rev = sync_playground_edits_back(state, doc_id, entity.read(cx));

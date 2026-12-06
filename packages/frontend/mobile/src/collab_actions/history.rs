@@ -8,10 +8,31 @@ use ui::Context;
 use super::{CollabReply, CollabResult, HostHistoryPort, history_port};
 use crate::{
     MobileShellView,
-    state::{CollabMessage, HISTORY_PAGE_SIZE, HistoryTab, RestoreStep},
+    state::{CollabMessage, HISTORY_PAGE_SIZE, HistoryTab, MobileSheet, RestoreStep},
+    views::HistoryRevertContext,
 };
 
 impl MobileShellView {
+    pub(crate) fn refresh_history_revert_context(&mut self) {
+        let context = self.state.collab.history.as_ref().and_then(|panel| {
+            (self.state.active_sheet == MobileSheet::History).then(|| HistoryRevertContext {
+                workspace: self.state.active_workspace().scope.clone(),
+                account: self.state.cloud.active_account.clone(),
+                generation: self.state.cloud.auth.generation(&panel.scope),
+                doc_id: panel.doc_id.clone(),
+            })
+        });
+        if self.history_revert_context != context {
+            self.history_revert.clear();
+            self.history_revert_context = context;
+        }
+    }
+
+    pub(crate) fn clear_history_revert(&mut self) {
+        self.history_revert.clear();
+        self.history_revert_context = None;
+    }
+
     /// Open `History` for `doc_id` and read the newest versions.
     pub(crate) fn open_history_action(&mut self, doc_id: &str, cx: &mut Context<Self>) {
         let now_ms = self.now_ms(cx);
@@ -202,6 +223,7 @@ impl MobileShellView {
 
     /// `Restore this version`, then its confirmation.
     pub(crate) fn restore_history_action(&mut self, cx: &mut Context<Self>) {
+        self.refresh_history_revert_context();
         let strings = self.state.locale().strings().collab;
         let now_ms = self.now_ms(cx) as i64;
         if self.state.collab.is_busy() {
@@ -256,8 +278,16 @@ impl MobileShellView {
                     Err(strings.history_unsynced)
                 } else {
                     match session.open_document(&doc) {
-                        Ok(live) => prepare_revert(live, &scope, generation, &ws, &entry, snapshot)
-                            .map_err(|e| revert_message(&e, false, strings)),
+                        Ok(live) => prepare_revert(
+                            &self.history_revert,
+                            live,
+                            &scope,
+                            generation,
+                            &ws,
+                            &entry,
+                            snapshot,
+                        )
+                        .map_err(|e| revert_message(&e, false, strings)),
                         Err(_) => Err(strings.history_open_page),
                     }
                 }
@@ -265,7 +295,13 @@ impl MobileShellView {
             None => Err(strings.not_connected),
         };
         let prepared = match prepared {
-            Ok(prepared) => prepared,
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => {
+                panel.clear_preview();
+                panel.selected = None;
+                panel.message = Some(CollabMessage::info(strings.history_same));
+                return;
+            }
             Err(text) => {
                 panel.restore = RestoreStep::Idle;
                 panel.message = Some(CollabMessage::error(text));
@@ -289,6 +325,7 @@ impl MobileShellView {
 
     /// Commit an archived restore under one write borrow of the connected session.
     fn commit_history_restore(&mut self, result: CollabResult, now_ms: i64) {
+        self.refresh_history_revert_context();
         let strings = self.state.locale().strings().collab;
         let archived = match result {
             Ok(CollabReply::Archived(archived)) => archived,

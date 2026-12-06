@@ -1,12 +1,26 @@
 //! Authoritative workspace-bridged document lifecycle actions on [`MobileShellView`]. Each
 //! action that writes refuses a workspace that a cloud switch fences.
 
-use affine_client::ClientResult;
-use std::sync::{Arc, Mutex, MutexGuard};
+use affine_client::{ClientError, ClientResult};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use crate::{
     state::MobileAppState, views::MobileShellView, workspace_bridge::MobileWorkspaceBridge,
 };
+
+fn workspace_sync_busy() -> ClientError {
+    ClientError::Store("workspace sync is in progress".into())
+}
+
+pub(crate) fn try_workspace_bridge(
+    shared: &Mutex<MobileWorkspaceBridge>,
+) -> ClientResult<MutexGuard<'_, MobileWorkspaceBridge>> {
+    match shared.try_lock() {
+        Ok(bridge) => Ok(bridge),
+        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(workspace_sync_busy()),
+    }
+}
 
 impl MobileShellView {
     /// Construct a `MobileShellView` backed by an authoritative [`MobileWorkspaceBridge`].
@@ -22,10 +36,21 @@ impl MobileShellView {
         view
     }
 
-    pub(crate) fn prepare_workspace_detach(&self, now_ms: i64) -> ClientResult<()> {
+    pub(crate) fn prepare_workspace_detach(&mut self, now_ms: i64) -> ClientResult<()> {
         let Some(shared) = &self.workspace_bridge else {
             return Ok(());
         };
+        // A shell update excludes new tick and media tasks. Check queued work before trying
+        // the lock because its worker can still be waiting to start.
+        #[cfg(not(target_family = "wasm"))]
+        if self
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.has_pending_work())
+        {
+            return Err(workspace_sync_busy());
+        }
+        let mut bridge = try_workspace_bridge(shared)?;
         #[cfg(not(target_family = "wasm"))]
         if let Some(connection) = &self.connection {
             let now_ms = (connection.now_ms)();
@@ -35,17 +60,11 @@ impl MobileShellView {
                 .iter()
                 .find(|ws| ws.scope.workspace_id == connection.workspace_id)
             {
-                shared
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .sync_from_workspace(ws, now_ms)?;
+                bridge.sync_from_workspace(ws, now_ms)?;
             }
-            return connection.save_before_detach(Arc::clone(shared), now_ms);
+            return connection.save_before_detach(&mut bridge, now_ms);
         }
-        shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .sync_from_state(&self.state, now_ms)?;
+        bridge.sync_from_state(&self.state, now_ms)?;
         Ok(())
     }
 
@@ -65,6 +84,7 @@ impl MobileShellView {
         mut bridge: MobileWorkspaceBridge,
         now_ms: i64,
     ) {
+        self.clear_history_revert();
         #[cfg(not(target_family = "wasm"))]
         {
             self.connection = None;
@@ -90,6 +110,11 @@ impl MobileShellView {
         &mut self,
         now_ms: i64,
     ) -> Option<ClientResult<MobileWorkspaceBridge>> {
+        // A cloud move can keep a bridge to read its store after disconnect. Taking the
+        // bridge also transfers its ownership, so the move must release its reference first.
+        if Arc::get_mut(self.workspace_bridge.as_mut()?).is_none() {
+            return Some(Err(workspace_sync_busy()));
+        }
         if let Err(error) = self.prepare_workspace_detach(now_ms) {
             return Some(Err(error));
         }
@@ -98,15 +123,14 @@ impl MobileShellView {
             Ok(mutex) => mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
             Err(shared) => {
                 self.workspace_bridge = Some(shared);
-                return Some(Err(affine_client::ClientError::Store(
-                    "workspace sync is in progress".into(),
-                )));
+                return Some(Err(workspace_sync_busy()));
             }
         };
         #[cfg(not(target_family = "wasm"))]
         {
             self.connection = None;
         }
+        self.clear_history_revert();
         Some(Ok(bridge))
     }
 
