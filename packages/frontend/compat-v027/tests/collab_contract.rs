@@ -28,12 +28,21 @@ const NOW_RIIR: &str = "2023-11-14T22:13:20+00:00";
 struct Tape {
     requests: Vec<RawHttpRequest>,
     replies: VecDeque<RemoteResult<RawHttpResponse>>,
+    before_accept: Option<RemoteResult<RawHttpResponse>>,
 }
 
 impl RawHttpTransport for Tape {
     fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
+        let before_accept = self.requests.is_empty()
+            && self.before_accept.is_some()
+            && graphql_body(&request)["operationName"] == "getInviteInfo";
         self.requests.push(request);
-        Box::pin(async { self.replies.pop_front().expect("unexpected HTTP request") })
+        Box::pin(async move {
+            if before_accept {
+                return self.before_accept.take().expect("preview fixture");
+            }
+            self.replies.pop_front().expect("unexpected HTTP request")
+        })
     }
 }
 
@@ -74,11 +83,15 @@ fn scope() -> AccountScope {
 fn adapter(
     replies: impl IntoIterator<Item = RemoteResult<RawHttpResponse>>,
 ) -> CompatV027Adapter<Tape> {
+    bound_adapter(Tape {
+        replies: replies.into_iter().collect(),
+        ..Tape::default()
+    })
+}
+
+fn bound_adapter(tape: Tape) -> CompatV027Adapter<Tape> {
     let mut adapter = CompatV027Adapter::new(
-        Tape {
-            replies: replies.into_iter().collect(),
-            ..Tape::default()
-        },
+        tape,
         HttpClient::Native(NativeClient {
             installation_id: "installation".into(),
             platform: NativePlatform::Android,
@@ -373,17 +386,18 @@ async fn member_role_update_rejects_owner_and_external_before_any_request() {
     assert!(adapter.into_transport().requests.is_empty());
 }
 
+fn invite_info(status: Value) -> RemoteResult<RawHttpResponse> {
+    data(json!({ "getInviteInfo": {
+        "workspace": { "id": "ws", "name": "Notes" },
+        "user": { "name": "Lin" },
+        "invitee": { "email": "alice@example.com" },
+        "status": status
+    }}))
+}
+
 #[tokio::test]
-async fn invite_preview_keeps_a_missing_status_and_accept_reports_the_server_status() {
+async fn invite_preview_keeps_a_missing_status() {
     let scope = scope();
-    let info = |status: Value| {
-        data(json!({ "getInviteInfo": {
-            "workspace": { "id": "ws", "name": "Notes" },
-            "user": { "name": "Lin" },
-            "invitee": { "email": "alice@example.com" },
-            "status": status
-        }}))
-    };
     let token = InviteToken::new("invite-1");
     for (wire, status) in [
         (Value::Null, None),
@@ -391,7 +405,7 @@ async fn invite_preview_keeps_a_missing_status_and_accept_reports_the_server_sta
         (json!("UnderReview"), Some(MemberInviteStatus::UnderReview)),
         (json!("Accepted"), Some(MemberInviteStatus::Accepted)),
     ] {
-        let mut adapter = adapter([info(wire)]);
+        let mut adapter = adapter([invite_info(wire)]);
         let preview = adapter.preview_invite(&scope, &token).await.unwrap();
         assert_eq!(preview.status, status);
         assert_eq!(preview.workspace_id, "ws");
@@ -399,39 +413,124 @@ async fn invite_preview_keeps_a_missing_status_and_accept_reports_the_server_sta
         assert_eq!(preview.inviter_name.as_deref(), Some("Lin"));
         assert_eq!(preview.email.as_deref(), Some("alice@example.com"));
     }
+}
 
-    let mut accepting = adapter([
-        data(json!({ "acceptInviteById": true })),
-        info(json!("UnderReview")),
-    ]);
-    let status = accepting.accept_invite(&scope, &token).await.unwrap();
-    assert_eq!(status, MemberInviteStatus::UnderReview);
-    let tape = accepting.into_transport();
-    assert_eq!(
-        operations(&tape),
-        ["acceptInviteByInviteId", "getInviteInfo"]
-    );
-    assert_eq!(
-        graphql_body(&tape.requests[0])["variables"],
-        json!({ "inviteId": "invite-1" })
-    );
-
-    // The Rust server deletes an accepted email invitation. A preview without a status
-    // also follows an accepted invitation.
-    for after_accept in [
-        graphql_error("INVALID_INVITATION", "INVALID_INPUT", 400),
-        info(Value::Null),
+#[tokio::test]
+async fn acceptance_preserves_explicit_review_and_seat_status() {
+    let scope = scope();
+    let token = InviteToken::new("invite-1");
+    for (wire, expected) in [
+        ("UnderReview", MemberInviteStatus::UnderReview),
+        ("NeedMoreSeat", MemberInviteStatus::NeedMoreSeat),
+        ("Accepted", MemberInviteStatus::Accepted),
     ] {
-        let mut adapter = adapter([data(json!({ "acceptInviteById": true })), after_accept]);
-        let status = adapter.accept_invite(&scope, &token).await.unwrap();
-        assert_eq!(status, MemberInviteStatus::Accepted);
+        let mut adapter = adapter([
+            invite_info(Value::Null),
+            data(json!({ "acceptInviteById": true })),
+            invite_info(json!(wire)),
+        ]);
+        assert_eq!(adapter.accept_invite(&scope, &token).await, Ok(expected));
+        let tape = adapter.into_transport();
+        assert_eq!(
+            operations(&tape),
+            ["getInviteInfo", "acceptInviteByInviteId", "getInviteInfo"]
+        );
+        for request in &tape.requests {
+            assert_eq!(
+                graphql_body(request)["variables"],
+                json!({ "inviteId": "invite-1" })
+            );
+        }
     }
-    let mut adapter = adapter([
-        data(json!({ "acceptInviteById": true })),
-        graphql_error("TOO_MANY_REQUEST", "TOO_MANY_REQUESTS", 429),
-    ]);
-    let error = adapter.accept_invite(&scope, &token).await.unwrap_err();
-    assert!(matches!(error, RemoteError::RateLimited { .. }));
+}
+
+#[tokio::test]
+async fn acceptance_checks_membership_for_missing_invitation_or_status() {
+    let scope = scope();
+    let token = InviteToken::new("invite-1");
+    for after_accept in [
+        || graphql_error("INVALID_INVITATION", "INVALID_INPUT", 400),
+        || response(404, &[], Vec::new()),
+        || invite_info(Value::Null),
+    ] {
+        for (id, expected) in [
+            (
+                "unrelated-workspace",
+                Err(RemoteError::InvalidOrExpiredInvite),
+            ),
+            ("ws", Ok(MemberInviteStatus::Accepted)),
+        ] {
+            let mut adapter = bound_adapter(Tape {
+                before_accept: Some(invite_info(json!("Pending"))),
+                replies: VecDeque::from([
+                    data(json!({ "acceptInviteById": true })),
+                    after_accept(),
+                    data(json!({ "workspaces": [{
+                    "id": id, "role": "Collaborator",
+                    "permissions": { "Workspace_CreateDoc": true }
+                }] })),
+                ]),
+                ..Tape::default()
+            });
+            assert_eq!(adapter.accept_invite(&scope, &token).await, expected);
+            let tape = adapter.into_transport();
+            assert_eq!(
+                operations(&tape),
+                [
+                    "getInviteInfo",
+                    "acceptInviteByInviteId",
+                    "getInviteInfo",
+                    "listWorkspaces"
+                ]
+            );
+            for request in &tape.requests {
+                assert_eq!(
+                    header(request, "authorization"),
+                    Some("Bearer access-fixture")
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn acceptance_propagates_confirmation_and_membership_lookup_errors() {
+    let scope = scope();
+    let token = InviteToken::new("invite-1");
+    for (reply, expected) in [
+        (
+            (|| response(429, &[("Retry-After", "7")], Vec::new())) as fn() -> _,
+            RemoteError::RateLimited {
+                retry_after_ms: Some(7_000),
+            },
+        ),
+        (
+            || response(503, &[], Vec::new()),
+            RemoteError::TransientNetwork,
+        ),
+        (
+            || Err(RemoteError::TransientNetwork),
+            RemoteError::TransientNetwork,
+        ),
+    ] {
+        for verify_membership in [false, true] {
+            let mut replies = vec![
+                invite_info(Value::Null),
+                data(json!({ "acceptInviteById": true })),
+            ];
+            if verify_membership {
+                replies.push(graphql_error("NOT_FOUND", "RESOURCE_NOT_FOUND", 404));
+            }
+            replies.push(reply());
+            let count = replies.len();
+            let mut adapter = adapter(replies);
+            assert_eq!(
+                adapter.accept_invite(&scope, &token).await,
+                Err(expected.clone())
+            );
+            assert_eq!(adapter.into_transport().requests.len(), count);
+        }
+    }
 }
 
 #[tokio::test]
@@ -497,9 +596,25 @@ async fn collaboration_errors_map_to_remote_errors() {
     ];
     for (reply, expected) in cases {
         let label = format!("{expected:?}");
-        let mut adapter = adapter([reply]);
+        let mut adapter = adapter([invite_info(Value::Null), reply]);
         let error = adapter.accept_invite(&scope, &token).await.unwrap_err();
         assert_eq!(error, expected, "{label}");
+    }
+
+    for (name, expected) in [
+        ("USER_NOT_FOUND", RemoteError::AccountDeleted),
+        (
+            "WORKSPACE_PERMISSION_NOT_FOUND",
+            RemoteError::PermissionRevoked,
+        ),
+    ] {
+        let mut adapter = adapter([
+            invite_info(Value::Null),
+            data(json!({"acceptInviteById": true})),
+            rest_error(name, "RESOURCE_NOT_FOUND", 404, &[]),
+        ]);
+        assert_eq!(adapter.accept_invite(&scope, &token).await, Err(expected));
+        assert_eq!(adapter.into_transport().requests.len(), 3);
     }
 
     // Outside an invitation, `NOT_FOUND` is not an invitation error.
@@ -998,5 +1113,498 @@ async fn path_segment_validation_rejects_empty_and_dot_segments() {
             Err(RemoteError::Protocol(_))
         ));
         assert_eq!(reader.into_transport().requests.len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn revoked_member_cannot_use_any_collaboration_port() {
+    let scope = scope();
+    let denied = || graphql_error("SPACE_ACCESS_DENIED", "NO_PERMISSION", 403);
+    let mut adapter = adapter([
+        data(json!({ "leaveWorkspace": true })),
+        denied(),
+        denied(),
+        denied(),
+        denied(),
+    ]);
+    adapter.leave_workspace(&scope, "ws").await.unwrap();
+    assert_eq!(
+        adapter
+            .list_members(
+                &scope,
+                "ws",
+                MemberQuery {
+                    skip: 0,
+                    take: 1,
+                    query: None
+                }
+            )
+            .await
+            .unwrap_err(),
+        RemoteError::PermissionRevoked,
+    );
+    assert_eq!(
+        adapter
+            .publish_doc(&scope, "ws", "doc", PublicDocViewMode::Page)
+            .await
+            .unwrap_err(),
+        RemoteError::PermissionRevoked,
+    );
+    assert_eq!(
+        adapter
+            .list_doc_histories(&scope, "ws", "doc", None, 1)
+            .await
+            .unwrap_err(),
+        RemoteError::PermissionRevoked,
+    );
+    let entry = DocHistoryEntry {
+        timestamp_ms: NOW,
+        opaque_version_token: NOW_RIIR.into(),
+        editor_name: None,
+        editor_avatar_url: None,
+    };
+    assert_eq!(
+        adapter
+            .archive_before_recover(&scope, "ws", "doc", &entry)
+            .await,
+        Err(RemoteError::PermissionRevoked),
+    );
+}
+
+#[path = "../../client/tests/support/document_peer.rs"]
+mod document_peer;
+
+#[tokio::test]
+async fn history_preview_and_forward_recovery_preserve_remote_edits() {
+    use affine_client::{
+        HostKind, MemoryHostBridge, SqliteWorkspaceStore,
+        history::{
+            HistoryPreviewSession, HistoryRevertError, HistoryRevertSession, prepare_revert,
+        },
+    };
+    use affine_store::{
+        PeerSyncEvent,
+        workspace_db::{PageIdSource, WorkspaceRootDoc},
+    };
+    use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+    use document_peer::MemoryDocumentPeer;
+
+    let scope = scope();
+    let entry = DocHistoryEntry {
+        timestamp_ms: NOW,
+        opaque_version_token: NOW_RIIR.into(),
+        editor_name: None,
+        editor_avatar_url: None,
+    };
+    for change in ["none", "rename", "edit", "delete"] {
+        let path = std::env::temp_dir().join(format!(
+            "affine-history-contract-{}-{change}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        let store = SqliteWorkspaceStore::open(&path, "native", "collaboration", "ws")
+            .await
+            .unwrap();
+        let mut session = store
+            .load_workspace_session(
+                &scope.user_id,
+                17,
+                HostKind::Native,
+                "collaboration",
+                ORIGIN,
+                NOW,
+            )
+            .await
+            .unwrap();
+        let peer = MemoryDocumentPeer::default();
+        session.bind_document_peer(Box::new(peer.clone())).unwrap();
+
+        let mut page = PageDocSession::new("doc", 2).unwrap();
+        let target_title = if change == "none" {
+            "Old title"
+        } else {
+            "Page title"
+        };
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: target_title.into(),
+            },
+            None,
+            None,
+            NOW as u64,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            NOW as u64,
+        )
+        .unwrap();
+        let target = page.encode_update_v1().unwrap();
+        if change == "none" {
+            page.remove_text("root", "prop:title", 0, 9, NOW as u64)
+                .unwrap();
+            page.insert_text("root", "prop:title", 0, "Current title", NOW as u64)
+                .unwrap();
+        }
+        page.add_block("live", BlockSpec::Divider, Some("note"), None, NOW as u64)
+            .unwrap();
+        store
+            .persist_doc_update("doc", &page.encode_update_v1().unwrap(), NOW)
+            .await
+            .unwrap();
+        session.register_loaded_doc("doc", page);
+        let title = if change == "none" {
+            "Current title"
+        } else {
+            "Page title"
+        };
+        session
+            .directory()
+            .lock_directory()
+            .db_mut()
+            .create_page(PageIdSource::Explicit("doc"), title, NOW)
+            .unwrap();
+        store
+            .flush_session_mutations(&mut session, None, NOW)
+            .await
+            .unwrap();
+
+        let mut adapter = adapter([
+            response(200, &[], target),
+            data(json!({ "recoverDoc": NOW_RIIR })),
+        ]);
+        let snapshot = adapter
+            .fetch_history_snapshot(&scope, "ws", "doc", &entry)
+            .await
+            .unwrap();
+        let before = store
+            .storage()
+            .get_doc_readonly("doc")
+            .await
+            .unwrap()
+            .unwrap()
+            .bin;
+        let mut preview = HistoryPreviewSession::default();
+        let old = preview.open("doc", &snapshot).unwrap();
+        assert_eq!(old.title(), target_title);
+        assert!(old.block("live").is_none());
+        assert_eq!(
+            store
+                .storage()
+                .get_doc_readonly("doc")
+                .await
+                .unwrap()
+                .unwrap()
+                .bin,
+            before
+        );
+        assert_eq!(session.pending_persist_count(), 0);
+
+        let archived = prepare_revert(
+            &HistoryRevertSession::default(),
+            session.open_document("doc").unwrap(),
+            &scope,
+            0,
+            "ws",
+            &entry,
+            snapshot,
+        )
+        .unwrap()
+        .unwrap()
+        .archive_before_recover(&mut adapter)
+        .await
+        .unwrap();
+        match change {
+            "none" => {}
+            "rename" => {
+                session
+                    .directory()
+                    .lock_directory()
+                    .db_mut()
+                    .rename_page("doc", "Peer title")
+                    .unwrap();
+                store
+                    .flush_session_mutations(&mut session, None, NOW + 1)
+                    .await
+                    .unwrap();
+            }
+            "edit" | "delete" => {
+                let address = session.doc_address("doc").unwrap();
+                if change == "edit" {
+                    let mut remote = PageDocSession::new("doc", 29).unwrap();
+                    remote.apply_remote_update_v1(&before).unwrap();
+                    let vector = remote.encode_state_vector_v1().unwrap();
+                    remote
+                        .add_block("peer", BlockSpec::Divider, Some("note"), None, NOW as u64)
+                        .unwrap();
+                    peer.set_event(PeerSyncEvent::Updated {
+                        address,
+                        updates_v1: vec![remote.encode_diff_v1(&vector).unwrap()],
+                        timestamp_ms: NOW + 1,
+                    });
+                } else {
+                    let root = session
+                        .directory()
+                        .lock_directory()
+                        .db()
+                        .root()
+                        .encode_update_v1()
+                        .unwrap();
+                    let mut remote = WorkspaceRootDoc::from_update_v1("ws", 31, &root).unwrap();
+                    peer.set_event(PeerSyncEvent::Updated {
+                        address: session.doc_address("ws").unwrap(),
+                        updates_v1: vec![remote.delete_page("doc").unwrap().unwrap()],
+                        timestamp_ms: NOW + 1,
+                    });
+                }
+                session
+                    .on_ws_binary(
+                        &mut MemoryHostBridge::new(HostKind::Native, "fixture"),
+                        "wss://team.example.com",
+                        &[],
+                        NOW + 1,
+                    )
+                    .unwrap();
+                store
+                    .flush_session_mutations(&mut session, None, NOW + 1)
+                    .await
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+
+        let before_apply = session.doc_update_v1("doc");
+        let _ = peer.take_pushes();
+        let result = archived.apply_and_commit(&mut session, &scope, 0, NOW + 2);
+        if matches!(change, "edit" | "delete") {
+            assert!(
+                matches!(result, Err(HistoryRevertError::ConcurrentModification)),
+                "{change}: {result:?}"
+            );
+            assert_eq!(session.doc_update_v1("doc"), before_apply);
+            assert_eq!(session.pending_persist_count(), 0);
+            assert!(peer.take_pushes().is_empty());
+        } else {
+            assert!(result.unwrap());
+            assert!(session.doc_snapshot("doc").unwrap().block("live").is_none());
+            assert_eq!(
+                peer.take_pushes().len(),
+                if change == "none" { 2 } else { 1 }
+            );
+            store
+                .flush_session_mutations(&mut session, None, NOW + 2)
+                .await
+                .unwrap();
+            drop(session);
+            store.close().await;
+            let reopened = SqliteWorkspaceStore::open(&path, "native", "collaboration", "ws")
+                .await
+                .unwrap();
+            let page = reopened
+                .load_doc_session("doc", 33)
+                .await
+                .unwrap()
+                .unwrap()
+                .read_page_snapshot()
+                .unwrap();
+            assert_eq!(page.title(), target_title);
+            assert!(page.block("live").is_none());
+            let directory = reopened
+                .load_workspace_session(
+                    &scope.user_id,
+                    34,
+                    HostKind::Native,
+                    "collaboration",
+                    ORIGIN,
+                    NOW + 3,
+                )
+                .await
+                .unwrap();
+            let listed = directory
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .get_page("doc")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                listed.title,
+                if change == "rename" {
+                    "Peer title"
+                } else {
+                    target_title
+                }
+            );
+            reopened.close().await;
+        }
+        store.close().await;
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+#[tokio::test]
+async fn the_last_invited_member_accepts_and_the_next_invitation_exceeds_quota() {
+    let scope = scope();
+    let email = "seat-10@example.com";
+    let mut adapter = adapter([
+        data(json!({ "inviteMembers": [{ "email": email, "inviteId": "last-seat" }] })),
+        invite_info(json!("Pending")),
+        data(json!({ "acceptInviteById": true })),
+        graphql_error("INVALID_INVITATION", "INVALID_INPUT", 400),
+        data(json!({ "workspaces": [{
+            "id": "ws", "role": "Collaborator",
+            "permissions": { "Workspace_CreateDoc": true }
+        }] })),
+        graphql_error("NO_MORE_SEAT", "BAD_REQUEST", 400),
+    ]);
+    let invite = adapter
+        .invite_by_emails(&scope, "ws", &[email.into()])
+        .await
+        .unwrap();
+    assert_eq!(invite[0].status, InviteEntryStatus::Invited);
+    let last = InviteToken::new("last-seat");
+    assert_eq!(
+        adapter.accept_invite(&scope, &last).await,
+        Ok(MemberInviteStatus::Accepted)
+    );
+    assert_eq!(
+        adapter
+            .invite_by_emails(&scope, "ws", &["seat-11@example.com".into()])
+            .await
+            .unwrap_err(),
+        RemoteError::SeatLimitExceeded,
+    );
+}
+
+#[tokio::test]
+async fn frozen_history_blob_fallback_needs_two_scoped_reads_and_the_original_hash() {
+    use affine_client::remote::{AuthorizedBlobSource, BlobPort};
+    use affine_store::{DocAddress, DocRoute, WorkspaceResource};
+    use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+
+    let scope = scope();
+    let bytes = b"fixture image".to_vec();
+    let key = compute_blob_key(&bytes);
+    let mut page = PageDocSession::new("doc", 17).unwrap();
+    page.add_block(
+        "root",
+        BlockSpec::Page {
+            title: "Picture".into(),
+        },
+        None,
+        None,
+        1,
+    )
+    .unwrap();
+    let unrelated = page.encode_update_v1().unwrap();
+    page.add_block(
+        "image",
+        BlockSpec::Image {
+            source_id: key.clone(),
+            caption: String::new(),
+            width: 1.,
+            height: 1.,
+            xywh: None,
+        },
+        Some("root"),
+        None,
+        1,
+    )
+    .unwrap();
+    let history = page.encode_update_v1().unwrap();
+    let source = AuthorizedBlobSource::History {
+        address: DocAddress {
+            scope: scope.clone(),
+            route: DocRoute::Workspace {
+                id: "ws".into(),
+                resource: WorkspaceResource::Page("doc".into()),
+            },
+        },
+        timestamp_ms: NOW,
+    };
+    let failure = response(500, &[], br#"{"name":"INTERNAL_SERVER_ERROR"}"#.to_vec());
+    let info = |version: &str| {
+        response(
+            200,
+            &[],
+            json!({"compatibility": version}).to_string().into_bytes(),
+        )
+    };
+    let mut other_version = adapter([failure, info("0.27.5")]);
+    assert_eq!(
+        other_version.download(&source, &key).await,
+        Err(RemoteError::TransientNetwork)
+    );
+    assert_eq!(other_version.into_transport().requests.len(), 2);
+
+    for (snapshot, current, expected) in [
+        (
+            response(403, &[], vec![]),
+            None,
+            Err(RemoteError::PermissionRevoked),
+        ),
+        (
+            response(200, &[], unrelated),
+            None,
+            Err(RemoteError::PermissionRevoked),
+        ),
+        (
+            response(200, &[], history.clone()),
+            Some(response(404, &[], vec![])),
+            Err(RemoteError::TransientNetwork),
+        ),
+        (
+            response(200, &[], history.clone()),
+            Some(response(200, &[], bytes.clone())),
+            Ok(bytes.clone()),
+        ),
+        (
+            response(200, &[], history),
+            Some(response(200, &[], b"wrong".to_vec())),
+            Err(RemoteError::Protocol(
+                "Downloaded blob hash does not match".into(),
+            )),
+        ),
+    ] {
+        let requests = if current.is_some() { 4 } else { 3 };
+        let mut adapter = adapter(
+            [
+                response(500, &[], br#"{"name":"INTERNAL_SERVER_ERROR"}"#.to_vec()),
+                info("0.27.5-beta.5"),
+                snapshot,
+            ]
+            .into_iter()
+            .chain(current),
+        );
+        assert_eq!(adapter.download(&source, &key).await, expected);
+        let tape = adapter.into_transport();
+        assert_eq!(tape.requests.len(), requests);
+        assert!(
+            tape.requests[0]
+                .url
+                .ends_with("sourceType=history&docId=doc&timestampMs=1700000000000")
+        );
+        assert!(
+            tape.requests[2]
+                .url
+                .contains("/api/workspaces/ws/docs/doc/histories/")
+        );
+        if requests == 4 {
+            assert!(
+                tape.requests[3]
+                    .url
+                    .ends_with("sourceType=currentDoc&docId=doc")
+            );
+        }
+        assert!(
+            tape.requests.iter().all(|request| {
+                header(request, "authorization") == Some("Bearer access-fixture")
+            })
+        );
     }
 }

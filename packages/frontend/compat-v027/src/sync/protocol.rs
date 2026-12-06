@@ -255,6 +255,12 @@ impl WebsocketErrorBody {
         self.canonical_code() == "NOT_IN_SPACE" || self.name == "NOT_IN_SPACE"
     }
 
+    pub(super) fn is_permission_generation_changed(&self) -> bool {
+        self.status == Some(503)
+            && (self.canonical_code() == "SYNC_PERMISSION_GENERATION_CHANGED"
+                || self.name == "SYNC_PERMISSION_GENERATION_CHANGED")
+    }
+
     pub fn is_terminal_lifecycle_error(&self) -> bool {
         matches!(
             self.canonical_code(),

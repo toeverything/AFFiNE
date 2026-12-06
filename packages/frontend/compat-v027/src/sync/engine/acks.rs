@@ -224,10 +224,19 @@ impl SpaceSyncEngine {
                         );
                     }
                     Ok(WebsocketResponse::Err { error })
-                        if error.is_not_in_space() && !retried_not_in_space =>
+                        if (error.is_not_in_space()
+                            || error.is_permission_generation_changed())
+                            && !retried_not_in_space =>
                     {
                         self.joined_doc_ids.remove(&wire_doc_id);
-                        let _ = self.dispatch_push_doc_update(entry, true, now_ms);
+                        if self.in_flight.values().any(|pending| {
+                            matches!(&pending.request, InFlightRequest::JoinDocs { wire_doc_ids, .. }
+                                if wire_doc_ids.contains(&wire_doc_id))
+                        }) {
+                            self.offline_queue.push_back(entry);
+                        } else if self.dispatch_push_doc_update(entry.clone(), true, now_ms).is_err() {
+                            self.shelve_push_for_retry(entry, None, now_ms);
+                        }
                     }
                     Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
                         let code = error.auth_or_permission_code().to_owned();
@@ -241,6 +250,9 @@ impl SpaceSyncEngine {
                         );
                     }
                     Ok(WebsocketResponse::Err { error }) => {
+                        if error.is_permission_generation_changed() {
+                            self.joined_doc_ids.remove(&wire_doc_id);
+                        }
                         let doc_id = entry.doc_id.clone();
                         self.shelve_push_for_retry(entry, error.rate_limit_delay_ms(), now_ms);
                         self.emit_server_request_failed(SPACE_PUSH_DOC_UPDATE, Some(doc_id), error);

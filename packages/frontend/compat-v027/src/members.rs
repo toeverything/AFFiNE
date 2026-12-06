@@ -1,7 +1,8 @@
 use affine_client::remote::{
-    InviteEntryStatus, InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
-    MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, RemoteError, RemoteFuture,
-    RemoteResult, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
+    CatalogPort, InviteEntryStatus, InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview,
+    InviteToken, MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, RemoteError,
+    RemoteFuture, RemoteResult, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
+    WorkspaceRole,
 };
 use affine_store::AccountScope;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -127,8 +128,20 @@ fn decode_invite_response<D: DeserializeOwned>(
     response: &RawHttpResponse,
     now_ms: i64,
 ) -> RemoteResult<D> {
-    if let Some(error) = error_name(response).as_deref().and_then(invite_error) {
+    if matches!(response.status, 408 | 429 | 500..=599) {
+        return Err(normalize_error(
+            &Value::Null,
+            response.status,
+            response,
+            now_ms,
+        ));
+    }
+    let name = error_name(response);
+    if let Some(error) = name.as_deref().and_then(invite_error) {
         return Err(error);
+    }
+    if response.status == 404 && name.is_none() {
+        return Err(RemoteError::InvalidOrExpiredInvite);
     }
     check_status(response, now_ms)?;
     decode_graphql(response, now_ms)
@@ -520,6 +533,8 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
         token: &'a InviteToken,
     ) -> RemoteFuture<'a, MemberInviteStatus> {
         Box::pin(async move {
+            // Acceptance can remove the invitation. Read its workspace first.
+            let workspace_id = self.preview(scope, token).await?.workspace_id;
             let data: Value = self
                 .invite_graphql(
                     scope,
@@ -529,17 +544,27 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 )
                 .await?;
             receipt(&data, "acceptInviteById")?;
-            // Team workspaces can hold an accepted invitation for review or a seat.
-            // The Rust server deletes an email invitation when the invitee accepts it.
             match self.preview(scope, token).await {
-                Ok(InvitePreview {
-                    status: Some(status),
-                    ..
-                }) => Ok(status),
-                Ok(_) | Err(RemoteError::InvalidOrExpiredInvite) => {
-                    Ok(MemberInviteStatus::Accepted)
+                Ok(preview) => {
+                    if preview.workspace_id != workspace_id {
+                        return Err(protocol("Invitation workspace changed"));
+                    }
+                    if let Some(status) = preview.status {
+                        return Ok(status);
+                    }
                 }
-                Err(error) => Err(error),
+                Err(RemoteError::InvalidOrExpiredInvite) => {}
+                Err(error) => return Err(error),
+            }
+            if self
+                .list_workspaces(scope)
+                .await?
+                .iter()
+                .any(|workspace| workspace.id == workspace_id)
+            {
+                Ok(MemberInviteStatus::Accepted)
+            } else {
+                Err(RemoteError::InvalidOrExpiredInvite)
             }
         })
     }

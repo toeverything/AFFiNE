@@ -1056,3 +1056,83 @@ fn unconfirmed_delete_survives_reconnect_and_is_sent_before_other_edits() {
         }
     }
 }
+
+#[test]
+fn permission_generation_change_rejoins_and_replays_original_push() {
+    let mut peer = LegacyDocumentPeer::with_protocol(
+        scope(),
+        SpaceKind::Workspace("ws".into()),
+        IdConverter::new("ws"),
+        SyncProtocol::V2,
+    );
+    peer.on_input(PeerInput::Connect(ConnectionAuth::Browser), 0)
+        .unwrap();
+    let (epoch, _) = join(&mut peer, 2, 1);
+    let address = page(WorkspaceResource::Root);
+    peer.push(
+        PushUpdate {
+            address: address.clone(),
+            seq: LocalSeq(17),
+            update_v1: vec![0, 0],
+            intent: PushIntent::Update,
+        },
+        10,
+    )
+    .unwrap();
+    let (id, original) = request(&frames(&mut peer)[0]);
+    let stale = |id| {
+        format!(
+            "43{id}{}",
+            json!([{"error":{
+                "status":503, "name":"SYNC_PERMISSION_GENERATION_CHANGED",
+                "code":"SERVICE_UNAVAILABLE", "message":"Permission generation changed",
+            }}])
+        )
+    };
+    peer.on_connection_input(epoch, PeerInput::Text(&stale(id)), 11)
+        .unwrap();
+    let sent = frames(&mut peer);
+    assert_eq!(sent.len(), 1);
+    let (rejoin, join_payload) = request(&sent[0]);
+    assert_eq!(join_payload[0], "space:join-batch");
+    assert_eq!(
+        join_payload[1]["spaces"],
+        json!([{"spaceId":"ws", "spaceType":"workspace", "docId":"ws"}])
+    );
+    assert!(peer.drain_events().is_empty());
+    assert_eq!(peer.pending_pushes(), 1);
+    let joined = || json!({"clientId":"socket","protocolVersion":2,"success":true});
+    ack(&mut peer, epoch, rejoin, joined(), 12);
+    let (replay, sent) = request(&frames(&mut peer)[0]);
+    assert_eq!(sent, original);
+
+    peer.on_connection_input(epoch, PeerInput::Text(&stale(replay)), 13)
+        .unwrap();
+    assert!(frames(&mut peer).is_empty());
+    assert_eq!(peer.pending_pushes(), 1);
+    peer.on_input(PeerInput::Tick, 1_013).unwrap();
+    let (rejoin, sent) = request(&frames(&mut peer)[0]);
+    assert_eq!(sent, join_payload);
+    ack(&mut peer, epoch, rejoin, joined(), 1_014);
+    let (id, sent) = request(&frames(&mut peer)[0]);
+    assert_eq!(sent, original);
+    ack(
+        &mut peer,
+        epoch,
+        id,
+        json!({"accepted":true,"timestamp":1015}),
+        1_015,
+    );
+    let receipts: Vec<_> = peer
+        .drain_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            PeerSyncEvent::Committed { receipt, .. } => Some(receipt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].seq, LocalSeq(17));
+    assert_eq!(receipts[0].address, address);
+    assert_eq!(peer.pending_pushes(), 0);
+}

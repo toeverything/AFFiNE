@@ -1,9 +1,12 @@
-use affine_client::remote::{
-    AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind, RemoteError, RemoteFuture,
-    RemoteResult,
+use affine_client::{
+    history::HistoryPreviewSession,
+    remote::{
+        AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind, DocHistoryEntry,
+        DocHistoryPort, RemoteError, RemoteFuture, RemoteResult,
+    },
 };
 use affine_store::{
-    AccountScope, DocRoute, IdConverter, StoreResult,
+    AccountScope, DocRoute, IdConverter, StoreResult, WorkspaceResource,
     blob::{BlobSource, compute_blob_key},
 };
 use serde::{Deserialize, Serialize};
@@ -14,7 +17,8 @@ use crate::{
         ApiHttpMethod, GraphqlRequest, build_delete_blob_request, build_list_blobs_request,
     },
     http::{
-        CompatV027Adapter, RawHttpTransport, check_status, multipart, protocol, rest, wire_error,
+        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_json,
+        error_name, multipart, protocol, rest, wire_error,
     },
 };
 
@@ -322,6 +326,64 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             .ok_or(RemoteError::PermissionRevoked)
     }
 
+    async fn legacy_history_blob(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: &str,
+        doc_id: &str,
+        timestamp_ms: i64,
+        key: &str,
+    ) -> RemoteResult<Option<Vec<u8>>> {
+        // This release converts epoch milliseconds to a float before the i64 decode.
+        let ctx = self.scoped_context(scope)?;
+        let mut info = rest(&ctx, ApiHttpMethod::Get, "/info", None);
+        merge_headers(
+            &mut info.headers,
+            vec![("cache-control".into(), "no-store".into())],
+        );
+        let response = self.checked(&scope.origin, info).await?;
+        let info: Value = decode_json(&response.body)?;
+        if info["compatibility"] != "0.27.5-beta.5" {
+            return Err(RemoteError::TransientNetwork);
+        }
+        let timestamp = chrono::DateTime::from_timestamp_millis(timestamp_ms)
+            .ok_or(RemoteError::TransientNetwork)?;
+        let entry = DocHistoryEntry {
+            timestamp_ms,
+            opaque_version_token: timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            editor_name: None,
+            editor_avatar_url: None,
+        };
+        let history = self
+            .fetch_history_snapshot(scope, workspace_id, doc_id, &entry)
+            .await?;
+        let mut preview = HistoryPreviewSession::default();
+        let page = preview
+            .open(doc_id, &history)
+            .map_err(|_| protocol("Invalid history snapshot"))?;
+        let referenced = page.root.iter().flat_map(|root| root.walk()).any(|node| {
+            matches!(node.flavour.as_str(), "affine:image" | "affine:attachment")
+                && node.props.get("prop:sourceId").and_then(Value::as_str) == Some(key)
+        });
+        if !referenced {
+            return Err(RemoteError::PermissionRevoked);
+        }
+        // The server must also grant access to the same blob through the current page.
+        let current = BlobSource::CurrentDoc {
+            workspace_id: workspace_id.into(),
+            doc_id: doc_id.into(),
+        };
+        let blob_request =
+            build_get_blob_request(workspace_id, key, &current, &IdConverter::new(workspace_id));
+        let mut request = rest(&ctx, ApiHttpMethod::Get, blob_request.path_and_query, None);
+        merge_headers(&mut request.headers, blob_request.headers);
+        let response = self.send(&scope.origin, request).await?;
+        if response.status == 403 || response.status == 404 {
+            return Err(RemoteError::TransientNetwork);
+        }
+        verified_blob(response, key, self.now_ms)
+    }
+
     pub async fn get_blob(
         &mut self,
         source: &AuthorizedBlobSource,
@@ -334,7 +396,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
                 timestamp_ms,
             } => (address, Some(*timestamp_ms)),
         };
-        let DocRoute::Workspace { id, .. } = &address.route else {
+        let DocRoute::Workspace { id, resource } = &address.route else {
             return Err(RemoteError::PermissionRevoked);
         };
         if matches!(id.as_str(), "" | "." | "..") || matches!(key, "" | "." | "..") {
@@ -362,18 +424,41 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             .filter(|(scope, ids)| scope == &address.scope && ids.space_id() == id)
             .map_or(&default_ids, |(_, ids)| ids);
         let blob_request = build_get_blob_request(id, key, &source, converter);
+        let historical_page = match (timestamp, resource) {
+            (Some(timestamp_ms), WorkspaceResource::Page(_)) => Some((
+                timestamp_ms,
+                converter.legacy_storage_key(source_doc_id(&source)),
+            )),
+            _ => None,
+        };
         let mut request = rest(&ctx, ApiHttpMethod::Get, blob_request.path_and_query, None);
         merge_headers(&mut request.headers, blob_request.headers);
         let response = self.send(&address.scope.origin, request).await?;
-        if response.status == 404 {
-            return Ok(None);
+        if response.status == 500
+            && error_name(&response).as_deref() == Some("INTERNAL_SERVER_ERROR")
+            && let Some((timestamp_ms, doc_id)) = historical_page
+        {
+            return self
+                .legacy_history_blob(&address.scope, id, &doc_id, timestamp_ms, key)
+                .await;
         }
-        check_status(&response, self.now_ms)?;
-        if compute_blob_key(&response.body) != key {
-            return Err(protocol("Downloaded blob hash does not match"));
-        }
-        Ok(Some(response.body))
+        verified_blob(response, key, self.now_ms)
     }
+}
+
+fn verified_blob(
+    response: RawHttpResponse,
+    key: &str,
+    now_ms: i64,
+) -> RemoteResult<Option<Vec<u8>>> {
+    if response.status == 404 {
+        return Ok(None);
+    }
+    check_status(&response, now_ms)?;
+    if compute_blob_key(&response.body) != key {
+        return Err(protocol("Downloaded blob hash does not match"));
+    }
+    Ok(Some(response.body))
 }
 
 impl<T: RawHttpTransport> BlobPort for CompatV027Adapter<T> {
