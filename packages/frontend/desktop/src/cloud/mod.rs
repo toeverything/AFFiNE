@@ -101,6 +101,7 @@ pub struct DesktopCloudState {
     pub(crate) move_request: Option<CloudMoveRequest>,
     pub(crate) busy: bool,
     pub(super) sign_in_pending: bool,
+    pub(super) cancel_provider_probe: Option<Box<dyn FnOnce()>>,
     pub(crate) error: Option<String>,
     pub(crate) wake_sign_in_for_cloud: bool,
     pub(crate) migration_phase: Option<EnableCloudPhase>,

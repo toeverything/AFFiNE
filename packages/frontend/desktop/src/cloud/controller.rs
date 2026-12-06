@@ -1,5 +1,7 @@
 //! Drive client account operations through host ports.
 
+use std::{cell::RefCell, future::Future, rc::Rc};
+
 use affine_client::{
     ClientError, ClientResult,
     auth::{
@@ -12,7 +14,7 @@ use affine_client::{
         RefreshAttempt, RemoteError, RemoteFuture, RemoteWorkspace, ServerProbe, ServerProbePort,
         SessionGrant, SessionInfo, SessionPort, ensure_supported_server_version,
     },
-    server::ServerRegistry,
+    server::{ServerEntry, ServerRegistry},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
@@ -79,9 +81,7 @@ pub trait DesktopCloudHost {
         name: &'a str,
     ) -> affine_client::enable_cloud::SourceFuture<'a, DesktopMigration>;
 
-    fn oauth_redirect_uri<'a>(
-        &'a mut self,
-    ) -> affine_client::enable_cloud::SourceFuture<'a, String>;
+    fn oauth_redirect_uri(&mut self) -> affine_client::enable_cloud::SourceFuture<'_, String>;
 
     fn open_authorization_url<'a>(
         &'a mut self,
@@ -105,7 +105,7 @@ pub enum DesktopSignInAction {
 
 pub struct DesktopCloud {
     pub(crate) registry: ServerRegistry,
-    services: Box<dyn DesktopCloudServices>,
+    services: Rc<RefCell<Box<dyn DesktopCloudServices>>>,
     vault: Box<dyn CredentialVault>,
     pub(super) host: Box<dyn DesktopCloudHost>,
     coordinator: AuthCoordinator,
@@ -129,7 +129,7 @@ impl DesktopCloud {
     ) -> Self {
         Self {
             registry: ServerRegistry::new(platform, official_origin.to_string()),
-            services,
+            services: Rc::new(RefCell::new(services)),
             vault,
             host,
             coordinator: AuthCoordinator::new(),
@@ -164,10 +164,10 @@ impl DesktopCloud {
         state.native = self.registry.can_add_self_hosted();
         state.servers = self.registry.list().to_vec();
         state.accounts.clone_from(&self.accounts);
-        state.access = self
-            .coordinator
-            .visible_accounts()
-            .into_iter()
+        let visible = self.coordinator.visible_accounts();
+        state.access = visible
+            .iter()
+            .cloned()
             .chain(self.accounts.keys().cloned())
             .chain(state.binding.iter().map(|binding| binding.scope.clone()))
             .map(|scope| {
@@ -194,7 +194,6 @@ impl DesktopCloud {
                 })
             })
             .collect();
-        let visible = self.coordinator.visible_accounts();
         if state
             .active_scope
             .as_ref()
@@ -233,15 +232,6 @@ impl DesktopCloud {
             }
         }
         self.reload_catalogs(now_ms).await;
-        // The first dialog needs the official server's provider list before email preflight.
-        let official = self.registry.list().first().map(|server| server.id.clone());
-        if let Some(id) = official {
-            // Account restoration can finish while the server is offline. Sign-in retries the probe.
-            let _ = self
-                .registry
-                .refresh_server_config(self.services.as_mut(), &id)
-                .await;
-        }
         Ok(())
     }
 
@@ -251,16 +241,16 @@ impl DesktopCloud {
             && self.coordinator.access(&scope) == AccountAccess::SignedOut
         {
             use affine_client::remote::{RefreshAttempt, RefreshCredential};
-            if let Ok(grant) = self
-                .services
-                .refresh(
-                    &scope,
-                    RefreshAttempt {
-                        refresh_attempt_id: String::new(),
-                        credential: RefreshCredential::Cookie,
-                    },
-                )
-                .await
+            if let Ok(services) = services_mut(&mut self.services)
+                && let Ok(grant) = services
+                    .refresh(
+                        &scope,
+                        RefreshAttempt {
+                            refresh_attempt_id: String::new(),
+                            credential: RefreshCredential::Cookie,
+                        },
+                    )
+                    .await
             {
                 match self
                     .coordinator
@@ -298,11 +288,31 @@ impl DesktopCloud {
         }
     }
 
+    // The shell cancels this future before it uses the port for other requests.
+    #[allow(clippy::await_holding_refcell_ref)]
+    pub(super) fn provider_probe(
+        &self,
+        origin: &CanonicalOrigin,
+    ) -> Option<impl Future<Output = ServerRegistry> + use<>> {
+        let server = self
+            .server_entry(origin)
+            .ok()
+            .filter(|entry| entry.config.is_none())?;
+        let id = server.id.clone();
+        let mut registry = self.registry.clone();
+        let services = self.services.clone();
+        Some(async move {
+            let mut port = services.borrow_mut();
+            let _ = registry.refresh_server_config(port.as_mut(), &id).await;
+            registry
+        })
+    }
+
     pub(crate) async fn probe_server(
         &mut self,
         origin: &CanonicalOrigin,
     ) -> anyhow::Result<ServerProbe> {
-        let probe = self.services.probe(origin).await?;
+        let probe = services_mut(&mut self.services)?.probe(origin).await?;
         ensure_supported_server_version(&probe.version)?;
         Ok(probe)
     }
@@ -316,21 +326,23 @@ impl DesktopCloud {
             .add_self_hosted_server(origin.to_string(), origin.as_str(), probe.config)?;
         Ok(())
     }
+    fn server_entry(&self, origin: &CanonicalOrigin) -> ClientResult<&ServerEntry> {
+        self.registry
+            .list()
+            .iter()
+            .find(|entry| entry.base_url == origin.as_str())
+            .ok_or_else(|| ClientError::ServerNotFound(origin.to_string()))
+    }
 
     pub fn begin_sign_in(
         &mut self,
         origin: CanonicalOrigin,
         required_scope: Option<AccountScope>,
     ) -> ClientResult<()> {
-        let registered = self
-            .registry
-            .list()
-            .iter()
-            .any(|entry| origin.as_str() == entry.base_url);
-        if !registered
-            || required_scope
-                .as_ref()
-                .is_some_and(|scope| scope.origin != origin)
+        self.server_entry(&origin)?;
+        if required_scope
+            .as_ref()
+            .is_some_and(|scope| scope.origin != origin)
         {
             return Err(ClientError::ServerNotFound(origin.to_string()));
         }
@@ -364,28 +376,18 @@ impl DesktopCloud {
             if !matches!(action, Action::Email(_) | Action::OAuth(_)) {
                 return Err(AuthError::InvalidStep.into());
             }
-            let origin = self
-                .flow
-                .as_ref()
-                .ok_or(AuthError::InvalidStep)?
-                .origin()
-                .clone();
-            let id = self
-                .registry
-                .list()
-                .iter()
-                .find(|entry| entry.base_url == origin.as_str())
-                .map(|entry| entry.id.clone())
-                .ok_or_else(|| ClientError::ServerNotFound(origin.to_string()))?;
+            let flow = self.flow.as_ref().ok_or(AuthError::InvalidStep)?;
+            let origin = flow.origin().clone();
+            let id = self.server_entry(&origin)?.id.clone();
             let probe = self
                 .registry
-                .refresh_server_config(self.services.as_mut(), &id)
+                .refresh_server_config(services_mut(&mut self.services)?, &id)
                 .await?;
             self.flow = Some(SignInFlow::for_probe(origin, &probe)?);
             self.checked_flow = true;
         }
         let flow = self.flow.as_mut().ok_or(AuthError::InvalidStep)?;
-        let services = self.services.as_mut();
+        let services = services_mut(&mut self.services)?;
         let grant = match action {
             Action::Email(email) => {
                 let mut port = EmailPreflightPort {
@@ -484,24 +486,20 @@ impl DesktopCloud {
             .coordinator
             .complete_sign_in(self.vault.as_mut(), grant)
             .await?;
-        let effects_error = self
-            .apply_effects(effects, now_ms)
-            .await
+        let effects = self.apply_effects(effects, now_ms).await;
+        let catalog = self.load_catalog(&scope).await;
+        self.notice = effects
             .err()
-            .map(|error| error.to_string());
-        let catalog_error = self
-            .load_catalog(&scope)
-            .await
-            .err()
-            .map(|error| error.to_string());
-        self.notice = effects_error.or(catalog_error);
+            .map(|error| error.to_string())
+            .or_else(|| catalog.err().map(|error| error.to_string()));
         Ok(scope)
     }
 
     async fn load_catalog(&mut self, scope: &AccountScope) -> Result<(), RemoteError> {
+        let services = services_mut(&mut self.services)?;
         let account = self.accounts.entry(scope.clone()).or_default();
-        account.profile = Some(self.services.account_profile(scope).await?);
-        account.workspaces = self.services.list_workspaces(scope).await?;
+        account.profile = Some(services.account_profile(scope).await?);
+        account.workspaces = services.list_workspaces(scope).await?;
         Ok(())
     }
 
@@ -535,7 +533,7 @@ impl DesktopCloud {
             .coordinator
             .sign_out(
                 self.vault.as_mut(),
-                self.services.as_mut(),
+                services_mut(&mut self.services)?,
                 scope,
                 pending,
                 choice,
@@ -547,7 +545,7 @@ impl DesktopCloud {
                 self.coordinator
                     .complete_local_copy_sign_out(
                         self.vault.as_mut(),
-                        self.services.as_mut(),
+                        services_mut(&mut self.services)?,
                         scope,
                     )
                     .await?
@@ -598,8 +596,9 @@ impl DesktopCloud {
                 self.migration = Some(self.host.prepare_migration(scope, local_id, name).await?);
             }
             if let Some(migration) = self.migration.as_mut() {
-                self.committed_workspace =
-                    migration.advance(self.services.as_mut(), now_ms).await?;
+                self.committed_workspace = migration
+                    .advance(services_mut(&mut self.services)?, now_ms)
+                    .await?;
             }
         }
         let Some(commit) = &self.committed_workspace else {
@@ -700,6 +699,14 @@ impl DesktopCloud {
                 .retain(|workspace| workspace.id != workspace_id);
         }
     }
+}
+
+fn services_mut(
+    services: &mut Rc<RefCell<Box<dyn DesktopCloudServices>>>,
+) -> Result<&mut (dyn DesktopCloudServices + 'static), RemoteError> {
+    Rc::get_mut(services)
+        .map(|services| services.get_mut().as_mut())
+        .ok_or(RemoteError::TransientNetwork)
 }
 
 // Keep the shared flow's code, captcha and exchange handling. The desktop form

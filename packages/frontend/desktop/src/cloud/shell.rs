@@ -3,7 +3,7 @@
 use std::{
     cell::RefCell,
     collections::BTreeSet,
-    future::poll_fn,
+    future::{Future, poll_fn},
     ops::AsyncFnOnce,
     rc::Rc,
     task::{Poll, Waker},
@@ -29,11 +29,8 @@ use crate::{
 
 impl DesktopShellView {
     pub fn attach_cloud(&mut self, cloud: DesktopCloud, cx: &mut Context<Self>) {
-        if self.cloud.busy
-            || self.cloud_runtime.is_some()
-            || (self.state.web_chrome || cfg!(target_family = "wasm"))
-                && cloud.registry.can_add_self_hosted()
-        {
+        let web = self.state.web_chrome || cfg!(target_family = "wasm");
+        if self.cloud_available() || web && cloud.registry.can_add_self_hosted() {
             return;
         }
         cloud.publish(&mut self.cloud);
@@ -45,9 +42,13 @@ impl DesktopShellView {
             ..
         }) = &self.cloud.dialog
         {
-            let email = email.clone();
-            let scope = required_scope.clone();
-            self.open_cloud_sign_in_with_error(None, scope, email, *oauth_error, cx);
+            self.open_cloud_sign_in_with_error(
+                None,
+                required_scope.clone(),
+                email.clone(),
+                *oauth_error,
+                cx,
+            );
         }
         let now_ms = self.cloud_now_ms();
         self.run_cloud(
@@ -56,24 +57,17 @@ impl DesktopShellView {
             cx,
         );
     }
-
     pub fn cloud_state(&self) -> &DesktopCloudState {
         &self.cloud
     }
-
     pub(crate) fn cloud_available(&self) -> bool {
         self.cloud_runtime.is_some() || self.cloud.busy
     }
-
     pub(crate) fn cloud_now_ms(&self) -> i64 {
-        self.cloud_clock
-            .0
-            .now()
-            .saturating_duration_since(self.cloud_clock.1)
-            .as_millis()
-            .min(i64::MAX as u128) as i64
+        let (clock, start) = &self.cloud_clock;
+        let elapsed = clock.now().saturating_duration_since(*start);
+        elapsed.as_millis().min(i64::MAX as u128) as i64
     }
-
     pub(super) fn run_cloud<T: 'static>(
         &mut self,
         task: impl AsyncFnOnce(&mut DesktopCloud) -> anyhow::Result<T> + 'static,
@@ -84,7 +78,6 @@ impl DesktopShellView {
             completion.detach();
         }
     }
-
     fn dispatch_cloud<T: 'static>(
         &mut self,
         task: impl AsyncFnOnce(&mut DesktopCloud) -> anyhow::Result<T> + 'static,
@@ -92,6 +85,9 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) -> Option<ui::Task<bool>> {
         let mut cloud = self.cloud_runtime.take()?;
+        let probe = self.cloud.cancel_provider_probe.take();
+        let interrupted_probe = probe.is_some();
+        probe.into_iter().for_each(|cancel| cancel());
         let revision = self.cloud.dialog_revision;
         self.cloud.busy = true;
         self.cloud.error = None;
@@ -105,12 +101,12 @@ impl DesktopShellView {
                 cloud.publish(&mut this.cloud);
                 let notice = cloud.notice.take();
                 let current_dialog = this.cloud.dialog_revision == revision;
+                let signing_in = std::mem::take(&mut this.cloud.sign_in_pending);
                 if current_dialog {
                     this.cloud.error = notice;
-                } else if this.cloud.sign_in_pending {
+                } else if signing_in {
                     this.begin_reopened_sign_in(&mut cloud);
                 }
-                this.cloud.sign_in_pending = false;
                 this.cloud_runtime = Some(cloud);
                 this.cloud.busy = false;
                 if current_dialog
@@ -122,6 +118,9 @@ impl DesktopShellView {
                 {
                     *step = current_step.clone();
                     *methods = current_methods.to_vec();
+                }
+                if signing_in && !current_dialog || !signing_in && interrupted_probe {
+                    this.probe_sign_in_providers(cx);
                 }
                 match result {
                     Ok(value) => complete(this, value, cx),
@@ -147,8 +146,7 @@ impl DesktopShellView {
             }
         })
         .detach();
-        // The callback receiver may go away while the host is writing credentials. Only
-        // its wait is canceled. The account operation still publishes its final result.
+        // The detached operation publishes even if the callback receiver stops waiting.
         Some(cx.spawn(async move |_, _| {
             poll_fn(|cx| {
                 let mut receipt = receipt.borrow_mut();
@@ -163,7 +161,6 @@ impl DesktopShellView {
             .await
         }))
     }
-
     /// Open a login navigation intent inside the current desktop workbench.
     pub fn apply_sign_in_intent(
         &mut self,
@@ -216,7 +213,6 @@ impl DesktopShellView {
     ) {
         self.open_cloud_sign_in_with_error(origin, scope, email, false, cx);
     }
-
     fn open_cloud_sign_in_with_error(
         &mut self,
         origin: Option<CanonicalOrigin>,
@@ -244,32 +240,30 @@ impl DesktopShellView {
             return;
         };
         let mut server_draft = None;
+        let registered = self
+            .cloud
+            .servers
+            .iter()
+            .any(|entry| entry.base_url == origin.as_str());
         if self.cloud.native
             && scope.is_none()
-            && !self
-                .cloud
-                .servers
-                .iter()
-                .any(|entry| entry.base_url == origin.as_str())
+            && !registered
             && let Some(default) = default_origin()
         {
             server_draft = Some(origin.to_string());
             origin = default;
         }
-        if self.cloud.busy
-            && (!self
-                .cloud
-                .servers
-                .iter()
-                .any(|server| server.base_url == origin.as_str())
-                || scope.as_ref().is_some_and(|scope| scope.origin != origin))
+        if scope.as_ref().is_some_and(|scope| scope.origin != origin)
+            || self.cloud.busy && !registered && server_draft.is_none()
+            || self
+                .cloud_runtime
+                .as_mut()
+                .is_some_and(|cloud| cloud.begin_sign_in(origin.clone(), scope.clone()).is_err())
         {
             return;
         }
-        if let Some(cloud) = self.cloud_runtime.as_mut()
-            && cloud.begin_sign_in(origin.clone(), scope.clone()).is_err()
-        {
-            return;
+        if let Some(cancel) = self.cloud.cancel_provider_probe.take() {
+            cancel();
         }
         self.state.sidebar.dismiss_popups();
         self.cloud.dialog_revision = self.cloud.dialog_revision.wrapping_add(1);
@@ -283,15 +277,14 @@ impl DesktopShellView {
             server_draft,
         });
         self.cloud.error = None;
+        self.probe_sign_in_providers(cx);
         cx.notify();
     }
-
     pub fn submit_cloud_sign_in(&mut self, action: DesktopSignInAction, cx: &mut Context<Self>) {
         if let Some(completion) = self.dispatch_sign_in(action, cx) {
             completion.detach();
         }
     }
-
     fn dispatch_sign_in(
         &mut self,
         action: DesktopSignInAction,
@@ -316,8 +309,7 @@ impl DesktopShellView {
                 return None;
             }
         }
-        let now_ms = self.cloud_now_ms();
-        let dialog_revision = self.cloud.dialog_revision;
+        let (now_ms, dialog_revision) = (self.cloud_now_ms(), self.cloud.dialog_revision);
         let receipt = self.dispatch_cloud(
             async move |cloud| cloud.sign_in(action, now_ms).await,
             move |this, scope, cx| {
@@ -344,37 +336,35 @@ impl DesktopShellView {
         self.cloud.sign_in_pending = receipt.is_some();
         receipt
     }
-
     fn schedule_resend_countdown(&self, deadline: i64, revision: u64, cx: &mut Context<Self>) {
         let clock = self.cloud_clock.0.clone();
         let mut remaining = deadline.saturating_sub(self.cloud_now_ms());
         cx.spawn(async move |shell, cx| {
             while remaining > 0 {
-                clock
-                    .timer(Duration::from_millis(remaining.min(1_000) as u64))
-                    .await;
-                let elapsed = shell.update(cx, |this, cx| {
-                    if this.cloud.dialog_revision != revision
-                        || !matches!(
-                            &this.cloud.dialog,
-                            Some(CloudDialog::SignIn {
-                                step: SignInStep::EnteringCode { resend_at_ms, .. }
-                                    | SignInStep::WaitingMagicLink { resend_at_ms, .. },
-                                ..
-                            }) if *resend_at_ms == deadline
-                        )
-                    {
-                        return 0;
-                    }
-                    cx.notify();
-                    deadline.saturating_sub(this.cloud_now_ms())
-                });
-                remaining = elapsed.unwrap_or_default();
+                let delay = Duration::from_millis(remaining.min(1_000) as u64);
+                clock.timer(delay).await;
+                remaining = shell
+                    .update(cx, |this, cx| {
+                        if this.cloud.dialog_revision != revision
+                            || !matches!(
+                                &this.cloud.dialog,
+                                Some(CloudDialog::SignIn {
+                                    step: SignInStep::EnteringCode { resend_at_ms, .. }
+                                        | SignInStep::WaitingMagicLink { resend_at_ms, .. },
+                                    ..
+                                }) if *resend_at_ms == deadline
+                            )
+                        {
+                            return 0;
+                        }
+                        cx.notify();
+                        deadline.saturating_sub(this.cloud_now_ms())
+                    })
+                    .unwrap_or_default();
             }
         })
         .detach();
     }
-
     pub(crate) fn sign_out_cloud(
         &mut self,
         scope: AccountScope,
@@ -385,8 +375,7 @@ impl DesktopShellView {
         if !self.begin_web_sign_out(&scope, choice, cx) {
             return;
         }
-        let now_ms = self.cloud_now_ms();
-        let task_scope = scope.clone();
+        let (now_ms, task_scope) = (self.cloud_now_ms(), scope.clone());
         self.run_cloud(async move |cloud| cloud.sign_out(&task_scope, choice, now_ms).await, move |this, progress, cx| {
             match progress {
                 SignOutProgress::Blocked(SignOutGuard::UnsyncedChanges { pending_count, .. }) => {
@@ -396,18 +385,11 @@ impl DesktopShellView {
                     this.cloud.dialog = Some(CloudDialog::SignOut {
                         scope: scope.clone(), pending_count, choice: Some(SignOutChoice::WaitUntilSynced),
                     });
-                    let clock = this.cloud_clock.0.clone();
-                    cx.spawn(async move |shell, cx| {
-                        clock.timer(Duration::from_secs(1)).await;
-                        let _ = shell.update(cx, |this, cx| {
-                            if matches!(&this.cloud.dialog,
-                                Some(CloudDialog::SignOut { scope: waiting, choice: Some(SignOutChoice::WaitUntilSynced), .. })
-                                    if waiting == &scope
-                            ) {
-                                this.sign_out_cloud(scope, None, cx);
-                            }
-                        });
-                    }).detach();
+                    this.schedule_cloud_retry(cx, move |this, cx| {
+                        if matches!(&this.cloud.dialog, Some(CloudDialog::SignOut { scope: waiting, choice: Some(SignOutChoice::WaitUntilSynced), .. }) if waiting == &scope) {
+                            this.sign_out_cloud(scope, None, cx);
+                        }
+                    });
                 }
                 SignOutProgress::SignedOut { .. } => {
                     this.cloud.dialog = None;
@@ -417,7 +399,6 @@ impl DesktopShellView {
             }
         }, cx);
     }
-
     pub(crate) fn open_enable_cloud(&mut self, cx: &mut Context<Self>) {
         self.state.sidebar.dismiss_popups();
         if self.cloud.move_request.is_some()
@@ -434,7 +415,6 @@ impl DesktopShellView {
             self.open_cloud_sign_in(None, None, String::new(), cx);
         }
     }
-
     pub(crate) fn advance_enable_cloud(&mut self, cx: &mut Context<Self>) {
         if self.cloud.move_request.is_none() {
             let Some(scope) = self.cloud.active_scope.clone() else {
@@ -450,8 +430,7 @@ impl DesktopShellView {
         let Some(request) = self.cloud.move_request.clone() else {
             return;
         };
-        let task_request = request.clone();
-        let now_ms = self.cloud_now_ms();
+        let (task_request, now_ms) = (request.clone(), self.cloud_now_ms());
         self.run_cloud(
             async move |cloud| {
                 Ok(cloud
@@ -487,22 +466,28 @@ impl DesktopShellView {
                             | affine_client::enable_cloud::EnableCloudPhase::Cloud
                     )
                 ) {
-                    let clock = this.cloud_clock.0.clone();
-                    cx.spawn(async move |shell, cx| {
-                        clock.timer(Duration::from_secs(1)).await;
-                        let _ = shell.update(cx, |this, cx| {
-                            if this.cloud.move_request.is_some() {
-                                this.advance_enable_cloud(cx);
-                            }
-                        });
-                    })
-                    .detach();
+                    this.schedule_cloud_retry(cx, |this, cx| {
+                        if this.cloud.move_request.is_some() {
+                            this.advance_enable_cloud(cx);
+                        }
+                    });
                 }
             },
             cx,
         );
     }
-
+    fn schedule_cloud_retry(
+        &self,
+        cx: &mut Context<Self>,
+        retry: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let clock = self.cloud_clock.0.clone();
+        cx.spawn(async move |shell, cx| {
+            clock.timer(Duration::from_secs(1)).await;
+            let _ = shell.update(cx, retry);
+        })
+        .detach();
+    }
     pub(crate) fn adopt_enable_cloud(&mut self, candidate: String, cx: &mut Context<Self>) {
         self.run_cloud(
             async move |cloud| Ok(cloud.adopt_migration(&candidate).await?),
@@ -510,7 +495,6 @@ impl DesktopShellView {
             cx,
         );
     }
-
     pub(crate) fn cancel_enable_cloud(&mut self, cx: &mut Context<Self>) {
         self.run_cloud(
             async move |cloud| Ok(cloud.cancel_migration().await?),
@@ -521,7 +505,6 @@ impl DesktopShellView {
             cx,
         );
     }
-
     pub fn cloud_remote_error(
         &mut self,
         scope: AccountScope,
@@ -552,9 +535,8 @@ impl DesktopShellView {
             cx.notify();
         }
         if self.cloud.busy {
-            self.cloud
-                .pending_errors
-                .push_back((scope, workspace_id, error));
+            let receipt = (scope, workspace_id, error);
+            self.cloud.pending_errors.push_back(receipt);
             return;
         }
         let now_ms = self.cloud_now_ms();
@@ -568,7 +550,6 @@ impl DesktopShellView {
             cx,
         );
     }
-
     pub fn update_cloud_presence(&mut self, bridge: &AwarenessBridge, cx: &mut Context<Self>) {
         let Some(binding) = &mut self.cloud.binding else {
             return;
@@ -601,7 +582,6 @@ impl DesktopShellView {
             cx.notify();
         }
     }
-
     pub fn select_cloud_workspace(
         &mut self,
         scope: AccountScope,
@@ -609,8 +589,7 @@ impl DesktopShellView {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        let task_scope = scope.clone();
-        let task_id = id.clone();
+        let (task_scope, task_id) = (scope.clone(), id.clone());
         self.run_cloud(
             async move |cloud| Ok(cloud.open_workspace(&task_scope, &task_id).await?),
             move |this, replica, cx| {
@@ -619,7 +598,6 @@ impl DesktopShellView {
             cx,
         );
     }
-
     fn mount_cloud_workspace(
         &mut self,
         scope: AccountScope,
@@ -646,9 +624,8 @@ impl DesktopShellView {
         {
             return;
         }
-        let (index, shell_id) =
-            self.cloud
-                .register_workspace(&mut self.state.store, &scope, &id, name);
+        let state = &mut self.state.store;
+        let (index, shell_id) = self.cloud.register_workspace(state, &scope, &id, name);
         if !activate {
             crate::workbench::show_workspace_move_complete(cx);
             return;
@@ -660,11 +637,8 @@ impl DesktopShellView {
             self.cloud.error = Some(error.to_string());
             return;
         }
-        let former = self
-            .cloud
-            .binding
-            .take()
-            .map(|_| self.state.store.active_workspace_idx);
+        let binding = self.cloud.binding.take();
+        let former = binding.map(|_| self.state.store.active_workspace_idx);
         let store = &mut self.state.store;
         if store.active_workspace_idx != index {
             store.workspace_buckets.insert(index, replica.bucket);
@@ -673,8 +647,8 @@ impl DesktopShellView {
         if let Some(former) = former.filter(|former| *former != index) {
             self.state.store.workspace_buckets.remove(&former);
         }
-        let now_ms = self.state.logical_clock_ms;
-        let editor_updates = replica.editor_updates.clone();
+        let (now_ms, editor_updates) =
+            (self.state.logical_clock_ms, replica.editor_updates.clone());
         self.state.store.bind_writer(SessionWriter::new(
             shell_id.clone(),
             replica.session.clone(),
@@ -698,7 +672,6 @@ impl DesktopShellView {
         self.state.sidebar.dismiss_popups();
         self.sync_history_recovery_context();
     }
-
     pub(crate) fn select_local_workspace(
         &mut self,
         index: usize,
@@ -727,7 +700,6 @@ impl DesktopShellView {
         self.sync_history_recovery_context();
         cx.notify();
     }
-
     pub(crate) fn leave_cloud_dialog(&mut self, cx: &mut Context<Self>) {
         self.cloud.dialog_revision = self.cloud.dialog_revision.wrapping_add(1);
         self.cloud.dialog = None;
@@ -735,7 +707,42 @@ impl DesktopShellView {
         self.cloud.error = None;
         cx.notify();
     }
-
+    fn probe_sign_in_providers(&mut self, cx: &mut Context<Self>) {
+        let Some(CloudDialog::SignIn { origin, .. }) = &self.cloud.dialog else {
+            return;
+        };
+        let Some(cloud) = &self.cloud_runtime else {
+            return;
+        };
+        let Some(probe) = cloud.provider_probe(origin) else {
+            return;
+        };
+        let probe = Rc::new(RefCell::new(Some(Box::pin(probe))));
+        let pending = probe.clone();
+        let task = cx.spawn(async move |shell, cx| {
+            let registry = poll_fn(|cx| {
+                let mut slot = pending.borrow_mut();
+                match slot.as_mut() {
+                    Some(probe) => probe.as_mut().poll(cx).map(Some),
+                    None => Poll::Ready(None),
+                }
+            })
+            .await;
+            pending.borrow_mut().take();
+            let _ = shell.update(cx, |this, cx| {
+                this.cloud.cancel_provider_probe.take();
+                if let (Some(cloud), Some(registry)) = (this.cloud_runtime.as_mut(), registry) {
+                    this.cloud.servers = registry.list().to_vec();
+                    cloud.registry = registry;
+                    cx.notify();
+                }
+            });
+        });
+        self.cloud.cancel_provider_probe = Some(Box::new(move || {
+            probe.borrow_mut().take();
+            drop(task);
+        }));
+    }
     fn prune_cloud_workspaces(&mut self) {
         let cloud = &mut self.cloud;
         let access = &cloud.access;
@@ -760,7 +767,6 @@ impl DesktopShellView {
                 .retain(|key, _| !removed.contains(key));
         }
     }
-
     pub(crate) fn evacuate_cloud_workspace(&mut self, cx: &mut Context<Self>) {
         let active = self.state.store.active_workspace().id.clone();
         if !matches!(
