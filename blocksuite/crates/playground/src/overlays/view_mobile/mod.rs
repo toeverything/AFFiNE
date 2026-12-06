@@ -466,7 +466,7 @@ impl PlaygroundView {
 
     pub(crate) fn copy_toolbar_selection_or_block(&mut self, cx: &mut Context<Self>) {
         if let Some(slice) = self.clipboard_slice() {
-            crate::clipboard::write_slice(&slice, cx);
+            self.write_clipboard_slice(&slice, cx);
             return;
         }
         if let Some(id) = self.editor.selection.as_ref().map(|s| &s.focus.block_id)

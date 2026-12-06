@@ -360,7 +360,7 @@ impl PlaygroundView {
     /// authoritative `WorkspaceDocDirectory`), or `false` when rejected — callers MUST
     /// return early without mutating `PageDocSession`, guaranteeing zero CRDT clock gap,
     /// zero undo-stack pollution, and zero room broadcast.
-    pub(super) fn preflight_title_change(&mut self, next_title: &str) -> bool {
+    pub(crate) fn preflight_title_change(&mut self, next_title: &str) -> bool {
         let Some(page_id) = self.page_id.clone() else {
             return true;
         };

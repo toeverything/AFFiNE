@@ -350,7 +350,7 @@ impl PlaygroundView {
             }
             "c" | "x" if cmd => {
                 if let Some(slice) = self.block_selection_slice() {
-                    crate::clipboard::write_slice(&slice, cx);
+                    self.write_clipboard_slice(&slice, cx);
                     if key == "x" {
                         self.delete_selected_blocks(w, cx)?;
                     }

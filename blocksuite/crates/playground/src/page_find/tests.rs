@@ -416,3 +416,293 @@ fn table_find_paints_in_cell_bounds_and_never_spans_cells() {
     );
     assert!(!frame.elements.keys().any(|id| id.starts_with("page.find.")));
 }
+
+fn replace_fixture(count: usize) -> DocState {
+    use y_octo::{Any, TextAttributes};
+
+    let mut doc = fixture(count);
+    let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+    let styled = "Ꭰ😀 marker";
+    for i in 0..count {
+        let id = format!("line-{i}");
+        let key = "prop:text";
+        let (old, _) = page.read_editable_text(&id).unwrap();
+        page.remove_text(&id, key, 0, old.plain.encode_utf16().count() as u64, 20)
+            .unwrap();
+        page.insert_text(&id, key, 0, &format!("{styled} · marker"), 20)
+            .unwrap();
+        page.format_text(
+            &id,
+            key,
+            0,
+            styled.encode_utf16().count() as u64,
+            TextAttributes::from([
+                ("bold".into(), Any::True),
+                ("italic".into(), Any::True),
+                ("color".into(), Any::String("#cd4b48".into())),
+                (
+                    "link".into(),
+                    Any::String("https://example.com/marker".into()),
+                ),
+            ]),
+            20,
+        )
+        .unwrap();
+        if i == 0 {
+            page.format_text(
+                &id,
+                key,
+                styled.encode_utf16().count() as u64 + 3,
+                2,
+                TextAttributes::from([("italic".into(), Any::True)]),
+                20,
+            )
+            .unwrap();
+        }
+    }
+    doc
+}
+
+fn open_replace_shortcut(session: &Session) {
+    let (key_name, modifiers) = session.app.update(|cx| {
+        let command = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        if command.secondary(cx) {
+            (
+                "f",
+                Modifiers {
+                    alt: true,
+                    ..command
+                },
+            )
+        } else {
+            (
+                "h",
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+            )
+        }
+    });
+    assert!(key(session, key_name, modifiers));
+    assert!(
+        session
+            .frame()
+            .0
+            .elements
+            .contains_key("overlay.page_find.replacement")
+    );
+}
+
+fn set_replacement(session: &Session, text: &str) {
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |view, window, cx| {
+                let field = view
+                    .page_find
+                    .as_ref()
+                    .unwrap()
+                    .replacement
+                    .clone()
+                    .unwrap();
+                field.update(cx, |input, cx| {
+                    let end = input.query().encode_utf16().count();
+                    input.replace_text_in_range(Some(0..end), text, window, cx);
+                });
+            })
+            .unwrap();
+    });
+}
+
+fn replace_all_shortcut(session: &Session) {
+    let modifiers = session.app.update(|cx| {
+        let command = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        if command.secondary(cx) {
+            command
+        } else {
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        }
+    });
+    assert!(key(session, "enter", modifiers));
+}
+
+#[test]
+fn page_replace_keeps_utf16_marks_skips_mixed_and_table_hits_and_undoes_once() {
+    use y_octo::TextDeltaOp;
+
+    let session = open(1280, 800, PlaygroundOptions::default());
+    session.view(|view, cx| view.set_document(replace_fixture(2), cx));
+    session.frame();
+    let original =
+        session.view(|view, _| view.page().unwrap().read_editable_text("line-0").unwrap().0);
+    find_shortcut(&session);
+    set_query(&session, "marker");
+    let frame = session.frame().0;
+    assert!(!frame.elements.contains_key("overlay.page_find.replacement"));
+    assert!(
+        frame
+            .elements
+            .contains_key("overlay.page_find.toggle_replace")
+    );
+    open_replace_shortcut(&session);
+    set_replacement(&session, "tag ✨");
+    session.frame();
+    let violations: Vec<_> = ui::audit_frame_snapshot(&session.frame().0)
+        .into_iter()
+        .filter(|violation| violation.element_id.starts_with("overlay.page_find"))
+        .collect();
+    assert!(violations.is_empty(), "{violations:?}");
+    let rev = session.view(|view, _| view.doc_rev());
+    replace_all_shortcut(&session);
+    let frame = session.frame().0;
+    assert_eq!(
+        frame.elements["overlay.page_find.replace_status"]
+            .text
+            .as_deref(),
+        Some("Replaced 3, skipped 2 formatted or unsupported matches")
+    );
+    session.view(|view, _| {
+        assert_eq!(view.doc_rev(), rev + 1);
+        let rich = view.page().unwrap().read_editable_text("line-0").unwrap().0;
+        assert_eq!(rich.plain, "Ꭰ😀 tag ✨ · marker");
+        let marks = |op: &TextDeltaOp| match op {
+            TextDeltaOp::Insert { format, .. } => format.clone(),
+            _ => None,
+        };
+        assert_eq!(marks(&rich.delta[0]), marks(&original.delta[0]));
+        assert_eq!(&rich.delta[1..], &original.delta[1..]);
+        let other = view.page().unwrap().read_editable_text("line-1").unwrap().0;
+        assert_eq!(other.plain, "Ꭰ😀 tag ✨ · tag ✨");
+    });
+    assert!(key(&session, "escape", Modifiers::default()));
+    let undo = session.app.update(|cx| {
+        let command = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        if command.secondary(cx) {
+            command
+        } else {
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        }
+    });
+    assert!(key(&session, "z", undo));
+    session.view(|view, _| {
+        let page = view.page().unwrap();
+        let rich = page.read_editable_text("line-0").unwrap().0;
+        assert_eq!(rich.delta, original.delta);
+        assert_eq!(
+            page.read_editable_text("line-1").unwrap().0.plain,
+            "Ꭰ😀 marker · marker"
+        );
+    });
+}
+
+#[test]
+fn page_replace_readonly_transition_closes_row_and_rejects_stale_action() {
+    let session = open(1280, 800, PlaygroundOptions::default());
+    session.view(|view, cx| view.set_document(replace_fixture(1), cx));
+    session.frame();
+    find_shortcut(&session);
+    set_query(&session, "marker");
+    open_replace_shortcut(&session);
+    set_replacement(&session, "tag");
+    let rev = session.view(|view, _| view.doc_rev());
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |view, window, cx| {
+                view.set_page_readonly(true, cx);
+                view.page_find_action(super::FindBarAction::ReplaceAll, window, cx);
+            })
+            .unwrap();
+    });
+    let frame = session.frame().0;
+    assert!(!frame.elements.contains_key("overlay.page_find.replacement"));
+    assert!(
+        !frame
+            .elements
+            .contains_key("overlay.page_find.toggle_replace")
+    );
+    session.view(|view, _| assert_eq!(view.doc_rev(), rev));
+}
+
+#[test]
+fn page_replace_enter_edits_only_the_current_match_after_tab() {
+    let session = open(1280, 800, PlaygroundOptions::default());
+    session.view(|view, cx| view.set_document(replace_fixture(2), cx));
+    session.frame();
+    open_replace_shortcut(&session);
+    set_query(&session, "marker");
+    session.frame();
+    assert!(key(&session, "tab", Modifiers::default()));
+    set_replacement(&session, "tag");
+    session.frame();
+    assert!(key(&session, "enter", Modifiers::default()));
+    assert_eq!(
+        session.frame().0.elements["overlay.page_find.replace_status"]
+            .text
+            .as_deref(),
+        Some("Replaced 1")
+    );
+    session.view(|view, _| {
+        let page = view.page().unwrap();
+        assert_eq!(
+            page.read_editable_text("line-0").unwrap().0.plain,
+            "Ꭰ😀 tag · marker"
+        );
+        assert_eq!(
+            page.read_editable_text("line-1").unwrap().0.plain,
+            "Ꭰ😀 marker · marker"
+        );
+    });
+}
+
+#[test]
+#[ignore = "isolated batch timing"]
+fn page_replace_1024_block_batch() {
+    let session = open(1280, 800, PlaygroundOptions::default());
+    let mut elapsed = Vec::new();
+    for _ in 0..11 {
+        let mut doc = fixture(1024);
+        doc.workspace
+            .ensure_page(HOME_PAGE_ID)
+            .unwrap()
+            .insert_text("line-0", "prop:text", 0, "line ", 3000)
+            .unwrap();
+        session.view(|view, cx| view.set_document(doc, cx));
+        session.frame();
+        find_shortcut(&session);
+        set_query(&session, "line");
+        open_replace_shortcut(&session);
+        set_replacement(&session, "row");
+        session.frame();
+        let start = ui::clock_now();
+        replace_all_shortcut(&session);
+        elapsed.push(start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(
+            session.frame().0.elements["overlay.page_find.replace_status"]
+                .text
+                .as_deref(),
+            Some("Replaced 1024")
+        );
+    }
+    elapsed.sort_by(f64::total_cmp);
+    println!(
+        "Page Replace all (1024 blocks, 1024 matches): median {:.3} ms",
+        elapsed[elapsed.len() / 2]
+    );
+}

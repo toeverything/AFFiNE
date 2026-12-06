@@ -17,12 +17,17 @@ use super::{
 
 const PANEL: &str = "overlay.page_find";
 const FONT_SIZE: f32 = 15.0;
+const BUTTON_WIDTH: f32 = 30.0;
+const ROW_GAP: f32 = 4.0;
 
 #[derive(Clone, Copy)]
 pub enum FindBarAction {
     Previous,
     Next,
     ToggleCase,
+    ToggleReplace,
+    Replace,
+    ReplaceAll,
     Close,
 }
 
@@ -84,6 +89,10 @@ impl FindBarInput {
         self.field
             .select(0..self.field.url().encode_utf16().count());
         cx.notify();
+    }
+
+    pub fn composing(&self) -> bool {
+        self.field.composing()
     }
 
     pub fn cancel_composition(&mut self, cx: &mut Context<Self>) -> bool {
@@ -234,6 +243,8 @@ impl EntityInputHandler for FindBarInput {
 }
 
 pub struct FindBarLayout {
+    pub can_replace: bool,
+    pub status: String,
     pub count: (usize, usize),
     pub match_case: bool,
     pub width: f32,
@@ -243,6 +254,7 @@ pub struct FindBarLayout {
 
 pub fn find_bar(
     input: Entity<FindBarInput>,
+    replacement: Option<Entity<FindBarInput>>,
     layout: FindBarLayout,
     palette: &Palette,
     dispatch: impl Fn(FindBarAction, &mut Window, &mut ui::App) + 'static,
@@ -253,98 +265,32 @@ pub fn find_bar(
     let FindBarLayout {
         count, match_case, ..
     } = layout;
-    let state = input.read(cx);
-    let focus = state.focus.clone();
-    let focused = focus.is_focused(window);
-    let shown: ui::SharedString = state.field.text().into();
     let badge = format!("{} / {}", count.0, count.1);
     let count_width = 12.0 + badge.len() as f32 * 7.0;
-    let room = (layout.width - count_width - 190.0).max(1.0);
-    let styled_input = paint_single_line_input_inner_sized(
-        &state.field,
-        &shown,
-        SingleLineInputSpec {
-            text_room: room,
-            inner_height: 30.0,
-            caret_height: 18.0,
-            caret_top: 6.0,
-            placeholder: "Find in page",
-            focused,
-        },
-        FONT_SIZE,
+    let toggle_width = if layout.can_replace {
+        BUTTON_WIDTH + ROW_GAP
+    } else {
+        0.0
+    };
+    let room = (layout.width - count_width - 190.0 - toggle_width).max(1.0);
+    let focused = input.read(cx).focus.is_focused(window);
+    let field = input_field(
+        input.clone(),
+        "overlay.page_find.query",
+        "Find in page",
+        room,
         palette,
         window,
+        cx,
     );
-    let (selection, reversed) = state.field.shown_selection();
-    let caret = if reversed {
-        selection.start
-    } else {
-        selection.end
-    };
-    let line = Rc::new(styled_input.line);
-    let caret_x = line.x_for_index(utf16_to_byte(&shown, caret));
-    let scroll = single_line_scroll_x(line.width().into(), caret_x.into(), room);
-    let paint_input = input.clone();
-    let click_input = input.clone();
-    let register_focus = focus.clone();
-    let keys = input.clone();
-    let field = div()
-        .id("page-find-field")
-        .relative()
-        .track_focus(&focus)
-        .cursor(ui::CursorStyle::IBeam)
-        .text_size(px(FONT_SIZE))
-        .on_key_down(move |event, window, cx| {
-            keys.update(cx, |state, cx| state.key_down(event, window, cx));
-        })
-        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            click_input.update(cx, |state, cx| {
-                if state.focus.is_focused(window)
-                    && let Some(geometry) = &state.geometry
-                {
-                    let index = geometry.index_at(event.position.x);
-                    state.field.select(index..index);
-                }
-                state.focus.focus(window, cx);
-                cx.notify();
-            });
-            cx.stop_propagation();
-        })
-        .child(styled_input.inner)
-        .child(
-            canvas(
-                move |bounds, _, cx| {
-                    paint_input.update(cx, |state, _| {
-                        state.geometry = Some(InputGeometry {
-                            bounds,
-                            line,
-                            scroll,
-                        });
-                    });
-                    paint_input
-                },
-                move |bounds, entity, window, cx| {
-                    window.handle_input(
-                        &register_focus,
-                        ElementInputHandler::new(bounds, entity),
-                        cx,
-                    );
-                },
-            )
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .size_full(),
-        )
-        .snapshot("overlay.page_find.query", Some(PANEL))
-        .snapshot_text(shown.as_str());
+    let replace_open = replacement.is_some();
 
     let keys_dispatch = dispatch.clone();
     let button = |id, label, action, content, active, enabled: bool| {
         let dispatch = dispatch.clone();
         div()
             .id(id)
-            .w(px(30.0))
+            .w(px(BUTTON_WIDTH))
             .h(px(30.0))
             .flex_none()
             .flex()
@@ -366,17 +312,43 @@ pub fn find_bar(
             .child(content)
     };
 
-    div()
+    let toggle = layout.can_replace.then(|| {
+        button(
+            "overlay.page_find.toggle_replace",
+            if replace_open {
+                "Hide replace"
+            } else {
+                "Show replace"
+            },
+            FindBarAction::ToggleReplace,
+            icon(
+                if replace_open {
+                    icons::ARROW_DOWN_SMALL
+                } else {
+                    icons::ARROW_RIGHT_SMALL
+                },
+                palette.icon,
+            ),
+            false,
+            true,
+        )
+    });
+    let row = div()
+        .h(px(48.0))
+        .flex()
+        .items_center()
+        .gap(px(ROW_GAP))
+        .children(toggle);
+    let replacement_key_field = replacement.clone();
+    let panel = div()
         .id(PANEL)
         .absolute()
         .right(px(layout.right))
         .top(px(layout.top))
         .w(px(layout.width))
-        .h(px(48.0))
         .px(px(7.0))
-        .gap(px(4.0))
         .flex()
-        .items_center()
+        .flex_col()
         .rounded(px(8.0))
         .border(px(0.5))
         .border_color(palette.border)
@@ -385,10 +357,37 @@ pub fn find_bar(
         .block_mouse_except_scroll()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_key_down(move |event, window, cx| {
-            if input.read(cx).field.composing() {
+            let replacement = replacement_key_field
+                .as_ref()
+                .filter(|field| field.read(cx).focus.is_focused(window));
+            if replacement.unwrap_or(&input).read(cx).field.composing()
+                || event.prefer_character_input
+            {
+                return;
+            }
+            let modifiers = event.keystroke.modifiers;
+            if event.keystroke.key == "tab"
+                && modifiers.number_of_modifiers() == u8::from(modifiers.shift)
+                && let Some(replace) = &replacement_key_field
+            {
+                let focus = if replacement.is_some() {
+                    &input
+                } else {
+                    replace
+                }
+                .read(cx)
+                .focus
+                .clone();
+                focus.focus(window, cx);
+                window.notify_text_input_changed(&focus);
+                window.notify_text_selection_changed(&focus);
+                window.prevent_default();
+                cx.stop_propagation();
                 return;
             }
             let action = match event.keystroke.key.as_str() {
+                "enter" if replace_open && modifiers.secondary(cx) => FindBarAction::ReplaceAll,
+                "enter" if replacement.is_some() => FindBarAction::Replace,
                 "up" => FindBarAction::Previous,
                 "enter" if event.keystroke.modifiers.shift => FindBarAction::Previous,
                 "enter" | "down" => FindBarAction::Next,
@@ -398,7 +397,8 @@ pub fn find_bar(
             window.prevent_default();
             cx.stop_propagation();
         })
-        .snapshot(PANEL, Some(crate::block_flow::PAGE_SURFACE_ID))
+        .snapshot(PANEL, Some(crate::block_flow::PAGE_SURFACE_ID));
+    let row = row
         .child(
             div()
                 .flex_1()
@@ -463,7 +463,179 @@ pub fn find_bar(
             icon(icons::CLOSE, palette.icon),
             false,
             true,
-        ))
+        ));
+    let mut panel = panel.child(row);
+    if let Some(replacement) = replacement {
+        let focused = replacement.read(cx).focus.is_focused(window);
+        let field = input_field(
+            replacement,
+            "overlay.page_find.replacement",
+            "Replace with",
+            (layout.width - 170.0).max(1.0),
+            palette,
+            window,
+            cx,
+        );
+        let replace_button = |id, label, action| {
+            let dispatch = dispatch.clone();
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(6.0))
+                .py(px(5.0))
+                .rounded(px(4.0))
+                .text_size(px(12.0))
+                .text_color(palette.text_primary)
+                .when(count.1 == 0, |el| el.opacity(0.38))
+                .when(count.1 > 0, |el| {
+                    let hover = palette.hover;
+                    el.cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .on_click(move |_, window, cx| dispatch(action, window, cx))
+                })
+                .snapshot(id, Some(PANEL))
+                .snapshot_text(label)
+                .child(label)
+        };
+        panel = panel
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .pb(px(7.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .px(px(5.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if focused {
+                                palette.focus_ring
+                            } else {
+                                palette.border
+                            })
+                            .child(field),
+                    )
+                    .child(replace_button(
+                        "overlay.page_find.replace",
+                        "Replace",
+                        FindBarAction::Replace,
+                    ))
+                    .child(replace_button(
+                        "overlay.page_find.replace_all",
+                        "Replace all",
+                        FindBarAction::ReplaceAll,
+                    )),
+            )
+            .when(!layout.status.is_empty(), |el| {
+                el.child(
+                    div()
+                        .pb(px(7.0))
+                        .text_size(px(12.0))
+                        .text_color(palette.text_secondary)
+                        .snapshot("overlay.page_find.replace_status", Some(PANEL))
+                        .snapshot_text(layout.status.as_str())
+                        .child(layout.status),
+                )
+            });
+    }
+    panel.into_any_element()
+}
+
+fn input_field(
+    input: Entity<FindBarInput>,
+    id: &'static str,
+    placeholder: &'static str,
+    room: f32,
+    palette: &Palette,
+    window: &mut Window,
+    cx: &mut ui::App,
+) -> AnyElement {
+    let state = input.read(cx);
+    let focus = state.focus.clone();
+    let focused = focus.is_focused(window);
+    let shown: ui::SharedString = state.field.text().into();
+    let styled_input = paint_single_line_input_inner_sized(
+        &state.field,
+        &shown,
+        SingleLineInputSpec {
+            text_room: room,
+            inner_height: 30.0,
+            caret_height: 18.0,
+            caret_top: 6.0,
+            placeholder,
+            focused,
+        },
+        FONT_SIZE,
+        palette,
+        window,
+    );
+    let (selection, reversed) = state.field.shown_selection();
+    let caret = if reversed {
+        selection.start
+    } else {
+        selection.end
+    };
+    let line = Rc::new(styled_input.line);
+    let caret_x = line.x_for_index(utf16_to_byte(&shown, caret));
+    let scroll = single_line_scroll_x(line.width().into(), caret_x.into(), room);
+    let paint_input = input.clone();
+    let click_input = input.clone();
+    let register_focus = focus.clone();
+    let keys = input.clone();
+    div()
+        .id(id)
+        .relative()
+        .track_focus(&focus)
+        .cursor(ui::CursorStyle::IBeam)
+        .text_size(px(FONT_SIZE))
+        .on_key_down(move |event, window, cx| {
+            keys.update(cx, |state, cx| state.key_down(event, window, cx));
+        })
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            click_input.update(cx, |state, cx| {
+                if state.focus.is_focused(window)
+                    && let Some(geometry) = &state.geometry
+                {
+                    let index = geometry.index_at(event.position.x);
+                    state.field.select(index..index);
+                }
+                state.focus.focus(window, cx);
+                cx.notify();
+            });
+            cx.stop_propagation();
+        })
+        .child(styled_input.inner)
+        .child(
+            canvas(
+                move |bounds, _, cx| {
+                    paint_input.update(cx, |state, _| {
+                        state.geometry = Some(InputGeometry {
+                            bounds,
+                            line,
+                            scroll,
+                        });
+                    });
+                    paint_input
+                },
+                move |bounds, entity, window, cx| {
+                    window.handle_input(
+                        &register_focus,
+                        ElementInputHandler::new(bounds, entity),
+                        cx,
+                    );
+                },
+            )
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size_full(),
+        )
+        .snapshot(id, Some(PANEL))
+        .snapshot_text(shown.as_str())
         .into_any_element()
 }
 

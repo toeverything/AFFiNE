@@ -123,11 +123,6 @@ pub(crate) fn plain_text_paste_slice(raw: &str) -> Option<(crate::clipboard::Sli
     Some((slice, has_block_structure))
 }
 
-fn clipboard_has_snapshot(item: &ui::ClipboardItem) -> bool {
-    item.metadata()
-        .is_some_and(|s| s.contains(crate::clipboard::SNAPSHOT_MIME))
-}
-
 impl PlaygroundView {
     /// Shared body-selection paste entry used by both `Cmd+V` and the context menu:
     /// applies URL-over-selection linking and plain-text Markdown/URL parsing when applicable.
@@ -137,6 +132,12 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(result) = self.paste_body_clipboard_image(item, w, cx) {
+            if let Err(err) = result {
+                eprintln!("clipboard image paste: {err}");
+            }
+            return;
+        }
         match self.try_paste_url_as_link(item, w, cx) {
             Ok(true) => return,
             Ok(false) => {}
@@ -145,7 +146,7 @@ impl PlaygroundView {
                 return;
             }
         }
-        if let Some((mut slice, mut rich)) = crate::clipboard::read_slice(item) {
+        if let Some((mut slice, mut rich, blobs)) = crate::clipboard::read_slice_with_blobs(item) {
             if !rich
                 && self.selection_accepts_markdown_paste()
                 && let Some(raw) = item.text()
@@ -154,7 +155,7 @@ impl PlaygroundView {
                 slice = md_slice;
                 rich = md_rich;
             }
-            if let Err(e) = self.paste_slice(slice, rich, w, cx) {
+            if let Err(e) = self.paste_slice_with_blobs(slice, rich, blobs, w, cx) {
                 eprintln!("clipboard paste: {e}");
             }
         }
@@ -170,9 +171,6 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
-        if clipboard_has_snapshot(item) {
-            return Ok(false);
-        }
         let Some(sel) = self.editor.selection.clone() else {
             return Ok(false);
         };
@@ -185,6 +183,9 @@ impl PlaygroundView {
         let Some(url) = single_http_url(&raw) else {
             return Ok(false);
         };
+        if crate::clipboard::has_block_snapshot(item) {
+            return Ok(false);
+        }
         let Some(layout) = self.current_flow_layout(w) else {
             return Ok(false);
         };

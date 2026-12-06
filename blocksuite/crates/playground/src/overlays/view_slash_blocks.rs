@@ -314,8 +314,10 @@ impl PlaygroundView {
                 self.delete_blocks_by_ids(&ids, window, cx)?;
             }
             BlockMenuAction::Copy => {
-                if let Some(slice) = self.slice_for_block_ids(&ids) {
-                    crate::clipboard::write_slice(&slice, cx);
+                if let Some(slice) = self.slice_for_block_ids(&ids)
+                    && self.write_clipboard_slice(&slice, cx) == 0
+                {
+                    self.show_timed_context_toast("Copied to clipboard", cx);
                 }
                 cx.notify();
             }

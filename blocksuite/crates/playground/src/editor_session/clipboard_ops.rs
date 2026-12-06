@@ -1,7 +1,19 @@
+use std::sync::Arc;
+
 use blocksuite_playground_doc::{DocError, DocResult, read::BlockNode, session::split_delta};
 use y_octo::TextDeltaOp;
 
 use super::*;
+use crate::clipboard::{MAX_CLIPBOARD_BLOB_BYTES, Slice, SliceBlobs};
+
+enum PasteMedia {
+    Slice(SliceBlobs),
+    Image {
+        source: String,
+        bytes: Arc<Vec<u8>>,
+        image: Arc<ui::RenderImage>,
+    },
+}
 
 enum PasteTarget {
     TextSelection,
@@ -83,13 +95,126 @@ impl PlaygroundView {
         }
     }
 
+    pub(crate) fn write_clipboard_slice(&mut self, slice: &Slice, cx: &mut Context<Self>) -> usize {
+        let skipped = crate::clipboard::write_slice_with_blobs(
+            slice,
+            |id| self.state.blobs.get(id).map(|blob| blob.as_slice()),
+            cx,
+        );
+        if skipped > 0 {
+            let item = if skipped == 1 { "file" } else { "files" };
+            self.show_timed_context_toast(
+                &format!("Copied. Skipped {skipped} {item} due to clipboard size limits."),
+                cx,
+            );
+        }
+        skipped
+    }
+
+    fn clipboard_image_slice(&self, item: &ui::ClipboardItem) -> Option<(Slice, PasteMedia)> {
+        if self.mode != crate::PlaygroundMode::Page || self.page_readonly {
+            return None;
+        }
+        let page_id = self.page_id.as_deref()?;
+        let (bytes, (image, width, height)) = item.entries().iter().find_map(|entry| {
+            let ui::ClipboardEntry::Image(image) = entry else {
+                return None;
+            };
+            if image.bytes.len() > MAX_CLIPBOARD_BLOB_BYTES {
+                return None;
+            }
+            crate::block_flow::decode_image_with_dimensions(&image.bytes)
+                .map(|decoded| (&image.bytes, decoded))
+        })?;
+        let source = crate::overlays::sha256_base64url(bytes);
+        let w = f64::from(width.max(1)).min(720.0);
+        let h = (f64::from(height) * w / f64::from(width.max(1)))
+            .round()
+            .max(1.0);
+        let slice = crate::clipboard::Slice::new(
+            self.state.workspace.room(),
+            page_id,
+            vec![crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: String::new(),
+                flavour: "affine:image".into(),
+                version: Some(1),
+                props: BTreeMap::from([
+                    ("sourceId".into(), serde_json::json!(source)),
+                    ("width".into(), serde_json::json!(w)),
+                    ("height".into(), serde_json::json!(h)),
+                ]),
+                children: Vec::new(),
+            }],
+        );
+        Some((
+            slice,
+            PasteMedia::Image {
+                source,
+                bytes: Arc::new(bytes.clone()),
+                image,
+            },
+        ))
+    }
+
+    fn store_clipboard_blob(
+        &mut self,
+        source: String,
+        bytes: Arc<Vec<u8>>,
+        image: Option<Arc<ui::RenderImage>>,
+        cx: &Context<Self>,
+    ) {
+        if self.state.blobs.contains_key(&source) {
+            return;
+        }
+        self.state.blobs.insert(source.clone(), bytes.clone());
+        if let Some(image) = image {
+            self.images
+                .insert(source.clone(), crate::block_flow::ImageSlot::Ready(image));
+        }
+        self.queue_blob_upload(source, bytes, cx);
+        self.env_rev += 1;
+    }
+
+    pub(crate) fn store_clipboard_slice_blobs(
+        &mut self,
+        slice: &Slice,
+        mut blobs: SliceBlobs,
+        cx: &Context<Self>,
+    ) {
+        for (source, block) in slice.media_blocks() {
+            let Some(bytes) = blobs.remove(source) else {
+                continue;
+            };
+            if crate::overlays::sha256_base64url(&bytes) != source {
+                continue;
+            }
+            let image = if block.flavour == "affine:image" {
+                let Some(image) = crate::block_flow::decode_image(&bytes) else {
+                    continue;
+                };
+                Some(image)
+            } else {
+                None
+            };
+            self.store_clipboard_blob(source.to_owned(), Arc::new(bytes), image, cx);
+        }
+    }
+
     pub(crate) fn paste_into_block_selection(
         &mut self,
         item: &ui::ClipboardItem,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        let Some((slice, rich)) = crate::clipboard::read_slice(item) else {
+        let Some((slice, rich, media)) = self
+            .clipboard_image_slice(item)
+            .map(|(slice, media)| (slice, true, media))
+            .or_else(|| {
+                crate::clipboard::read_slice_with_blobs(item)
+                    .map(|(slice, rich, blobs)| (slice, rich, PasteMedia::Slice(blobs)))
+            })
+        else {
             return Ok(());
         };
         let Some(snapshot) = self.snapshot.clone() else {
@@ -164,9 +289,20 @@ impl PlaygroundView {
                 first_len,
                 extra_deletes,
             },
+            media,
             w,
             cx,
         )
+    }
+
+    pub(super) fn paste_body_clipboard_image(
+        &mut self,
+        item: &ui::ClipboardItem,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DocResult> {
+        let (slice, media) = self.clipboard_image_slice(item)?;
+        Some(self.paste_with_target(slice, true, PasteTarget::TextSelection, media, w, cx))
     }
 
     pub(crate) fn paste_slice(
@@ -176,7 +312,25 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        self.paste_with_target(slice, rich, PasteTarget::TextSelection, w, cx)
+        self.paste_slice_with_blobs(slice, rich, SliceBlobs::new(), w, cx)
+    }
+
+    pub(super) fn paste_slice_with_blobs(
+        &mut self,
+        slice: Slice,
+        rich: bool,
+        blobs: SliceBlobs,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        self.paste_with_target(
+            slice,
+            rich,
+            PasteTarget::TextSelection,
+            PasteMedia::Slice(blobs),
+            w,
+            cx,
+        )
     }
 
     fn paste_with_target(
@@ -184,9 +338,13 @@ impl PlaygroundView {
         mut slice: crate::clipboard::Slice,
         mut rich: bool,
         target: PasteTarget,
+        media: PasteMedia,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+            return Ok(());
+        }
         let (text_sel, start, end, single_block, first_editable, block_dest, extra_deletes) =
             match target {
                 PasteTarget::TextSelection => {
@@ -236,7 +394,10 @@ impl PlaygroundView {
         let node = snapshot
             .block(&id)
             .ok_or_else(|| DocError::BlockNotFound(id.clone()))?;
-        if first_editable && matches!(node.content, BlockContent::Code { .. }) {
+        if first_editable
+            && matches!(node.content, BlockContent::Code { .. })
+            && !matches!(media, PasteMedia::Image { .. })
+        {
             if extra_deletes.is_empty()
                 && let Some(sel) = text_sel
             {
@@ -475,6 +636,19 @@ impl PlaygroundView {
         {
             page.set_undo_selection_snapshot(before)?;
         }
+        if commit.is_some() {
+            match media {
+                PasteMedia::Slice(blobs) if !blobs.is_empty() => {
+                    self.store_clipboard_slice_blobs(&slice, blobs, cx)
+                }
+                PasteMedia::Image {
+                    source,
+                    bytes,
+                    image,
+                } => self.store_clipboard_blob(source, bytes, Some(image), cx),
+                PasteMedia::Slice(_) => {}
+            }
+        }
         if is_block_paste {
             self.clear_block_selection_fields();
         }
@@ -482,5 +656,267 @@ impl PlaygroundView {
         self.editor.last_typing = None;
         self.did_edit(commit, None, w, cx);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PlaygroundOptions, tests::open};
+
+    // Bytes and wire data from the v0.27.5 writer.
+    const LEGACY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 240, 12, 138, 6, 0,
+        1, 222, 0, 247, 166, 51, 85, 113, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    const LEGACY_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPwDIoGAAHeAPemM1VxAAAAAElFTkSuQmCC";
+    const ATTACHMENT: &[u8] = b"notes\n";
+    const ATTACHMENT_BASE64: &str = "bm90ZXMK";
+
+    #[test]
+    fn cross_workspace_media_slice_preserves_bytes_marks_order_and_single_undo() {
+        use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+        use serde_json::{Value, json};
+
+        let image_id = crate::overlays::sha256_base64url(LEGACY_PNG);
+        assert_eq!(image_id, "f4zvwK3UgKz1vea714L2FXk6bKEEklDGLEJZ2s4z08g=");
+        let attachment_id = crate::overlays::sha256_base64url(ATTACHMENT);
+        let mut slice = Slice::from_html("<p><strong>Rich selection</strong></p>").unwrap();
+        for (id, flavour, props) in [
+            (
+                "image",
+                "affine:image",
+                json!({"sourceId": image_id, "width": 1, "height": 1}),
+            ),
+            (
+                "file",
+                "affine:attachment",
+                json!({"sourceId": attachment_id, "type": "text/plain", "name": "notes.txt", "size": 6}),
+            ),
+        ] {
+            slice.content.push(crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: id.into(),
+                flavour: flavour.into(),
+                version: Some(1),
+                props: serde_json::from_value(props).unwrap(),
+                children: Vec::new(),
+            });
+        }
+        let assets = json!({
+            (image_id.clone()): {"name": "example.png", "type": "image/png", "content": LEGACY_PNG_BASE64},
+            (attachment_id.clone()): {"name": "notes.txt", "type": "text/plain", "content": ATTACHMENT_BASE64},
+        });
+        let envelope = json!({"snapshot": slice, "blobs": assets});
+        let wrap = |envelope: &Value| {
+            crate::clipboard::encode_html_snapshot(
+                &json!({"BLOCKSUITE/SNAPSHOT": envelope.to_string()}).to_string(),
+            )
+        };
+        let session = open(900, 600, PlaygroundOptions::default());
+        for meta in [
+            json!({"blocksuite/x-c+w": envelope.to_string()}),
+            json!({"text/html": format!("<div data-blocksuite-snapshot=\"{}\"></div>", wrap(&envelope))}),
+        ] {
+            let mut state = crate::DocState::new("clipboard-target", 43).unwrap();
+            let id = crate::HOME_PAGE_ID;
+            state.workspace.create_page(id, "Target", 1).unwrap();
+            let page = state.workspace.ensure_page(id).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Target".into(),
+                },
+                None,
+                None,
+                2,
+            )
+            .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                3,
+            )
+            .unwrap();
+            page.add_block(
+                "body",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: String::new(),
+                },
+                Some("note"),
+                None,
+                4,
+            )
+            .unwrap();
+            session.view(|view, cx| view.set_document(state, cx));
+            session.frame();
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |view, window, cx| {
+                        assert!(view.state.blobs.is_empty());
+                        view.select_document_range(
+                            DocumentSelection::caret(DocPoint::new("body", 0)),
+                            window,
+                            cx,
+                        );
+                        let before = view.page().unwrap().read_page_snapshot().unwrap();
+                        ui::EntityInputHandler::paste(
+                            view,
+                            ui::ClipboardItem::new_string_with_json_metadata(
+                                "fallback".into(),
+                                meta,
+                            ),
+                            window,
+                            cx,
+                        );
+                        let snapshot = view.page_snapshot().unwrap();
+                        let children = &snapshot.block("note").unwrap().children;
+                        assert_eq!(
+                            children
+                                .iter()
+                                .map(|block| block.flavour.as_str())
+                                .collect::<Vec<_>>(),
+                            [
+                                "affine:paragraph",
+                                "affine:image",
+                                "affine:attachment",
+                                "affine:paragraph"
+                            ]
+                        );
+                        let rich = view.page().unwrap().read_editable_text("body").unwrap().0;
+                        assert_eq!(rich.plain, "Rich selection");
+                        assert!(
+                            matches!(&rich.delta[0], TextDeltaOp::Insert { format: Some(attrs), .. }
+                        if attrs.get("bold") == Some(&y_octo::Any::True))
+                        );
+                        assert_eq!(
+                            view.state.blobs.get(&image_id).unwrap().as_slice(),
+                            LEGACY_PNG
+                        );
+                        assert_eq!(
+                            view.state.blobs.get(&attachment_id).unwrap().as_slice(),
+                            ATTACHMENT
+                        );
+                        let ids = children
+                            .iter()
+                            .take(3)
+                            .map(|block| block.id.clone())
+                            .collect();
+                        view.set_block_selection(ids, false, window, cx);
+                        let copied = view.block_selection_slice().unwrap();
+                        view.write_clipboard_slice(&copied, cx);
+                        let item = cx.read_from_clipboard().unwrap();
+                        let metadata: Value =
+                            serde_json::from_str(item.metadata().unwrap()).unwrap();
+                        let html = metadata["text/html"].as_str().unwrap();
+                        let (_, rest) = html.split_once("data-blocksuite-snapshot=\"").unwrap();
+                        let encoded = rest.split_once('"').unwrap().0;
+                        let outer: Value = serde_json::from_str(
+                            &crate::clipboard::decode_html_snapshot(encoded).unwrap(),
+                        )
+                        .unwrap();
+                        let wire_html: Value =
+                            serde_json::from_str(outer["BLOCKSUITE/SNAPSHOT"].as_str().unwrap())
+                                .unwrap();
+                        for wire in [&metadata["blocksuite/x-c+w"], &wire_html] {
+                            assert_eq!(wire["snapshot"], json!(copied));
+                            assert_eq!(wire["blobs"][&image_id]["type"], "image/png");
+                            assert_eq!(wire["blobs"][&image_id]["content"], LEGACY_PNG_BASE64);
+                            assert_eq!(wire["blobs"][&attachment_id], assets[&attachment_id]);
+                        }
+                        let (_, _, copied_blobs) =
+                            crate::clipboard::read_slice_with_blobs(&item).unwrap();
+                        assert_eq!(copied_blobs[&image_id], LEGACY_PNG);
+                        assert_eq!(copied_blobs[&attachment_id], ATTACHMENT);
+                        let page = view.page_mut().unwrap();
+                        assert!(page.undo().unwrap().is_some());
+                        assert_eq!(page.read_page_snapshot().unwrap(), before);
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn page_clipboard_pastes_legacy_blocks_or_image_in_one_undo_step() {
+        let session = open(900, 600, PlaygroundOptions::default());
+        session.frame();
+        let slice = crate::clipboard::Slice::from_html(
+            "<p><strong>Rich clipboard first</strong></p><p>Rich clipboard second</p>",
+        )
+        .unwrap();
+        let png = crate::showcase::showcase_gradient_png();
+        let source = crate::overlays::sha256_base64url(&png);
+        for image in [false, true] {
+            let mut item = ui::ClipboardItem::new_string_with_json_metadata(
+                "Plain clipboard fallback".into(),
+                serde_json::json!({"blocksuite/x-c+w": slice}),
+            );
+            if image {
+                item.entries
+                    .push(ui::ClipboardEntry::Image(ui::Image::from_bytes(
+                        ui::ImageFormat::Png,
+                        png.clone(),
+                    )));
+            }
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |view, window, cx| {
+                        view.select_document_range(
+                            DocumentSelection::caret(DocPoint::new("showcase-intro", 0)),
+                            window,
+                            cx,
+                        );
+                        let before = view.page().unwrap().read_page_snapshot().unwrap();
+                        ui::EntityInputHandler::paste(view, item, window, cx);
+                        let after = view.page().unwrap().read_page_snapshot().unwrap();
+                        let blocks: Vec<_> = after.root.iter().flat_map(BlockNode::walk).collect();
+                        let intro = view
+                            .page()
+                            .unwrap()
+                            .read_editable_text("showcase-intro")
+                            .unwrap()
+                            .0;
+                        if image {
+                            let image_count = |snapshot: &blocksuite_playground_doc::read::PageSnapshot| {
+                                snapshot.root.iter().flat_map(BlockNode::walk)
+                                    .filter(|block| matches!(&block.content,
+                                        BlockContent::Image { source_id, .. } if *source_id == source
+                                    ))
+                                    .count()
+                            };
+                            assert_eq!(image_count(&after), image_count(&before) + 1);
+                            assert_eq!(view.state.blobs.get(&source).unwrap().as_slice(), png);
+                            assert!(!blocks.iter().filter_map(|b| text_content(b))
+                                .any(|text| text.contains("Rich clipboard first")
+                                    || text.contains("Plain clipboard fallback")));
+                        } else {
+                            assert!(intro.plain.starts_with("Rich clipboard first"));
+                            assert!(matches!(&intro.delta[0], TextDeltaOp::Insert {
+                            format: Some(attrs), ..
+                        } if attrs.get("bold") == Some(&y_octo::Any::True)));
+                            assert!(
+                                blocks
+                                    .iter()
+                                    .filter_map(|b| text_content(b))
+                                    .any(|text| text.starts_with("Rich clipboard second"))
+                            );
+                        }
+                        let page = view.page_mut().unwrap();
+                        let undo = page.undo().unwrap();
+                        assert!(undo.is_some());
+                        assert_eq!(page.read_page_snapshot().unwrap(), before);
+                        view.did_edit(undo, None, window, cx);
+                    })
+                    .unwrap();
+            });
+            session.frame();
+        }
     }
 }

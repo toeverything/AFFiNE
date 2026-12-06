@@ -197,3 +197,15 @@ Kinds:
 - Exit check: The product owner ends support for BlockSuite 0.27.5 snapshot files.
 
 - Removal: Remove the ZIP adapter and its tests. Keep the workspace import interface.
+
+### bs-slice-clipboard
+
+- Kind: `client`.
+
+- Code: `blocksuite/crates/editor/src/clipboard/compat_bs_slice_clipboard.rs`.
+
+- Reason: The native editor and v0.27.5 exchange block slices and media bytes. Both clients use clipboard metadata and the HTML snapshot wrapper.
+
+- Exit check: The supported clients no longer consume or produce v0.27.5 clipboard slices.
+
+- Removal: Remove the legacy MIME type and HTML snapshot wrapper. Keep HTML, Markdown, and plain text clipboard support.

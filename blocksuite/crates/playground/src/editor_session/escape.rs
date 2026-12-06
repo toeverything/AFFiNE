@@ -15,7 +15,7 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.page_find_has_focus(window, cx) {
-            return self.cancel_find_composition(cx);
+            return self.cancel_find_composition(window, cx);
         }
         if self.marked_text_range(window, cx).is_none() {
             return false;

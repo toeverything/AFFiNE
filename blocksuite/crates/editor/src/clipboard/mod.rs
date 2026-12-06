@@ -1,4 +1,5 @@
 //! BlockSuite's slice snapshot and its textual clipboard representations (HTML & Markdown).
+mod compat_bs_slice_clipboard;
 mod html;
 mod html_entities;
 pub mod markdown;
@@ -19,6 +20,9 @@ use y_octo::{TextDeltaOp, TextInsert};
 use html::{blocks_html, parse_html_blocks};
 pub use html::{decode_html_snapshot, encode_html_snapshot};
 pub use table_html::table_area_html;
+
+pub const MAX_CLIPBOARD_BLOB_BYTES: usize = 32 * 1024 * 1024;
+pub type SliceBlobs = BTreeMap<String, Vec<u8>>;
 
 pub const SNAPSHOT_MIME: &str = "application/x-blocksuite-snapshot";
 
@@ -487,55 +491,40 @@ impl Slice {
     }
 
     pub fn html(&self) -> String {
-        let snapshot = json!({"snapshot":self,"blobs":{}}).to_string();
-        let attr = encode_html_snapshot(&json!({"BLOCKSUITE/SNAPSHOT":snapshot}).to_string());
-        format!(
-            "<div data-blocksuite-snapshot=\"{attr}\">{}</div>",
-            blocks_html(&self.content)
+        compat_bs_slice_clipboard::wrap_html(
+            &compat_bs_slice_clipboard::envelope(self, |_| None).0,
+            &blocks_html(&self.content),
         )
     }
 
     pub fn item(&self) -> ClipboardItem {
-        ClipboardItem::new_string_with_json_metadata(
-            self.plain(),
-            json!({
-                (SNAPSHOT_MIME): self,
-                "text/html": self.html(),
-                "text/markdown": self.to_markdown(),
-            }),
-        )
+        self.item_with_blobs(|_| None)
+    }
+
+    pub fn item_with_blobs<'a>(&self, lookup: impl Fn(&str) -> Option<&'a [u8]>) -> ClipboardItem {
+        let (envelope, _) = compat_bs_slice_clipboard::envelope(self, lookup);
+        compat_bs_slice_clipboard::item(self, &envelope)
+    }
+
+    pub fn media_blocks(&self) -> BTreeMap<&str, &SliceBlock> {
+        self.media_block_refs().collect()
+    }
+
+    fn media_block_refs(&self) -> impl Iterator<Item = (&str, &SliceBlock)> {
+        self.content
+            .iter()
+            .flat_map(SliceBlock::walk)
+            .filter_map(|block| {
+                if !matches!(block.flavour.as_str(), "affine:image" | "affine:attachment") {
+                    return None;
+                }
+                let id = block.props.get("sourceId")?.as_str()?;
+                (!id.is_empty()).then_some((id, block))
+            })
     }
 
     pub fn from_item(item: &ClipboardItem) -> Option<Self> {
-        if let Some(meta) = item
-            .metadata()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        {
-            if let Some(slice) = meta.get(SNAPSHOT_MIME).and_then(|v| {
-                v.as_str()
-                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .or_else(|| Some(v.clone()))
-                    .and_then(Self::parse_json)
-            }) {
-                return Some(slice);
-            }
-            if let Some(slice) = meta
-                .get("text/html")
-                .and_then(Value::as_str)
-                .and_then(Self::from_html)
-            {
-                return Some(slice);
-            }
-            if let Some(slice) = meta
-                .get("text/markdown")
-                .or_else(|| meta.get("text/x-markdown"))
-                .and_then(Value::as_str)
-                .and_then(Self::from_markdown)
-            {
-                return Some(slice);
-            }
-        }
-        item.text().map(|s| Self::from_plain(&s))
+        read_slice(item).map(|(slice, _)| slice)
     }
 
     pub fn parse_json(v: Value) -> Option<Self> {
@@ -573,14 +562,7 @@ impl Slice {
     }
 
     pub fn from_html(html: &str) -> Option<Self> {
-        if let Some((_, after)) = html.split_once("data-blocksuite-snapshot=\"")
-            && let Some((encoded, _)) = after.split_once('"')
-            && let Some(decoded) = decode_html_snapshot(encoded)
-            && let Ok(map) = serde_json::from_str::<Value>(&decoded)
-            && let Some(raw) = map["BLOCKSUITE/SNAPSHOT"].as_str()
-            && let Ok(wrapped) = serde_json::from_str::<Value>(raw)
-            && let Some(slice) = Self::parse_json(wrapped["snapshot"].clone())
-        {
+        if let Some(slice) = compat_bs_slice_clipboard::read_html(html) {
             return Some(slice);
         }
         let mut slice = parse_html_blocks(html)?;
@@ -659,7 +641,7 @@ pub mod browser {
     use wasm_bindgen::prelude::*;
     #[wasm_bindgen(inline_js = r#"
 const mime = "application/x-blocksuite-snapshot";
-export function writeSliceClipboard(plain, html, md, json) {
+export function writeSliceClipboard(plain, html, md, json, legacyJson, legacyMime) {
   const clipboard = navigator.clipboard;
   if (!clipboard) return;
   if (!clipboard.write || typeof ClipboardItem === "undefined") {
@@ -673,33 +655,80 @@ export function writeSliceClipboard(plain, html, md, json) {
   if (md && ClipboardItem.supports?.(webMd)) formats[webMd] = new Blob([md], {type:"text/markdown"});
   const custom = "web " + mime;
   if (json && ClipboardItem.supports?.(custom)) formats[custom] = new Blob([json], {type:mime});
-  clipboard.write([new ClipboardItem(formats)]).catch(() => clipboard.writeText(plain)).catch(() => {});
+  if (legacyJson && ClipboardItem.supports?.("web " + legacyMime)) {
+    formats["web " + legacyMime] = new Blob([legacyJson], {type:legacyMime});
+  }
+  clipboard.write([new ClipboardItem(formats)])
+    .catch(() => clipboard.write([new ClipboardItem({"text/plain": formats["text/plain"], "text/html": formats["text/html"]})]))
+    .catch(() => clipboard.writeText(plain)).catch(() => {});
 }
 "#)]
     extern "C" {
         #[wasm_bindgen(js_name=writeSliceClipboard)]
-        fn write_slice(plain: &str, html: &str, md: &str, json: &str);
+        fn write_slice(
+            plain: &str,
+            html: &str,
+            md: &str,
+            json: &str,
+            legacy_json: &str,
+            legacy_mime: &str,
+        );
     }
     pub(super) fn write_text_and_html(plain: &str, html: &str) {
-        write_slice(plain, html, "", "");
+        write_slice(plain, html, "", "", "", "");
     }
 
-    pub(super) fn write(slice: &super::Slice) {
+    pub(super) fn write(slice: &super::Slice, envelope: &serde_json::Value) {
         if let Ok(json) = serde_json::to_string(slice) {
-            write_slice(&slice.plain(), &slice.html(), &slice.to_markdown(), &json);
+            write_slice(
+                &slice.plain(),
+                &super::compat_bs_slice_clipboard::wrap_html(
+                    envelope,
+                    &super::blocks_html(&slice.content),
+                ),
+                &slice.to_markdown(),
+                &json,
+                &envelope.to_string(),
+                super::compat_bs_slice_clipboard::SLICE_MIME,
+            );
         }
     }
 }
 
 pub fn write_slice(slice: &Slice, _cx: &mut ui::App) {
+    write_slice_with_blobs(slice, |_| None, _cx);
+}
+
+pub fn write_slice_with_blobs<'a>(
+    slice: &Slice,
+    lookup: impl Fn(&str) -> Option<&'a [u8]>,
+    _cx: &mut ui::App,
+) -> usize {
+    let (envelope, skipped) = compat_bs_slice_clipboard::envelope(slice, lookup);
     #[cfg(target_family = "wasm")]
-    browser::write(slice);
+    browser::write(slice, &envelope);
     #[cfg(not(target_family = "wasm"))]
-    _cx.write_to_clipboard(slice.item());
+    _cx.write_to_clipboard(compat_bs_slice_clipboard::item(slice, &envelope));
+    skipped
 }
 
 pub fn read_slice(item: &ClipboardItem) -> Option<(Slice, bool)> {
-    Slice::from_item(item).map(|slice| (slice, item.metadata().is_some()))
+    compat_bs_slice_clipboard::read_rich(item)
+        .map(|slice| (slice, true))
+        .or_else(|| item.text().map(|text| (Slice::from_plain(&text), false)))
+}
+
+pub fn read_slice_with_blobs(item: &ClipboardItem) -> Option<(Slice, bool, SliceBlobs)> {
+    compat_bs_slice_clipboard::read_rich_with_blobs(item)
+        .map(|(slice, blobs)| (slice, true, blobs))
+        .or_else(|| {
+            item.text()
+                .map(|text| (Slice::from_plain(&text), false, SliceBlobs::new()))
+        })
+}
+
+pub fn has_block_snapshot(item: &ClipboardItem) -> bool {
+    compat_bs_slice_clipboard::has_snapshot(item)
 }
 
 #[cfg(test)]

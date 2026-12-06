@@ -2,6 +2,7 @@ mod clone;
 mod database;
 mod export;
 mod order;
+mod replacement;
 mod structure;
 mod surface;
 mod surface_frame;
@@ -13,6 +14,7 @@ mod table_cell_ops;
 mod v1_order;
 mod workspace;
 
+pub use replacement::TextReplacementSpans;
 pub use surface::PastedBlockNode;
 pub use table_cell::LiveTableCell;
 

@@ -595,7 +595,11 @@ impl PlaygroundView {
     }
 
     pub(crate) fn clipboard_item_has_pasteable_content(item: &ClipboardItem) -> bool {
-        item.text().is_some_and(|t| !t.is_empty()) || crate::clipboard::read_slice(item).is_some()
+        item.entries()
+            .iter()
+            .any(|entry| matches!(entry, ui::ClipboardEntry::Image(_)))
+            || item.text().is_some_and(|t| !t.is_empty())
+            || crate::clipboard::read_slice(item).is_some()
     }
 
     fn show_paste_fallback_toast(&mut self, cx: &mut Context<Self>) {
@@ -750,7 +754,7 @@ impl PlaygroundView {
             }
             ContextTargetKind::BlockSelection { .. } => {
                 if let Some(slice) = self.block_selection_slice() {
-                    crate::clipboard::write_slice(&slice, cx);
+                    self.write_clipboard_slice(&slice, cx);
                     if cut {
                         let _ = self.delete_selected_blocks(window, cx);
                     }
@@ -758,7 +762,7 @@ impl PlaygroundView {
             }
             ContextTargetKind::BodySelection { .. } => {
                 if let Some(slice) = self.clipboard_slice() {
-                    crate::clipboard::write_slice(&slice, cx);
+                    self.write_clipboard_slice(&slice, cx);
                     if cut {
                         let _ = self.edit_key("backspace", false, window, cx);
                     }

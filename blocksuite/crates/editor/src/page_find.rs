@@ -162,6 +162,22 @@ impl PageFind {
         }
     }
 
+    pub fn replacement_hits<'find, 'layout>(
+        &'find self,
+        layout: &'layout FlowLayout,
+        all: bool,
+    ) -> impl Iterator<Item = (&'layout FlowBlock, Range<usize>, bool)> + use<'find, 'layout> {
+        let hits = if all {
+            &self.hits[..]
+        } else {
+            self.hits.get(self.active..=self.active).unwrap_or_default()
+        };
+        hits.iter().rev().filter_map(move |hit| {
+            let block = layout.blocks.get(hit.block)?;
+            Some((block, hit.range.clone(), hit.cell.is_some()))
+        })
+    }
+
     pub fn active_rect<'a>(
         &self,
         layout: &'a FlowLayout,

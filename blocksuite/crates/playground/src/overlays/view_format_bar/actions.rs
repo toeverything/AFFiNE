@@ -251,8 +251,9 @@ impl PlaygroundView {
             // blocks that it touches (`Duplicate`), as BlockSuite does.
             match mapped {
                 BlockMenuAction::Copy => {
-                    if let Some(slice) = self.clipboard_slice() {
-                        crate::clipboard::write_slice(&slice, cx);
+                    if let Some(slice) = self.clipboard_slice()
+                        && self.write_clipboard_slice(&slice, cx) == 0
+                    {
                         self.show_timed_context_toast("Copied to clipboard", cx);
                     }
                 }
@@ -273,9 +274,6 @@ impl PlaygroundView {
         }
         if let Some(block_id) = self.editor.block_selection.first().cloned() {
             self.execute_block_menu_action(&block_id, mapped, window, cx)?;
-            if mapped == BlockMenuAction::Copy {
-                self.show_timed_context_toast("Copied to clipboard", cx);
-            }
         }
         Ok(())
     }

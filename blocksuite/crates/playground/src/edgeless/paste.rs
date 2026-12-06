@@ -141,6 +141,11 @@ impl PlaygroundView {
             return false;
         };
         if let Some(commit) = commit {
+            if let Some((slice, _, blobs)) = crate::clipboard::read_slice_with_blobs(item)
+                && !blobs.is_empty()
+            {
+                self.store_clipboard_slice_blobs(&slice, blobs, cx);
+            }
             self.send_page_update(&page_id, commit.update);
         }
         self.refresh_document();

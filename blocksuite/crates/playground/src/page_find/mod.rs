@@ -1,3 +1,5 @@
+mod replace;
+
 use std::rc::Rc;
 
 use blocksuite_editor::{
@@ -11,6 +13,8 @@ use crate::{PlaygroundMode, PlaygroundView, theme::Palette};
 
 pub(crate) struct OpenPageFind {
     input: Entity<FindBarInput>,
+    replacement: Option<Entity<FindBarInput>>,
+    report: Option<replace::ReplaceReport>,
     matches: PageFind,
     match_case: bool,
     scroll: Option<EaseOut>,
@@ -23,16 +27,25 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.mode != PlaygroundMode::Page {
+        if self.mode != PlaygroundMode::Page || self.has_non_text_modal_open() {
             return false;
         }
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
-        let open = stroke.key.eq_ignore_ascii_case("f")
+        let find_key = stroke.key.eq_ignore_ascii_case("f");
+        let open_find = find_key
             && modifiers.number_of_modifiers() == 1
-            && (modifiers.platform || modifiers.control)
-            && !self.has_non_text_modal_open();
-        if !open {
+            && (modifiers.platform || modifiers.control);
+        let open_replace = !self.page_readonly
+            && modifiers.secondary(cx)
+            && ((find_key
+                && modifiers.platform
+                && modifiers.alt
+                && modifiers.number_of_modifiers() == 2)
+                || (stroke.key.eq_ignore_ascii_case("h")
+                    && modifiers.control
+                    && modifiers.number_of_modifiers() == 1));
+        if !open_find && !open_replace {
             return false;
         }
         let selection = self
@@ -55,10 +68,18 @@ impl PlaygroundView {
             input.read(cx).focus.clone().focus(window, cx);
             self.page_find = Some(Box::new(OpenPageFind {
                 input,
+                replacement: None,
+                report: None,
                 matches: PageFind::default(),
                 match_case: false,
                 scroll: None,
             }));
+        }
+        if open_replace {
+            self.open_page_replace(window, cx);
+        } else if let Some(find) = &mut self.page_find {
+            find.replacement = None;
+            find.report = None;
         }
         window.prevent_default();
         cx.stop_propagation();
@@ -75,10 +96,15 @@ impl PlaygroundView {
         true
     }
 
-    pub(crate) fn cancel_find_composition(&mut self, cx: &mut Context<Self>) -> bool {
-        self.page_find
-            .as_ref()
-            .is_some_and(|find| find.input.update(cx, FindBarInput::cancel_composition))
+    pub(crate) fn cancel_find_composition(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.page_find.as_ref().is_some_and(|find| {
+            find.focused_field(window, cx)
+                .is_some_and(|field| field.update(cx, FindBarInput::cancel_composition))
+        })
     }
 
     pub(crate) fn dismiss_page_find(
@@ -88,7 +114,7 @@ impl PlaygroundView {
     ) {
         if let Some(find) = self.page_find.take()
             && let Some(window) = window
-            && find.input.read(cx).focus.is_focused(window)
+            && find.focused_field(window, cx).is_some()
         {
             self.editor_focus.focus(window, cx);
         }
@@ -106,9 +132,17 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(action, FindBarAction::Close) {
-            self.close_page_find(window, cx);
-            return;
+        match action {
+            FindBarAction::Close => {
+                self.close_page_find(window, cx);
+                return;
+            }
+            FindBarAction::ToggleReplace => {
+                self.toggle_page_replace(window, cx);
+                return;
+            }
+            FindBarAction::Replace | FindBarAction::ReplaceAll if self.page_readonly => return,
+            _ => {}
         }
         let width = self
             .current_page_geometry(f32::from(self.canvas_rect(window).1.width))
@@ -122,6 +156,7 @@ impl PlaygroundView {
         };
         if matches!(action, FindBarAction::ToggleCase) {
             find.match_case = !find.match_case;
+            find.report = None;
         }
         find.matches.sync(
             snapshot,
@@ -133,6 +168,15 @@ impl PlaygroundView {
         match action {
             FindBarAction::Previous => find.matches.step(true),
             FindBarAction::Next => find.matches.step(false),
+            FindBarAction::Replace | FindBarAction::ReplaceAll => {
+                self.replace_page_find_match(
+                    &layout,
+                    matches!(action, FindBarAction::ReplaceAll),
+                    window,
+                    cx,
+                );
+                return;
+            }
             _ => {}
         }
         self.reveal_find_match(&layout, window, cx);
@@ -143,8 +187,17 @@ impl PlaygroundView {
         &mut self,
         layout: &Rc<FlowLayout>,
         window: &mut Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        if self.page_readonly
+            && let Some(find) = &mut self.page_find
+            && let Some(replacement) = find.replacement.take()
+        {
+            if replacement.read(cx).focus.is_focused(window) {
+                find.input.read(cx).focus.clone().focus(window, cx);
+            }
+            find.report = None;
+        }
         let (Some(snapshot), Some(find)) = (self.snapshot.as_deref(), self.page_find.as_mut())
         else {
             return;
@@ -156,7 +209,16 @@ impl PlaygroundView {
             find.input.read(cx).query(),
             find.match_case,
         ) {
-            FindUpdate::Query => self.reveal_find_match(layout, window, cx),
+            FindUpdate::Query => {
+                if !find
+                    .report
+                    .as_ref()
+                    .is_some_and(|report| report.query == find.input.read(cx).query())
+                {
+                    find.report = None;
+                }
+                self.reveal_find_match(layout, window, cx);
+            }
             FindUpdate::Layout => find.scroll = None,
             FindUpdate::Unchanged => {}
         }
@@ -185,7 +247,12 @@ impl PlaygroundView {
             find.scroll = None;
             return;
         };
-        let upper = (top + 56.0).min(viewport * 0.5);
+        let height = if !self.page_readonly && find.replacement.is_some() {
+            110.0
+        } else {
+            56.0
+        };
+        let upper = (top + height).min(viewport * 0.5);
         let target = if rect.y < self.scroll_y + upper {
             rect.y - upper
         } else if rect.bottom() > self.scroll_y + viewport - 16.0 {
@@ -239,7 +306,7 @@ impl PlaygroundView {
     pub(crate) fn page_find_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.page_find
             .as_ref()
-            .is_some_and(|find| find.input.read(cx).focus.is_focused(window))
+            .is_some_and(|find| find.focused_field(window, cx).is_some())
     }
 
     fn find_top(&self) -> f32 {
@@ -264,7 +331,15 @@ impl PlaygroundView {
         });
         Some(find_bar(
             find.input.clone(),
+            (!self.page_readonly)
+                .then(|| find.replacement.clone())
+                .flatten(),
             FindBarLayout {
+                can_replace: !self.page_readonly,
+                status: find
+                    .report
+                    .as_ref()
+                    .map_or_else(String::new, |report| report.label()),
                 count: find.matches.count(),
                 match_case: find.match_case,
                 width: (viewport_width - right - 8.0).clamp(0.0, 400.0),
