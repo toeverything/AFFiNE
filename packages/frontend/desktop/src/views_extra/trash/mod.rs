@@ -14,6 +14,7 @@ use ui_tokens::FONT_SANS;
 
 mod footer;
 
+use footer::confirmation;
 pub(crate) use footer::{TRASH_FOOTER_HEIGHT, render_trash_footer};
 
 use super::{
@@ -23,10 +24,7 @@ use super::{
 };
 use crate::{
     DesktopPalette, TRASH_ICON_SVG,
-    confirm_modal::{
-        ConfirmAction, ConfirmFocus, ConfirmIds, ConfirmKey, ConfirmModal, OverlayScroll,
-        confirm_key, float_confirm,
-    },
+    confirm_modal::{ConfirmAction, ConfirmFocus, ConfirmKey, OverlayScroll, confirm_key},
     doc_store::{DesktopDocMeta, DesktopDocStore, DocViews},
     state::DesktopAppState,
     workbench::DesktopShellView,
@@ -370,6 +368,10 @@ impl RenderOnce for TrashView {
         };
         let palette = self.palette;
         let shell = self.shell.read(app);
+        let (locale, t) = (
+            crate::i18n::Locale::parse(&shell.state.display_language),
+            crate::i18n::workbench(&shell.state.display_language),
+        );
         let store = &shell.state.store;
         let keys = row_keys.read(app).resolve(store);
         let writable = !store.is_readonly_sqlite();
@@ -394,36 +396,34 @@ impl RenderOnce for TrashView {
                     .flex_1()
                     .text_size(px(20.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Trash"),
+                    .snapshot_text(t.trash)
+                    .child(t.trash),
             );
 
         // As on the web, `Select all` shows only in the multi-select mode.
         if select_mode {
+            let select_label = if all_selected { t.clear } else { t.select_all };
             heading = heading.child(
-                button(
-                    "desktop.trash.select_all",
-                    if all_selected { "Clear" } else { "Select all" },
-                    palette,
-                    writable,
-                )
-                .snapshot("desktop.trash.select_all", Some("desktop.trash.view"))
-                .snapshot_text(if all_selected { "Clear" } else { "Select all" })
-                .on_click({
-                    let keys = Rc::clone(&keys);
-                    let toggle = controls.action(move |selection, _| {
-                        if selection.visible_count(&keys) == keys.len() {
-                            selection.selected.clear();
-                        } else {
-                            selection.selected = keys.iter().map(|key| key.id.clone()).collect();
+                button("desktop.trash.select_all", select_label, palette, writable)
+                    .snapshot("desktop.trash.select_all", Some("desktop.trash.view"))
+                    .snapshot_text(select_label)
+                    .on_click({
+                        let keys = Rc::clone(&keys);
+                        let toggle = controls.action(move |selection, _| {
+                            if selection.visible_count(&keys) == keys.len() {
+                                selection.selected.clear();
+                            } else {
+                                selection.selected =
+                                    keys.iter().map(|key| key.id.clone()).collect();
+                            }
+                        });
+                        let select_bar = focus.clone();
+                        // The multi-select bar keeps the focus so that `Escape` leaves the mode.
+                        move |event, window, app| {
+                            toggle(event, window, app);
+                            window.focus(&select_bar, app);
                         }
-                    });
-                    let select_bar = focus.clone();
-                    // The multi-select bar keeps the focus so that `Escape` leaves the mode.
-                    move |event, window, app| {
-                        toggle(event, window, app);
-                        window.focus(&select_bar, app);
-                    }
-                }),
+                    }),
             );
         }
 
@@ -469,29 +469,40 @@ impl RenderOnce for TrashView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(format!("{selected_count} selected"))
+                    .child(crate::i18n::n_selected(locale, selected_count))
                     .child(restore_button(
-                        "desktop.trash.restore_selected",
-                        ui::snap_id!("desktop.trash.restore_selected"),
+                        (
+                            "desktop.trash.restore_selected",
+                            ui::snap_id!("desktop.trash.restore_selected"),
+                            t.restore,
+                        ),
                         ActionRows::Selected(Rc::clone(&keys)),
                         palette,
                         selected_count != 0,
                         &controls,
                     ))
                     .child(delete_button(
-                        "desktop.trash.delete_selected",
-                        ui::snap_id!("desktop.trash.delete_selected"),
+                        (
+                            "desktop.trash.delete_selected",
+                            ui::snap_id!("desktop.trash.delete_selected"),
+                            t.delete_permanently,
+                        ),
                         ActionRows::Selected(Rc::clone(&keys)),
                         palette,
                         selected_count != 0,
                         &controls,
                     ))
                     .child(
-                        button("desktop.trash.select_done", "Done", palette, writable)
-                            .snapshot("desktop.trash.select_done", Some("desktop.trash.view"))
-                            .on_click(controls.action(|selection, _| {
-                                selection.leave_select_mode();
-                            })),
+                        button(
+                            "desktop.trash.select_done",
+                            crate::i18n::done_label(locale),
+                            palette,
+                            writable,
+                        )
+                        .snapshot("desktop.trash.select_done", Some("desktop.trash.view"))
+                        .on_click(controls.action(|selection, _| {
+                            selection.leave_select_mode();
+                        })),
                     ),
             );
         }
@@ -499,7 +510,7 @@ impl RenderOnce for TrashView {
             root = root.child(
                 div()
                     .text_color(palette.danger)
-                    .child("Some documents could not be deleted."),
+                    .child(crate::i18n::trash_delete_failed(locale)),
             );
         }
 
@@ -514,7 +525,9 @@ impl RenderOnce for TrashView {
                 keys,
                 RowStyle::Trash,
                 move |key, app| {
-                    let store = &render_controls.shell.read(app).state.store;
+                    let shell = render_controls.shell.read(app);
+                    let store = &shell.state.store;
+                    let t = crate::i18n::workbench(&shell.state.display_language);
                     let selection = render_controls.selection.read(app);
                     store.get_doc(&key.id).map_or_else(
                         || div().into_any_element(),
@@ -525,6 +538,7 @@ impl RenderOnce for TrashView {
                                 (palette, writable),
                                 &render_controls,
                                 &select_bar,
+                                t,
                             )
                         },
                     )
@@ -538,7 +552,7 @@ impl RenderOnce for TrashView {
                     .flex()
                     .justify_center()
                     .text_color(palette.text_muted)
-                    .child("Trash is empty."),
+                    .child(t.trash_empty),
             ))
         };
         if pending
@@ -560,6 +574,7 @@ fn trash_row(
     (palette, writable): (DesktopPalette, bool),
     controls: &TrashControls,
     select_bar: &FocusHandle,
+    t: &'static crate::i18n::WorkbenchStrings,
 ) -> AnyElement {
     let identity = doc_identity(&doc.id);
     let checked = state.selected.contains(&doc.id);
@@ -591,7 +606,7 @@ fn trash_row(
     // As on the web, a click on the title in the select mode toggles the document, even
     // when `Clear` emptied the selection.
     let title_text = if doc.title.trim().is_empty() {
-        "Untitled".to_owned()
+        t.untitled.to_owned()
     } else {
         doc.title.clone()
     };
@@ -633,16 +648,22 @@ fn trash_row(
                 .child(display_time(Some(doc.updated_at_ms))),
         )
         .child(restore_button(
-            "restore",
-            ui::snap_id!("desktop.trash.restore.{}", doc.id),
+            (
+                "restore",
+                ui::snap_id!("desktop.trash.restore.{}", doc.id),
+                t.restore,
+            ),
             ActionRows::One(doc.id.clone()),
             palette,
             writable,
             controls,
         ))
         .child(delete_button(
-            "delete",
-            ui::snap_id!("desktop.trash.delete.{}", doc.id),
+            (
+                "delete",
+                ui::snap_id!("desktop.trash.delete.{}", doc.id),
+                t.delete_permanently,
+            ),
             ActionRows::One(doc.id.clone()),
             palette,
             writable,
@@ -652,16 +673,14 @@ fn trash_row(
 }
 
 fn restore_button(
-    id: &'static str,
-    snapshot: ui::SnapshotId,
+    (id, snapshot, label): (&'static str, ui::SnapshotId, &'static str),
     rows: ActionRows,
     palette: DesktopPalette,
     enabled: bool,
     controls: &TrashControls,
 ) -> ui::Stateful<Div> {
     // `Clear` keeps the select mode with no documents, and then the bar actions do nothing.
-    let button =
-        button(id, "Restore", palette, enabled).snapshot(snapshot, Some("desktop.trash.view"));
+    let button = button(id, label, palette, enabled).snapshot(snapshot, Some("desktop.trash.view"));
     if !enabled {
         return button;
     }
@@ -676,15 +695,13 @@ fn restore_button(
 }
 
 fn delete_button(
-    id: &'static str,
-    snapshot: ui::SnapshotId,
+    (id, snapshot, label): (&'static str, ui::SnapshotId, &'static str),
     rows: ActionRows,
     palette: DesktopPalette,
     enabled: bool,
     controls: &TrashControls,
 ) -> ui::Stateful<Div> {
-    let button = button(id, "Delete permanently", palette, enabled)
-        .snapshot(snapshot, Some("desktop.trash.view"));
+    let button = button(id, label, palette, enabled).snapshot(snapshot, Some("desktop.trash.view"));
     if !enabled {
         return button;
     }
@@ -721,74 +738,6 @@ fn confirmation_trigger(
                 }
             }
         })
-}
-
-fn confirmation(
-    window: &mut Window,
-    app: &mut App,
-    controls: &TrashControls,
-    palette: DesktopPalette,
-) -> AnyElement {
-    let shell = controls.shell.read(app);
-    let writable = !shell.state.store.is_readonly_sqlite();
-    let theme = shell.state.theme;
-    let buttons = controls
-        .selection
-        .read(app)
-        .confirmation_focus
-        .as_ref()
-        .map(|focus| focus.buttons.clone());
-    if let Some(buttons) = buttons {
-        buttons.settle(writable, window, app);
-    }
-    let language = &controls.shell.read(app).state.display_language;
-    let state = controls.selection.read(app);
-    let (Some(ids), Some(focus)) = (&state.pending, &state.confirmation_focus) else {
-        return div().into_any_element();
-    };
-    let count = ids.len();
-    let description = if count == 1 {
-        "This document will be permanently deleted. This action cannot be undone.".to_string()
-    } else {
-        format!(
-            "These {count} documents will be permanently deleted. This action cannot be undone."
-        )
-    };
-    let dismiss = controls.resolve(false);
-    let viewport = window.viewport_size();
-    let card = ConfirmModal {
-        ids: ConfirmIds {
-            dialog: "desktop.trash.confirm",
-            close: "desktop.trash.confirm.close",
-            cancel: "desktop.trash.confirm.cancel",
-            confirm: "desktop.trash.confirm.delete",
-            close_icon: ui::snap_id!("desktop.trash.confirm.close.icon"),
-            title: ui::snap_id!("desktop.trash.confirm.title"),
-            body: ui::snap_id!("desktop.trash.confirm.body"),
-            description: ui::snap_id!("desktop.trash.confirm.description"),
-        },
-        title: "Delete permanently?".into(),
-        description: description.into(),
-        confirm_label: "Delete permanently",
-        language: language,
-        writable,
-        focus: &focus.buttons,
-        scroll: &focus.scroll,
-        entity: controls.shell.entity_id(),
-        viewport: (viewport.width.into(), viewport.height.into()),
-        theme,
-        palette,
-        dismiss: dismiss.clone(),
-        confirm: controls.resolve(true),
-    }
-    .render(Some(window));
-    float_confirm(
-        div().id("desktop.trash.confirm.layer"),
-        "desktop.trash.confirm.backdrop",
-        card,
-        (palette, viewport),
-        &dismiss,
-    )
 }
 
 #[cfg(test)]

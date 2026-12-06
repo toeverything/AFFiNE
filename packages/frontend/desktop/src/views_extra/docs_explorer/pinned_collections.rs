@@ -15,6 +15,7 @@ pub(super) fn render_pinned_collections(
     writable: bool,
     app: &mut App,
 ) -> Stateful<Div> {
+    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
     let (pinned, active_id, collections) = controls.update_ws_prefs(app, |prefs, ws, store| {
         let prefs = prefs.workspace_prefs(ws);
         let collections: Vec<(String, String)> = store
@@ -64,7 +65,7 @@ pub(super) fn render_pinned_collections(
             })
             .cursor_pointer()
             .hover(move |s| s.text_color(palette.text_primary).bg(palette.hover_overlay))
-            .child("All")
+            .child(t.all)
             .on_click({
                 let controls = controls.clone();
                 move |_: &ClickEvent, _, app| {
@@ -81,7 +82,7 @@ pub(super) fn render_pinned_collections(
         };
         let is_active = active_id.as_deref() == Some(col_id.as_str());
         let title = if name.trim().is_empty() {
-            "Untitled".to_owned()
+            t.untitled.to_owned()
         } else {
             name.clone()
         };
@@ -236,6 +237,7 @@ pub(super) fn render_add_pinned_menu(
     (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
     app: &mut App,
 ) -> Stateful<Div> {
+    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
     let (collections, pinned) = controls.update_ws_prefs(app, |prefs, ws, store| {
         let prefs = prefs.workspace_prefs(ws);
         let collections: Vec<(String, String)> = store
@@ -260,15 +262,15 @@ pub(super) fn render_add_pinned_menu(
                 .text_size(px(13.0))
                 .text_color(palette.text_muted)
                 .child(if pinned.is_empty() {
-                    "No collections"
+                    t.no_collections
                 } else {
-                    "All collections pinned"
+                    t.all
                 }),
         );
     } else {
         for (col_id, name) in unpinned {
             let title = if name.trim().is_empty() {
-                "Untitled".to_owned()
+                t.untitled.to_owned()
             } else {
                 name
             };

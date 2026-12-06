@@ -10,7 +10,6 @@ use ui_tokens::icons;
 use super::{
     MODAL_ID,
     controls::{FocusStops, ScrollRegion, focus_stop, scroll_area},
-    i18n::has_translation,
 };
 use crate::{DesktopFlexExt, DesktopPalette, DesktopShellView};
 
@@ -60,11 +59,16 @@ pub(super) fn close_if_open(menu: &Entity<LanguageMenuState>, app: &mut App) -> 
     }
 }
 
-pub(super) fn supported_languages() -> Vec<&'static LanguageMeta> {
-    SUPPORTED_LANGUAGES
-        .iter()
-        .filter(|lang| has_translation(lang.code))
-        .collect()
+static SUPPORTED_SETTINGS_LANGUAGES: std::sync::LazyLock<Vec<&'static LanguageMeta>> =
+    std::sync::LazyLock::new(|| {
+        SUPPORTED_LANGUAGES
+            .iter()
+            .filter(|lang| crate::i18n::Locale::parse_exact(lang.code).is_some())
+            .collect()
+    });
+
+pub(super) fn supported_languages() -> &'static [&'static LanguageMeta] {
+    &SUPPORTED_SETTINGS_LANGUAGES
 }
 
 fn language_index(code: &str) -> usize {
@@ -105,25 +109,26 @@ pub(super) fn selector(
     let menu_state = menu_state(window, app);
     let menu_scroll = ScrollRegion::use_state(SCROLL_STATE_RUNTIME_ID, window, app);
     let snapshot_state = menu_state.read(app).clone();
-    let current_code = shell.read(app).state().display_language.clone();
+    let current = find_language(&shell.read(app).state().display_language);
+    let current_code: &'static str = current.map_or("en", |lang| lang.code);
     let stop = focus_stop(TRIGGER_RUNTIME_ID, stops, window, app);
-    let current_label = find_language(&current_code).map_or("English", |lang| lang.original_name);
+    let current_label = current.map_or("English", |lang| lang.original_name);
     let focused = stop.handle.is_focused(window);
     let keyboard = window.last_input_was_keyboard();
 
     let click_state = menu_state.clone();
     let click_scroll = menu_scroll.clone();
     let click_focus = stop.handle.clone();
-    let click_code = current_code.clone();
+    let click_code = current_code;
     let key_state = menu_state.clone();
     let key_scroll = menu_scroll.clone();
     let key_shell = shell.downgrade();
-    let key_code = current_code.clone();
+    let key_code = current_code;
     let key_stop = stop.clone();
 
     let languages = supported_languages();
     let lang_count = languages.len();
-    let key_languages = languages.clone();
+    let key_languages = languages;
 
     let mut wrapper = div().relative().w(px(250.0)).flex_shrink(0.0);
     wrapper.style().max_size.width = Some(ui::relative(1.0).into());
@@ -485,6 +490,50 @@ mod tests {
                 app.click(TRIGGER);
             }
             app.assert_visible(code);
+        }
+    }
+
+    #[test]
+    fn all_23_workbench_locales_are_selectable_and_switch_copy() {
+        let codes = [
+            "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk",
+            "it", "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
+        ];
+        let supported = supported_languages();
+        for code in codes {
+            assert!(
+                supported.iter().any(|lang| lang.code == code),
+                "missing locale {code} from Display Language dropdown"
+            );
+        }
+
+        let app = Workbench::new("en", ThemeMode::Light);
+        app.click(TRIGGER);
+        for code in ["ru", "it", "pl"] {
+            let index = language_index(code);
+            app.inspect(|shell, window, _| {
+                assert!(
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key(&format!("{MENU}.{code}")),
+                    "{code} option missing in opened menu"
+                );
+                assert_ne!(shell.state().display_language, code);
+            });
+            app.key("home");
+            for _ in 0..index {
+                app.key("down");
+            }
+            app.key("enter");
+            app.inspect(|shell, _, _| {
+                assert_eq!(shell.state().display_language, code);
+                assert_eq!(
+                    crate::i18n::workbench(&shell.state().display_language).all_docs,
+                    crate::i18n::workbench(code).all_docs
+                );
+            });
+            app.click(TRIGGER);
         }
     }
 }

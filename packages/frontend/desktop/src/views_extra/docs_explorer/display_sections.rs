@@ -168,6 +168,8 @@ pub(super) fn render_view_row(
     view: ExplorerViewMode,
     scope: ExplorerRouteScope,
     controls: &Controls,
+    _locale: crate::i18n::Locale,
+    t: &'static crate::i18n::WorkbenchStrings,
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
@@ -224,7 +226,7 @@ pub(super) fn render_view_row(
             div()
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child("View"),
+                .child(t.display_view),
         )
         .child(
             div()
@@ -236,13 +238,13 @@ pub(super) fn render_view_row(
                 .bg(palette.bg_pill)
                 .child(view_chip(
                     "desktop.explorer.display.view_list",
-                    "List",
+                    t.view_list,
                     ExplorerViewMode::List,
                     list_stop,
                 ))
                 .child(view_chip(
                     "desktop.explorer.display.view_grid",
-                    "Grid",
+                    t.view_grid,
                     ExplorerViewMode::Grid,
                     grid_stop,
                 )),
@@ -254,39 +256,41 @@ pub(super) fn render_grouping_list(
     custom_defs: &[DocCustomPropertyInfoRow],
     scope: ExplorerRouteScope,
     controls: &Controls,
+    locale: crate::i18n::Locale,
+    t: &'static crate::i18n::WorkbenchStrings,
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
     let mut group_options: Vec<(String, String, Option<ExplorerGroupBy>)> = vec![
         (
             "createdAt".into(),
-            "Created".into(),
+            t.created.into(),
             Some(ExplorerGroupBy::CreatedAt),
         ),
         (
             "updatedAt".into(),
-            "Updated".into(),
+            t.updated.into(),
             Some(ExplorerGroupBy::UpdatedAt),
         ),
-        ("tags".into(), "Tags".into(), Some(ExplorerGroupBy::Tags)),
+        ("tags".into(), t.tags.into(), Some(ExplorerGroupBy::Tags)),
         (
             "favourites".into(),
-            "Favourites".into(),
+            t.favorites.into(),
             Some(ExplorerGroupBy::Favourites),
         ),
         (
             "docPrimaryMode".into(),
-            "Doc mode".into(),
+            t.doc_mode.into(),
             Some(ExplorerGroupBy::DocPrimaryMode),
         ),
         (
             "pageWidth".into(),
-            "Page width".into(),
+            t.page_width.into(),
             Some(ExplorerGroupBy::PageWidth),
         ),
         (
             "journal".into(),
-            "Journal".into(),
+            crate::i18n::journal_label(locale).into(),
             Some(ExplorerGroupBy::Journal),
         ),
     ];
@@ -295,7 +299,7 @@ pub(super) fn render_grouping_list(
             .name
             .as_deref()
             .filter(|n| !n.is_empty())
-            .unwrap_or("Property")
+            .unwrap_or(t.property)
             .to_owned();
         group_options.push((
             format!("prop.{}", def.id),
@@ -303,7 +307,7 @@ pub(super) fn render_grouping_list(
             Some(ExplorerGroupBy::Property(def.id.clone())),
         ));
     }
-    group_options.push(("remove".into(), "Remove group".into(), None));
+    group_options.push(("remove".into(), t.remove_group.into(), None));
 
     let mut list = div().flex().flex_col().gap(px(1.0)).pl(px(8.0)).pb(px(4.0));
     for (idx, (key, label, value)) in group_options.into_iter().enumerate() {
@@ -357,14 +361,15 @@ pub(super) fn render_ordering_list(
     prefs: &DisplayPreference,
     scope: ExplorerRouteScope,
     controls: &Controls,
+    t: &'static crate::i18n::WorkbenchStrings,
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
     let mut list = div().flex().flex_col().gap(px(1.0)).pl(px(8.0)).pb(px(4.0));
     for (key, label, target_order, default_asc) in [
-        ("updated", "Updated", ExplorerOrder::Updated, false),
-        ("created", "Created", ExplorerOrder::Created, false),
-        ("title", "Title", ExplorerOrder::Title, true),
+        ("updated", t.updated, ExplorerOrder::Updated, false),
+        ("created", t.created, ExplorerOrder::Created, false),
+        ("title", t.title, ExplorerOrder::Title, true),
     ] {
         let active = prefs.order == target_order;
         let controls = controls.clone();
@@ -418,27 +423,28 @@ pub(super) fn render_quick_actions_list(
     (writable, can_split): (bool, bool),
     scope: ExplorerRouteScope,
     controls: &Controls,
+    t: &'static crate::i18n::WorkbenchStrings,
     palette: DesktopPalette,
     next_stop: &mut impl FnMut() -> StopSlot,
 ) -> Div {
     let mut qa_list = div().flex().flex_col().gap(px(1.0)).pl(px(8.0)).pb(px(4.0));
     let mut items: Vec<(&'static str, &'static str, bool, fn(&mut DisplayPreference))> =
-        vec![("favorite", "Favorite", prefs.quick_favorite, |p| {
+        vec![("favorite", t.favorite_action, prefs.quick_favorite, |p| {
             p.quick_favorite = !p.quick_favorite
         })];
     if can_split {
-        items.push(("split", "Open in split view", prefs.quick_split, |p| {
+        items.push(("split", t.open_in_split_view, prefs.quick_split, |p| {
             p.quick_split = !p.quick_split
         }));
     }
-    items.push(("tab", "Open in new tab", prefs.quick_tab, |p| {
+    items.push(("tab", t.open_in_new_tab, prefs.quick_tab, |p| {
         p.quick_tab = !p.quick_tab
     }));
     if writable {
-        items.push(("trash", "Move to trash", prefs.quick_trash, |p| {
+        items.push(("trash", t.move_to_trash, prefs.quick_trash, |p| {
             p.quick_trash = !p.quick_trash
         }));
-        items.push(("select", "Select checkbox", prefs.quick_select, |p| {
+        items.push(("select", t.select_checkbox, prefs.quick_select, |p| {
             p.quick_select = !p.quick_select
         }));
     }

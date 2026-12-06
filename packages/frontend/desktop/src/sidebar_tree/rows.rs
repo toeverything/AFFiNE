@@ -20,6 +20,7 @@ use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopPalette, EDGELESS_ICON_SVG, FOLDER_ICON_SVG,
     JOURNAL_ICON_SVG, PLUS_ICON_SVG, TAG_ICON_SVG, TRASH_ICON_SVG,
     doc_store::{DesktopDocMeta, DesktopDocStore, DocViews},
+    i18n::{WorkbenchStrings, localize_sidebar_empty},
     sidebar::{
         Popup, SidebarSection, SidebarState, TreeMenu, TreeTarget, add_doc_or_folder, route_row,
     },
@@ -28,12 +29,14 @@ use crate::{
     workbench::DesktopShellView,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_row(
     row: &SidebarRow,
     sidebar: &SidebarState,
     store: &DesktopDocStore,
     views: &DocViews,
     active_route: &DesktopRoute,
+    t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> ui::AnyElement {
@@ -41,6 +44,7 @@ pub(super) fn render_row(
         sidebar,
         active_route,
         readonly: store.is_readonly_sqlite(),
+        t,
         palette,
         cx,
     };
@@ -48,18 +52,19 @@ pub(super) fn render_row(
         SidebarRow::Trash => route_row(
             "desktop.sidebar.trash",
             TRASH_ICON_SVG,
-            "Trash",
+            t.trash,
             DesktopRoute::Trash,
             matches!(active_route, DesktopRoute::Trash),
             palette,
             cx,
         )
         .snapshot("desktop.sidebar.trash", Some("desktop.sidebar.scroll"))
+        .snapshot_text(t.trash)
         .into_any_element(),
         SidebarRow::Import => nav_row(
             "desktop.sidebar.import",
             ui_tokens::icons::IMPORT.svg.as_bytes(),
-            "Import",
+            t.import,
             false,
             palette,
         )
@@ -67,6 +72,7 @@ pub(super) fn render_row(
             ui::snap_id!("desktop.sidebar.import"),
             Some("desktop.sidebar.scroll"),
         )
+        .snapshot_text(t.import)
         .when(presentation.readonly, |el| el.opacity(0.3))
         .when(!presentation.readonly, |el| {
             el.on_click(cx.listener(|this, _, window, cx| this.show_doc_import(window, cx)))
@@ -88,7 +94,7 @@ pub(super) fn render_row(
                     "--affine-v2-text-disable",
                     theme.text_secondary,
                 ))
-                .child(*message)
+                .child(localize_sidebar_empty(message, t))
                 .into_any_element()
         }
         SidebarRow::EmptySection(section) => {
@@ -282,6 +288,7 @@ struct RowPresentation<'a, 'b> {
     sidebar: &'a SidebarState,
     active_route: &'a DesktopRoute,
     readonly: bool,
+    t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &'a Context<'b, DesktopShellView>,
 }
@@ -298,21 +305,24 @@ impl RowPresentation<'_, '_> {
     fn empty_section(&self, section: SidebarSection) -> ui::Div {
         let (message, icon, action) = match section {
             SidebarSection::Favorites => (
-                "No favorites",
+                self.t.no_favorites,
                 ui_tokens::icons::FAVORITE.svg.as_bytes(),
                 None,
             ),
             SidebarSection::Folders => (
-                "No folders",
+                self.t.no_folders,
                 FOLDER_ICON_SVG,
-                Some(("desktop.sidebar.empty.new_folder", "New folder")),
+                Some(("desktop.sidebar.empty.new_folder", self.t.new_folder)),
             ),
             SidebarSection::Collections => (
-                "No collections",
+                self.t.no_collections,
                 COLLECTION_ICON_SVG,
-                Some(("desktop.sidebar.empty.new_collection", "New collection")),
+                Some((
+                    "desktop.sidebar.empty.new_collection",
+                    self.t.new_collection,
+                )),
             ),
-            SidebarSection::Tags => ("No tags", TAG_ICON_SVG, None),
+            SidebarSection::Tags => (self.t.no_tags, TAG_ICON_SVG, None),
             SidebarSection::Others => return div(),
         };
         let palette = self.palette;
@@ -393,27 +403,27 @@ impl RowPresentation<'_, '_> {
             SidebarSection::Favorites => (
                 ui::snap_id!("desktop.sidebar.sec.favorites"),
                 ui::snap_id!("desktop.sidebar.sec.favorites.add"),
-                "Favorites",
+                self.t.favorites,
             ),
             SidebarSection::Folders => (
                 ui::snap_id!("desktop.sidebar.sec.folders"),
                 ui::snap_id!("desktop.sidebar.sec.folders.add"),
-                "Organize",
+                self.t.organize,
             ),
             SidebarSection::Collections => (
                 ui::snap_id!("desktop.sidebar.sec.collections"),
                 ui::snap_id!("desktop.sidebar.sec.collections.add"),
-                "Collections",
+                self.t.collections,
             ),
             SidebarSection::Tags => (
                 ui::snap_id!("desktop.sidebar.sec.tags"),
                 ui::snap_id!("desktop.sidebar.sec.tags.add"),
-                "Tags",
+                self.t.tags,
             ),
             SidebarSection::Others => (
                 ui::snap_id!("desktop.sidebar.sec.others"),
                 ui::snap_id!("desktop.sidebar.sec.others.add"),
-                "Others",
+                self.t.others,
             ),
         };
         let key = SidebarRowKey::Section(section);
@@ -422,6 +432,7 @@ impl RowPresentation<'_, '_> {
         let row = div()
             .id(key.element_id())
             .snapshot(snap_id, Some("desktop.sidebar.scroll"))
+            .snapshot_text(label)
             .w_full()
             .h(px(24.0))
             .pt(px(4.0))
@@ -520,7 +531,7 @@ impl RowPresentation<'_, '_> {
         .snapshot(snap_id, Some("desktop.sidebar.scroll"))
         .pl(px(indent(depth)))
         .child(disclosure)
-        .child(title_label(doc.title.clone(), palette));
+        .child(title_label(doc.title.clone(), self.t.untitled, palette));
         let row = self.hover_row(row, key.clone());
         let row = self.bind_route_open(row, DesktopRoute::Doc(doc_id), true);
         self.actions(row, &key, target, !self.readonly)
@@ -558,7 +569,7 @@ impl RowPresentation<'_, '_> {
         )
         .snapshot(snap_id, Some("desktop.sidebar.scroll"))
         .child(disclosure)
-        .child(title_label(label, palette));
+        .child(title_label(label, self.t.untitled, palette));
         let row = self.bind_route_open(row, route, false);
         let row = self.hover_row(row, key.clone());
         self.actions(row, &key, target, add_child)
@@ -643,7 +654,7 @@ impl RowPresentation<'_, '_> {
             .pl(px(indent(depth)))
             .child(self.node_icon(key, icon, expanded))
             .when(!label.is_empty(), |el| {
-                el.child(title_label(label, palette))
+                el.child(title_label(label, self.t.untitled, palette))
             });
         self.hover_row(row, key.clone())
     }

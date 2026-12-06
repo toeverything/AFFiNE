@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     DesktopPalette,
-    doc_store::{ExplorerOrder, ExplorerRouteScope, ExplorerViewMode},
+    doc_store::{ExplorerGroupBy, ExplorerOrder, ExplorerRouteScope, ExplorerViewMode},
 };
 
 #[derive(Default)]
@@ -79,35 +79,39 @@ pub(super) fn render_display_menu(
         )
     };
 
+    let language = &controls.shell.read(app).state.display_language;
+    let locale = crate::i18n::Locale::parse(language);
+    let t = crate::i18n::workbench(language);
+
     let builtin_properties = [
         (
             "system:createdAt",
-            "Created",
+            t.created,
             ui::snap_id!("desktop.explorer.display.prop.system:createdAt"),
         ),
         (
             "system:updatedAt",
-            "Updated",
+            t.updated,
             ui::snap_id!("desktop.explorer.display.prop.system:updatedAt"),
         ),
         (
             "system:tags",
-            "Tags",
+            t.tags,
             ui::snap_id!("desktop.explorer.display.prop.system:tags"),
         ),
         (
             "system:docPrimaryMode",
-            "Doc mode",
+            t.doc_mode,
             ui::snap_id!("desktop.explorer.display.prop.system:docPrimaryMode"),
         ),
         (
             "system:pageWidth",
-            "Page width",
+            t.page_width,
             ui::snap_id!("desktop.explorer.display.prop.system:pageWidth"),
         ),
         (
             "system:journal",
-            "Journal",
+            crate::i18n::journal_label(locale),
             ui::snap_id!("desktop.explorer.display.prop.system:journal"),
         ),
     ];
@@ -176,17 +180,28 @@ pub(super) fn render_display_menu(
         view,
         scope,
         controls,
+        locale,
+        t,
         palette,
         &mut next_stop,
     ));
 
-    let group_label = prefs
-        .group_by
-        .as_ref()
-        .map_or_else(|| "None".to_owned(), |g| g.label(custom_defs));
+    let group_label = prefs.group_by.as_ref().map_or_else(
+        || crate::i18n::none_label(locale).to_owned(),
+        |g| match g {
+            ExplorerGroupBy::CreatedAt => t.created.to_owned(),
+            ExplorerGroupBy::UpdatedAt => t.updated.to_owned(),
+            ExplorerGroupBy::Tags => t.tags.to_owned(),
+            ExplorerGroupBy::Favourites => t.favorites.to_owned(),
+            ExplorerGroupBy::DocPrimaryMode => t.doc_mode.to_owned(),
+            ExplorerGroupBy::PageWidth => t.page_width.to_owned(),
+            ExplorerGroupBy::Journal => crate::i18n::journal_label(locale).to_owned(),
+            ExplorerGroupBy::Property(_) => g.label(custom_defs),
+        },
+    );
     content = content.child(accordion_header(
         "desktop.explorer.display.grouping",
-        "Grouping",
+        t.grouping,
         &group_label,
         grouping_open,
         palette,
@@ -199,6 +214,8 @@ pub(super) fn render_display_menu(
             custom_defs,
             scope,
             controls,
+            locale,
+            t,
             palette,
             &mut next_stop,
         ));
@@ -207,15 +224,15 @@ pub(super) fn render_display_menu(
     let order_label = format!(
         "{} {}",
         match prefs.order {
-            ExplorerOrder::Updated => "Updated",
-            ExplorerOrder::Created => "Created",
-            ExplorerOrder::Title => "Title",
+            ExplorerOrder::Updated => t.updated,
+            ExplorerOrder::Created => t.created,
+            ExplorerOrder::Title => t.title,
         },
         if prefs.ascending { "↑" } else { "↓" }
     );
     content = content.child(accordion_header(
         "desktop.explorer.display.ordering",
-        "Ordering",
+        crate::i18n::ordering_label(locale),
         &order_label,
         ordering_open,
         palette,
@@ -227,6 +244,7 @@ pub(super) fn render_display_menu(
             &prefs,
             scope,
             controls,
+            t,
             palette,
             &mut next_stop,
         ));
@@ -234,7 +252,7 @@ pub(super) fn render_display_menu(
 
     content = content
         .child(menu_divider(palette))
-        .child(section_label("Display Properties", palette));
+        .child(section_label(t.display_properties, palette));
     let mut prop_wrap = div()
         .flex()
         .flex_wrap()
@@ -269,7 +287,7 @@ pub(super) fn render_display_menu(
                 .as_deref()
                 .filter(|n| !n.is_empty())
                 .map(SharedString::from)
-                .unwrap_or_else(|| "Property".into());
+                .unwrap_or_else(|| t.property.into());
             let active = prefs.has_custom_property(&def.id);
             let id = SharedString::from(def.id.as_str());
             let controls = controls.clone();
@@ -293,7 +311,10 @@ pub(super) fn render_display_menu(
     content = content.child(menu_divider(palette));
     if view == ExplorerViewMode::List {
         content = content
-            .child(section_label("List view options", palette))
+            .child(section_label(
+                crate::i18n::list_view_options(locale),
+                palette,
+            ))
             .child(
                 div()
                     .flex()
@@ -306,7 +327,7 @@ pub(super) fn render_display_menu(
                             "explorer_display_icon".into(),
                             ui::snap_id!("desktop.explorer.display.icon"),
                         ),
-                        "Icon".into(),
+                        crate::i18n::icon_label(locale).into(),
                         prefs.show_doc_icon,
                         palette,
                         next_stop(),
@@ -324,7 +345,7 @@ pub(super) fn render_display_menu(
                             "explorer_display_body".into(),
                             ui::snap_id!("desktop.explorer.display.body"),
                         ),
-                        "Body".into(),
+                        t.body.into(),
                         prefs.show_doc_preview,
                         palette,
                         next_stop(),
@@ -340,7 +361,10 @@ pub(super) fn render_display_menu(
             );
     } else {
         content = content
-            .child(section_label("Card view options", palette))
+            .child(section_label(
+                crate::i18n::card_view_options(locale),
+                palette,
+            ))
             .child(
                 div()
                     .flex()
@@ -353,7 +377,7 @@ pub(super) fn render_display_menu(
                             "explorer_display_body".into(),
                             ui::snap_id!("desktop.explorer.display.body"),
                         ),
-                        "Body".into(),
+                        t.body.into(),
                         prefs.show_doc_preview,
                         palette,
                         next_stop(),
@@ -377,8 +401,8 @@ pub(super) fn render_display_menu(
         + usize::from(writable && prefs.quick_select);
     content = content.child(accordion_header(
         "desktop.explorer.display.quick_actions",
-        "Quick actions",
-        &format!("{qa_count} active"),
+        crate::i18n::quick_actions_label(locale),
+        &format!("{qa_count}"),
         quick_open,
         palette,
         next_stop(),
@@ -390,6 +414,7 @@ pub(super) fn render_display_menu(
             (writable, can_split),
             scope,
             controls,
+            t,
             palette,
             &mut next_stop,
         ));

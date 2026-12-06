@@ -37,7 +37,7 @@ pub(super) fn render(
     let palette = ecx.palette;
     let search = ecx.field(
         ("desktop.collection_editor.search", None, 0),
-        "Search doc...",
+        ecx.t.search_doc_placeholder,
         &editor.search,
         20.0,
         window,
@@ -47,8 +47,14 @@ pub(super) fn render(
     let list_height = (height - BAR_HEIGHT - FOOTER_HEIGHT - TAB_ROW_HEIGHT).max(0.0);
     let list = if ids.is_empty() {
         let tip = (!editor.search.trim().is_empty())
-            .then(|| format!("No doc titles contain {}", editor.search.trim()));
-        empty_state("desktop.collection_editor.empty", "Empty", tip, palette).into_any_element()
+            .then(|| format!("{} {}", ecx.t.no_results, editor.search.trim()));
+        empty_state(
+            "desktop.collection_editor.empty",
+            ecx.t.empty_value,
+            tip,
+            palette,
+        )
+        .into_any_element()
     } else {
         let selected = &editor.value.allow_list;
         virtual_rows(
@@ -64,7 +70,7 @@ pub(super) fn render(
                 };
                 let checked = selected.contains(id);
                 let (ecx, id) = (ecx.clone(), id.clone());
-                doc_row(&entry.meta, Some(checked), palette)
+                doc_row(&entry.meta, Some(checked), ecx.t.untitled, palette)
                     .snapshot(
                         ui::snap_id!("desktop.collection_editor.doc.{id}"),
                         Some("desktop.collection_editor"),
@@ -142,13 +148,13 @@ pub(super) fn render(
                                 .snapshot_text(count.clone())
                                 .flex()
                                 .gap(px(7.0))
-                                .child("Selected")
+                                .child(ecx.t.selected)
                                 .child(div().text_color(palette.accent).child(count)),
                         )
                         .child(
                             button(
                                 "desktop.collection_editor.clear",
-                                "Clear selected",
+                                ecx.t.clear_selection,
                                 palette,
                                 true,
                             )

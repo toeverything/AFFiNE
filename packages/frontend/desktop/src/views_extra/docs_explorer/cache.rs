@@ -13,8 +13,11 @@ use super::{
     grouping::{ExplorerGroup, build_grouped_row_keys, group_display_order, group_docs},
     order_docs,
 };
-use crate::doc_store::{
-    DesktopDocMeta, DesktopDocStore, DocViews, ExplorerGroupBy, ExplorerPropertySnapshot,
+use crate::{
+    doc_store::{
+        DesktopDocMeta, DesktopDocStore, DocViews, ExplorerGroupBy, ExplorerPropertySnapshot,
+    },
+    i18n::Locale,
 };
 
 #[derive(Clone)]
@@ -48,6 +51,7 @@ pub(super) struct ExplorerOrderCache {
     selected_grouped: BTreeSet<String>,
     today_date: String,
     theme: ThemeMode,
+    locale: Locale,
     order_ids: Rc<Vec<String>>,
     row_keys: Rc<Vec<DocRowKey>>,
     groups: Rc<Vec<ExplorerGroup>>,
@@ -68,6 +72,7 @@ impl ExplorerOrderCache {
         selected: &BTreeSet<String>,
         today_date: &str,
         theme: ThemeMode,
+        locale: Locale,
     ) -> CachedExplorerOrder {
         let views = store.views();
         let selecting_grouped = group_by.is_some() && selecting;
@@ -94,6 +99,7 @@ impl ExplorerOrderCache {
                 && cached.selected_grouped == selected_grouped
                 && cached.today_date == today_date
                 && cached.theme == theme
+                && cached.locale == locale
                 && (Arc::ptr_eq(&cached.input_ids, &input_ids)
                     || cached.input_ids.as_ref() == input_ids.as_ref())
             {
@@ -119,7 +125,7 @@ impl ExplorerOrderCache {
             let docs_by_id: BTreeMap<&str, &DesktopDocMeta> =
                 docs.iter().map(|doc| (doc.id.as_str(), *doc)).collect();
             let groups = Rc::new(group_docs(
-                group_by, &docs, store, &props, today_date, theme,
+                group_by, &docs, store, &props, today_date, theme, locale,
             ));
             let order_ids = group_display_order(&groups);
             let row_keys = Rc::new(build_grouped_row_keys(
@@ -153,6 +159,7 @@ impl ExplorerOrderCache {
             selected_grouped,
             today_date: today_date.to_owned(),
             theme,
+            locale,
             order_ids: Rc::clone(&order_ids),
             row_keys: Rc::clone(&row_keys),
             groups: Rc::clone(&groups),
@@ -209,6 +216,7 @@ mod tests {
             &empty_set,
             "2026-12-03",
             ThemeMode::Light,
+            Locale::En,
         )
     }
 

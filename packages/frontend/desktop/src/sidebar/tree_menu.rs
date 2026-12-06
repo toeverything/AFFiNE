@@ -24,6 +24,7 @@ use super::{
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, FOLDER_ICON_SVG, INFO_ICON_SVG, PLUS_ICON_SVG,
     TRASH_ICON_SVG,
+    i18n::{WorkbenchStrings, tree_menu_label},
     sidebar_tree::{DocPath, TreeGroup},
     split_view::{DesktopRoute, DocViewMode},
     workbench::DesktopShellView,
@@ -83,7 +84,9 @@ pub(crate) fn add_doc_or_folder(
     }
     match target {
         TreeTarget::Section(SidebarSection::Folders) => {
-            let id = shell.state.create_folder("New Folder", None);
+            let default_name =
+                crate::i18n::workbench(&shell.state.display_language).create_folder_default;
+            let id = shell.state.create_folder(default_name, None);
             if !id.is_empty() {
                 shell
                     .state
@@ -327,6 +330,7 @@ impl TreeMenu {
 pub(super) fn tree_popup(
     sidebar: &SidebarState,
     readonly: bool,
+    t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> Option<impl IntoElement + use<>> {
@@ -347,11 +351,13 @@ pub(super) fn tree_popup(
             if matches!(command, Command::RemovePlacement) && !tree.target.has_placement() {
                 continue;
             }
-            let (label, icon) = command.presentation(tree.favorite);
+            let (key, icon) = command.presentation(tree.favorite);
+            let label = tree_menu_label(key, t);
             let target = tree.target.clone();
             let enabled = !readonly || !command.writes();
-            let row = tree_menu_row(label, icon, palette, enabled, command.dangerous())
-                .snapshot(label, Some("desktop.sidebar.tree_menu"))
+            let row = tree_menu_row(key, label, icon, palette, enabled, command.dangerous())
+                .snapshot(key, Some("desktop.sidebar.tree_menu"))
+                .snapshot_text(label)
                 .when(enabled, |el| {
                     el.on_click(cx.listener(move |this, _, window, cx| {
                         command.run(this, &target, window, cx);
@@ -435,6 +441,7 @@ impl RenderOnce for TreePopup {
 }
 
 fn tree_menu_row(
+    id: &'static str,
     label: &'static str,
     icon: &'static [u8],
     palette: DesktopPalette,
@@ -442,7 +449,7 @@ fn tree_menu_row(
     danger: bool,
 ) -> Stateful<Div> {
     div()
-        .id(label)
+        .id(id)
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -718,8 +725,11 @@ fn begin_rename(
         focus.focus(window, cx);
         window.request_virtual_keyboard();
         tree.scroll_y = px(0.0);
-        tree.rename =
-            Some(cx.new(|_| NameInput::new(value, focus, crate::palette_for(shell.state.theme))));
+        let (palette, lang) = (
+            crate::palette_for(shell.state.theme),
+            &shell.state.display_language,
+        );
+        tree.rename = Some(cx.new(|_| NameInput::new(value, focus, palette, lang)));
     }
 }
 

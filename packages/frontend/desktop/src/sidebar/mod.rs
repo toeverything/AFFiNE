@@ -11,6 +11,7 @@ use ui_tokens::FONT_SANS;
 use crate::{
     DesktopFlexExt, DesktopPalette, JOURNAL_ICON_SVG, SETTINGS_ICON_SVG,
     doc_store::DesktopDocStore,
+    i18n::WorkbenchStrings,
     sidebar_tree::{
         DocPath, FavoriteExpansion, SidebarRowIndex, SidebarRowKey, TreeGroup, nav_row,
         render_tree_rows,
@@ -178,6 +179,7 @@ impl DesktopShellView {
     ) -> impl IntoElement + use<> {
         let scroll = self.state.sidebar.scroll_y;
         let previous_rows = self.sidebar_rows.row_count();
+        let t = crate::i18n::workbench(&self.state.display_language);
         let sidebar = &mut self.state.sidebar;
         let rows = &mut self.sidebar_rows;
         let store = &self.state.store;
@@ -187,6 +189,7 @@ impl DesktopShellView {
             &self.cloud,
             (rows, &self.dnd),
             active_route,
+            t,
             width,
             height,
             palette,
@@ -203,6 +206,7 @@ impl DesktopShellView {
                 &self.cloud,
                 (rows, &self.dnd),
                 active_route,
+                t,
                 width,
                 height,
                 palette,
@@ -220,6 +224,7 @@ pub(crate) fn render_sidebar(
     cloud: &crate::cloud::DesktopCloudState,
     (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
     active_route: &DesktopRoute,
+    t: &'static WorkbenchStrings,
     width: f32,
     viewport_height: f32,
     palette: DesktopPalette,
@@ -232,6 +237,7 @@ pub(crate) fn render_sidebar(
         store,
         dnd,
         active_route,
+        t,
         tree_height,
         palette,
         cx,
@@ -258,15 +264,16 @@ pub(crate) fn render_sidebar(
         .flex_shrink(0.0)
         .px(px(8.0))
         .pt(px(8.0))
-        .child(workspace_header(sidebar, store, cloud, palette, cx))
-        .child(quick_actions(sidebar, store, palette, cx))
+        .child(workspace_header(sidebar, store, cloud, t, palette, cx))
+        .child(quick_actions(sidebar, store, t, palette, cx))
         .children(routes.map(|(route, icon, selected)| {
             let (id, label) = match route {
-                DesktopRoute::AllDocs => ("desktop.sidebar.all_docs", "All docs"),
-                _ => ("desktop.sidebar.journals", "Journals"),
+                DesktopRoute::AllDocs => ("desktop.sidebar.all_docs", t.all_docs),
+                _ => ("desktop.sidebar.journals", t.journals),
             };
             route_row(id, icon, label, route, selected, palette, cx)
                 .snapshot(id, Some("desktop.sidebar"))
+                .snapshot_text(label)
         }));
     let (scroll, max_scroll) = (sidebar.scroll_y, rows.max_scroll());
     let thumb_height = (tree_height * tree_height / (tree_height + max_scroll)).max(16.0);
@@ -313,11 +320,12 @@ pub(crate) fn render_sidebar(
     let footer = nav_row(
         "desktop.sidebar.settings",
         SETTINGS_ICON_SVG,
-        "Settings",
+        t.settings,
         false,
         palette,
     )
     .snapshot("desktop.sidebar.settings", Some("desktop.sidebar"))
+    .snapshot_text(t.settings)
     .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
         window.prevent_default()
     })
@@ -349,7 +357,13 @@ pub(crate) fn render_sidebar(
         .child(header)
         .child(body)
         .child(footer)
-        .children(tree_popup(sidebar, store.is_readonly_sqlite(), palette, cx));
+        .children(tree_popup(
+            sidebar,
+            store.is_readonly_sqlite(),
+            t,
+            palette,
+            cx,
+        ));
     ViewElement::new(SidebarPanel { width, panel })
 }
 

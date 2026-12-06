@@ -3,15 +3,17 @@
 use std::{collections::HashMap, rc::Rc};
 
 use ui::{
-    Anchor, App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, anchored, deferred, div, point, px, svg,
+    Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable,
+    FontWeight, Global, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, point, px,
+    svg,
 };
 use ui_tokens::FONT_SANS;
 
-use super::{TrashConfirmations, TrashControls, TrashSelection, confirmation, is_activation_key};
+use super::{TrashConfirmations, TrashControls, TrashSelection, is_activation_key};
 use crate::{
     DesktopFlexExt, DesktopPalette, TRASH_ICON_SVG,
+    confirm_modal::{ConfirmIds, ConfirmModal, float_confirm},
     peek_view::{TOOLTIP_GAP, tooltip_bubble},
     views_extra::PaneLocation,
     workbench::DesktopShellView,
@@ -150,6 +152,8 @@ impl RenderOnce for TrashFooter {
         };
         let palette = self.palette;
         let shell = self.shell.read(app);
+        let locale = crate::i18n::Locale::parse(&shell.state.display_language);
+        let t = crate::i18n::workbench(&shell.state.display_language);
         let theme = shell.state.theme;
         let pending = controls.selection.read(app).pending.is_some();
         let show_confirm = pending
@@ -303,7 +307,7 @@ impl RenderOnce for TrashFooter {
             FooterAction::Restore,
             "desktop.trash.footer.restore",
             "desktop.trash.footer.restore.tooltip",
-            "Restore it",
+            t.restore_it,
             ui_tokens::icons::UNDO.svg.as_bytes(),
             palette.accent,
             restore_focus,
@@ -313,7 +317,7 @@ impl RenderOnce for TrashFooter {
             FooterAction::Delete,
             "desktop.trash.footer.delete",
             "desktop.trash.footer.delete.tooltip",
-            "Delete permanently",
+            t.delete_permanently,
             TRASH_ICON_SVG,
             palette.danger,
             delete_focus,
@@ -345,10 +349,7 @@ impl RenderOnce for TrashFooter {
                     .line_height(px(24.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_secondary)
-                    .child(
-                        "This doc has been moved to the trash, you can either restore or \
-                         permanently delete it.",
-                    ),
+                    .child(crate::i18n::trash_footer_hint(locale)),
             )
             .child(
                 div()
@@ -365,4 +366,65 @@ impl RenderOnce for TrashFooter {
         }
         footer.into_any_element()
     }
+}
+
+pub(super) fn confirmation(
+    window: &mut Window,
+    app: &mut App,
+    controls: &TrashControls,
+    palette: DesktopPalette,
+) -> AnyElement {
+    let writable = !controls.shell.read(app).state.store.is_readonly_sqlite();
+    let buttons = controls
+        .selection
+        .read(app)
+        .confirmation_focus
+        .as_ref()
+        .map(|f| f.buttons.clone());
+    if let Some(buttons) = buttons {
+        buttons.settle(writable, window, app);
+    }
+    let shell = controls.shell.read(app);
+    let theme = shell.state.theme;
+    let language = &shell.state.display_language;
+    let locale = crate::i18n::Locale::parse(language);
+    let state = controls.selection.read(app);
+    let (Some(ids), Some(focus)) = (&state.pending, &state.confirmation_focus) else {
+        return div().into_any_element();
+    };
+    let dismiss = controls.resolve(false);
+    let viewport = window.viewport_size();
+    let card = ConfirmModal {
+        ids: ConfirmIds {
+            dialog: "desktop.trash.confirm",
+            close: "desktop.trash.confirm.close",
+            cancel: "desktop.trash.confirm.cancel",
+            confirm: "desktop.trash.confirm.delete",
+            close_icon: ui::snap_id!("desktop.trash.confirm.close.icon"),
+            title: ui::snap_id!("desktop.trash.confirm.title"),
+            body: ui::snap_id!("desktop.trash.confirm.body"),
+            description: ui::snap_id!("desktop.trash.confirm.description"),
+        },
+        title: crate::i18n::trash_delete_confirm_title(locale).into(),
+        description: crate::i18n::permanent_delete_desc(locale, ids.len()).into(),
+        confirm_label: crate::i18n::workbench_for(locale).delete_permanently,
+        language,
+        writable,
+        focus: &focus.buttons,
+        scroll: &focus.scroll,
+        entity: controls.shell.entity_id(),
+        viewport: (viewport.width.into(), viewport.height.into()),
+        theme,
+        palette,
+        dismiss: dismiss.clone(),
+        confirm: controls.resolve(true),
+    }
+    .render(Some(window));
+    float_confirm(
+        div().id("desktop.trash.confirm.layer"),
+        "desktop.trash.confirm.backdrop",
+        card,
+        (palette, viewport),
+        &dismiss,
+    )
 }

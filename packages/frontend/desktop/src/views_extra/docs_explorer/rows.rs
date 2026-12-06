@@ -83,9 +83,9 @@ pub(super) fn doc_icon(doc: &DesktopDocMeta) -> &'static [u8] {
     }
 }
 
-pub(super) fn doc_title(doc: &DesktopDocMeta) -> SharedString {
+pub(super) fn doc_title(doc: &DesktopDocMeta, untitled: &'static str) -> SharedString {
     if doc.title.trim().is_empty() {
-        SharedString::new_static("Untitled")
+        SharedString::new_static(untitled)
     } else {
         doc.title.clone().into()
     }
@@ -160,7 +160,8 @@ fn doc_item(
         app,
     );
 
-    let title = doc_title(doc);
+    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
+    let title = doc_title(doc, t.untitled);
     let show_list_body = !grid && prefs.show_doc_preview && !doc.summary.is_empty();
     let title_block = if show_list_body {
         div()
@@ -223,7 +224,8 @@ fn doc_item(
         })
         .child(title_block);
 
-    let badges = render_display_badges(doc, prefs, props, views, tag_color, palette);
+    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
+    let badges = render_display_badges(doc, prefs, props, views, tag_color, t, palette);
     let inline_dates = render_inline_dates(doc, prefs, props, palette);
 
     if grid {
@@ -515,6 +517,7 @@ fn render_display_badges(
     props: &ExplorerPropertySnapshot,
     views: &DocViews,
     tag_color: &impl Fn(&str) -> u32,
+    t: &'static crate::i18n::WorkbenchStrings,
     palette: DesktopPalette,
 ) -> Option<Div> {
     let mut wrap = div()
@@ -544,8 +547,8 @@ fn render_display_badges(
 
     if prefs.has_property("system:docPrimaryMode") {
         let label = match doc.default_mode {
-            DocMode::Page => "Page",
-            DocMode::Edgeless => "Edgeless",
+            DocMode::Page => t.page,
+            DocMode::Edgeless => t.edgeless,
         };
         wrap = wrap.child(badge_pill(label.to_owned()));
         count += 1;
@@ -555,8 +558,8 @@ fn render_display_badges(
         && let Some(width) = doc.page_width
     {
         let label = match width {
-            PageWidth::Standard => "Standard",
-            PageWidth::Full => "Full width",
+            PageWidth::Standard => t.standard_width,
+            PageWidth::Full => t.full_width,
         };
         wrap = wrap.child(badge_pill(label.to_owned()));
         count += 1;
@@ -577,7 +580,7 @@ fn render_display_badges(
             .name
             .as_deref()
             .filter(|n| !n.is_empty())
-            .unwrap_or("Property");
+            .unwrap_or(t.property);
         let val = props
             .custom_values
             .get(&doc.id)

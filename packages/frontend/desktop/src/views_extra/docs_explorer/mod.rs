@@ -154,12 +154,14 @@ impl RenderOnce for DocsExplorer {
             ExplorerOrder::Title => DocOrder::Title,
         };
 
-        let (writable, today_date, theme) = {
+        let (writable, today_date, theme, locale, t) = {
             let shell = self.shell.read(app);
             (
                 !shell.state.store.is_readonly_sqlite(),
                 shell.state.today_date.clone(),
                 shell.state.theme,
+                crate::i18n::Locale::parse(&shell.state.display_language),
+                crate::i18n::workbench(&shell.state.display_language),
             )
         };
 
@@ -193,13 +195,13 @@ impl RenderOnce for DocsExplorer {
             .w_full()
             .min_w_0();
         for (id, name, target) in [
-            ("desktop.explorer.nav.docs", "All Docs", Destination::Docs),
+            ("desktop.explorer.nav.docs", t.all_docs, Destination::Docs),
             (
                 "desktop.explorer.nav.collections",
-                "Collections",
+                t.collections,
                 Destination::Collections,
             ),
-            ("desktop.explorer.nav.tags", "Tags", Destination::Tags),
+            ("desktop.explorer.nav.tags", t.tags, Destination::Tags),
         ] {
             let active = destination == target;
             let clear_hidden_filter = compact_height
@@ -257,6 +259,7 @@ impl RenderOnce for DocsExplorer {
                     &selected_set,
                     &today_date,
                     theme,
+                    locale,
                 )
             })
         });
@@ -313,7 +316,7 @@ impl RenderOnce for DocsExplorer {
             header = header
                 .child(div().flex_1())
                 .child(
-                    compact(button("desktop.explorer.list", "List", palette, true))
+                    compact(button("desktop.explorer.list", t.view_list, palette, true))
                         .bg(if grid {
                             ui::transparent_black()
                         } else {
@@ -336,7 +339,7 @@ impl RenderOnce for DocsExplorer {
                         }),
                 )
                 .child(
-                    compact(button("desktop.explorer.grid", "Grid", palette, true))
+                    compact(button("desktop.explorer.grid", t.view_grid, palette, true))
                         .snapshot("desktop.explorer.grid", Some("desktop.workbench"))
                         .bg(if grid {
                             palette.bg_pill
@@ -361,8 +364,13 @@ impl RenderOnce for DocsExplorer {
                 )
                 .child(
                     controls.popup_button(
-                        compact(menu_button("desktop.explorer.sort", "Sort", palette, true))
-                            .snapshot("desktop.explorer.sort", Some("desktop.workbench")),
+                        compact(menu_button(
+                            "desktop.explorer.sort",
+                            crate::i18n::sort_label(locale),
+                            palette,
+                            true,
+                        ))
+                        .snapshot("desktop.explorer.sort", Some("desktop.workbench")),
                         Menu::Order,
                         app,
                     ),
@@ -371,7 +379,7 @@ impl RenderOnce for DocsExplorer {
                     controls.popup_button(
                         compact(menu_button(
                             "desktop.explorer.display",
-                            "Display",
+                            crate::i18n::display_label(locale),
                             palette,
                             true,
                         ))
@@ -385,9 +393,9 @@ impl RenderOnce for DocsExplorer {
                         compact(menu_button(
                             "desktop.explorer.filter",
                             match filter {
-                                None => "All types",
-                                Some(DocMode::Page) => "Page",
-                                Some(DocMode::Edgeless) => "Edgeless",
+                                None => t.all_types,
+                                Some(DocMode::Page) => t.page,
+                                Some(DocMode::Edgeless) => t.edgeless,
                             },
                             palette,
                             true,
@@ -397,14 +405,20 @@ impl RenderOnce for DocsExplorer {
                         app,
                     ),
                 )
-                .child(
+                .child({
+                    let select_label = if selecting {
+                        crate::i18n::done_label(locale)
+                    } else {
+                        crate::i18n::select_label(locale)
+                    };
                     compact(button(
                         "desktop.explorer.select",
-                        if selecting { "Done" } else { "Select" },
+                        select_label,
                         palette,
                         writable,
                     ))
                     .snapshot("desktop.explorer.select", Some("desktop.workbench"))
+                    .snapshot_text(select_label)
                     .when(writable, |button| {
                         button.on_click(controls.change(|state, _| {
                             if state.selecting {
@@ -414,8 +428,8 @@ impl RenderOnce for DocsExplorer {
                             }
                             state.popup = None;
                         }))
-                    }),
-                )
+                    })
+                })
                 .when(on_route == DesktopRoute::AllDocs, |header| {
                     header.child(
                         div()
@@ -540,12 +554,13 @@ impl RenderOnce for DocsExplorer {
 
         let mut content = div().flex().flex_col().pb(px(20.0)).w_full();
         if overview {
-            let store = &self.shell.read(app).state.store;
+            let shell = self.shell.read(app);
             content = render_overview(
                 destination,
-                store,
+                &shell.state.store,
                 &controls,
                 (palette, theme, writable),
+                crate::i18n::workbench(&shell.state.display_language),
                 content,
             );
         } else if cached
@@ -553,7 +568,7 @@ impl RenderOnce for DocsExplorer {
             .is_some_and(|cached| cached.order_ids.is_empty())
         {
             content = content
-                .child(empty("No documents", palette))
+                .child(empty(crate::i18n::explorer_no_documents(locale), palette))
                 .children(collection_actions(
                     &on_route, &controls, palette, writable, true, app,
                 ));
@@ -637,4 +652,55 @@ impl RenderOnce for DocsExplorer {
         ))
         .into_any_element()
     }
+}
+
+pub(super) fn resolve_overview_tag_color(
+    tag: &str,
+    store: &crate::DesktopDocStore,
+    theme: ui_tokens::ThemeMode,
+) -> u32 {
+    if let Some(visible) = store.views().tag(tag) {
+        let color = visible.definition.color.trim();
+        if let Some(hex) = color.strip_prefix('#')
+            && hex.len() == 6
+            && let Ok(rgb) = u32::from_str_radix(hex, 16)
+        {
+            return rgb;
+        }
+        let name = color
+            .strip_prefix("var(")
+            .and_then(|inner| inner.strip_suffix(')'))
+            .map_or(color, str::trim);
+        let mapped = match name {
+            "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
+            "--affine-tag-teal" | "--affine-v2-chip-label-teal" => "--affine-palette-line-teal",
+            "--affine-tag-blue" | "--affine-v2-chip-label-blue" => "--affine-palette-line-blue",
+            "--affine-tag-yellow" | "--affine-v2-chip-label-yellow" => {
+                "--affine-palette-line-yellow"
+            }
+            "--affine-tag-pink" | "--affine-v2-chip-label-magenta" => {
+                "--affine-palette-line-magenta"
+            }
+            "--affine-tag-white" | "--affine-v2-chip-label-white" => "--affine-palette-line-white",
+            "--affine-tag-gray" | "--affine-v2-chip-label-grey" => "--affine-palette-line-grey",
+            "--affine-tag-orange" | "--affine-v2-chip-label-orange" => {
+                "--affine-palette-line-orange"
+            }
+            "--affine-tag-purple" | "--affine-v2-chip-label-purple" => {
+                "--affine-palette-line-purple"
+            }
+            "--affine-tag-green" | "--affine-v2-chip-label-green" => "--affine-palette-line-green",
+            _ => name,
+        };
+        return crate::theme_tokens_for(theme)
+            .color(mapped)
+            .map_or(crate::DesktopDocStore::FALLBACK_TAG_RGB, |rgba| {
+                rgba.to_u32() >> 8
+            });
+    }
+    store
+        .tag_colors
+        .get(tag)
+        .copied()
+        .unwrap_or(crate::DesktopDocStore::FALLBACK_TAG_RGB)
 }

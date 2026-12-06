@@ -202,6 +202,8 @@ struct EditorCx {
     session: i64,
     palette: DesktopPalette,
     theme: ThemeMode,
+    locale: crate::i18n::Locale,
+    t: &'static crate::i18n::WorkbenchStrings,
 }
 
 impl EditorCx {
@@ -315,6 +317,8 @@ impl DesktopShellView {
             session: editor.session,
             palette,
             theme: self.state.theme,
+            locale: crate::i18n::Locale::parse(&self.state.display_language),
+            t: crate::i18n::workbench(&self.state.display_language),
         };
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 64.0).clamp(0.0, MAX_WIDTH);
@@ -456,13 +460,13 @@ fn mode_switch(rules: bool, ecx: &EditorCx) -> impl IntoElement {
         .bg(palette.bg_pill)
         .child(item(
             "desktop.collection_editor.mode.pages",
-            "Docs",
+            ecx.t.pages,
             !rules,
             false,
         ))
         .child(item(
             "desktop.collection_editor.mode.rules",
-            "Rules",
+            ecx.t.rules,
             rules,
             true,
         ))
@@ -480,20 +484,25 @@ fn action_buttons(editor: &CollectionEditor, ecx: &EditorCx) -> impl IntoElement
         .items_center()
         .gap(px(20.0))
         .child(
-            button("desktop.collection_editor.cancel", "Cancel", palette, true)
-                .snapshot(
-                    "desktop.collection_editor.cancel",
-                    Some("desktop.collection_editor"),
-                )
-                .min_w(px(80.0))
-                .border_1()
-                .border_color(palette.border)
-                .on_click(move |_, _, app| cancel.cancel(app)),
+            button(
+                "desktop.collection_editor.cancel",
+                ecx.t.cancel,
+                palette,
+                true,
+            )
+            .snapshot(
+                "desktop.collection_editor.cancel",
+                Some("desktop.collection_editor"),
+            )
+            .min_w(px(80.0))
+            .border_1()
+            .border_color(palette.border)
+            .on_click(move |_, _, app| cancel.cancel(app)),
         )
         .child(
             button_with_fill(
                 "desktop.collection_editor.save",
-                "Save",
+                ecx.t.save,
                 palette,
                 can_save,
                 Some(palette.accent),
@@ -514,10 +523,11 @@ fn action_buttons(editor: &CollectionEditor, ecx: &EditorCx) -> impl IntoElement
 fn doc_row(
     doc: &crate::doc_store::DesktopDocMeta,
     checked: Option<bool>,
+    untitled: &'static str,
     palette: DesktopPalette,
 ) -> ui::Stateful<ui::Div> {
     let icon = super::rows::doc_icon(doc);
-    let title = super::rows::doc_title(doc);
+    let title = super::rows::doc_title(doc, untitled);
     div()
         .id(ElementId::NamedInteger(
             "desktop.collection_editor.row".into(),

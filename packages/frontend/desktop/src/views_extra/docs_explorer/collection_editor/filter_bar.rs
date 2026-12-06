@@ -257,7 +257,7 @@ pub(super) fn render(
             .border_color(palette.border)
             .text_size(px(14.0))
             .child(plus)
-            .child("Add Filter Rule")
+            .child(ecx.t.add_filter_rule)
     } else {
         add.size(px(24.0)).justify_center().child(plus)
     })
@@ -372,12 +372,14 @@ fn condition(
                         Some(index),
                         ui::hash(&(index, count, resets)),
                     ),
-                    if filter.method == "between" {
-                        "YYYY-MM-DD,YYYY-MM-DD"
-                    } else if matches!(def.value, ValueKind::Date) {
-                        "YYYY-MM-DD"
+                    if matches!(def.value, ValueKind::Date) {
+                        if filter.method == "between" {
+                            "YYYY-MM-DD,YYYY-MM-DD"
+                        } else {
+                            "YYYY-MM-DD"
+                        }
                     } else {
-                        "Empty"
+                        ecx.t.empty_value
                     },
                     &value,
                     14.0,
@@ -395,11 +397,15 @@ fn condition(
                     .into_any_element()
             }
             kind => {
-                let label = value_label(kind, &value, store);
+                let label = value_label(kind, &value, store, ecx.locale);
                 let empty = label.is_empty();
                 segment(
                     "desktop.collection_editor.filter.value",
-                    if empty { "Empty".into() } else { label.into() },
+                    if empty {
+                        ecx.t.empty_value.into()
+                    } else {
+                        label.into()
+                    },
                     EditorMenu::Value(index),
                     empty,
                 )
@@ -410,7 +416,12 @@ fn condition(
     chip.child(remove_button(index, ecx))
 }
 
-fn value_label(kind: ValueKind, value: &str, store: &DesktopDocStore) -> String {
+fn value_label(
+    kind: ValueKind,
+    value: &str,
+    store: &DesktopDocStore,
+    locale: crate::i18n::Locale,
+) -> String {
     match kind {
         ValueKind::Tags => value
             .split(',')
@@ -419,8 +430,8 @@ fn value_label(kind: ValueKind, value: &str, store: &DesktopDocStore) -> String 
             .collect::<Vec<_>>()
             .join(", "),
         ValueKind::Flag => match value {
-            "true" => "True".into(),
-            "false" => "False".into(),
+            "true" => crate::i18n::bool_label(locale, true).into(),
+            "false" => crate::i18n::bool_label(locale, false).into(),
             _ => String::new(),
         },
         ValueKind::Choice(choices) => choices

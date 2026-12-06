@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
-use ui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
+use ui::{
+    AnyElement, App, Context, Entity, IntoElement, ParentElement, RenderOnce, Styled, ViewElement,
+    Window, div, px,
+};
 use ui_tokens::ThemeMode;
 
 use crate::{
@@ -58,21 +61,12 @@ pub(crate) fn render_pane_content(
                 cx,
             ) else {
                 let is_loading = store.get_doc(&doc_id).is_some_and(|e| e.is_loading());
-                let msg = if is_loading {
-                    "Loading document…"
-                } else {
-                    "Document not found"
-                };
-                return div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w_full()
-                    .h_full()
-                    .text_size(px(14.0))
-                    .text_color(palette.text_muted)
-                    .child(msg)
-                    .into_any_element();
+                return ViewElement::new(PaneStatusMessage {
+                    is_loading,
+                    palette,
+                    shell: cx.entity(),
+                })
+                .into_any_element();
             };
 
             let effective_full_width = store.effective_page_full_width(&doc_id);
@@ -166,5 +160,31 @@ pub(crate) fn render_pane_content(
         DesktopRoute::Trash => {
             render_trash_view(pane_idx, store, scroll_y, palette, cx).into_any_element()
         }
+    }
+}
+
+struct PaneStatusMessage {
+    is_loading: bool,
+    palette: DesktopPalette,
+    shell: Entity<DesktopShellView>,
+}
+
+impl RenderOnce for PaneStatusMessage {
+    fn render(self, _: &mut Window, app: &mut App) -> impl IntoElement {
+        let t = crate::i18n::workbench(&self.shell.read(app).state.display_language);
+        let msg = if self.is_loading {
+            t.loading_doc
+        } else {
+            t.doc_not_found
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h_full()
+            .text_size(px(14.0))
+            .text_color(self.palette.text_muted)
+            .child(msg)
     }
 }

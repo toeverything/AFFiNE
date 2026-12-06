@@ -616,6 +616,7 @@ impl DesktopAppState {
     pub fn open_quick_search(&mut self) {
         self.modal = None;
         self.peek_view.close();
+        self.quick_search.locale = crate::i18n::Locale::parse(&self.display_language);
         self.quick_search.open();
         self.quick_search.color_mode = self.theme_preference;
     }
@@ -719,23 +720,24 @@ impl DesktopAppState {
     }
 
     pub(crate) fn route_title(&self, route: &DesktopRoute) -> String {
+        let t = crate::i18n::workbench(&self.display_language);
         match route {
             DesktopRoute::Doc(id) => self
                 .store
                 .get_doc(id)
                 .filter(|e| !e.meta.title.is_empty())
-                .map_or_else(|| "Untitled".to_string(), |e| e.meta.title.clone()),
-            DesktopRoute::AllDocs => "All Docs".to_string(),
-            DesktopRoute::Journals => "Journals".to_string(),
+                .map_or_else(|| t.untitled.to_string(), |e| e.meta.title.clone()),
+            DesktopRoute::AllDocs => t.all_docs_header.to_string(),
+            DesktopRoute::Journals => t.journals.to_string(),
             DesktopRoute::Collection(id) => self
                 .store
                 .collections
                 .iter()
                 .find(|c| c.id == *id)
                 .map(|c| c.name.clone())
-                .unwrap_or_else(|| "Collection".to_string()),
+                .unwrap_or_else(|| t.collection.to_string()),
             DesktopRoute::Tag(tag) => self.store.tag_label(tag),
-            DesktopRoute::Trash => "Trash".to_string(),
+            DesktopRoute::Trash => t.trash.to_string(),
         }
     }
 }

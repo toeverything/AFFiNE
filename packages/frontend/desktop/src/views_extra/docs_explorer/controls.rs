@@ -587,52 +587,12 @@ enum OverviewIcon {
     TagDot(u32),
 }
 
-fn database_tag_color_to_affine_label(name: &str) -> &str {
-    match name {
-        "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
-        "--affine-tag-teal" | "--affine-v2-chip-label-teal" => "--affine-palette-line-teal",
-        "--affine-tag-blue" | "--affine-v2-chip-label-blue" => "--affine-palette-line-blue",
-        "--affine-tag-yellow" | "--affine-v2-chip-label-yellow" => "--affine-palette-line-yellow",
-        "--affine-tag-pink" | "--affine-v2-chip-label-magenta" => "--affine-palette-line-magenta",
-        "--affine-tag-white" | "--affine-v2-chip-label-white" => "--affine-palette-line-white",
-        "--affine-tag-gray" | "--affine-v2-chip-label-grey" => "--affine-palette-line-grey",
-        "--affine-tag-orange" | "--affine-v2-chip-label-orange" => "--affine-palette-line-orange",
-        "--affine-tag-purple" | "--affine-v2-chip-label-purple" => "--affine-palette-line-purple",
-        "--affine-tag-green" | "--affine-v2-chip-label-green" => "--affine-palette-line-green",
-        _ => name,
-    }
-}
-
-fn resolve_overview_tag_color(tag: &str, store: &DesktopDocStore, theme: ThemeMode) -> u32 {
-    if let Some(visible) = store.views().tag(tag) {
-        let color = visible.definition.color.trim();
-        if let Some(hex) = color.strip_prefix('#')
-            && hex.len() == 6
-            && let Ok(rgb) = u32::from_str_radix(hex, 16)
-        {
-            return rgb;
-        }
-        let name = color
-            .strip_prefix("var(")
-            .and_then(|inner| inner.strip_suffix(')'))
-            .map_or(color, str::trim);
-        let mapped = database_tag_color_to_affine_label(name);
-        return crate::theme_tokens_for(theme)
-            .color(mapped)
-            .map_or(DesktopDocStore::FALLBACK_TAG_RGB, |rgba| rgba.to_u32() >> 8);
-    }
-    store
-        .tag_colors
-        .get(tag)
-        .copied()
-        .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB)
-}
-
 pub(super) fn render_overview(
     destination: Destination,
     store: &DesktopDocStore,
     controls: &Controls,
     (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
+    t: &'static crate::i18n::WorkbenchStrings,
     mut content: Div,
 ) -> Div {
     let rows = match destination {
@@ -653,7 +613,7 @@ pub(super) fn render_overview(
             .all_tags_with_counts()
             .into_iter()
             .map(|(tag, _, count)| {
-                let color = resolve_overview_tag_color(&tag, store, theme);
+                let color = super::resolve_overview_tag_color(&tag, store, theme);
                 (
                     store.tag_label(&tag),
                     count,
@@ -667,9 +627,9 @@ pub(super) fn render_overview(
     if rows.is_empty() {
         content = content.child(empty(
             if destination == Destination::Tags {
-                "No tags"
+                t.no_tags
             } else {
-                "No collections"
+                t.no_collections
             },
             palette,
         ));
@@ -745,13 +705,21 @@ pub(super) fn render_selection_bar(
     palette: DesktopPalette,
     app: &App,
 ) -> Div {
-    let all_selected = all_count > 0 && all_count == selected.len();
+    let (language, all_selected) = (
+        &controls.shell.read(app).state.display_language,
+        all_count > 0 && all_count == selected.len(),
+    );
+    let (locale, t) = (
+        crate::i18n::Locale::parse(language),
+        crate::i18n::workbench(language),
+    );
     let shown: BTreeSet<String> = if all_selected {
         BTreeSet::new()
     } else {
         order_ids.into_iter().collect()
     };
-    let label = format!("{} selected", selected.len());
+    let label = crate::i18n::n_selected(locale, selected.len());
+    let sel_all_label = if all_selected { t.clear } else { t.select_all };
     div()
         .flex()
         .flex_wrap()
@@ -764,26 +732,26 @@ pub(super) fn render_selection_bar(
                 .child(label),
         )
         .child(
-            button(
-                "desktop.explorer.select_all",
-                if all_selected { "Clear" } else { "Select all" },
-                palette,
-                true,
-            )
-            .snapshot("desktop.explorer.select_all", Some("desktop.workbench"))
-            .on_click(controls.change(move |state, _| {
-                state.selected = shown.clone();
-            })),
+            button("desktop.explorer.select_all", sel_all_label, palette, true)
+                .snapshot("desktop.explorer.select_all", Some("desktop.workbench"))
+                .on_click(controls.change(move |state, _| state.selected = shown.clone())),
         )
         .child(
-            menu_button_elem(selected.is_empty(), palette).when(!selected.is_empty(), |btn| {
+            super::menu_button(
+                "desktop.explorer.add_tag",
+                t.add_tag,
+                palette,
+                !selected.is_empty(),
+            )
+            .snapshot("desktop.explorer.add_tag", Some("desktop.workbench"))
+            .when(!selected.is_empty(), |btn| {
                 controls.popup_button(btn, Menu::Tag, app)
             }),
         )
         .child(
             button(
                 "desktop.explorer.trash",
-                "Move to Trash",
+                t.move_to_trash,
                 palette,
                 !selected.is_empty(),
             )
@@ -792,9 +760,4 @@ pub(super) fn render_selection_bar(
                 btn.on_click(controls.trash(selected.clone()))
             }),
         )
-}
-
-fn menu_button_elem(empty: bool, palette: DesktopPalette) -> ui::Stateful<Div> {
-    super::menu_button("desktop.explorer.add_tag", "Add tag", palette, !empty)
-        .snapshot("desktop.explorer.add_tag", Some("desktop.workbench"))
 }

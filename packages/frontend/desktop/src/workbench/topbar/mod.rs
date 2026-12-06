@@ -147,6 +147,7 @@ fn icon_button(
 
 fn render_readonly_sqlite_badge(
     ControlId { element, snapshot }: ControlId,
+    label: &'static str,
     palette: DesktopPalette,
     journal_width: Option<f32>,
 ) -> impl IntoElement {
@@ -171,11 +172,12 @@ fn render_readonly_sqlite_badge(
         .font_weight(FontWeight::MEDIUM)
         .line_height(px(20.0))
         .text_color(palette.text_secondary)
-        .child("Read-only")
+        .child(label)
 }
 
 fn render_template_badge(
     ControlId { element, snapshot }: ControlId,
+    label: &'static str,
     theme: ui_tokens::ThemeMode,
 ) -> impl IntoElement {
     let tokens = crate::theme_tokens_for(theme);
@@ -197,7 +199,7 @@ fn render_template_badge(
         .font_weight(FontWeight::MEDIUM)
         .line_height(px(20.0))
         .text_color(fg)
-        .child("Template")
+        .child(label)
 }
 
 pub(super) fn sidebar_switch(
@@ -406,9 +408,11 @@ pub(super) fn render_detail_header(
     } else {
         76.0
     };
+    let t = crate::i18n::workbench(&shell.state.display_language);
     let readonly_badge = || {
         render_readonly_sqlite_badge(
             id("readonly_sqlite_badge"),
+            t.read_only,
             palette,
             journal.then_some(journal_badge_width),
         )
@@ -539,6 +543,7 @@ pub(super) fn render_detail_header(
         if is_template {
             header = header.child(render_template_badge(
                 id("template_badge"),
+                t.template,
                 shell.state.theme,
             ));
         }
@@ -578,6 +583,7 @@ pub(super) fn render_detail_header(
         if show_journal_template {
             header = header.child(render_template_badge(
                 id("template_badge"),
+                t.template,
                 shell.state.theme,
             ));
         }
@@ -703,7 +709,7 @@ pub(super) fn render_detail_header(
     }
     if !hide_share {
         header = header.child(
-            share_button(id("share"), target, palette, cx)
+            share_button(id("share"), t.share, target, palette, cx)
                 .when(journal, |button| button.w(px(share_width))),
         );
     }
@@ -731,6 +737,7 @@ pub(super) fn render_detail_header(
 /// a 16px icon and 12px medium text.
 fn share_button(
     id: ControlId,
+    label: &'static str,
     target: DocTarget,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
@@ -760,7 +767,8 @@ fn share_button(
             .size(px(16.0))
             .text_color(ui::white()),
     )
-    .child("Share")
+    .snapshot_text(label)
+    .child(label)
 }
 
 #[cfg(test)]

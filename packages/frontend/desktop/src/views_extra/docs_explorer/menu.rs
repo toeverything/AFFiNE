@@ -1,4 +1,3 @@
-use affine_client::i18n::find_language;
 use affine_store::directory::DocMode;
 use ui::{
     Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
@@ -17,33 +16,6 @@ use crate::{
 
 const ITEM_HEIGHT: Pixels = px(30.0);
 
-// com.affine.page-properties.page-info.view in the Web locale resources.
-fn view_info_label(language: &str) -> &'static str {
-    match find_language(language).map(|locale| locale.code) {
-        Some("ar") => "عرض المعلومات",
-        Some("ca") => "Veure informació",
-        Some("de") => "Info anzeigen",
-        Some("es" | "es-AR" | "es-CL") => "Ver Información",
-        Some("fa") => "مشاهده اطلاعات",
-        Some("fr") => "Voir l'info",
-        Some("it") => "Visualizza Info",
-        Some("ja") => "情報を見る",
-        Some("kk") => "Ақпаратты қара",
-        Some("ko") => "정보 보기",
-        Some("nb-NO") => "Vis info",
-        Some("pl") => "Zobacz informacje",
-        Some("pt-BR") => "Ver Informações",
-        Some("ru") => "Просмотреть информацию",
-        Some("sv-SE") => "Visa info",
-        Some("tr") => "Bilgileri Görüntüle",
-        Some("uk") => "Переглянути інформацію",
-        Some("ur") => "معلومات دیکھیں",
-        Some("zh-Hans") => "查看信息",
-        Some("zh-Hant") => "查看資訊",
-        _ => "View info",
-    }
-}
-
 pub(super) fn render_menu(
     popup: &Popup,
     controls: &Controls,
@@ -55,6 +27,9 @@ pub(super) fn render_menu(
     (theme, max_height): (ThemeMode, Pixels),
     app: &ui::App,
 ) -> Stateful<Div> {
+    let language = &controls.shell.read(app).state.display_language;
+    let locale = crate::i18n::Locale::parse(language);
+    let t = crate::i18n::workbench(language);
     let state = controls.state.clone();
     let mut menu = div()
         .id("desktop.explorer.menu")
@@ -77,17 +52,17 @@ pub(super) fn render_menu(
             cx.notify();
         });
     });
-    let option = |label: SharedString, checked| {
-        let id = ui::snap_id!("desktop.explorer.menu.option.{label}");
-        let mut row = button(label.clone(), label.clone(), palette, true).h(ITEM_HEIGHT);
+    let option = |key: &'static str, label: &'static str, checked| {
+        let id = ui::snap_id!("desktop.explorer.menu.option.{key}");
+        let mut row = button(key, label, palette, true).h(ITEM_HEIGHT);
         row.style().justify_content = Some(ui::JustifyContent::FlexStart);
         row.snapshot(id, Some("desktop.explorer.menu"))
-            .snapshot_text(label.clone())
+            .snapshot_text(label)
             .when(checked, |row| {
                 row.justify_between().child(
                     div()
                         .snapshot(
-                            ui::snap_id!("desktop.explorer.menu.option.{label}.check"),
+                            ui::snap_id!("desktop.explorer.menu.option.{key}.check"),
                             Some("desktop.explorer.menu"),
                         )
                         .flex_shrink(0.0)
@@ -145,57 +120,91 @@ pub(super) fn render_menu(
         };
     match &popup.menu {
         Menu::Order => {
-            for (label, order) in [
-                ("Updated", ExplorerOrder::Updated),
-                ("Created", ExplorerOrder::Created),
-                ("Title", ExplorerOrder::Title),
+            for (key, label, order, ascending) in [
+                (
+                    "Updated ascending",
+                    t.updated_ascending,
+                    ExplorerOrder::Updated,
+                    true,
+                ),
+                (
+                    "Updated descending",
+                    t.updated_descending,
+                    ExplorerOrder::Updated,
+                    false,
+                ),
+                (
+                    "Created ascending",
+                    t.created_ascending,
+                    ExplorerOrder::Created,
+                    true,
+                ),
+                (
+                    "Created descending",
+                    t.created_descending,
+                    ExplorerOrder::Created,
+                    false,
+                ),
+                (
+                    "Title ascending",
+                    crate::i18n::title_order_label(locale, true),
+                    ExplorerOrder::Title,
+                    true,
+                ),
+                (
+                    "Title descending",
+                    crate::i18n::title_order_label(locale, false),
+                    ExplorerOrder::Title,
+                    false,
+                ),
             ] {
-                for (direction, ascending) in [("ascending", true), ("descending", false)] {
-                    let controls_for_click = controls.clone();
-                    let state_for_click = controls.state.clone();
-                    menu = menu.child(
-                        option(
-                            format!("{label} {direction}").into(),
-                            (prefs.order, prefs.ascending) == (order, ascending),
-                        )
-                        .on_click(move |_, window, app| {
-                            app.stop_propagation();
-                            window.focus(&controls_for_click.focus, app);
-                            controls_for_click.update_display_prefs(scope, app, move |p| {
-                                p.order = order;
-                                p.ascending = ascending;
-                            });
-                            state_for_click.update(app, |state, cx| {
-                                state.popup = None;
-                                cx.notify();
-                            });
-                        }),
-                    );
-                }
+                let controls_for_click = controls.clone();
+                let state_for_click = controls.state.clone();
+                menu = menu.child(
+                    option(
+                        key,
+                        label,
+                        (prefs.order, prefs.ascending) == (order, ascending),
+                    )
+                    .on_click(move |_, window, app| {
+                        app.stop_propagation();
+                        window.focus(&controls_for_click.focus, app);
+                        controls_for_click.update_display_prefs(scope, app, move |p| {
+                            p.order = order;
+                            p.ascending = ascending;
+                        });
+                        state_for_click.update(app, |state, cx| {
+                            state.popup = None;
+                            cx.notify();
+                        });
+                    }),
+                );
             }
         }
         Menu::Filter => {
             let current = controls.state.read(app).filter;
-            for (label, filter) in [
-                ("All", None),
-                ("Page", Some(DocMode::Page)),
-                ("Edgeless", Some(DocMode::Edgeless)),
+            for (key, label, filter) in [
+                ("All", t.all, None),
+                ("Page", t.page, Some(DocMode::Page)),
+                ("Edgeless", t.edgeless, Some(DocMode::Edgeless)),
             ] {
-                menu = menu.child(option(label.into(), filter == current).on_click(
-                    controls.change(move |state, _| {
-                        state.filter = filter;
-                        state.popup = None;
-                    }),
-                ));
+                menu = menu.child(
+                    option(key, label, filter == current).on_click(controls.change(
+                        move |state, _| {
+                            state.filter = filter;
+                            state.popup = None;
+                        },
+                    )),
+                );
             }
         }
         Menu::Row(id) => {
-            let info_label = view_info_label(&controls.shell.read(app).state.display_language);
+            let info_label = t.view_info;
             let one = || vec![id.clone()];
             let (favorite_label, favorite_icon) = if favorite {
-                ("Remove from favourites", STAR_FILLED_SVG)
+                (t.remove_from_favourites, STAR_FILLED_SVG)
             } else {
-                ("Add to favourites", STAR_ICON_SVG)
+                (t.add_to_favourites, STAR_ICON_SVG)
             };
             menu = menu
                 .w(px(240.0))
@@ -212,7 +221,7 @@ pub(super) fn render_menu(
                 .child(
                     item(
                         "new_tab",
-                        "Open in new tab",
+                        t.open_in_new_tab,
                         icons::OPEN_IN_NEW.svg.as_bytes(),
                         true,
                     )
@@ -222,7 +231,7 @@ pub(super) fn render_menu(
                     menu.child(
                         item(
                             "split",
-                            "Open in split view",
+                            t.open_in_split_view,
                             icons::SPLIT_VIEW.svg.as_bytes(),
                             true,
                         )
@@ -230,13 +239,18 @@ pub(super) fn render_menu(
                     )
                 })
                 .child(
-                    item("peek", "Open in center peek", PEEK_ICON_SVG, true)
-                        .on_click(controls.doc_action(one(), DocAction::Peek)),
+                    item(
+                        "peek",
+                        crate::i18n::open_in_center_peek(locale),
+                        PEEK_ICON_SVG,
+                        true,
+                    )
+                    .on_click(controls.doc_action(one(), DocAction::Peek)),
                 )
                 .child(
                     item(
                         "duplicate",
-                        "Duplicate",
+                        t.duplicate,
                         icons::DUPLICATE.svg.as_bytes(),
                         writable,
                     )
@@ -245,18 +259,18 @@ pub(super) fn render_menu(
                     }),
                 )
                 .child(
-                    item("trash", "Move to trash", TRASH_ICON_SVG, writable)
+                    item("trash", t.move_to_trash, TRASH_ICON_SVG, writable)
                         .when(writable, |row| row.on_click(controls.trash(one()))),
                 );
         }
         Menu::NewDoc => {
             menu = menu
                 .child(
-                    item("new_page", "Page", DOC_ICON_SVG, true)
+                    item("new_page", t.page, DOC_ICON_SVG, true)
                         .on_click(controls.new_doc(Some(DocMode::Page))),
                 )
                 .child(
-                    item("new_edgeless", "Edgeless", EDGELESS_ICON_SVG, true)
+                    item("new_edgeless", t.edgeless, EDGELESS_ICON_SVG, true)
                         .on_click(controls.new_doc(Some(DocMode::Edgeless))),
                 );
         }
@@ -280,12 +294,12 @@ pub(super) fn render_menu(
                                     "desktop.explorer.tag_switch.empty",
                                     Some("desktop.explorer.menu"),
                                 )
-                                .snapshot_text("Found 0 results")
+                                .snapshot_text(crate::i18n::found_zero_results(locale))
                                 .px(px(12.0))
                                 .py(px(8.0))
                                 .text_size(px(14.0))
                                 .text_color(palette.text_secondary)
-                                .child("Found 0 results"),
+                                .child(crate::i18n::found_zero_results(locale)),
                         )
                     })
                     .child(vertical_scroll(
@@ -348,8 +362,8 @@ pub(super) fn render_menu(
         }
         Menu::Tag => {
             if tags.is_empty() {
-                let mut row =
-                    button("No workspace tags", "No workspace tags", palette, false).h(ITEM_HEIGHT);
+                let no_tags = crate::i18n::no_workspace_tags(locale);
+                let mut row = button("No workspace tags", no_tags, palette, false).h(ITEM_HEIGHT);
                 row.style().justify_content = Some(ui::JustifyContent::FlexStart);
                 menu = menu.child(row);
             } else {

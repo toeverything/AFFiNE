@@ -702,12 +702,14 @@ fn build_rows(sidebar: &SidebarState, store: &DesktopDocStore) -> Vec<SidebarRow
 }
 
 /// Build the elements of the visible tree rows plus the spacers that stand in for the rest.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_tree_rows(
     index: &mut SidebarRowIndex,
     sidebar: &mut SidebarState,
     store: &DesktopDocStore,
     dnd: &DndState,
     active_route: &DesktopRoute,
+    t: &'static crate::i18n::WorkbenchStrings,
     viewport_height: f32,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
@@ -736,7 +738,7 @@ pub(crate) fn render_tree_rows(
         let Some(row) = materialize_row(row_ref, index, &views, store) else {
             continue;
         };
-        let element = render_row(&row, sidebar, store, &views, active_route, palette, cx);
+        let element = render_row(&row, sidebar, store, &views, active_route, t, palette, cx);
         let row = sidebar_drop_row(&row, element, dnd, store, &views, sidebar, palette, cx);
         col = col.child(row);
     }

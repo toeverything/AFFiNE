@@ -40,6 +40,7 @@ fn menu_rows(
     menu: EditorMenu,
     editor: &CollectionEditor,
     store: &DesktopDocStore,
+    ecx: &EditorCx,
 ) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
     let row = |label: SharedString, icon, checked, action: Action| MenuRow {
         label,
@@ -67,7 +68,7 @@ fn menu_rows(
                     }),
                 ));
             }
-            return Some((Some("Filter"), rows));
+            return Some((Some(ecx.t.filter), rows));
         }
         EditorMenu::Method(index) => {
             let filter = editor.value.filters.get(index)?;
@@ -103,7 +104,10 @@ fn menu_rows(
                     }
                 }
                 ValueKind::Flag => {
-                    for (stored, label) in [("true", "True"), ("false", "False")] {
+                    for (stored, label) in [
+                        ("true", crate::i18n::bool_label(ecx.locale, true)),
+                        ("false", crate::i18n::bool_label(ecx.locale, false)),
+                    ] {
                         rows.push(row(
                             label.into(),
                             None,
@@ -147,7 +151,7 @@ fn rows_height(count: usize, title: bool, viewport: f32) -> (f32, f32) {
 fn open_rows(ecx: &EditorCx, app: &App) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
     let menu = ecx.view.read(app).menu?.0;
     let state = &ecx.shell.read(app).state;
-    menu_rows(menu, state.collection_editor.as_ref()?, &state.store)
+    menu_rows(menu, state.collection_editor.as_ref()?, &state.store, ecx)
 }
 
 /// Do what a click on row `row` of the open menu does.
@@ -202,7 +206,7 @@ pub(super) fn render(
     app: &App,
 ) -> Option<Stateful<Div>> {
     let palette = ecx.palette;
-    let (title, rows) = menu_rows(menu, editor, store)?;
+    let (title, rows) = menu_rows(menu, editor, store, ecx)?;
     let (height, total) = rows_height(rows.len(), title.is_some(), viewport);
     let max_scroll = total - height;
     let view = ecx.view.read(app);
@@ -251,7 +255,7 @@ pub(super) fn render(
                 .py(px(6.0))
                 .text_size(px(14.0))
                 .text_color(palette.text_muted)
-                .child("No tags"),
+                .child(ecx.t.no_tags),
         );
     }
     for (row, item) in rows.into_iter().enumerate() {

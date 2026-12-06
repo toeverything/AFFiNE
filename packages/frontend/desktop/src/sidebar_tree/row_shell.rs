@@ -26,7 +26,12 @@ pub(super) fn icon_view(icon: &'static [u8], palette: DesktopPalette) -> ui::Svg
         .text_color(palette.text_secondary)
 }
 
-pub(super) fn title_label(label: String, palette: DesktopPalette) -> ui::Div {
+pub(super) fn title_label(
+    label: impl Into<ui::SharedString>,
+    untitled: &'static str,
+    palette: DesktopPalette,
+) -> ui::Div {
+    let label = label.into();
     div()
         .flex_1()
         .min_w_0()
@@ -34,7 +39,7 @@ pub(super) fn title_label(label: String, palette: DesktopPalette) -> ui::Div {
         .text_size(px(14.0))
         .text_color(palette.text_primary)
         .child(if label.is_empty() {
-            "Untitled".to_owned()
+            ui::SharedString::new_static(untitled)
         } else {
             label
         })
@@ -62,11 +67,11 @@ pub(super) fn row_shell(id: ui::ElementId, active: bool, highlight: Hsla) -> ui:
 pub(crate) fn nav_row(
     id: impl Into<ui::SharedString>,
     icon: &'static [u8],
-    label: impl Into<String>,
+    label: impl Into<ui::SharedString>,
     active: bool,
     palette: DesktopPalette,
 ) -> ui::Stateful<ui::Div> {
     row_shell(id.into().into(), active, palette.hover_overlay)
         .child(icon_view(icon, palette))
-        .child(title_label(label.into(), palette))
+        .child(title_label(label, "Untitled", palette))
 }

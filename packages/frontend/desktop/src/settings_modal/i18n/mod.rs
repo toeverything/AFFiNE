@@ -339,19 +339,12 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
     editor_version: "Editor version",
 };
 
+use crate::i18n::Locale;
+
 /// Return `true` when `language_code` maps to a complete translated table in `strings_for`.
+#[cfg(test)]
 pub(super) fn has_translation(language_code: &str) -> bool {
-    language_code.eq_ignore_ascii_case("en")
-        || language_code.eq_ignore_ascii_case("zh-Hans")
-        || language_code.eq_ignore_ascii_case("zh-Hant")
-        || language_code.eq_ignore_ascii_case("ja")
-        || language_code.eq_ignore_ascii_case("ko")
-        || language_code.eq_ignore_ascii_case("fr")
-        || language_code.eq_ignore_ascii_case("de")
-        || language_code.eq_ignore_ascii_case("es")
-        || language_code.to_ascii_lowercase().starts_with("es-")
-        || language_code.eq_ignore_ascii_case("pt-BR")
-        || language_code.to_ascii_lowercase().starts_with("pt-")
+    Locale::parse_exact(language_code).is_some_and(Locale::has_settings_translation)
 }
 
 pub(crate) fn confirmation_labels(language_code: &str) -> (&'static str, &'static str) {
@@ -361,28 +354,16 @@ pub(crate) fn confirmation_labels(language_code: &str) -> (&'static str, &'stati
 
 /// Return the localized copy table for `language_code` (falling back to English).
 pub(super) fn strings_for(language_code: &str) -> &'static SettingsStrings {
-    if language_code.eq_ignore_ascii_case("zh-Hans") {
-        &cjk::ZH_HANS
-    } else if language_code.eq_ignore_ascii_case("zh-Hant") {
-        &cjk::ZH_HANT
-    } else if language_code.eq_ignore_ascii_case("ja") {
-        &cjk::JA
-    } else if language_code.eq_ignore_ascii_case("ko") {
-        &cjk::KO
-    } else if language_code.eq_ignore_ascii_case("fr") {
-        &european::FR
-    } else if language_code.eq_ignore_ascii_case("de") {
-        &european::DE
-    } else if language_code.eq_ignore_ascii_case("es")
-        || language_code.to_ascii_lowercase().starts_with("es-")
-    {
-        &european::ES
-    } else if language_code.eq_ignore_ascii_case("pt-BR")
-        || language_code.to_ascii_lowercase().starts_with("pt-")
-    {
-        &european::PT_BR
-    } else {
-        &EN
+    match Locale::parse(language_code) {
+        Locale::ZhHans => &cjk::ZH_HANS,
+        Locale::ZhHant => &cjk::ZH_HANT,
+        Locale::Ja => &cjk::JA,
+        Locale::Ko => &cjk::KO,
+        Locale::Fr => &european::FR,
+        Locale::De => &european::DE,
+        Locale::Es => &european::ES,
+        Locale::PtBr => &european::PT_BR,
+        _ => &EN,
     }
 }
 
@@ -393,12 +374,16 @@ mod tests {
     #[test]
     fn translated_languages_have_localized_delete_confirm_and_sync_copy() {
         for lang in super::super::language::supported_languages() {
-            assert!(
-                has_translation(lang.code),
-                "untranslated language {} must not be listed in selector",
-                lang.code
-            );
             let t = strings_for(lang.code);
+            if !has_translation(lang.code) {
+                assert_eq!(
+                    t.settings, EN.settings,
+                    "settings fallback for {} must resolve to EN",
+                    lang.code
+                );
+                assert_eq!(t.close, EN.close);
+                continue;
+            }
             if !lang.code.eq_ignore_ascii_case("en") {
                 assert_ne!(t.close, EN.close, "missing close label for {}", lang.code);
                 assert_ne!(

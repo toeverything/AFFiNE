@@ -139,7 +139,7 @@ pub(super) fn render(
                 .child(
                     button_with_fill(
                         "desktop.collection_editor.preview",
-                        "Preview",
+                        ecx.t.preview,
                         palette,
                         true,
                         None,
@@ -156,15 +156,20 @@ pub(super) fn render(
                     }),
                 )
                 .child(
-                    button("desktop.collection_editor.reset", "Reset", palette, true)
-                        .snapshot(
-                            "desktop.collection_editor.reset",
-                            Some("desktop.collection_editor"),
-                        )
-                        .on_click(move |_, _, app| {
-                            reset.set_menu(app, None);
-                            reset.edit(app, CollectionEditor::reset);
-                        }),
+                    button(
+                        "desktop.collection_editor.reset",
+                        ecx.t.reset,
+                        palette,
+                        true,
+                    )
+                    .snapshot(
+                        "desktop.collection_editor.reset",
+                        Some("desktop.collection_editor"),
+                    )
+                    .on_click(move |_, _, app| {
+                        reset.set_menu(app, None);
+                        reset.edit(app, CollectionEditor::reset);
+                    }),
                 )
                 .child(count_tips(
                     editor.value.allow_list.len(),
@@ -188,22 +193,19 @@ pub(super) fn render(
 /// `Selected <n>, filtered <m>`.
 fn count_tips(selected: usize, filtered: usize, ecx: &EditorCx) -> impl IntoElement {
     let palette = ecx.palette;
-    let number = |value: usize| div().text_color(palette.accent).child(value.to_string());
+    let summary = crate::i18n::selected_filtered_counts(ecx.locale, selected, filtered);
     div()
         .snapshot(
             "desktop.collection_editor.count",
             Some("desktop.collection_editor"),
         )
-        .snapshot_text(format!("Selected {selected}, filtered {filtered}"))
+        .snapshot_text(summary.clone())
         .flex()
         .items_center()
         .text_size(px(12.0))
         .line_height(px(20.0))
         .text_color(palette.text_secondary)
-        .child("Selected ")
-        .child(number(selected))
-        .child(", filtered ")
-        .child(number(filtered))
+        .child(summary)
 }
 
 /// The `Selected docs` toggle and one `Doc is <title>` chip for each allowed document.
@@ -242,7 +244,7 @@ fn allow_list(editor: &CollectionEditor, store: &DesktopDocStore, ecx: &EditorCx
             .child(
                 div()
                     .text_color(palette.text_secondary)
-                    .child("Selected docs"),
+                    .child(ecx.t.selected_docs),
             )
             .on_click(move |_, _, app| {
                 toggle.edit(app, |editor| editor.include_open = !editor.include_open)
@@ -261,7 +263,7 @@ fn allow_list(editor: &CollectionEditor, store: &DesktopDocStore, ecx: &EditorCx
         let title = entry
             .map(|entry| entry.meta.title.clone())
             .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "Untitled".into());
+            .unwrap_or_else(|| ecx.t.untitled.into());
         let remove = ecx.clone();
         let removed = id.clone();
         chips = chips.child(
@@ -300,13 +302,13 @@ fn allow_list(editor: &CollectionEditor, store: &DesktopDocStore, ecx: &EditorCx
                                 .flex_shrink(0.0)
                                 .text_color(palette.text_secondary),
                         )
-                        .child(div().flex_shrink(0.0).child("Doc"))
+                        .child(div().flex_shrink(0.0).child(ecx.t.doc_label))
                         .child(
                             div()
                                 .flex_shrink(0.0)
                                 .px(px(8.0))
                                 .text_color(palette.text_secondary)
-                                .child("is"),
+                                .child(ecx.t.is_label),
                         )
                         .child(
                             div()
@@ -369,7 +371,7 @@ fn preview(
         store.get_doc(id).map_or_else(
             || div().h(px(ROW_HEIGHT)).into_any_element(),
             |entry| {
-                doc_row(&entry.meta, None, palette)
+                doc_row(&entry.meta, None, ecx.t.untitled, palette)
                     .mx(px(12.0))
                     .into_any_element()
             },
@@ -399,7 +401,7 @@ fn preview(
                     .text_size(px(14.0))
                     .line_height(px(22.0))
                     .text_color(palette.text_secondary)
-                    .child("Selected docs")
+                    .child(ecx.t.selected_docs)
                     .into_any_element();
             }
             if !filtered.is_empty() {
@@ -411,19 +413,15 @@ fn preview(
                 .child(if no_rules {
                     empty_state(
                         "desktop.collection_editor.preview.no_rules",
-                        "No rules",
-                        Some(
-                            "Please add rules to save this collection or switch to Docs, use \
-                             manual selection mode"
-                                .into(),
-                        ),
+                        crate::i18n::no_rules_label(ecx.locale),
+                        None,
                         palette,
                     )
                 } else {
                     empty_state(
                         "desktop.collection_editor.preview.no_results",
-                        "No results",
-                        Some("No docs meet the filtering rules".into()),
+                        ecx.t.no_results,
+                        None,
                         palette,
                     )
                 })

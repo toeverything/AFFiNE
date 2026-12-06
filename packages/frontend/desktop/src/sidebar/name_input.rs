@@ -14,17 +14,24 @@ pub(super) struct NameInput {
     buffer: Utf16ImeBuffer,
     focus: FocusHandle,
     palette: DesktopPalette,
+    placeholder: &'static str,
     bounds: Option<Bounds<Pixels>>,
 }
 
 impl NameInput {
-    pub(super) fn new(text: String, focus: FocusHandle, palette: DesktopPalette) -> Self {
+    pub(super) fn new(
+        text: String,
+        focus: FocusHandle,
+        palette: DesktopPalette,
+        language: &str,
+    ) -> Self {
         let mut buffer = Utf16ImeBuffer::new(text, false);
         buffer.select_all();
         Self {
             buffer,
             focus,
             palette,
+            placeholder: crate::i18n::workbench(language).name_label,
             bounds: None,
         }
     }
@@ -105,7 +112,11 @@ impl NameInput {
         let mut font = ui::font(ui_tokens::FONT_SANS);
         font.fallbacks = Some(blocksuite_editor::default_font_fallbacks());
         let empty = shown.is_empty();
-        let text = if empty { "Name".to_owned() } else { shown };
+        let text = if empty {
+            self.placeholder.to_owned()
+        } else {
+            shown
+        };
         let run = TextRun {
             len: text.len(),
             font,

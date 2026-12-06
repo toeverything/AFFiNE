@@ -19,6 +19,7 @@ use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
     JOURNAL_ICON_SVG, PLUS_ICON_SVG, SETTINGS_ICON_SVG, SIDEBAR_TOGGLE_SVG, TAG_ICON_SVG,
     doc_store::DesktopDocStore,
+    i18n::{Locale, create_new_doc_as, tag_singular, workbench},
     rgba_to_hsla,
     workbench::{DesktopShellView, search_input_handler},
 };
@@ -60,6 +61,8 @@ struct QuickSearchModal {
 impl RenderOnce for QuickSearchModal {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let state = self.shell.read(app).state();
+        let locale = Locale::parse(&state.display_language);
+        let t = workbench(&state.display_language);
         let qs = &state.quick_search;
         let store = &state.store;
         let items = qs.items_with_split(store, &state.split);
@@ -114,7 +117,7 @@ impl RenderOnce for QuickSearchModal {
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_muted)
-                        .child(item.group())
+                        .child(item.localized_group(t))
                         .into_any_element(),
                 ));
             }
@@ -143,7 +146,7 @@ impl RenderOnce for QuickSearchModal {
                             DOC_ICON_SVG
                         }),
                         if title.is_empty() {
-                            "Untitled".into()
+                            t.untitled.into()
                         } else {
                             title.clone()
                         },
@@ -179,15 +182,12 @@ impl RenderOnce for QuickSearchModal {
                     String::new(),
                 ),
                 QuickSearchItem::Command(cmd) => {
-                    let mode = match cmd {
-                        QuickCommandId::NewPage => "Page",
-                        QuickCommandId::NewEdgeless => "Edgeless",
-                        _ => "",
-                    };
-                    let title = if !mode.is_empty() && !query.is_empty() {
-                        format!("Create \"{query}\" as {mode}")
+                    let create_mode =
+                        matches!(cmd, QuickCommandId::NewPage | QuickCommandId::NewEdgeless);
+                    let title = if create_mode && !query.is_empty() {
+                        create_new_doc_as(locale, query, matches!(cmd, QuickCommandId::NewEdgeless))
                     } else {
-                        cmd.label().into()
+                        cmd.localized_label(locale).into()
                     };
                     (
                         ElementId::from(("quick-search-command", index)),
@@ -195,7 +195,7 @@ impl RenderOnce for QuickSearchModal {
                         Leading::Svg(command_icon(*cmd)),
                         title,
                         String::new(),
-                        if mode.is_empty() || query.is_empty() {
+                        if !create_mode || query.is_empty() {
                             cmd.shortcut().replace('⌘', command_modifier)
                         } else {
                             String::new()
@@ -321,7 +321,7 @@ impl RenderOnce for QuickSearchModal {
                     .px(px(12.0))
                     .text_size(px(14.0))
                     .text_color(palette.text_secondary)
-                    .child("No matches")
+                    .child(t.qs_no_matches)
                     .into_any_element(),
             ));
         }
@@ -381,7 +381,7 @@ impl RenderOnce for QuickSearchModal {
                             .flex_shrink(0.0)
                             .text_color(palette.text_secondary),
                     )
-                    .child("Tag")
+                    .child(tag_singular(locale))
             }))
             .child(
                 div()
@@ -399,9 +399,9 @@ impl RenderOnce for QuickSearchModal {
                             .text_size(px(18.0))
                             .line_height(px(28.0))
                             .child(if tag_filter_mode {
-                                "Filter docs by tag..."
+                                t.qs_filter_tag_placeholder
                             } else {
-                                "Search docs, tags, or commands…"
+                                t.qs_placeholder
                             })
                     }))
                     .child(search_input_handler(

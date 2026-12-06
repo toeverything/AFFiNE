@@ -15,6 +15,7 @@ use crate::{
     CHEVRON_DOWN_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
     PLUS_ICON_SVG, SEARCH_ICON_SVG, SIDEBAR_TOGGLE_SVG,
     doc_store::{DesktopDocStore, WorkspaceKind},
+    i18n::WorkbenchStrings,
     sidebar_tree::nav_row,
     workbench::DesktopShellView,
 };
@@ -29,6 +30,7 @@ pub(super) fn workspace_header(
     sidebar: &SidebarState,
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
+    t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -50,6 +52,7 @@ pub(super) fn workspace_header(
             .child(dropdown(workspace_list(
                 store,
                 cloud,
+                t,
                 palette,
                 trigger_bounds,
                 cx,
@@ -125,6 +128,7 @@ fn caption(label: impl Into<ui::SharedString>, palette: DesktopPalette) -> ui::D
 fn workspace_list(
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
+    t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
@@ -220,7 +224,7 @@ fn workspace_list(
         }
     }
 
-    list = list.child(caption("Local workspaces", palette).p(px(6.0)));
+    list = list.child(caption(t.local_workspaces, palette).p(px(6.0)));
     for (index, workspace) in store
         .workspaces
         .iter()
@@ -263,9 +267,9 @@ fn workspace_list(
             crate::cloud::view::action_button(
                 "desktop.sidebar.cloud_sign_in",
                 if cloud.active_scope.is_some() {
-                    "Add account"
+                    t.add_account
                 } else {
-                    "Sign in"
+                    t.sign_in
                 },
                 palette,
                 false,
@@ -279,7 +283,7 @@ fn workspace_list(
         .child(
             crate::cloud::view::action_button(
                 "desktop.sidebar.create_workspace",
-                "New workspace",
+                t.new_workspace,
                 palette,
                 false,
                 false,
@@ -297,7 +301,7 @@ fn workspace_list(
         .children(cloud.native.then(|| {
             crate::cloud::view::action_button(
                 "desktop.sidebar.add_server",
-                "Add self-hosted server",
+                t.add_server,
                 palette,
                 false,
                 cloud.busy,
@@ -314,7 +318,7 @@ fn workspace_list(
                 .then(|| {
                     crate::cloud::view::action_button(
                         "desktop.sidebar.enable_cloud",
-                        "Enable AFFiNE Cloud",
+                        t.enable_cloud,
                         palette,
                         false,
                         cloud.busy,
@@ -332,6 +336,7 @@ fn workspace_list(
 pub(super) fn quick_actions(
     sidebar: &SidebarState,
     store: &DesktopDocStore,
+    t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -381,7 +386,7 @@ pub(super) fn quick_actions(
                 }))
             })
             .when(menu_open, |el| {
-                el.child(dropdown(new_doc_menu(palette, trigger_bounds, cx)))
+                el.child(dropdown(new_doc_menu(t, palette, trigger_bounds, cx)))
             }),
         );
     div()
@@ -394,11 +399,12 @@ pub(super) fn quick_actions(
             nav_row(
                 "desktop.sidebar.quick_search",
                 SEARCH_ICON_SVG,
-                "Search",
+                t.search,
                 false,
                 palette,
             )
             .snapshot("desktop.sidebar.quick_search", Some("desktop.sidebar"))
+            .snapshot_text(t.search)
             .flex_1()
             .min_w_0()
             .on_mouse_down(ui::MouseButton::Left, |_, window, _| {
@@ -413,6 +419,7 @@ pub(super) fn quick_actions(
 }
 
 fn new_doc_menu(
+    t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
@@ -427,13 +434,13 @@ fn new_doc_menu(
             (
                 "desktop.sidebar.menu_new_page",
                 DOC_ICON_SVG,
-                "New Page",
+                t.new_page,
                 DocMode::Page,
             ),
             (
                 "desktop.sidebar.new_edgeless",
                 EDGELESS_ICON_SVG,
-                "New Edgeless",
+                t.new_edgeless,
                 DocMode::Edgeless,
             ),
         ]
@@ -441,6 +448,7 @@ fn new_doc_menu(
         .map(|(action, icon, label, mode)| {
             nav_row(action, icon, label, false, menu_palette)
                 .snapshot(action, Some(id))
+                .snapshot_text(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.state.sidebar.dismiss_popups();
                     this.state.create_new_doc(mode);

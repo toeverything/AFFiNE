@@ -13,6 +13,7 @@ mod dnd;
 pub mod doc_store;
 pub use affine_client::draft_store;
 pub mod editor_host;
+pub mod i18n;
 mod import_export;
 pub mod pane_render;
 pub mod peek_view;

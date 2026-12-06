@@ -1,6 +1,5 @@
 //! The `New doc` button of All Docs and the `Tags / <tag>` breadcrumb of a tag page.
 
-use affine_client::i18n::find_language;
 use ui::{
     App, AppContext as _, Div, InteractiveElement, ParentElement, StatefulInteractiveElement,
     Styled, div, prelude::FluentBuilder as _, px, svg,
@@ -36,11 +35,11 @@ pub(super) fn new_doc_button(
                     .hover(move |style| style.bg(palette.hover_overlay))
             })
     };
+    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
     let label_text = if matches!(controls.location.route, DesktopRoute::Collection(_)) {
-        super::collection_create_copy::copy(&controls.shell.read(app).state.display_language)
-            .new_page
+        t.collection_new_page
     } else {
-        "New doc"
+        t.new_doc
     };
     let label = segment("desktop.explorer.new_doc")
         .px(px(8.0))
@@ -86,6 +85,7 @@ pub(super) fn tag_breadcrumb(
     store: &DesktopDocStore,
     app: &App,
 ) -> Div {
+    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
     let color = ui::rgb(resolve_tag_color(tag, store, theme) & 0x00ff_ffff);
     let current = tag.to_owned();
     div()
@@ -102,7 +102,7 @@ pub(super) fn tag_breadcrumb(
                     Some("desktop.workbench"),
                 )
                 .cursor_pointer()
-                .child("Tags")
+                .child(t.tags)
                 .on_click(controls.navigate(DesktopRoute::AllDocs, Some(Destination::Tags))),
         )
         .child(div().w(px(4.0)))
@@ -185,33 +185,6 @@ pub(super) fn tag_breadcrumb(
         })
 }
 
-// com.affine.collections.header in the Web locale resources.
-fn collections_label(language: &str) -> &'static str {
-    match find_language(language).map(|locale| locale.code) {
-        Some("ar") => "المجموعات",
-        Some("ca") => "Col·leccions",
-        Some("de") => "Sammlungen",
-        Some("es" | "es-AR" | "es-CL") => "Colecciones",
-        Some("fa") => "مجموعه‌ها",
-        Some("fr") => "Collections",
-        Some("it") => "Collezioni",
-        Some("ja") => "コレクション",
-        Some("kk") => "Топтамалар",
-        Some("ko") => "컬렉션",
-        Some("nb-NO") => "Samlinger",
-        Some("pl") => "Kolekcje",
-        Some("pt-BR") => "Coleções",
-        Some("ru") => "Коллекции",
-        Some("sv-SE") => "Samlingar",
-        Some("tr") => "Koleksiyonlar",
-        Some("uk") => "Колекції",
-        Some("ur") => "مجموعے",
-        Some("zh-Hans") => "精选",
-        Some("zh-Hant") => "精選",
-        _ => "Collections",
-    }
-}
-
 pub(super) fn collection_header(
     name: ui::SharedString,
     controls: &Controls,
@@ -219,7 +192,8 @@ pub(super) fn collection_header(
     writable: bool,
     app: &App,
 ) -> Div {
-    let label = collections_label(&controls.shell.read(app).state.display_language);
+    let label =
+        crate::i18n::workbench(&controls.shell.read(app).state.display_language).collections;
     div()
         .flex()
         .flex_wrap()
@@ -323,24 +297,22 @@ pub(super) fn collection_actions(
             .border_color(palette.border)
             .when(writable, |button| button.on_click(open(rules)))
     };
+    let language = &controls.shell.read(app).state.display_language;
+    let locale = crate::i18n::Locale::parse(language);
+    let t = crate::i18n::workbench(language);
     let row = div().flex().flex_shrink(0.0).justify_center().gap(px(8.0));
     Some(if empty {
         row.child(action(
             "desktop.explorer.collection.add_docs",
-            "Add docs",
+            t.add_docs,
             Some(false),
         ))
         .child(action(
             "desktop.explorer.collection.add_rules",
-            "Add rules",
+            crate::i18n::add_rules_label(locale),
             Some(true),
         ))
     } else {
-        row.child(action(
-            "desktop.explorer.collection.edit",
-            super::collection_create_copy::copy(&controls.shell.read(app).state.display_language)
-                .edit,
-            None,
-        ))
+        row.child(action("desktop.explorer.collection.edit", t.edit, None))
     })
 }

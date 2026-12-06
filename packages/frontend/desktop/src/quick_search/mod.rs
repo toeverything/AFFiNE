@@ -9,6 +9,7 @@ use ui::{Bounds, Context, Pixels, Point, Window};
 use crate::{
     DesktopAppState, ThemePreference,
     doc_store::{DesktopDocStore, PageWidth, QUICK_SEARCH_DOC_LIMIT},
+    i18n::{Locale, WorkbenchStrings, quick_command_label},
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
     workbench::DesktopShellView,
 };
@@ -44,6 +45,10 @@ impl QuickCommandId {
             Self::OpenTodayJournal => "Open Today's Journal",
             Self::ToggleSidebar => "Toggle Sidebar",
         }
+    }
+
+    pub fn localized_label(self, locale: Locale) -> &'static str {
+        quick_command_label(locale, self)
     }
 
     pub const fn shortcut(self) -> &'static str {
@@ -114,6 +119,16 @@ impl QuickSearchItem {
             Self::Command(_) => "Actions",
         }
     }
+
+    pub(crate) fn localized_group(&self, t: &'static WorkbenchStrings) -> &'static str {
+        match self {
+            Self::Doc { recent: true, .. } => t.qs_group_docs,
+            Self::Doc { .. } => t.qs_group_docs,
+            Self::Collection { .. } => t.qs_group_collections,
+            Self::Tag { .. } => t.qs_group_tags,
+            Self::Command(_) => t.qs_group_actions,
+        }
+    }
 }
 
 /// Interactive state for the `Cmd/Ctrl+K` QuickSearch modal.
@@ -128,6 +143,8 @@ pub struct QuickSearchState {
     pub(crate) text_bounds: Option<Bounds<Pixels>>,
     /// The color mode when the palette opened, which its commands leave out.
     pub(crate) color_mode: ThemePreference,
+    /// Resolved workbench locale for command matching and display.
+    pub(crate) locale: Locale,
 }
 
 impl QuickSearchState {
@@ -309,13 +326,16 @@ impl QuickSearchState {
         out.extend(docs);
         out.extend(collections);
         out.extend(tags);
-        let q = query.to_ascii_lowercase();
+        let q = query.to_lowercase();
         for cmd in QuickCommandId::available(self.color_mode, page_width) {
             if !q.is_empty() && matches!(cmd, QuickCommandId::NewPage | QuickCommandId::NewEdgeless)
             {
                 continue;
             }
-            if q.is_empty() || cmd.label().to_ascii_lowercase().contains(&q) {
+            if q.is_empty()
+                || cmd.label().to_lowercase().contains(&q)
+                || cmd.localized_label(self.locale).to_lowercase().contains(&q)
+            {
                 out.push(QuickSearchItem::Command(cmd));
             }
         }
@@ -774,6 +794,50 @@ mod tests {
                 assert!(split.active_mut().go_forward());
                 split.focus_pane(0);
                 assert_eq!(recent_titles(&store, &split), ["同步", "日记", "白板"]);
+            }
+        }
+    }
+
+    #[test]
+    fn unicode_case_folding_matches_ru_and_fr_toggle_sidebar_commands() {
+        let store = DesktopDocStore::seed_showcase("2026-12-06");
+        let scope = test_scope(&store);
+        let split = SplitLayout::single(
+            scope,
+            DesktopRoute::Doc("doc-arch".into()),
+            DocViewMode::Page,
+        );
+        let mut qs = QuickSearchState::default();
+
+        for (lang, queries) in [
+            (
+                "ru",
+                [
+                    "Развернуть/Свернуть боковую панель",
+                    "РАЗВЕРНУТЬ/СВЕРНУТЬ БОКОВУЮ ПАНЕЛЬ",
+                    "развернуть/свернуть боковую панель",
+                ],
+            ),
+            (
+                "fr",
+                [
+                    "Agrandir/Rabattre la barre latérale",
+                    "AGRANDIR/RABATTRE LA BARRE LATÉRALE",
+                    "agrandir/rabattre la barre latérale",
+                ],
+            ),
+        ] {
+            qs.locale = crate::i18n::Locale::parse(lang);
+            for query in queries {
+                qs.set_query(query);
+                let items = qs.items_with_split(&store, &split);
+                assert!(
+                    items.iter().any(|item| matches!(
+                        item,
+                        QuickSearchItem::Command(QuickCommandId::ToggleSidebar)
+                    )),
+                    "locale={lang} query={query:?} missed ToggleSidebar"
+                );
             }
         }
     }

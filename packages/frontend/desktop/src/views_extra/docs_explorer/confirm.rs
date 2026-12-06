@@ -137,22 +137,25 @@ pub(in crate::views_extra) fn render_trash_prompt(
     app: &App,
     on_trashed: impl Fn(&[String], &mut App) + 'static,
 ) -> Option<AnyElement> {
+    let language = &shell.read(app).state.display_language;
+    let locale = crate::i18n::Locale::parse(language);
+    let t = crate::i18n::workbench(language);
     let state = prompt.read(app);
     let (title, description) = match state.ids.as_slice() {
         [] => return None,
         [id] => (
-            "Delete doc?".to_string(),
-            format!(
-                "{} will be moved to trash",
-                shell
+            t.delete_doc_title.to_string(),
+            crate::i18n::delete_doc_desc(
+                locale,
+                &shell
                     .read(app)
                     .state
-                    .route_title(&crate::split_view::DesktopRoute::Doc(id.clone()))
+                    .route_title(&crate::split_view::DesktopRoute::Doc(id.clone())),
             ),
         ),
         ids => (
-            format!("Delete {} docs?", ids.len()),
-            format!("{} docs will be moved to Trash", ids.len()),
+            crate::i18n::delete_docs_title(locale, ids.len()),
+            crate::i18n::delete_docs_desc(locale, ids.len()),
         ),
     };
     let on_trashed: OnTrashed = Rc::new(on_trashed);
@@ -184,8 +187,8 @@ pub(in crate::views_extra) fn render_trash_prompt(
         },
         title: title.into(),
         description: description.into(),
-        confirm_label: "Delete",
-        language: &shell.read(app).state.display_language,
+        confirm_label: t.delete,
+        language,
         writable: !shell.read(app).state.store.is_readonly_sqlite(),
         focus: &state.buttons,
         scroll: &state.scroll,

@@ -23,6 +23,7 @@ use crate::{
         DesktopDocMeta, DesktopDocStore, DocViews, ExplorerGroupBy, ExplorerPropertySnapshot,
         PageWidth,
     },
+    i18n::{Locale, WorkbenchStrings, journal_label, not_journal_label, workbench_for},
 };
 
 const DAY_MS: i64 = 86_400_000;
@@ -58,13 +59,13 @@ fn format_day_key(day: i64) -> String {
     format!("{year:04}-{month:02}-{date:02}")
 }
 
-fn format_day_label(day: i64, today_day: Option<i64>) -> String {
+fn format_day_label(day: i64, today_day: Option<i64>, t: &'static WorkbenchStrings) -> String {
     if let Some(today) = today_day {
         if day == today {
-            return "Today".into();
+            return t.today.into();
         }
         if day + 1 == today {
-            return "Yesterday".into();
+            return t.yesterday.into();
         }
     }
     format_day_key(day)
@@ -77,7 +78,9 @@ pub(super) fn group_docs(
     props: &ExplorerPropertySnapshot,
     today_date: &str,
     theme: ThemeMode,
+    locale: Locale,
 ) -> Vec<ExplorerGroup> {
+    let t = workbench_for(locale);
     let today_day = parse_date_input_ms(today_date, &|_| 0).map(|ms| ms.div_euclid(DAY_MS));
     let zone = LocalZone::system();
 
@@ -104,7 +107,7 @@ pub(super) fn group_docs(
                 .rev()
                 .map(|(day, doc_ids)| ExplorerGroup {
                     key: format_day_key(day),
-                    label: format_day_label(day, today_day),
+                    label: format_day_label(day, today_day, t),
                     icon: GroupHeaderIcon::None,
                     doc_ids,
                 })
@@ -113,9 +116,9 @@ pub(super) fn group_docs(
                 out.push(ExplorerGroup {
                     key: String::new(),
                     label: if is_created {
-                        "No Date"
+                        t.no_date
                     } else {
-                        "Never updated"
+                        t.never_updated
                     }
                     .into(),
                     icon: GroupHeaderIcon::None,
@@ -163,7 +166,7 @@ pub(super) fn group_docs(
             if !untagged.is_empty() {
                 tagged.push(ExplorerGroup {
                     key: String::new(),
-                    label: "Untagged".into(),
+                    label: t.untagged.into(),
                     icon: GroupHeaderIcon::None,
                     doc_ids: untagged,
                 });
@@ -183,7 +186,7 @@ pub(super) fn group_docs(
             if !fav.is_empty() {
                 out.push(ExplorerGroup {
                     key: "true".into(),
-                    label: "Favourited".into(),
+                    label: t.favourited.into(),
                     icon: GroupHeaderIcon::Favorite(true),
                     doc_ids: fav,
                 });
@@ -191,7 +194,7 @@ pub(super) fn group_docs(
             if !rest.is_empty() {
                 out.push(ExplorerGroup {
                     key: "false".into(),
-                    label: "Not favourited".into(),
+                    label: t.not_favourited.into(),
                     icon: GroupHeaderIcon::Favorite(false),
                     doc_ids: rest,
                 });
@@ -210,7 +213,7 @@ pub(super) fn group_docs(
             if !page.is_empty() {
                 out.push(ExplorerGroup {
                     key: "page".into(),
-                    label: "Page".into(),
+                    label: t.page.into(),
                     icon: GroupHeaderIcon::Page,
                     doc_ids: page,
                 });
@@ -218,7 +221,7 @@ pub(super) fn group_docs(
             if !edgeless.is_empty() {
                 out.push(ExplorerGroup {
                     key: "edgeless".into(),
-                    label: "Edgeless".into(),
+                    label: t.edgeless.into(),
                     icon: GroupHeaderIcon::Edgeless,
                     doc_ids: edgeless,
                 });
@@ -237,7 +240,7 @@ pub(super) fn group_docs(
             if !full.is_empty() {
                 out.push(ExplorerGroup {
                     key: "fullWidth".into(),
-                    label: "Full width".into(),
+                    label: t.full_width.into(),
                     icon: GroupHeaderIcon::PageWidth,
                     doc_ids: full,
                 });
@@ -245,7 +248,7 @@ pub(super) fn group_docs(
             if !standard.is_empty() {
                 out.push(ExplorerGroup {
                     key: "standard".into(),
-                    label: "Standard".into(),
+                    label: t.standard_width.into(),
                     icon: GroupHeaderIcon::PageWidth,
                     doc_ids: standard,
                 });
@@ -265,7 +268,7 @@ pub(super) fn group_docs(
             if !journals.is_empty() {
                 out.push(ExplorerGroup {
                     key: "true".into(),
-                    label: "Journal".into(),
+                    label: journal_label(locale).into(),
                     icon: GroupHeaderIcon::Journal,
                     doc_ids: journals,
                 });
@@ -273,7 +276,7 @@ pub(super) fn group_docs(
             if !other.is_empty() {
                 out.push(ExplorerGroup {
                     key: "false".into(),
-                    label: "Not journal".into(),
+                    label: not_journal_label(locale).into(),
                     icon: GroupHeaderIcon::None,
                     doc_ids: other,
                 });
@@ -305,7 +308,7 @@ pub(super) fn group_docs(
                 if !checked.is_empty() {
                     out.push(ExplorerGroup {
                         key: "true".into(),
-                        label: "Checked".into(),
+                        label: t.checked.into(),
                         icon: GroupHeaderIcon::Checkbox(true),
                         doc_ids: checked,
                     });
@@ -313,7 +316,7 @@ pub(super) fn group_docs(
                 if !unchecked.is_empty() {
                     out.push(ExplorerGroup {
                         key: "false".into(),
-                        label: "Unchecked".into(),
+                        label: t.unchecked.into(),
                         icon: GroupHeaderIcon::Checkbox(false),
                         doc_ids: unchecked,
                     });
@@ -354,7 +357,7 @@ pub(super) fn group_docs(
             if !empty.is_empty() {
                 out.push(ExplorerGroup {
                     key: String::new(),
-                    label: "No value".into(),
+                    label: t.no_value.into(),
                     icon: GroupHeaderIcon::None,
                     doc_ids: empty,
                 });
