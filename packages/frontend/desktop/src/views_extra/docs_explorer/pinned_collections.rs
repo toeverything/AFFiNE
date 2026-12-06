@@ -93,7 +93,7 @@ pub(super) fn render_pinned_collections(
         row = row.child(
             div()
                 .id(ElementId::NamedInteger(
-                    SharedString::new_static("desktop.explorer.pinned.item"),
+                    SharedString::new_static("explorer-pinned-item"),
                     ui::hash(col_id),
                 ))
                 .snapshot(
@@ -136,7 +136,7 @@ pub(super) fn render_pinned_collections(
                     pill.child(
                         div()
                             .id(ElementId::NamedInteger(
-                                SharedString::new_static("desktop.explorer.pinned.remove"),
+                                SharedString::new_static("explorer-pinned-remove"),
                                 ui::hash(col_id),
                             ))
                             .snapshot(
@@ -277,7 +277,7 @@ pub(super) fn render_add_pinned_menu(
             list = list.child(
                 div()
                     .id(ElementId::NamedInteger(
-                        SharedString::new_static("desktop.explorer.pinned.add_option"),
+                        SharedString::new_static("explorer-pinned-add"),
                         ui::hash(&col_id),
                     ))
                     .snapshot(
