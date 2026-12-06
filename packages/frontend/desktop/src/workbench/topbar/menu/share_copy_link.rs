@@ -21,7 +21,7 @@ use super::{
     glyph,
 };
 
-pub(super) const SHARE_DROPDOWN_WIDTH: f32 = 264.0;
+pub(super) const SHARE_DROPDOWN_WIDTH: f32 = 336.0;
 pub(super) const SHARE_DROPDOWN_HEIGHT: f32 = 104.0;
 
 pub(super) fn bounds_probe(bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
@@ -73,7 +73,8 @@ pub(super) fn render_split_button(
     let default_mode = (mode == DocViewMode::Edgeless).then_some(mode);
     let default_link = build_share_doc_url(base, target, default_mode, None);
     let copy_target = target.clone();
-    let copy_label = if copied { "Link copied" } else { "Copy link" };
+    let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
+    let copy_label = if copied { ls.copied_link } else { ls.copy_link };
 
     let main_btn = div()
         .id("desktop.header.share.copy")
@@ -195,6 +196,7 @@ pub(super) fn render_dropdown(
         .as_ref()
         .map(|sel| build_share_doc_url(base, target, Some(mode), Some(sel)));
     let has_selection = selection_link.is_some();
+    let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
 
     let row = |id: &'static str,
                label: &'static str,
@@ -287,21 +289,21 @@ pub(super) fn render_dropdown(
         .child(bounds_probe(bounds.dropdown.clone()))
         .child(row(
             "desktop.header.share.page",
-            "Copy link to Page",
+            ls.copy_page_link,
             icons::PAGE,
             Some(page_link),
             false,
         ))
         .child(row(
             "desktop.header.share.edgeless",
-            "Copy link to Edgeless",
+            ls.copy_edgeless_link,
             icons::EDGELESS,
             Some(edgeless_link),
             false,
         ))
         .child(row(
             "desktop.header.share.selection",
-            "Copy link to current selection",
+            ls.copy_block_link,
             icons::BLOCK_LINK,
             selection_link,
             !has_selection,
@@ -391,7 +393,9 @@ fn apply_copy_outcome(
     cx: &mut Context<DesktopShellView>,
 ) {
     if succeeded {
-        DesktopShellView::show_copied_link_toast(cx);
+        let ls =
+            crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
+        shell.show_toast(ls.copied_toast, cx);
     }
     if let Some(overlay) = &mut shell.header_overlay
         && overlay.target == *target
@@ -470,7 +474,7 @@ mod tests {
                         snapshot.elements["desktop.header.share.copy"]
                             .text
                             .as_deref(),
-                        Some("Copy link")
+                        Some("Copy Link")
                     );
                     assert!(
                         !snapshot.elements.contains_key("desktop.workbench.toast"),
@@ -500,7 +504,7 @@ mod tests {
                         snapshot.elements["desktop.header.share.copy"]
                             .text
                             .as_deref(),
-                        Some("Link copied")
+                        Some("Copied to clipboard")
                     );
                     assert_eq!(
                         snapshot.elements["desktop.workbench.toast"].text.as_deref(),

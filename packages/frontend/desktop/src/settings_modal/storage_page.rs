@@ -71,8 +71,9 @@ impl SettingsModal {
         let workspace = state.store.active_workspace().clone();
         let storage = WorkspaceStorage::of(shell);
         let web = cfg!(target_family = "wasm") || state.web_chrome;
+        let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&state.display_language));
         #[cfg(not(target_arch = "wasm32"))]
-        let language = state.display_language.clone();
+        let settings_strings = super::i18n::strings_for(&state.display_language);
         let (title, detail) = WorkspaceSummary::of(shell).storage;
         let detail = if web && storage == WorkspaceStorage::Device {
             "This workspace is saved in IndexedDB in this browser. It does not sync to AFFiNE Cloud."
@@ -96,21 +97,23 @@ impl SettingsModal {
                     }
                 });
             })
-            .snapshot_text("Enable AFFiNE Cloud")
+            .snapshot_text(ls.enable_cloud)
             .h(px(32.0))
             .px(px(10.0))
             .flex_shrink(0.0)
             .bg(palette.accent_soft)
-            .child("Enable AFFiNE Cloud");
+            .child(ls.enable_cloud);
             sections.push(section(
                 None,
                 [control_row(
-                    "Sync with AFFiNE Cloud",
+                    ls.sync_affine_cloud,
                     "Access this workspace from your other devices.",
                     button,
                     stacked,
                     palette,
-                )],
+                )
+                .snapshot("desktop.settings.storage.sync_cloud", Some(MODAL_ID))
+                .snapshot_text(ls.sync_affine_cloud)],
                 palette,
             ));
         }
@@ -120,7 +123,7 @@ impl SettingsModal {
             if export_allowed {
                 sections.push(self.backup_section(
                     &workspace.id,
-                    super::i18n::strings_for(&language),
+                    settings_strings,
                     stacked,
                     stops,
                     window,

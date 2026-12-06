@@ -22,8 +22,6 @@ use super::{
 
 const SHARE_MENU_WIDTH: f32 = 420.0;
 const SHARE_MENU_MAX_HEIGHT: f32 = 562.0;
-const LOCAL_CLOUD_DESCRIPTION: &str =
-    "Enable AFFiNE Cloud to share documents and collaborate with others.";
 
 pub(super) fn render(
     shell: &DesktopShellView,
@@ -330,6 +328,7 @@ fn render_local_guidance_card(
         return render_server_picker(shell, card_bg, palette, cx);
     }
 
+    let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
     let disabled = shell.cloud.busy || shell.state.store.is_readonly_sqlite();
     let mut enable_btn = div()
         .id("desktop.header.share.enable_cloud")
@@ -337,7 +336,7 @@ fn render_local_guidance_card(
             "desktop.header.share.enable_cloud",
             Some("desktop.header.share.local_card"),
         )
-        .snapshot_text("Enable AFFiNE Cloud")
+        .snapshot_text(ls.enable_cloud)
         .h(px(30.0))
         .px(px(12.0))
         .rounded(px(4.0))
@@ -348,7 +347,7 @@ fn render_local_guidance_card(
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ui::white())
-        .child("Enable AFFiNE Cloud");
+        .child(ls.enable_cloud);
     if disabled {
         enable_btn = enable_btn.opacity(0.45).cursor(ui::CursorStyle::Arrow);
     } else {
@@ -412,11 +411,11 @@ fn render_local_guidance_card(
                             "desktop.header.share.enable_cloud_desc",
                             Some("desktop.header.share.local_card"),
                         )
-                        .snapshot_text(LOCAL_CLOUD_DESCRIPTION)
+                        .snapshot_text(ls.local_cloud_description)
                         .text_size(px(12.0))
                         .line_height(px(18.0))
                         .text_color(palette.text_secondary)
-                        .child(LOCAL_CLOUD_DESCRIPTION),
+                        .child(ls.local_cloud_description),
                 )
                 .child(div().flex().items_center().child(enable_btn)),
         )
@@ -448,6 +447,7 @@ fn render_server_picker(
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> ui::Stateful<ui::Div> {
+    let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&shell.state.display_language));
     let mut list = div()
         .id("desktop.header.share.local_card")
         .snapshot(
@@ -468,11 +468,12 @@ fn render_server_picker(
                     "desktop.header.share.server_picker_title",
                     Some("desktop.header.share.local_card"),
                 )
+                .snapshot_text(ls.choose_server)
                 .text_size(px(12.0))
                 .line_height(px(18.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_secondary)
-                .child("Select a server for AFFiNE Cloud"),
+                .child(ls.choose_server),
         );
     for (index, entry) in shell.cloud.servers.iter().enumerate() {
         let label = if entry.is_self_hosted {
@@ -541,12 +542,12 @@ fn render_server_picker(
                     }
                 }),
             )
-            .snapshot_text("Cancel")
+            .snapshot_text(ls.cancel)
             .h(px(28.0))
             .px(px(10.0))
             .text_size(px(12.0))
             .text_color(palette.text_secondary)
-            .child("Cancel"),
+            .child(ls.cancel),
         ),
     )
 }

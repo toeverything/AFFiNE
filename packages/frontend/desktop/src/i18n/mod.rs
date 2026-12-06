@@ -10,9 +10,11 @@ mod labels;
 mod labels_a;
 mod labels_b;
 mod nordic_med;
+mod share;
 
 pub use helpers::*;
 pub use labels::*;
+pub use share::*;
 use ui::SharedString;
 
 /// Supported canonical workbench locales.
@@ -250,6 +252,7 @@ pub struct WorkbenchStrings {
     pub delete_folder: &'static str,
     pub delete: &'static str,
     pub qs_placeholder: &'static str,
+    pub qs_group_recent: &'static str,
     pub qs_group_docs: &'static str,
     pub qs_group_collections: &'static str,
     pub qs_group_tags: &'static str,
@@ -407,6 +410,7 @@ pub(super) static EN: WorkbenchStrings = WorkbenchStrings {
     delete_folder: "Delete folder",
     delete: "Delete",
     qs_placeholder: "Type a command or search anything...",
+    qs_group_recent: "Recent",
     qs_group_docs: "Docs",
     qs_group_collections: "Collections",
     qs_group_tags: "Tags",
@@ -678,5 +682,39 @@ mod tests {
             "Elimina definitivamente"
         );
         assert_ne!(en.all_docs_header, "");
+    }
+
+    #[test]
+    fn all_23_locales_cover_local_share_sync_and_recent_group() {
+        for code in [
+            "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk",
+            "it", "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
+        ] {
+            let locale = Locale::parse_exact(code).expect("canonical locale");
+            let t = workbench_for(locale);
+            let ls = local_share(locale);
+            for field in [
+                t.qs_group_recent,
+                ls.local_cloud_description,
+                ls.enable_cloud,
+                ls.choose_server,
+                ls.cancel,
+                ls.copy_link,
+                ls.copied_link,
+                ls.copy_page_link,
+                ls.copy_edgeless_link,
+                ls.copy_block_link,
+                ls.copied_toast,
+                settings_sign(locale),
+                sync_affine_cloud(locale),
+            ] {
+                assert!(!field.is_empty(), "empty field for {code}");
+            }
+        }
+        assert_eq!(workbench("en").qs_group_recent, "Recent");
+        assert_eq!(workbench("zh-Hans").qs_group_recent, "最近");
+        assert_eq!(workbench("fr").qs_group_recent, "Récent");
+        assert_eq!(settings_sign(Locale::ZhHans), "登录 / 注册");
+        assert_eq!(sync_affine_cloud(Locale::ZhHans), "通过 AFFiNE Cloud 同步");
     }
 }

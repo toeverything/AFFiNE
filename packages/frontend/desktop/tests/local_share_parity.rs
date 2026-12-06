@@ -608,9 +608,9 @@ fn local_share_popover_geometry_layout_and_zero_cloud_queries() -> Result<()> {
             assert!(desktop.has(LOCAL_CARD)?);
             assert_eq!(
                 desktop.text(LOCAL_DESC)?,
-                "Enable AFFiNE Cloud to share documents and collaborate with others."
+                "Sharing docs requires AFFiNE Sync."
             );
-            assert_eq!(desktop.text(ENABLE_CLOUD)?, "Enable AFFiNE Cloud");
+            assert_eq!(desktop.text(ENABLE_CLOUD)?, "Enable AFFiNE Sync");
             assert!(desktop.has(LOCAL_GRAPHIC)?);
             for cloud_only in [
                 "desktop.header.share.publish_section",
@@ -663,7 +663,7 @@ fn local_share_copy_link_and_selection_modes_match_web() -> Result<()> {
         let base = format!("https://app.affine.pro/workspace/{ws_id}/doc-arch");
 
         desktop.click(SHARE_BTN)?;
-        assert_eq!(desktop.text(COPY_BTN)?, "Copy link");
+        assert_eq!(desktop.text(COPY_BTN)?, "Copy Link");
         desktop.click(COPY_BTN)?;
         let expected_default = match mode {
             DocViewMode::Page => base.clone(),
@@ -675,16 +675,13 @@ fn local_share_copy_link_and_selection_modes_match_web() -> Result<()> {
             !copied.contains("/share/"),
             "must never generate public URL"
         );
-        assert_eq!(desktop.text(COPY_BTN)?, "Link copied");
+        assert_eq!(desktop.text(COPY_BTN)?, "Copied to clipboard");
 
         // Dropdown lists all 3 explicit items and disables selection when empty.
         desktop.click(MODES_BTN)?;
-        assert_eq!(desktop.text(COPY_PAGE)?, "Copy link to Page");
-        assert_eq!(desktop.text(COPY_EDGELESS)?, "Copy link to Edgeless");
-        assert_eq!(
-            desktop.text(COPY_SELECTION)?,
-            "Copy link to current selection"
-        );
+        assert_eq!(desktop.text(COPY_PAGE)?, "Copy Link to Page Mode");
+        assert_eq!(desktop.text(COPY_EDGELESS)?, "Copy Link to Edgeless Mode");
+        assert_eq!(desktop.text(COPY_SELECTION)?, "Copy Link to Selected Block");
 
         desktop.set_clipboard("sentinel");
         desktop.click(COPY_SELECTION)?;
@@ -693,7 +690,7 @@ fn local_share_copy_link_and_selection_modes_match_web() -> Result<()> {
             Some("sentinel"),
             "disabled selection item must not overwrite clipboard"
         );
-        assert_eq!(desktop.text(COPY_BTN)?, "Copy link");
+        assert_eq!(desktop.text(COPY_BTN)?, "Copy Link");
 
         // Explicit Page and Edgeless dropdown items.
         for (item, suffix) in [(COPY_PAGE, "?mode=page"), (COPY_EDGELESS, "?mode=edgeless")] {
@@ -705,7 +702,7 @@ fn local_share_copy_link_and_selection_modes_match_web() -> Result<()> {
                 desktop.clipboard().as_deref(),
                 Some(format!("{base}{suffix}").as_str())
             );
-            assert_eq!(desktop.text(COPY_BTN)?, "Link copied");
+            assert_eq!(desktop.text(COPY_BTN)?, "Copied to clipboard");
         }
     }
 
@@ -1015,7 +1012,7 @@ fn local_share_dropdown_flips_inside_short_viewports_and_remains_clickable() -> 
             ),
             "{width}x{height} selection click failed"
         );
-        assert_eq!(desktop.text(COPY_BTN)?, "Link copied");
+        assert_eq!(desktop.text(COPY_BTN)?, "Copied to clipboard");
     }
     Ok(())
 }
@@ -1085,15 +1082,82 @@ fn local_share_nested_page_selection_uses_highest_ancestors_in_both_directions()
 }
 
 #[test]
+fn local_share_localizes_across_all_23_locales_without_audit_violations() -> Result<()> {
+    let desktop = Desktop::open(ThemeMode::Light, "doc-arch", DocViewMode::Page)?;
+    desktop.click(SHARE_BTN)?;
+    desktop.click(MODES_BTN)?;
+
+    for code in [
+        "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk", "it",
+        "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
+    ] {
+        desktop.update(|shell, _, cx| {
+            shell.state.display_language = code.to_owned();
+            cx.notify();
+        })?;
+        desktop.frame();
+        let ls = affine_desktop::i18n::local_share(affine_desktop::i18n::Locale::parse(code));
+        assert_eq!(
+            desktop.text(LOCAL_DESC)?,
+            ls.local_cloud_description,
+            "{code}"
+        );
+        assert_eq!(desktop.text(ENABLE_CLOUD)?, ls.enable_cloud, "{code}");
+        assert_eq!(desktop.text(COPY_BTN)?, ls.copy_link, "{code}");
+        assert_eq!(desktop.text(COPY_PAGE)?, ls.copy_page_link, "{code}");
+        assert_eq!(
+            desktop.text(COPY_EDGELESS)?,
+            ls.copy_edgeless_link,
+            "{code}"
+        );
+        assert_eq!(desktop.text(COPY_SELECTION)?, ls.copy_block_link, "{code}");
+        assert_eq!(
+            desktop.audit_share_violations()?,
+            Vec::<String>::new(),
+            "audit violations in {code}"
+        );
+    }
+
+    // Verify live click in en, zh-Hans, and fr flips copy button and emits localized toast.
+    for (code, expected_btn, expected_toast) in [
+        ("en", "Copied to clipboard", "Copied link to clipboard"),
+        ("zh-Hans", "复制到剪贴板", "复制链接到剪贴板"),
+        (
+            "fr",
+            "Copié dans le presse-papiers",
+            "Lien copié dans le presse-papier",
+        ),
+    ] {
+        desktop.update(|shell, _, cx| {
+            shell.state.display_language = code.to_owned();
+            cx.notify();
+        })?;
+        desktop.frame();
+        desktop.click(COPY_BTN)?;
+        assert_eq!(desktop.text(COPY_BTN)?, expected_btn, "{code}");
+        assert_eq!(
+            desktop.text("desktop.workbench.toast")?,
+            expected_toast,
+            "{code}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "writes offscreen evidence to LOCAL_SHARE_EVIDENCE_DIR"]
 fn capture_local_share_evidence() -> Result<()> {
     let dir = PathBuf::from(
         std::env::var_os("LOCAL_SHARE_EVIDENCE_DIR").context("set LOCAL_SHARE_EVIDENCE_DIR")?,
     );
     let prefix = std::env::var("LOCAL_SHARE_EVIDENCE_PREFIX").unwrap_or_else(|_| "after".into());
+    let lang = std::env::var("LOCAL_SHARE_EVIDENCE_LANG").unwrap_or_else(|_| "en".into());
     std::fs::create_dir_all(&dir)?;
     for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-        let desktop = Desktop::open(theme, "doc-arch", DocViewMode::Page)?;
+        let mut state = DesktopAppState::seed_showcase(theme, "2026-12-06");
+        state.display_language = lang.clone();
+        state.open_doc_in_active_pane_with_mode("doc-arch", Some(DocViewMode::Page));
+        let desktop = Desktop::open_state(state)?;
         desktop.click(SHARE_BTN)?;
         desktop
             .image()?
@@ -1103,7 +1167,10 @@ fn capture_local_share_evidence() -> Result<()> {
             .image()?
             .save(dir.join(format!("{prefix}-local-share-dropdown-{name}.png")))?;
 
-        let short = Desktop::open_sized(theme, "doc-arch", DocViewMode::Page, 390, 320)?;
+        let mut short_state = DesktopAppState::seed_showcase(theme, "2026-12-06");
+        short_state.display_language = lang.clone();
+        short_state.open_doc_in_active_pane_with_mode("doc-arch", Some(DocViewMode::Page));
+        let short = Desktop::open_state_sized(short_state, 390, 320)?;
         short.open_share_popover()?;
         short.click(MODES_BTN)?;
         short

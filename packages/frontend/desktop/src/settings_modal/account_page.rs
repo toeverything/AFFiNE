@@ -233,12 +233,13 @@ impl AccountCard {
         };
 
         let palette = modal.palette;
+        let locale = crate::i18n::Locale::parse(&modal.shell.read(app).state().display_language);
         let is_profile = self.opens_account();
         let (name, subtitle, avatar, scope) = match self {
             Self::Pending => return None,
             Self::SignIn(scope) => (
-                "Sign in / Sign up".to_owned(),
-                "Sync with AFFiNE Cloud".to_owned(),
+                crate::i18n::settings_sign(locale).to_owned(),
+                crate::i18n::sync_affine_cloud(locale).to_owned(),
                 div()
                     .bg(ui::white())
                     .border_1()

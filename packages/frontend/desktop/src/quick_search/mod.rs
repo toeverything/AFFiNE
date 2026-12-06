@@ -122,7 +122,7 @@ impl QuickSearchItem {
 
     pub(crate) fn localized_group(&self, t: &'static WorkbenchStrings) -> &'static str {
         match self {
-            Self::Doc { recent: true, .. } => t.qs_group_docs,
+            Self::Doc { recent: true, .. } => t.qs_group_recent,
             Self::Doc { .. } => t.qs_group_docs,
             Self::Collection { .. } => t.qs_group_collections,
             Self::Tag { .. } => t.qs_group_tags,
@@ -839,6 +839,38 @@ mod tests {
                     "locale={lang} query={query:?} missed ToggleSidebar"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn recent_and_docs_groups_stay_distinct_across_locales() {
+        let store = DesktopDocStore::seed_showcase("2026-12-06");
+        let scope = test_scope(&store);
+        let split = SplitLayout::single(
+            scope,
+            DesktopRoute::Doc("doc-arch".into()),
+            DocViewMode::Page,
+        );
+        let qs = QuickSearchState::default();
+        let items = qs.items_with_split(&store, &split);
+
+        for (lang, expected_recent, expected_docs) in [
+            ("en", "Recent", "Docs"),
+            ("zh-Hans", "最近", "文档"),
+            ("fr", "Récent", "Documents"),
+        ] {
+            let t = crate::i18n::workbench(lang);
+            let mut groups: Vec<&'static str> =
+                items.iter().map(|item| item.localized_group(t)).collect();
+            groups.dedup();
+            assert_eq!(groups[0], expected_recent, "lang={lang}");
+            assert_eq!(groups[1], expected_docs, "lang={lang}");
+            assert_eq!(
+                groups.iter().filter(|&&g| g == expected_docs).count(),
+                1,
+                "lang={lang} duplicated Docs group header: {groups:?}"
+            );
+            assert_ne!(expected_recent, expected_docs, "lang={lang}");
         }
     }
 }

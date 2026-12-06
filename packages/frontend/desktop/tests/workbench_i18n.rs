@@ -361,3 +361,58 @@ fn capture_workbench_i18n_evidence() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn settings_account_and_storage_sync_localize_between_en_and_zh_hans() -> Result<()> {
+    let host = WorkbenchHost::open(ThemeMode::Light, "en")?;
+    host.update_state(|state| {
+        state.open_settings();
+    })?;
+    assert_eq!(
+        host.snap_text("desktop.settings.account")?.as_deref(),
+        Some("Sign in / Sign up\nSync with AFFiNE Cloud")
+    );
+    host.click("desktop.settings.storage")?;
+    assert_eq!(
+        host.snap_text("desktop.settings.storage.sync_cloud")?
+            .as_deref(),
+        Some("Sync with AFFiNE Cloud")
+    );
+    assert_eq!(
+        host.snap_text("desktop.settings.storage.enable_cloud")?
+            .as_deref(),
+        Some("Enable AFFiNE Sync")
+    );
+
+    host.update_state(|state| {
+        state.display_language = "zh-Hans".to_owned();
+    })?;
+    assert_eq!(
+        host.snap_text("desktop.settings.account")?.as_deref(),
+        Some("登录 / 注册\n通过 AFFiNE Cloud 同步")
+    );
+    assert_eq!(
+        host.snap_text("desktop.settings.storage.sync_cloud")?
+            .as_deref(),
+        Some("通过 AFFiNE Cloud 同步")
+    );
+    assert_eq!(
+        host.snap_text("desktop.settings.storage.enable_cloud")?
+            .as_deref(),
+        Some("启用 AFFiNE 同步")
+    );
+
+    host.update_state(|state| {
+        state.display_language = "en".to_owned();
+    })?;
+    assert_eq!(
+        host.snap_text("desktop.settings.account")?.as_deref(),
+        Some("Sign in / Sign up\nSync with AFFiNE Cloud")
+    );
+    assert_eq!(
+        host.snap_text("desktop.settings.storage.sync_cloud")?
+            .as_deref(),
+        Some("Sync with AFFiNE Cloud")
+    );
+    Ok(())
+}

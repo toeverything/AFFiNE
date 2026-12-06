@@ -83,6 +83,10 @@ impl SearchLine {
 }
 
 impl DesktopShellView {
+    pub(crate) fn show_toast(&self, message: &'static str, cx: &mut Context<Self>) {
+        show_shell_toast(message, cx);
+    }
+
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.open_quick_search();
         self.sync_search_input();
