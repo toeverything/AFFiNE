@@ -1,12 +1,16 @@
 //! Desktop settings navigation and its responsive modal.
 
+mod about_page;
 mod account_page;
 mod controls;
+#[cfg(not(target_arch = "wasm32"))]
+mod file_save;
 mod font_size;
 pub(crate) mod i18n;
 mod language;
 mod members;
 mod members_rows;
+mod navigation;
 mod pages;
 mod properties_page;
 mod property_row;
@@ -14,6 +18,7 @@ mod storage_page;
 mod template_picker;
 mod text_input;
 mod workspace_pages;
+mod workspace_profile;
 
 use affine_store::directory::DocMode;
 use ui::{
@@ -23,11 +28,11 @@ use ui::{
 use ui_tokens::FONT_SANS;
 
 pub(crate) use controls::page_width_picker;
-use controls::{FocusStops, ScrollRegion, button, focus_stop, navigation, scroll_area};
+use controls::{FocusStops, ScrollRegion, button, focus_stop, scroll_area};
 use pages::Page;
 
 use crate::{
-    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette,
+    DesktopFlexExt, DesktopPalette,
     doc_store::DesktopDocStore,
     draft_store::{ComposerDraftStore, DesktopDraftBackend},
     rgba_to_hsla,
@@ -35,7 +40,6 @@ use crate::{
     workbench::{DesktopShellView, backdrop},
 };
 
-const SIDEBAR_WIDTH: f32 = 216.0;
 const MODAL_ID: &str = "desktop.settings.modal";
 
 pub(crate) fn new_doc_default_mode(state: &crate::DesktopAppState) -> DocMode {
@@ -85,25 +89,33 @@ impl RenderOnce for SettingsModal {
             window.use_keyed_state("desktop.settings.selection", app, |_, _| Page::Appearance);
         let state = self.shell.read(app).state();
         let is_cloud = state.store.active_workspace().kind == crate::WorkspaceKind::Cloud;
+        let account_card = account_page::AccountCard::of(self.shell.read(app));
         let page = match *selection.read(app) {
+            Page::Account if !account_card.opens_account() => Page::Appearance,
             Page::Members if !is_cloud => Page::Preference,
             other => other,
         };
         let mode = state.theme;
-        let t = i18n::strings_for(&state.display_language);
+        let workspace_id = state.store.active_workspace().id.clone();
+        let avatar_picker = workspace_profile::avatar_picker(window, app);
+        if avatar_picker
+            .read(app)
+            .as_ref()
+            .is_some_and(|open| page != Page::Preference || open.workspace_id != workspace_id)
+        {
+            avatar_picker.update(app, |open, _| *open = None);
+        }
         let palette = self.palette;
         let shell = self.shell.downgrade();
         let theme = crate::theme_tokens_for(mode);
         let mut stops = FocusStops::default();
         let nav_scroll = (!compact)
             .then(|| ScrollRegion::use_state("desktop.settings.navigation.state", window, app));
-        stops.set_scroll(nav_scroll.clone());
-        let nav = navigation(
+        let nav = self.navigation(
             page,
             &selection,
-            is_cloud,
-            (palette, mode),
-            t,
+            account_card,
+            (width * 0.25).min(242.0),
             nav_scroll.as_ref(),
             &mut stops,
             window,
@@ -173,6 +185,7 @@ impl RenderOnce for SettingsModal {
                         );
                     } else if !template_picker::close_if_open(&key_tpl_menu, app)
                         && !language::close_if_open(&key_lang_menu, app)
+                        && !workspace_profile::close_avatar_picker(&avatar_picker, window, app)
                     {
                         let _ = esc_shell.update(app, |view, cx| view.dismiss_modal(window, cx));
                     }
@@ -244,7 +257,7 @@ impl RenderOnce for SettingsModal {
                         })
                         .child(
                             svg()
-                                .data(CLOSE_ICON_SVG)
+                                .data(ui_tokens::icons::CLOSE.svg.as_bytes())
                                 .size(px(20.0))
                                 .text_color(palette.text_primary),
                         ),
@@ -297,7 +310,6 @@ fn syncs_active_workspace(_shell: &DesktopShellView) -> bool {
 }
 
 pub(crate) struct WorkspaceSummary {
-    pub(crate) name: String,
     pub(crate) sync: &'static str,
     /// The storage row of the web `Storage` page: what holds the workspace, and what that means.
     pub(crate) storage: (String, &'static str),
@@ -350,7 +362,6 @@ impl WorkspaceSummary {
             ),
         };
         Self {
-            name: name.to_owned(),
             sync,
             storage: (storage, detail),
         }
@@ -467,6 +478,104 @@ mod tests {
     }
 
     #[test]
+    fn account_card_keeps_restoration_hidden_and_opens_the_right_surface() {
+        use affine_client::{AccountAccess, remote::AccountProfile};
+        use affine_store::{AccountScope, CanonicalOrigin};
+
+        let app = Session::new(1280, 800, ThemeMode::Light);
+        let account = Page::Account.id();
+        app.shell(|shell, _, cx| {
+            shell.cloud.busy = true;
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.shell(|_, window, _| assert!(!window.frame_snapshot().elements.contains_key(account)));
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://example.com").unwrap(),
+            user_id: "lin".to_owned(),
+        };
+        app.shell(|shell, _, cx| {
+            shell.cloud.busy = false;
+            shell.cloud.active_scope = Some(scope.clone());
+            shell
+                .cloud
+                .access
+                .insert(scope.clone(), AccountAccess::Active);
+            shell
+                .cloud
+                .accounts
+                .entry(scope.clone())
+                .or_default()
+                .profile = Some(AccountProfile {
+                id: "lin".to_owned(),
+                email: Some("lin@example.com".to_owned()),
+                name: Some("Lin".to_owned()),
+                avatar_url: None,
+            });
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.shell(|_, window, _| {
+            let card = &window.frame_snapshot().elements[account];
+            assert_eq!(card.text.as_deref(), Some("Lin\nlin@example.com"));
+        });
+        app.click(account);
+        app.shell(|shell, window, _| {
+            assert!(shell.cloud.dialog.is_none());
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key(&Page::Account.title_id())
+            );
+        });
+
+        app.shell(|shell, window, cx| {
+            shell.cloud.active_scope = None;
+            window.focus(&shell.focus_handle, cx);
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.shell(|shell, window, cx| shell.open_settings(window, cx));
+        app.window.request_frame();
+        assert!(app.press_key("tab"));
+        assert!(app.press_key("enter"));
+        app.shell(|shell, window, _| {
+            assert!(matches!(
+                shell.cloud.dialog,
+                Some(crate::cloud::CloudDialog::SignIn { .. })
+            ));
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key(&Page::Account.title_id())
+            );
+        });
+    }
+
+    #[test]
+    fn workspace_navigation_uses_the_official_icons() {
+        use ui_tokens::icons;
+        for (page, icon) in [
+            (Page::Appearance, &icons::APPEARANCE),
+            (Page::Editor, &icons::PEN),
+            (Page::Shortcuts, &icons::KEYBOARD),
+            (Page::About, &icons::INFORMATION),
+            (Page::Preference, &icons::SETTINGS),
+            (Page::Properties, &icons::PROPERTY),
+            (Page::Members, &icons::COLLABORATION),
+            (Page::Storage, &icons::SAVE),
+        ] {
+            assert_eq!(
+                (page.icon().name, page.icon().svg),
+                (icon.name, icon.svg),
+                "{page:?}"
+            );
+        }
+    }
+
+    #[test]
     fn settings_layout_navigation_theme_and_dismissal() {
         let evidence = std::env::var_os("AFFINE_SETTINGS_EVIDENCE").map(std::path::PathBuf::from);
         if let Some(dir) = &evidence {
@@ -489,7 +598,7 @@ mod tests {
                 if width >= 720 {
                     assert_eq!(
                         app.bounds("desktop.settings.navigation").size.width,
-                        px(SIDEBAR_WIDTH)
+                        px((panel_width * 0.25).min(242.0))
                     );
                 }
                 for page in Page::ALL {
@@ -822,7 +931,7 @@ mod tests {
 
     #[test]
     fn settings_alignment_pages_and_appearance_controls() {
-        assert_eq!(Page::ALL.len(), 8);
+        assert_eq!(Page::ALL.len(), 7);
         assert!(
             Page::ALL
                 .iter()
@@ -831,12 +940,7 @@ mod tests {
         );
         assert_eq!(
             Page::GENERAL,
-            [
-                Page::Account,
-                Page::Appearance,
-                Page::Editor,
-                Page::Shortcuts
-            ]
+            [Page::Appearance, Page::Editor, Page::Shortcuts]
         );
 
         let app = Session::new(1440, 900, ThemeMode::Light);
@@ -880,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn about_shows_only_the_app_and_editor_versions() {
+    fn about_shows_the_app_and_editor_versions() {
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
             let app = Session::new(1280, 800, theme);
             app.click(Page::About.id());
@@ -1111,20 +1215,15 @@ mod tests {
 
             app.click(Page::Storage.id());
             app.click("desktop.settings.storage.export");
-            let exported_path = app.shell(|_, window, _| {
-                let status_text =
-                    window.frame_snapshot().elements["desktop.settings.storage.export_status"]
-                        .text
-                        .as_deref()
-                        .unwrap_or("");
-                assert!(status_text.contains(".affine"));
-                let start = status_text.find("Exported ").expect("prefix") + "Exported ".len();
-                let end = status_text.rfind(" (").expect("size suffix");
-                std::path::PathBuf::from(&status_text[start..end])
+            app.shell(|_, window, _| {
+                assert!(
+                    !window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key("desktop.settings.storage.export_status"),
+                    "a canceled save dialog must not report a successful export"
+                );
             });
-            let meta = std::fs::metadata(&exported_path).expect("exported .affine file on disk");
-            assert!(meta.len() > 0);
-            let _ = std::fs::remove_file(&exported_path);
 
             app.click(Page::Appearance.id());
             app.click("desktop.settings.appearance.language");
@@ -1273,6 +1372,24 @@ mod tests {
                     .contains_key("desktop.settings.storage.export"),
                 "web chrome must hide Full Backup export button"
             );
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.storage.enable_cloud")
+            );
+            for id in [
+                "desktop.settings.storage.description",
+                "desktop.settings.storage.panel",
+            ] {
+                assert!(
+                    !window.frame_snapshot().elements[id]
+                        .text
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains("export a local backup")
+                );
+            }
         });
     }
 

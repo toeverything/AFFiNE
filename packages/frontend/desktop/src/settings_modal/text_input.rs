@@ -77,7 +77,7 @@ impl SettingsTextInput {
             self.source = text.to_owned();
         } else if !self.focus.is_focused(window) && self.source != text {
             self.source = text.to_owned();
-            self.buffer = Utf16ImeBuffer::new(self.source.clone(), false);
+            self.reset_buffer();
         }
     }
 
@@ -88,8 +88,18 @@ impl SettingsTextInput {
 
     pub(super) fn set_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         self.source = text.to_owned();
-        self.buffer = Utf16ImeBuffer::new(self.source.clone(), false);
+        self.reset_buffer();
         self.notify_changed(window, cx);
+    }
+
+    pub(super) fn limit_utf16(&mut self, limit: usize) {
+        self.buffer.max_utf16_len = Some(limit);
+    }
+
+    fn reset_buffer(&mut self) {
+        let limit = self.buffer.max_utf16_len;
+        self.buffer = Utf16ImeBuffer::new(self.source.clone(), false);
+        self.buffer.max_utf16_len = limit;
     }
 
     pub(super) fn text(&self) -> &str {
@@ -142,7 +152,7 @@ impl SettingsTextInput {
                     window.prevent_default();
                     cx.stop_propagation();
                 } else if self.buffer.text() != self.source {
-                    self.buffer = Utf16ImeBuffer::new(self.source.clone(), false);
+                    self.reset_buffer();
                     self.emit_change(window, cx);
                     self.notify_changed(window, cx);
                     window.prevent_default();

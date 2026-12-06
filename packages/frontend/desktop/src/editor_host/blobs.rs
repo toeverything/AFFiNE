@@ -53,6 +53,18 @@ impl DesktopEditorHost {
             .unwrap_or_default()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn workspace_blob_stats(&self, workspace_id: &str) -> (usize, usize) {
+        self.workspace_blobs
+            .get(workspace_id)
+            .map_or((0, 0), |blobs| {
+                (
+                    blobs.entries.len(),
+                    blobs.entries.values().map(|(_, bytes)| bytes.len()).sum(),
+                )
+            })
+    }
+
     pub(crate) fn clear_workspace_blobs(&mut self, workspace_id: &str) {
         self.workspace_blobs.remove(workspace_id);
     }

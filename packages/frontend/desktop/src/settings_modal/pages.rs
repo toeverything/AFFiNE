@@ -33,8 +33,7 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub(super) const ALL: [Self; 8] = [
-        Self::Account,
+    pub(super) const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Editor,
         Self::Shortcuts,
@@ -43,8 +42,7 @@ impl Page {
         Self::Storage,
         Self::About,
     ];
-    pub(super) const ALL_CLOUD: [Self; 9] = [
-        Self::Account,
+    pub(super) const ALL_CLOUD: [Self; 8] = [
         Self::Appearance,
         Self::Editor,
         Self::Shortcuts,
@@ -54,12 +52,7 @@ impl Page {
         Self::Storage,
         Self::About,
     ];
-    pub(super) const GENERAL: [Self; 4] = [
-        Self::Account,
-        Self::Appearance,
-        Self::Editor,
-        Self::Shortcuts,
-    ];
+    pub(super) const GENERAL: [Self; 3] = [Self::Appearance, Self::Editor, Self::Shortcuts];
     pub(super) const WORKSPACE: [Self; 3] = [Self::Preference, Self::Properties, Self::Storage];
     pub(super) const WORKSPACE_CLOUD: [Self; 4] = [
         Self::Preference,
@@ -107,14 +100,14 @@ impl Page {
 
     pub(super) fn icon(self) -> &'static icons::IconDef {
         match self {
-            Self::Account => &icons::INFORMATION,
-            Self::Appearance => &icons::BRUSH,
+            Self::Account => &icons::LOGO_1,
+            Self::Appearance => &icons::APPEARANCE,
             Self::Editor => &icons::PEN,
             Self::Shortcuts => &icons::KEYBOARD,
-            Self::Preference => &icons::PAGE,
-            Self::Properties => &icons::TAG,
-            Self::Members => &icons::GROUPING,
-            Self::Storage => &icons::ATTACHMENT,
+            Self::Preference => &icons::SETTINGS,
+            Self::Properties => &icons::PROPERTY,
+            Self::Members => &icons::COLLABORATION,
+            Self::Storage => &icons::SAVE,
             Self::About => &icons::INFORMATION,
         }
     }
@@ -264,30 +257,14 @@ impl SettingsModal {
             ),
             Page::Storage => (
                 t.storage_title,
-                t.storage_desc,
+                self.storage_description(t, app),
                 self.workspace_storage_sections(stacked, stops, window, app),
             ),
-            Page::About => {
-                let rows = [("app", "AFFiNE"), ("editor", t.editor_version)];
-                let versions =
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(25.0))
-                        .children(rows.into_iter().map(|(id, name)| {
-                            setting_row(name, APP_VERSION, palette)
-                                .snapshot(
-                                    ui::snap_id!("desktop.settings.about.version.{id}"),
-                                    Some(MODAL_ID),
-                                )
-                                .snapshot_text(ui::snap_id!("{name}\n{APP_VERSION}"))
-                        }));
-                (
-                    t.about_title,
-                    t.about_desc,
-                    vec![section(Some(t.version_section), [versions], palette)],
-                )
-            }
+            Page::About => (
+                t.about_title,
+                t.about_desc,
+                self.about_sections(t, stops, window, app),
+            ),
         };
         let mut content = div().w_full();
         content.style().max_size.width = Some(px(560.0).into());
@@ -298,12 +275,11 @@ impl SettingsModal {
             .line_height(px(24.0))
             .font_weight(FontWeight::SEMIBOLD)
             .child(title);
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(title)
-            .child(description_text(description, palette));
+        let header = div().flex().flex_col().gap(px(4.0)).child(title).child(
+            description_text(description, palette)
+                .snapshot(ui::snap_id!("{}.description", page.id()), Some(MODAL_ID))
+                .snapshot_text(description),
+        );
         content
             .text_size(px(14.0))
             .line_height(px(22.0))
@@ -312,6 +288,16 @@ impl SettingsModal {
             .gap(px(24.0))
             .child(header)
             .children(sections)
+    }
+
+    fn storage_description(&self, t: &SettingsStrings, app: &App) -> &'static str {
+        #[cfg(not(target_arch = "wasm32"))]
+        if super::storage_page::can_export_backup(self.shell.read(app)) {
+            return t.storage_desc;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (t.storage_desc, app);
+        "View storage for the current workspace."
     }
 
     fn appearance(
@@ -396,8 +382,6 @@ impl SettingsModal {
 
 /// The web `0.27.5` build that this shell matches. The web app reports its package version as
 /// both the app version and the editor version.
-const APP_VERSION: &str = "0.27.5";
-
 /// A web `SettingRow` without a control: a 14px semibold name over a 12px secondary description.
 pub(super) fn setting_row(
     name: impl Into<SharedString>,

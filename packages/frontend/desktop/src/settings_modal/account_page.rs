@@ -2,8 +2,8 @@
 
 use affine_client::auth::AccountAccess;
 use ui::{
-    App, Div, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, px,
 };
 
 use super::{
@@ -172,5 +172,189 @@ impl SettingsModal {
             );
         }
         vec![card]
+    }
+}
+
+pub(super) enum AccountCard {
+    Pending,
+    SignIn(Option<affine_store::AccountScope>),
+    Profile {
+        name: String,
+        email: String,
+        avatar_url: Option<String>,
+    },
+    Locked,
+}
+
+impl AccountCard {
+    pub(super) fn of(shell: &crate::DesktopShellView) -> Self {
+        let cloud = &shell.cloud;
+        let active = cloud.active_scope.as_ref();
+        match active.map(|scope| cloud.access(scope)) {
+            Some(AccountAccess::Active) => match active
+                .and_then(|scope| cloud.accounts.get(scope))
+                .and_then(|account| account.profile.as_ref())
+            {
+                Some(profile) => {
+                    let email = profile.email.clone().unwrap_or_else(|| profile.id.clone());
+                    let name = profile.name.clone().unwrap_or_else(|| email.clone());
+                    Self::Profile {
+                        name,
+                        email,
+                        avatar_url: profile.avatar_url.clone(),
+                    }
+                }
+                None => Self::Pending,
+            },
+            Some(AccountAccess::VaultLocked) => Self::Locked,
+            _ if cloud.busy => Self::Pending,
+            Some(AccountAccess::ReauthRequired) => Self::SignIn(active.cloned()),
+            _ => Self::SignIn(None),
+        }
+    }
+
+    pub(super) fn opens_account(&self) -> bool {
+        matches!(self, Self::Profile { .. } | Self::Locked)
+    }
+
+    pub(super) fn render(
+        self,
+        modal: &SettingsModal,
+        page: super::Page,
+        selection: &ui::Entity<super::Page>,
+        stops: &mut FocusStops,
+        window: &mut Window,
+        app: &mut App,
+    ) -> Option<ui::Stateful<Div>> {
+        use super::{
+            Page,
+            navigation::{action, select},
+            workspace_profile::initial,
+        };
+
+        let palette = modal.palette;
+        let is_profile = self.opens_account();
+        let (name, subtitle, avatar, scope) = match self {
+            Self::Pending => return None,
+            Self::SignIn(scope) => (
+                "Sign in / Sign up".to_owned(),
+                "Sync with AFFiNE Cloud".to_owned(),
+                div()
+                    .bg(ui::white())
+                    .border_1()
+                    .border_color(palette.border)
+                    .child(
+                        ui::svg()
+                            .data(ui_tokens::icons::LOGO_1.svg.as_bytes())
+                            .size(px(20.0))
+                            .text_color(ui::black()),
+                    ),
+                scope,
+            ),
+            Self::Profile {
+                name,
+                email,
+                avatar_url,
+            } => {
+                let letter = initial(&name);
+                let fallback = move || {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(letter.clone())
+                        .into_any_element()
+                };
+                let content = match avatar_url
+                    .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                {
+                    Some(url) => ui::img(url)
+                        .size_full()
+                        .object_fit(ui::ObjectFit::Cover)
+                        .with_fallback(fallback.clone())
+                        .with_loading(fallback)
+                        .into_any_element(),
+                    None => fallback(),
+                };
+                (
+                    name,
+                    email,
+                    div()
+                        .bg(palette.accent_soft)
+                        .overflow_hidden()
+                        .child(content),
+                    None,
+                )
+            }
+            Self::Locked => (
+                "Account".to_owned(),
+                "Credential store locked".to_owned(),
+                div().bg(palette.accent_soft).child("?"),
+                None,
+            ),
+        };
+        let shell = modal.shell.downgrade();
+        let selection = selection.clone();
+        Some(
+            action(
+                Page::Account.id(),
+                palette,
+                stops,
+                window,
+                app,
+                move |_, app| {
+                    if is_profile {
+                        select(&selection, Page::Account, app);
+                    } else {
+                        let _ = shell.update(app, |shell, cx| {
+                            shell.open_cloud_sign_in(None, scope.clone(), String::new(), cx);
+                        });
+                    }
+                },
+            )
+            .snapshot_text(format!("{name}\n{subtitle}"))
+            .bg(if page == Page::Account {
+                palette.hover_color
+            } else {
+                ui::transparent_black()
+            })
+            .gap(px(10.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .child(
+                avatar
+                    .size(px(28.0))
+                    .flex_shrink(0.0)
+                    .rounded(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .line_height(px(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .line_height(px(20.0))
+                            .text_color(palette.text_secondary)
+                            .truncate()
+                            .child(subtitle),
+                    ),
+            ),
+        )
     }
 }

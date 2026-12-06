@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
@@ -13,7 +13,6 @@ use super::{
     controls::{FocusStops, control_row, description_text, focus_stop, section, value_row},
     i18n::strings_for,
     template_picker::{TemplateTarget, menu_state, template_selector, toggle_switch},
-    text_input::keyed_input,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette,
@@ -24,8 +23,6 @@ use crate::{
     workbench::DesktopShellView,
 };
 
-const WORKSPACE_NAME_INPUT_ID: &str = "desktop.settings.preference.workspace_name";
-const SAVE_NAME_ID: &str = "desktop.settings.preference.save_name";
 const JOURNAL_TEMPLATE_ID: &str = "desktop.settings.preference.journal_template";
 const PAGE_TEMPLATE_TOGGLE_ID: &str = "desktop.settings.preference.page_template_toggle";
 const PAGE_TEMPLATE_ID: &str = "desktop.settings.preference.page_template";
@@ -118,159 +115,10 @@ impl SettingsModal {
                 )
             });
 
-        let name_shell_submit = self.shell.downgrade();
-        let name_shell_change = self.shell.downgrade();
-        let name_input = keyed_input(
-            SharedString::new_static(WORKSPACE_NAME_INPUT_ID),
-            ui::snap_id!("{WORKSPACE_NAME_INPUT_ID}"),
-            &workspace.name,
-            t.workspace_name_placeholder,
-            readonly,
-            palette,
-            Some(Rc::new(move |_, _, app| {
-                let _ = name_shell_change.update(app, |_, cx| cx.notify());
-            })),
-            Some(Rc::new(move |value, _, app| {
-                let _ = name_shell_submit.update(app, |view, cx| {
-                    view.rename_active_workspace(&value, cx);
-                });
-            })),
-            None,
-            stops,
-            window,
-            app,
-        );
-        let input_text = name_input.read(app).text().to_owned();
-        let trimmed = input_text.trim().to_owned();
-        let dirty = !readonly && !trimmed.is_empty() && trimmed != workspace.name;
-        let initial: String = workspace
-            .name
-            .trim()
-            .chars()
-            .next()
-            .map_or_else(|| "?".into(), |ch| ch.to_uppercase().collect());
-
-        let mut profile_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(16.0))
-            .child(
-                div()
-                    .size(px(56.0))
-                    .flex_shrink(0.0)
-                    .rounded(px(8.0))
-                    .bg(palette.accent)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ui::white())
-                    .child(initial),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(palette.text_secondary)
-                            .child(t.workspace_name),
-                    )
-                    .child({
-                        let mut input_line = div().flex().items_center().gap(px(10.0)).flex_wrap();
-                        let mut input_wrap = div().w(px(240.0)).min_w_0();
-                        input_wrap.style().max_size.width = Some(ui::relative(1.0).into());
-                        input_line = input_line.child(input_wrap.child(name_input.clone()));
-                        if dirty {
-                            let stop = focus_stop(SAVE_NAME_ID, stops, window, app);
-                            let focused = stop.handle.is_focused(window);
-                            let keyboard = window.last_input_was_keyboard();
-                            let click_focus = stop.handle.clone();
-                            let save_shell = self.shell.downgrade();
-                            let save_input = name_input.clone();
-                            let key_shell = self.shell.downgrade();
-                            let key_input = name_input.clone();
-                            let key_stop = stop.clone();
-                            input_line = input_line.child(
-                                div()
-                                    .id(SAVE_NAME_ID)
-                                    .snapshot(SAVE_NAME_ID, Some(MODAL_ID))
-                                    .snapshot_focused(focused)
-                                    .track_focus(&stop.handle)
-                                    .relative()
-                                    .h(px(32.0))
-                                    .px(px(12.0))
-                                    .rounded(px(8.0))
-                                    .bg(palette.accent)
-                                    .hover(move |s| s.bg(palette.accent.opacity(0.88)))
-                                    .border_1()
-                                    .border_color(if focused && keyboard {
-                                        palette.text_primary
-                                    } else {
-                                        ui::transparent_black()
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ui::white())
-                                    .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                                        window.focus(&click_focus, app);
-                                    })
-                                    .on_click(move |_, _, app| {
-                                        let value = save_input.read(app).text().to_owned();
-                                        let renamed = save_shell
-                                            .update(app, |view, cx| {
-                                                view.rename_active_workspace(&value, cx)
-                                            })
-                                            .unwrap_or(false);
-                                        if renamed {
-                                            save_input.update(app, |field, cx| {
-                                                field.commit_source(value.trim(), cx);
-                                            });
-                                        }
-                                    })
-                                    .on_key_down(move |event, window, app| {
-                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                            && !event.keystroke.modifiers.modified()
-                                        {
-                                            key_stop.reveal(window);
-                                            let value = key_input.read(app).text().to_owned();
-                                            let renamed = key_shell
-                                                .update(app, |view, cx| {
-                                                    view.rename_active_workspace(&value, cx)
-                                                })
-                                                .unwrap_or(false);
-                                            if renamed {
-                                                key_input.update(app, |field, cx| {
-                                                    field.commit_source(value.trim(), cx);
-                                                });
-                                            }
-                                            window.prevent_default();
-                                            app.stop_propagation();
-                                        }
-                                    })
-                                    .child(stop.probe())
-                                    .child(t.save),
-                            );
-                        }
-                        input_line
-                    }),
-            );
-        profile_row.style().max_size.width = Some(ui::relative(1.0).into());
-
         let info_section = section(
             Some(t.info_section),
             [
-                profile_row,
+                self.workspace_profile(t, stops, window, app),
                 value_row(t.sync_status, workspace.sync, palette),
             ],
             palette,

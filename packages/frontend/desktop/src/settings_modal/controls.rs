@@ -6,10 +6,10 @@ use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     App, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, div, px, svg,
+    Styled, WeakEntity, Window, div, px,
 };
 
-use super::{MODAL_ID, Page, SIDEBAR_WIDTH};
+use super::MODAL_ID;
 use crate::{
     DesktopAppState, DesktopFlexExt, DesktopPalette, doc_store::PageWidth,
     workbench::DesktopShellView,
@@ -64,16 +64,12 @@ impl ScrollRegion {
     }
 }
 
-pub(super) fn scroll_area(id: &'static str, region: &ScrollRegion, body: Div) -> Stateful<Div> {
-    let axis = region.axis.clone();
-    div()
-        .id(id)
-        .snapshot(id, Some(MODAL_ID))
-        .flex()
-        .flex_col()
-        .min_h_0()
-        .overflow_hidden()
-        .on_scroll(move |event, window, app| {
+impl ScrollRegion {
+    pub(super) fn scroll_handler(
+        &self,
+    ) -> impl Fn(&ui::ScrollEvent, &mut Window, &mut App) + use<> {
+        let axis = self.axis.clone();
+        move |event, window, app| {
             let mut scroll = axis.get();
             let (_, dy) = wheel_delta(event, 0.0);
             if scroll.apply(dy) {
@@ -81,7 +77,19 @@ pub(super) fn scroll_area(id: &'static str, region: &ScrollRegion, body: Div) ->
                 window.refresh();
             }
             app.stop_propagation();
-        })
+        }
+    }
+}
+
+pub(super) fn scroll_area(id: &'static str, region: &ScrollRegion, body: Div) -> Stateful<Div> {
+    div()
+        .id(id)
+        .snapshot(id, Some(MODAL_ID))
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_hidden()
+        .on_scroll(region.scroll_handler())
         .child(ScrollBody {
             body: body.into_any_element(),
             region: region.clone(),
@@ -286,156 +294,6 @@ pub(super) fn push_focus_stop(
     };
     stops.stops.push(stop.clone());
     stop
-}
-
-pub(super) fn navigation(
-    page: Page,
-    selection: &Entity<Page>,
-    is_cloud: bool,
-    (palette, mode): (DesktopPalette, ui_tokens::ThemeMode),
-    t: &super::i18n::SettingsStrings,
-    nav_scroll: Option<&ScrollRegion>,
-    stops: &mut FocusStops,
-    window: &mut Window,
-    app: &mut App,
-) -> impl IntoElement + use<> {
-    let compact = nav_scroll.is_none();
-    let tokens = crate::theme_tokens_for(mode);
-    let icon_color = crate::theme_color(tokens, "--affine-v2-icon-primary", tokens.text_primary);
-    let mut item = |tab: Page| {
-        let stop = focus_stop(tab.id(), stops, window, app);
-        let click_focus = stop.handle.clone();
-        let key_stop = stop.clone();
-        let selection_click = selection.clone();
-        let selection_key = selection.clone();
-        let accent = palette.accent;
-        let button = button(tab.id())
-            .snapshot_text(tab.nav_label(t))
-            .relative()
-            .track_focus(&stop.handle)
-            .snapshot_focused(stop.handle.is_focused(window))
-            .border_1()
-            .border_color(ui::transparent_black())
-            .focus_visible(move |style| style.border_color(accent))
-            .bg(if page == tab {
-                palette.hover_color
-            } else {
-                ui::transparent_black()
-            })
-            .hover(move |style| style.bg(palette.hover_color))
-            .px(px(if compact { 5.0 } else { 7.0 }))
-            .h(px(30.0))
-            .flex_shrink(0.0)
-            .text_size(px(if compact { 13.0 } else { 14.0 }))
-            .gap(px(10.0))
-            .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                window.focus(&click_focus, app);
-            })
-            .on_click(move |_, _, app| {
-                selection_click.update(app, |selection, cx| {
-                    if *selection != tab {
-                        *selection = tab;
-                        cx.notify();
-                    }
-                });
-            })
-            .on_key_down(move |event, window, app| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                {
-                    key_stop.reveal(window);
-                    selection_key.update(app, |selection, cx| {
-                        if *selection != tab {
-                            *selection = tab;
-                            cx.notify();
-                        }
-                    });
-                    window.prevent_default();
-                    app.stop_propagation();
-                }
-            })
-            .child(stop.probe());
-        (if compact {
-            button
-        } else {
-            let icon = tab.icon();
-            button.child(
-                svg()
-                    .data(icon.svg.as_bytes())
-                    .size(px(16.0))
-                    .text_color(icon_color),
-            )
-        })
-        .child(tab.nav_label(t))
-    };
-    let title = div()
-        .px(px(8.0))
-        .text_size(px(18.0))
-        .line_height(px(26.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(t.settings);
-    let nav = div()
-        .flex()
-        .flex_col()
-        .flex_shrink(0.0)
-        .bg(palette.bg_surface)
-        .p(px(12.0));
-    if let Some(nav_scroll) = nav_scroll {
-        let mut group = |label, tabs: &[Page]| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_shrink(0.0)
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .px(px(8.0))
-                        .text_size(px(14.0))
-                        .line_height(px(22.0))
-                        .text_color(palette.text_secondary)
-                        .child(label),
-                )
-                .children(tabs.iter().copied().map(&mut item))
-        };
-        let general = group(t.general_group, &Page::GENERAL);
-        let workspace_tabs: &[Page] = if is_cloud {
-            &Page::WORKSPACE_CLOUD
-        } else {
-            &Page::WORKSPACE
-        };
-        let workspace = group(t.workspace_group, workspace_tabs);
-        let about = item(Page::About);
-        let body = nav
-            .min_h(ui::relative(1.0))
-            .pt(px(18.0))
-            .gap(px(16.0))
-            .child(title)
-            .child(general)
-            .child(workspace)
-            .child(div().flex_1())
-            .child(about);
-        scroll_area("desktop.settings.navigation", nav_scroll, body)
-            .w(px(SIDEBAR_WIDTH))
-            .flex_shrink(0.0)
-            .into_any_element()
-    } else {
-        let all_tabs: &[Page] = if is_cloud {
-            &Page::ALL_CLOUD
-        } else {
-            &Page::ALL
-        };
-        nav.gap(px(6.0))
-            .child(title)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(4.0))
-                    .children(all_tabs.iter().copied().map(&mut item)),
-            )
-            .into_any_element()
-    }
 }
 
 pub(super) fn button(id: &'static str) -> Stateful<Div> {
