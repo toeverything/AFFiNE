@@ -172,18 +172,25 @@ export const createTableProps = (deltasLists: RichTextType[][]) => {
   };
 };
 
+const getTableCells = (row: Element): Element[] =>
+  row.children.filter(
+    (child): child is Element =>
+      HastUtils.isElement(child) &&
+      (child.tagName === 'th' || child.tagName === 'td')
+  );
+
 export const parseTableFromHtml = (
   element: Element,
   astToDelta: (ast: HtmlAST) => RichTextType
 ): TableBlockPropsSerialized => {
   const headerRows = getAllTag(element, 'thead').flatMap(node =>
-    getAllTag(node, 'tr').map(tr => getAllTag(tr, 'th'))
+    getAllTag(node, 'tr').map(getTableCells)
   );
   const bodyRows = getAllTag(element, 'tbody').flatMap(node =>
-    getAllTag(node, 'tr').map(tr => getAllTag(tr, 'td'))
+    getAllTag(node, 'tr').map(getTableCells)
   );
   const footerRows = getAllTag(element, 'tfoot').flatMap(node =>
-    getAllTag(node, 'tr').map(tr => getAllTag(tr, 'td'))
+    getAllTag(node, 'tr').map(getTableCells)
   );
   const allRows = [...headerRows, ...bodyRows, ...footerRows];
   const rowTextLists: RichTextType[][] = [];
