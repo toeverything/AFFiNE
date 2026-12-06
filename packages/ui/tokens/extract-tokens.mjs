@@ -145,6 +145,19 @@ const CORE_ICONS = [
   ['EXPORT_TO_PNG', 'ExportToPngIcon'],
   ['IMPORT', 'ImportIcon'],
   ['PRINTER', 'PrinterIcon'],
+  // Sign-in and sharing
+  ['LOGO_1', 'Logo1Icon'],
+  ['GOOGLE', 'GoogleIcon'],
+  ['GITHUB', 'GithubIcon'],
+  ['APPLE', 'AppleIcon'],
+  ['PUBLISH', 'PublishIcon'],
+  ['LOCAL_WORKSPACE', 'LocalWorkspaceIcon'],
+  ['ARROW_RIGHT_BIG', 'ArrowRightBigIcon'],
+  // Settings sidebar
+  ['APPEARANCE', 'AppearanceIcon'],
+  ['PROPERTY', 'PropertyIcon'],
+  ['SAVE', 'SaveIcon'],
+  ['COLLABORATION', 'CollaborationIcon'],
 ];
 
 /**
@@ -196,9 +209,7 @@ function findNodeModulesDir(explicitDir) {
   while (true) {
     const candidate = path.join(dir, 'node_modules');
     if (
-      fs.existsSync(
-        path.join(candidate, '@toeverything/theme/dist/style.css')
-      )
+      fs.existsSync(path.join(candidate, '@toeverything/theme/dist/style.css'))
     ) {
       return candidate;
     }
@@ -387,7 +398,9 @@ export function formatF32(n, context = 'value') {
     !Number.isFinite(n) ||
     !Number.isFinite(Math.fround(n))
   ) {
-    throw new Error(`Out-of-range or non-finite f32 value "${n}" in ${context}`);
+    throw new Error(
+      `Out-of-range or non-finite f32 value "${n}" in ${context}`
+    );
   }
   const normalized = Object.is(n, -0) ? 0 : n;
   const s = String(normalized);
@@ -526,11 +539,7 @@ export function parseShadowColor(raw, tokenName = 'shadow') {
         );
         alphaExpr = formatF32(pct / 100, tokenName);
       } else {
-        const alpha = clampRange(
-          parseStrictNumber(alphaPart, tokenName),
-          0,
-          1
-        );
+        const alpha = clampRange(parseStrictNumber(alphaPart, tokenName), 0, 1);
         alphaExpr = formatF32(alpha, tokenName);
       }
     }
@@ -543,9 +552,7 @@ export function parseShadowColor(raw, tokenName = 'shadow') {
 function parseShadowLengthPx(token, tokenName) {
   const m = token.trim().match(/^(.+?)(?:px)?$/i);
   if (!m) {
-    throw new Error(
-      `Unparseable shadow length "${token}" in ${tokenName}`
-    );
+    throw new Error(`Unparseable shadow length "${token}" in ${tokenName}`);
   }
   return parseStrictNumber(m[1], tokenName);
 }
@@ -690,7 +697,9 @@ function generateTokensRs(nodeModulesDir) {
   };
 
   const renderColorSlice = entries =>
-    entries.map(([k, c]) => `    (${rustStr(k)}, ${formatRgba(c)}),`).join('\n');
+    entries
+      .map(([k, c]) => `    (${rustStr(k)}, ${formatRgba(c)}),`)
+      .join('\n');
 
   const renderShadowSlice = entries =>
     entries
@@ -705,7 +714,11 @@ function generateTokensRs(nodeModulesDir) {
       })
       .join('\n');
 
-  const renderThemeConst = (constName, map, data) => `pub const ${constName}: ThemeTokens = ThemeTokens {
+  const renderThemeConst = (
+    constName,
+    map,
+    data
+  ) => `pub const ${constName}: ThemeTokens = ThemeTokens {
     brand: ${formatRgba(pickColor(map, '--affine-brand-color'))},
     primary: ${formatRgba(pickColor(map, '--affine-primary-color'))},
     secondary: ${formatRgba(pickColor(map, '--affine-secondary-color'))},
@@ -1034,9 +1047,7 @@ function generateIconsRs(nodeModulesDir) {
       const attrs = parseSvgAttributes(pm[1]);
       if (!attrs.d) continue;
       const strokeWidthNum =
-        attrs['stroke-width'] !== undefined
-          ? Number(attrs['stroke-width'])
-          : 0;
+        attrs['stroke-width'] !== undefined ? Number(attrs['stroke-width']) : 0;
       paths.push({
         d: attrs.d,
         fill_rule: attrs['fill-rule'] ?? 'nonzero',
