@@ -1,6 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import test from 'ava';
-import { Doc, encodeStateAsUpdate } from 'yjs';
+import { Doc, encodeStateAsUpdate, Map as YMap } from 'yjs';
 
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { createDocWithMarkdown } from '../../native';
@@ -103,3 +103,130 @@ test('journal search filters and orders active readable entries by calendar date
   t.deepEqual(await search(), [epsilon]);
   t.deepEqual(await search(1, beta.journalDate), []);
 });
+
+test('journal search merges legacy dates before filtering by date', async t => {
+  await using module = await createModule();
+  const db = module.get(PrismaClient);
+  const runtime = module.get(BackendRuntimeProvider);
+  const root = new Doc();
+  const pages = new YMap();
+  root.getMap('affine:workspace-properties').set('pageProperties', pages);
+  const entries = [
+    { id: 'alpha', legacy: '2026-01-01', current: null },
+    { id: 'beta', legacy: '2026-01-02', current: '2026-01-04' },
+    { id: 'gamma', legacy: '2026-01-03', current: '' },
+  ];
+  root.getMap('meta').set(
+    'pages',
+    entries.map(({ id }) => ({ id, title: id }))
+  );
+  const properties = new Doc();
+  for (const { id, legacy, current } of entries) {
+    const page = new YMap();
+    const system = new YMap();
+    const journal = new YMap();
+    journal.set('value', legacy);
+    system.set('journal', journal);
+    page.set('system', system);
+    pages.set(id, page);
+    properties.getMap(id).set('journal', current);
+  }
+  const { id: workspaceId } = await module.create(MockWorkspace, {
+    snapshot: encodeStateAsUpdate(root),
+  });
+  const { id: userId } = await module.create(MockUser);
+  await module.create(MockWorkspaceUser, { workspaceId, userId });
+  await db.snapshot.createMany({
+    data: entries.map(({ id }) => ({
+      workspaceId,
+      id,
+      blob: createDocWithMarkdown(id, 'A plain paragraph.', id),
+      updatedAt: new Date(),
+    })),
+  });
+  const search = (date?: string) =>
+    runtime.searchJournals(workspaceId, userId, 3, date);
+  t.deepEqual(await search('2026-01-03'), [
+    { docId: 'gamma', journalDate: '2026-01-03' },
+  ]);
+  await db.snapshot.create({
+    data: {
+      workspaceId,
+      id: `db$${workspaceId}$docProperties`,
+      blob: encodeStateAsUpdate(properties),
+      updatedAt: new Date(),
+    },
+  });
+  t.deepEqual(await search(), [
+    { docId: 'beta', journalDate: '2026-01-04' },
+    { docId: 'alpha', journalDate: '2026-01-01' },
+  ]);
+  t.deepEqual(await search('2026-01-02'), []);
+  t.deepEqual(await search('2026-01-03'), []);
+});
+
+test.serial(
+  'journal search honors AI exclusions by logical and storage ID',
+  async t => {
+    await using module = await createModule();
+    const db = module.get(PrismaClient);
+    const runtime = module.get(BackendRuntimeProvider);
+    const root = new Doc();
+    root.getMap('meta').set('pages', [{ id: 'alpha', title: 'alpha' }]);
+    root.getMap('spaces').set('alpha', new Doc({ guid: 'storage-alpha' }));
+    const properties = new Doc();
+    properties.getMap('alpha').set('journal', '2026-01-03');
+    const { id: workspaceId } = await module.create(MockWorkspace, {
+      snapshot: encodeStateAsUpdate(root),
+    });
+    const { id: userId } = await module.create(MockUser);
+    await module.create(MockWorkspaceUser, { workspaceId, userId });
+    await db.snapshot.createMany({
+      data: [
+        {
+          workspaceId,
+          id: 'storage-alpha',
+          blob: createDocWithMarkdown(
+            'storage-alpha',
+            'A plain paragraph.',
+            'alpha'
+          ),
+          updatedAt: new Date(),
+        },
+        {
+          workspaceId,
+          id: `db$${workspaceId}$docProperties`,
+          blob: encodeStateAsUpdate(properties),
+          updatedAt: new Date(),
+        },
+      ],
+    });
+    // Before lifecycle activation, spaces maps logical page IDs to storage GUIDs.
+    const changed = await db.$executeRaw`
+      UPDATE storage_reconciliation_checkpoints SET status = 'inactive'
+      WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global' AND status = 'active'
+    `;
+    try {
+      const search = () => runtime.searchJournals(workspaceId, userId, 1);
+      t.deepEqual(await search(), [
+        { docId: 'storage-alpha', journalDate: '2026-01-03' },
+      ]);
+      for (const docId of ['alpha', 'storage-alpha']) {
+        await db.aiWorkspaceIgnoredDocs.create({
+          data: { workspaceId, docId },
+        });
+        t.deepEqual(await search(), []);
+        await db.aiWorkspaceIgnoredDocs.deleteMany({
+          where: { workspaceId, docId },
+        });
+      }
+    } finally {
+      if (changed) {
+        await db.$executeRaw`
+          UPDATE storage_reconciliation_checkpoints SET status = 'active'
+          WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global'
+        `;
+      }
+    }
+  }
+);

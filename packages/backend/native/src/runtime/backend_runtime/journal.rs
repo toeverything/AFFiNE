@@ -3,11 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use affine_core::access_control::DocAction;
 use chrono::NaiveDate;
 use napi::Result;
-use y_octo::ReadDoc;
+use y_octo::{Any, Doc, ReadDoc, Value};
 
 use super::{
-  BackendRuntime, RuntimeError, is_ordinary_workspace_doc, load_current_doc_in, load_doc_states_in,
-  load_legacy_workspace_in, permission::PermissionAuthorizer, workspace_lifecycle_active_in,
+  BackendRuntime, RuntimeError, is_ordinary_workspace_doc,
+  legacy_workspace::{load_workspace_root_in, project_legacy_workspace},
+  load_current_doc_in, load_doc_states_in,
+  permission::PermissionAuthorizer,
+  workspace_lifecycle_active_in,
 };
 
 #[napi_derive::napi(object)]
@@ -18,6 +21,59 @@ pub struct JournalEntry {
 
 fn valid_date(date: &str) -> bool {
   date.len() == 10 && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|d| d.to_string() == date)
+}
+
+fn legacy_journal_date(page: Value) -> Option<String> {
+  let mut field = page;
+  for key in ["system", "journal", "value"] {
+    field = match field {
+      Value::Map(map) => map.get(key)?,
+      Value::Any(Any::Object(mut object)) => Value::Any(object.remove(key)?),
+      _ => return None,
+    };
+  }
+  match field {
+    Value::Any(Any::String(date)) => Some(date),
+    _ => None,
+  }
+}
+
+fn legacy_dates(root: &Doc) -> BTreeMap<String, String> {
+  let Some(Value::Map(pages)) = root
+    .get_map("affine:workspace-properties")
+    .ok()
+    .and_then(|map| map.get("pageProperties"))
+  else {
+    return BTreeMap::new();
+  };
+  pages
+    .iter()
+    .filter_map(|(id, page)| Some((id, legacy_journal_date(page)?)))
+    .collect()
+}
+
+fn merge_dates(dates: &mut BTreeMap<String, String>, properties: &ReadDoc) {
+  for id in properties.root_names() {
+    let Some(record) = properties.map(id) else { continue };
+    if record
+      .get("$$DELETED")
+      .and_then(|v| v.as_any())
+      .and_then(|v| v.as_bool())
+      == Some(true)
+    {
+      continue;
+    }
+    // Match DocPropertiesStore: null falls back, but an empty string clears the legacy date.
+    let Some(value) = record.get("journal") else { continue };
+    if value.as_any().is_some_and(|v| v.is_null() || v.is_undefined()) {
+      continue;
+    }
+    if let Some(date) = value.as_any().and_then(|v| v.as_str()) {
+      dates.insert(id.to_string(), date.to_string());
+    } else {
+      dates.remove(id);
+    }
+  }
 }
 
 #[napi_derive::napi]
@@ -43,41 +99,34 @@ impl BackendRuntime {
       .execute(&mut *tx)
       .await
       .map_err(|e| RuntimeError::database("configure journal lookup", e))?;
+    let lifecycle_active = workspace_lifecycle_active_in(&mut tx).await?;
+    let (legacy, mut dates) = {
+      let (root, revision) = load_workspace_root_in(&mut tx, &workspace_id).await?;
+      let legacy = if lifecycle_active {
+        None
+      } else {
+        Some(project_legacy_workspace(&root, &workspace_id, revision)?)
+      };
+      (legacy, legacy_dates(&root))
+    };
     let properties_id = format!("db${workspace_id}$docProperties");
-    let Some(properties) = load_current_doc_in(&mut tx, &workspace_id, &properties_id).await? else {
-      return Ok(Vec::new());
-    };
-    let properties = ReadDoc::from_update_v1(properties.blob)
-      .map_err(|e| RuntimeError::invalid_state(format!("workspace properties projection failed: {e}")))?;
-    let legacy = if workspace_lifecycle_active_in(&mut tx).await? {
-      None
-    } else {
-      Some(load_legacy_workspace_in(&mut tx, &workspace_id).await?)
-    };
+    if let Some(properties) = load_current_doc_in(&mut tx, &workspace_id, &properties_id).await? {
+      let properties = ReadDoc::from_update_v1(properties.blob)
+        .map_err(|e| RuntimeError::invalid_state(format!("workspace properties projection failed: {e}")))?;
+      merge_dates(&mut dates, &properties);
+    }
     let scope = doc_ids.map(BTreeSet::from_iter);
     let mut candidates = BTreeMap::new();
-    for id in properties.root_names() {
-      let Some(record) = properties.map(id) else { continue };
-      if record
-        .get("$$DELETED")
-        .and_then(|v| v.as_any())
-        .and_then(|v| v.as_bool())
-        == Some(true)
-      {
-        continue;
-      }
-      let Some(journal_date) = record.get("journal").and_then(|v| v.as_any()).and_then(|v| v.as_str()) else {
-        continue;
-      };
+    for (id, journal_date) in dates {
       let id = legacy
         .as_ref()
-        .and_then(|workspace| workspace.aliases.get(id))
-        .map_or(id, String::as_str);
+        .and_then(|workspace| workspace.aliases.get(&id))
+        .unwrap_or(&id);
       if !is_ordinary_workspace_doc(&workspace_id, id) || scope.as_ref().is_some_and(|ids| !ids.contains(id)) {
         continue;
       }
-      if valid_date(journal_date) && date.as_deref().is_none_or(|value| value == journal_date) {
-        candidates.insert(id.to_string(), journal_date.to_string());
+      if valid_date(&journal_date) && date.as_ref().is_none_or(|value| value == &journal_date) {
+        candidates.insert(id.clone(), journal_date);
       }
     }
     let ignored = sqlx::query_scalar::<_, String>("SELECT doc_id FROM ai_workspace_ignored_docs WHERE workspace_id=$1")
@@ -87,6 +136,9 @@ impl BackendRuntime {
       .map_err(|e| RuntimeError::database("load ignored journal documents", e))?;
     for id in ignored {
       candidates.remove(&id);
+      if let Some(storage_id) = legacy.as_ref().and_then(|workspace| workspace.aliases.get(&id)) {
+        candidates.remove(storage_id);
+      }
     }
     let ids = candidates.keys().cloned().collect::<Vec<_>>();
     let active = if let Some(legacy) = legacy {
