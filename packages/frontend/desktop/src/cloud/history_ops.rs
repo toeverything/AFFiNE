@@ -1,6 +1,9 @@
 //! Document history timeline, detached preview/diff, and forward-compensating restore.
 
+use std::sync::Arc;
+
 use affine_client::{
+    WorkspaceSession,
     history::{HistoryPreviewSession, HistoryRevertError, prepare_revert},
     remote::{DocHistoryEntry, DocHistoryPort},
 };
@@ -12,19 +15,35 @@ use crate::DesktopShellView;
 impl DesktopShellView {
     /// Clear the history recovery session whenever the account, workspace, or active doc changes.
     pub(crate) fn sync_history_recovery_context(&mut self) {
-        let key = (
-            self.cloud.active_scope.clone(),
-            self.state.store.active_workspace().id.clone(),
-            self.state
-                .split
-                .active()
-                .active_route()
-                .doc_id()
-                .map(ToOwned::to_owned),
+        let scope = self.cloud.active_scope.as_ref();
+        let workspace_id = self.state.store.active_workspace().id.as_str();
+        if self.collab.history.as_ref().is_some_and(|history| {
+            scope != Some(&history.scope)
+                || self
+                    .cloud
+                    .active_cloud_binding(workspace_id)
+                    .is_none_or(|binding| {
+                        binding.scope != history.scope || binding.remote_id != history.workspace_id
+                    })
+        }) {
+            self.collab.history = None;
+            self.collab.pending_history_list = false;
+        }
+        let doc_id = self.state.split.active().active_route().doc_id();
+        let unchanged = self.collab.history_recovery_key.as_ref().is_some_and(
+            |(cached_scope, cached_workspace, cached_doc)| {
+                cached_scope.as_ref() == scope
+                    && cached_workspace == workspace_id
+                    && cached_doc.as_deref() == doc_id
+            },
         );
-        if self.collab.history_recovery_key.as_ref() != Some(&key) {
+        if !unchanged {
             self.collab.history_recovery.clear();
-            self.collab.history_recovery_key = Some(key);
+            self.collab.history_recovery_key = Some((
+                scope.cloned(),
+                workspace_id.to_owned(),
+                doc_id.map(str::to_owned),
+            ));
         }
     }
 
@@ -374,8 +393,7 @@ impl DesktopShellView {
         // Guard 3 & Guard 1: verify active binding, space_id, permanent deletion, and pending push.
         let Some(binding) = self
             .cloud
-            .binding
-            .as_ref()
+            .active_cloud_binding(&self.state.store.active_workspace().id)
             .filter(|b| b.scope == scope && b.remote_id == workspace_id)
         else {
             if let Some(state) = self.collab.history.as_mut() {
@@ -481,6 +499,7 @@ impl DesktopShellView {
             }
         };
 
+        let original_session = Arc::clone(&binding.session);
         let Some(mut port) = self.collab_runtime.history.take() else {
             return false;
         };
@@ -496,13 +515,15 @@ impl DesktopShellView {
             let archived = archive_with_dyn_port(prepared, port.as_mut()).await;
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.history = Some(port);
-                let now_ms = this.cloud_now_ms().max(1);
+                this.sync_history_recovery_context();
                 let Some(state) = this.collab.history.as_mut() else {
                     cx.notify();
                     return;
                 };
-                if state.generation != generation {
-                    state.restoring = false;
+                if state.generation != generation
+                    || state.scope != scope
+                    || state.workspace_id != workspace_id
+                {
                     if this.collab.pending_history_list {
                         this.collab.pending_history_list = false;
                         state.loading_list = false;
@@ -512,6 +533,20 @@ impl DesktopShellView {
                     cx.notify();
                     return;
                 }
+                this.sync_editors(cx);
+                let now_ms = this.cloud_now_ms().max(1);
+                let Some(state) = this.collab.history.as_mut() else {
+                    cx.notify();
+                    return;
+                };
+                let Some(binding) = this
+                    .cloud
+                    .active_cloud_binding(&this.state.store.active_workspace().id)
+                    .filter(|b| Arc::ptr_eq(&b.session, &original_session))
+                else {
+                    this.close_doc_history(cx);
+                    return;
+                };
                 state.restoring = false;
 
                 let archived = match archived {
@@ -543,52 +578,54 @@ impl DesktopShellView {
                     cx.notify();
                     return;
                 };
-                let Some(binding) = this
-                    .cloud
-                    .binding
-                    .as_ref()
-                    .filter(|b| b.scope == scope && b.remote_id == workspace_id)
-                else {
-                    state.error = Some("The cloud workspace is no longer active.".to_owned());
-                    cx.notify();
-                    return;
-                };
-
-                let commit_result = {
+                let (applied, updated_bytes) = {
                     let Ok(mut session) = binding.session.lock() else {
                         state.error = Some("Could not lock workspace session.".to_owned());
                         cx.notify();
                         return;
                     };
+                    // The host can drain the editor queue only while it holds this session lock.
+                    if !binding
+                        .editor_updates
+                        .lock()
+                        .is_ok_and(|queue| queue.iter().all(|(id, _)| id != &doc_id))
+                        || session.has_pending_push(&doc_id)
+                    {
+                        state.error = Some(format_revert_error(
+                            &HistoryRevertError::ConcurrentModification,
+                        ));
+                        cx.notify();
+                        return;
+                    }
+                    let before_revision = session.doc_revision(&doc_id);
                     let applied = archived.apply_and_commit(
                         &mut session,
                         &active_scope,
                         active_auth_generation,
                         now_ms,
                     );
-                    let updated_bytes = if matches!(applied, Ok(true)) {
-                        session
-                            .open_document(&doc_id)
-                            .ok()
-                            .and_then(|live| live.encode_update_v1().ok())
-                    } else {
-                        None
-                    };
+                    let updated_bytes =
+                        restored_doc_update(&session, &doc_id, before_revision, &applied);
                     (applied, updated_bytes)
                 };
 
-                match commit_result {
-                    (Ok(changed), updated_bytes) => {
-                        if let Some(bytes) = updated_bytes {
-                            this.state.store.apply_restored_doc_state(&doc_id, &bytes);
-                        }
-                        if let Some(state) = this.collab.history.as_mut() {
-                            state.diff = this
-                                .state
-                                .store
-                                .get_doc(&doc_id)
-                                .and_then(|live| state.preview_session.diff(&live.session).ok())
-                                .flatten();
+                let projected = updated_bytes.is_some_and(|bytes| {
+                    let projected = this.state.store.apply_restored_doc_state(&doc_id, &bytes);
+                    this.sync_editors(cx);
+                    projected
+                });
+                if let Some(state) = this
+                    .collab
+                    .history
+                    .as_mut()
+                    .filter(|state| state.generation == generation)
+                {
+                    if projected && let Some(live) = this.state.store.get_doc(&doc_id) {
+                        state.doc_title.clone_from(&live.meta.title);
+                        state.diff = state.preview_session.diff(&live.session).ok().flatten();
+                    }
+                    match applied {
+                        Ok(changed) => {
                             state.notice = Some(if changed {
                                 "Version restored.".to_owned()
                             } else {
@@ -596,11 +633,7 @@ impl DesktopShellView {
                             });
                             state.error = None;
                         }
-                    }
-                    (Err(error), _) => {
-                        if let Some(state) = this.collab.history.as_mut() {
-                            state.error = Some(format_revert_error(&error));
-                        }
+                        Err(error) => state.error = Some(format_revert_error(&error)),
                     }
                 }
                 cx.notify();
@@ -609,6 +642,21 @@ impl DesktopShellView {
         .detach();
         true
     }
+}
+
+fn restored_doc_update(
+    session: &WorkspaceSession,
+    doc_id: &str,
+    before_revision: Option<u64>,
+    result: &Result<bool, HistoryRevertError>,
+) -> Option<Vec<u8>> {
+    // A queued update can reach persistence before the live document changes.
+    let live_changed = matches!(result, Ok(true))
+        || matches!(result, Err(HistoryRevertError::QueuedRecovery(_)))
+            && session.doc_revision(doc_id) != before_revision;
+    live_changed
+        .then(|| session.doc_update_v1(doc_id))
+        .flatten()
 }
 
 struct DynHistoryPort<'a>(&'a mut dyn DocHistoryPort);
@@ -670,5 +718,88 @@ fn format_revert_error(error: &HistoryRevertError) -> String {
             "Recovery update is queued. Reload the document to see the restored version.".to_owned()
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{ClientError, HostKind};
+    use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{DesktopAppState, editor_host::tests::open_test_shell};
+
+    #[test]
+    fn queued_recovery_projects_only_a_changed_live_revision() {
+        let mut session = WorkspaceSession::new(
+            "space",
+            "user",
+            1,
+            HostKind::Native,
+            "srv",
+            "https://example.com",
+            1,
+        )
+        .unwrap();
+        let mut page = PageDocSession::new("doc", 1).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Current".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        session.register_loaded_doc("doc", page);
+        let before = session.doc_revision("doc");
+        let queued = Err(HistoryRevertError::QueuedRecovery(ClientError::Store(
+            "test error".into(),
+        )));
+        assert!(restored_doc_update(&session, "doc", before, &queued).is_none());
+
+        session.open_document("doc").unwrap();
+        session
+            .active_doc_mut()
+            .unwrap()
+            .set_block_title_text("root", "Restored", 2)
+            .unwrap();
+        assert_eq!(
+            restored_doc_update(&session, "doc", before, &queued),
+            session.doc_update_v1("doc"),
+        );
+        assert!(restored_doc_update(&session, "doc", before, &Ok(false)).is_none());
+    }
+
+    #[test]
+    fn unchanged_history_context_keeps_its_owned_key() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-06");
+        let (_platform, app, window, _headless) = open_test_shell(state, 640, 480);
+        app.update(|cx| {
+            window
+                .update(cx, |view, _, _| {
+                    view.sync_history_recovery_context();
+                    let old_workspace = view
+                        .collab
+                        .history_recovery_key
+                        .as_ref()
+                        .unwrap()
+                        .1
+                        .as_ptr();
+                    view.sync_history_recovery_context();
+                    assert_eq!(
+                        view.collab
+                            .history_recovery_key
+                            .as_ref()
+                            .unwrap()
+                            .1
+                            .as_ptr(),
+                        old_workspace,
+                    );
+                })
+                .unwrap();
+        });
     }
 }

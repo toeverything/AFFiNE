@@ -157,7 +157,7 @@ fn created_at(store: &crate::doc_store::DesktopDocStore, id: &str) -> Option<i64
     normalize_timestamp(entry.create_date_ms)
 }
 
-fn normalize_timestamp(timestamp: i64) -> Option<i64> {
+pub(crate) fn normalize_timestamp(timestamp: i64) -> Option<i64> {
     match timestamp {
         // Early desktop workspaces stored ten-digit Unix timestamps in millisecond fields.
         1_000_000_000..=9_999_999_999 => Some(timestamp * 1_000),

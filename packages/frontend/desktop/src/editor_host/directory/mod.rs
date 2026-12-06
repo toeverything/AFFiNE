@@ -24,7 +24,10 @@ use crate::workbench::DesktopShellView;
 mod probes;
 use probes::Probes;
 
-use crate::doc_store::{DesktopDocMeta, DesktopDocStore};
+use crate::{
+    doc_store::{DesktopDocMeta, DesktopDocStore},
+    views_extra::normalize_timestamp,
+};
 
 struct CreateRequest {
     intent: String,
@@ -183,7 +186,7 @@ impl DesktopDirectory {
                     id: doc_id.clone(),
                     title: meta.title.clone(),
                     mode: display.mode,
-                    updated_at_ms: meta.updated_at_ms,
+                    updated_at_ms: normalize_timestamp(meta.updated_at_ms).unwrap_or(0),
                 });
                 docs.set_doc_display(doc_id, display);
                 next.insert(meta.id.clone(), (display, meta.title.clone()));
@@ -251,7 +254,8 @@ impl DesktopDirectory {
                     .visible
                     .first()
                     .and_then(|id| store.get_doc(id))
-                    .map_or(0, |entry| entry.meta.updated_at_ms),
+                    .and_then(|entry| normalize_timestamp(entry.meta.updated_at_ms))
+                    .unwrap_or(0),
             );
             *meta_revision = Some(revision);
             *last_today = effective_today;
@@ -585,7 +589,7 @@ fn update_preview(docs: &mut InMemoryDocDirectory, meta: &DesktopDocMeta, revisi
         EditorDocPreview {
             title: meta.title.clone(),
             snippet: meta.summary.clone(),
-            updated_at_ms: meta.updated_at_ms,
+            updated_at_ms: normalize_timestamp(meta.updated_at_ms).unwrap_or(0),
             revision,
         },
     );
@@ -733,6 +737,44 @@ mod tests {
     };
 
     const DATE: &str = "2026-12-04";
+
+    #[test]
+    fn catalog_normalizes_linked_doc_timestamps() {
+        for (input, expected) in [
+            (1_764_300_700, 1_764_300_700_000),
+            (1_764_300_700_000, 1_764_300_700_000),
+            (100, 100),
+            (0, 0),
+            (-1, 0),
+        ] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, DATE);
+            let store = &mut state.store;
+            let id = store.views().visible.first().unwrap().clone();
+            for entry in store.docs.values_mut() {
+                entry.meta.updated_at_ms = input;
+            }
+            let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+            directory.refresh_changes(store);
+            let entry = store.get_doc(&id).unwrap();
+            let matches = directory
+                .query_linked_docs(&DocQueryRequest::new(&entry.meta.title, 100))
+                .unwrap();
+            let summary = matches
+                .items
+                .iter()
+                .find(|item| item.doc.id.as_str() == id)
+                .unwrap();
+            assert_eq!(summary.doc.updated_at_ms, expected);
+            assert_eq!(
+                directory
+                    .doc_preview(&EditorDocId::new(&id))
+                    .unwrap()
+                    .updated_at_ms,
+                expected,
+            );
+            assert_eq!(directory.catalog.borrow().now_ms, expected);
+        }
+    }
 
     fn paragraph(text: &str) -> BlockSpec {
         BlockSpec::Paragraph {
