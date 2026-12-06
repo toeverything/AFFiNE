@@ -169,53 +169,8 @@ impl DesktopShellView {
         }
 
         let shell_id = binding.shell_id.clone();
-        let local_copy = if save_local_copy {
-            let source_session = binding.session.clone();
-            let editor_updates = binding.editor_updates.clone();
-            self.sync_editors(cx);
-            let local_copy_id = self
-                .state
-                .store
-                .allocate_unique_local_copy_id(&remote_workspace_id);
-            let local_name = if workspace_name.trim().is_empty() {
-                "Local copy".to_owned()
-            } else {
-                format!("{workspace_name} (Local copy)")
-            };
-            #[cfg(not(target_family = "wasm"))]
-            let shell_blobs = self.editor_host.workspace_blobs_snapshot(&shell_id);
-            #[cfg(target_family = "wasm")]
-            let shell_blobs = Default::default();
-            let snapshot = (|| {
-                let mut session = source_session
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Cannot read the workspace session"))?;
-                crate::doc_store::merge_pending_updates(
-                    &editor_updates,
-                    &mut session,
-                    self.state.logical_clock_ms,
-                )?;
-                self.state.store.snapshot_workspace_for_local_copy(
-                    &shell_id,
-                    &local_copy_id,
-                    &session,
-                    shell_blobs,
-                )
-            })();
-            match snapshot {
-                Ok(snapshot) => Some((local_copy_id, local_name, snapshot)),
-                Err(error) => {
-                    self.collab.members.error = Some(format!(
-                        "Could not copy the workspace. Your membership was kept. {error:#}"
-                    ));
-                    cx.notify();
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-
+        let source =
+            save_local_copy.then(|| (binding.session.clone(), binding.editor_updates.clone()));
         let Some(mut port) = self.collab_runtime.members.take() else {
             return;
         };
@@ -231,24 +186,85 @@ impl DesktopShellView {
         cx.notify();
 
         cx.spawn(async move |shell, cx| {
-            let persist_result = match (local_copy.as_ref(), local_copy_host.as_mut()) {
-                (Some((copy_id, copy_name, snapshot)), Some(host)) => host
-                    .persist_local_copy(
-                        &scope,
-                        &remote_workspace_id,
-                        copy_id,
-                        copy_name,
-                        &snapshot.docs,
-                        &snapshot.blobs,
-                    )
-                    .await
-                    .map_err(|error| error.to_string()),
-                (Some(_), None) => Err(
+            let mut local_copy = None;
+            let persist_result = async {
+                let Some((source_session, editor_updates)) = source else {
+                    return Ok(());
+                };
+                let host = local_copy_host.as_mut().ok_or_else(|| {
                     "Local copy storage is unavailable. Your membership and drafts were kept."
-                        .to_owned(),
-                ),
-                (None, _) => Ok(()),
-            };
+                        .to_owned()
+                })?;
+                let remote_blobs = host
+                    .prepare_local_copy(&scope, &remote_workspace_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let (id, name, mut snapshot) = shell
+                    .update(cx, |this, cx| {
+                        this.sync_editors(cx);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let local_id = this
+                            .state
+                            .store
+                            .allocate_unique_local_copy_id(&remote_workspace_id);
+                        #[cfg(target_arch = "wasm32")]
+                        let local_id = this.state.store.allocate_unique_local_copy_id(
+                            &super::web::web_local_copy_id(&remote_workspace_id)?,
+                        );
+                        let name = if workspace_name.trim().is_empty() {
+                            "Local copy".to_owned()
+                        } else {
+                            format!("{workspace_name} (Local copy)")
+                        };
+                        #[cfg(not(target_family = "wasm"))]
+                        let mut blobs = this.editor_host.workspace_blobs_snapshot(&shell_id);
+                        #[cfg(target_family = "wasm")]
+                        let mut blobs = std::collections::BTreeMap::new();
+                        blobs.extend(
+                            remote_blobs
+                                .iter()
+                                .map(|(key, _, data)| (key.clone(), data.clone())),
+                        );
+                        let mut session = source_session
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("Cannot read the workspace session"))?;
+                        crate::doc_store::merge_pending_updates(
+                            &editor_updates,
+                            &mut session,
+                            this.state.logical_clock_ms,
+                        )?;
+                        let snapshot = this.state.store.snapshot_workspace_for_local_copy(
+                            &shell_id, &local_id, &session, blobs,
+                        )?;
+                        Ok::<_, anyhow::Error>((local_id, name, snapshot))
+                    })
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| {
+                        format!("Cannot copy the workspace. Your membership was kept. {error:#}")
+                    })?;
+                let types: std::collections::BTreeMap<_, _> = remote_blobs
+                    .into_iter()
+                    .map(|(key, mime, _)| (key, mime))
+                    .collect();
+                for (key, mime, _) in &mut snapshot.blobs {
+                    if let Some(remote_mime) = types.get(key) {
+                        mime.clone_from(remote_mime);
+                    }
+                }
+                host.persist_local_copy(
+                    &scope,
+                    &remote_workspace_id,
+                    &id,
+                    &name,
+                    &snapshot.docs,
+                    &snapshot.blobs,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                local_copy = Some((id, name, snapshot));
+                Ok(())
+            }
+            .await;
 
             let leave_result = match persist_result {
                 Ok(()) => port
@@ -266,23 +282,26 @@ impl DesktopShellView {
                 this.collab_runtime.members = Some(port);
                 this.collab_runtime.local_copy_host = local_copy_host;
                 this.collab.members.busy = false;
-                // The server applied the leave: keep the copy and drop the workspace even when
-                // the panel changed since, but report to the panel only while it is current.
+                let copied_idx = local_copy.map(|(copy_id, copy_name, snapshot)| {
+                    #[cfg(target_arch = "wasm32")]
+                    this.cloud.unbound_web_copies.insert(copy_id.clone());
+                    let blobs = snapshot
+                        .blobs
+                        .into_iter()
+                        .map(|(key, _, bytes)| (key, std::sync::Arc::new(bytes)))
+                        .collect();
+                    this.editor_host.seed_workspace_blobs(&copy_id, &blobs);
+                    this.state.store.append_local_workspace_with_bucket(
+                        copy_id,
+                        copy_name,
+                        snapshot.bucket,
+                    )
+                });
+                if copied_idx.is_some() {
+                    this.save_local_workspaces();
+                }
                 match leave_result {
                     Ok(()) => {
-                        let copied_idx = local_copy.map(|(copy_id, copy_name, snapshot)| {
-                            let blobs = snapshot
-                                .blobs
-                                .into_iter()
-                                .map(|(key, _, bytes)| (key, std::sync::Arc::new(bytes)))
-                                .collect();
-                            this.editor_host.seed_workspace_blobs(&copy_id, &blobs);
-                            this.state.store.append_local_workspace_with_bucket(
-                                copy_id,
-                                copy_name,
-                                snapshot.bucket,
-                            )
-                        });
                         this.remove_left_cloud_workspace(
                             &scope,
                             &remote_workspace_id,
@@ -331,6 +350,12 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) {
         let key = (scope.clone(), remote_workspace_id.to_owned());
+        #[cfg(target_arch = "wasm32")]
+        if let Some(cloud) = self.cloud_runtime.as_mut() {
+            cloud.host.close_web_workspace(scope, remote_workspace_id);
+        } else {
+            self.cloud.web_closed_workspaces.push(key.clone());
+        }
         let removed_shell_id = self.cloud.mounted_keys.remove(&key);
         self.record_collab_catalog_change(scope, remote_workspace_id, None);
         self.cloud.workspace_access.remove(&key);
@@ -367,6 +392,10 @@ impl DesktopShellView {
                         .append_local_workspace("Local Workspace".to_owned())
                 });
             self.state.switch_workspace(target_idx);
+            #[cfg(target_arch = "wasm32")]
+            if let Err(error) = self.bind_web_local_copy() {
+                self.cloud.error = Some(error.to_string());
+            }
             self.state.navigate_active_pane(DesktopRoute::AllDocs);
             self.state.peek_view.close();
         }

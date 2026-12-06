@@ -188,6 +188,26 @@ impl WorkspaceSession {
             .collect()
     }
 
+    /// Drain Web replica frames and the first receipt that can confirm each local frame.
+    #[cfg(feature = "cloud-sync")]
+    pub fn drain_web_replica_updates(&mut self) -> Vec<(PendingDocUpdate, Option<u64>)> {
+        self.drain_stamped_persist_updates()
+            .into_iter()
+            .map(|(update, stamp)| {
+                let receipt = match stamp.proof {
+                    RowProof::Remote => None,
+                    RowProof::Pushed(seq) => Some(seq),
+                    RowProof::Unproven => {
+                        let seq = self.doc_sync.next_push_sequence(&update.doc_id);
+                        self.doc_sync.seed_unpushed_docs([update.doc_id.clone()]);
+                        Some(seq)
+                    }
+                };
+                (update, receipt)
+            })
+            .collect()
+    }
+
     /// Enqueue externally returned `PendingDocUpdate`s so the next
     /// `SqliteWorkspaceStore::flush_session_mutations` persists them atomically to SQLite WAL.
     pub fn enqueue_pending_persist_updates(&mut self, updates: Vec<PendingDocUpdate>) {

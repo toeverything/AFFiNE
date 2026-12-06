@@ -17,8 +17,19 @@ use affine_store::{AccountScope, CanonicalOrigin};
 pub const MEMBERS_PAGE_SIZE: u32 = 20;
 pub const HISTORY_PAGE_SIZE: u32 = 20;
 
+pub type DesktopCopyBlobs = Vec<(String, String, Vec<u8>)>;
+
 /// Host hook for persisting a local copy before leaving a cloud workspace with unsynced edits.
 pub trait DesktopLocalCopyHost {
+    /// Load data that the session has not downloaded before the shell takes the snapshot.
+    fn prepare_local_copy<'a>(
+        &'a mut self,
+        _scope: &'a AccountScope,
+        _workspace_id: &'a str,
+    ) -> SourceFuture<'a, DesktopCopyBlobs> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Store `docs` (`doc_id`, Yjs V1 update) and `blobs` (`key`, `mime`, bytes) as the local
     /// workspace `local_copy_id`. Return only after the copy is durable.
     #[allow(clippy::too_many_arguments)]

@@ -16,6 +16,29 @@ pub(crate) fn recovery_banner(
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> Option<AnyElement> {
+    #[cfg(target_arch = "wasm32")]
+    if shell.cloud.web_storage_failed {
+        let message = "Cannot save workspace changes on this device. The app will try again.";
+        return Some(
+            div()
+                .id("desktop.shell.workspace_save_failed")
+                .snapshot(
+                    "desktop.shell.workspace_save_failed",
+                    Some("desktop.workbench"),
+                )
+                .snapshot_text(message)
+                .flex()
+                .items_center()
+                .h(px(40.0))
+                .flex_shrink(0.0)
+                .px(px(12.0))
+                .bg(warning_color(shell, palette))
+                .border_b_1()
+                .border_color(palette.border)
+                .child(note(message, palette))
+                .into_any_element(),
+        );
+    }
     let scope = shell.cloud.binding.as_ref()?.scope.clone();
     let access = shell
         .cloud
@@ -23,9 +46,6 @@ pub(crate) fn recovery_banner(
     if access != AccountAccess::ReauthRequired {
         return None;
     }
-    let warning = crate::theme_tokens_for(shell.state.theme)
-        .color("--affine-v2-layer-background-warning")
-        .map_or(palette.bg_pill, crate::rgba_to_hsla);
     Some(
         div()
             .id("desktop.shell.session_expired")
@@ -37,7 +57,7 @@ pub(crate) fn recovery_banner(
             .h(px(40.0))
             .flex_shrink(0.0)
             .px(px(12.0))
-            .bg(warning)
+            .bg(warning_color(shell, palette))
             .border_b_1()
             .border_color(palette.border)
             .child(note(
@@ -58,6 +78,12 @@ pub(crate) fn recovery_banner(
             )
             .into_any_element(),
     )
+}
+
+fn warning_color(shell: &DesktopShellView, palette: DesktopPalette) -> ui::Hsla {
+    crate::theme_tokens_for(shell.state.theme)
+        .color("--affine-v2-layer-background-warning")
+        .map_or(palette.bg_pill, crate::rgba_to_hsla)
 }
 
 pub(crate) fn collaborators(

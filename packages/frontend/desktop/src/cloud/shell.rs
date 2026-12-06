@@ -74,7 +74,7 @@ impl DesktopShellView {
             .min(i64::MAX as u128) as i64
     }
 
-    fn run_cloud<T: 'static>(
+    pub(super) fn run_cloud<T: 'static>(
         &mut self,
         task: impl AsyncFnOnce(&mut DesktopCloud) -> anyhow::Result<T> + 'static,
         complete: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
@@ -118,6 +118,8 @@ impl DesktopShellView {
                     Ok(value) => complete(this, value, cx),
                     Err(error) => this.cloud.error = Some(error.to_string()),
                 }
+                #[cfg(target_arch = "wasm32")]
+                this.finish_web_sign_out();
                 this.evacuate_cloud_workspace(cx);
                 this.prune_cloud_workspaces();
                 if let Some((scope, workspace, error)) = this.cloud.pending_errors.pop_front() {
@@ -382,6 +384,10 @@ impl DesktopShellView {
         choice: Option<SignOutChoice>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_arch = "wasm32")]
+        if !self.begin_web_sign_out(&scope, choice, cx) {
+            return;
+        }
         let now_ms = self.cloud_now_ms();
         let task_scope = scope.clone();
         self.run_cloud(async move |cloud| cloud.sign_out(&task_scope, choice, now_ms).await, move |this, progress, cx| {
@@ -687,6 +693,10 @@ impl DesktopShellView {
             editor_updates,
             doc_id: None,
             collaborators: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            web_root_revision: None,
+            #[cfg(target_arch = "wasm32")]
+            web_doc_revisions: Default::default(),
         });
         self.state.sidebar.dismiss_popups();
         self.sync_history_recovery_context();
@@ -709,7 +719,7 @@ impl DesktopShellView {
             self.state.store.workspace_buckets.remove(&previous);
             self.state.store.unbind_writer();
         }
-        if create && let Err(error) = self.seed_new_local_workspace() {
+        if let Err(error) = self.ensure_cloud_local_workspace_session(create) {
             self.cloud.error = Some(error.to_string());
             cx.notify();
             return;
@@ -754,7 +764,7 @@ impl DesktopShellView {
         }
     }
 
-    fn evacuate_cloud_workspace(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn evacuate_cloud_workspace(&mut self, cx: &mut Context<Self>) {
         let active = self.state.store.active_workspace().id.clone();
         if !matches!(
             self.cloud.active_access(&active),
@@ -780,7 +790,7 @@ impl DesktopShellView {
         self.state.store.workspace_buckets.remove(&previous);
         self.state.navigate_active_pane(DesktopRoute::AllDocs);
         self.state.peek_view.close();
-        self.save_local_workspaces();
+        self.save_evacuated_workspace();
         self.sync_history_recovery_context();
         cx.notify();
     }

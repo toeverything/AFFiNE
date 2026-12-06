@@ -626,6 +626,16 @@ impl DesktopShellView {
         };
         let store = &mut self.state.store;
         let active = store.active_workspace().id.clone();
+        registry::sync_registry_update(
+            &mut local.saved_registry,
+            local.workspaces.store.as_ref(),
+            &store
+                .workspaces
+                .iter()
+                .filter(|workspace| workspace.kind == crate::doc_store::WorkspaceKind::Local)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
         if self
             .cloud
             .binding
@@ -645,16 +655,6 @@ impl DesktopShellView {
             }
             local.bound = Some(active.clone());
         }
-        registry::sync_registry_update(
-            &mut local.saved_registry,
-            local.workspaces.store.as_ref(),
-            &store
-                .workspaces
-                .iter()
-                .filter(|workspace| workspace.kind == crate::doc_store::WorkspaceKind::Local)
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
         if flush {
             local.workspaces.save();
         } else {
@@ -968,6 +968,76 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn web_sign_out_registers_the_copy_and_binds_its_writer_before_the_first_edit() {
+        use crate::cloud::{
+            AccountScope, CanonicalOrigin, CloudBinding, web_replica::web_sign_out_copy,
+        };
+        use affine_client::auth::AccountAccess;
+
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let local = Rc::new(MemoryStore::default());
+        let (mut state, sessions) = open(&local);
+        state.store.workspaces.truncate(1);
+        state.store.workspaces[0].kind = crate::WorkspaceKind::Cloud;
+        let active = state.store.active_workspace().id.clone();
+        let (_, source) = sessions.into_iter().find(|(id, _)| id == &active).unwrap();
+        let copy = web_sign_out_copy(&source, Vec::new()).unwrap();
+        let copy_id = copy.id.clone();
+        for (id, frame) in &copy.docs {
+            local.push_update(&copy_id, id, frame.clone());
+        }
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://example.test").unwrap(),
+            user_id: "test-user".into(),
+        };
+        let saved_doc = app.update(|cx| {
+            cx.new(|cx| DesktopShellView::new(state, cx))
+                .update(cx, |shell, cx| {
+                    let writer = shell.bind_local_workspaces(Vec::new(), local.clone(), NOW_MS, cx);
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: scope.clone(),
+                        remote_id: active.clone(),
+                        shell_id: active.clone(),
+                        session: Arc::new(Mutex::new(source)),
+                        editor_updates: Default::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                    });
+                    shell.register_web_sign_out_copies(vec![copy]);
+                    assert_eq!(shell.state.store.active_workspace().id, active);
+                    let registry =
+                        registry::decode_workspace_registry(&local.workspaces.borrow()).unwrap();
+                    assert_eq!(
+                        registry.iter().map(|ws| &ws.id).collect::<Vec<_>>(),
+                        [&copy_id]
+                    );
+
+                    shell.cloud.access.insert(scope, AccountAccess::SignedOut);
+                    shell.evacuate_cloud_workspace(cx);
+                    assert_eq!(shell.state.store.active_workspace().id, copy_id);
+                    assert!(shell.state.store.active_writer().is_some());
+                    let doc = shell.state.create_new_doc(DocMode::Page);
+                    shell
+                        .state
+                        .store
+                        .append_paragraph(&doc, "First edit after sign-out", NOW_MS + 1)
+                        .unwrap();
+                    writer.save();
+                    doc
+                })
+        });
+        let (reopened, _) = open(&local);
+        assert!(
+            body_texts(&reopened.store, &saved_doc).contains(&"First edit after sign-out".into())
+        );
     }
 
     #[test]

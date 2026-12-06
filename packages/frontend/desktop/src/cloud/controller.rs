@@ -26,6 +26,33 @@ impl<T: SessionPort + CatalogPort + ServerProbePort> DesktopCloudServices for T 
 
 /// Host work that applies account changes to storage and the running transports.
 pub trait DesktopCloudHost {
+    #[cfg(target_arch = "wasm32")]
+    fn web_cookie_scope(&self) -> Option<AccountScope> {
+        None
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn tick_web_workspace(
+        &mut self,
+        _visible: Option<(&AccountScope, &str, &[String])>,
+        _now_ms: i64,
+    ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
+        Vec::new()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn web_workspace_storage_failed(&self) -> bool {
+        false
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn close_web_workspace(&mut self, _scope: &AccountScope, _id: &str) {}
+
+    #[cfg(target_arch = "wasm32")]
+    fn take_web_sign_out_copies(&mut self) -> Vec<super::web::WebSignOutCopy> {
+        Vec::new()
+    }
+
     fn apply_account_effect<'a>(
         &'a mut self,
         effect: AuthEffect,
@@ -78,7 +105,7 @@ pub struct DesktopCloud {
     pub(crate) registry: ServerRegistry,
     services: Box<dyn DesktopCloudServices>,
     vault: Box<dyn CredentialVault>,
-    host: Box<dyn DesktopCloudHost>,
+    pub(super) host: Box<dyn DesktopCloudHost>,
     coordinator: AuthCoordinator,
     flow: Option<SignInFlow>,
     pub(crate) migration: Option<DesktopMigration>,
@@ -203,6 +230,41 @@ impl DesktopCloud {
                 });
             }
         }
+        self.reload_catalogs(now_ms).await;
+        Ok(())
+    }
+
+    pub(super) async fn reload_catalogs(&mut self, now_ms: i64) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(scope) = self.host.web_cookie_scope()
+            && self.coordinator.access(&scope) == AccountAccess::SignedOut
+        {
+            use affine_client::remote::{RefreshAttempt, RefreshCredential};
+            if let Ok(grant) = self
+                .services
+                .refresh(
+                    &scope,
+                    RefreshAttempt {
+                        refresh_attempt_id: String::new(),
+                        credential: RefreshCredential::Cookie,
+                    },
+                )
+                .await
+            {
+                match self
+                    .coordinator
+                    .complete_sign_in(self.vault.as_mut(), grant)
+                    .await
+                {
+                    Ok(effects) => {
+                        if let Err(error) = self.apply_effects(effects, now_ms).await {
+                            self.notice = Some(error.to_string());
+                        }
+                    }
+                    Err(error) => self.notice = Some(error.to_string()),
+                }
+            }
+        }
         for scope in self.coordinator.visible_accounts() {
             if self.coordinator.access(&scope) != AccountAccess::Active {
                 continue;
@@ -223,7 +285,6 @@ impl DesktopCloud {
                 }
             }
         }
-        Ok(())
     }
 
     pub(crate) async fn probe_server(
@@ -527,6 +588,16 @@ impl DesktopCloud {
         match error {
             RemoteError::SessionExpired => {
                 self.coordinator.on_session_expired(scope);
+                #[cfg(target_arch = "wasm32")]
+                self.host
+                    .apply_account_effect(
+                        AuthEffect::StopSync {
+                            scope: scope.clone(),
+                            workspace_id: None,
+                        },
+                        now_ms,
+                    )
+                    .await?;
             }
             RemoteError::PermissionRevoked | RemoteError::AccountDeleted => {
                 let effects = self.coordinator.on_permission_revoked(scope, workspace_id);

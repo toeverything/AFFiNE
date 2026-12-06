@@ -391,6 +391,18 @@ impl WorkspaceSession {
             .restore_doc_pushes(doc_id, acked_seq, pending_unacked, out_of_order_acked);
     }
 
+    /// Restore Web replica mutations that are still waiting for a server receipt.
+    #[cfg(feature = "cloud-sync")]
+    pub fn restore_web_replica_mutations(
+        &mut self,
+        unpushed: impl IntoIterator<Item = String>,
+        deleted: impl IntoIterator<Item = String>,
+    ) {
+        self.web_replica = true;
+        self.doc_sync.seed_persisted_delete_tombstones(deleted);
+        self.doc_sync.seed_unpushed_docs(unpushed);
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn seed_unpushed_docs(&mut self, doc_ids: impl IntoIterator<Item = String>) {
         self.doc_sync.seed_unpushed_docs(doc_ids);

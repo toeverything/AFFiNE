@@ -237,8 +237,8 @@ impl DocSyncCoordinator {
             .count()
     }
 
-    /// Seed pending SQLite delete tombstones.
-    pub fn seed_persisted_delete_tombstones(&mut self, doc_ids: Vec<String>) {
+    /// Restore pending remote deletes from storage.
+    pub fn seed_persisted_delete_tombstones(&mut self, doc_ids: impl IntoIterator<Item = String>) {
         for id in doc_ids {
             self.mark_permanently_deleted(&id);
         }

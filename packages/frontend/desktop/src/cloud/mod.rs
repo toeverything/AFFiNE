@@ -19,12 +19,13 @@ mod shell;
 mod vault;
 pub(crate) mod view;
 #[cfg(target_arch = "wasm32")]
-pub(crate) mod web;
+pub mod web;
+pub mod web_replica;
 
 pub use collab::{
-    DesktopCollabPorts, DesktopCollabState, DesktopLocalCopyHost, HistoryModalState, HistoryTab,
-    InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice, MembersPanelState,
-    SharePublishState,
+    DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
+    HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
+    MembersPanelState, SharePublishState,
 };
 pub use controller::{DesktopCloud, DesktopCloudHost, DesktopCloudServices, DesktopSignInAction};
 pub use deployment::DesktopReleaseChannel;
@@ -50,7 +51,11 @@ use affine_client::{
     server::ServerEntry,
     space_sync::Collaborator,
 };
-use affine_store::{AccountScope, CanonicalOrigin};
+pub use affine_store::{AccountScope, CanonicalOrigin};
+#[cfg(target_arch = "wasm32")]
+pub use affine_store::{
+    DocAddress, IdConverter, PeerSyncEvent, PeerSyncState, SpaceKind, blob::BlobSource,
+};
 use sha2::{Digest, Sha256};
 
 use crate::{DesktopDocStore, DesktopWorkspace, WorkspaceKind};
@@ -70,6 +75,15 @@ pub struct DesktopCloudAccount {
 
 #[derive(Default)]
 pub struct DesktopCloudState {
+    #[cfg(target_arch = "wasm32")]
+    pub(super) retry_web_catalog: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) web_storage_failed: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) web_sign_out_fence: Option<String>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) web_closed_workspaces: Vec<(AccountScope, String)>,
+    pub(super) unbound_web_copies: std::collections::BTreeSet<String>,
     pub(crate) pending_errors: VecDeque<(AccountScope, Option<String>, RemoteError)>,
     pub(crate) native: bool,
     pub(crate) servers: Vec<ServerEntry>,
@@ -100,6 +114,10 @@ pub(crate) struct CloudBinding {
     pub editor_updates: crate::doc_store::PendingUpdates,
     pub doc_id: Option<String>,
     pub collaborators: Vec<Collaborator>,
+    #[cfg(target_arch = "wasm32")]
+    pub web_root_revision: Option<(u64, Vec<Option<u64>>)>,
+    #[cfg(target_arch = "wasm32")]
+    pub web_doc_revisions: BTreeMap<String, u64>,
 }
 
 /// An account-scoped replica supplied by the host. The shell and the host share the
@@ -294,4 +312,20 @@ pub(crate) fn render_collab_overlays(
         layers.push(el);
     }
     layers
+}
+
+impl crate::DesktopShellView {
+    fn save_evacuated_workspace(&mut self) {
+        self.bind_evacuated_web_copy();
+        self.save_local_workspaces();
+    }
+
+    fn ensure_cloud_local_workspace_session(&mut self, create: bool) -> anyhow::Result<()> {
+        if create {
+            return self.seed_new_local_workspace();
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.bind_web_local_copy()?;
+        Ok(())
+    }
 }

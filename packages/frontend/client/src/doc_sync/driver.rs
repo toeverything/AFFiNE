@@ -73,6 +73,25 @@ impl WorkspaceSession {
         Err(ClientError::DocumentLoading(doc_id.to_string()))
     }
 
+    /// Start reconciliation for the Web replica documents that still need a receipt.
+    pub fn poll_web_reconciliation<'a>(
+        &mut self,
+        dirty: impl IntoIterator<Item = &'a str>,
+        now_ms: i64,
+    ) {
+        if !self.web_replica || !self.is_sync_ready() {
+            return;
+        }
+        for doc_id in dirty {
+            if self.doc_sync.needs_reconcile_push(doc_id)
+                && !self.doc_sync.is_load_in_flight(doc_id)
+                && self.has_local_state(doc_id)
+            {
+                self.dispatch_incremental_load(doc_id, now_ms);
+            }
+        }
+    }
+
     pub(crate) fn poll_invalidation_repair(&mut self, now_ms: i64) {
         if let Some(sync) = &mut self.sync
             && sync.state() == PeerSyncState::Ready
@@ -389,6 +408,12 @@ impl WorkspaceSession {
             match self.local_diff_for_doc(doc_id, remote_sv)? {
                 Some(diff) if is_non_empty_update(&diff) => {
                     self.push_reconcile_doc_update(doc_id, diff, PushIntent::Update, now_ms)?;
+                }
+                Some(_) if self.web_replica => {
+                    // A cold replica needs a receipt even if the server already has its state.
+                    if let Some(full) = self.local_full_state_for_doc(doc_id)? {
+                        self.push_reconcile_doc_update(doc_id, full, PushIntent::Update, now_ms)?;
+                    }
                 }
                 Some(_) => {
                     self.doc_sync.mark_push_clean_after_load(doc_id);

@@ -146,6 +146,8 @@ pub struct WorkspaceSession {
     pub(crate) pending_persist_updates: Vec<(PendingDocUpdate, RowStamp)>,
     pub(crate) pending_deleted_docs: Vec<String>,
     pub(crate) doc_sync: DocSyncCoordinator,
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) web_replica: bool,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) clock_receipts: ClockReceipts,
     media_replica_seed: String,
@@ -244,6 +246,8 @@ impl WorkspaceSession {
             pending_persist_updates: Vec::new(),
             pending_deleted_docs: Vec::new(),
             doc_sync: DocSyncCoordinator::new(),
+            #[cfg(feature = "cloud-sync")]
+            web_replica: false,
             #[cfg(not(target_family = "wasm"))]
             clock_receipts: ClockReceipts::default(),
             media_replica_seed,
