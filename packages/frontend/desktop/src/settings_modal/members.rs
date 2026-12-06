@@ -68,6 +68,9 @@ impl SettingsModal {
 
         let view = self.shell.read(app);
         let state = &view.collab.members;
+        let actor_user_id = active_cloud
+            .as_ref()
+            .map(|(scope, _, _, _)| scope.user_id.as_str());
         let caps = state.capabilities.clone();
         let has_more = state.has_more;
         let busy = state.is_busy();
@@ -163,6 +166,7 @@ impl SettingsModal {
 
         sections.push(self.render_member_list_section(
             caps.as_ref(),
+            actor_user_id,
             &query,
             has_more,
             busy,
@@ -426,6 +430,7 @@ impl SettingsModal {
     fn render_member_list_section(
         &self,
         caps: Option<&WorkspaceCapabilities>,
+        actor_user_id: Option<&str>,
         query: &str,
         has_more: bool,
         busy: bool,
@@ -486,7 +491,7 @@ impl SettingsModal {
             let rows = VirtualList::variable(
                 members
                     .iter()
-                    .map(|member| member_row_height(member, caps) + ROW_GAP)
+                    .map(|member| member_row_height(member, caps, actor_user_id) + ROW_GAP)
                     .collect(),
             );
             let used = placement.get();
@@ -525,8 +530,14 @@ impl SettingsModal {
                 .pb(px(span.trailing_spacer))
                 .child(probe);
             for idx in span.visible_range {
-                block =
-                    block.child(self.render_member_row(idx, &members[idx], caps, busy, palette));
+                block = block.child(self.render_member_row(
+                    idx,
+                    &members[idx],
+                    caps,
+                    actor_user_id,
+                    busy,
+                    palette,
+                ));
             }
             list = list.child(block);
         }

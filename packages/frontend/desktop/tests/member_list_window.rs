@@ -877,6 +877,210 @@ fn last_page_load_more_and_a_filter_under_a_deep_scroll_keep_rows_in_view() {
     assert!(first.1 >= view.y && first.1 + first.2 <= view.y + view.height + 0.5);
 }
 
+#[test]
+fn member_row_actions_and_virtualized_height_follow_shared_permissions_and_actor_self_guard() {
+    let make_member = |user_id: &str,
+                       role: WorkspaceRole,
+                       status: MemberInviteStatus,
+                       email: Option<&str>,
+                       name: &str| WorkspaceMember {
+        user_id: Some(user_id.to_owned()),
+        email: email.map(str::to_owned),
+        name: Some(name.to_owned()),
+        avatar_url: None,
+        role,
+        status,
+        created_at_ms: Some(1_700_000_000_000),
+        has_password: Some(true),
+    };
+
+    let mut members = vec![
+        make_member(
+            "alice",
+            WorkspaceRole::Admin,
+            MemberInviteStatus::Accepted,
+            Some("alice@example.com"),
+            "Alice Self",
+        ),
+        make_member(
+            "u-admin",
+            WorkspaceRole::Admin,
+            MemberInviteStatus::Accepted,
+            Some("admin@example.com"),
+            "Other Admin",
+        ),
+        make_member(
+            "u-collab",
+            WorkspaceRole::Collaborator,
+            MemberInviteStatus::Accepted,
+            Some("collab@example.com"),
+            "Other Collab",
+        ),
+        make_member(
+            "u-review",
+            WorkspaceRole::Collaborator,
+            MemberInviteStatus::UnderReview,
+            Some("review@example.com"),
+            "Under Review",
+        ),
+        make_member(
+            "u-pending",
+            WorkspaceRole::Collaborator,
+            MemberInviteStatus::Pending,
+            Some("pending@example.com"),
+            "Pending Invite",
+        ),
+        make_member(
+            "u-owner",
+            WorkspaceRole::Owner,
+            MemberInviteStatus::Accepted,
+            Some("owner@example.com"),
+            "Workspace Owner",
+        ),
+        make_member(
+            "u-external",
+            WorkspaceRole::External,
+            MemberInviteStatus::Accepted,
+            None,
+            "External Guest",
+        ),
+    ];
+    for idx in members.len()..40 {
+        let mut row = member(idx);
+        if idx.is_multiple_of(5) {
+            row.user_id = Some("alice".into());
+            row.role = WorkspaceRole::Collaborator;
+            row.status = MemberInviteStatus::Accepted;
+        }
+        members.push(row);
+    }
+
+    let expected_height = |m: &WorkspaceMember| -> f32 {
+        let header = if m.email.as_deref().is_some_and(|e| !e.is_empty()) {
+            44.0
+        } else {
+            28.0
+        };
+        let is_self = m.user_id.as_deref() == Some("alice");
+        let actions = if is_self || m.role == WorkspaceRole::Owner {
+            0.0
+        } else {
+            34.0
+        };
+        34.0 + header + actions
+    };
+
+    let shell = Shell::members_page_with(members.clone(), ThemeMode::Light, 1280, 800);
+    let view = viewport(&shell);
+
+    // Ensure the first 7 rows are mounted, then check action buttons and 34 px self-row shrinkage.
+    shell.scroll(160.0);
+    let mounted = shell.rows();
+    let row_height_of = |idx: usize| -> f32 {
+        mounted
+            .iter()
+            .find(|r| r.0 == idx)
+            .unwrap_or_else(|| panic!("row {idx} not mounted"))
+            .2
+    };
+    let expected_buttons: &[(usize, bool, bool, bool, bool)] = &[
+        // (idx, approve, role, transfer, remove)
+        (0, false, false, false, false), // self admin: zero action buttons
+        (1, false, true, true, true),    // other admin: Demote + Transfer + Remove
+        (2, false, true, true, true),    // other collaborator: Make admin + Transfer + Remove
+        (3, true, false, false, true),   // under review: Approve + Remove
+        (4, false, false, false, true),  // pending: Remove only (never Approve)
+        (5, false, false, false, false), // owner: zero action buttons
+        (6, false, false, false, true),  // external: Remove only
+    ];
+    for &(idx, approve, role, transfer, remove) in expected_buttons {
+        assert_eq!(
+            shell
+                .bounds(&format!("desktop.settings.members.approve.{idx}"))
+                .is_some(),
+            approve,
+            "approve button mismatch on row {idx}"
+        );
+        assert_eq!(
+            shell
+                .bounds(&format!("desktop.settings.members.role.{idx}"))
+                .is_some(),
+            role,
+            "role button mismatch on row {idx}"
+        );
+        assert_eq!(
+            shell
+                .bounds(&format!("desktop.settings.members.transfer.{idx}"))
+                .is_some(),
+            transfer,
+            "transfer button mismatch on row {idx}"
+        );
+        assert_eq!(
+            shell
+                .bounds(&format!("desktop.settings.members.remove.{idx}"))
+                .is_some(),
+            remove,
+            "remove button mismatch on row {idx}"
+        );
+        assert_eq!(
+            row_height_of(idx),
+            expected_height(&members[idx]),
+            "row {idx} height mismatch"
+        );
+    }
+    assert_eq!(
+        row_height_of(1) - row_height_of(0),
+        34.0,
+        "self row must shrink by exact 34 px action height"
+    );
+
+    // Scroll through the full list and verify 0 px virtualized height/step error across self rows.
+    let mut previous = mounted;
+    let step_px = (view.height * 0.5).floor();
+    for step in 0.. {
+        let rows = shell.rows();
+        for pair in rows.windows(2) {
+            assert_eq!(pair[1].0, pair[0].0 + 1, "contiguous rows at step {step}");
+            assert!(
+                (pair[1].1 - (pair[0].1 + pair[0].2 + 8.0)).abs() < 1.0,
+                "gap mismatch at step {step}: {pair:?}"
+            );
+        }
+        for &(idx, _, height) in &rows {
+            assert_eq!(
+                height,
+                expected_height(&members[idx]),
+                "height mismatch at step {step} row {idx}"
+            );
+        }
+        if step > 0 {
+            let moved: Vec<_> = rows
+                .iter()
+                .filter_map(|r| {
+                    previous
+                        .iter()
+                        .find(|p| p.0 == r.0)
+                        .map(|p| (r.0, p.1 - r.1))
+                })
+                .collect();
+            assert!(!moved.is_empty(), "no shared rows at step {step}");
+            if moved.iter().all(|(_, dy)| dy.abs() < 1.0) {
+                break;
+            }
+            let at_end = rows.last().is_some_and(|r| r.0 == members.len() - 1);
+            assert!(
+                moved
+                    .iter()
+                    .all(|(_, d)| (d - step_px).abs() < 1.0 || (at_end && *d < step_px)),
+                "step drift at step {step}: {moved:?}"
+            );
+        }
+        previous = rows;
+        shell.scroll(step_px);
+    }
+    assert_eq!(previous.last().map(|r| r.0), Some(members.len() - 1));
+}
+
 /// `cargo test --release -p affine-desktop --features harness --test member_list_window --
 /// --ignored --nocapture` prints p50 and p95 frame times, the median allocation of a frame, and
 /// the rows that a frame builds, with the list scrolled to its middle.

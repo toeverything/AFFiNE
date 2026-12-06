@@ -2,7 +2,7 @@
 
 use affine_client::remote::{
     MemberActionPermissions, MemberInviteStatus, WorkspaceCapabilities, WorkspaceMember,
-    WorkspaceRole,
+    WorkspaceRole, member_action_permissions,
 };
 use ui::{
     Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
@@ -23,31 +23,21 @@ const ACTION_GAP: f32 = 8.0;
 fn row_permissions(
     member: &WorkspaceMember,
     caps: Option<&WorkspaceCapabilities>,
+    actor_user_id: Option<&str>,
 ) -> MemberActionPermissions {
-    let (Some(caps), Some(_)) = (caps, member.user_id.as_ref()) else {
+    let (Some(caps), Some(actor_user_id)) =
+        (caps, actor_user_id.filter(|id| !id.trim().is_empty()))
+    else {
         return MemberActionPermissions::default();
     };
-    let changeable = matches!(
-        member.role,
-        WorkspaceRole::Admin | WorkspaceRole::Collaborator
-    );
-    MemberActionPermissions {
-        can_approve: caps.users_manage
-            && matches!(
-                member.status,
-                MemberInviteStatus::UnderReview | MemberInviteStatus::Pending
-            ),
-        can_make_admin: caps.administrators_manage && member.role == WorkspaceRole::Collaborator,
-        can_make_collaborator: caps.administrators_manage && member.role == WorkspaceRole::Admin,
-        can_transfer_owner: caps.transfer_owner && changeable,
-        can_remove: caps.users_manage && member.role != WorkspaceRole::Owner,
-    }
+    member_action_permissions(caps, member, actor_user_id)
 }
 
 /// The empty action container still takes the gap above it.
 pub(super) fn member_row_height(
     member: &WorkspaceMember,
     caps: Option<&WorkspaceCapabilities>,
+    actor_user_id: Option<&str>,
 ) -> f32 {
     const LINE_HEIGHT: f32 = 22.0;
     let header = if member
@@ -59,7 +49,7 @@ pub(super) fn member_row_height(
     } else {
         AVATAR_SIZE
     };
-    let actions = if row_permissions(member, caps).is_empty() {
+    let actions = if row_permissions(member, caps, actor_user_id).is_empty() {
         0.0
     } else {
         ACTION_HEIGHT
@@ -86,6 +76,7 @@ impl SettingsModal {
         idx: usize,
         member: &WorkspaceMember,
         caps: Option<&WorkspaceCapabilities>,
+        actor_user_id: Option<&str>,
         busy: bool,
         palette: DesktopPalette,
     ) -> Div {
@@ -150,7 +141,7 @@ impl SettingsModal {
         }
 
         let mut actions = div().flex().items_center().gap(px(6.0)).min_w_0();
-        let permissions = row_permissions(member, caps);
+        let permissions = row_permissions(member, caps, actor_user_id);
         if let Some(user_id) = member.user_id.as_ref() {
             if permissions.can_approve {
                 let uid = user_id.clone();
