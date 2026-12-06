@@ -1,3 +1,5 @@
+use std::{cell::RefCell, rc::Rc};
+
 use affine_client::remote::{RemoteError, RemoteFuture, RemoteResult};
 use affine_compat_v027::{
     api_client::ApiHttpMethod,
@@ -9,25 +11,51 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    #[derive(Clone)]
     pub type WebHttpTransport;
 
     #[wasm_bindgen(method, catch)]
     fn request(this: &WebHttpTransport, options: &Object) -> Result<Promise, JsValue>;
 }
 
+#[derive(Clone)]
+pub(crate) struct WebHttp {
+    pub transport: WebHttpTransport,
+    pub account: Rc<RefCell<Option<String>>>,
+}
+
 impl RawHttpTransport for WebHttpTransport {
     fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
-        Box::pin(async move {
-            let options = request_options(request)?;
-            let promise = self
-                .request(&options)
-                .map_err(|_| RemoteError::TransientNetwork)?;
-            let response = JsFuture::from(promise)
-                .await
-                .map_err(|_| RemoteError::TransientNetwork)?;
-            decode_response(response)
-        })
+        request_http(self, request, None)
     }
+}
+
+impl RawHttpTransport for WebHttp {
+    fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
+        let account = self.account.borrow().clone();
+        request_http(&self.transport, request, account)
+    }
+}
+
+fn request_http<'a>(
+    transport: &'a WebHttpTransport,
+    request: RawHttpRequest,
+    account_id: Option<String>,
+) -> RemoteFuture<'a, RawHttpResponse> {
+    Box::pin(async move {
+        let options = request_options(request)?;
+        if let Some(id) = account_id {
+            Reflect::set(&options, &"accountId".into(), &id.as_str().into())
+                .map_err(|_| bridge_error())?;
+        }
+        let promise = transport
+            .request(&options)
+            .map_err(|_| RemoteError::TransientNetwork)?;
+        let response = JsFuture::from(promise)
+            .await
+            .map_err(|_| RemoteError::TransientNetwork)?;
+        decode_response(response)
+    })
 }
 
 fn request_options(request: RawHttpRequest) -> RemoteResult<Object> {

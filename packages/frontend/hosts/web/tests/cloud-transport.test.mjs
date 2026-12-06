@@ -466,3 +466,52 @@ void test('an expired session can be replaced and a retired epoch cannot refresh
   });
   assert.equal((await first.load(scope)).generation, 4);
 });
+
+void test('Desktop cloud and public transports enforce separate cookie and CSRF paths', async () => {
+  const calls = [];
+  let cookieReads = 0;
+  const document = {
+    get cookie() {
+      cookieReads++;
+      return 'affine_user_id=lin; affine_csrf_token=verified';
+    },
+  };
+  const options = {
+    origin,
+    document,
+    async fetchImpl(url, init) {
+      calls.push([url.pathname, init.credentials, [...init.headers]]);
+      return new Response('{}');
+    },
+  };
+  const anonymous = createWebHttpTransport({
+    ...options,
+    credentialsMode: 'omit',
+  });
+  const authenticated = createWebHttpTransport({
+    ...options,
+    credentialsMode: 'same-origin',
+  });
+  const request = {
+    url: '/graphql',
+    method: 'POST',
+    headers: {
+      cookie: 'unexpected',
+      authorization: 'unexpected',
+      'x-affine-csrf-token': 'unexpected',
+    },
+  };
+  await anonymous.request({ ...request, credentials: 'omit' });
+  await assert.rejects(anonymous.request(request), /credentials mode/);
+  assert.equal(cookieReads, 0);
+  await authenticated.request({ ...request, accountId: 'lin' });
+  assert.equal(
+    (await authenticated.request({ ...request, accountId: 'another-user' }))
+      .status,
+    401
+  );
+  assert.deepEqual(calls, [
+    ['/graphql', 'omit', []],
+    ['/graphql', 'same-origin', [['x-affine-csrf-token', 'verified']]],
+  ]);
+});

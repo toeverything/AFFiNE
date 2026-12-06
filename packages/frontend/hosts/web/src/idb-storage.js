@@ -572,13 +572,16 @@ function assembleDocFrames(clocks, snapshots, updates, note) {
  * Resolves when an IndexedDB transaction commits, or rejects when it aborts.
  *
  * @param {IDBTransaction} tx
+ * @param {Error | DOMException} [abortError]
  * @returns {Promise<void>}
  */
-function transactionDone(tx) {
+function transactionDone(tx, abortError) {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onabort = () =>
-      reject(tx.error || new Error('IndexedDB transaction aborted'));
+      reject(
+        tx.error ?? abortError ?? new Error('IndexedDB transaction aborted')
+      );
   });
 }
 
@@ -636,6 +639,71 @@ export function openWorkspaceIdb(space, env = {}) {
       reject(new Error(`IndexedDB open blocked for ${dbName}`));
     };
   });
+}
+
+/**
+ * Stores a complete local workspace copy in the existing v3 schema.
+ *
+ * @param {string} id
+ * @param {Array<[string, Uint8Array]>} docs
+ * @param {Array<[string, string, Uint8Array]>} blobs
+ * @param {{ indexedDB?: IDBFactory }} [env]
+ */
+export async function persistLocalWorkspaceCopy(id, docs, blobs, env) {
+  if (!id || !docs.some(([docId]) => docId === id)) {
+    throw new Error('The local copy has no workspace root');
+  }
+  const db = await openWorkspaceIdb(
+    { flavour: 'local', type: 'workspace', id },
+    env
+  );
+  try {
+    const tx = db.transaction(
+      ['snapshots', 'clocks', 'blobs', 'blobData'],
+      'readwrite'
+    );
+    let requestError;
+    tx.onerror = event => {
+      const error = event.target.error;
+      if (error?.name !== 'AbortError') requestError ??= error;
+    };
+    const done = transactionDone(
+      tx,
+      new DOMException('The local copy transaction stopped.', 'AbortError')
+    );
+    try {
+      const timestamp = new Date();
+      const snapshots = tx.objectStore('snapshots');
+      const clocks = tx.objectStore('clocks');
+      for (const [docId, bin] of docs) {
+        snapshots.add({ docId, bin, updatedAt: timestamp });
+        clocks.add({ docId, timestamp });
+      }
+      const records = tx.objectStore('blobs');
+      const dataStore = tx.objectStore('blobData');
+      for (const [key, mime, data] of blobs) {
+        records.add({
+          key,
+          mime,
+          size: data.byteLength,
+          createdAt: timestamp,
+          deletedAt: null,
+        });
+        dataStore.add({ key, data });
+      }
+      await done;
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        // An IndexedDB request can already have aborted the transaction.
+      }
+      await done.catch(() => {});
+      throw requestError ?? error;
+    }
+  } finally {
+    db.close();
+  }
 }
 
 /**
@@ -2485,27 +2553,29 @@ export function createIdbWorkspaceStorage(options) {
   }
 
   /**
-   * Reads the bytes of every blob that is not deleted in one transaction.
-   *
-   * @returns {Promise<Map<string, Uint8Array>>}
+   * Reads the metadata and bytes of each live blob in one transaction.
    */
-  async function getAllBlobsRaw() {
+  async function getAllBlobRecords() {
     const conn = await openIfExists();
-    const blobs = new Map();
-    if (!conn) return blobs;
+    if (!conn) return [];
     const tx = conn.transaction(['blobs', 'blobData'], 'readonly');
     const [metas, payloads] = await Promise.all([
       requestToPromise(tx.objectStore('blobs').getAll()),
       requestToPromise(tx.objectStore('blobData').getAll()),
       transactionDone(tx),
     ]);
-    const live = new Set(
-      metas.filter(meta => !meta.deletedAt).map(meta => meta.key)
+    const data = new Map(payloads.map(record => [record.key, record.data]));
+    return metas.flatMap(meta =>
+      !meta.deletedAt && data.has(meta.key)
+        ? [{ ...meta, data: data.get(meta.key) }]
+        : []
     );
-    for (const { key, data } of payloads) {
-      if (live.has(key) && data) blobs.set(key, data);
-    }
-    return blobs;
+  }
+
+  async function getAllBlobsRaw() {
+    return new Map(
+      (await getAllBlobRecords()).map(({ key, data }) => [key, data])
+    );
   }
 
   /**
@@ -2735,6 +2805,7 @@ export function createIdbWorkspaceStorage(options) {
     ackLocalSeq,
     getBlob,
     getAllBlobsRaw,
+    getAllBlobRecords,
     setBlob,
     deleteBlob,
     getBlobUploadedAt,

@@ -973,9 +973,12 @@ async function main() {
     tmpPrefix: 'affine-desktop-persist-',
   });
   const publicFixture = publicDocumentFixture();
+  const cloudFixture = desktopCloudFixture();
   const serve = serveDesktop(args.pkg);
   const server = createServer((req, res) => {
-    if (!publicFixture.handle(req, res)) serve(req, res);
+    if (!publicFixture.handle(req, res) && !cloudFixture.handle(req, res)) {
+      serve(req, res);
+    }
   });
   let page;
   try {
@@ -1019,6 +1022,11 @@ async function main() {
     page.ws.close();
     page = undefined;
 
+    page = await connect(debugPort);
+    await checkDesktopCloud(page, url, cloudFixture);
+    page.ws.close();
+    page = undefined;
+
     for (const locks of [false, true]) {
       await checkTwoFirstOpens(debugPort, args.pkg, locks, save);
     }
@@ -1028,6 +1036,191 @@ async function main() {
   } finally {
     await closeBrowserResources(harness, page?.ws, server);
   }
+}
+
+function desktopCloudFixture() {
+  const requests = [];
+  const account = {
+    id: 'fixture-user',
+    email: 'lin@example.com',
+    name: 'Lin',
+    avatarUrl: null,
+  };
+  const fixture = {
+    requests,
+    expired: false,
+    offline: true,
+    handle(req, res) {
+      const { pathname } = new URL(req.url, 'http://localhost');
+      if (pathname === '/fixture-desktop-session') {
+        res
+          .writeHead(200, {
+            'Set-Cookie': [
+              'affine_session=desktop; Path=/; HttpOnly; SameSite=Lax',
+              'affine_user_id=fixture-user; Path=/; SameSite=Lax',
+              'affine_csrf_token=desktop-csrf; Path=/; SameSite=Lax',
+            ],
+          })
+          .end();
+        return true;
+      }
+      if (pathname !== '/api/auth/session' && pathname !== '/graphql') {
+        return false;
+      }
+      const reply = operation => {
+        requests.push({
+          operation,
+          status: fixture.offline ? 503 : fixture.expired ? 401 : 200,
+          cookie: req.headers.cookie,
+          csrf: req.headers['x-affine-csrf-token'],
+        });
+        res.setHeader('Content-Type', 'application/json');
+        if (fixture.offline) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ name: 'SERVICE_UNAVAILABLE' }));
+        } else if (fixture.expired) {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ name: 'AUTHENTICATION_REQUIRED' }));
+        } else if (operation === 'session') {
+          res.end(JSON.stringify({ user: account }));
+        } else if (operation === 'accountProfile') {
+          res.end(JSON.stringify({ data: { currentUser: account } }));
+        } else if (operation === 'listWorkspaces') {
+          res.end(JSON.stringify({ data: { workspaces: [] } }));
+        } else {
+          res.writeHead(400).end('{}');
+        }
+      };
+      if (pathname === '/api/auth/session') {
+        reply('session');
+      } else {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', data => {
+          body += data;
+        });
+        req.on('end', () => {
+          let operation;
+          try {
+            operation = JSON.parse(body).operationName;
+          } catch {
+            operation = 'invalid';
+          }
+          reply(operation);
+        });
+      }
+      return true;
+    },
+  };
+  return fixture;
+}
+
+/** @param {Awaited<ReturnType<typeof connect>>} page */
+async function checkDesktopCloud(page, url, fixture) {
+  const origin = new URL(url).origin;
+  await page.load('Page.navigate', {
+    url: origin + '/fixture-desktop-session',
+  });
+  await page.load('Page.navigate', { url });
+  await waitFor(
+    'the offline cloud startup attempt',
+    () => fixture.requests.length
+  );
+  assert.equal(fixture.requests[0].operation, 'session');
+  fixture.offline = false;
+  await page.evaluate("window.dispatchEvent(new Event('online'))");
+  await waitFor('Web Desktop cloud catalog', () =>
+    fixture.requests.some(request => request.operation === 'listWorkspaces')
+  );
+  const startup = fixture.requests.slice(1);
+  assert.deepEqual(
+    startup.map(request => request.operation),
+    ['session', 'accountProfile', 'listWorkspaces']
+  );
+  for (const request of startup) {
+    assert.match(request.cookie, /(?:^|; )affine_session=desktop(?:;|$)/);
+    if (request.operation !== 'session') {
+      assert.equal(request.csrf, 'desktop-csrf');
+    }
+  }
+  const beforeExpiry = fixture.requests.length;
+  fixture.expired = true;
+  await page.evaluate("window.dispatchEvent(new Event('online'))");
+  const expired = await waitFor(
+    'an expired Web Desktop cloud session',
+    () => fixture.requests[beforeExpiry]
+  );
+  assert.equal(expired.operation, 'accountProfile');
+  assert.equal(expired.status, 401);
+  fixture.expired = false;
+
+  const outcomes = await page.evaluate(`(async () => {
+    const { createDesktopCloud } = await import('/desktop/cloud.js');
+    const { openWorkspaceIdb } = await import('/src/idb-storage.js');
+    const cloud = createDesktopCloud(window, location.origin, navigator.locks, async () => {});
+    const openTx = IDBDatabase.prototype.transaction;
+    const add = IDBObjectStore.prototype.add;
+    const outcomes = [];
+    for (const fault of [null, 'AbortError', 'QuotaExceededError']) {
+      const id = 'copy-' + (fault || 'committed');
+      let committed = false;
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = openTx.apply(this, args);
+        if (this.name === 'local:workspace:' + id && args[1] === 'readwrite') {
+          tx.addEventListener('complete', () => { committed = true; });
+        }
+        return tx;
+      };
+      IDBObjectStore.prototype.add = function (...args) {
+        const request = add.apply(this, args);
+        if (this.name === 'blobData' && fault === 'AbortError') {
+          this.transaction.abort();
+        } else if (this.name === 'blobData' && fault === 'QuotaExceededError') {
+          throw new DOMException('Storage quota reached', fault);
+        }
+        return request;
+      };
+      let result;
+      try {
+        const bytes = new Uint8Array([0, 1, 2]);
+        await cloud.localCopy.persist(
+          id, [[id, bytes], ['page', bytes]], [['blob', 'image/png', bytes]]
+        );
+        result = committed ? 'committed' : 'resolved before commit';
+      } catch (error) {
+        result = error.name;
+      } finally {
+        IDBDatabase.prototype.transaction = openTx;
+        IDBObjectStore.prototype.add = add;
+      }
+      const db = await openWorkspaceIdb({ flavour: 'local', type: 'workspace', id });
+      const stores = ['snapshots', 'updates', 'clocks', 'blobs', 'blobData'];
+      const tx = db.transaction(stores);
+      const counts = await Promise.all(stores.map(name => new Promise(resolve => {
+        const count = tx.objectStore(name).count();
+        count.onsuccess = () => resolve(count.result);
+      })));
+      db.close();
+      outcomes.push([result, counts]);
+    }
+    return outcomes;
+  })()`);
+  assert.deepEqual(outcomes, [
+    ['committed', [2, 0, 2, 1, 1]],
+    ['AbortError', [0, 0, 0, 0, 0]],
+    ['QuotaExceededError', [0, 0, 0, 0, 0]],
+  ]);
+  assert.deepEqual(page.errors, []);
+  for (const name of [
+    'affine_session',
+    'affine_user_id',
+    'affine_csrf_token',
+  ]) {
+    await page.send('Network.deleteCookies', { name, url: origin });
+  }
+  console.log(
+    'Desktop cloud passed: offline recovery, cookie catalog, CSRF, expired session, and local copy commit, abort and quota rollback'
+  );
 }
 
 function publicDocumentFixture() {

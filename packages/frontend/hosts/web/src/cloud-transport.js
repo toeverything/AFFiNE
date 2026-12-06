@@ -33,6 +33,7 @@ export function createWebHttpTransport({
   origin = globalThis.location.origin,
   fetchImpl = globalThis.fetch.bind(globalThis),
   document = globalThis.document,
+  credentialsMode,
 } = {}) {
   return {
     async request({
@@ -42,6 +43,7 @@ export function createWebHttpTransport({
       body,
       credentials = 'same-origin',
       signal,
+      accountId,
     }) {
       if (
         !['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'].includes(method)
@@ -51,7 +53,10 @@ export function createWebHttpTransport({
       if (method === 'HEAD' && body != null) {
         throw new TypeError('A HEAD request has no body');
       }
-      if (credentials !== 'same-origin' && credentials !== 'omit') {
+      if (
+        (credentials !== 'same-origin' && credentials !== 'omit') ||
+        (credentialsMode && credentialsMode !== credentials)
+      ) {
         throw new TypeError('Unsupported HTTP credentials mode');
       }
       if (
@@ -60,21 +65,51 @@ export function createWebHttpTransport({
       ) {
         throw new TypeError('Expected a byte buffer');
       }
-      const response = await fetchImpl(sameOriginUrl(url, origin), {
-        method,
-        headers,
-        body,
-        credentials,
-        mode: 'same-origin',
-        redirect: 'error',
-        cache: 'no-store',
-        signal,
-      });
-      return {
-        status: response.status,
-        headers: [...response.headers],
-        body: new Uint8Array(await response.arrayBuffer()),
-      };
+      const endpoint = sameOriginUrl(url, origin);
+      if (credentialsMode) {
+        headers = new Headers(headers);
+        for (const name of ['authorization', 'cookie', 'x-affine-csrf-token']) {
+          headers.delete(name);
+        }
+        if (credentials === 'same-origin') {
+          if (
+            accountId &&
+            readCookieValue('affine_user_id', document) !== accountId
+          ) {
+            return { status: 401, headers: [], body: new Uint8Array() };
+          }
+          if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+            const csrf = readCookieValue('affine_csrf_token', document);
+            if (csrf) headers.set('x-affine-csrf-token', csrf);
+          }
+        }
+      }
+      const timeout =
+        credentialsMode === 'same-origin' && !signal
+          ? new AbortController()
+          : null;
+      const timer = timeout
+        ? setTimeout(() => timeout.abort(), 15_000)
+        : undefined;
+      try {
+        const response = await fetchImpl(endpoint, {
+          method,
+          headers,
+          body,
+          credentials,
+          mode: 'same-origin',
+          redirect: 'error',
+          cache: 'no-store',
+          signal: signal ?? timeout?.signal,
+        });
+        return {
+          status: response.status,
+          headers: [...response.headers],
+          body: new Uint8Array(await response.arrayBuffer()),
+        };
+      } finally {
+        if (timeout) clearTimeout(timer);
+      }
     },
     readCookie: name => readCookieValue(name, document),
   };
