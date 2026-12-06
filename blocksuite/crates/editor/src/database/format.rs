@@ -203,15 +203,14 @@ pub fn resolve_tag_accent(raw: &str, theme: PlaygroundTheme) -> Hsla {
 pub fn column_icon_name(col_type: &str) -> &'static str {
     match col_type {
         "title" | "rich-text" => "TextIcon",
-        "select" => "BulletedListIcon",
-        "multi-select" => "RoundedRectangleIcon",
-        "number" => "NumberedListIcon",
-        "date" | "created-time" => "PageIcon",
+        "select" | "tags" | "multi-select" => ui_tokens::icons::TAG.name,
+        "number" => ui_tokens::icons::NUMBER.name,
+        "date" | "created-time" => ui_tokens::icons::DATE_TIME.name,
         "checkbox" => "CheckBoxCheckLinearIcon",
         "progress" => "InformationIcon",
         "link" => "LinkIcon",
         "image" => "ImageIcon",
-        _ => "SquareIcon",
+        _ => ui_tokens::icons::INFORMATION.name,
     }
 }
 
@@ -297,6 +296,23 @@ mod tests {
     use blocksuite_playground_doc::read::RichText;
     use std::collections::BTreeMap;
     use y_octo::{AHashMap, Any, TextDeltaOp, TextInsert};
+
+    #[test]
+    fn database_columns_use_registered_type_icons() {
+        use ui_tokens::icons;
+
+        for (kind, icon) in [
+            ("date", icons::DATE_TIME),
+            ("created-time", icons::DATE_TIME),
+            ("select", icons::TAG),
+            ("tags", icons::TAG),
+            ("multi-select", icons::TAG),
+            ("number", icons::NUMBER),
+            ("other", icons::INFORMATION),
+        ] {
+            assert_eq!(icons::icon_by_name(column_icon_name(kind)), Some(&icon));
+        }
+    }
 
     #[test]
     fn resolve_rich_text_plain_expands_linked_page_references() {

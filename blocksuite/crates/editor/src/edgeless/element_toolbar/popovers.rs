@@ -53,6 +53,23 @@ pub(super) fn place_toolbar_rect(
         p
     };
     let placed = place(anchor);
+    if let Some(clear_top) = frame_title_clear_top(authoring, camera, vp_origin, placed.rect)
+        && clear_top < anchor.y
+    {
+        let lift = anchor.y - clear_top;
+        let lifted = FlowRect::new(anchor.x, clear_top, anchor.w, anchor.h + lift);
+        return place(lifted);
+    }
+    placed
+}
+
+/// Return the top edge to clear when a toolbar overlaps a Frame title or its top border.
+pub(super) fn frame_title_clear_top(
+    authoring: &EdgelessAuthoringState,
+    camera: EdgelessCamera,
+    vp_origin: ui::Point<ui::Pixels>,
+    rect: FlowRect,
+) -> Option<f32> {
     let mut min_clear_y: Option<f32> = None;
     for item in authoring.painted_items.iter() {
         if item.kind != SpatialItemKind::Frame {
@@ -67,10 +84,8 @@ pub(super) fn place_toolbar_rect(
         let fy0 = f32::from(ftl.y);
         let fx1 = f32::from(fbr.x);
         let mut clear_top = fy0;
-        let mut collides = placed.rect.x < fx1
-            && placed.rect.right() > fx0
-            && placed.rect.y < fy0 + 36.0
-            && placed.rect.bottom() > fy0 - 4.0;
+        let mut collides =
+            rect.x < fx1 && rect.right() > fx0 && rect.y < fy0 + 36.0 && rect.bottom() > fy0 - 4.0;
         if let Some(pill) = item.title_pill_rect {
             let ptl = camera.world_to_screen(point(px(pill.x), px(pill.y)), vp_origin);
             let pbr = camera.world_to_screen(point(px(pill.right()), px(pill.bottom())), vp_origin);
@@ -80,11 +95,7 @@ pub(super) fn place_toolbar_rect(
             let py0 = pill_top - 2.0;
             let px1 = f32::from(pbr.x) + 2.0;
             let py1 = f32::from(pbr.y) + 2.0;
-            if placed.rect.x < px1
-                && placed.rect.right() > px0
-                && placed.rect.y < py1
-                && placed.rect.bottom() > py0
-            {
+            if rect.x < px1 && rect.right() > px0 && rect.y < py1 && rect.bottom() > py0 {
                 collides = true;
             }
         }
@@ -92,14 +103,7 @@ pub(super) fn place_toolbar_rect(
             min_clear_y = Some(min_clear_y.map_or(clear_top, |cur| cur.min(clear_top)));
         }
     }
-    if let Some(clear_top) = min_clear_y
-        && clear_top < anchor.y
-    {
-        let lift = anchor.y - clear_top;
-        let lifted = FlowRect::new(anchor.x, clear_top, anchor.w, anchor.h + lift);
-        return place(lifted);
-    }
-    placed
+    min_clear_y
 }
 
 enum StripIcon {

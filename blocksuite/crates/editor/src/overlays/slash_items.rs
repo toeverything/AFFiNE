@@ -6,6 +6,8 @@ use blocksuite_playground_doc::{
     schema::{ListType, ParagraphType},
 };
 
+use ui_tokens::icons;
+
 use super::{
     KeyboardToolbarDateKind, SlashCommand, SlashContext, SlashEmbedKind, SlashSurfaceRef,
     format_slash_date,
@@ -339,7 +341,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
         "Table",
         "Create a simple table.",
         "Content & Media",
-        "SquareIcon",
+        icons::DATABASE_TABLE_VIEW.name,
         &["grid", "rows", "columns"],
         SlashCommand::Table,
         "affine:table",
@@ -529,7 +531,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
         "Table View",
         "Display items in a table format.",
         "Database",
-        "SquareIcon",
+        icons::DATABASE_TABLE_VIEW.name,
         &["database", "table view", "db"],
         SlashCommand::Database,
         "affine:database",
@@ -540,7 +542,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
         "Calendar View",
         "Display items by date in a calendar.",
         "Database",
-        "PageIcon",
+        icons::TODAY.name,
         &["database", "calendar", "db"],
         SlashCommand::DatabaseCalendar,
         "affine:database",
@@ -551,7 +553,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
         "Kanban View",
         "Visualize data in a dashboard.",
         "Database",
-        "FrameIcon",
+        icons::GROUPING.name,
         &["database", "kanban", "board", "db"],
         SlashCommand::DatabaseKanban,
         "affine:database",
@@ -734,4 +736,22 @@ pub fn slash_submenu_items(submenu_id: &str) -> Vec<&'static SlashItem> {
         .iter()
         .filter(|item| item.submenu == Some(submenu_id))
         .collect()
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn slash_table_and_database_commands_use_registered_view_icons() {
+        for (id, icon) in [
+            ("table", icons::DATABASE_TABLE_VIEW),
+            ("database", icons::DATABASE_TABLE_VIEW),
+            ("database_calendar", icons::TODAY),
+            ("database_kanban", icons::GROUPING),
+        ] {
+            let item = slash_item_by_id(id).unwrap();
+            assert_eq!(icons::icon_by_name(item.icon), Some(&icon), "{id}");
+        }
+    }
 }

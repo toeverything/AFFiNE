@@ -1,11 +1,13 @@
 //! Floating 36 px Edgeless `Element Toolbar` anchored `top-start` above the selected rotated AABB
 //! (flipping below while clearing south quick-connect arrows, or centered `top` when locked).
 
-use blocksuite_playground_doc::read::PageSnapshot;
+use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 use ui::{AnyElement, Context, Window, div, point, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
+    edgeless::{note_collapse, note_collapsed_height},
+    overlays::{PlacedPopover, PopoverSide},
     theme::{Palette, PlaygroundTheme},
 };
 
@@ -15,7 +17,7 @@ use super::{
     SpatialItemKind,
     bar_items::append_per_type_items,
     color_popover::build_color_picker_pill,
-    popovers::{build_sub_menu_pill, place_toolbar_rect},
+    popovers::{build_sub_menu_pill, frame_title_clear_top, place_toolbar_rect},
     summarize_element_toolbar,
     widgets::{
         BAR_GAP, BAR_HEIGHT, BAR_PAD_X, BAR_RADIUS, BTN_SIZE, SEP_W, custom_icon_btn,
@@ -70,6 +72,147 @@ impl ToolbarRow {
     }
 }
 
+const PAGE_NOTE_HEADER_HEIGHT: f32 = 48.0;
+const PAGE_NOTE_HEADER_GAP: f32 = 4.0;
+
+/// The Page Note header uses the first Page-visible root note and the painted note geometry.
+fn selected_page_note_header(
+    snapshot: &PageSnapshot,
+    authoring: &EdgelessAuthoringState,
+    camera: EdgelessCamera,
+    viewport: FlowRect,
+) -> Option<FlowRect> {
+    let note = snapshot.root.as_ref()?.children.iter().find(|node| {
+        matches!(node.content, BlockContent::Note { .. }) && !node.is_edgeless_only()
+    })?;
+    let item = authoring
+        .painted_items
+        .iter()
+        .find(|item| item.kind == SpatialItemKind::Note && item.id == note.id)?;
+    let selected_parent = item
+        .parent_group_id
+        .as_deref()
+        .is_some_and(|id| authoring.selection.contains(id));
+    if !authoring.selection.contains(&note.id) && !selected_parent {
+        return None;
+    }
+    let origin = point(px(0.0), px(0.0));
+    let tl = camera.world_to_screen(point(px(item.rect.x), px(item.rect.y)), origin);
+    let w = item.rect.w * camera.zoom;
+    let h = item.rect.h * camera.zoom;
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return None;
+    }
+
+    let body = FlowRect::new(f32::from(tl.x), f32::from(tl.y), w, h);
+    let cull = FlowRect::new(-80.0, -80.0, viewport.w + 160.0, viewport.h + 160.0);
+    if !rects_overlap(body, cull) {
+        return None;
+    }
+
+    let unit = item.scale * camera.zoom;
+    let height = (PAGE_NOTE_HEADER_HEIGHT * unit).min(w).min(h);
+    let folded = note_collapse(note)
+        && note_collapsed_height(note)
+            .is_some_and(|h| (h - f64::from(PAGE_NOTE_HEADER_HEIGHT)).abs() < 1.0);
+    let top = if folded {
+        body.y
+    } else {
+        body.y - height - PAGE_NOTE_HEADER_GAP * unit
+    };
+    let header = FlowRect::new(body.x, top, w, height);
+    rects_overlap(header, viewport).then_some(header)
+}
+
+fn rects_overlap(a: FlowRect, b: FlowRect) -> bool {
+    a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+}
+
+fn place_element_toolbar(
+    authoring: &EdgelessAuthoringState,
+    camera: EdgelessCamera,
+    mut anchor: FlowRect,
+    header: Option<FlowRect>,
+    viewport: FlowRect,
+    width: f32,
+    is_locked: bool,
+) -> Option<PlacedPopover> {
+    if let Some(header) = header
+        && header.y < anchor.y
+    {
+        anchor.h += anchor.y - header.y;
+        anchor.y = header.y;
+    }
+    let vp_origin = point(px(0.0), px(0.0));
+    let placed = place_toolbar_rect(
+        authoring,
+        camera,
+        vp_origin,
+        anchor,
+        (width, BAR_HEIGHT),
+        viewport,
+        is_locked,
+    );
+    let Some(header) = header.filter(|header| rects_overlap(*header, placed.rect)) else {
+        return Some(placed);
+    };
+
+    const EDGE_MARGIN: f32 = 10.0;
+    let top = viewport.y + EDGE_MARGIN;
+    let bottom = viewport.bottom() - EDGE_MARGIN - BAR_HEIGHT;
+    if top > bottom {
+        return is_locked.then_some(placed);
+    }
+
+    let visible_top = header.y.max(viewport.y);
+    let visible_bottom = header.bottom().min(viewport.bottom());
+    let side_y = ((visible_top + visible_bottom - BAR_HEIGHT) / 2.0)
+        .clamp(top, bottom)
+        .round();
+    let beside =
+        [header.right() + EDGE_MARGIN, header.x - EDGE_MARGIN - width].map(|x| PlacedPopover {
+            rect: FlowRect::new(x.round(), side_y, width, BAR_HEIGHT),
+            ..placed
+        });
+
+    const BOTTOM_CONTROLS_CLEARANCE: f32 = 68.0;
+    let (positions, side) = match placed.side {
+        PopoverSide::Above => (
+            [
+                Some(viewport.bottom() - BOTTOM_CONTROLS_CLEARANCE - BAR_HEIGHT),
+                Some(bottom),
+            ],
+            PopoverSide::Below,
+        ),
+        PopoverSide::Below => ([Some(top), None], PopoverSide::Above),
+    };
+    let opposite = positions.into_iter().flatten().map(|y| PlacedPopover {
+        rect: FlowRect::new(placed.rect.x, y.round(), width, BAR_HEIGHT),
+        side,
+        flipped: side == PopoverSide::Below,
+    });
+
+    let mut fallback = None;
+    for candidate in beside.into_iter().chain(opposite) {
+        let rect = candidate.rect;
+        if rect.x < viewport.x + EDGE_MARGIN
+            || rect.right() > viewport.right() - EDGE_MARGIN
+            || rect.y < top
+            || rect.y > bottom
+            || rects_overlap(header, rect)
+        {
+            continue;
+        }
+        if frame_title_clear_top(authoring, camera, vp_origin, rect).is_none() {
+            return Some(candidate);
+        }
+        fallback.get_or_insert(candidate);
+    }
+
+    // Keep the unlock button available even when the header fills the viewport.
+    fallback.or(is_locked.then_some(placed))
+}
+
 /// Build the floating Edgeless `Element Toolbar` and return `(element, hitboxes)` so the canvas
 /// can isolate hover cursor and wheel/pointer events over the toolbar and any open sub-popover.
 #[allow(clippy::too_many_arguments)]
@@ -117,30 +260,33 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         2.0
     };
     let bottom_pad = if has_quick_connect { 38.0 } else { 0.0 };
+    let vp_rect = FlowRect::new(0.0, 0.0, viewport_width, viewport_height);
+    let header = selected_page_note_header(snapshot, authoring, camera, vp_rect);
     let anchor = FlowRect::new(
         f32::from(tl.x),
         f32::from(tl.y) - top_pad,
         (f32::from(br.x) - f32::from(tl.x)).max(2.0),
         (f32::from(br.y) - f32::from(tl.y)).max(2.0) + top_pad + bottom_pad,
     );
+    let place = |width| {
+        place_element_toolbar(
+            authoring,
+            camera,
+            anchor,
+            header,
+            vp_rect,
+            width,
+            summary.is_locked,
+        )
+    };
 
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
     let open_sub = authoring.open_sub_menu;
-    let vp_rect = FlowRect::new(0.0, 0.0, viewport_width, viewport_height);
 
     let show_tooltips = open_sub.is_none() && open_color_picker.is_none();
 
     if summary.is_locked {
-        let bar_w = 132.0_f32;
-        let placed = place_toolbar_rect(
-            authoring,
-            camera,
-            vp_origin,
-            anchor,
-            (bar_w, BAR_HEIGHT),
-            vp_rect,
-            true,
-        );
+        let placed = place(132.0)?;
         let mut bar = isolate_floating_chrome(
             div()
                 .absolute()
@@ -317,15 +463,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         .width
         .min((viewport_width - 20.0 - chrome_width - more_width).max(0.0));
     let bar_width = strip_width + more_width + chrome_width;
-    let placed = place_toolbar_rect(
-        authoring,
-        camera,
-        vp_origin,
-        anchor,
-        (bar_width, BAR_HEIGHT),
-        vp_rect,
-        false,
-    );
+    let placed = place(bar_width)?;
     let strip_x = placed.rect.x + 0.5 + BAR_PAD_X;
     let strip_y = placed.rect.y;
     let max_scroll = row.width - strip_width;
@@ -488,4 +626,439 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         wrapper = wrapper.child(sub_el);
     }
     Some((wrapper.into_any_element(), hitboxes))
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::read::{BlockNode, NoteDisplayMode, RichText};
+    use serde_json::json;
+
+    use crate::edgeless::{SpatialItemInfo, WorldRect};
+
+    use super::*;
+
+    fn painted_item(
+        id: &str,
+        kind: SpatialItemKind,
+        rect: WorldRect,
+        scale: f32,
+    ) -> SpatialItemInfo {
+        SpatialItemInfo {
+            id: id.into(),
+            kind,
+            shape_type: None,
+            surface_id: None,
+            rect,
+            rotate_deg: 0.0,
+            index: String::new(),
+            scale,
+            stroke_width: 0.0,
+            polyline: Vec::new(),
+            frame_children: Vec::new(),
+            group_children: Vec::new(),
+            parent_group_id: None,
+            title_pill_rect: None,
+            locked: false,
+            in_mindmap: false,
+        }
+    }
+
+    fn note_snapshot(display_mode: NoteDisplayMode, collapsed_height: Option<f64>) -> PageSnapshot {
+        let note = BlockNode {
+            id: "note".into(),
+            flavour: "affine:note".into(),
+            version: None,
+            props: [(
+                "prop:edgeless".into(),
+                json!({"collapse": collapsed_height.is_some(), "collapsedHeight": collapsed_height}),
+            )]
+            .into(),
+            content: BlockContent::Note {
+                display_mode,
+                xywh: String::new(),
+                background: serde_json::Value::Null,
+                hidden: false,
+            },
+            children: Vec::new(),
+        };
+        PageSnapshot {
+            doc_id: "page".into(),
+            surface_ref_registration: Default::default(),
+            root: Some(BlockNode {
+                id: "page".into(),
+                flavour: "affine:page".into(),
+                version: None,
+                props: Default::default(),
+                content: BlockContent::Page {
+                    title: RichText::default(),
+                },
+                children: vec![note],
+            }),
+            detached: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn toolbar_clears_scaled_page_note_headers_and_flips_at_the_viewport_top() {
+        let vp = FlowRect::new(0.0, 0.0, 800.0, 600.0);
+        for ((zoom, scale, pan_y), (mode, collapsed), (header_y, toolbar_y)) in [
+            (
+                (0.5, 1.0, 0.0),
+                (NoteDisplayMode::Both, None),
+                (Some(74.0), 28.0),
+            ),
+            (
+                (1.0, 1.0, 0.0),
+                (NoteDisplayMode::Both, None),
+                (Some(148.0), 102.0),
+            ),
+            (
+                (1.5, 1.0, 0.0),
+                (NoteDisplayMode::Both, None),
+                (Some(222.0), 176.0),
+            ),
+            (
+                (1.0, 1.5, 0.0),
+                (NoteDisplayMode::Both, None),
+                (Some(122.0), 76.0),
+            ),
+            (
+                (1.0, 1.0, 0.0),
+                (NoteDisplayMode::Both, Some(48.0)),
+                (Some(200.0), 152.0),
+            ),
+            (
+                (1.0, 1.0, 0.0),
+                (NoteDisplayMode::Both, Some(90.0)),
+                (Some(148.0), 102.0),
+            ),
+            (
+                (1.0, 1.0, 0.0),
+                (NoteDisplayMode::EdgelessOnly, None),
+                (None, 152.0),
+            ),
+            (
+                (1.0, 1.0, 135.0),
+                (NoteDisplayMode::Both, None),
+                (Some(13.0), 195.0),
+            ),
+            (
+                (1.0, 1.0, 199.0),
+                (NoteDisplayMode::Both, None),
+                (None, 131.0),
+            ),
+        ] {
+            let camera = EdgelessCamera::new(0.0, pan_y, zoom);
+            let snapshot = note_snapshot(mode, collapsed);
+            let authoring = EdgelessAuthoringState {
+                selection: ["note".into()].into(),
+                painted_items: vec![painted_item(
+                    "note",
+                    SpatialItemKind::Note,
+                    WorldRect::new(160.0, 200.0, 260.0, collapsed.unwrap_or(120.0) as f32),
+                    scale,
+                )]
+                .into(),
+                ..Default::default()
+            };
+            let bounds = authoring.selection_world_aabb().unwrap();
+            let anchor = FlowRect::new(
+                bounds.x * zoom,
+                (bounds.y - pan_y) * zoom - 2.0,
+                bounds.w * zoom,
+                bounds.h * zoom + 2.0,
+            );
+            let header = selected_page_note_header(&snapshot, &authoring, camera, vp);
+            assert_eq!(header.map(|h| h.y), header_y);
+            let placed =
+                place_element_toolbar(&authoring, camera, anchor, header, vp, 132.0, true).unwrap();
+            assert_eq!(placed.rect.y, toolbar_y);
+            assert_eq!(placed.flipped, pan_y != 0.0);
+            assert!(!header.is_some_and(|header| rects_overlap(header, placed.rect)));
+        }
+    }
+
+    #[test]
+    fn secondary_page_note_has_no_header() {
+        let mut snapshot = note_snapshot(NoteDisplayMode::Both, None);
+        let children = &mut snapshot.root.as_mut().unwrap().children;
+        let mut primary = children[0].clone();
+        primary.id = "primary".into();
+        children.insert(0, primary);
+
+        let authoring = EdgelessAuthoringState {
+            selection: ["note".into()].into(),
+            painted_items: vec![painted_item(
+                "note",
+                SpatialItemKind::Note,
+                WorldRect::new(160.0, 200.0, 260.0, 120.0),
+                1.0,
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let vp = FlowRect::new(0.0, 0.0, 800.0, 600.0);
+        assert!(
+            selected_page_note_header(&snapshot, &authoring, EdgelessCamera::default(), vp)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn mixed_selection_reserves_only_header_space_above_its_padded_bounds() {
+        let snapshot = note_snapshot(NoteDisplayMode::Both, None);
+        let camera = EdgelessCamera::default();
+        let vp = FlowRect::new(0.0, 0.0, 800.0, 600.0);
+        for (other_kind, other_y, top_pad, toolbar_y) in [
+            (SpatialItemKind::Shape, 240.0, 2.0, 102.0),
+            (SpatialItemKind::Frame, 215.0, 30.0, 102.0),
+            (SpatialItemKind::Group, 145.0, 22.0, 77.0),
+            (SpatialItemKind::Shape, 130.0, 2.0, 82.0),
+        ] {
+            let authoring = EdgelessAuthoringState {
+                selection: ["note".into(), "other".into()].into(),
+                painted_items: vec![
+                    painted_item(
+                        "note",
+                        SpatialItemKind::Note,
+                        WorldRect::new(160.0, 200.0, 260.0, 120.0),
+                        1.0,
+                    ),
+                    painted_item(
+                        "other",
+                        other_kind,
+                        WorldRect::new(440.0, other_y, 100.0, 80.0),
+                        1.0,
+                    ),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            let bounds = authoring.selection_world_aabb().unwrap();
+            let anchor = FlowRect::new(bounds.x, bounds.y - top_pad, bounds.w, bounds.h + top_pad);
+            let header = selected_page_note_header(&snapshot, &authoring, camera, vp);
+            let placed =
+                place_element_toolbar(&authoring, camera, anchor, header, vp, 132.0, false)
+                    .unwrap();
+            assert_eq!(placed.rect.y, toolbar_y, "{other_kind:?}");
+        }
+    }
+    fn place_note_toolbar(
+        bounds: WorldRect,
+        viewport: FlowRect,
+        zoom: f32,
+        collapsed_height: Option<f64>,
+        locked: bool,
+    ) -> (FlowRect, Option<PlacedPopover>) {
+        let snapshot = note_snapshot(NoteDisplayMode::Both, collapsed_height);
+        let camera = EdgelessCamera::new(0.0, 0.0, zoom);
+        let authoring = EdgelessAuthoringState {
+            selection: ["note".into()].into(),
+            painted_items: vec![painted_item("note", SpatialItemKind::Note, bounds, 1.0)].into(),
+            ..Default::default()
+        };
+        let header = selected_page_note_header(&snapshot, &authoring, camera, viewport).unwrap();
+        let anchor = FlowRect::new(
+            bounds.x * zoom,
+            bounds.y * zoom - 2.0,
+            bounds.w * zoom,
+            bounds.h * zoom + 2.0,
+        );
+        let width = if locked { 132.0 } else { 283.0 };
+        let placed = place_element_toolbar(
+            &authoring,
+            camera,
+            anchor,
+            Some(header),
+            viewport,
+            width,
+            locked,
+        );
+        (header, placed)
+    }
+
+    fn assert_visible_toolbar(toolbar: FlowRect, header: FlowRect, viewport: FlowRect) {
+        assert!(!rects_overlap(header, toolbar));
+        assert!(toolbar.x >= viewport.x + 10.0);
+        assert!(toolbar.y >= viewport.y + 10.0);
+        assert!(toolbar.right() <= viewport.right() - 10.0);
+        assert!(toolbar.bottom() <= viewport.bottom() - 10.0);
+    }
+
+    #[test]
+    fn tall_notes_keep_the_toolbar_next_to_the_header_when_vertical_anchors_are_blocked() {
+        for (viewport_w, viewport_h, note_y, note_h, zoom) in [
+            (1280.0, 800.0, 72.0, 950.0, 1.0),
+            (800.0, 600.0, 90.0, 500.0, 1.0),
+            (800.0, 600.0, 90.0, 700.0, 1.0),
+            (1280.0, 450.0, 64.0, 190.0, 2.0),
+        ] {
+            let viewport = FlowRect::new(0.0, 0.0, viewport_w, viewport_h);
+            let bounds = WorldRect::new(60.0, note_y, 280.0, note_h);
+            for locked in [false, true] {
+                let (header, placed) = place_note_toolbar(bounds, viewport, zoom, None, locked);
+                let placed = placed.unwrap();
+                assert_eq!(placed.rect.x, header.right() + 10.0);
+                assert_eq!(placed.rect.y, header.y + (header.h - BAR_HEIGHT) / 2.0);
+                assert_visible_toolbar(placed.rect, header, viewport);
+            }
+        }
+    }
+
+    #[test]
+    fn wide_headers_use_the_bottom_edge_only_when_the_toolbar_cannot_fit_beside_them() {
+        for (height, note_y, bottom_margin) in [(600.0, 90.0, 68.0), (100.0, 30.0, 10.0)] {
+            let viewport = FlowRect::new(0.0, 0.0, 400.0, height);
+            let bounds = WorldRect::new(20.0, note_y, 360.0, 700.0);
+            for locked in [false, true] {
+                let (header, placed) = place_note_toolbar(bounds, viewport, 1.0, None, locked);
+                let placed = placed.unwrap();
+                assert_eq!(placed.rect.bottom(), height - bottom_margin);
+                assert_eq!(placed.side, PopoverSide::Below);
+                assert!(placed.flipped);
+                assert_visible_toolbar(placed.rect, header, viewport);
+            }
+        }
+    }
+
+    fn frame_with_title(id: &str, rect: WorldRect, title: WorldRect) -> SpatialItemInfo {
+        let mut frame = painted_item(id, SpatialItemKind::Frame, rect, 1.0);
+        frame.title_pill_rect = Some(title);
+        frame
+    }
+
+    #[test]
+    fn toolbar_skips_the_frame_title_and_uses_the_clear_bottom_position() {
+        let authoring = EdgelessAuthoringState {
+            painted_items: vec![frame_with_title(
+                "frame",
+                WorldRect::new(390.0, 42.0, 700.0, 260.0),
+                WorldRect::new(390.0, 16.0, 91.0, 22.0),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let camera = EdgelessCamera::default();
+        let origin = point(px(0.0), px(0.0));
+        let viewport = FlowRect::new(0.0, 0.0, 1280.0, 800.0);
+        let header = FlowRect::new(60.0, 20.0, 280.0, 48.0);
+        let anchor = FlowRect::new(60.0, 70.0, 280.0, 952.0);
+        let right = FlowRect::new(350.0, 26.0, 132.0, BAR_HEIGHT);
+        assert!(frame_title_clear_top(&authoring, camera, origin, right).is_some());
+
+        let placed = place_element_toolbar(
+            &authoring,
+            camera,
+            anchor,
+            Some(header),
+            viewport,
+            132.0,
+            true,
+        )
+        .unwrap();
+        assert_eq!(placed.rect.y, 696.0);
+        assert_eq!(placed.side, PopoverSide::Below);
+        assert_visible_toolbar(placed.rect, header, viewport);
+        assert!(frame_title_clear_top(&authoring, camera, origin, placed.rect).is_none());
+    }
+
+    #[test]
+    fn toolbar_uses_the_first_clear_header_position_when_every_candidate_hits_a_frame() {
+        let authoring = EdgelessAuthoringState {
+            painted_items: vec![
+                frame_with_title(
+                    "left-frame",
+                    WorldRect::new(40.0, 96.0, 150.0, 120.0),
+                    WorldRect::new(40.0, 70.0, 100.0, 22.0),
+                ),
+                frame_with_title(
+                    "right-frame",
+                    WorldRect::new(440.0, 96.0, 190.0, 120.0),
+                    WorldRect::new(440.0, 70.0, 100.0, 22.0),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let camera = EdgelessCamera::default();
+        let origin = point(px(0.0), px(0.0));
+        let viewport = FlowRect::new(0.0, 0.0, 800.0, 180.0);
+        let header = FlowRect::new(200.0, 0.0, 240.0, 192.0);
+        let anchor = FlowRect::new(200.0, -2.0, 240.0, 194.0);
+        let left = FlowRect::new(58.0, 72.0, 132.0, BAR_HEIGHT);
+        assert_visible_toolbar(left, header, viewport);
+        assert!(frame_title_clear_top(&authoring, camera, origin, left).is_some());
+
+        let placed = place_element_toolbar(
+            &authoring,
+            camera,
+            anchor,
+            Some(header),
+            viewport,
+            132.0,
+            false,
+        )
+        .unwrap();
+        assert_eq!(placed.rect, FlowRect::new(450.0, 72.0, 132.0, BAR_HEIGHT));
+        assert_visible_toolbar(placed.rect, header, viewport);
+        assert!(frame_title_clear_top(&authoring, camera, origin, placed.rect).is_some());
+    }
+
+    #[test]
+    fn folded_locked_note_uses_space_beside_a_viewport_height_header() {
+        let viewport = FlowRect::new(0.0, 0.0, 800.0, 180.0);
+        for (note_x, expected_toolbar_x) in [(50.0, 450.0), (130.0, 378.0)] {
+            let bounds = WorldRect::new(note_x, 0.0, 60.0, 48.0);
+            let (header, placed) = place_note_toolbar(bounds, viewport, 4.0, Some(48.0), true);
+            let rect = placed.unwrap().rect;
+            assert_eq!(rect.x, expected_toolbar_x);
+            assert_visible_toolbar(rect, header, viewport);
+        }
+    }
+
+    #[test]
+    fn full_screen_header_keeps_the_unlock_action_available() {
+        let viewport = FlowRect::new(0.0, 0.0, 800.0, 180.0);
+        let bounds = WorldRect::new(0.0, 0.0, 200.0, 48.0);
+        let (_, unlocked) = place_note_toolbar(bounds, viewport, 4.0, Some(48.0), false);
+        assert!(unlocked.is_none());
+
+        let (header, locked) = place_note_toolbar(bounds, viewport, 4.0, Some(48.0), true);
+        let unlock = locked.unwrap().rect;
+        assert!(rects_overlap(header, unlock));
+        assert!(unlock.x >= viewport.x && unlock.right() <= viewport.right());
+        assert!(unlock.y >= viewport.y && unlock.bottom() <= viewport.bottom());
+    }
+
+    #[test]
+    fn selected_group_toolbar_clears_its_primary_note_header() {
+        let camera = EdgelessCamera::default();
+        let viewport = FlowRect::new(0.0, 0.0, 800.0, 600.0);
+        let snapshot = note_snapshot(NoteDisplayMode::Both, None);
+        let bounds = WorldRect::new(160.0, 200.0, 260.0, 120.0);
+        let mut note = painted_item("note", SpatialItemKind::Note, bounds, 1.0);
+        note.parent_group_id = Some("group".into());
+        let mut group = painted_item("group", SpatialItemKind::Group, bounds, 1.0);
+        group.group_children.push(note.id.clone());
+        let authoring = EdgelessAuthoringState {
+            selection: ["group".into()].into(),
+            painted_items: vec![note, group].into(),
+            ..Default::default()
+        };
+        let bounds = authoring.selection_world_aabb().unwrap();
+        let anchor = FlowRect::new(bounds.x, bounds.y - 22.0, bounds.w, bounds.h + 22.0);
+        let header = selected_page_note_header(&snapshot, &authoring, camera, viewport).unwrap();
+        let placed = place_element_toolbar(
+            &authoring,
+            camera,
+            anchor,
+            Some(header),
+            viewport,
+            132.0,
+            false,
+        )
+        .unwrap();
+        assert_eq!(placed.rect.bottom(), header.y - 10.0);
+        assert_visible_toolbar(placed.rect, header, viewport);
+    }
 }

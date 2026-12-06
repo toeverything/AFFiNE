@@ -361,19 +361,17 @@ const DATE_TOOL_ITEMS: [ToolbarActionSpec; 4] = [
 ];
 
 const DATABASE_TOOL_ITEMS: [ToolbarActionSpec; 2] = [
-    act(
+    from_slash(
+        "database",
         "database_table",
-        "Table view",
-        "SquareIcon",
-        KeyboardToolbarAction::DatabaseTableView,
-        Some("affine:database"),
+        Some("Table view"),
+        Some(KeyboardToolbarAction::DatabaseTableView),
     ),
-    act(
+    from_slash(
         "database_kanban",
-        "Kanban view",
-        "SquareIcon",
-        KeyboardToolbarAction::DatabaseKanbanView,
-        Some("affine:database"),
+        "database_kanban",
+        Some("Kanban view"),
+        Some(KeyboardToolbarAction::DatabaseKanbanView),
     ),
 ];
 
@@ -733,3 +731,23 @@ pub const DEFAULT_KEYBOARD_TOOLBAR_ITEMS: [ToolbarItemSpec; 15] = [
         None,
     )),
 ];
+
+#[cfg(test)]
+mod icon_tests {
+    use ui_tokens::icons::{DATABASE_TABLE_VIEW, GROUPING, icon_by_name};
+
+    use super::*;
+
+    #[test]
+    fn keyboard_tools_use_table_and_kanban_icons() {
+        let tools = MORE_TOOL_PANEL_GROUPS.iter().flat_map(|group| group.items);
+        for (id, icon) in [
+            ("table", DATABASE_TABLE_VIEW),
+            ("database_table", DATABASE_TABLE_VIEW),
+            ("database_kanban", GROUPING),
+        ] {
+            let tool = tools.clone().find(|tool| tool.id == id).unwrap();
+            assert_eq!(icon_by_name(tool.icon), Some(&icon), "{id}");
+        }
+    }
+}

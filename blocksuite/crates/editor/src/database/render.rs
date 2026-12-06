@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use blocksuite_playground_doc::read::{DatabaseData, DatabaseView, DatabaseViewMode};
 use ui::Window;
+use ui_tokens::icons;
 
 use crate::{
     block_flow::{
@@ -21,6 +22,15 @@ use super::{
     filter_search_and_sort_view_rows, filter_sort_bar, render_calendar, render_kanban,
     render_table, render_table_parts, table_selection,
 };
+
+fn view_icon_name(mode: &DatabaseViewMode) -> &'static str {
+    match mode {
+        DatabaseViewMode::Table => icons::DATABASE_TABLE_VIEW.name,
+        DatabaseViewMode::Kanban => icons::GROUPING.name,
+        DatabaseViewMode::Calendar => icons::TODAY.name,
+        DatabaseViewMode::Unknown(_) => icons::VIEW.name,
+    }
+}
 
 /// Lay out an `affine:database` block with its header, view-switcher tabs, optional mobile
 /// read-only banner, and active view (`Table`, `Kanban`, or `Calendar`).
@@ -80,13 +90,6 @@ pub fn layout_database_block(
     let hover_filled = theme
         .css_var("--affine-hover-color-filled")
         .unwrap_or(palette.hover);
-
-    let icon_for = |mode: &DatabaseViewMode| match mode {
-        DatabaseViewMode::Table => "SquareIcon",
-        DatabaseViewMode::Kanban => "FrameIcon",
-        DatabaseViewMode::Calendar => "PageIcon",
-        DatabaseViewMode::Unknown(_) => "SquareIcon",
-    };
 
     struct MeasuredTab<'a> {
         view: &'a DatabaseView,
@@ -190,7 +193,7 @@ pub fn layout_database_block(
                         icon_size,
                         icon_size,
                     ),
-                    icon: IconPaint::named(icon_for(&tab.view.mode)),
+                    icon: IconPaint::named(view_icon_name(&tab.view.mode)),
                     color: if tab.is_active {
                         palette.text_primary
                     } else {
@@ -770,5 +773,22 @@ pub fn layout_database_block(
         overflow_tabs,
         view_tabs_scroll_px,
         view_tabs_max_scroll_px,
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn database_tabs_use_registered_view_icons() {
+        for (mode, icon) in [
+            (DatabaseViewMode::Table, icons::DATABASE_TABLE_VIEW),
+            (DatabaseViewMode::Kanban, icons::GROUPING),
+            (DatabaseViewMode::Calendar, icons::TODAY),
+            (DatabaseViewMode::Unknown("other".into()), icons::VIEW),
+        ] {
+            assert_eq!(icons::icon_by_name(view_icon_name(&mode)), Some(&icon));
+        }
     }
 }
