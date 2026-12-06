@@ -1,6 +1,7 @@
 //! Localized UI strings for `en`, `zh-Hans`, and `ar` (RTL) mobile shell views.
 //! `collab` holds the copy of the collaboration sheets.
 
+pub mod auth_settings;
 mod collab;
 mod locales;
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use affine_client::{
     AccountAccess, AuthError, ClientError, CredentialVault, DEFAULT_CLOUD_SERVER_ID, EnableCloud,
-    SignInStep, SignOutChoice, SignOutGuard, WorkspaceSyncStatus,
+    ServerEntry, SignInStep, SignOutChoice, SignOutGuard, WorkspaceSyncStatus,
     remote::{CaptchaProof, RemoteError, ServerProbePort, SessionGrant, SessionInfo, SessionPort},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -13,9 +13,113 @@ use super::{
     MobileAppState, MobileSheet, SignInField, TextFieldMut, WorkspaceDrawerGroup, cloud::*,
 };
 
+impl CloudShellState {
+    /// Resolves enabled OAuth providers for the currently selected server entry.
+    pub fn resolve_oauth_providers(&self) -> Vec<MobileOAuthProvider> {
+        Self::oauth_providers_for_entry(self.selected_server_entry())
+    }
+
+    /// Resolves enabled OAuth providers from `entry.config["oauthProviders"]`.
+    pub fn oauth_providers_for_entry(entry: Option<&ServerEntry>) -> Vec<MobileOAuthProvider> {
+        let Some(config) = entry.and_then(|e| e.config.as_ref()) else {
+            return MobileOAuthProvider::ALL.to_vec();
+        };
+        if let Some(arr) = config.get("oauthProviders").and_then(|v| v.as_array()) {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let parsed =
+                    item.as_str()
+                        .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+                            "google" => Some(MobileOAuthProvider::Google),
+                            "github" => Some(MobileOAuthProvider::GitHub),
+                            "apple" => Some(MobileOAuthProvider::Apple),
+                            "oidc" => Some(MobileOAuthProvider::Oidc),
+                            _ => None,
+                        });
+                if let Some(provider) = parsed
+                    && !out.contains(&provider)
+                {
+                    out.push(provider);
+                }
+            }
+            return out;
+        }
+        if let Some(features) = config.get("features").and_then(|v| v.as_array()) {
+            let has_oauth = features
+                .iter()
+                .filter_map(|v| v.as_str())
+                .any(|f| f.eq_ignore_ascii_case("oauth"));
+            if !has_oauth {
+                return Vec::new();
+            }
+        }
+        MobileOAuthProvider::ALL.to_vec()
+    }
+
+    /// Validates an email address matching AFFiNE `0.27.5` rules (rejecting control chars and
+    /// domain labels over 63 bytes).
+    pub fn is_valid_email(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 254 {
+            return false;
+        }
+        let Some((local, domain)) = trimmed.split_once('@') else {
+            return false;
+        };
+        if domain.contains('@') || local.is_empty() || domain.is_empty() || local.len() > 64 {
+            return false;
+        }
+        let local_ok = if local.len() >= 2 && local.starts_with('"') && local.ends_with('"') {
+            let inner = &local[1..local.len() - 1];
+            !inner.is_empty() && !inner.contains('"') && !inner.chars().any(char::is_control)
+        } else {
+            !local.starts_with('.')
+                && !local.ends_with('.')
+                && !local.contains("..")
+                && local.chars().all(|c| {
+                    !c.is_whitespace()
+                        && !c.is_control()
+                        && !matches!(
+                            c,
+                            '<' | '>' | '(' | ')' | '[' | ']' | '\\' | ',' | ';' | ':' | '@' | '"'
+                        )
+                })
+        };
+        if !local_ok {
+            return false;
+        }
+        if domain.starts_with('[') && domain.ends_with(']') {
+            let octets: Vec<&str> = domain[1..domain.len() - 1].split('.').collect();
+            return octets.len() == 4
+                && octets
+                    .iter()
+                    .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok());
+        }
+        let labels: Vec<&str> = domain.split('.').collect();
+        if labels.len() < 2 {
+            return false;
+        }
+        let Some(tld) = labels.last() else {
+            return false;
+        };
+        if tld.len() < 2 || tld.len() > 63 || !tld.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return false;
+        }
+        labels[..labels.len() - 1].iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    }
+}
+
 impl MobileAppState {
     pub(crate) fn is_active_field_masked(&self) -> bool {
-        if self.active_sheet != MobileSheet::SignIn {
+        if self.active_sheet != MobileSheet::SignIn || self.cloud.sign_in_password_visible {
             return false;
         }
         matches!(
@@ -149,6 +253,7 @@ impl MobileAppState {
         self.cloud.password_field.clear();
         self.cloud.code_field.clear();
         self.cloud.captcha_field.clear();
+        self.cloud.sign_in_password_visible = false;
         self.cloud.sign_in_focused_field = SignInField::Email;
         self.cloud.ensure_sign_in_flow();
         self.open_sheet_from(MobileSheet::SignIn, trigger_a11y_id, now_ms);
@@ -351,6 +456,12 @@ impl MobileAppState {
                 self.cloud.sign_in_error = None;
                 if let Some(f) = next_field {
                     self.cloud.sign_in_focused_field = f;
+                }
+                if !matches!(
+                    self.cloud.sign_in_flow.as_ref().map(|f| f.step()),
+                    Some(SignInStep::EnteringPassword { .. })
+                ) {
+                    self.cloud.sign_in_password_visible = false;
                 }
                 Ok(())
             }

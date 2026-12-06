@@ -421,6 +421,10 @@ pub struct CollabState {
     pub(crate) invite_confirmations: BTreeMap<(AccountScope, String), String>,
     pub share: Option<SharePanel>,
     pub history: Option<HistoryPanel>,
+    /// Transient local-workspace `ShareSheet` selection keyed by `(workspace_id, doc_id)`.
+    pub local_share_target: Option<(String, String)>,
+    pub local_share_link_mode: Option<super::DocMode>,
+    pub local_share_copied: bool,
     generation: u64,
     in_flight: Option<u64>,
 }
@@ -447,9 +451,47 @@ impl CollabState {
         self.generation == generation
     }
 
+    /// Resolves the local-share link mode for `(ws_id, doc_id)`, falling back to `default_mode`
+    /// whenever the active document changes.
+    pub fn resolved_local_share_mode(
+        &self,
+        ws_id: &str,
+        doc_id: &str,
+        default_mode: super::DocMode,
+    ) -> super::DocMode {
+        match (&self.local_share_target, self.local_share_link_mode) {
+            (Some((w, d)), Some(mode)) if w == ws_id && d == doc_id => mode,
+            _ => default_mode,
+        }
+    }
+
+    /// Returns `true` when the local share link for `(ws_id, doc_id)` was copied in this session.
+    pub fn is_local_share_copied(&self, ws_id: &str, doc_id: &str) -> bool {
+        self.local_share_copied
+            && matches!(&self.local_share_target, Some((w, d)) if w == ws_id && d == doc_id)
+    }
+
+    pub fn set_local_share_mode(&mut self, ws_id: &str, doc_id: &str, mode: super::DocMode) {
+        self.local_share_target = Some((ws_id.to_string(), doc_id.to_string()));
+        self.local_share_link_mode = Some(mode);
+        self.local_share_copied = false;
+    }
+
+    pub fn mark_local_share_copied(&mut self, ws_id: &str, doc_id: &str) {
+        self.local_share_target = Some((ws_id.to_string(), doc_id.to_string()));
+        self.local_share_copied = true;
+    }
+
+    pub fn clear_local_share(&mut self) {
+        self.local_share_target = None;
+        self.local_share_link_mode = None;
+        self.local_share_copied = false;
+    }
+
     /// Forget the answers that requests in flight bring back.
     fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.clear_local_share();
     }
 }
 

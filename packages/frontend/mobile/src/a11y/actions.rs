@@ -402,6 +402,34 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.search_selection = 0..0;
             true
         }
+        "mobile.search.cancel_btn" => {
+            state.search_query.clear();
+            state.search_preedit = None;
+            state.search_selection = 0..0;
+            if MobileBackCoordinator::handle_back(state, now_ms)
+                == crate::state::BackOutcome::YieldToHostExit
+            {
+                state.switch_tab(MobileTab::Home, now_ms);
+            }
+            true
+        }
+        "mobile.search.create_doc_btn" => {
+            if state.route != MobileRoute::Search || state.active_sheet != MobileSheet::None {
+                return false;
+            }
+            let title = state.search_query.trim().to_string();
+            if title.is_empty() || state.is_active_workspace_write_fenced() {
+                return false;
+            }
+            let doc_id = state.create_doc(None, now_ms);
+            if doc_id.is_empty() {
+                return false;
+            }
+            if let Some(doc) = state.active_workspace_mut().doc_mut(&doc_id) {
+                doc.title = title;
+            }
+            true
+        }
         "mobile.journals.today_btn" => {
             let today = state.today_date.clone();
             state.select_journal_date(&today);
@@ -430,6 +458,19 @@ pub(crate) fn perform_a11y_action_with_layout(
         _ if node_id.starts_with("mobile.search.hit.") => {
             let doc_id = &node_id["mobile.search.hit.".len()..];
             state.open_doc(doc_id, Origin::Direct(DirectKind::Search));
+            true
+        }
+        _ if node_id.starts_with("mobile.search.collection.") => {
+            let col_id = node_id["mobile.search.collection.".len()..].to_string();
+            state.navigate_target(
+                NavTarget::Collection(col_id),
+                Origin::Direct(DirectKind::Search),
+            );
+            true
+        }
+        _ if node_id.starts_with("mobile.search.tag.") => {
+            let tag_id = node_id["mobile.search.tag.".len()..].to_string();
+            state.navigate_target(NavTarget::Tag(tag_id), Origin::Direct(DirectKind::Search));
             true
         }
         "mobile.explorer.new_doc_btn" => {

@@ -188,6 +188,27 @@ impl MobileShellView {
         false
     }
 
+    /// Single authoritative UI entry point for creating and titling a document from Search.
+    ///
+    /// Shared by both touch click (`mobile.search.create_doc_btn`) and screen-reader `Activate`
+    /// so both paths enforce the workspace write fence and persist through `workspace_bridge`.
+    pub(crate) fn create_titled_doc_from_search_action(
+        &mut self,
+        title: &str,
+        now_ms: f64,
+    ) -> bool {
+        let title = title.trim();
+        if title.is_empty() || self.state.is_active_workspace_write_fenced() {
+            return false;
+        }
+        let doc_id = self.create_doc_action(None, now_ms);
+        if doc_id.is_empty() {
+            return false;
+        }
+        let _ = self.rename_doc_action(&doc_id, title, now_ms.max(1.0) as i64);
+        true
+    }
+
     /// Single authoritative UI entry point for opening or creating a journal document.
     ///
     /// When a live [`MobileWorkspaceBridge`] is mounted, errors never fall back to ephemeral
@@ -427,6 +448,15 @@ impl MobileShellView {
                 let date = self.state.selected_journal_date.clone();
                 self.open_or_create_journal_action(&date, now_ms);
                 Some(true)
+            }
+            "mobile.search.create_doc_btn" => {
+                if self.state.route != crate::state::MobileRoute::Search
+                    || self.state.active_sheet != crate::state::MobileSheet::None
+                {
+                    return Some(false);
+                }
+                let title = self.state.search_query.trim().to_string();
+                Some(self.create_titled_doc_from_search_action(&title, now_ms))
             }
             "mobile.sheet.doc_action.trash" => {
                 let ws_id = self.state.active_workspace_id().to_string();

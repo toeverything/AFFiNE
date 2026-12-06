@@ -169,8 +169,12 @@ impl MobileShellView {
             return;
         }
         let email = self.state.cloud.email_field.text.trim().to_string();
-        if !email.contains('@') {
-            self.state.cloud.sign_in_error = Some(locale.strings().invalid_email_error.to_string());
+        if !crate::state::CloudShellState::is_valid_email(&email) {
+            self.state.cloud.sign_in_error = Some(
+                crate::strings::auth_settings::AuthSettingsStrings::for_locale(locale)
+                    .email_invalid_inline
+                    .to_string(),
+            );
             return;
         }
         let Some(shared) = self.cloud_host.clone() else {
@@ -253,6 +257,10 @@ impl MobileShellView {
                             let _ = shell
                                 .state
                                 .apply_sign_in_step_result(step_res, next_field, now_ms);
+                            if let Some(wait_secs) = shell.state.cloud.resend_cooldown_secs(now_ms)
+                            {
+                                shell.schedule_resend_cooldown_refresh(wait_secs, cx);
+                            }
                         }
                         None => {
                             shell.state.cloud.sign_in_error =
@@ -365,20 +373,33 @@ impl MobileShellView {
 
     pub(crate) fn resend_code_action(&mut self, cx: &mut ui::Context<Self>) {
         let now_ms = self.now_ms(cx) as i64;
+        if self.state.cloud.resend_cooldown_secs(now_ms).is_some() {
+            return;
+        }
         self.spawn_flow_step(now_ms, cx, move |flow, port| {
             Box::pin(async move {
                 let res = flow.request_code(port, now_ms).await;
-                (res, None)
+                let next_field = match flow.step() {
+                    SignInStep::EnteringCode { .. } => Some(SignInField::Code),
+                    SignInStep::SolvingCaptcha { .. } => Some(SignInField::Captcha),
+                    _ => None,
+                };
+                (res, next_field)
             })
         });
     }
 
     pub(crate) fn resend_magic_link_action(&mut self, cx: &mut ui::Context<Self>) {
         let now_ms = self.now_ms(cx) as i64;
+        if self.state.cloud.resend_cooldown_secs(now_ms).is_some() {
+            return;
+        }
         self.spawn_flow_step(now_ms, cx, move |flow, port| {
             Box::pin(async move {
                 let res = flow.request_magic_link(port, None, now_ms).await;
-                (res, None)
+                let next_field = matches!(flow.step(), SignInStep::SolvingCaptcha { .. })
+                    .then_some(SignInField::Captcha);
+                (res, next_field)
             })
         });
     }
@@ -443,10 +464,24 @@ impl MobileShellView {
                         let _ = shell
                             .state
                             .apply_sign_in_step_result(step_res, next_field, now_ms);
+                        if let Some(wait_secs) = shell.state.cloud.resend_cooldown_secs(now_ms) {
+                            shell.schedule_resend_cooldown_refresh(wait_secs, cx);
+                        }
                     }
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    fn schedule_resend_cooldown_refresh(&self, wait_secs: u64, cx: &mut ui::Context<Self>) {
+        let clock = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            clock
+                .timer(std::time::Duration::from_secs(wait_secs.max(1)))
+                .await;
+            let _ = view.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }

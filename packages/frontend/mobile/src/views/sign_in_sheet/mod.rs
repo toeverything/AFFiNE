@@ -1,17 +1,20 @@
 //! Bottom sheets for cloud authentication (`SignInSheet`) and native self-hosted server addition
 //! (`AddServerSheet`), sharing the single `MobileShellView` text-input & IME pipeline.
 
-use affine_client::{DEFAULT_CLOUD_SERVER_ID, SignInStep};
+pub(crate) mod oauth;
+mod server;
+pub(crate) mod validation;
+
+use affine_client::SignInStep;
 use ui::{
     Context, Direction, ElementInputHandler, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
-use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
-    state::{CLOUD_FIELD_TEXT_SIZE, FieldScroll, MobileAppState, MobileOAuthProvider, SignInField},
-    strings::MobileStrings,
+    state::{CLOUD_FIELD_TEXT_SIZE, FieldScroll, MobileAppState, SignInField},
+    strings::{MobileStrings, auth_settings::AuthSettingsStrings},
 };
 
 use super::{
@@ -20,7 +23,12 @@ use super::{
     row_dir,
 };
 
-pub(super) struct CloudFieldSpec<'a> {
+use self::{
+    oauth::{render_oauth_section, resolve_oauth_providers},
+    server::{email_banner, error_banner, render_server_selector},
+};
+
+pub(in crate::views) struct CloudFieldSpec<'a> {
     pub id: &'static str,
     pub which: SignInField,
     pub placeholder: &'static str,
@@ -31,8 +39,33 @@ pub(super) struct CloudFieldSpec<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_cloud_field(
+pub(in crate::views) fn render_cloud_field(
     spec: CloudFieldSpec<'_>,
+    accepts_input: bool,
+    text_focus: &FocusHandle,
+    palette: MobilePalette,
+    dir: Direction,
+    a11y_bounds: &A11yBoundsMap,
+    window: &Window,
+    cx: &mut Context<MobileShellView>,
+) -> ui::Stateful<ui::Div> {
+    render_cloud_field_styled(
+        spec,
+        false,
+        accepts_input,
+        text_focus,
+        palette,
+        dir,
+        a11y_bounds,
+        window,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_cloud_field_styled(
+    spec: CloudFieldSpec<'_>,
+    has_error: bool,
     accepts_input: bool,
     text_focus: &FocusHandle,
     palette: MobilePalette,
@@ -58,6 +91,14 @@ pub(super) fn render_cloud_field(
         cx,
     );
 
+    let border_color = if has_error {
+        palette.danger
+    } else if focused {
+        palette.accent
+    } else {
+        palette.border
+    };
+
     let mut box_el = row_dir(dir)
         .id(field_id)
         .snapshot(field_id, Some("mobile.sheet.panel"))
@@ -69,11 +110,7 @@ pub(super) fn render_cloud_field(
         .rounded(px(12.0))
         .bg(palette.bg_canvas)
         .border_1()
-        .border_color(if focused {
-            palette.accent
-        } else {
-            palette.border
-        })
+        .border_color(border_color)
         .overflow_hidden()
         .child(a11y_bounds_probe(field_id, a11y_bounds.clone()))
         .child(inner);
@@ -106,7 +143,7 @@ pub(super) fn render_cloud_field(
     box_el
 }
 
-pub(super) fn action_button(
+pub(in crate::views) fn action_button(
     id: &'static str,
     label: &str,
     primary: bool,
@@ -157,7 +194,7 @@ pub(super) fn action_button(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_sign_in_content(
+pub(in crate::views) fn render_sign_in_content(
     state: &MobileAppState,
     compact: bool,
     now_ms: f64,
@@ -170,128 +207,17 @@ pub(super) fn render_sign_in_content(
     window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
+    let locale = state.locale();
+    let auth_strings = AuthSettingsStrings::for_locale(locale);
+    let vp_h: f32 = window.viewport_size().height.into();
+    let full_width_oauth = !compact && vp_h >= 680.0;
+
     let mut left_items: Vec<ui::AnyElement> = Vec::new();
     let mut right_items: Vec<ui::AnyElement> = Vec::new();
 
-    // Server selector card (official cloud + native self-hosted endpoints per F3)
-    let mut server_list = div()
-        .w_full()
-        .rounded(px(12.0))
-        .bg(palette.bg_canvas)
-        .border_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col()
-        .overflow_hidden();
-
-    let servers = state.cloud.registry.list();
-    for (idx, entry) in servers.iter().enumerate() {
-        let selected = entry.id == state.cloud.selected_server_id;
-        let server_id = entry.id.clone();
-        let row_id = format!("mobile.sheet.sign_in.server.{}", entry.id);
-        let label = if entry.id == DEFAULT_CLOUD_SERVER_ID || !entry.is_self_hosted {
-            strings.official_cloud_name.to_string()
-        } else {
-            entry
-                .base_url
-                .trim_start_matches("https://")
-                .trim_start_matches("http://")
-                .to_string()
-        };
-        let mut row = row_dir(dir)
-            .id(row_id.clone())
-            .snapshot(row_id.clone(), Some("mobile.sheet.panel"))
-            .relative()
-            .w_full()
-            .h(px(44.0))
-            .flex_shrink(0.0)
-            .ps(px(12.0), dir)
-            .pe(px(12.0), dir)
-            .justify_between()
-            .gap(px(8.0))
-            .overflow_hidden()
-            .child(a11y_bounds_probe(row_id, a11y_bounds.clone()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_size(px(13.0))
-                    .text_color(palette.text_primary)
-                    .align_start_for(dir)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(palette.accent)
-                    .child(if selected { "✓" } else { "" }),
-            );
-        if idx > 0 {
-            row = row.border_t(px(1.0)).border_color(palette.border);
-        }
-        if accepts_input {
-            row = row.on_click(cx.listener(move |this, _, _, cx| {
-                this.state.cloud.select_server(&server_id);
-                this.state.cloud.ensure_sign_in_flow();
-                cx.notify();
-            }));
-        }
-        server_list = server_list.child(row);
-    }
-
-    if state.cloud.can_add_self_hosted() {
-        let mut add_row = row_dir(dir)
-            .id("mobile.sheet.sign_in.add_server_btn")
-            .snapshot(
-                "mobile.sheet.sign_in.add_server_btn",
-                Some("mobile.sheet.panel"),
-            )
-            .relative()
-            .w_full()
-            .h(px(44.0))
-            .flex_shrink(0.0)
-            .ps(px(12.0), dir)
-            .pe(px(12.0), dir)
-            .gap(px(8.0))
-            .border_t(px(1.0))
-            .border_color(palette.border)
-            .overflow_hidden()
-            .child(a11y_bounds_probe(
-                "mobile.sheet.sign_in.add_server_btn",
-                a11y_bounds.clone(),
-            ))
-            .child(
-                svg()
-                    .data(icons::PLUS.svg.as_bytes())
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .text_color(palette.accent),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_size(px(13.0))
-                    .text_color(palette.accent)
-                    .align_start_for(dir)
-                    .child(strings.add_self_hosted_server),
-            );
-        if accepts_input {
-            add_row = add_row.on_click(cx.listener(|this, _, window, cx| {
-                let t = this.now_ms(cx);
-                if this
-                    .state
-                    .open_add_server_sheet(Some("mobile.sheet.sign_in.add_server_btn"), t)
-                {
-                    window.focus(&this.search_focus, cx);
-                }
-                cx.notify();
-            }));
-        }
-        server_list = server_list.child(add_row);
-    }
+    // Server selector card (official cloud + self-hosted entry always reachable on native).
+    let server_list =
+        render_server_selector(state, accepts_input, palette, dir, strings, a11y_bounds, cx);
     left_items.push(server_list.into_any_element());
 
     let step = state
@@ -300,82 +226,25 @@ pub(super) fn render_sign_in_content(
         .as_ref()
         .map_or(SignInStep::Idle, |f| f.step().clone());
     let focused_field = state.cloud.sign_in_focused_field;
+    let has_error = state.cloud.sign_in_error.is_some();
 
     match step {
         SignInStep::Idle | SignInStep::WaitingOAuth { .. } | SignInStep::Authenticated => {
-            // Top OAuth shortcut pills (`Google` / `GitHub` / `Apple` / `OIDC`): 4-across in
-            // compact landscape, 2x2 grid in portrait.
-            let mut pills = Vec::new();
-            for provider in MobileOAuthProvider::ALL.iter().copied() {
-                let id = oauth_a11y_id(provider);
-                let mut pill = div()
-                    .id(id)
-                    .snapshot(id, Some("mobile.sheet.panel"))
-                    .relative()
-                    .flex_1()
-                    .min_w(px(44.0))
-                    .h(px(44.0))
-                    .px(px(6.0))
-                    .rounded(px(12.0))
-                    .bg(palette.bg_canvas)
-                    .border_1()
-                    .border_color(palette.border)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .child(a11y_bounds_probe(id, a11y_bounds.clone()))
-                    .child(
-                        div()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_size(px(13.0))
-                            .text_color(palette.text_primary)
-                            .child(provider.label()),
-                    );
-                if accepts_input {
-                    pill = pill.on_click(cx.listener(move |this, _, _, cx| {
-                        this.trigger_oauth_sign_in(provider, cx);
-                        cx.notify();
-                    }));
-                }
-                pills.push(pill);
-            }
-            if compact {
-                let mut row = row_dir(dir).w_full().gap(px(4.0));
-                for pill in pills {
-                    row = row.child(pill);
-                }
-                right_items.push(row.into_any_element());
-            } else {
-                let mut iter = pills.into_iter();
-                if let (Some(p0), Some(p1), Some(p2), Some(p3)) =
-                    (iter.next(), iter.next(), iter.next(), iter.next())
-                {
-                    right_items.push(
-                        row_dir(dir)
-                            .w_full()
-                            .gap(px(8.0))
-                            .child(p0)
-                            .child(p1)
-                            .into_any_element(),
-                    );
-                    right_items.push(
-                        row_dir(dir)
-                            .w_full()
-                            .gap(px(8.0))
-                            .child(p2)
-                            .child(p3)
-                            .into_any_element(),
-                    );
-                } else {
-                    for pill in iter {
-                        right_items.push(pill.into_any_element());
-                    }
-                }
-            }
+            let providers = resolve_oauth_providers(state.cloud.selected_server_entry());
+            right_items.extend(render_oauth_section(
+                &providers,
+                compact,
+                full_width_oauth,
+                accepts_input,
+                locale,
+                palette,
+                dir,
+                auth_strings,
+                a11y_bounds,
+                cx,
+            ));
 
-            let email_field = render_cloud_field(
+            let email_field = render_cloud_field_styled(
                 CloudFieldSpec {
                     id: "mobile.sheet.sign_in.email_field",
                     which: SignInField::Email,
@@ -390,6 +259,7 @@ pub(super) fn render_sign_in_content(
                     scroll: state.cloud.email_field.scroll,
                     scroll_slot: |s| &mut s.cloud.email_field.scroll,
                 },
+                has_error,
                 accepts_input,
                 text_focus,
                 palette,
@@ -407,12 +277,15 @@ pub(super) fn render_sign_in_content(
                 a11y_bounds,
             );
             if accepts_input {
-                cont_btn = cont_btn.on_click(cx.listener(|this, _, _, cx| {
+                cont_btn = cont_btn.on_click(cx.listener(move |this, _, _, cx| {
                     this.submit_email_action(cx);
                     cx.notify();
                 }));
             }
             right_items.push(email_field.into_any_element());
+            if let Some(err) = &state.cloud.sign_in_error {
+                right_items.push(error_banner(err, palette, dir).into_any_element());
+            }
             right_items.push(cont_btn.into_any_element());
         }
         SignInStep::EnteringPassword { email } => {
@@ -428,7 +301,8 @@ pub(super) fn render_sign_in_content(
                 )
                 .into_any_element(),
             );
-            let pw_field = render_cloud_field(
+            let pw_visible = state.cloud.sign_in_password_visible;
+            let pw_field = render_cloud_field_styled(
                 CloudFieldSpec {
                     id: "mobile.sheet.sign_in.password_field",
                     which: SignInField::Password,
@@ -438,11 +312,12 @@ pub(super) fn render_sign_in_content(
                         &state.cloud.password_field,
                         CLOUD_FIELD_TEXT_SIZE,
                         window_focused && focused_field == SignInField::Password,
-                        true,
+                        !pw_visible,
                     ),
                     scroll: state.cloud.password_field.scroll,
                     scroll_slot: |s| &mut s.cloud.password_field.scroll,
                 },
+                has_error,
                 accepts_input,
                 text_focus,
                 palette,
@@ -451,6 +326,51 @@ pub(super) fn render_sign_in_content(
                 window,
                 cx,
             );
+            let mut toggle_pw = div()
+                .id("mobile.sheet.sign_in.toggle_password_btn")
+                .snapshot(
+                    "mobile.sheet.sign_in.toggle_password_btn",
+                    Some("mobile.sheet.panel"),
+                )
+                .relative()
+                .w(px(44.0))
+                .h(px(44.0))
+                .flex_shrink(0.0)
+                .rounded(px(12.0))
+                .bg(palette.bg_canvas)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(a11y_bounds_probe(
+                    "mobile.sheet.sign_in.toggle_password_btn",
+                    a11y_bounds.clone(),
+                ))
+                .child(
+                    svg()
+                        .data(if pw_visible {
+                            icons::INVISIBLE.svg.as_bytes()
+                        } else {
+                            icons::VIEW.svg.as_bytes()
+                        })
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .text_color(palette.text_secondary),
+                );
+            if accepts_input {
+                toggle_pw = toggle_pw.on_click(cx.listener(|this, _, _, cx| {
+                    this.state.cloud.sign_in_password_visible =
+                        !this.state.cloud.sign_in_password_visible;
+                    cx.notify();
+                }));
+            }
+            let pw_row = row_dir(dir)
+                .w_full()
+                .gap(px(8.0))
+                .child(div().flex_1().min_w(px(0.0)).child(pw_field))
+                .child(toggle_pw);
+
             let mut submit = action_button(
                 "mobile.sheet.sign_in.submit_btn",
                 strings.sign_in_submit,
@@ -465,8 +385,43 @@ pub(super) fn render_sign_in_content(
                     cx.notify();
                 }));
             }
-            right_items.push(pw_field.into_any_element());
+
+            let mut forgot_btn = div()
+                .id("mobile.sheet.sign_in.forgot_password_btn")
+                .snapshot(
+                    "mobile.sheet.sign_in.forgot_password_btn",
+                    Some("mobile.sheet.panel"),
+                )
+                .relative()
+                .w_full()
+                .h(px(44.0))
+                .flex_shrink(0.0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(a11y_bounds_probe(
+                    "mobile.sheet.sign_in.forgot_password_btn",
+                    a11y_bounds.clone(),
+                ))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(palette.accent)
+                        .child(auth_strings.forgot_password_code),
+                );
+            if accepts_input {
+                forgot_btn = forgot_btn.on_click(cx.listener(|this, _, _, cx| {
+                    this.resend_code_action(cx);
+                    cx.notify();
+                }));
+            }
+
+            right_items.push(pw_row.into_any_element());
+            if let Some(err) = &state.cloud.sign_in_error {
+                right_items.push(error_banner(err, palette, dir).into_any_element());
+            }
             right_items.push(submit.into_any_element());
+            right_items.push(forgot_btn.into_any_element());
         }
         SignInStep::EnteringCode { email, .. } => {
             left_items.push(
@@ -481,7 +436,7 @@ pub(super) fn render_sign_in_content(
                 )
                 .into_any_element(),
             );
-            let code_field = render_cloud_field(
+            let code_field = render_cloud_field_styled(
                 CloudFieldSpec {
                     id: "mobile.sheet.sign_in.code_field",
                     which: SignInField::Code,
@@ -496,6 +451,7 @@ pub(super) fn render_sign_in_content(
                     scroll: state.cloud.code_field.scroll,
                     scroll_slot: |s| &mut s.cloud.code_field.scroll,
                 },
+                has_error,
                 accepts_input,
                 text_focus,
                 palette,
@@ -531,13 +487,19 @@ pub(super) fn render_sign_in_content(
                 palette,
                 a11y_bounds,
             );
-            if accepts_input && cooldown.is_none() {
+            if accepts_input {
                 resend = resend.on_click(cx.listener(|this, _, _, cx| {
-                    this.resend_code_action(cx);
+                    let t = this.now_ms(cx) as i64;
+                    if this.state.cloud.resend_cooldown_secs(t).is_none() {
+                        this.resend_code_action(cx);
+                    }
                     cx.notify();
                 }));
             }
             right_items.push(code_field.into_any_element());
+            if let Some(err) = &state.cloud.sign_in_error {
+                right_items.push(error_banner(err, palette, dir).into_any_element());
+            }
             if compact {
                 right_items.push(
                     row_dir(dir)
@@ -590,11 +552,17 @@ pub(super) fn render_sign_in_content(
                 palette,
                 a11y_bounds,
             );
-            if accepts_input && cooldown.is_none() {
+            if accepts_input {
                 resend = resend.on_click(cx.listener(|this, _, _, cx| {
-                    this.resend_magic_link_action(cx);
+                    let t = this.now_ms(cx) as i64;
+                    if this.state.cloud.resend_cooldown_secs(t).is_none() {
+                        this.resend_magic_link_action(cx);
+                    }
                     cx.notify();
                 }));
+            }
+            if let Some(err) = &state.cloud.sign_in_error {
+                right_items.push(error_banner(err, palette, dir).into_any_element());
             }
             right_items.push(resend.into_any_element());
         }
@@ -625,7 +593,7 @@ pub(super) fn render_sign_in_content(
                     .child(strings.captcha_required_hint)
                     .into_any_element(),
             );
-            let cap_field = render_cloud_field(
+            let cap_field = render_cloud_field_styled(
                 CloudFieldSpec {
                     id: "mobile.sheet.sign_in.captcha_field",
                     which: SignInField::Captcha,
@@ -640,6 +608,7 @@ pub(super) fn render_sign_in_content(
                     scroll: state.cloud.captcha_field.scroll,
                     scroll_slot: |s| &mut s.cloud.captcha_field.scroll,
                 },
+                has_error,
                 accepts_input,
                 text_focus,
                 palette,
@@ -663,23 +632,11 @@ pub(super) fn render_sign_in_content(
                 }));
             }
             right_items.push(cap_field.into_any_element());
+            if let Some(err) = &state.cloud.sign_in_error {
+                right_items.push(error_banner(err, palette, dir).into_any_element());
+            }
             right_items.push(submit.into_any_element());
         }
-    }
-
-    if let Some(err) = &state.cloud.sign_in_error {
-        right_items.push(
-            div()
-                .w_full()
-                .p(px(10.0))
-                .rounded(px(10.0))
-                .bg(palette.danger_soft)
-                .text_size(px(12.0))
-                .text_color(palette.danger)
-                .align_start_for(dir)
-                .child(err.clone())
-                .into_any_element(),
-        );
     }
 
     if compact {
@@ -704,81 +661,4 @@ pub(super) fn render_sign_in_content(
         root = root.child(item);
     }
     root
-}
-
-fn email_banner(
-    email: &str,
-    accepts_input: bool,
-    palette: MobilePalette,
-    dir: Direction,
-    strings: &'static MobileStrings,
-    a11y_bounds: &A11yBoundsMap,
-    cx: &mut Context<MobileShellView>,
-) -> ui::Div {
-    let mut change_btn = div()
-        .id("mobile.sheet.sign_in.change_email_btn")
-        .snapshot(
-            "mobile.sheet.sign_in.change_email_btn",
-            Some("mobile.sheet.panel"),
-        )
-        .relative()
-        .h(px(44.0))
-        .min_w(px(64.0))
-        .px(px(10.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink(0.0)
-        .text_size(px(12.0))
-        .text_color(palette.accent)
-        .child(a11y_bounds_probe(
-            "mobile.sheet.sign_in.change_email_btn",
-            a11y_bounds.clone(),
-        ))
-        .child(strings.use_another_email);
-    if accepts_input {
-        change_btn = change_btn.on_click(cx.listener(|this, _, _, cx| {
-            this.state.cloud.bump_cloud_generation();
-            if let Some(flow) = this.state.cloud.sign_in_flow.as_mut() {
-                flow.cancel();
-            }
-            this.state.cloud.sign_in_error = None;
-            this.state.cloud.sign_in_focused_field = SignInField::Email;
-            cx.notify();
-        }));
-    }
-
-    row_dir(dir)
-        .w_full()
-        .h(px(46.0))
-        .flex_shrink(0.0)
-        .ps(px(12.0), dir)
-        .pe(px(4.0), dir)
-        .rounded(px(12.0))
-        .bg(palette.bg_canvas)
-        .border_1()
-        .border_color(palette.border)
-        .justify_between()
-        .gap(px(8.0))
-        .overflow_hidden()
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(13.0))
-                .text_color(palette.text_primary)
-                .align_start_for(dir)
-                .child(email.to_string()),
-        )
-        .child(change_btn)
-}
-
-pub(crate) const fn oauth_a11y_id(provider: MobileOAuthProvider) -> &'static str {
-    match provider {
-        MobileOAuthProvider::Google => "mobile.sheet.sign_in.oauth.google",
-        MobileOAuthProvider::GitHub => "mobile.sheet.sign_in.oauth.github",
-        MobileOAuthProvider::Apple => "mobile.sheet.sign_in.oauth.apple",
-        MobileOAuthProvider::Oidc => "mobile.sheet.sign_in.oauth.oidc",
-    }
 }

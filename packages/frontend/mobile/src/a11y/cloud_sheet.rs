@@ -43,10 +43,31 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                 .map_or(affine_client::SignInStep::Idle, |f| f.step().clone());
             match step {
                 affine_client::SignInStep::EnteringPassword { .. } => {
+                    let auth_strings =
+                        crate::strings::auth_settings::AuthSettingsStrings::for_locale(
+                            state.locale(),
+                        );
                     intro_nodes.push((
                         "mobile.sheet.sign_in.password_field".to_string(),
                         AccessibilityRole::TextField,
                         strings.password_placeholder.to_string(),
+                        44.0,
+                    ));
+                    rows.push((
+                        "mobile.sheet.sign_in.toggle_password_btn".to_string(),
+                        if state.cloud.sign_in_password_visible {
+                            auth_strings.hide_password_label
+                        } else {
+                            auth_strings.show_password_label
+                        }
+                        .to_string(),
+                        false,
+                        44.0,
+                    ));
+                    rows.push((
+                        "mobile.sheet.sign_in.forgot_password_btn".to_string(),
+                        auth_strings.forgot_password_code.to_string(),
+                        false,
                         44.0,
                     ));
                     rows.push((
@@ -123,7 +144,7 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                     ));
                 }
                 _ => {
-                    for p in crate::state::MobileOAuthProvider::ALL {
+                    for p in state.cloud.resolve_oauth_providers() {
                         rows.push((
                             format!("mobile.sheet.sign_in.oauth.{}", p.id()),
                             p.label().to_string(),
