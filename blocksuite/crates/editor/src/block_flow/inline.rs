@@ -138,6 +138,10 @@ impl InlineLayout {
         }
     }
 
+    pub(crate) fn laid_out_utf16_end(&self) -> usize {
+        self.pieces.last().map_or(0, InlinePiece::source_end)
+    }
+
     /// Per-line `(line, x0, x1)` spans covering the UTF-16 source range `start..end`.
     pub fn selection_spans(&self, start: usize, end: usize) -> Vec<(usize, f32, f32)> {
         let mut spans: Vec<(usize, f32, f32)> = Vec::new();

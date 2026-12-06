@@ -1,4 +1,5 @@
 mod bench;
+mod bench_find;
 mod database_authoring_evidence;
 mod db_visual_evidence;
 mod demo;
@@ -17,6 +18,7 @@ mod scroll_picker_evidence;
 mod states;
 
 use bench::run_bench;
+use bench_find::bench_page_find;
 use demo::{record_authoring_demo, record_demo, record_edgeless_demo};
 use fps::{frame_interval, run_fps_check};
 use probes::{render_editor, run_probes};

@@ -134,6 +134,7 @@ impl PlaygroundView {
             Some(cx),
         );
         self.dismiss_all_database_authoring(None, cx);
+        self.dismiss_page_find(window.as_deref_mut(), cx);
         let was_editing_spatial = self.edgeless.authoring.editing_spatial_block().is_some();
         if was_editing_spatial || self.edgeless.authoring.label_editor().is_some() {
             self.edgeless_commit_inline_edit_inner(window.as_deref_mut(), cx);
@@ -221,6 +222,7 @@ impl PlaygroundView {
         notify_host: bool,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_page_find(window.as_deref_mut(), cx);
         self.editor.preedit = None;
         self.finish_inline_targets(
             InlineTargetEnd::DiscardPreedit,

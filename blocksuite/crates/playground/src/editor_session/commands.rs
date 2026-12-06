@@ -593,7 +593,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.route_editor_key_before_document(e, w, cx) {
+        if self.page_find_key(e, w, cx) || self.route_editor_key_before_document(e, w, cx) {
             return;
         }
         let m = e.keystroke.modifiers;

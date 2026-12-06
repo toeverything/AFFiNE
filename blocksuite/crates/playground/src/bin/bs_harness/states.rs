@@ -12,6 +12,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OverlayState {
     Default,
+    PageFind,
     SlashMenuOpen,
     SlashMenuFiltered,
     SlashMenuEmpty,
@@ -39,8 +40,9 @@ pub(super) enum OverlayState {
 }
 
 impl OverlayState {
-    pub(super) const ALL: [Self; 14] = [
+    pub(super) const ALL: [Self; 15] = [
         Self::Default,
+        Self::PageFind,
         Self::SlashMenuOpen,
         Self::SlashMenuFiltered,
         Self::SlashMenuEmpty,
@@ -67,6 +69,7 @@ impl OverlayState {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Default => "default",
+            Self::PageFind => "page_find",
             Self::SlashMenuOpen => "slash_menu_open",
             Self::SlashMenuFiltered => "slash_menu_filtered",
             Self::SlashMenuEmpty => "slash_menu_empty",
@@ -124,6 +127,11 @@ impl OverlayState {
     pub(super) fn expected(self) -> &'static [&'static str] {
         match self {
             Self::Default => &[],
+            Self::PageFind => &[
+                "overlay.page_find",
+                "overlay.page_find.count",
+                "page.find.current.0.0",
+            ],
             Self::SlashMenuOpen => &["overlay.slash_menu", "overlay.slash_menu.item.text"],
             Self::SlashMenuFiltered => &["overlay.slash_menu", "overlay.slash_menu.item.h1"],
             Self::SlashMenuEmpty => &[],
@@ -213,6 +221,23 @@ pub(super) fn apply_overlay_state(session: &HeadlessSession, state: OverlayState
     session.frame()?;
     match state {
         OverlayState::Default => {}
+        OverlayState::PageFind => {
+            session.select_text(INTRO, "page")?;
+            session
+                .headless_win
+                .dispatch_input(ui::PlatformInput::KeyDown(ui::KeyDownEvent {
+                    keystroke: ui::Keystroke {
+                        key: "f".into(),
+                        key_char: None,
+                        modifiers: ui::Modifiers {
+                            control: true,
+                            ..Default::default()
+                        },
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                }));
+        }
         OverlayState::SlashMenuOpen
         | OverlayState::SlashMenuFiltered
         | OverlayState::SlashMenuEmpty => {

@@ -14,6 +14,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.page_find_has_focus(window, cx) {
+            return self.cancel_find_composition(cx);
+        }
         if self.marked_text_range(window, cx).is_none() {
             return false;
         }
@@ -63,6 +66,7 @@ impl PlaygroundView {
         if self.table_cell_key_down(event, window, cx)
             || self.caption_editor_key_down(event, window, cx)
             || self.dismiss_database_transient_on_escape(window, cx)
+            || self.close_page_find(window, cx)
         {
             return true;
         }
@@ -90,6 +94,8 @@ impl PlaygroundView {
             } else {
                 self.database_authoring_key_down(event, window, cx)
             }
+        } else if self.page_find_has_focus(window, cx) {
+            return true;
         } else if self.pdf_viewer_key_down(event, cx) {
             true
         } else {

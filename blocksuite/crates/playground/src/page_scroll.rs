@@ -110,6 +110,7 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) {
         self.page_scroll_fling = None;
+        self.cancel_find_scroll();
         self.code_scroll_fling = None;
         self.popover_scroll_fling = None;
         if event.source == ui::ScrollSource::Touch {

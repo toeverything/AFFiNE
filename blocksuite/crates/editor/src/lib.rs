@@ -13,6 +13,7 @@ pub mod fuse;
 pub mod highlight;
 pub mod inline_input;
 pub mod overlays;
+pub mod page_find;
 pub mod rich_text;
 pub mod scroll;
 pub mod surface;

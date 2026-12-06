@@ -27,6 +27,7 @@ mod layout_cache;
 mod media_picker;
 mod options;
 pub mod overlays;
+mod page_find;
 mod page_outline;
 mod page_scroll;
 pub mod room_client;
@@ -208,6 +209,7 @@ pub struct PlaygroundView {
     pub(crate) blob_uploads: BTreeMap<String, view_room::BlobUploadState>,
     pub(crate) dirty_text: Option<BTreeSet<String>>,
     pub(crate) doc_rev: u64,
+    page_find: Option<Box<page_find::OpenPageFind>>,
     pub(crate) doc_epoch: u64,
     pub(crate) env_rev: u64,
     pub(crate) flow: BlockFlow,
@@ -401,6 +403,7 @@ impl PlaygroundView {
             blob_uploads: BTreeMap::new(),
             dirty_text: None,
             doc_rev: 0,
+            page_find: None,
             doc_epoch: 0,
             env_rev: 0,
             flow,
@@ -833,8 +836,8 @@ pub(crate) mod tests {
 
     pub(crate) struct Session {
         platform: Rc<HeadlessPlatform>,
-        app: ApplicationHandle,
-        window: WindowHandle<PlaygroundView>,
+        pub(crate) app: ApplicationHandle,
+        pub(crate) window: WindowHandle<PlaygroundView>,
         headless: HeadlessWindow,
     }
 

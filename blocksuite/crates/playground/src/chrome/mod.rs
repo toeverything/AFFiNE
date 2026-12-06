@@ -175,6 +175,10 @@ impl PlaygroundView {
         self.reveal_caret(effective_viewport_height, reveal_margin);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
         self.tick_edge_auto_scroll(&layout, now_ms, window);
+        if self.page_find.is_some() {
+            self.prepare_page_find(&layout, window, cx);
+            self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
+        }
         self.settle_outline_pin();
         if self.database_readonly && !self.database_readonly_toast_shown {
             let vis_top = self.scroll_y;
@@ -195,7 +199,11 @@ impl PlaygroundView {
             scroll_y: paint_scroll_y,
         };
         let caret_alpha = self.caret_blink_alpha(self.now_ms(cx));
-        let mut local = self.local_selection_elements(&layout, viewport, palette, caret_alpha);
+        let mut local = if self.page_find_has_focus(window, cx) {
+            Vec::new()
+        } else {
+            self.local_selection_elements(&layout, viewport, palette, caret_alpha)
+        };
         local.extend(self.database_inline_selection_elements(
             &layout,
             viewport,
@@ -228,8 +236,10 @@ impl PlaygroundView {
         });
         let modal_blocks_input = self.has_non_text_modal_open();
         let calc_hover = self.database_calc_hover_labels(palette, window);
+        let find_bar = self.render_page_find(viewport_width, palette, window, cx);
         surface
             .children(page_elements(&layout, marks, viewport, &paint))
+            .children(self.page_find_highlights(&layout, viewport, &paint, palette))
             .children(local)
             .when(!modal_blocks_input, |el| {
                 el.child(
@@ -251,6 +261,7 @@ impl PlaygroundView {
             .children(calc_hover)
             .children(table_toolbar)
             .children(scrollbar)
+            .children(find_bar)
             .into_any_element()
     }
 

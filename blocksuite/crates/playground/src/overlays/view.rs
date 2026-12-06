@@ -755,18 +755,18 @@ impl PlaygroundView {
             return Default::default();
         };
         let now_ms = self.now_ms(cx);
-        // The toolbar waits for a plain drag to finish, opens immediately on double/triple
-        // click until the pointer moves, and stays hidden in read-only mode.
+        // The toolbar waits for a plain selection drag to finish.
         let drag_hides_toolbar = self.editor.dragging
             && (self.editor.drag_mode == crate::editor_session::DragSelectionMode::Character
                 || self.editor.drag_moved);
-        let selection = (!self.page_readonly && !drag_hides_toolbar)
-            .then(|| {
-                self.selection_format(layout)
-                    .or_else(|| self.standalone_link_selection_format(layout))
-                    .or_else(|| self.table_cell_selection_format(layout))
-            })
-            .flatten();
+        let selection =
+            (!self.page_readonly && !drag_hides_toolbar && !self.page_find_has_focus(window, cx))
+                .then(|| {
+                    self.selection_format(layout)
+                        .or_else(|| self.standalone_link_selection_format(layout))
+                        .or_else(|| self.table_cell_selection_format(layout))
+                })
+                .flatten();
         if !self.page_readonly {
             self.sync_link_popup_for_caret(layout, now_ms);
         }

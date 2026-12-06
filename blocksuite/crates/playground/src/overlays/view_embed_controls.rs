@@ -72,7 +72,8 @@ impl PlaygroundView {
     }
 
     pub(crate) fn sync_embeds_shielded(&mut self) {
-        let embeds_shielded = self.doc_panel_tab.is_some()
+        let embeds_shielded = self.page_find.is_some()
+            || self.doc_panel_tab.is_some()
             || self.overlays.slash_menu().is_some()
             || self.overlays.linked_doc_menu().is_some()
             || self.overlays.equation_editor().is_some()

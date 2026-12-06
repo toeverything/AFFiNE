@@ -9,6 +9,7 @@ pub mod refs;
 pub mod room;
 pub mod schema;
 pub mod session;
+pub mod text_search;
 pub mod wire;
 
 use thiserror::Error;

@@ -84,8 +84,8 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 #[derive(Serialize)]
 pub(super) struct TimingStat {
-    median: f64,
-    p95: f64,
+    pub(super) median: f64,
+    pub(super) p95: f64,
 }
 
 #[derive(Default, Serialize)]
@@ -752,6 +752,7 @@ pub(super) fn run_bench(
     let (cold, edits, work) = bench_page(&session)?;
     bench_selection_steady_frames(&session)?;
     bench_code_preview_revision_lookups()?;
+    bench_page_find(&session)?;
     let (edgeless_ms, edgeless_relayouts) = bench_edgeless_1k()?;
     let metrics = PerfMetricsV1 {
         schema_version: 1,
