@@ -15,7 +15,7 @@ use crate::{DesktopFlexExt, DesktopPalette};
 
 pub(super) type InputCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
-pub(super) struct CloudTextInput {
+pub(crate) struct CloudTextInput {
     id: ElementId,
     snapshot: ui::SnapshotId,
     buffer: Utf16ImeBuffer,
@@ -29,7 +29,7 @@ pub(super) struct CloudTextInput {
 }
 
 impl CloudTextInput {
-    pub(super) fn new(
+    pub(crate) fn new(
         id: ElementId,
         snapshot: ui::SnapshotId,
         text: &str,
@@ -52,7 +52,7 @@ impl CloudTextInput {
         }
     }
 
-    pub(super) fn sync(
+    pub(crate) fn sync(
         &mut self,
         disabled: bool,
         palette: DesktopPalette,
@@ -63,15 +63,15 @@ impl CloudTextInput {
         self.on_submit = Some(on_submit);
     }
 
-    pub(super) fn focus(&self) -> &FocusHandle {
+    pub(crate) fn focus(&self) -> &FocusHandle {
         &self.focus
     }
 
-    pub(super) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         self.buffer.text()
     }
 
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.buffer = Utf16ImeBuffer::new(String::new(), false);
     }
 

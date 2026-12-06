@@ -275,7 +275,7 @@ impl DesktopShellView {
             async move |cloud| cloud.sign_in(action, now_ms).await,
             move |this, scope, cx| {
                 if let Some(scope) = scope {
-                    this.cloud.active_scope = Some(scope);
+                    this.cloud.active_scope = Some(scope.clone());
                     if this.cloud.dialog_revision == dialog_revision {
                         this.cloud.dialog = this
                             .cloud
@@ -283,6 +283,7 @@ impl DesktopShellView {
                             .then_some(CloudDialog::EnableCloud);
                         this.cloud.wake_sign_in_for_cloud = false;
                     }
+                    this.resume_pending_invite_after_sign_in(&scope, cx);
                 } else if this.cloud.dialog_revision == dialog_revision
                     && let Some(CloudDialog::SignIn { step, .. }) = &this.cloud.dialog
                     && let SignInStep::EnteringCode { resend_at_ms, .. }
@@ -405,7 +406,10 @@ impl DesktopShellView {
                         });
                     }).detach();
                 }
-                SignOutProgress::SignedOut { .. } => this.cloud.dialog = None,
+                SignOutProgress::SignedOut { .. } => {
+                    this.cloud.dialog = None;
+                    this.collab.history_recovery.clear();
+                }
                 _ => {}
             }
         }, cx);
@@ -595,7 +599,7 @@ impl DesktopShellView {
         }
     }
 
-    pub(crate) fn select_cloud_workspace(
+    pub fn select_cloud_workspace(
         &mut self,
         scope: AccountScope,
         id: String,
@@ -667,6 +671,7 @@ impl DesktopShellView {
             self.state.store.workspace_buckets.remove(&former);
         }
         let now_ms = self.state.logical_clock_ms;
+        let editor_updates = replica.editor_updates.clone();
         self.state.store.bind_writer(SessionWriter::new(
             shell_id.clone(),
             replica.session.clone(),
@@ -679,10 +684,12 @@ impl DesktopShellView {
             remote_id: id,
             shell_id,
             session: replica.session,
+            editor_updates,
             doc_id: None,
             collaborators: Vec::new(),
         });
         self.state.sidebar.dismiss_popups();
+        self.sync_history_recovery_context();
     }
 
     pub(crate) fn select_local_workspace(
@@ -710,6 +717,7 @@ impl DesktopShellView {
         self.save_local_workspaces();
         self.state.sidebar.expanded_groups.clear();
         self.state.sidebar.expanded_favorites.clear();
+        self.sync_history_recovery_context();
         cx.notify();
     }
 
@@ -773,6 +781,7 @@ impl DesktopShellView {
         self.state.navigate_active_pane(DesktopRoute::AllDocs);
         self.state.peek_view.close();
         self.save_local_workspaces();
+        self.sync_history_recovery_context();
         cx.notify();
     }
 }

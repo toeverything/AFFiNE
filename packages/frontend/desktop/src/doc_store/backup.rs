@@ -256,3 +256,169 @@ fn export_sqlite_backup_bytes(
     }
     result
 }
+
+impl DesktopDocStore {
+    pub(crate) fn allocate_unique_local_copy_id(&self, base_workspace_id: &str) -> String {
+        let first = format!("{base_workspace_id}-local");
+        if self.workspaces.iter().all(|ws| ws.id != first) {
+            return first;
+        }
+        let mut suffix = 2u64;
+        loop {
+            let candidate = format!("{base_workspace_id}-local-{suffix}");
+            if self.workspaces.iter().all(|ws| ws.id != candidate) {
+                return candidate;
+            }
+            suffix = suffix.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn snapshot_workspace_for_local_copy(
+        &self,
+        shell_workspace_id: &str,
+        local_copy_id: &str,
+        source_session: Option<&affine_client::WorkspaceSession>,
+    ) -> Option<(Vec<(String, Vec<u8>)>, super::WorkspaceBucket)> {
+        let (
+            source_directory,
+            source_docs,
+            source_folders,
+            source_collections,
+            source_tags,
+            source_links,
+        ) = if self.active_workspace().id == shell_workspace_id {
+            (
+                &self.directory,
+                &self.docs,
+                &self.folder_rows,
+                &self.collections,
+                &self.tag_colors,
+                &self.link_graph,
+            )
+        } else {
+            let idx = self
+                .workspaces
+                .iter()
+                .position(|ws| ws.id == shell_workspace_id)?;
+            let b = self.workspace_buckets.get(&idx)?;
+            (
+                &b.directory,
+                &b.docs,
+                &b.folder_rows,
+                &b.collections,
+                &b.tag_colors,
+                &b.link_graph,
+            )
+        };
+        let mut bucket = super::WorkspaceBucket::empty_for_workspace(local_copy_id)?;
+        bucket.folder_rows = source_folders.clone();
+        bucket.collections = source_collections.clone();
+        bucket.tag_colors = source_tags.clone();
+        bucket.link_graph = source_links.clone();
+
+        let mut encoded = Vec::with_capacity(
+            1 + WORKSPACE_DB_TABLE_NAMES.len() + USERDATA_TABLE_NAMES.len() + source_docs.len(),
+        );
+        let session_dir_guard = source_session.map(|s| s.directory().lock_directory());
+        let primary_db = session_dir_guard
+            .as_deref()
+            .map_or_else(|| source_directory.db(), |dir| dir.db());
+        let fallback_db = source_directory.db();
+        if let Ok(root_bytes) = primary_db.root().encode_update_v1() {
+            let _ = bucket
+                .directory
+                .db_mut()
+                .apply_remote_root_update(&root_bytes);
+            encoded.push((local_copy_id.to_owned(), root_bytes));
+        }
+        for &table in WORKSPACE_DB_TABLE_NAMES {
+            if let Some(doc) = primary_db
+                .db_table(table)
+                .or_else(|| fallback_db.db_table(table))
+                && let Ok(bytes) = doc.encode_update_v1()
+            {
+                let _ = bucket.directory.db_mut().load_db_table(table, &bytes);
+                encoded.push((table.local_doc_id(), bytes));
+            }
+        }
+        let local_uid = bucket.directory.db().user_id().to_owned();
+        for &table in USERDATA_TABLE_NAMES {
+            if let Some(doc) = primary_db
+                .userdata_table(table)
+                .or_else(|| fallback_db.userdata_table(table))
+                && let Ok(bytes) = doc.encode_update_v1()
+            {
+                let _ = bucket.directory.db_mut().load_userdata_table(table, &bytes);
+                encoded.push((table.local_doc_id(&local_uid), bytes));
+            }
+        }
+        drop(session_dir_guard);
+
+        for (doc_id, entry) in source_docs {
+            let Ok(bytes) = entry.session.encode_update_v1() else {
+                continue;
+            };
+            let Ok(client_id) = super::try_random_client_id() else {
+                continue;
+            };
+            let Ok(mut page) =
+                blocksuite_playground_doc::session::PageDocSession::new(doc_id, client_id)
+            else {
+                continue;
+            };
+            if page.apply_remote_update_v1(&bytes).is_err() {
+                continue;
+            }
+            if bucket
+                .directory
+                .db()
+                .root()
+                .get_page(doc_id)
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                let _ = bucket.directory.db_mut().create_page(
+                    affine_store::workspace_db::PageIdSource::Explicit(doc_id),
+                    &entry.meta.title,
+                    entry.meta.updated_at_ms.max(1),
+                );
+            }
+            let snapshot = page
+                .read_page_snapshot()
+                .unwrap_or_else(|_| entry.snapshot.clone());
+            let revision = page.revision();
+            encoded.push((doc_id.clone(), bytes));
+            bucket.docs.insert(
+                doc_id.clone(),
+                super::LiveDocEntry {
+                    meta: entry.meta.clone(),
+                    session: page,
+                    note_id: entry.note_id.clone(),
+                    surface_id: entry.surface_id.clone(),
+                    snapshot,
+                    revision,
+                    hydration: super::DocHydrationState::Hydrated,
+                },
+            );
+        }
+        let _ = bucket.directory.db_mut().drain_pending_updates();
+        Some((encoded, bucket))
+    }
+
+    pub(crate) fn append_local_workspace_with_bucket(
+        &mut self,
+        id: String,
+        name: String,
+        bucket: super::WorkspaceBucket,
+    ) -> usize {
+        let index = self.workspaces.len();
+        self.workspaces.push(super::DesktopWorkspace {
+            id,
+            name,
+            kind: super::WorkspaceKind::Local,
+        });
+        self.workspace_buckets.insert(index, bucket);
+        index
+    }
+}

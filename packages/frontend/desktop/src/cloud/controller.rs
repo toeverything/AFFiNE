@@ -146,6 +146,15 @@ impl DesktopCloud {
                 (scope, access)
             })
             .collect();
+        state.auth_generations = state
+            .access
+            .keys()
+            .filter_map(|scope| {
+                self.coordinator
+                    .generation(scope)
+                    .map(|generation| (scope.clone(), generation))
+            })
+            .collect();
         state.workspace_access = self
             .accounts
             .iter()
@@ -526,5 +535,30 @@ impl DesktopCloud {
             _ => {}
         }
         Ok(())
+    }
+
+    pub(crate) fn add_workspace_for_scope(
+        &mut self,
+        scope: &AccountScope,
+        workspace: RemoteWorkspace,
+    ) {
+        let account = self.accounts.entry(scope.clone()).or_default();
+        if let Some(existing) = account
+            .workspaces
+            .iter_mut()
+            .find(|entry| entry.id == workspace.id)
+        {
+            *existing = workspace;
+        } else {
+            account.workspaces.push(workspace);
+        }
+    }
+
+    pub(crate) fn remove_workspace_for_scope(&mut self, scope: &AccountScope, workspace_id: &str) {
+        if let Some(account) = self.accounts.get_mut(scope) {
+            account
+                .workspaces
+                .retain(|workspace| workspace.id != workspace_id);
+        }
     }
 }

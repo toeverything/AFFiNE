@@ -291,6 +291,7 @@ pub(super) fn push_focus_stop(
 pub(super) fn navigation(
     page: Page,
     selection: &Entity<Page>,
+    is_cloud: bool,
     (palette, mode): (DesktopPalette, ui_tokens::ThemeMode),
     t: &super::i18n::SettingsStrings,
     nav_scroll: Option<&ScrollRegion>,
@@ -397,7 +398,12 @@ pub(super) fn navigation(
                 .children(tabs.iter().copied().map(&mut item))
         };
         let general = group(t.general_group, &Page::GENERAL);
-        let workspace = group(t.workspace_group, &Page::WORKSPACE);
+        let workspace_tabs: &[Page] = if is_cloud {
+            &Page::WORKSPACE_CLOUD
+        } else {
+            &Page::WORKSPACE
+        };
+        let workspace = group(t.workspace_group, workspace_tabs);
         let about = item(Page::About);
         let body = nav
             .min_h(ui::relative(1.0))
@@ -413,6 +419,11 @@ pub(super) fn navigation(
             .flex_shrink(0.0)
             .into_any_element()
     } else {
+        let all_tabs: &[Page] = if is_cloud {
+            &Page::ALL_CLOUD
+        } else {
+            &Page::ALL
+        };
         nav.gap(px(6.0))
             .child(title)
             .child(
@@ -421,7 +432,7 @@ pub(super) fn navigation(
                     .flex_row()
                     .flex_wrap()
                     .gap(px(4.0))
-                    .children(Page::ALL.into_iter().map(&mut item)),
+                    .children(all_tabs.iter().copied().map(&mut item)),
             )
             .into_any_element()
     }

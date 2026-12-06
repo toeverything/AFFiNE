@@ -1,12 +1,19 @@
 //! Desktop account, workspace, and collaboration state.
 
 pub(crate) mod chrome;
+pub mod collab;
 mod controller;
 mod deployment;
-mod input;
+mod history_ops;
+pub(crate) mod input;
+mod invite_ops;
+mod leave_ops;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
+mod members_ops;
 mod migration;
+pub mod public_reader;
+mod share_ops;
 mod shell;
 #[cfg(not(target_family = "wasm"))]
 mod vault;
@@ -14,11 +21,19 @@ pub(crate) mod view;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web;
 
+pub use collab::{
+    DesktopCollabPorts, DesktopCollabState, DesktopLocalCopyHost, HistoryModalState, HistoryTab,
+    InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice, MembersPanelState,
+    SharePublishState,
+};
 pub use controller::{DesktopCloud, DesktopCloudHost, DesktopCloudServices, DesktopSignInAction};
 pub use deployment::DesktopReleaseChannel;
 #[cfg(not(target_family = "wasm"))]
 pub use loopback::{DesktopOAuthCallback, DesktopOAuthListener};
 pub use migration::{DesktopMigration, DesktopMigrationHost};
+pub use public_reader::{
+    PUBLIC_SECTION_PAGE_SIZE, PublicDocView, PublicParagraph, PublicReaderState, PublicReaderView,
+};
 #[cfg(not(target_family = "wasm"))]
 pub use vault::{DesktopCredentialCipher, DesktopFileCredentialVault, DesktopInstanceLock};
 
@@ -60,7 +75,9 @@ pub struct DesktopCloudState {
     pub(crate) servers: Vec<ServerEntry>,
     pub(crate) accounts: BTreeMap<AccountScope, DesktopCloudAccount>,
     pub(crate) access: BTreeMap<AccountScope, AccountAccess>,
+    pub(crate) auth_generations: BTreeMap<AccountScope, u64>,
     pub(crate) workspace_access: BTreeMap<(AccountScope, String), AccountAccess>,
+    pub(crate) write_fenced_workspaces: std::collections::BTreeSet<(AccountScope, String)>,
     pub(crate) active_scope: Option<AccountScope>,
     pub(crate) mounted_keys: BTreeMap<(AccountScope, String), String>,
     pub(crate) binding: Option<CloudBinding>,
@@ -80,6 +97,7 @@ pub(crate) struct CloudBinding {
     pub remote_id: String,
     pub shell_id: String,
     pub session: Arc<Mutex<WorkspaceSession>>,
+    pub editor_updates: crate::doc_store::PendingUpdates,
     pub doc_id: Option<String>,
     pub collaborators: Vec<Collaborator>,
 }
@@ -186,4 +204,94 @@ impl DesktopCloudState {
                     .map(|session| session.sync_status())
             })
     }
+
+    pub fn auth_generation(&self, scope: &AccountScope) -> Option<u64> {
+        self.auth_generations.get(scope).copied()
+    }
+
+    pub fn set_workspace_write_fenced(
+        &mut self,
+        scope: AccountScope,
+        workspace_id: String,
+        fenced: bool,
+    ) {
+        if fenced {
+            self.write_fenced_workspaces.insert((scope, workspace_id));
+        } else {
+            self.write_fenced_workspaces.remove(&(scope, workspace_id));
+        }
+    }
+
+    pub fn is_workspace_write_fenced(&self, scope: &AccountScope, workspace_id: &str) -> bool {
+        if self
+            .write_fenced_workspaces
+            .contains(&(scope.clone(), workspace_id.to_owned()))
+        {
+            return true;
+        }
+        if matches!(
+            self.access(scope),
+            AccountAccess::Sealed | AccountAccess::SignedOut
+        ) {
+            return true;
+        }
+        self.workspace_access
+            .get(&(scope.clone(), workspace_id.to_owned()))
+            == Some(&AccountAccess::Sealed)
+    }
+
+    pub(crate) fn active_cloud_binding(&self, active_shell_id: &str) -> Option<&CloudBinding> {
+        self.binding
+            .as_ref()
+            .filter(|binding| binding.shell_id == active_shell_id)
+    }
+}
+
+pub(crate) fn has_collab_overlay(shell: &crate::DesktopShellView) -> bool {
+    shell.collab.invite.is_some() || shell.collab.history.is_some() || shell.public_reader.is_open()
+}
+
+pub(crate) fn handle_collab_escape(
+    shell: &mut crate::DesktopShellView,
+    window: &mut ui::Window,
+    cx: &mut ui::Context<crate::DesktopShellView>,
+) -> bool {
+    let handled = if shell.collab.invite.is_some() {
+        shell.close_invite_modal(cx);
+        true
+    } else if shell.collab.history.is_some() {
+        if !shell.collab.history.as_ref().is_some_and(|h| h.restoring) {
+            shell.close_doc_history(cx);
+        }
+        true
+    } else if shell.public_reader.is_open() {
+        shell.close_public_doc(cx);
+        true
+    } else {
+        false
+    };
+    if handled {
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+    handled
+}
+
+pub(crate) fn render_collab_overlays(
+    shell: &crate::DesktopShellView,
+    size: (f32, f32),
+    palette: crate::DesktopPalette,
+    cx: &mut ui::Context<crate::DesktopShellView>,
+) -> Vec<ui::AnyElement> {
+    let mut layers = Vec::new();
+    if let Some(el) = crate::views_extra::render_history_modal(shell, size, palette, cx) {
+        layers.push(el);
+    }
+    if let Some(el) = crate::views_extra::render_invite_modal(shell, size, palette, cx) {
+        layers.push(el);
+    }
+    if let Some(el) = crate::views_extra::render_public_doc_reader(shell, palette, cx) {
+        layers.push(el);
+    }
+    layers
 }

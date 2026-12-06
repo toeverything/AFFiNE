@@ -1,5 +1,6 @@
 mod export_menu;
 mod import_dialog;
+mod share_publish;
 mod trash_confirm;
 
 use affine_store::directory::DocMode;
@@ -148,12 +149,17 @@ impl DesktopShellView {
             return;
         }
         self.finish_title_edit(true, cx);
+        let share_doc =
+            matches!(overlay.kind, OverlayKind::Share { .. }).then(|| overlay.target.doc.clone());
         self.header_overlay = Some(overlay);
         self.update_shell_focus(Some(self.header_focus.clone()), window, cx);
+        if let Some(doc_id) = share_doc {
+            self.load_doc_share_state(&doc_id, cx);
+        }
         cx.notify();
     }
 
-    pub(crate) fn close_header_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_header_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.header_overlay.take().is_some() {
             self.update_shell_focus(None, window, cx);
             cx.notify();
@@ -174,6 +180,7 @@ enum MenuAction {
     Duplicate,
     Import,
     Export,
+    History,
     Trash,
     Share,
 }
@@ -263,6 +270,11 @@ fn run_menu_action(
         }
         MenuAction::Share => {
             shell.show_header_overlay(HeaderOverlay::share(target.clone()), window, cx);
+            return;
+        }
+        MenuAction::History => {
+            shell.close_header_overlay(window, cx);
+            shell.open_doc_history(&target.doc, cx);
             return;
         }
         MenuAction::Favorite => {
@@ -357,6 +369,8 @@ pub(in crate::workbench) fn render_header_overlay(
             ],
             &[
                 row(Info, "doc_info", "View info", icons::INFORMATION),
+                (shell.active_cloud_workspace().is_some() && shell.collab.has_history_port)
+                    .then_some((History, "history", "History", icons::HISTORY)),
                 if is_page {
                     row(Outline, "toc", "View table of contents", icons::TOC)
                 } else {
@@ -573,6 +587,8 @@ pub(in crate::workbench) fn render_header_overlay(
             } else {
                 ShareUrlBase::Native(&origin)
             };
+            let publish_section =
+                share_publish::render_publish_to_web_section(shell, &target.doc, palette, cx);
             let copy = |id, label, mode| {
                 let link = build_share_doc_url(base, target, mode);
                 button(
@@ -600,6 +616,7 @@ pub(in crate::workbench) fn render_header_overlay(
             card = card
                 .child(export_menu::share_tabs(false, palette, cx))
                 .child(div().truncate().child(name))
+                .children(publish_section)
                 .child(
                     div()
                         .flex()

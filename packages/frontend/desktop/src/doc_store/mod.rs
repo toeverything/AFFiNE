@@ -197,7 +197,7 @@ pub struct WorkspaceBucket {
 }
 
 impl WorkspaceBucket {
-    pub(crate) fn empty_for_workspace(workspace_id: &str) -> Option<Self> {
+    pub fn empty_for_workspace(workspace_id: &str) -> Option<Self> {
         let client_id = try_random_client_id().ok()?;
         let mut db = WorkspaceDb::new(workspace_id, affine_store::LOCAL_USER_ID, client_id);
         let _ = db.initialize_meta();

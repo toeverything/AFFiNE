@@ -4,6 +4,7 @@
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;
 mod interaction;
+mod keys;
 mod local_workspace;
 pub(crate) mod preferences;
 mod registry;
@@ -85,6 +86,10 @@ pub struct DesktopShellView {
     pub state: DesktopAppState,
     pub(crate) cloud: crate::cloud::DesktopCloudState,
     pub(crate) cloud_runtime: Option<crate::cloud::DesktopCloud>,
+    pub(crate) collab: crate::cloud::DesktopCollabState,
+    pub(crate) collab_runtime: crate::cloud::collab::DesktopCollabRuntime,
+    pub(crate) public_reader: crate::cloud::PublicReaderState,
+    pub(crate) public_reader_runtime: crate::cloud::public_reader::PublicReaderRuntime,
     pub(crate) cloud_focus: FocusHandle,
     pub(crate) cloud_clock: (ui::BackgroundExecutor, ui::scheduler::Instant),
     pub(crate) explorer_prefs: ui::Entity<crate::doc_store::ExplorerPrefsStore>,
@@ -131,6 +136,10 @@ impl DesktopShellView {
             state,
             cloud: Default::default(),
             cloud_runtime: None,
+            collab: Default::default(),
+            collab_runtime: Default::default(),
+            public_reader: Default::default(),
+            public_reader_runtime: Default::default(),
             cloud_focus: cx.focus_handle(),
             cloud_clock: (clock, started),
             explorer_prefs: Self::new_explorer_prefs(cx),
@@ -159,80 +168,6 @@ impl DesktopShellView {
             resize: None,
             docked_sidebar_open: None,
             sidebar_prevent_hover: false,
-        }
-    }
-
-    fn capture_header_key(
-        &mut self,
-        event: &ui::KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = event.keystroke.key.as_str();
-        if self.cloud.dialog.is_some() {
-            return;
-        }
-        if self.header_overlay.is_some() {
-            self.capture_header_overlay_key(event, window, cx);
-        } else if self.title_edit.is_some() {
-            if matches!(key, "escape" | "enter") && !self.title_is_composing(cx) {
-                self.finish_title_edit(key == "enter", cx);
-                window.focus(&self.focus_handle, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        } else if self.state.peek_view.is_open() && self.state.peek_view.info_open {
-            self.capture_peek_info_key(event, window, cx);
-        } else {
-            self.capture_modal_key(event, window, cx);
-            if key == "escape" && !window.default_prevented() && self.state.peek_view.is_open() {
-                let editor = self.editor_host.peek_entity().filter(|editor| {
-                    editor.read(cx).active_doc_id() == self.state.peek_view.doc_id.as_deref()
-                });
-                if self.peek_focus.editor_scope.contains_focused(window, cx)
-                    && editor
-                        .as_ref()
-                        .is_some_and(|editor| !editor.read(cx).editor_input_is_focused(window))
-                {
-                    return;
-                }
-                if !editor.is_some_and(|editor| {
-                    editor.update(cx, |view, cx| {
-                        view.dismiss_transient_on_escape(event, window, cx)
-                    })
-                }) {
-                    self.state.peek_view.close();
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }
-    }
-
-    fn workbench_key(
-        &mut self,
-        event: &ui::KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.cloud.dialog.is_some() {
-            return;
-        }
-        if self.header_overlay.is_some() {
-            if event.keystroke.key == "escape" {
-                self.close_header_overlay(window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        } else if self.state.peek_view.is_open() && self.state.peek_view.info_open {
-            if event.keystroke.key == "escape" {
-                self.close_peek_info(window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        } else if self.title_edit.is_none() {
-            self.handle_key_down(event, window, cx);
         }
     }
 
@@ -304,6 +239,7 @@ impl Render for DesktopShellView {
                 self.state.split.sync_app_tab();
             }
             self.state.reconcile_doc_routes();
+            self.sync_history_recovery_context();
             self.save_local_workspaces_if_changed();
             #[cfg(target_arch = "wasm32")]
             {
@@ -454,6 +390,7 @@ impl Render for DesktopShellView {
         let inspector_floating = inspector_w == 0.0 && self.state.inspector_tab.is_some();
         let workbench_w = (vp_w - sidebar_w - inspector_w).max(0.0);
         let panes_shielded = cloud_open
+            || crate::cloud::has_collab_overlay(self)
             || quick_search_open
             || peek_open
             || settings_open
@@ -755,6 +692,12 @@ impl Render for DesktopShellView {
         if cloud_open {
             root = root.child(crate::cloud::view::modal(palette, cx));
         }
+        root = root.children(crate::cloud::render_collab_overlays(
+            self,
+            (vp_w, vp_h),
+            palette,
+            cx,
+        ));
         root = root.child(self.dnd.preview.clone());
         root = root.children(crate::dnd::render_split_indicator(&self.dnd, palette));
         root = root.child(pointer_capture(

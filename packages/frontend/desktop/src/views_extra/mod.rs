@@ -2,15 +2,21 @@
 
 mod doc_order;
 mod docs_explorer;
+mod history_modal;
+mod invite_modal;
 mod journals;
 mod outline_rail;
+mod public_reader;
 mod right_sidebar;
 mod scroll;
 mod trash;
 
 pub(crate) use docs_explorer::render_doc_list_view;
+pub(crate) use history_modal::render_history_modal;
+pub(crate) use invite_modal::render_invite_modal;
 pub(crate) use journals::render_journals;
 pub(crate) use outline_rail::render_outline_rail;
+pub(crate) use public_reader::render_public_doc_reader;
 pub use right_sidebar::WORKBENCH_SIDEBAR_WIDTH;
 pub(crate) use right_sidebar::{render_doc_info_body, render_doc_inspector};
 use scroll::vertical_scroll;

@@ -25,6 +25,7 @@ pub(super) enum Page {
     Shortcuts,
     Preference,
     Properties,
+    Members,
     Storage,
     About,
 }
@@ -40,6 +41,17 @@ impl Page {
         Self::Storage,
         Self::About,
     ];
+    pub(super) const ALL_CLOUD: [Self; 9] = [
+        Self::Account,
+        Self::Appearance,
+        Self::Editor,
+        Self::Shortcuts,
+        Self::Preference,
+        Self::Properties,
+        Self::Members,
+        Self::Storage,
+        Self::About,
+    ];
     pub(super) const GENERAL: [Self; 4] = [
         Self::Account,
         Self::Appearance,
@@ -47,6 +59,12 @@ impl Page {
         Self::Shortcuts,
     ];
     pub(super) const WORKSPACE: [Self; 3] = [Self::Preference, Self::Properties, Self::Storage];
+    pub(super) const WORKSPACE_CLOUD: [Self; 4] = [
+        Self::Preference,
+        Self::Properties,
+        Self::Members,
+        Self::Storage,
+    ];
 
     pub(super) fn labels(self) -> (&'static str, &'static str) {
         match self {
@@ -56,6 +74,7 @@ impl Page {
             Self::Shortcuts => ("Shortcuts", "desktop.settings.shortcuts"),
             Self::Preference => ("Preference", "desktop.settings.preference"),
             Self::Properties => ("Properties", "desktop.settings.properties"),
+            Self::Members => ("Members", "desktop.settings.members"),
             Self::Storage => ("Storage", "desktop.settings.storage"),
             Self::About => ("About", "desktop.settings.about"),
         }
@@ -73,6 +92,7 @@ impl Page {
             Self::Shortcuts => t.nav_shortcuts,
             Self::Preference => t.nav_preference,
             Self::Properties => t.nav_properties,
+            Self::Members => t.nav_members,
             Self::Storage => t.nav_storage,
             Self::About => t.nav_about,
         }
@@ -91,6 +111,7 @@ impl Page {
             Self::Shortcuts => &icons::KEYBOARD,
             Self::Preference => &icons::PAGE,
             Self::Properties => &icons::TAG,
+            Self::Members => &icons::GROUPING,
             Self::Storage => &icons::ATTACHMENT,
             Self::About => &icons::INFORMATION,
         }
@@ -233,6 +254,11 @@ impl SettingsModal {
                 t.properties_title,
                 t.properties_desc,
                 self.workspace_properties_sections(stops, window, app),
+            ),
+            Page::Members => (
+                "Members",
+                "Invite collaborators, manage roles, and control workspace access",
+                self.workspace_members_sections(stops, window, app),
             ),
             Page::Storage => (
                 t.storage_title,

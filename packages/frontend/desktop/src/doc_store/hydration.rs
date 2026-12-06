@@ -166,6 +166,47 @@ impl DesktopDocStore {
         }
         true
     }
+
+    /// Apply a full Yjs V1 snapshot produced by a committed history restore without
+    /// re-enqueueing it to the local push queue. Reuses `merge_into_replica` so the
+    /// replica adopts a writable client ID and refreshes snapshot, revision, title
+    /// (including empty titles), summary, note/surface IDs, and backlinks.
+    pub(crate) fn apply_restored_doc_state(&mut self, doc_id: &str, full_update_v1: &[u8]) -> bool {
+        if full_update_v1.is_empty() {
+            return false;
+        }
+        let Some(entry) = self.docs.get_mut(doc_id) else {
+            return false;
+        };
+        if !merge_into_replica(&mut entry.session, full_update_v1) {
+            return false;
+        }
+        let mut refs_changed = false;
+        let snap_edges = if let Ok(snap) = entry.session.read_page_snapshot() {
+            populate_note_and_surface_ids(entry, &snap);
+            if let Some(root) = &snap.root
+                && let BlockContent::Page { title } = &root.content
+            {
+                entry.meta.title = title.plain.clone();
+            }
+            entry.meta.summary = snapshot_summary(&snap);
+            entry.snapshot = snap;
+            let (changed, edges) = sync_entry_links(entry);
+            refs_changed = changed;
+            Some(edges)
+        } else {
+            None
+        };
+        entry.revision = entry.session.revision();
+        entry.hydration = DocHydrationState::Hydrated;
+        let trashed = entry.meta.trashed;
+        let rev = entry.revision;
+        if let Some(edges) = snap_edges {
+            self.update_link_graph(doc_id, edges, trashed, rev, refs_changed);
+        }
+        self.touch_meta();
+        true
+    }
 }
 
 #[cfg(test)]

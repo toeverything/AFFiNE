@@ -5,6 +5,8 @@ mod controls;
 mod font_size;
 pub(crate) mod i18n;
 mod language;
+mod members;
+mod members_rows;
 mod pages;
 mod properties_page;
 mod property_row;
@@ -81,8 +83,12 @@ impl RenderOnce for SettingsModal {
         let height = (vh - if compact { 32.0 } else { 64.0 }).clamp(0.0, 680.0);
         let selection =
             window.use_keyed_state("desktop.settings.selection", app, |_, _| Page::Appearance);
-        let page = *selection.read(app);
         let state = self.shell.read(app).state();
+        let is_cloud = state.store.active_workspace().kind == crate::WorkspaceKind::Cloud;
+        let page = match *selection.read(app) {
+            Page::Members if !is_cloud => Page::Preference,
+            other => other,
+        };
         let mode = state.theme;
         let t = i18n::strings_for(&state.display_language);
         let palette = self.palette;
@@ -95,6 +101,7 @@ impl RenderOnce for SettingsModal {
         let nav = navigation(
             page,
             &selection,
+            is_cloud,
             (palette, mode),
             t,
             nav_scroll.as_ref(),

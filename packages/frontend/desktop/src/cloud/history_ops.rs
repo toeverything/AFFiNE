@@ -1,0 +1,674 @@
+//! Document history timeline, detached preview/diff, and forward-compensating restore.
+
+use affine_client::{
+    history::{HistoryPreviewSession, HistoryRevertError, prepare_revert},
+    remote::{DocHistoryEntry, DocHistoryPort},
+};
+use ui::Context;
+
+use super::collab::{HISTORY_PAGE_SIZE, HistoryModalState, HistoryTab};
+use crate::DesktopShellView;
+
+impl DesktopShellView {
+    /// Clear the history recovery session whenever the account, workspace, or active doc changes.
+    pub(crate) fn sync_history_recovery_context(&mut self) {
+        let key = (
+            self.cloud.active_scope.clone(),
+            self.state.store.active_workspace().id.clone(),
+            self.state
+                .split
+                .active()
+                .active_route()
+                .doc_id()
+                .map(ToOwned::to_owned),
+        );
+        if self.collab.history_recovery_key.as_ref() != Some(&key) {
+            self.collab.history_recovery.clear();
+            self.collab.history_recovery_key = Some(key);
+        }
+    }
+
+    /// Open the document history modal for `doc_id` in the active cloud workspace.
+    pub fn open_doc_history(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        self.sync_history_recovery_context();
+        if !self.collab.has_history_port {
+            return;
+        }
+        let Some((scope, workspace_id, shell_workspace_id, _)) = self.active_cloud_workspace()
+        else {
+            return;
+        };
+        let target_key = (
+            Some(scope.clone()),
+            shell_workspace_id.clone(),
+            Some(doc_id.to_owned()),
+        );
+        if self.collab.history_recovery_key.as_ref() != Some(&target_key) {
+            self.collab.history_recovery.clear();
+            self.collab.history_recovery_key = Some(target_key);
+        }
+        let doc_title = self
+            .state
+            .store
+            .get_doc(doc_id)
+            .map(|entry| entry.meta.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Untitled".to_owned());
+
+        self.collab.next_history_generation =
+            self.collab.next_history_generation.wrapping_add(1).max(1);
+        let generation = self.collab.next_history_generation;
+        if let Some(mut old) = self.collab.history.take() {
+            old.preview_session.close();
+        }
+        self.collab.pending_history_list = false;
+        self.collab.history = Some(HistoryModalState {
+            scope,
+            workspace_id,
+            shell_workspace_id,
+            doc_id: doc_id.to_owned(),
+            doc_title,
+            entries: Vec::new(),
+            has_more: false,
+            selected_idx: None,
+            pending_select_idx: None,
+            tab: HistoryTab::Preview,
+            preview_session: HistoryPreviewSession::default(),
+            selected_snapshot: None,
+            diff: None,
+            loading_list: false,
+            loading_snapshot: false,
+            restoring: false,
+            confirm_restore: false,
+            error: None,
+            notice: None,
+            generation,
+        });
+        self.fetch_doc_history_page(false, cx);
+    }
+
+    pub fn close_doc_history(&mut self, cx: &mut Context<Self>) {
+        self.collab.pending_history_list = false;
+        if let Some(mut state) = self.collab.history.take() {
+            state.preview_session.close();
+            state.selected_snapshot = None;
+            state.diff = None;
+            cx.notify();
+        }
+    }
+
+    pub fn set_history_tab(&mut self, tab: HistoryTab, cx: &mut Context<Self>) {
+        if let Some(state) = self.collab.history.as_mut() {
+            state.tab = tab;
+            cx.notify();
+        }
+    }
+
+    pub fn load_more_doc_history(&mut self, cx: &mut Context<Self>) {
+        let can_load = self
+            .collab
+            .history
+            .as_ref()
+            .is_some_and(|h| !h.is_busy() && h.has_more);
+        if can_load {
+            self.fetch_doc_history_page(true, cx);
+        }
+    }
+
+    fn fetch_doc_history_page(&mut self, append: bool, cx: &mut Context<Self>) {
+        let Some(state) = self.collab.history.as_mut() else {
+            return;
+        };
+        if state.is_busy() {
+            return;
+        }
+        let Some(mut port) = self.collab_runtime.history.take() else {
+            if !append {
+                state.loading_list = true;
+                self.collab.pending_history_list = true;
+                cx.notify();
+            }
+            return;
+        };
+        let scope = state.scope.clone();
+        let workspace_id = state.workspace_id.clone();
+        let doc_id = state.doc_id.clone();
+        let before = append
+            .then(|| state.next_cursor().map(ToOwned::to_owned))
+            .flatten();
+        let generation = state.generation;
+        state.loading_list = true;
+        state.error = None;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let result = port
+                .list_doc_histories(
+                    &scope,
+                    &workspace_id,
+                    &doc_id,
+                    before.as_deref(),
+                    HISTORY_PAGE_SIZE,
+                )
+                .await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.history = Some(port);
+                let Some(state) = this.collab.history.as_mut() else {
+                    cx.notify();
+                    return;
+                };
+                if state.generation != generation {
+                    if this.collab.pending_history_list {
+                        this.collab.pending_history_list = false;
+                        state.loading_list = false;
+                        this.fetch_doc_history_page(false, cx);
+                        return;
+                    }
+                    cx.notify();
+                    return;
+                }
+                state.loading_list = false;
+                match result {
+                    Ok(page) => {
+                        if append {
+                            state.entries.extend(page.entries);
+                        } else {
+                            state.entries = page.entries;
+                        }
+                        state.has_more = page.has_more;
+                        if let Some(next_idx) = state.pending_select_idx.take()
+                            && next_idx < state.entries.len()
+                        {
+                            this.start_fetch_history_snapshot(next_idx, cx);
+                            return;
+                        }
+                        let auto_select =
+                            !append && state.selected_idx.is_none() && !state.entries.is_empty();
+                        if auto_select {
+                            this.select_history_entry(0, cx);
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        state.error = Some(error.to_string());
+                        if let Some(next_idx) = state.pending_select_idx.take()
+                            && next_idx < state.entries.len()
+                        {
+                            this.start_fetch_history_snapshot(next_idx, cx);
+                            return;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Select a version from the timeline. If another snapshot fetch is in flight,
+    /// queues the latest index so it loads automatically once the port returns.
+    pub fn select_history_entry(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(state) = self.collab.history.as_mut() else {
+            return;
+        };
+        if state.restoring || idx >= state.entries.len() {
+            return;
+        }
+        state.confirm_restore = false;
+        state.notice = None;
+        state.error = None;
+        if state.loading_snapshot || state.loading_list {
+            state.preview_session.close();
+            state.selected_snapshot = None;
+            state.diff = None;
+            state.pending_select_idx = Some(idx);
+            state.selected_idx = Some(idx);
+            cx.notify();
+            return;
+        }
+        self.start_fetch_history_snapshot(idx, cx);
+    }
+
+    fn start_fetch_history_snapshot(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(state) = self.collab.history.as_mut() else {
+            return;
+        };
+        let Some(entry) = state.entries.get(idx).cloned() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.history.take() else {
+            state.pending_select_idx = Some(idx);
+            cx.notify();
+            return;
+        };
+        state.selected_idx = Some(idx);
+        state.pending_select_idx = None;
+        state.preview_session.close();
+        state.selected_snapshot = None;
+        state.diff = None;
+        state.loading_snapshot = true;
+        let scope = state.scope.clone();
+        let workspace_id = state.workspace_id.clone();
+        let doc_id = state.doc_id.clone();
+        let generation = state.generation;
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let result = port
+                .fetch_history_snapshot(&scope, &workspace_id, &doc_id, &entry)
+                .await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.history = Some(port);
+                let Some(state) = this.collab.history.as_mut() else {
+                    cx.notify();
+                    return;
+                };
+                if state.generation != generation {
+                    if this.collab.pending_history_list {
+                        this.collab.pending_history_list = false;
+                        state.loading_list = false;
+                        this.fetch_doc_history_page(false, cx);
+                        return;
+                    }
+                    cx.notify();
+                    return;
+                }
+                state.loading_snapshot = false;
+
+                if let Some(next_idx) = state.pending_select_idx.take() {
+                    this.start_fetch_history_snapshot(next_idx, cx);
+                    return;
+                }
+
+                match result {
+                    Ok(snapshot) => match state.preview_session.open(&doc_id, &snapshot) {
+                        Ok(_) => {
+                            let diff = this
+                                .state
+                                .store
+                                .get_doc(&doc_id)
+                                .and_then(|live| state.preview_session.diff(&live.session).ok())
+                                .flatten();
+                            state.diff = diff;
+                            state.selected_snapshot = Some(snapshot);
+                            state.error = None;
+                        }
+                        Err(error) => {
+                            state.preview_session.close();
+                            state.error = Some(error.to_string());
+                        }
+                    },
+                    Err(error) => {
+                        state.error = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_restore_history(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.collab.history.as_mut() else {
+            return;
+        };
+        if state.is_busy() || state.selected_snapshot.is_none() {
+            return;
+        }
+        state.confirm_restore = true;
+        state.error = None;
+        cx.notify();
+    }
+
+    pub fn cancel_restore_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self.collab.history.as_mut()
+            && !state.restoring
+        {
+            state.confirm_restore = false;
+            cx.notify();
+        }
+    }
+
+    /// Confirm restoration after enforcing all 3 fail-closed pre-restore guards:
+    /// 1. No unpushed local changes (`!has_pending_push(&doc_id)` and empty pending queue)
+    /// 2. Workspace is not write-fenced (`!is_workspace_write_fenced(&scope, &ws)`)
+    /// 3. Active `WorkspaceSession` matches `space_id == ws` and doc is not permanently deleted.
+    pub fn confirm_restore_history(&mut self, cx: &mut Context<Self>) -> bool {
+        self.sync_editors(cx);
+        self.sync_history_recovery_context();
+        let (scope, workspace_id, doc_id, entry, snapshot, generation) = {
+            let Some(state) = self.collab.history.as_ref() else {
+                return false;
+            };
+            if state.is_busy() {
+                return false;
+            }
+            let Some(entry) = state.selected_entry().cloned() else {
+                return false;
+            };
+            let Some(snapshot) = state.selected_snapshot.clone() else {
+                return false;
+            };
+            (
+                state.scope.clone(),
+                state.workspace_id.clone(),
+                state.doc_id.clone(),
+                entry,
+                snapshot,
+                state.generation,
+            )
+        };
+
+        // Guard 2: workspace write fence and read-only SQLite check (0 RPC).
+        if self.state.store.is_readonly_sqlite()
+            || self.cloud.is_workspace_write_fenced(&scope, &workspace_id)
+        {
+            if let Some(state) = self.collab.history.as_mut() {
+                state.confirm_restore = false;
+                state.error = Some("This workspace is currently write-protected.".to_owned());
+            }
+            cx.notify();
+            return false;
+        }
+
+        // Guard 3 & Guard 1: verify active binding, space_id, permanent deletion, and pending push.
+        let Some(binding) = self
+            .cloud
+            .binding
+            .as_ref()
+            .filter(|b| b.scope == scope && b.remote_id == workspace_id)
+        else {
+            if let Some(state) = self.collab.history.as_mut() {
+                state.confirm_restore = false;
+                state.error = Some("The cloud workspace is no longer active.".to_owned());
+            }
+            cx.notify();
+            return false;
+        };
+
+        let has_queued_for_doc = binding
+            .editor_updates
+            .lock()
+            .is_ok_and(|queue| queue.iter().any(|(id, _)| id == &doc_id));
+        if has_queued_for_doc {
+            if let Some(state) = self.collab.history.as_mut() {
+                state.confirm_restore = false;
+                state.error =
+                    Some("Wait for local changes to finish syncing before restoring.".to_owned());
+            }
+            cx.notify();
+            return false;
+        }
+
+        let Some(auth_generation) = self.cloud.auth_generation(&scope) else {
+            if let Some(state) = self.collab.history.as_mut() {
+                state.confirm_restore = false;
+                state.error = Some("Account session changed. Sign in and try again.".to_owned());
+            }
+            cx.notify();
+            return false;
+        };
+        let prepared = {
+            let Ok(mut session) = binding.session.lock() else {
+                return false;
+            };
+            if session.space_id() != workspace_id {
+                if let Some(state) = self.collab.history.as_mut() {
+                    state.confirm_restore = false;
+                    state.error = Some("Active workspace session does not match.".to_owned());
+                }
+                cx.notify();
+                return false;
+            }
+            if session.is_permanently_deleted(&doc_id) {
+                if let Some(state) = self.collab.history.as_mut() {
+                    state.confirm_restore = false;
+                    state.error = Some(
+                        "This document was permanently deleted and cannot be restored.".to_owned(),
+                    );
+                }
+                cx.notify();
+                return false;
+            }
+            if session.has_pending_push(&doc_id) {
+                if let Some(state) = self.collab.history.as_mut() {
+                    state.confirm_restore = false;
+                    state.error = Some(
+                        "Wait for local changes to finish syncing before restoring.".to_owned(),
+                    );
+                }
+                cx.notify();
+                return false;
+            }
+            let Ok(live) = session.open_document(&doc_id) else {
+                if let Some(state) = self.collab.history.as_mut() {
+                    state.confirm_restore = false;
+                    state.error =
+                        Some("Open the document before restoring a historical version.".to_owned());
+                }
+                cx.notify();
+                return false;
+            };
+            prepare_revert(
+                &self.collab.history_recovery,
+                live,
+                &scope,
+                auth_generation,
+                &workspace_id,
+                &entry,
+                snapshot,
+            )
+        };
+
+        let prepared = match prepared {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => {
+                if let Some(state) = self.collab.history.as_mut() {
+                    state.confirm_restore = false;
+                    state.error = None;
+                    state.notice = Some("Document already matches this version.".to_owned());
+                }
+                cx.notify();
+                return false;
+            }
+            Err(error) => {
+                if let Some(state) = self.collab.history.as_mut() {
+                    state.confirm_restore = false;
+                    state.error = Some(format_revert_error(&error));
+                }
+                cx.notify();
+                return false;
+            }
+        };
+
+        let Some(mut port) = self.collab_runtime.history.take() else {
+            return false;
+        };
+        if let Some(state) = self.collab.history.as_mut() {
+            state.restoring = true;
+            state.confirm_restore = false;
+            state.error = None;
+            state.notice = None;
+        }
+        cx.notify();
+
+        cx.spawn(async move |shell, cx| {
+            let archived = archive_with_dyn_port(prepared, port.as_mut()).await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.history = Some(port);
+                let now_ms = this.cloud_now_ms().max(1);
+                let Some(state) = this.collab.history.as_mut() else {
+                    cx.notify();
+                    return;
+                };
+                if state.generation != generation {
+                    state.restoring = false;
+                    if this.collab.pending_history_list {
+                        this.collab.pending_history_list = false;
+                        state.loading_list = false;
+                        this.fetch_doc_history_page(false, cx);
+                        return;
+                    }
+                    cx.notify();
+                    return;
+                }
+                state.restoring = false;
+
+                let archived = match archived {
+                    Ok(archived) => archived,
+                    Err(error) => {
+                        state.error = Some(error.to_string());
+                        cx.notify();
+                        return;
+                    }
+                };
+
+                if this.state.store.is_readonly_sqlite()
+                    || this.cloud.is_workspace_write_fenced(&scope, &workspace_id)
+                {
+                    state.error = Some("This workspace is currently write-protected.".to_owned());
+                    cx.notify();
+                    return;
+                }
+
+                let Some(active_scope) = this.cloud.active_scope.clone() else {
+                    state.error =
+                        Some("Account session changed. Sign in and try again.".to_owned());
+                    cx.notify();
+                    return;
+                };
+                let Some(active_auth_generation) = this.cloud.auth_generation(&active_scope) else {
+                    state.error =
+                        Some("Account session changed. Sign in and try again.".to_owned());
+                    cx.notify();
+                    return;
+                };
+                let Some(binding) = this
+                    .cloud
+                    .binding
+                    .as_ref()
+                    .filter(|b| b.scope == scope && b.remote_id == workspace_id)
+                else {
+                    state.error = Some("The cloud workspace is no longer active.".to_owned());
+                    cx.notify();
+                    return;
+                };
+
+                let commit_result = {
+                    let Ok(mut session) = binding.session.lock() else {
+                        state.error = Some("Could not lock workspace session.".to_owned());
+                        cx.notify();
+                        return;
+                    };
+                    let applied = archived.apply_and_commit(
+                        &mut session,
+                        &active_scope,
+                        active_auth_generation,
+                        now_ms,
+                    );
+                    let updated_bytes = if matches!(applied, Ok(true)) {
+                        session
+                            .open_document(&doc_id)
+                            .ok()
+                            .and_then(|live| live.encode_update_v1().ok())
+                    } else {
+                        None
+                    };
+                    (applied, updated_bytes)
+                };
+
+                match commit_result {
+                    (Ok(changed), updated_bytes) => {
+                        if let Some(bytes) = updated_bytes {
+                            this.state.store.apply_restored_doc_state(&doc_id, &bytes);
+                        }
+                        if let Some(state) = this.collab.history.as_mut() {
+                            state.diff = this
+                                .state
+                                .store
+                                .get_doc(&doc_id)
+                                .and_then(|live| state.preview_session.diff(&live.session).ok())
+                                .flatten();
+                            state.notice = Some(if changed {
+                                "Version restored.".to_owned()
+                            } else {
+                                "Document already matches this version.".to_owned()
+                            });
+                            state.error = None;
+                        }
+                    }
+                    (Err(error), _) => {
+                        if let Some(state) = this.collab.history.as_mut() {
+                            state.error = Some(format_revert_error(&error));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+}
+
+struct DynHistoryPort<'a>(&'a mut dyn DocHistoryPort);
+
+impl DocHistoryPort for DynHistoryPort<'_> {
+    fn list_doc_histories<'a>(
+        &'a mut self,
+        scope: &'a affine_store::AccountScope,
+        workspace_id: &'a str,
+        doc_id: &'a str,
+        before: Option<&'a str>,
+        take: u32,
+    ) -> affine_client::remote::RemoteFuture<'a, affine_client::remote::DocHistoryPage> {
+        self.0
+            .list_doc_histories(scope, workspace_id, doc_id, before, take)
+    }
+
+    fn fetch_history_snapshot<'a>(
+        &'a mut self,
+        scope: &'a affine_store::AccountScope,
+        workspace_id: &'a str,
+        doc_id: &'a str,
+        entry: &'a DocHistoryEntry,
+    ) -> affine_client::remote::RemoteFuture<'a, affine_client::remote::DocHistorySnapshot> {
+        self.0
+            .fetch_history_snapshot(scope, workspace_id, doc_id, entry)
+    }
+
+    fn archive_before_recover<'a>(
+        &'a mut self,
+        scope: &'a affine_store::AccountScope,
+        workspace_id: &'a str,
+        doc_id: &'a str,
+        entry: &'a DocHistoryEntry,
+    ) -> affine_client::remote::RemoteFuture<'a, ()> {
+        self.0
+            .archive_before_recover(scope, workspace_id, doc_id, entry)
+    }
+}
+
+async fn archive_with_dyn_port(
+    prepared: affine_client::history::PreparedHistoryRevert,
+    port: &mut dyn DocHistoryPort,
+) -> affine_client::remote::RemoteResult<affine_client::history::ArchivedHistoryRevert> {
+    let mut adapter = DynHistoryPort(port);
+    prepared.archive_before_recover(&mut adapter).await
+}
+
+fn format_revert_error(error: &HistoryRevertError) -> String {
+    match error {
+        HistoryRevertError::ConcurrentModification => {
+            "Document changed before restore completed. Review the latest version and try again."
+                .to_owned()
+        }
+        HistoryRevertError::AuthChanged => {
+            "Account session changed. Sign in and try again.".to_owned()
+        }
+        HistoryRevertError::QueuedRecovery(_) => {
+            "Recovery update is queued. Reload the document to see the restored version.".to_owned()
+        }
+        other => other.to_string(),
+    }
+}

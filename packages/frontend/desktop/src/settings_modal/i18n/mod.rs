@@ -16,6 +16,7 @@ pub(super) struct SettingsStrings {
     pub nav_preference: &'static str,
     pub nav_properties: &'static str,
     pub nav_storage: &'static str,
+    pub nav_members: &'static str,
     pub account: [&'static str; 9],
     pub nav_about: &'static str,
 
@@ -189,6 +190,7 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
     nav_preference: "Preference",
     nav_properties: "Properties",
     nav_storage: "Storage",
+    nav_members: "Members",
     nav_about: "About",
 
     appearance_title: "Appearance settings",

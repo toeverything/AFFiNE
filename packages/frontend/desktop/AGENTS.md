@@ -22,6 +22,16 @@ The host stores the workspace move snapshot before the create request. It applie
 
 On native desktop the file vault serializes generation checks with one file lock. The host supplies a cipher backed by the system credential store. The vault keeps retired epochs apart from active ciphertext. The OAuth receiver accepts one loopback callback with the expected path, host and state.
 
+## Collaboration surfaces
+
+The composition root attaches optional collaboration ports (`DesktopCollabPorts`) for `WorkspaceMembersPort`, `DocPublicationPort`, `DocHistoryPort`, `DesktopLocalCopyHost`, and `PublicDocReader`.
+
+- `settings_modal/members.rs` and `cloud/{members_ops.rs,leave_ops.rs}` manage paginated workspace members, email invitations, TTL invite links, role updates, ownership transfer, member removal, and leave-workspace unsynced-edit guards scoped strictly by `(AccountScope, workspace_id)` with globally unique local copy IDs.
+- `views_extra/invite_modal.rs` and `cloud/invite_ops.rs` handle signed-out invite prompts (`A workspace on <host>`), automatic preview resumption after sign-in, and all invite acceptance outcomes.
+- `workbench/topbar/menu/share_publish.rs` and `cloud/share_ops.rs` gate cloud publication toggles and view-mode changes on `can_publish`/`can_unpublish` across view, action, and keyboard paths.
+- `cloud/public_reader.rs` isolates anonymous `PublicDocReader` state and memory-only snapshots/blobs from `AccountScope`, `CredentialVault`, `WorkspaceSession`, and disk persistence, fails closed on corrupt snapshots, queues rapid link switches, and paginates long documents in `O(200)` sections.
+- `views_extra/history_modal.rs` and `cloud/history_ops.rs` drive cursor-paginated version timelines (`before: Option<&str>`), memory-only `HistoryPreviewSession` preview and structured `HistoryDiff`, and fail-closed pre-restore guards (`!has_pending_push`, not write-fenced, matching `space_id`) before `prepare_revert`, `archive_before_recover`, and `ArchivedHistoryRevert::apply_and_commit`.
+
 ## Domain boundaries and invariants
 
 - Keep `#![forbid(unsafe_code)]` at the crate root.
