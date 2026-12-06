@@ -11,7 +11,10 @@ import {
   EDGELESS_TOP_CONTENTEDITABLE_SELECTOR,
 } from '@blocksuite/affine-shared/consts';
 import { DocModeProvider } from '@blocksuite/affine-shared/services';
-import { getViewportElement } from '@blocksuite/affine-shared/utils';
+import {
+  findAncestorModel,
+  getViewportElement,
+} from '@blocksuite/affine-shared/utils';
 import type { BlockComponent } from '@blocksuite/std';
 import { BlockSelection, TextSelection } from '@blocksuite/std';
 import {
@@ -47,6 +50,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
         this.store.updateBlock(this.model, {
           collapsed: !this.model.props.collapsed,
         });
+        this._moveTextSelectionOutOfChildren();
       }
 
       return;
@@ -90,6 +94,30 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
       );
     }
     return this.rootComponent;
+  }
+
+  private _moveTextSelectionOutOfChildren() {
+    if (!this.model.props.collapsed) return;
+
+    const textSelection = this.host.selection.find(TextSelection);
+    if (!textSelection) return;
+
+    const isInChildren = [textSelection.from, textSelection.to].some(point => {
+      const parent = point && this.store.getParent(point.blockId);
+      return parent && findAncestorModel(parent, m => m === this.model);
+    });
+    if (isInChildren) {
+      this.host.selection.setGroup('note', [
+        this.host.selection.create(TextSelection, {
+          from: {
+            blockId: this.blockId,
+            index: this.model.props.text.length,
+            length: 0,
+          },
+          to: null,
+        }),
+      ]);
+    }
   }
 
   private _select() {
@@ -190,6 +218,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
                         this.store.updateBlock(this.model, {
                           collapsed: value,
                         });
+                        this._moveTextSelectionOutOfChildren();
                       }
                     }}
                   ></blocksuite-toggle-button>

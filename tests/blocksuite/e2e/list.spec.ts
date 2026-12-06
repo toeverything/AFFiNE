@@ -5,10 +5,12 @@ import {
   enterPlaygroundRoom,
   enterPlaygroundWithList,
   focusRichText,
+  focusRichTextEnd,
   getPageSnapshot,
   initEmptyEdgelessState,
   initEmptyParagraphState,
   initThreeLists,
+  insertThreeLevelLists,
   pressArrowLeft,
   pressArrowUp,
   pressBackspace,
@@ -735,6 +737,62 @@ test.describe('toggle list', () => {
     expect(await getPageSnapshot(page, true)).toMatchSnapshot(
       `${testInfo.title}_finial.json`
     );
+  });
+
+  for (const [listType, prefix] of [
+    ['bulleted', '- '],
+    ['numbered', '1. '],
+    ['todo', '[] '],
+  ]) {
+    test(`text typed in a collapsed ${listType} list should stay in the parent`, async ({
+      page,
+    }) => {
+      await enterPlaygroundRoom(page);
+      await initEmptyParagraphState(page);
+      await focusRichText(page);
+      await type(page, `${prefix}parent`);
+      await pressEnter(page);
+      await pressTab(page);
+      await type(page, 'child');
+
+      await page.locator('.toggle-icon').click();
+      await focusRichText(page, 0);
+      await type(page, 'abc');
+      await assertRichTexts(page, ['parentabc', 'child']);
+    });
+  }
+
+  test('collapsing a list should move the caret out of a deeply nested child', async ({
+    page,
+  }) => {
+    await enterPlaygroundRoom(page);
+    await initEmptyParagraphState(page);
+    await insertThreeLevelLists(page);
+
+    await page.locator('.toggle-icon').nth(0).click();
+    await assertRichTextInlineRange(page, 0, 3);
+    await type(page, 'abc');
+    await assertRichTexts(page, ['123abc', '456', '789']);
+  });
+
+  test('collapsing a list should keep the caret outside its children', async ({
+    page,
+  }) => {
+    await enterPlaygroundRoom(page);
+    await initEmptyParagraphState(page);
+    await initThreeLists(page);
+    const toggleIcon = page.locator('.toggle-icon');
+
+    await focusRichTextEnd(page, 1);
+    await assertRichTextInlineRange(page, 1, 3);
+    await toggleIcon.click();
+    await assertRichTextInlineRange(page, 1, 3);
+
+    await toggleIcon.click();
+    await focusRichTextEnd(page, 0);
+    await assertRichTextInlineRange(page, 0, 3);
+    await toggleIcon.click();
+    await assertRichTextInlineRange(page, 0, 3);
   });
 
   test('toggle icon should be show when hover', async ({ page }) => {
