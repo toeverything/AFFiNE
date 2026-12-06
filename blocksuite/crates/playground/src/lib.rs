@@ -273,6 +273,7 @@ pub struct PlaygroundView {
     /// Inputs of the last Page-flow pass over the edited Edgeless Note's database blocks.
     pub(crate) active_note_flow: chrome::ActiveNoteFlowCache,
     pub(crate) overlays: Overlays,
+    pub(crate) external_drop_gaps: overlays::DropGapCache,
     pub(crate) equation_snapshot: Option<blocksuite_playground_doc::session::SelectionSnapshot>,
     pub(crate) calendar_clock: Option<CalendarClockFn>,
     pub(crate) calendar_offset_at: Option<CalendarOffsetAtFn>,
@@ -461,6 +462,7 @@ impl PlaygroundView {
             last_link_popup_caret: None,
             active_note_flow: Default::default(),
             overlays: Overlays::new(),
+            external_drop_gaps: Default::default(),
             equation_snapshot: None,
             calendar_clock: None,
             calendar_offset_at: None,

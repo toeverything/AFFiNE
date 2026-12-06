@@ -1,5 +1,8 @@
-//! The floating drag preview and the split view drop indicator. Neither takes pointer input.
+//! The floating drag preview with the drop indicator of an editor, and the split view drop
+//! indicator. Neither takes pointer input.
 
+use affine_store::directory::DocMode;
+use playground::overlays::{ExternalDocDrop, ExternalDropPlace};
 use ui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
     Render, SharedString, Styled, Window, div, px, svg,
@@ -9,7 +12,8 @@ use ui_tokens::ThemeMode;
 use super::{DndState, DragEntity, DragSource, DropZone, dispatch::DropEffect};
 use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopAppState, DesktopFlexExt, DesktopPalette,
-    FOLDER_ICON_SVG, TAG_ICON_SVG, palette_for, split_view::SplitEdge, theme_shadow,
+    EDGELESS_ICON_SVG, FOLDER_ICON_SVG, JOURNAL_ICON_SVG, TAG_ICON_SVG, palette_for,
+    split_view::SplitEdge, theme_shadow,
 };
 
 /// The preview sits below and to the right of the pointer.
@@ -29,6 +33,8 @@ pub(crate) struct DragPreview {
     icon: &'static [u8],
     title: SharedString,
     effect: Option<DropEffect>,
+    /// The drop that the editor under the pointer takes.
+    pub(super) editor_drop: Option<ExternalDocDrop>,
     theme: ThemeMode,
 }
 
@@ -40,6 +46,7 @@ impl Default for DragPreview {
             icon: DOC_ICON_SVG,
             title: SharedString::default(),
             effect: None,
+            editor_drop: None,
             theme: ThemeMode::Light,
         }
     }
@@ -56,7 +63,7 @@ impl DragPreview {
         let store = &state.store;
         let (icon, title) = match &source.entity {
             DragEntity::Doc(id) => (
-                DOC_ICON_SVG,
+                doc_icon(state, id),
                 state.route_title(&crate::split_view::DesktopRoute::Doc(id.clone())),
             ),
             DragEntity::Folder(id) => (
@@ -99,6 +106,7 @@ impl DragPreview {
         if self.visible {
             self.visible = false;
             self.effect = None;
+            self.editor_drop = None;
             cx.notify();
         }
     }
@@ -106,6 +114,17 @@ impl DragPreview {
     pub(super) fn move_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if self.visible && self.position != position {
             self.position = position;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_editor_drop(
+        &mut self,
+        drop: Option<ExternalDocDrop>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor_drop != drop {
+            self.editor_drop = drop;
             cx.notify();
         }
     }
@@ -157,7 +176,7 @@ impl Render for DragPreview {
         } else {
             capsule.left(self.position.x + px(POINTER_OFFSET.0))
         };
-        capsule
+        let capsule = capsule
             .h(px(30.0))
             .pl(px(8.0))
             .pr(px(6.0))
@@ -184,8 +203,59 @@ impl Render for DragPreview {
                     .text_color(palette.text_primary)
                     .child(self.title.clone()),
             )
-            .children(badge)
+            .children(badge);
+        let indicator = self.editor_drop.as_ref().map(|drop| {
+            let area = drop.viewport;
+            let mark = drop.indicator;
+            let mark = div()
+                .id("desktop.dnd.editor_drop.indicator")
+                .snapshot(
+                    "desktop.dnd.editor_drop.indicator",
+                    Some("desktop.dnd.editor_drop"),
+                )
+                .absolute()
+                .left(mark.left() - area.left())
+                .top(mark.top() - area.top())
+                .w(mark.size.width)
+                .h(mark.size.height);
+            let mark = match drop.place {
+                ExternalDropPlace::Flow { .. } => mark.rounded(px(1.0)).bg(palette.accent),
+                ExternalDropPlace::Canvas { .. } => mark
+                    .rounded(px(8.0))
+                    .border(px(2.0))
+                    .border_color(palette.accent)
+                    .bg(palette.accent_soft),
+            };
+            // A card frame on the canvas can reach past the editor: the editor clips it.
+            div()
+                .id("desktop.dnd.editor_drop")
+                .snapshot("desktop.dnd.editor_drop", Some("desktop.shell.root"))
+                .absolute()
+                .left(area.left())
+                .top(area.top())
+                .w(area.size.width)
+                .h(area.size.height)
+                .overflow_hidden()
+                .child(mark)
+        });
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .children(indicator)
+            .child(capsule)
             .into_any_element()
+    }
+}
+
+/// The icon of document `id`, as the sidebar rows show it: a journal, an Edgeless document,
+/// or a page.
+fn doc_icon(state: &DesktopAppState, id: &str) -> &'static [u8] {
+    match state.store.get_doc(id).map(|entry| &entry.meta) {
+        Some(meta) if meta.journal_date.is_some() => JOURNAL_ICON_SVG,
+        Some(meta) if meta.default_mode == DocMode::Edgeless => EDGELESS_ICON_SVG,
+        _ => DOC_ICON_SVG,
     }
 }
 
@@ -232,4 +302,30 @@ pub(crate) fn render_split_indicator(
             )
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        DOC_ICON_SVG, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
+        dnd::tests::{Ui, list, row},
+    };
+
+    #[test]
+    fn a_document_drag_shows_the_icon_of_its_sidebar_row() {
+        let ui = Ui::new();
+        let tag = ui.bounds(&row("tag", "design")).center();
+        for (doc, icon) in [
+            ("doc-arch", DOC_ICON_SVG),
+            ("doc-board", EDGELESS_ICON_SVG),
+            ("doc-journal-today", JOURNAL_ICON_SVG),
+        ] {
+            ui.hover_drag(&list(doc), tag);
+            let shown = ui.shell(|shell, _, cx| shell.dnd.preview.read(cx).icon);
+            assert_eq!(shown, icon, "{doc}");
+            ui.key("escape");
+            ui.up(tag);
+        }
+        assert_eq!(ui.writes(), 0);
+    }
 }

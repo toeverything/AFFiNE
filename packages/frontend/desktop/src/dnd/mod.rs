@@ -1,8 +1,10 @@
 //! One drag session per window for drags between the sidebar tree, the document lists, the
-//! app tabs, and the split view.
+//! app tabs, the split view, and the editors of the panes.
 //!
 //! Rows and panes only report drop candidates (`targets.rs`). The session picks one target
 //! under the pointer, and `dispatch.rs` writes the drop once, on the release of the gesture.
+//! Where no row or pane edge takes a document, the editor under the pointer takes it
+//! (`editor_bridge.rs`).
 
 use std::time::Duration;
 
@@ -20,6 +22,9 @@ use crate::{
 };
 
 mod dispatch;
+mod editor_bridge;
+#[cfg(test)]
+mod editor_bridge_tests;
 #[cfg(test)]
 mod guard_tests;
 mod preview;
@@ -55,6 +60,13 @@ pub(crate) enum DragOrigin {
     List,
     /// An app tab, by the pane that holds the tab strip and the tab ID inside that pane.
     AppTab { pane: PaneId, tab: u64 },
+    /// A linked or synced card of a block drag that left the editor of pane `pane`, which
+    /// shows `source_doc`.
+    Editor {
+        pane: PaneId,
+        source_doc: String,
+        block_id: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -172,6 +184,8 @@ pub(crate) struct DesktopDragSession {
     pub(crate) target: Option<DropTarget>,
     /// The bounds of the pane of a split view target, as the last frame painted it.
     pub(crate) split_area: Option<Bounds<Pixels>>,
+    /// The pane whose editor takes the drop when no shell target does.
+    pub(crate) editor: Option<PaneId>,
     /// The tab strip drives a drag of an app tab with its own window listener.
     external: bool,
     /// The pointer of an app tab drag is inside the tab strip.
@@ -192,6 +206,7 @@ impl DesktopDragSession {
             canceled: false,
             target: None,
             split_area: None,
+            editor: None,
             external: false,
             in_strip: false,
             hover: None,
@@ -317,6 +332,7 @@ impl DesktopShellView {
         session.generation = generation;
         session.canceled = true;
         session.target = None;
+        session.editor = None;
         session.hover = None;
         session.hover_task = None;
         self.dnd.preview.update(cx, |preview, cx| preview.hide(cx));
@@ -350,6 +366,9 @@ impl DesktopShellView {
             // An element drag, such as the right sidebar reorder, owns the pointer.
             self.end_drag(cx);
             return false;
+        }
+        if self.dnd.session.is_none() && event.pressed_button == Some(MouseButton::Left) {
+            return self.adopt_editor_drag(event.position, window, cx);
         }
         let Some(session) = self.dnd.session.as_mut().filter(|s| !s.external) else {
             return false;
@@ -493,7 +512,7 @@ impl DesktopShellView {
     /// Cancel a running drag that lost its window focus, met a modal dialog, or lost its source
     /// or its target pane. Returns whether the drag goes on.
     fn check_drag(&mut self, window_active: bool, cx: &mut Context<Self>) -> bool {
-        let live = window_active && !self.has_blocking_modal() && self.drag_source_is_live();
+        let live = window_active && !self.has_blocking_modal() && self.drag_source_is_live(cx);
         if !live {
             self.cancel_drag(cx);
         }
@@ -501,7 +520,7 @@ impl DesktopShellView {
     }
 
     /// Whether the dragged entity, its workspace, and a target pane still exist.
-    fn drag_source_is_live(&self) -> bool {
+    fn drag_source_is_live(&self, cx: &ui::App) -> bool {
         let Some(session) = &self.dnd.session else {
             return false;
         };
@@ -521,13 +540,21 @@ impl DesktopShellView {
             DragOrigin::AppTab { pane, tab } => {
                 self.app_tab_doc(*pane, *tab) == session.source.doc_id()
             }
+            DragOrigin::Editor {
+                pane,
+                source_doc,
+                block_id,
+            } => session.source.doc_id().is_some_and(|doc| {
+                self.editor_card_is_live((*pane, source_doc, block_id), doc, cx)
+            }),
             DragOrigin::Favorite(_) | DragOrigin::List => true,
         };
         // A pane that closes under the pointer ends the drag instead of passing the drop on.
         let target = match session.target.as_ref().map(|target| &target.zone) {
-            Some(DropZone::Pane(pane)) => self.state.split.panes.iter().any(|p| p.id == *pane),
-            _ => true,
-        };
+            Some(DropZone::Pane(pane)) => Some(pane),
+            _ => session.editor.as_ref(),
+        }
+        .is_none_or(|pane| self.state.split.panes.iter().any(|p| p.id == *pane));
         entity && origin && target
     }
 
@@ -547,6 +574,7 @@ impl DesktopShellView {
             .flatten()
             .filter(|target| dispatch::plan(&session.source, target, &self.state).is_some());
         self.set_drag_target(target, cx);
+        self.hover_editor(cx);
     }
 
     fn set_drag_target(&mut self, target: Option<DropTarget>, cx: &mut Context<Self>) {
@@ -637,11 +665,19 @@ impl DesktopShellView {
             return false;
         };
         // One gesture writes at most once.
-        let Some(target) = session.target.take() else {
+        let (target, editor) = (session.target.take(), session.editor.take());
+        if target.is_none() && editor.is_none() {
             return false;
-        };
+        }
         session.canceled = true;
-        let source = session.source.clone();
+        let (source, pointer) = (session.source.clone(), session.pointer);
+        let Some(target) = target else {
+            let written = editor
+                .zip(source.doc_id())
+                .is_some_and(|(pane, doc)| self.commit_editor_drop(pane, doc, pointer, window, cx));
+            self.dnd.writes += u64::from(written);
+            return written;
+        };
         let Some(plan) = dispatch::plan(&source, &target, &self.state) else {
             return false;
         };

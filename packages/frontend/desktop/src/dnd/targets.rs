@@ -68,6 +68,20 @@ impl HitRegistry {
         Some(hit.bounds)
     }
 
+    /// The pane whose body is the topmost candidate under `point`.
+    pub(crate) fn pane_at(&self, point: Point<Pixels>) -> Option<PaneId> {
+        let hits = self.0.borrow();
+        match hits
+            .iter()
+            .rev()
+            .find(|hit| hit.clipped.contains(&point))?
+            .zone
+        {
+            DropZone::Pane(pane) => Some(pane),
+            _ => None,
+        }
+    }
+
     /// The topmost candidate under `point`, with the edge that the pointer picks.
     pub(crate) fn target_at(&self, point: Point<Pixels>) -> Option<DropTarget> {
         let hits = self.0.borrow();

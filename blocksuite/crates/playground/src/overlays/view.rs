@@ -236,10 +236,14 @@ impl PlaygroundView {
                 self.editor.dragging = false;
                 let now_ms = self.now_ms(cx);
                 let dragged_ids = self.resolve_multi_drag_ids(block_id);
+                // Use the canvas coordinates of the pointer moves, not window coordinates.
+                let (x, y) =
+                    self.window_to_canvas_local(ui::point(ui::px(anchor.0), ui::px(anchor.1)));
+                let anchor = (x, y + self.topbar_height());
                 self.overlays.start_drag_with_anchor(
                     block_id.clone(),
                     dragged_ids,
-                    Some(*anchor),
+                    Some(anchor),
                     now_ms,
                 );
                 cx.notify();

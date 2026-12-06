@@ -1,5 +1,6 @@
 //! PlaygroundView glue for `blocksuite_editor::overlays`.
 
+mod external_drop;
 mod view;
 mod view_callout_bar;
 mod view_caption;
@@ -62,6 +63,8 @@ mod view_tree_dnd;
 mod wasm_html_embeds;
 
 pub use blocksuite_editor::overlays::*;
+pub(crate) use external_drop::DropGapCache;
+pub use external_drop::{BlockDragExit, DocCard, ExternalDocDrop, ExternalDropPlace};
 pub(crate) use view_caption::normalize_caption_paste;
 pub(crate) use view_context_menu::{ContextTargetKind, ContextTargetSnapshot};
 pub(crate) use view_link_popup::LinkHoverPending;
