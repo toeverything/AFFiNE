@@ -7,15 +7,15 @@ use ui_tokens::ThemeMode;
 use super::tests::{add_presentation_frames, open_test_shell};
 use crate::{DesktopAppState, DesktopRoute, DesktopShellView, DocViewMode, ThemePreference};
 
-struct Desktop {
-    platform: std::rc::Rc<HeadlessPlatform>,
+pub(super) struct Desktop {
+    pub(super) platform: std::rc::Rc<HeadlessPlatform>,
     app: ui::ApplicationHandle,
     handle: WindowHandle<DesktopShellView>,
-    window: HeadlessWindow,
+    pub(super) window: HeadlessWindow,
 }
 
 impl Desktop {
-    fn new_sized(state: DesktopAppState, width: u32, height: u32) -> Self {
+    pub(super) fn new_sized(state: DesktopAppState, width: u32, height: u32) -> Self {
         let (platform, app, handle, window) = open_test_shell(state, width, height);
         let desktop = Self {
             platform,
@@ -31,19 +31,19 @@ impl Desktop {
         Self::new_sized(state, 1280, 800)
     }
 
-    fn frame(&self) {
+    pub(super) fn frame(&self) {
         self.window.request_frame();
         self.platform.run_until_parked();
     }
 
-    fn inspect<T>(
+    pub(super) fn inspect<T>(
         &self,
         f: impl FnOnce(&mut DesktopShellView, &mut Window, &mut Context<DesktopShellView>) -> T,
     ) -> T {
         self.app.update(|cx| self.handle.update(cx, f).unwrap())
     }
 
-    fn change(&self, f: impl FnOnce(&mut DesktopAppState)) {
+    pub(super) fn change(&self, f: impl FnOnce(&mut DesktopAppState)) {
         self.inspect(|shell, _, cx| {
             f(&mut shell.state);
             cx.notify();
@@ -97,7 +97,7 @@ impl Desktop {
         self.frame();
     }
 
-    fn evidence(&self, file: &str) {
+    pub(super) fn evidence(&self, file: &str) {
         let Some(dir) = std::env::var_os("DESKTOP_24E2B_EVIDENCE") else {
             return;
         };
@@ -1228,20 +1228,23 @@ mod reference_open_menu_tests {
         });
         desktop.frame();
 
-        desktop.inspect(|shell, window, cx| {
-            let editor = shell
-                .editor_host()
-                .pane_entity(shell.state.split.active().id)
-                .unwrap();
-            editor.update(cx, |view, cx| {
-                view.dispatch_overlay(
-                    playground::overlays::OverlayEvent::SelectBlock("e-top-arch".into()),
-                    window,
-                    cx,
-                );
+        let select_card = || {
+            desktop.inspect(|shell, window, cx| {
+                let editor = shell
+                    .editor_host()
+                    .pane_entity(shell.state.split.active().id)
+                    .unwrap();
+                editor.update(cx, |view, cx| {
+                    view.dispatch_overlay(
+                        playground::overlays::OverlayEvent::SelectBlock("e-top-arch".into()),
+                        window,
+                        cx,
+                    );
+                });
             });
-        });
-        desktop.frame();
+            desktop.frame();
+        };
+        select_card();
         desktop.click("overlay.embed_toolbar.open_menu_trigger");
         save_27d_evidence(&desktop, "after-embed-open-menu-light.png");
         desktop.change(|state| state.set_theme_preference(ThemePreference::Dark));
@@ -1260,6 +1263,8 @@ mod reference_open_menu_tests {
         desktop.change(|state| {
             assert!(state.split.close_pane(1));
         });
+        // The new pane took focus, so the source pane ended its block selection.
+        select_card();
 
         // Center peek
         desktop.click("overlay.embed_toolbar.open_menu_trigger");

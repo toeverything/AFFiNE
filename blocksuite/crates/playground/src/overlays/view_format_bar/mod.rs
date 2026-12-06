@@ -398,6 +398,30 @@ impl PlaygroundView {
             shared_align.flatten(),
         ))
     }
+
+    /// Takes the formatting toolbar away when the host gives keyboard focus to another view.
+    /// A browser keeps one text selection per document, so a text range collapses to its focus
+    /// point and a whole-block selection ends. The scroll position and the caret stay.
+    pub fn release_selection_on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_active_preedit(window, cx);
+        let focus = (self.editor.selection.as_ref())
+            .filter(|s| !s.empty())
+            .map(|s| s.focus.clone());
+        if focus.is_none() && self.editor.block_selection.is_empty() {
+            return;
+        }
+        if let Some(focus) = focus {
+            self.editor.selection = Some(DocumentSelection {
+                anchor: focus.clone(),
+                focus,
+            });
+            self.editor.goal_x = None;
+        }
+        self.clear_block_selection_fields();
+        self.announce_selection(cx);
+        window.notify_text_selection_changed(&self.editor_focus);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

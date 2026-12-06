@@ -173,10 +173,6 @@ fn display_time(ms: Option<i64>) -> String {
     )
 }
 
-/// Dot color of a tag that has no color yet, such as a tag that a peer added
-/// before its definition arrived.
-const FALLBACK_TAG_RGB: u32 = 0x64748b;
-
 fn resolve_tag_color(
     tag: &str,
     store: &crate::doc_store::DesktopDocStore,
@@ -188,7 +184,7 @@ fn resolve_tag_color(
         .tag(tag)
         .map(|tag| tag.color(tokens))
         .or_else(|| store.tag_colors.get(tag).copied())
-        .unwrap_or(FALLBACK_TAG_RGB)
+        .unwrap_or(crate::doc_store::DesktopDocStore::FALLBACK_TAG_RGB)
 }
 
 fn tag_chip(tag: &str, color: u32, palette: DesktopPalette) -> Div {

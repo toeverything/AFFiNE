@@ -31,8 +31,6 @@ pub(crate) use tree_menu::{TreeMenu, TreeTarget, add_doc_or_folder};
 const TREE_TOP: f32 = 146.0;
 const FOOTER_HEIGHT: f32 = 39.0;
 const DRAWER_BREAKPOINT: f32 = 700.0;
-#[cfg(target_arch = "wasm32")]
-const SHOW_LINKED_DOC_KEY: &str = "affine.desktop.showLinkedDocInSidebar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd, Hash)]
 pub enum SidebarSection {
@@ -86,7 +84,7 @@ impl Default for SidebarState {
             expanded_groups: BTreeSet::new(),
             expanded_favorites: BTreeSet::new(),
             expanded_docs: BTreeSet::new(),
-            show_linked_doc_in_sidebar: stored_show_linked_doc(),
+            show_linked_doc_in_sidebar: true,
             hovered_row: None,
             popup: None,
         }
@@ -119,33 +117,30 @@ impl SidebarState {
         }
     }
 
-    /// Whether document rows show the documents that they link to. Web keeps the choice in
-    /// `localStorage`.
+    /// Whether document rows show the documents that they link to. The shell stores the
+    /// choice with the other preferences.
     pub fn show_linked_doc_in_sidebar(&self) -> bool {
         self.show_linked_doc_in_sidebar
     }
 
     pub fn set_show_linked_doc_in_sidebar(&mut self, show: bool) {
         self.show_linked_doc_in_sidebar = show;
-        #[cfg(target_arch = "wasm32")]
-        crate::wasm_entry::web_local_storage_set(
-            SHOW_LINKED_DOC_KEY,
-            if show { "true" } else { "false" },
-        );
     }
 
     pub(crate) fn dismiss_popups(&mut self) {
         self.workspace_menu_open = false;
         self.popup = None;
     }
-}
 
-fn stored_show_linked_doc() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(value) = crate::wasm_entry::web_local_storage_get(SHOW_LINKED_DOC_KEY) {
-        return value != "false";
+    /// Whether `Escape` closes an open sidebar menu. A rename field keeps the key while it
+    /// composes text, so that the key cancels the composition first.
+    pub(crate) fn popup_takes_escape(&self, cx: &App) -> bool {
+        match &self.popup {
+            Some(Popup::Tree(tree)) => !tree.composing(cx),
+            Some(Popup::NewDoc) => true,
+            None => self.workspace_menu_open,
+        }
     }
-    true
 }
 
 pub(crate) fn close_drawer(sidebar: &mut SidebarState, window: &Window) {

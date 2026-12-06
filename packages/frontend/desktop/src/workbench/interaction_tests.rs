@@ -13,14 +13,22 @@ use super::DesktopShellView;
 use super::interaction::is_primary_cmd;
 use crate::{DesktopAppState, DesktopModal, register_desktop_fonts, sidebar::SidebarState};
 
-struct Workbench {
+pub(super) struct Workbench {
     app: ApplicationHandle,
     handle: WindowHandle<DesktopShellView>,
-    window: HeadlessWindow,
+    pub(super) window: HeadlessWindow,
 }
 
 impl Workbench {
-    fn new(width: u32, height: u32) -> Self {
+    pub(super) fn new(width: u32, height: u32) -> Self {
+        Self::with_state(
+            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02"),
+            width,
+            height,
+        )
+    }
+
+    pub(super) fn with_state(state: DesktopAppState, width: u32, height: u32) -> Self {
         let platform = HeadlessPlatform::new(width, height, 1.0);
         let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
         let handle = app.update(|cx| {
@@ -33,14 +41,7 @@ impl Workbench {
                     ))),
                     ..WindowOptions::default()
                 },
-                |_, cx| {
-                    cx.new(|cx| {
-                        DesktopShellView::new(
-                            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02"),
-                            cx,
-                        )
-                    })
-                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
             )
             .expect("desktop window")
         });
@@ -57,7 +58,7 @@ impl Workbench {
         }
     }
 
-    fn shell<T>(
+    pub(super) fn shell<T>(
         &self,
         f: impl FnOnce(&mut DesktopShellView, &mut Window, &mut Context<DesktopShellView>) -> T,
     ) -> T {
@@ -75,12 +76,12 @@ impl Workbench {
         })
     }
 
-    fn click(&self, id: &str) {
+    pub(super) fn click(&self, id: &str) {
         self.window.simulate_click(self.bounds(id).center());
         self.window.request_frame();
     }
 
-    fn key(&self, key: &'static str) {
+    pub(super) fn key(&self, key: &'static str) {
         self.app.update(|cx| {
             AnyWindowHandle::from(self.handle)
                 .update(cx, |_, window, cx| {
@@ -127,7 +128,7 @@ impl Workbench {
         self.up(to);
     }
 
-    fn focus_paragraph(&self, selected: bool) {
+    pub(super) fn focus_paragraph(&self, selected: bool) {
         self.shell(|shell, window, cx| {
             let pane = shell.state.split.active();
             let editor = shell.editor_host.pane_entity(pane.id).expect("page editor");

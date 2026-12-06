@@ -30,6 +30,9 @@ pub(super) struct SettingsStrings {
     pub theme_system: &'static str,
     pub display_language: &'static str,
     pub display_language_desc: &'static str,
+    pub sidebar_section: &'static str,
+    pub show_linked_doc: &'static str,
+    pub show_linked_doc_desc: &'static str,
 
     pub editor_title: &'static str,
     pub editor_desc: &'static str,
@@ -203,6 +206,9 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
     theme_system: "System",
     display_language: "Display language",
     display_language_desc: "Select the language for the interface.",
+    sidebar_section: "Sidebar",
+    show_linked_doc: "Show linked doc in sidebar",
+    show_linked_doc_desc: "Control whether to show the structure of linked docs in the sidebar.",
 
     editor_title: "Editor settings",
     editor_desc: "Preferences for creating and editing documents",

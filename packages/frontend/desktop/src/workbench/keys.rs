@@ -81,3 +81,74 @@ impl DesktopShellView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ui::{point, px};
+
+    use crate::workbench::interaction_tests::Workbench;
+
+    #[test]
+    fn escape_closes_sidebar_menus_after_higher_dialogs_and_keeps_the_editor_selection() {
+        use crate::sidebar::{Popup, TreeMenu, TreeTarget};
+
+        let app = Workbench::new(1100, 780);
+        let selection = |app: &Workbench| {
+            app.shell(|view, _, cx| {
+                let pane = view.state.split.active().id;
+                let editor = view.editor_host.pane_entity(pane).expect("page editor");
+                editor.read(cx).document_selection().cloned()
+            })
+        };
+        for (menu, dialog) in [
+            ("tree", None),
+            ("workspace", None),
+            ("tree", Some("settings")),
+            ("tree", Some("search")),
+        ] {
+            app.focus_paragraph(true);
+            let selected = selection(&app).filter(|s| !s.empty());
+            assert!(selected.is_some(), "{menu} {dialog:?}");
+            app.shell(|view, window, cx| {
+                if menu == "tree" {
+                    let id = view.state.store.visible_docs()[0].id.clone();
+                    let target = TreeTarget::Doc {
+                        id,
+                        folder_id: None,
+                        path: None,
+                    };
+                    let menu = TreeMenu::new(target, point(px(120.0), px(200.0)), &view.state);
+                    view.state.sidebar.popup = Some(Popup::Tree(menu));
+                } else {
+                    view.state.sidebar.workspace_menu_open = true;
+                }
+                match dialog {
+                    Some("settings") => view.open_settings(window, cx),
+                    Some(_) => view.open_search(window, cx),
+                    None => {}
+                }
+                cx.notify();
+            });
+            app.window.request_frame();
+            let menu_open = |app: &Workbench| {
+                app.shell(|view, _, _| {
+                    view.state.sidebar.popup.is_some() || view.state.sidebar.workspace_menu_open
+                })
+            };
+            if dialog.is_some() {
+                app.key("escape");
+                app.shell(|view, _, _| {
+                    assert!(!view.state.quick_search.open && view.state.modal.is_none());
+                });
+                assert!(
+                    menu_open(&app),
+                    "{menu} {dialog:?}: the dialog closes first"
+                );
+            }
+            app.key("escape");
+            assert!(!menu_open(&app), "{menu} {dialog:?}");
+            assert_eq!(selection(&app), selected, "{menu} {dialog:?}");
+            app.shell(|view, _, _| assert!(view.state.sidebar.open));
+        }
+    }
+}

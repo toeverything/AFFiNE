@@ -487,7 +487,10 @@ fn legacy_definitions(
             Ok(ids
                 .into_iter()
                 .map(|id| {
-                    let rgb = colors.get(&id).copied().unwrap_or(FALLBACK_TAG_RGB);
+                    let rgb = colors
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB);
                     NavigationEdit::CreateTag(WorkspaceTag {
                         name: id.clone(),
                         id,
@@ -511,7 +514,13 @@ fn legacy_definitions(
     }
 }
 
-const FALLBACK_TAG_RGB: u32 = 0x1e96eb;
+impl DesktopDocStore {
+    /// Dot color of a tag whose color does not resolve: a tag that a peer added before its
+    /// definition arrived, or a color that no theme token names. Web `0.27.5` gives such a
+    /// color to CSS as written and paints no dot. The shell paints the brand color
+    /// (`--affine-brand-color`, the same in both themes) so that the tag stays visible.
+    pub(crate) const FALLBACK_TAG_RGB: u32 = 0x1e96eb;
+}
 
 pub(super) fn resolve_tag_color(color: &str, theme: &ThemeTokens) -> u32 {
     let color = color.trim();
@@ -527,7 +536,7 @@ pub(super) fn resolve_tag_color(color: &str, theme: &ThemeTokens) -> u32 {
         .map_or(color, str::trim);
     theme
         .color(name)
-        .map_or(FALLBACK_TAG_RGB, |rgba| rgba.to_u32() >> 8)
+        .map_or(DesktopDocStore::FALLBACK_TAG_RGB, |rgba| rgba.to_u32() >> 8)
 }
 
 impl DesktopDocMeta {
@@ -969,13 +978,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn tag_colors_use_current_theme_and_preserve_custom_rgb() {
+    fn tag_colors_use_current_theme_keep_custom_rgb_and_fall_back_to_the_brand_color() {
+        let fallback = DesktopDocStore::FALLBACK_TAG_RGB;
         for (color, light, dark) in [
             ("var(--affine-tag-blue)", 0xe1eeff, 0x084388),
             ("--affine-tag-blue", 0xe1eeff, 0x084388),
             ("var(--affine-palette-line-blue)", 0x4f90ff, 0x4f90ff),
             ("#17aC09", 0x17ac09, 0x17ac09),
-            ("var(--unknown-color)", 0x1e96eb, 0x1e96eb),
+            ("var(--affine-brand-color)", fallback, fallback),
+            ("var(--unknown-color)", fallback, fallback),
+            ("", fallback, fallback),
         ] {
             assert_eq!(resolve_tag_color(color, &LIGHT_THEME), light, "{color}");
             assert_eq!(
@@ -1085,7 +1097,11 @@ pub(super) mod tests {
         });
         let expected = |restored: usize| {
             let mut tags = vec![
-                ("legacy-trashed".to_owned(), FALLBACK_TAG_RGB, restored),
+                (
+                    "legacy-trashed".to_owned(),
+                    DesktopDocStore::FALLBACK_TAG_RGB,
+                    restored,
+                ),
                 ("legacy-visible".to_owned(), 0x7c5cfa, 1),
                 (fresh.clone(), 0x4f90ff, 0),
             ];

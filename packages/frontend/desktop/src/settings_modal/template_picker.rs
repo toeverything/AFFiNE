@@ -177,7 +177,8 @@ pub(super) fn toggle_switch(
     let stop = (!disabled).then(|| focus_stop(id, stops, window, app));
     let focused = stop.as_ref().is_some_and(|s| s.handle.is_focused(window));
     let keyboard = window.last_input_was_keyboard();
-    let mut track = div()
+    // The 40 x 22 switch of Web sits in a 24 px tall hit target.
+    let pill = div()
         .relative()
         .w(px(40.0))
         .h(px(22.0))
@@ -196,14 +197,20 @@ pub(super) fn toggle_switch(
         })
         .flex()
         .items_center()
-        .id(id)
-        .snapshot(id, Some(MODAL_ID))
-        .snapshot_focused(focused)
         .child({
             let mut knob = div().size(px(16.0)).rounded(px(8.0)).bg(ui::white());
             knob.style().margin.left = Some(px(if checked { 18.0 } else { 0.0 }).into());
             knob
         });
+    let mut track = div()
+        .w(px(40.0))
+        .h(px(24.0))
+        .flex()
+        .items_center()
+        .id(id)
+        .snapshot(id, Some(MODAL_ID))
+        .snapshot_focused(focused)
+        .child(pill);
     if disabled {
         return track.opacity(0.5).cursor(ui::CursorStyle::Arrow);
     }

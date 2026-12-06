@@ -33,6 +33,10 @@ impl NameInput {
         self.buffer.text()
     }
 
+    pub(super) fn composing(&self) -> bool {
+        self.buffer.composing()
+    }
+
     fn changed(&self, window: &Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
         window.notify_text_selection_changed(&self.focus);

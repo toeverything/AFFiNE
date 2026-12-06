@@ -4,8 +4,7 @@ use ui::px;
 use ui_tokens::ThemeMode;
 
 use super::{
-    DesktopAppState, DesktopRoute, DocRowKey, FALLBACK_TAG_RGB, RowGeometry, RowLayout, RowStyle,
-    Shell, grid_columns,
+    DesktopAppState, DesktopRoute, DocRowKey, RowGeometry, RowLayout, RowStyle, Shell, grid_columns,
 };
 
 const ROW_TIME: i64 = 1_900_000_000_000;
@@ -361,7 +360,7 @@ fn explorer_list_and_grid_draw_unhydrated_peer_tags_in_the_inspector_fallback_co
         let frame = app.update(|_, window, _| window.render_to_image().unwrap());
         let (x, y) = (area.x as u32, area.y as u32);
         let row = frame.view(x, y, area.width as u32, area.height as u32);
-        for rgb in [known, FALLBACK_TAG_RGB] {
+        for rgb in [known, crate::doc_store::DesktopDocStore::FALLBACK_TAG_RGB] {
             let [_, r, g, b] = rgb.to_be_bytes();
             let dot = row.pixels().any(|(_, _, pixel)| pixel.0[..3] == [r, g, b]);
             assert!(dot, "grid {grid}: no tag dot of #{rgb:06x}");

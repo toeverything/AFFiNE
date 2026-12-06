@@ -619,9 +619,13 @@ fn resolve_overview_tag_color(tag: &str, store: &DesktopDocStore, theme: ThemeMo
         let mapped = database_tag_color_to_affine_label(name);
         return crate::theme_tokens_for(theme)
             .color(mapped)
-            .map_or(0x1e96eb, |rgba| rgba.to_u32() >> 8);
+            .map_or(DesktopDocStore::FALLBACK_TAG_RGB, |rgba| rgba.to_u32() >> 8);
     }
-    store.tag_colors.get(tag).copied().unwrap_or(0x64748b)
+    store
+        .tag_colors
+        .get(tag)
+        .copied()
+        .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB)
 }
 
 pub(super) fn render_overview(

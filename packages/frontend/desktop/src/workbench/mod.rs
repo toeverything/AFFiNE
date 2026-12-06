@@ -114,6 +114,7 @@ pub struct DesktopShellView {
     search_input: Utf16ImeBuffer,
     resize: Option<ResizeDrag>,
     docked_sidebar_open: Option<bool>,
+    saved_sidebar: preferences::SidebarPrefs,
     sidebar_prevent_hover: bool,
     #[cfg(not(target_family = "wasm"))]
     connection: Option<connected_workspace::ConnectedWorkspace>,
@@ -122,14 +123,13 @@ pub struct DesktopShellView {
 
 impl DesktopShellView {
     pub fn new(state: DesktopAppState, cx: &mut Context<Self>) -> Self {
+        let mut state = state;
         #[cfg(target_arch = "wasm32")]
-        let state = {
-            let mut state = state;
-            if let Some(width) = interaction::sidebar_width_preference::load() {
-                state.sidebar.set_width(width);
-            }
-            state
-        };
+        if let Some(width) = interaction::sidebar_width_preference::load() {
+            state.sidebar.set_width(width);
+        }
+        preferences::restore_sidebar(state.prefs_path.as_deref(), &mut state.sidebar);
+        let saved_sidebar = preferences::SidebarPrefs::of(&state.sidebar, None);
         let clock = cx.background_executor().clone();
         let started = clock.now();
         Self {
@@ -167,6 +167,7 @@ impl DesktopShellView {
             search_input: Utf16ImeBuffer::default(),
             resize: None,
             docked_sidebar_open: None,
+            saved_sidebar,
             sidebar_prevent_hover: false,
         }
     }
@@ -241,6 +242,7 @@ impl Render for DesktopShellView {
             self.state.reconcile_doc_routes();
             self.sync_history_recovery_context();
             self.save_local_workspaces_if_changed();
+            self.save_sidebar_if_changed();
             #[cfg(target_arch = "wasm32")]
             {
                 let split = self.state.split.is_split();
@@ -254,6 +256,8 @@ impl Render for DesktopShellView {
             }
             let active_pane_ids = self.state.split.mounted_pane_ids();
             self.editor_host.retain_panes(&active_pane_ids, cx);
+            self.editor_host
+                .sync_focused_pane(self.state.split.active().id, window, cx);
             self.editor_host.begin_html_embed_frame();
 
             self.editor_host

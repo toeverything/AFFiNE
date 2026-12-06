@@ -11,7 +11,7 @@ use ui::{
 };
 use ui_tokens::{DARK_THEME, LIGHT_THEME, ThemeMode};
 
-use super::{FALLBACK_TAG_RGB, resolve_tag_color};
+use super::resolve_tag_color;
 use crate::{
     DesktopAppState, DesktopRoute, doc_store::DesktopDocStore, doc_store::LocalUpdates,
     register_desktop_fonts, workbench::DesktopShellView, workbench::DocInspectorTab,
@@ -62,7 +62,10 @@ fn inspector_and_sidebar_tag_colors_track_the_theme_and_preserve_literal_rgb() {
     assert!(store.views().tag("cached-only").is_none());
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         assert_eq!(resolve_tag_color("cached-only", &store, mode), 0xe1eeff);
-        assert_eq!(resolve_tag_color("missing", &store, mode), FALLBACK_TAG_RGB);
+        assert_eq!(
+            resolve_tag_color("missing", &store, mode),
+            DesktopDocStore::FALLBACK_TAG_RGB
+        );
     }
 }
 
@@ -141,7 +144,7 @@ fn inspector_renders_peer_tags_before_navigation_reload() {
                 let frame = window.render_to_image().expect("render inspector");
                 for (tag, rgb) in [
                     ("architecture", [0x7c, 0x5c, 0xfa]),
-                    ("peer-new", [0x64, 0x74, 0x8b]),
+                    ("peer-new", [0x1e, 0x96, 0xeb]),
                 ] {
                     assert!(
                         frame.enumerate_pixels().any(|(x, y, pixel)| {

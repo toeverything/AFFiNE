@@ -17,7 +17,6 @@ use ui::{
 use ui_tokens::ThemeMode;
 
 use super::{
-    FALLBACK_TAG_RGB,
     outline_rail::HIDDEN_MAX_PANE_WIDTH,
     scroll::{DocRowKey, RowGeometry, RowLayout, RowStyle, grid_columns},
 };

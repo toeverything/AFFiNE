@@ -263,6 +263,12 @@ pub(crate) struct TreeMenu {
     scroll_y: Pixels,
 }
 impl TreeMenu {
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.rename
+            .as_ref()
+            .is_some_and(|name| name.read(cx).composing())
+    }
+
     pub(crate) fn new(
         target: TreeTarget,
         position: Point<Pixels>,

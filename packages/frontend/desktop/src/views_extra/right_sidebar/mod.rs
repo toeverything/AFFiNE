@@ -24,8 +24,6 @@ use ui_tokens::{
     icons::{BULLETED_LIST, FRAME},
 };
 
-#[cfg(test)]
-pub(super) use super::FALLBACK_TAG_RGB;
 pub(super) use super::{
     button, created_at, display_time, max_width, resolve_tag_color, tag_chip, update_tag,
     vertical_scroll,

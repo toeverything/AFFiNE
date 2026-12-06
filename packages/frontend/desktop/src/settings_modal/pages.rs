@@ -1,5 +1,7 @@
 //! Settings category pages rendered inside `SettingsModal`.
 
+use std::rc::Rc;
+
 use affine_store::directory::DocMode;
 use playground::EditorFontStyle::{Mono, Sans, Serif};
 use ui::{
@@ -356,7 +358,39 @@ impl SettingsModal {
                 stacked,
                 palette,
             ));
-        vec![section(Some(t.theme_section), [rows], palette)]
+        let show_linked = self
+            .shell
+            .read(app)
+            .state()
+            .sidebar
+            .show_linked_doc_in_sidebar();
+        let shell = self.shell.downgrade();
+        let show_linked = super::template_picker::toggle_switch(
+            "desktop.settings.appearance.show_linked_doc",
+            show_linked,
+            false,
+            palette,
+            stops,
+            window,
+            app,
+            Rc::new(move |show, app| {
+                let _ = shell.update(app, |view, cx| {
+                    view.state.sidebar.set_show_linked_doc_in_sidebar(show);
+                    cx.notify();
+                });
+            }),
+        );
+        vec![
+            section(Some(t.theme_section), [rows], palette),
+            control_section(
+                t.sidebar_section,
+                t.show_linked_doc,
+                t.show_linked_doc_desc,
+                show_linked,
+                stacked,
+                palette,
+            ),
+        ]
     }
 }
 

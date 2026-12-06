@@ -223,6 +223,15 @@ impl DesktopShellView {
             }
             window.prevent_default();
             cx.stop_propagation();
+        } else if event.keystroke.key == "escape"
+            && !self.has_blocking_modal()
+            && self.state.sidebar.popup_takes_escape(cx)
+        {
+            // A sidebar menu takes Escape before the editor and the sidebar drawer.
+            self.state.sidebar.dismiss_popups();
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
         } else if self.state.collection_editor.is_none()
             && self.handle_capture_shortcut(event, window, cx)
         {
@@ -264,6 +273,7 @@ impl DesktopShellView {
             || state.peek_view.is_open()
             || self.header_overlay.is_some()
             || self.cloud.dialog.is_some()
+            || crate::cloud::has_collab_overlay(self)
     }
 
     fn tab_through_properties(

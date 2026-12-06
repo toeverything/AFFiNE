@@ -1,4 +1,4 @@
-//! Desktop appearance and creation preferences.
+//! Desktop appearance, sidebar, and creation preferences.
 
 use affine_client::{HostKind, WorkspaceSession, i18n::find_language};
 use affine_store::{
@@ -10,130 +10,136 @@ use blocksuite_playground_doc::try_random_client_id;
 use super::DesktopShellView;
 use crate::{
     doc_store::PageWidth,
+    sidebar::SidebarState,
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
     state::{EditorFontPreferences, ThemePreference},
 };
 
 #[cfg(target_arch = "wasm32")]
 const LANGUAGE_STORAGE_KEY: &str = "affine.desktop.language";
+#[cfg(target_arch = "wasm32")]
+const SHOW_LINKED_DOC_STORAGE_KEY: &str = "affine.desktop.showLinkedDocInSidebar";
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(serde::Serialize, serde::Deserialize, Default)]
-struct NativePreferences {
-    #[serde(default)]
-    language: String,
+/// Sidebar choices that a restart keeps. Web keeps only `show_linked_doc`, as `0.27.5` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SidebarPrefs {
+    open: bool,
+    show_linked_doc: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn platform_prefs_path(
-    os: &str,
-    read_var: impl Fn(&str) -> Option<std::ffi::OsString>,
-) -> Option<std::path::PathBuf> {
-    use std::path::PathBuf;
-
-    let read_path = |name| {
-        read_var(name)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let base = if let Some(xdg) = read_path("XDG_CONFIG_HOME") {
-        xdg
-    } else if let Some(local) = (os == "windows")
-        .then(|| read_path("LOCALAPPDATA"))
-        .flatten()
-    {
-        local
-    } else {
-        let home = read_path("HOME")?;
-        if os == "macos" {
-            home.join("Library").join("Application Support")
-        } else {
-            home.join(".config")
+impl SidebarPrefs {
+    /// The choices of `sidebar`. `docked_open` is the docked state that a narrow window
+    /// keeps while its drawer covers the sidebar.
+    pub(crate) fn of(sidebar: &SidebarState, docked_open: Option<bool>) -> Self {
+        Self {
+            open: docked_open.unwrap_or(sidebar.open),
+            show_linked_doc: sidebar.show_linked_doc_in_sidebar(),
         }
-    };
-    Some(base.join("affine-desktop").join("preferences.json"))
+    }
 }
 
+/// The JSON preference file of the native desktop app. Each value has its own key, so a
+/// write keeps the keys that it does not change.
+#[cfg(not(target_arch = "wasm32"))]
+mod prefs_file {
+    use std::path::Path;
+
+    use serde_json::{Map, Value};
+
+    pub(super) const LANGUAGE: &str = "language";
+    pub(super) const SIDEBAR_OPEN: &str = "sidebar_open";
+    pub(super) const SHOW_LINKED_DOC: &str = "show_linked_doc_in_sidebar";
+
+    /// The preferences of `path`. A missing, unreadable, or corrupt file reads as empty.
+    pub(super) fn read(path: &Path) -> Map<String, Value> {
+        match std::fs::read(path).map(|raw| serde_json::from_slice(&raw)) {
+            Ok(Ok(Value::Object(prefs))) => prefs,
+            _ => Map::new(),
+        }
+    }
+
+    /// Sets `entries` in the preferences of `path` and tells whether the file has them. A
+    /// complete new file replaces the old file in one rename.
+    pub(super) fn write(path: &Path, entries: &[(&str, Value)]) -> bool {
+        let mut prefs = read(path);
+        for (key, value) in entries {
+            prefs.insert((*key).to_owned(), value.clone());
+        }
+        let Ok(bytes) = serde_json::to_vec_pretty(&prefs) else {
+            return false;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let nonce = super::try_random_client_id().unwrap_or(0);
+        let tmp = path.with_extension(format!("tmp.{}.{nonce:x}", std::process::id()));
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+            return true;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(path, &bytes).is_ok()
+    }
+
+    pub(super) fn platform_path(
+        os: &str,
+        read_var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Option<std::path::PathBuf> {
+        use std::path::PathBuf;
+
+        let read_path = |name| {
+            read_var(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let base = if let Some(xdg) = read_path("XDG_CONFIG_HOME") {
+            xdg
+        } else if let Some(local) = (os == "windows")
+            .then(|| read_path("LOCALAPPDATA"))
+            .flatten()
+        {
+            local
+        } else {
+            let home = read_path("HOME")?;
+            if os == "macos" {
+                home.join("Library").join("Application Support")
+            } else {
+                home.join(".config")
+            }
+        };
+        Some(base.join("affine-desktop").join("preferences.json"))
+    }
+}
+
+/// The preference file of this user. Unit tests get none, so that they never touch the
+/// user's configuration. They pass a temporary path to the functions that take one.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn default_prefs_path() -> Option<std::path::PathBuf> {
-    if let Some(explicit) = std::env::var_os("AFFINE_DESKTOP_PREFS_PATH").filter(|v| !v.is_empty())
-    {
-        return Some(std::path::PathBuf::from(explicit));
-    }
     #[cfg(test)]
     {
         None
     }
     #[cfg(not(test))]
     {
-        platform_prefs_path(std::env::consts::OS, |name| std::env::var_os(name))
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use std::path::Path;
-
-    use super::platform_prefs_path;
-
-    #[test]
-    fn preferences_path_uses_platform_home_and_respects_config_overrides() {
-        for (os, xdg, local, home, expected) in [
-            (
-                "macos",
-                "",
-                "",
-                "home",
-                Some("home/Library/Application Support"),
-            ),
-            ("linux", "", "local", "home", Some("home/.config")),
-            ("macos", "xdg", "", "home", Some("xdg")),
-            ("linux", "xdg", "", "home", Some("xdg")),
-            ("windows", "xdg", "local", "home", Some("xdg")),
-            ("windows", "", "local", "home", Some("local")),
-            ("linux", "", "", "", None),
-        ] {
-            let path = platform_prefs_path(os, |name| {
-                [
-                    ("XDG_CONFIG_HOME", xdg),
-                    ("LOCALAPPDATA", local),
-                    ("HOME", home),
-                ]
-                .into_iter()
-                .find_map(|(key, value)| (key == name).then(|| value.into()))
-            });
-            assert_eq!(
-                path,
-                expected.map(|base| Path::new(base)
-                    .join("affine-desktop")
-                    .join("preferences.json")),
-                "{os}"
-            );
-        }
+        let explicit = std::env::var_os("AFFINE_DESKTOP_PREFS_PATH").filter(|v| !v.is_empty());
+        explicit.map(std::path::PathBuf::from).or_else(|| {
+            prefs_file::platform_path(std::env::consts::OS, |name| std::env::var_os(name))
+        })
     }
 }
 
 pub(crate) fn load_language_from(path: Option<&std::path::Path>) -> String {
     #[cfg(target_arch = "wasm32")]
-    {
+    let code = {
         let _ = path;
         crate::wasm_entry::web_local_storage_get(LANGUAGE_STORAGE_KEY)
-            .and_then(|code| find_language(&code).map(|meta| meta.code.to_owned()))
-            .unwrap_or_else(|| "en".to_owned())
-    }
+    };
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let Some(path) = path else {
-            return "en".to_owned();
-        };
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return "en".to_owned();
-        };
-        serde_json::from_str::<NativePreferences>(&raw)
-            .ok()
-            .and_then(|prefs| find_language(&prefs.language).map(|meta| meta.code.to_owned()))
-            .unwrap_or_else(|| "en".to_owned())
-    }
+    let code = path.and_then(|path| {
+        let prefs = prefs_file::read(path);
+        prefs.get(prefs_file::LANGUAGE)?.as_str().map(str::to_owned)
+    });
+    code.and_then(|code| find_language(&code).map(|meta| meta.code.to_owned()))
+        .unwrap_or_else(|| "en".to_owned())
 }
 
 pub(crate) fn save_language_to(path: Option<&std::path::Path>, code: &str) -> String {
@@ -147,26 +153,72 @@ pub(crate) fn save_language_to(path: Option<&std::path::Path>, code: &str) -> St
         crate::wasm_entry::web_local_storage_set(LANGUAGE_STORAGE_KEY, &canonical);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = path
-        && let Ok(bytes) = serde_json::to_vec_pretty(&NativePreferences {
-            language: canonical.clone(),
-        })
-    {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let nonce = try_random_client_id().unwrap_or(0);
-        let tmp = path.with_extension(format!("tmp.{}.{nonce:x}", std::process::id()));
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            if std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::write(path, &bytes);
-                let _ = std::fs::remove_file(&tmp);
-            }
-        } else {
-            let _ = std::fs::write(path, &bytes);
-        }
+    if let Some(path) = path {
+        let _ = prefs_file::write(path, &[(prefs_file::LANGUAGE, canonical.clone().into())]);
     }
     canonical
+}
+
+/// Applies the stored sidebar choices to `sidebar`. A choice that was never stored keeps
+/// its default.
+pub(crate) fn restore_sidebar(path: Option<&std::path::Path>, sidebar: &mut SidebarState) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        if let Some(value) = crate::wasm_entry::web_local_storage_get(SHOW_LINKED_DOC_STORAGE_KEY) {
+            sidebar.set_show_linked_doc_in_sidebar(value != "false");
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = path {
+        let prefs = prefs_file::read(path);
+        let flag = |key| prefs.get(key).and_then(serde_json::Value::as_bool);
+        if let Some(open) = flag(prefs_file::SIDEBAR_OPEN) {
+            sidebar.open = open;
+        }
+        if let Some(show) = flag(prefs_file::SHOW_LINKED_DOC) {
+            sidebar.set_show_linked_doc_in_sidebar(show);
+        }
+    }
+}
+
+/// Stores the sidebar choices that differ from `before` and tells whether the store has
+/// them. Other windows can change the other choices meanwhile, so an unchanged choice is
+/// never written.
+pub(crate) fn save_sidebar(
+    path: Option<&std::path::Path>,
+    before: SidebarPrefs,
+    after: SidebarPrefs,
+) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        if before.show_linked_doc != after.show_linked_doc {
+            crate::wasm_entry::web_local_storage_set(
+                SHOW_LINKED_DOC_STORAGE_KEY,
+                if after.show_linked_doc {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+        }
+        true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(path) = path else {
+            return true;
+        };
+        let mut entries = Vec::new();
+        if before.open != after.open {
+            entries.push((prefs_file::SIDEBAR_OPEN, after.open.into()));
+        }
+        if before.show_linked_doc != after.show_linked_doc {
+            entries.push((prefs_file::SHOW_LINKED_DOC, after.show_linked_doc.into()));
+        }
+        entries.is_empty() || prefs_file::write(path, &entries)
+    }
 }
 
 impl DesktopShellView {
@@ -175,6 +227,17 @@ impl DesktopShellView {
         self.state.web_chrome = true;
         self.was_split = self.state.split.is_split();
         self.web_host = host;
+    }
+
+    /// Stores the sidebar choices when they differ from the stored ones.
+    pub(super) fn save_sidebar_if_changed(&mut self) {
+        let prefs = SidebarPrefs::of(&self.state.sidebar, self.docked_sidebar_open);
+        // A failed write keeps the old snapshot, so a later frame writes the choices again.
+        if prefs != self.saved_sidebar
+            && save_sidebar(self.state.prefs_path.as_deref(), self.saved_sidebar, prefs)
+        {
+            self.saved_sidebar = prefs;
+        }
     }
 
     pub(crate) fn save_preferences(&self, before: (DocMode, ThemePreference)) {
@@ -394,5 +457,227 @@ impl DesktopShellView {
         self.state
             .store
             .export_workspace_backup_with_blobs(&blobs, now_ms)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::path::Path;
+
+    use super::{
+        SidebarPrefs, load_language_from, prefs_file, restore_sidebar, save_language_to,
+        save_sidebar,
+    };
+    use crate::{DesktopAppState, sidebar::SidebarState, workbench::interaction_tests::Workbench};
+    use ui_tokens::ThemeMode;
+
+    #[test]
+    fn preferences_path_uses_platform_home_and_respects_config_overrides() {
+        assert_eq!(
+            super::default_prefs_path(),
+            None,
+            "tests never read the user's file"
+        );
+        for (os, xdg, local, home, expected) in [
+            (
+                "macos",
+                "",
+                "",
+                "home",
+                Some("home/Library/Application Support"),
+            ),
+            ("linux", "", "local", "home", Some("home/.config")),
+            ("macos", "xdg", "", "home", Some("xdg")),
+            ("linux", "xdg", "", "home", Some("xdg")),
+            ("windows", "xdg", "local", "home", Some("xdg")),
+            ("windows", "", "local", "home", Some("local")),
+            ("linux", "", "", "", None),
+        ] {
+            let path = prefs_file::platform_path(os, |name| {
+                [
+                    ("XDG_CONFIG_HOME", xdg),
+                    ("LOCALAPPDATA", local),
+                    ("HOME", home),
+                ]
+                .into_iter()
+                .find_map(|(key, value)| (key == name).then(|| value.into()))
+            });
+            assert_eq!(
+                path,
+                expected.map(|base| Path::new(base)
+                    .join("affine-desktop")
+                    .join("preferences.json")),
+                "{os}"
+            );
+        }
+    }
+
+    #[test]
+    fn preference_file_round_trips_each_key_and_reads_corrupt_json_as_defaults() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let dir = std::env::temp_dir().join(format!("affine-prefs-{nonce:x}"));
+        let path = dir.join("nested").join("preferences.json");
+        let restored = |path: &Path| {
+            let mut sidebar = SidebarState::default();
+            restore_sidebar(Some(path), &mut sidebar);
+            (
+                SidebarPrefs::of(&sidebar, None),
+                load_language_from(Some(path)),
+            )
+        };
+        let defaults = SidebarPrefs {
+            open: true,
+            show_linked_doc: true,
+        };
+        assert_eq!(restored(&path), (defaults, "en".to_owned()));
+
+        for (raw, expected) in [
+            (None, defaults),
+            (Some("{ not json"), defaults),
+            (Some("[true]"), defaults),
+            (
+                Some(r#"{"sidebar_open": "no", "show_linked_doc_in_sidebar": false}"#),
+                SidebarPrefs {
+                    open: true,
+                    show_linked_doc: false,
+                },
+            ),
+        ] {
+            let _ = std::fs::remove_dir_all(&dir);
+            if let Some(raw) = raw {
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+                std::fs::write(&path, raw).expect("seed");
+            }
+            assert_eq!(restored(&path).0, expected, "{raw:?}");
+        }
+
+        std::fs::write(&path, r#"{"theme": "dark", "language": "ja"}"#).expect("seed");
+        let closed = SidebarPrefs {
+            open: false,
+            show_linked_doc: false,
+        };
+        assert!(save_sidebar(Some(&path), defaults, closed));
+        assert_eq!(save_language_to(Some(&path), "zh-Hans"), "zh-Hans");
+        assert_eq!(restored(&path), (closed, "zh-Hans".to_owned()));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("valid JSON");
+        assert_eq!(
+            saved["theme"], "dark",
+            "a write keeps the keys that it does not set"
+        );
+        let names: Vec<_> = std::fs::read_dir(path.parent().expect("parent"))
+            .expect("dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, ["preferences.json"], "no temporary file stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sidebar_open_and_linked_docs_survive_a_restart_but_a_narrow_drawer_does_not() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let path = std::env::temp_dir().join(format!("affine-sidebar-prefs-{nonce:x}.json"));
+        std::fs::write(&path, r#"{"language": "fr", "theme": "kept"}"#).expect("seed");
+        let start = |width: u32| {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            state.bind_prefs_path(path.clone());
+            Workbench::with_state(state, width, 780)
+        };
+        let sidebar = |app: &Workbench| {
+            app.shell(|view, _, _| {
+                let sidebar = &view.state.sidebar;
+                (sidebar.open, sidebar.show_linked_doc_in_sidebar())
+            })
+        };
+
+        let app = start(1100);
+        assert_eq!(sidebar(&app), (true, true));
+        app.click("desktop.sidebar.settings");
+        app.click("desktop.settings.appearance.show_linked_doc");
+        app.click("desktop.settings.close");
+        app.shell(|view, _, cx| view.toggle_sidebar(cx));
+        app.window.request_frame();
+        assert_eq!(sidebar(&app), (false, false));
+        drop(app);
+
+        // A window narrower than 700 px closes the sidebar into a drawer and stores nothing.
+        let narrow = start(600);
+        assert_eq!(sidebar(&narrow), (false, false));
+        narrow.shell(|view, _, cx| {
+            view.state.sidebar.open = true;
+            cx.notify();
+        });
+        narrow.window.request_frame();
+        drop(narrow);
+
+        let app = start(1100);
+        assert_eq!(sidebar(&app), (false, false));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("valid JSON");
+        assert_eq!(
+            (saved["language"].as_str(), saved["theme"].as_str()),
+            (Some("fr"), Some("kept"))
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn two_windows_store_only_the_sidebar_choice_that_each_one_changed() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let path = std::env::temp_dir().join(format!("affine-two-windows-{nonce:x}.json"));
+        let opened = SidebarPrefs {
+            open: true,
+            show_linked_doc: true,
+        };
+        // Window A hides linked docs. Window B, which still shows them, closes the sidebar.
+        let a = SidebarPrefs {
+            show_linked_doc: false,
+            ..opened
+        };
+        let b = SidebarPrefs {
+            open: false,
+            ..opened
+        };
+        assert!(save_sidebar(Some(&path), opened, a));
+        assert!(save_sidebar(Some(&path), opened, b));
+        let mut sidebar = SidebarState::default();
+        restore_sidebar(Some(&path), &mut sidebar);
+        assert_eq!(
+            SidebarPrefs::of(&sidebar, None),
+            SidebarPrefs {
+                open: false,
+                show_linked_doc: false,
+            }
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_failed_sidebar_write_is_written_again_after_the_folder_recovers() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let blocker = std::env::temp_dir().join(format!("affine-blocked-prefs-{nonce:x}"));
+        let path = blocker.join("preferences.json");
+        std::fs::write(&blocker, "a file where the folder must be").expect("blocker");
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        state.bind_prefs_path(path.clone());
+        let app = Workbench::with_state(state, 1100, 780);
+        let render = || {
+            app.shell(|_, _, cx| cx.notify());
+            app.window.request_frame();
+        };
+
+        app.shell(|view, _, cx| view.toggle_sidebar(cx));
+        render();
+        assert!(
+            !path.exists(),
+            "the write fails while a file blocks the folder"
+        );
+
+        std::fs::remove_file(&blocker).expect("remove blocker");
+        render();
+        let mut sidebar = SidebarState::default();
+        restore_sidebar(Some(&path), &mut sidebar);
+        assert!(!sidebar.open, "the next frame writes the closed sidebar");
+        let _ = std::fs::remove_dir_all(&blocker);
     }
 }

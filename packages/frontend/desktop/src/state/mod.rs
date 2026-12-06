@@ -185,9 +185,14 @@ impl DesktopAppState {
                 ComposerDraftStore::open(DesktopDraftBackend::Disk(backend))
             });
             return match open_res {
-                Ok(draft_store) => {
-                    Self::from_doc_store_and_drafts(store, draft_store, None, theme, today_date)
-                }
+                Ok(draft_store) => Self::from_doc_store_and_drafts(
+                    store,
+                    draft_store,
+                    None,
+                    crate::workbench::preferences::default_prefs_path(),
+                    theme,
+                    today_date,
+                ),
                 Err(err) => {
                     let reason = err.to_string();
                     let unavailable = DesktopDraftBackend::Unavailable {
@@ -199,6 +204,7 @@ impl DesktopAppState {
                         store,
                         draft_store,
                         Some(reason),
+                        crate::workbench::preferences::default_prefs_path(),
                         theme,
                         today_date,
                     )
@@ -222,6 +228,7 @@ impl DesktopAppState {
             store,
             draft_store,
             None,
+            crate::workbench::preferences::default_prefs_path(),
             theme,
             today_date,
         ))
@@ -236,13 +243,16 @@ impl DesktopAppState {
         let backend = MemoryDraftBackend::isolated_desktop_default();
         let draft_store =
             ComposerDraftStore::from_fresh_backend(DesktopDraftBackend::Memory(backend));
-        Self::from_doc_store_and_drafts(store, draft_store, None, theme, today_date)
+        Self::from_doc_store_and_drafts(store, draft_store, None, None, theme, today_date)
     }
 
+    /// `prefs_path` is the preference file of a state that the app opens from disk. A state in
+    /// memory has none, so that it never reads or writes the user's preferences.
     fn from_doc_store_and_drafts(
         mut store: DesktopDocStore,
         draft_store: ComposerDraftStore<DesktopDraftBackend>,
         draft_store_error: Option<String>,
+        prefs_path: Option<std::path::PathBuf>,
         theme: ThemeMode,
         today_date: &str,
     ) -> Self {
@@ -257,10 +267,6 @@ impl DesktopAppState {
             ThemeMode::Light => ThemePreference::Light,
             ThemeMode::Dark => ThemePreference::Dark,
         };
-        #[cfg(target_arch = "wasm32")]
-        let prefs_path = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        let prefs_path = crate::workbench::preferences::default_prefs_path();
         let display_language =
             crate::workbench::preferences::load_language_from(prefs_path.as_deref());
 

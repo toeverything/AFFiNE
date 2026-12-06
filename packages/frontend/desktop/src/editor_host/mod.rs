@@ -7,6 +7,7 @@
 
 mod blobs;
 mod directory;
+mod pane_focus;
 mod presentation;
 mod references;
 
@@ -66,6 +67,7 @@ pub struct DesktopEditorHost {
     directories: HashMap<String, DesktopDirectory>,
     peek_editor: Option<MountedEditor>,
     rendered_panes_this_frame: Vec<PaneId>,
+    focused_pane: Option<PaneId>,
     peek_rendered_this_frame: bool,
     syncing: bool,
     editor_font: EditorFontPreferences,
