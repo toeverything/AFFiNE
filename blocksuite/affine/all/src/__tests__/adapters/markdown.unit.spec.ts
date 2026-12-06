@@ -5642,6 +5642,28 @@ hhh
     expect(nanoidReplacement(rawSliceSnapshot!)).toEqual(sliceSnapshot);
   });
 
+  test.each([
+    ['api\\views\\project.py', undefined],
+    ['api/views/project.py', undefined],
+    ['README.md', undefined],
+    ['example.com/a_b_c', undefined],
+    ['www.example.com/a_b_c', 'http://www.example.com/a_b_c'],
+    ["o'brien@example.com", "mailto:o'brien@example.com"],
+    ['https://example.com/_a_', 'https://example.com/_a_'],
+    ['mailto:a_b_c@example.com', 'mailto:a_b_c@example.com'],
+  ])('should paste %s without angle brackets', async (text, link) => {
+    const mdAdapter = new MarkdownAdapter(createJob(), provider);
+    const sliceSnapshot = await mdAdapter.toSliceSnapshot({
+      file: text,
+      workspaceId: '',
+      pageId: '',
+    });
+    expect(sliceSnapshot?.content[0].children[0].props.text).toEqual({
+      '$blocksuite:internal:text$': true,
+      delta: [link ? { insert: text, attributes: { link } } : { insert: text }],
+    });
+  });
+
   describe('callout', () => {
     const calloutBlockSnapshot: BlockSnapshot = {
       type: 'block',
