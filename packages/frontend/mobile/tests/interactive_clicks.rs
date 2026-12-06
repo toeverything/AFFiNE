@@ -350,7 +350,7 @@ fn doc_link_cur_location_pick_preserves_d0_and_return_to_trail_restores_without_
 #[test]
 fn search_focus_ime_composition_and_commit_opens_matching_doc() {
     let t = TestApp::launch(390, 844, MobileLocale::En);
-    t.click_id("mobile.tab.search");
+    t.click_id("mobile.home.quick_search");
     t.click_id("mobile.search.clear_btn");
     t.click_id("mobile.search.input");
 
@@ -667,7 +667,7 @@ fn explorer_collections_and_tags_index_filter_exact_members() {
 #[test]
 fn search_single_channel_input_and_reversed_range_clamping() {
     let t = TestApp::launch(390, 844, MobileLocale::En);
-    t.click_id("mobile.tab.search");
+    t.click_id("mobile.home.quick_search");
     t.click_id("mobile.search.clear_btn");
     t.click_id("mobile.search.input");
 
@@ -862,7 +862,7 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
 
     // 1. Create doc from Home `+` button -> empty stored title, localized display_title,
     //    workspace-scoped id, Origin::Direct(AllDocs).
-    t.click_id("mobile.home.new_doc_btn");
+    t.click_id("mobile.tab.new_page");
     let (route1, stored_title1, display_zh, display_en, origin1) = t
         .app
         .update(|cx| {
@@ -998,7 +998,7 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
 #[test]
 fn search_no_results_omits_bordered_list_and_shows_empty_state() {
     let t = TestApp::launch(390, 844, MobileLocale::En);
-    t.click_id("mobile.tab.search");
+    t.click_id("mobile.home.quick_search");
     t.app
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
@@ -2562,7 +2562,7 @@ fn shell_has_focus(t: &TestApp) -> bool {
 }
 
 #[test]
-fn page_mode_editor_owns_the_bottom_edge_with_its_keyboard_toolbar_on_the_keyboard() {
+fn page_editor_sits_above_the_tab_bar_or_places_its_toolbar_on_the_keyboard() {
     let t = TestApp::launch(390, 844, MobileLocale::En);
     t.click_id("mobile.home.doc.doc-arch");
     set_bottom_insets(&t, 34.0, 0.0);
@@ -2578,20 +2578,25 @@ fn page_mode_editor_owns_the_bottom_edge_with_its_keyboard_toolbar_on_the_keyboa
             .unwrap()
     };
 
-    // `(keyboard, bottom edge of the keyboard toolbar)`: the editor reaches the window bottom.
+    // With the keyboard up, the editor owns the bottom edge and positions its toolbar.
     for (keyboard, toolbar_bottom) in [
         (336.0, Some(844.0 - 336.0)),
         (291.0, Some(844.0 - 291.0)),
         (0.0, None),
     ] {
         set_bottom_insets(&t, 34.0, keyboard);
-        assert_eq!(canvas_bottom(&t), 844.0, "keyboard {keyboard}");
+        let expected_bottom = if keyboard > 0.0 {
+            844.0
+        } else {
+            844.0 - 34.0 - 49.0
+        };
+        assert_eq!(canvas_bottom(&t), expected_bottom, "keyboard {keyboard}");
         let toolbar =
             element_bounds(&t, "overlay.keyboard_toolbar").map(|(_, y, _, h)| (y + h).round());
         assert_eq!(toolbar, toolbar_bottom, "keyboard {keyboard}");
     }
 
-    // The Edgeless canvas stays inside the bottom safe area that the shell pads.
+    // The portrait Edgeless canvas also leaves space for the tab bar and safe area.
     t.app
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
@@ -2606,7 +2611,7 @@ fn page_mode_editor_owns_the_bottom_edge_with_its_keyboard_toolbar_on_the_keyboa
         })
         .unwrap();
     set_bottom_insets(&t, 34.0, 0.0);
-    assert_eq!(canvas_bottom(&t), 844.0 - 34.0);
+    assert_eq!(canvas_bottom(&t), 844.0 - 34.0 - 49.0);
 }
 
 #[test]
@@ -2648,11 +2653,14 @@ fn tabbar_hides_while_the_software_keyboard_is_up() {
     for (tab, keyboard, shows) in [
         ("mobile.tab.home", 0.0, true),
         ("mobile.tab.home", 300.0, false),
-        ("mobile.tab.search", 0.0, true),
-        ("mobile.tab.search", 300.0, false),
+        ("mobile.home.quick_search", 0.0, true),
+        ("mobile.home.quick_search", 300.0, false),
     ] {
         set_bottom_insets(&t, 34.0, 0.0);
-        t.click_id(tab);
+        t.click_id("mobile.tab.home");
+        if tab != "mobile.tab.home" {
+            t.click_id(tab);
+        }
         set_bottom_insets(&t, 34.0, keyboard);
         assert_eq!(t.has_element("mobile.tabbar"), shows, "{tab} {keyboard}");
         let a11y_tabbar =
@@ -2724,7 +2732,7 @@ fn long_field_text_scrolls_to_keep_the_caret_inside_the_field() {
 
     // `(how to reach the field, field ID, the clear button at the end of the field)`
     let search: &dyn Fn() = &|| {
-        t.click_id("mobile.tab.search");
+        t.click_id("mobile.home.quick_search");
         t.click_id("mobile.search.clear_btn");
         t.click_id("mobile.search.input");
     };
@@ -2795,7 +2803,7 @@ fn field_ime_rects_and_touch_offsets_follow_shaped_glyphs_in_both_fields() {
             t.click_id("mobile.page.drawer_btn");
             "mobile.drawer.filter_bar"
         } else {
-            t.click_id("mobile.tab.search");
+            t.click_id("mobile.home.quick_search");
             t.click_id("mobile.search.clear_btn");
             "mobile.search.input"
         };
@@ -3082,7 +3090,7 @@ fn field_pointer_clicks_stop_at_extended_grapheme_boundaries() {
             t.click_id("mobile.page.drawer_btn");
             "mobile.drawer.filter_bar"
         } else {
-            t.click_id("mobile.tab.search");
+            t.click_id("mobile.home.quick_search");
             t.click_id("mobile.search.clear_btn");
             "mobile.search.input"
         };
@@ -3148,5 +3156,208 @@ fn field_pointer_clicks_stop_at_extended_grapheme_boundaries() {
             }
             assert_eq!(seen, [true; 2], "{locale:?} {field_id} {text:?}");
         }
+    }
+}
+
+#[test]
+fn home_recent_favorite_and_section_controls_do_not_open_the_card() {
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    let favorite = "mobile.home.star.doc-arch";
+    let before = t.read(|view, _| view.state.doc_by_id("doc-arch").unwrap().is_favorite);
+    t.click_id(favorite);
+    assert_eq!(
+        t.read(|view, _| view.state.route.clone()),
+        MobileRoute::Home
+    );
+    assert_eq!(
+        t.read(|view, _| view.state.doc_by_id("doc-arch").unwrap().is_favorite),
+        !before,
+    );
+    t.click_id("mobile.home.section.recent");
+    assert!(!t.has_element("mobile.home.doc.doc-arch"));
+    t.click_id("mobile.home.section.recent");
+    assert!(t.has_element("mobile.home.doc.doc-arch"));
+    t.click_id("mobile.home.doc.doc-arch");
+    assert!(t.has_element("mobile.tab.home"));
+    t.click_id("mobile.tab.home");
+    assert_eq!(
+        t.read(|view, _| view.state.route.clone()),
+        MobileRoute::Home
+    );
+}
+
+#[test]
+fn sheet_header_drag_dismisses_or_returns_after_an_interruption() {
+    use ui::TouchPhase::{Cancelled, Ended, Moved, Started};
+
+    for interruption in [None, Some(Cancelled), Some(Started)] {
+        let t = TestApp::launch(390, 844, MobileLocale::En);
+        t.click_id("mobile.home.workspace_btn");
+        let (x, y, w, h) = element_bounds(&t, "mobile.sheet.grabber").unwrap();
+        let panel_y = element_bounds(&t, "mobile.sheet.panel").unwrap().1;
+        let panel_h = element_bounds(&t, "mobile.sheet.panel").unwrap().3;
+        let start = y + h + 28.0;
+        let delta = panel_h * 0.6;
+        let touch = |id, phase, x, y| {
+            t.headless_win
+                .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
+                    id: ui::TouchId(id),
+                    phase,
+                    position: point(px(x), px(y)),
+                    predicted_position: None,
+                    force: None,
+                }));
+            t.platform.run_until_parked();
+            t.headless_win.request_frame();
+        };
+        let x = x + w * 0.5;
+        touch(1, Started, x, start);
+        touch(1, Moved, x, start + delta);
+        let displaced = element_bounds(&t, "mobile.sheet.panel").unwrap().1;
+        assert!(
+            (displaced - panel_y - delta).abs() <= 1.0,
+            "sheet moved {}",
+            displaced - panel_y
+        );
+        if interruption == Some(Started) {
+            touch(2, Started, x + 25.0, start + delta);
+            touch(2, Ended, x + 25.0, start + delta);
+        }
+        touch(
+            1,
+            if interruption == Some(Cancelled) {
+                Cancelled
+            } else {
+                Ended
+            },
+            x,
+            start + delta,
+        );
+        t.platform.advance_clock(Duration::from_millis(400));
+        t.platform.run_until_parked();
+        t.headless_win.request_frame();
+        if interruption.is_some() {
+            assert_eq!(
+                t.read(|view, _| view.state.active_sheet),
+                MobileSheet::WorkspaceSelector,
+                "interruption: {interruption:?}"
+            );
+            assert!((element_bounds(&t, "mobile.sheet.panel").unwrap().1 - panel_y).abs() <= 1.0);
+            t.click_id("mobile.sheet.done_btn");
+        }
+        assert_eq!(t.read(|view, _| view.state.active_sheet), MobileSheet::None);
+        assert!(!t.has_element("mobile.sheet.panel"));
+    }
+}
+
+fn recent_accessibility_action(t: &TestApp, id: &str, action: MobileA11yAction) -> bool {
+    let handled = t
+        .app
+        .update(|cx| {
+            t.window_handle
+                .update(cx, |view, _, cx| view.perform_a11y_action(id, action, cx))
+        })
+        .unwrap();
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+    handled
+}
+
+#[test]
+fn recent_a11y_card_steps_open_all_five_documents_and_toggle_the_middle_star() {
+    for locale in [MobileLocale::En, MobileLocale::Ar] {
+        let mut state = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
+        let template = state.active_workspace().docs()[0].clone();
+        let docs = state.active_workspace_mut().docs_mut();
+        docs.clear();
+        docs.extend((1..=5).map(|number| {
+            let mut doc = template.clone();
+            doc.id = format!("ordered-{number}");
+            doc.updated_at_ms = 100 - number;
+            doc.is_favorite = false;
+            doc
+        }));
+        let t = TestApp::launch_with_state(390, 844, state);
+        let viewport = "mobile.home.recent.viewport";
+        let mut opened = std::collections::BTreeSet::new();
+        for step in 0..=3 {
+            let published = t.read(|view, _| {
+                view.published_a11y_tree()
+                    .nodes
+                    .keys()
+                    .filter_map(|id| id.strip_prefix("mobile.home.doc.").map(str::to_owned))
+                    .collect::<Vec<_>>()
+            });
+            if step == 1 {
+                assert!(recent_accessibility_action(
+                    &t,
+                    "mobile.home.star.ordered-3",
+                    MobileA11yAction::Activate
+                ));
+                assert!(t.read(|view, _| view.state.doc_by_id("ordered-3").unwrap().is_favorite));
+            }
+            for id in published {
+                if opened.insert(id.clone()) {
+                    assert!(recent_accessibility_action(
+                        &t,
+                        &format!("mobile.home.doc.{id}"),
+                        MobileA11yAction::Activate
+                    ));
+                    assert_eq!(
+                        t.read(|view, _| view.state.route.clone()),
+                        MobileRoute::Page(id)
+                    );
+                    t.click_id("mobile.tab.home");
+                }
+            }
+            assert_eq!(
+                recent_accessibility_action(&t, viewport, MobileA11yAction::ScrollForward),
+                step < 3
+            );
+        }
+        assert_eq!(opened.len(), 5);
+        for step in 0..=3 {
+            assert_eq!(
+                recent_accessibility_action(&t, viewport, MobileA11yAction::ScrollBackward),
+                step < 3
+            );
+        }
+    }
+}
+
+#[test]
+fn recent_a11y_exposes_clipped_card_and_star_above_the_landscape_safe_area() {
+    for locale in [MobileLocale::En, MobileLocale::Ar] {
+        let t = TestApp::launch(568, 320, locale);
+        set_bottom_insets(&t, 20.0, 0.0);
+        t.app
+            .update(|cx| {
+                t.window_handle.update(cx, |view, _, cx| {
+                    view.state.home_scroll_y = 100.0;
+                    cx.notify();
+                })
+            })
+            .unwrap();
+        t.headless_win.request_frame();
+        let card =
+            t.read(|view, _| view.published_a11y_tree().nodes["mobile.home.doc.doc-arch"].bounds);
+        let star =
+            t.read(|view, _| view.published_a11y_tree().nodes["mobile.home.star.doc-arch"].bounds);
+        assert!(card.height > 0.0 && card.height < 210.0 && card.y + card.height <= 251.0);
+        assert!(star.height > 0.0 && star.y + star.height <= card.y + card.height);
+        let before = t.read(|view, _| view.state.doc_by_id("doc-arch").unwrap().is_favorite);
+        t.headless_win.simulate_click(point(
+            px(star.x + star.width * 0.5),
+            px(star.y + star.height * 0.5),
+        ));
+        t.platform.run_until_parked();
+        assert_eq!(
+            t.read(|view, _| view.state.route.clone()),
+            MobileRoute::Home
+        );
+        assert_eq!(
+            t.read(|view, _| view.state.doc_by_id("doc-arch").unwrap().is_favorite),
+            !before
+        );
     }
 }

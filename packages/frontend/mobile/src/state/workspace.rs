@@ -11,7 +11,10 @@ use std::{
 use affine_client::{
     BlobUploadState, FolderForestCache, LinkGraph, NavHistory, Scope, WorkspaceSyncStatus,
 };
-use affine_store::{directory::DocMode, workspace_db::FolderRow};
+use affine_store::{
+    directory::DocMode,
+    workspace_db::{FavoriteRecord, FolderRow},
+};
 use blocksuite_playground_doc::refs::DocRefEdge;
 
 use super::derived::DerivedCache;
@@ -85,6 +88,8 @@ pub struct WorkspaceData {
     pub(crate) docs: Vec<MobileDocRecord>,
     pub collections: Vec<MobileCollection>,
     pub tags: Vec<(String, String)>,
+    pub(crate) favorite_records: Option<Vec<FavoriteRecord>>,
+    pub(crate) navigation_revision: u64,
     pub link_graph: LinkGraph,
     pub workspace_index_seeded: bool,
     pub history: NavHistory,
@@ -124,6 +129,8 @@ impl WorkspaceData {
             docs: Vec::new(),
             collections: Vec::new(),
             tags: Vec::new(),
+            favorite_records: None,
+            navigation_revision: 0,
             link_graph: LinkGraph::default(),
             workspace_index_seeded: true,
             history,
@@ -136,6 +143,25 @@ impl WorkspaceData {
             doc_created_ms: BTreeMap::new(),
             revisions: Default::default(),
             derived: Default::default(),
+        }
+    }
+
+    pub(crate) fn set_favorite_records(&mut self, records: Vec<FavoriteRecord>) {
+        if self.favorite_records.as_ref() != Some(&records) {
+            self.favorite_records = Some(records);
+            self.navigation_revision = next_revision();
+        }
+    }
+
+    pub(crate) fn set_navigation_targets(
+        &mut self,
+        tags: Vec<(String, String)>,
+        collections: Vec<MobileCollection>,
+    ) {
+        if self.tags != tags || self.collections != collections {
+            self.tags = tags;
+            self.collections = collections;
+            self.navigation_revision = next_revision();
         }
     }
 

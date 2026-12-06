@@ -10,12 +10,12 @@ mod routes;
 mod sheet;
 mod sheet_actions;
 
-pub(crate) use actions::perform_a11y_action_with_layout;
 pub use actions::{
     A11yBoundsMap, InMemoryPlatformAccessibility, MobileA11yAction, a11y_bounds_probe,
     a11y_bounds_probe_border, apply_measured_bounds, derive_explorer_doc_origin,
     perform_a11y_action, perform_a11y_action_with_viewport,
 };
+pub(crate) use actions::{a11y_bounds_probe_clipped, perform_a11y_action_with_layout};
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -159,152 +159,22 @@ pub fn build_accessibility_tree_with_layout(
         safe_top += 46.0;
     }
 
-    if let MobileRoute::Home = state.route {
-        let ws_btn_id = "mobile.home.workspace_btn".to_string();
-        nodes.insert(
-            ws_btn_id.clone(),
-            AccessibilityNode {
-                id: ws_btn_id.clone(),
-                role: AccessibilityRole::Button,
-                name: state.active_workspace().summary.name.clone(),
-                value: None,
-                state: AccessibilityState {
-                    expanded: Some(state.active_sheet == MobileSheet::WorkspaceSelector),
-                    ..AccessibilityState::default()
-                },
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: if is_rtl {
-                        content_left + (content_w - 180.0).max(0.0)
-                    } else {
-                        content_left + 16.0
-                    },
-                    y: safe_top + 6.0,
-                    width: 164.0,
-                    height: 44.0,
-                },
-                children: Vec::new(),
-            },
+    let show_tabbar = state.shows_tabbar(viewport_width, viewport_height, safe.keyboard > 0.0);
+    let tabbar_h = if show_tabbar {
+        crate::state::TAB_BAR_HEIGHT
+    } else {
+        0.0
+    };
+    if state.route == MobileRoute::Home {
+        routes::insert_home_a11y_nodes(
+            state,
+            content_left,
+            safe_top,
+            content_w,
+            ((viewport_height - safe_top - safe_bottom).max(160.0) - tabbar_h).max(0.0),
+            &mut nodes,
+            &mut main_children,
         );
-        main_children.push(ws_btn_id);
-
-        let new_doc_id = "mobile.home.new_doc_btn".to_string();
-        nodes.insert(
-            new_doc_id.clone(),
-            AccessibilityNode {
-                id: new_doc_id.clone(),
-                role: AccessibilityRole::Button,
-                name: strings.new_doc_label.to_string(),
-                value: None,
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: if is_rtl {
-                        content_left + 64.0
-                    } else {
-                        content_left + (content_w - 108.0).max(0.0)
-                    },
-                    y: safe_top + 6.0,
-                    width: 44.0,
-                    height: 44.0,
-                },
-                children: Vec::new(),
-            },
-        );
-        main_children.push(new_doc_id);
-
-        let settings_id = "mobile.home.settings_btn".to_string();
-        nodes.insert(
-            settings_id.clone(),
-            AccessibilityNode {
-                id: settings_id.clone(),
-                role: AccessibilityRole::Button,
-                name: strings.settings_title.to_string(),
-                value: None,
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: if is_rtl {
-                        content_left + 12.0
-                    } else {
-                        content_left + (content_w - 56.0).max(0.0)
-                    },
-                    y: safe_top + 6.0,
-                    width: 44.0,
-                    height: 44.0,
-                },
-                children: Vec::new(),
-            },
-        );
-        main_children.push(settings_id);
-
-        let model = crate::home_model::home_model(state);
-        let effective_h = (viewport_height - safe_top - safe_bottom).max(160.0);
-        let g = crate::home_model::HomeGeometry::new(
-            effective_h,
-            !model.favorites.is_empty(),
-            model.recent.len(),
-        );
-        for (idx, (doc_id, title)) in model.favorites.iter().enumerate() {
-            let fav_id = format!("mobile.home.fav.{doc_id}");
-            let card_w = ((content_w - 42.0) * 0.5).max(80.0);
-            nodes.insert(
-                fav_id.clone(),
-                AccessibilityNode {
-                    id: fav_id.clone(),
-                    role: AccessibilityRole::Button,
-                    name: title.clone(),
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0 + (idx as f32) * (card_w + 10.0),
-                        y: safe_top + 56.0 + g.pad + 25.0,
-                        width: card_w,
-                        height: g.fav_card_h,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(fav_id);
-        }
-
-        let scroll_y = crate::home_model::clamp_scroll(state.home_scroll_y, g.max_scroll);
-        let window = crate::explorer_model::row_window_overscan(
-            g.shown_docs,
-            g.row_h,
-            g.list_top,
-            scroll_y,
-            g.avail_h,
-            g.overscan_px,
-        );
-        for idx in window.visible_range {
-            let doc = &model.recent[idx];
-            let top = g.list_top + (idx as f32) * g.row_h;
-            if !crate::explorer_model::fully_visible(top, g.row_h, scroll_y, g.avail_h) {
-                continue;
-            }
-            let doc_node_id = format!("mobile.home.doc.{}", doc.id);
-            nodes.insert(
-                doc_node_id.clone(),
-                AccessibilityNode {
-                    id: doc_node_id.clone(),
-                    role: AccessibilityRole::Button,
-                    name: doc.title.clone(),
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0,
-                        y: safe_top + 56.0 + top - scroll_y,
-                        width: (content_w - 32.0).max(44.0),
-                        height: g.row_h,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(doc_node_id);
-        }
     }
 
     if let MobileRoute::Journals = state.route {
@@ -408,8 +278,6 @@ pub fn build_accessibility_tree_with_layout(
             .unwrap_or_else(|| strings.untitled_doc.to_string()),
     };
 
-    let show_tabbar = state.route.shows_tabbar(safe.keyboard > 0.0);
-
     if matches!(state.route, MobileRoute::Page(_) | MobileRoute::Settings) {
         let back_id = match state.route {
             MobileRoute::Page(_) => "mobile.page.back_btn".to_string(),
@@ -442,7 +310,6 @@ pub fn build_accessibility_tree_with_layout(
         main_children.push(back_id);
     }
 
-    let tabbar_h = if show_tabbar { 64.0 } else { 0.0 };
     nodes.insert(
         main_id.clone(),
         AccessibilityNode {
@@ -465,43 +332,47 @@ pub fn build_accessibility_tree_with_layout(
 
     if show_tabbar {
         let tab_bar_id = "app.nav.tabbar".to_string();
-        let tab_inner_w = (content_w - 16.0).max(44.0);
-        let tab_w = (tab_inner_w / 4.0).max(44.0);
-        let tab_bar_y = (viewport_height - safe_bottom - 64.0).max(0.0);
-        let tab_y = tab_bar_y + 6.0;
+        let gap = 15.5;
+        let tab_w = ((content_w - 32.0 - gap * 3.0) / 4.0).max(0.0);
+        let tab_bar_y = (viewport_height - safe_bottom - tabbar_h).max(0.0);
+        let tab_y = tab_bar_y + (tabbar_h - 44.0 + 0.5) * 0.5;
         let mut tab_ids = Vec::with_capacity(4);
-        for (idx, tab) in MobileTab::ALL.iter().enumerate() {
-            let id = tab.id().to_string();
-            let label = match tab {
-                MobileTab::Home => strings.tab_home,
-                MobileTab::Explorer => strings.tab_explorer,
-                MobileTab::Journals => strings.tab_journals,
-                MobileTab::Search => strings.tab_search,
-            };
-            let is_active = state.active_tab == *tab;
-            let tab_x = if is_rtl {
-                content_left + 8.0 + ((3 - idx) as f32) * tab_w
-            } else {
-                content_left + 8.0 + (idx as f32) * tab_w
-            };
+        for (idx, (tab, label)) in [
+            (Some(MobileTab::Home), strings.tab_home),
+            (Some(MobileTab::Explorer), strings.tab_explorer),
+            (Some(MobileTab::Journals), strings.tab_journals),
+            (None, strings.new_doc_label),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = tab
+                .map_or(crate::state::NEW_PAGE_ID, MobileTab::id)
+                .to_string();
+            let is_active = tab == Some(state.active_tab);
+            let offset = if is_rtl { 3 - idx } else { idx };
             nodes.insert(
                 id.clone(),
                 AccessibilityNode {
                     id: id.clone(),
-                    role: AccessibilityRole::Tab,
+                    role: if tab.is_some() {
+                        AccessibilityRole::Tab
+                    } else {
+                        AccessibilityRole::Button
+                    },
                     name: label.to_string(),
                     value: None,
                     state: AccessibilityState {
                         selected: is_active,
-                        current: is_active,
+                        current: is_active && !matches!(state.route, MobileRoute::Page(_)),
                         ..AccessibilityState::default()
                     },
                     focused: false,
                     bounds: AccessibilityBounds {
-                        x: tab_x,
+                        x: content_left + 16.0 + offset as f32 * (tab_w + gap),
                         y: tab_y,
                         width: tab_w,
-                        height: 52.0,
+                        height: 44.0,
                     },
                     children: Vec::new(),
                 },
@@ -521,7 +392,7 @@ pub fn build_accessibility_tree_with_layout(
                     x: content_left,
                     y: tab_bar_y,
                     width: content_w,
-                    height: 64.0,
+                    height: tabbar_h,
                 },
                 children: tab_ids,
             },

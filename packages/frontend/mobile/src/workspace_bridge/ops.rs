@@ -142,6 +142,11 @@ impl MobileWorkspaceBridge {
             doc.is_favorite = next;
             doc.clock += 1;
         }
+        if changed {
+            state
+                .active_workspace_mut()
+                .set_favorite_records(self.session.favorites());
+        }
         Ok(changed)
     }
 

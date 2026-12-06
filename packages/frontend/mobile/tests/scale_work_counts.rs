@@ -22,9 +22,8 @@ const SIZES: [usize; 3] = [10, 100, 1_000];
 /// Rows one list can show in the `724`-pt Explorer viewport (`ceil(724 / 46) + 1`) plus two
 /// overscan rows on each side.
 const MAX_ROWS_PER_LIST: u64 = 17 + 4;
-/// Rows Home can show in the `724`-pt viewport (`ceil(724 / 84) + 1`) plus two overscan rows on
-/// each side.
-const MAX_HOME_ROWS: u64 = 10 + 4;
+/// Rows Home can show in the `739`-pt viewport plus one overscan row on each side.
+const MAX_HOME_ROWS: u64 = 20;
 
 struct Shell {
     platform: Rc<HeadlessPlatform>,
@@ -240,8 +239,7 @@ fn home_explorer_search_drawer_and_page_frames_mount_visible_rows_without_warm_r
 
 #[test]
 fn home_deep_scroll_clamps_and_resets_when_workspace_shrinks_or_switches() {
-    // 1. Deep-scroll 1,000-doc Home to 20,000pt, then shrink active docs to 3 -> scroll clamps
-    //    to <= max_scroll (0.0) and first-screen items stay visible.
+    // Removing a long folder's documents clamps its previous scroll to the new content height.
     let shell = Shell::launch(scale_state(1_000));
     shell.frame(|s| {
         s.home_scroll_y = 20_000.0;
@@ -256,6 +254,12 @@ fn home_deep_scroll_clamps_and_resets_when_workspace_shrinks_or_switches() {
             .docs_mut()
             .retain(|d| !d.id.starts_with("doc-scale-"));
     });
+    let clamped = shell.frame(|s| s.home_scroll_y);
+    assert!(
+        (0.0..800.0).contains(&clamped),
+        "clamped scroll was {clamped}"
+    );
+    shell.frame(|s| s.home_scroll_y = 0.0);
     let (scroll_after_shrink, has_first_doc, first_doc_y, has_a11y_doc) = shell
         .app
         .update(|cx| {
@@ -278,7 +282,7 @@ fn home_deep_scroll_clamps_and_resets_when_workspace_shrinks_or_switches() {
     assert_eq!(scroll_after_shrink, 0.0);
     assert!(has_first_doc, "first-screen doc-arch must remain mounted");
     assert!(
-        (56.0..=844.0 - 64.0).contains(&first_doc_y),
+        (56.0..=844.0 - 49.0).contains(&first_doc_y),
         "doc-arch y={first_doc_y} must remain inside viewport"
     );
     assert!(has_a11y_doc, "doc-arch must remain in a11y tree");
@@ -312,7 +316,7 @@ fn home_deep_scroll_clamps_and_resets_when_workspace_shrinks_or_switches() {
         has_personal_doc,
         "doc-personal-1 must be visible after switch"
     );
-    assert!((56.0..=844.0 - 64.0).contains(&personal_y));
+    assert!((56.0..=844.0 - 49.0).contains(&personal_y));
 }
 
 #[test]
@@ -390,176 +394,63 @@ fn launch_with_viewport(w: u32, h: u32, state: MobileAppState) -> Shell {
 }
 
 #[test]
-fn home_fixed_row_height_and_geometry_hold_for_long_previews_and_zero_favorites() {
-    // Expected HomeGeometry constants at 390x844 standard viewport.
-    const ROW_H_STD: f32 = 84.0;
-    const FAV_H_STD: f32 = 87.0;
-    const HEADER_H: f32 = 56.0;
-    const TABBAR_H: f32 = 64.0;
-    const AVAIL_H_STD: f32 = 844.0 - HEADER_H - TABBAR_H;
-
-    // 1. Long >180-char previews with favorites: rows 0, 500, and 999 stay strictly 84px tall
-    //    and align with HomeGeometry within <= 1.0px.
-    let shell = Shell::launch(scale_state(1_000));
-    let doc_ids: Vec<String> = shell.frame(|s| {
-        s.active_workspace()
-            .docs()
-            .iter()
-            .filter(|d| !d.trashed)
-            .map(|d| d.id.clone())
-            .collect()
-    });
-    let total_docs = doc_ids.len();
-    assert_eq!(total_docs, 1_003);
-    let fav_list_top = 16.0 + (25.0 + FAV_H_STD) + 14.0 + 26.0;
-    let fav_max_scroll =
-        (16.0 * 2.0 + (25.0 + FAV_H_STD) + 14.0 + 25.0 + (total_docs as f32) * ROW_H_STD + 2.0
-            - AVAIL_H_STD)
-            .max(0.0);
-
-    for (idx, scroll) in [
-        (0usize, 0.0_f32),
-        (
-            500usize,
-            (fav_list_top + 500.0 * ROW_H_STD - 100.0).min(fav_max_scroll),
-        ),
-        (
-            999usize,
-            (fav_list_top + 999.0 * ROW_H_STD - 100.0).min(fav_max_scroll),
-        ),
-        (total_docs - 1, fav_max_scroll),
-    ] {
-        shell.frame(|s| s.home_scroll_y = scroll);
-        let node_id = format!("mobile.home.doc.{}", doc_ids[idx]);
-        let expected_y = HEADER_H + fav_list_top + (idx as f32) * ROW_H_STD - scroll;
+fn home_recent_cards_and_placeholders_keep_fixed_geometry_at_each_viewport() {
+    let card_id = "mobile.home.doc.doc-scale-00999";
+    let last_id = "mobile.home.placement.l-scale-00999";
+    for (w, h) in [(390, 844), (320, 568), (844, 390)] {
+        let mut state = scale_state(1_000);
+        state
+            .active_workspace_mut()
+            .docs_mut()
+            .retain(|doc| doc.id.starts_with("doc-scale-"));
+        for doc in state.active_workspace_mut().docs_mut() {
+            doc.is_favorite = false;
+        }
+        state.home_scroll_y = 200_000.0;
+        let _tree = build_accessibility_tree(&mut state, w as f32, h as f32);
+        assert_eq!(state.home_scroll_y, 200_000.0);
+        let shell = launch_with_viewport(w, h, state);
+        shell.frame(|s| s.home_scroll_y = if h == 390 { 110.0 } else { 0.0 });
         shell
             .app
             .update(|cx| {
                 shell.window.update(cx, |_, window, _| {
                     let snap = window.frame_snapshot();
-                    let el = snap
-                        .elements
-                        .get(&node_id)
-                        .unwrap_or_else(|| panic!("missing snapshot element {node_id}"));
+                    let card = &snap.elements[card_id].bounds;
                     assert!(
-                        (el.bounds.height - ROW_H_STD).abs() <= 0.01,
-                        "row {idx} ({node_id}) height={} expected {ROW_H_STD}",
-                        el.bounds.height
+                        (card.width - 172.0).abs() < 0.1,
+                        "width at {w}x{h}: {card:?}"
                     );
                     assert!(
-                        (el.bounds.y - expected_y).abs() <= 1.0,
-                        "row {idx} ({node_id}) y={} expected {expected_y}",
-                        el.bounds.y
+                        (card.height - 210.0).abs() < 0.1,
+                        "height at {w}x{h}: {card:?}"
                     );
                 })
             })
             .unwrap();
-    }
-
-    // 2. Zero-favorites + 1,000 docs across standard, tight_portrait, and compact viewports:
-    //    first row aligns with list_top, and at max_scroll the last doc (`doc-scale-00999`)
-    //    fits completely inside the viewport in both FrameSnapshot and published_a11y_tree().
-    for (label, w, h, row_h, list_top, max_scroll, check_bottom) in [
-        (
-            "standard",
-            390u32,
-            844u32,
-            84.0_f32,
-            16.0 + 25.0 + 14.0 + 26.0,
-            (16.0_f32 * 2.0 + 25.0 + 14.0 + 25.0 + 1_000.0 * 84.0 + 2.0 - (844.0 - 120.0)).max(0.0),
-            true,
-        ),
-        (
-            "tight_portrait",
-            320,
-            568,
-            78.0,
-            10.0 + 25.0 + 8.0 + 26.0,
-            (10.0_f32 * 2.0 + 25.0 + 8.0 + 25.0 + 1_000.0 * 78.0 + 2.0 - (568.0 - 120.0)).max(0.0),
-            true,
-        ),
-        ("compact", 844, 390, 46.0, 10.0 + 26.0, 0.0, false),
-    ] {
-        let mut state = scale_state(1_000);
-        state
-            .active_workspace_mut()
-            .docs_mut()
-            .retain(|d| d.id.starts_with("doc-scale-"));
-        for doc in state.active_workspace_mut().docs_mut() {
-            doc.is_favorite = false;
-        }
-        // Check P2: build_accessibility_tree at 390x844 must not clamp state.home_scroll_y.
-        let huge_scroll = 200_000.0_f32;
-        state.home_scroll_y = huge_scroll;
-        let _tree = build_accessibility_tree(&mut state, 390.0, 844.0);
-        assert_eq!(
-            state.home_scroll_y, huge_scroll,
-            "{label}: build_accessibility_tree must not clamp home_scroll_y"
-        );
-        let zero_shell = launch_with_viewport(w, h, state);
-
-        zero_shell.frame(|s| s.home_scroll_y = 0.0);
-        let first_id = "mobile.home.doc.doc-scale-00000";
-        let expected_first_y = HEADER_H + list_top;
-        zero_shell
+        // Bring the last placement above the bottom bar. More sections follow it.
+        shell.frame(|s| s.home_scroll_y = 44_500.0);
+        shell
             .app
             .update(|cx| {
-                zero_shell.window.update(cx, |_, window, _| {
-                    let snap = window.frame_snapshot();
-                    let el = snap.elements.get(first_id).expect("first row missing");
-                    assert!(
-                        (el.bounds.y - expected_first_y).abs() <= 1.0,
-                        "{label}: first row y={} expected {expected_first_y}",
-                        el.bounds.y
-                    );
-                    assert!(
-                        (el.bounds.height - row_h).abs() <= 0.01,
-                        "{label}: first row height={} expected {row_h}",
-                        el.bounds.height
-                    );
+                shell.window.update(cx, |view, window, _| {
+                    let snapshot = window.frame_snapshot();
+                    let row = &snapshot
+                        .elements
+                        .get(last_id)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "placement {last_id} missing at {w}x{h} after scrolling to {}",
+                                view.state.home_scroll_y
+                            )
+                        })
+                        .bounds;
+                    assert!((row.height - 44.0).abs() < 0.1);
+                    let semantic = &view.published_a11y_tree().nodes[last_id].bounds;
+                    assert!((semantic.y - row.y).abs() <= 1.0);
+                    assert!((semantic.height - row.height).abs() <= 1.0);
                 })
             })
             .unwrap();
-
-        if check_bottom {
-            zero_shell.frame(|s| s.home_scroll_y = max_scroll);
-            let last_id = "mobile.home.doc.doc-scale-00999";
-            zero_shell
-                .app
-                .update(|cx| {
-                    zero_shell.window.update(cx, |view, window, _| {
-                        let snap = window.frame_snapshot();
-                        let el = snap
-                            .elements
-                            .get(last_id)
-                            .unwrap_or_else(|| panic!("{label}: missing bottom {last_id}"));
-                        assert!(
-                            (el.bounds.height - row_h).abs() <= 0.01,
-                            "{label}: last row height={} expected {row_h}",
-                            el.bounds.height
-                        );
-                        assert!(
-                            el.bounds.y >= HEADER_H - 1.0
-                                && el.bounds.y + el.bounds.height <= (h as f32) - TABBAR_H + 1.0,
-                            "{label}: last row bounds ({}, +{}) out of viewport [{HEADER_H}, {}]",
-                            el.bounds.y,
-                            el.bounds.height,
-                            (h as f32) - TABBAR_H
-                        );
-                        let a11y_node = view
-                            .published_a11y_tree()
-                            .nodes
-                            .get(last_id)
-                            .unwrap_or_else(|| panic!("{label}: missing a11y node {last_id}"));
-                        assert!(
-                            (a11y_node.bounds.y - el.bounds.y).abs() <= 1.0,
-                            "{label}: a11y y={} vs snapshot y={}",
-                            a11y_node.bounds.y,
-                            el.bounds.y
-                        );
-                    })
-                })
-                .unwrap();
-        }
     }
 }

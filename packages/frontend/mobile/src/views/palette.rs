@@ -1,6 +1,6 @@
 //! Theme color palette of the mobile shell, resolved from the `ui-tokens` light and dark themes.
 
-use ui::{Hsla, hsla};
+use ui::Hsla;
 use ui_tokens::{DARK_THEME, LIGHT_THEME, Rgba, ThemeMode};
 
 /// Resolved theme color palette for the mobile shell.
@@ -15,7 +15,10 @@ pub(crate) struct MobilePalette {
     pub text_muted: Hsla,
     pub text_subtle: Hsla,
     pub border: Hsla,
+    pub mobile_border: Hsla,
+    pub icon_primary: Hsla,
     pub accent: Hsla,
+    pub button_primary: Hsla,
     pub accent_soft: Hsla,
     pub danger: Hsla,
     pub danger_soft: Hsla,
@@ -37,53 +40,49 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
         ThemeMode::Light => &LIGHT_THEME,
         ThemeMode::Dark => &DARK_THEME,
     };
-    let primary_bg = rgba_to_hsla(tokens.background_primary);
-    let secondary_bg = rgba_to_hsla(tokens.background_secondary);
+    let color = |name, fallback| rgba_to_hsla(tokens.color(name).unwrap_or(fallback));
+    let bg_canvas = color(
+        "--affine-v2-layer-background-mobile-primary",
+        tokens.background_primary,
+    );
+    let bg_surface = color(
+        "--affine-v2-layer-background-mobile-secondary",
+        tokens.background_secondary,
+    );
+    let bg_pill = color(
+        "--affine-v2-layer-background-mobile-tertiary",
+        tokens.background_secondary,
+    );
+    let scrim = color(
+        "--affine-v2-layer-background-mobile-modal",
+        Rgba::new(0, 0, 0, 43),
+    );
+    let button_primary = color("--affine-v2-button-primary", tokens.link);
+    let accent = color("--affine-v2-text-link", tokens.link);
+    let danger = color("--affine-v2-text-error", Rgba::new(237, 63, 63, 255));
+    let soft_alpha = if mode == ThemeMode::Dark { 0.18 } else { 0.12 };
     let primary_text = rgba_to_hsla(tokens.text_primary);
-    let secondary_text = rgba_to_hsla(tokens.text_secondary);
+    let secondary_text = primary_text.opacity(0.7);
     let border = rgba_to_hsla(tokens.border);
-    let accent = hsla(0.58, 0.85, 0.52, 1.0);
-    let (bg_canvas, bg_surface, bg_elevated, bg_pill, accent_soft, danger, danger_soft, scrim) =
-        match mode {
-            ThemeMode::Light => (
-                secondary_bg,
-                primary_bg,
-                primary_bg,
-                hsla(0.0, 0.0, 0.93, 1.0),
-                hsla(0.58, 0.85, 0.52, 0.12),
-                hsla(0.0, 0.78, 0.52, 1.0),
-                hsla(0.0, 0.78, 0.52, 0.12),
-                hsla(0.0, 0.0, 0.0, 0.36),
-            ),
-            ThemeMode::Dark => (
-                hsla(0.62, 0.08, 0.09, 1.0),
-                hsla(0.62, 0.07, 0.13, 1.0),
-                hsla(0.62, 0.07, 0.16, 1.0),
-                hsla(0.62, 0.07, 0.21, 1.0),
-                hsla(0.58, 0.85, 0.60, 0.18),
-                hsla(0.0, 0.78, 0.62, 1.0),
-                hsla(0.0, 0.78, 0.62, 0.18),
-                hsla(0.0, 0.0, 0.0, 0.55),
-            ),
-        };
-    let text_subtle = match mode {
-        ThemeMode::Light => hsla(0.69, 0.04, 0.39, 1.0),
-        ThemeMode::Dark => hsla(0.62, 0.05, 0.66, 1.0),
-    };
+    let mobile_border = color("--affine-v2-layer-insideBorder-border", tokens.border);
+    let icon_primary = color("--affine-v2-icon-primary", tokens.text_primary);
     MobilePalette {
         bg_canvas,
         bg_surface,
-        bg_elevated,
+        bg_elevated: bg_surface,
         bg_pill,
         text_primary: primary_text,
         text_secondary: secondary_text,
         text_muted: secondary_text,
-        text_subtle,
+        text_subtle: secondary_text,
         border,
+        mobile_border,
+        icon_primary,
         accent,
-        accent_soft,
+        button_primary,
+        accent_soft: accent.opacity(soft_alpha),
         danger,
-        danger_soft,
+        danger_soft: danger.opacity(soft_alpha),
         scrim,
     }
 }
@@ -91,6 +90,7 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ui::hsla;
 
     fn bits(c: Hsla) -> [u32; 4] {
         [c.h, c.s, c.l, c.a].map(f32::to_bits)
@@ -133,7 +133,7 @@ mod tests {
         }
         assert_eq!(
             bits(palette_for(ThemeMode::Light).bg_surface),
-            bits(rgba_to_hsla(LIGHT_THEME.background_primary))
+            bits(rgba_to_hsla(Rgba::new(255, 255, 255, 255)))
         );
         assert_eq!(bits(ui::white()), bits(hsla(0.0, 0.0, 1.0, 1.0)));
     }

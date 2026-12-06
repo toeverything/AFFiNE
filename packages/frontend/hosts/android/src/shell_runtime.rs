@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(rt.shell_route(), 1);
         assert_eq!(rt.utf16_len(), 0);
         let _ = rt.take_software_keyboard_request();
-        tap(&mut rt, 2, "mobile.tab.search");
+        tap(&mut rt, 2, "mobile.home.quick_search");
         assert_eq!(rt.shell_route(), 4);
         tap(&mut rt, 3, "mobile.search.input");
         assert!(rt.take_software_keyboard_request() && rt.wants_software_keyboard());
@@ -559,7 +559,7 @@ mod tests {
             "no showcase rows"
         );
         for (id, text) in (1..).zip(texts) {
-            tap(&mut writer, id, "mobile.home.new_doc_btn");
+            tap(&mut writer, id, "mobile.tab.new_page");
             assert_eq!(writer.shell_route(), 5);
             focus_page_text(&mut writer);
             writer.commit_text_utf16(&units(text), 1);

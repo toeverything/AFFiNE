@@ -434,7 +434,8 @@ mod tests {
             .expect("shell runtime");
         let _ = rt.render_frame(0.1);
         assert_eq!(rt.shell_route(), 1, "launch shows Home");
-        assert!(node_center(&rt, "mobile.tab.search").is_some());
+        assert!(node_center(&rt, "mobile.tab.new_page").is_some());
+        assert!(node_center(&rt, "mobile.home.quick_search").is_some());
         assert!(!rt.wants_software_keyboard() && rt.utf16_len() == 0);
 
         // Home row tap opens the Page route; the embedded editor owns text input.
@@ -512,7 +513,7 @@ mod tests {
 
         // Search tab, then the field: one keyboard request, and IME text reaches the query.
         let _ = rt.take_software_keyboard_request();
-        let _ = tap(&mut rt, 2, "mobile.tab.search");
+        let _ = tap(&mut rt, 2, "mobile.home.quick_search");
         assert_eq!(rt.shell_route(), 4);
         let _ = tap(&mut rt, 3, "mobile.search.input");
         assert!(rt.take_software_keyboard_request() && rt.wants_software_keyboard());
@@ -580,7 +581,7 @@ mod tests {
             "no showcase rows"
         );
         for (id, text) in (1..).zip(texts) {
-            let _ = tap(&mut writer, id, "mobile.home.new_doc_btn");
+            let _ = tap(&mut writer, id, "mobile.tab.new_page");
             assert_eq!(writer.shell_route(), 5);
             focus_page_text(&mut writer);
             writer.insert_text(&text.encode_utf16().collect::<Vec<u16>>());

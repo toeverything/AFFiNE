@@ -394,15 +394,15 @@ async fn mobile_shell_home_new_document_button_persists_to_sqlite_and_reopens() 
     headless_win.request_frame();
     platform.run_until_parked();
 
-    // Real UI click on the Home "New document" button (`mobile.home.new_doc_btn`).
+    // Real UI click on the "New Page" tab (`mobile.tab.new_page`).
     let btn_center = app.update(|cx| {
         window_handle
             .update(cx, |v, _, _| {
                 let node = v
                     .published_a11y_tree()
                     .nodes
-                    .get("mobile.home.new_doc_btn")
-                    .expect("mobile.home.new_doc_btn must exist in Home a11y tree");
+                    .get("mobile.tab.new_page")
+                    .expect("mobile.tab.new_page must exist in Home a11y tree");
                 let b = node.bounds;
                 point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
             })

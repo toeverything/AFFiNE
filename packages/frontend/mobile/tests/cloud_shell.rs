@@ -1617,12 +1617,13 @@ fn mobile_shell_view_async_cloud_flow_survives_poll_pending_across_sign_in_enabl
     vault_cas_gate.resolve(Ok(()));
     platform.run_until_parked();
     app.update(|cx| {
-        view.update(cx, |v, _, _| {
+        view.update(cx, |v, _, cx| {
             assert!(!v.state.cloud.cloud_request_in_flight);
             assert_eq!(v.state.cloud.auth.access(&scope), AccountAccess::Active);
             assert_eq!(v.state.active_sheet, MobileSheet::None);
+            let now = v.clock_ms(cx);
             v.state
-                .start_enable_cloud_for_workspace("ws-mobile-rust", None, 1_000.0);
+                .start_enable_cloud_for_workspace("ws-mobile-rust", None, now);
             assert_eq!(
                 *v.state.cloud.enable_cloud.as_ref().unwrap().phase(),
                 EnableCloudPhase::Local
@@ -1687,7 +1688,7 @@ fn mobile_shell_view_async_cloud_flow_survives_poll_pending_across_sign_in_enabl
     drive_target_gate.resolve(Ok(()));
     platform.run_until_parked();
     app.update(|cx| {
-        view.update(cx, |v, _, _| {
+        view.update(cx, |v, _, cx| {
             assert!(!v.state.cloud.cloud_request_in_flight);
             assert!(v.state.cloud.enable_cloud.is_none());
             assert!(v.state.cloud.local_write_fenced_ws_id.is_none());
@@ -1707,7 +1708,8 @@ fn mobile_shell_view_async_cloud_flow_survives_poll_pending_across_sign_in_enabl
             );
             cloud_ws.sync_status = WorkspaceSyncStatus::Syncing { pending_updates: 2 };
             v.state.workspace_store.push(cloud_ws);
-            v.state.request_sign_out(&scope, 2, 2_000.0);
+            let now = v.clock_ms(cx);
+            v.state.request_sign_out(&scope, 2, now);
         })
     })
     .unwrap();

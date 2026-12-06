@@ -252,6 +252,8 @@ fn build_primary_workspace(locale: MobileLocale, today_date: &str) -> WorkspaceD
         local_blobs: std::collections::BTreeMap::new(),
         store_backed: false,
         doc_created_ms: std::collections::BTreeMap::new(),
+        favorite_records: None,
+        navigation_revision: 0,
         revisions: Default::default(),
         derived: Default::default(),
     }
@@ -369,6 +371,8 @@ fn build_personal_workspace(locale: MobileLocale) -> WorkspaceData {
         local_blobs: std::collections::BTreeMap::new(),
         store_backed: false,
         doc_created_ms: std::collections::BTreeMap::new(),
+        favorite_records: None,
+        navigation_revision: 0,
         revisions: Default::default(),
         derived: Default::default(),
     }
@@ -407,6 +411,7 @@ pub fn seed_showcase_state(
         explorer_scroll_y: 0.0,
         explorer_scroll_by_seq: std::collections::HashMap::new(),
         home_scroll_y: 0.0,
+        home: Default::default(),
         search_scroll_y: 0.0,
         settings_scroll_y: 0.0,
         page_scroll_y: 0.0,

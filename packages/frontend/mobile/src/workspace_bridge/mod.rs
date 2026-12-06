@@ -18,7 +18,7 @@ use affine_store::workspace_db::{
 };
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 
-use crate::state::{DocMode, MobileAppState, MobileDocBlock, MobileDocRecord};
+use crate::state::{DocMode, MobileAppState, MobileCollection, MobileDocBlock, MobileDocRecord};
 
 fn body_preview_from_blocks(blocks: &[MobileDocBlock]) -> String {
     blocks
@@ -386,7 +386,7 @@ impl MobileWorkspaceBridge {
         {
             return;
         }
-        let (persisted_pages, journals, favorites, edgeless, tags) = {
+        let (persisted_pages, journals, favorite_records, edgeless, tags, collections) = {
             let dir = self.session.directory().lock_directory();
             let db = dir.db();
             let pages = db.root().list_pages().unwrap_or_default();
@@ -400,17 +400,25 @@ impl MobileWorkspaceBridge {
                 .into_iter()
                 .map(|tag| (tag.id, tag.name))
                 .collect();
+            let collections = db
+                .root()
+                .navigation_collections()
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|collection| MobileCollection {
+                    id: collection.id,
+                    name: collection.name,
+                    doc_ids: collection.allow_list,
+                })
+                .collect();
             let prop_rows = db
                 .db_table(WorkspaceDbTableName::DocProperties)
                 .and_then(|table| table.list_rows::<DocPropertiesRow>().ok())
                 .unwrap_or_default();
             let mut journals = BTreeMap::new();
-            let favorites: HashSet<_> = db
-                .favorites()
-                .into_iter()
-                .filter(|record| record.target.kind == FavoriteKind::Doc)
-                .map(|record| record.target.id)
-                .collect();
+            let favorite_records = db.favorites();
             let mut edgeless = HashSet::new();
             for row in prop_rows {
                 if DocMode::from_wire(row.primary_mode.as_deref()) == DocMode::Edgeless {
@@ -420,7 +428,14 @@ impl MobileWorkspaceBridge {
                     journals.insert(row.id.clone(), date);
                 }
             }
-            (pages, journals, favorites, edgeless, tags)
+            (
+                pages,
+                journals,
+                favorite_records,
+                edgeless,
+                tags,
+                collections,
+            )
         };
         let persisted_ids: HashSet<String> = persisted_pages.iter().map(|p| p.id.clone()).collect();
         let ws_id = state.active_workspace_id().to_string();
@@ -456,16 +471,19 @@ impl MobileWorkspaceBridge {
             }
         }
         let ws = state.active_workspace_mut();
-        if ws.tags != tags {
-            ws.tags = tags;
-        }
+        ws.set_navigation_targets(tags, collections);
+        let favorites: HashSet<_> = favorite_records
+            .iter()
+            .filter(|record| record.target.kind == FavoriteKind::Doc)
+            .map(|record| record.target.id.as_str())
+            .collect();
         let mut added = Vec::new();
         for page in persisted_pages {
             let updated_at_ms = page.updated_date_ms.unwrap_or(page.create_date_ms);
             ws.doc_created_ms
                 .insert(page.id.clone(), page.create_date_ms);
             let journal_date = journals.get(&page.id).cloned();
-            let is_favorite = favorites.contains(&page.id);
+            let is_favorite = favorites.contains(page.id.as_str());
             let primary_mode = if edgeless.contains(&page.id) {
                 DocMode::Edgeless
             } else {
@@ -522,6 +540,9 @@ impl MobileWorkspaceBridge {
         self.projected_workspace = Some(ws_id);
         self.projected_root_rev = Some(root_rev);
         self.projected_doc_props_rev = Some(props_rev);
+        state
+            .active_workspace_mut()
+            .set_favorite_records(favorite_records);
         self.projected_favorites_rev = favorites_rev;
     }
 
@@ -725,6 +746,7 @@ struct VisibleStamp {
     sync_status: affine_client::WorkspaceSyncStatus,
     docs_rev: u64,
     crdt_generation: u64,
+    navigation_revision: u64,
     folder_revision: u64,
     route: crate::state::MobileRoute,
     sheet: crate::state::MobileSheet,
@@ -738,6 +760,7 @@ impl VisibleStamp {
             sync_status: ws.sync_status,
             docs_rev: ws.docs_revision(),
             crdt_generation: ws.crdt_generation(),
+            navigation_revision: ws.navigation_revision,
             folder_revision: ws.folder_revision,
             route: state.route.clone(),
             sheet: state.active_sheet,

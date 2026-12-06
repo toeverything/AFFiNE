@@ -2,17 +2,15 @@
 //! `WorkspaceSelector`, `Experimental`, `DocActions` and its `View Info`, `Table of contents`,
 //! and journal conflict sheets) with closing-transition content retention and input release.
 
-use std::{cell::Cell, rc::Rc};
-
 use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
 use ui::{
-    Context, Direction, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ui_kit::LogicalStyled;
 
 use crate::{
-    state::{MobileAppState, MobileRoute, MobileSheet, SheetScrollExtent},
+    state::{MobileAppState, MobileRoute, MobileSheet},
     strings::MobileStrings,
 };
 
@@ -54,6 +52,20 @@ pub(super) fn render_active_sheet(
         )
         .into_any_element();
     }
+    let dark = state.resolved_theme() == ui_tokens::ThemeMode::Dark;
+    let panel_bg = if dark {
+        palette.bg_canvas
+    } else {
+        palette.bg_elevated
+    };
+    let palette = if dark {
+        MobilePalette {
+            bg_canvas: palette.bg_surface,
+            ..palette
+        }
+    } else {
+        palette
+    };
     let palette = if matches!(
         sheet_kind,
         MobileSheet::DocActions | MobileSheet::Toc | MobileSheet::DocInfo
@@ -72,9 +84,7 @@ pub(super) fn render_active_sheet(
     } else {
         palette
     };
-    let p = progress.clamp(0.0, 1.0);
     let compact = viewport_h < 460.0;
-    let title = sheet_kind.title(strings);
 
     let mut content = div().w_full().flex().flex_col().gap(px(10.0));
 
@@ -611,183 +621,18 @@ pub(super) fn render_active_sheet(
         MobileSheet::WorkspaceDrawer | MobileSheet::None => {}
     }
 
-    let scrim_bg = Hsla {
-        a: palette.scrim.a * p,
-        ..palette.scrim
-    };
-
-    let mut header_row = div()
-        .relative()
-        .w_full()
-        .h(px(44.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(60.0))
-        .child(
-            div()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(16.0))
-                .font_weight(ui::FontWeight::SEMIBOLD)
-                .text_color(palette.text_primary)
-                .child(title),
-        );
-
-    if !matches!(
+    super::sheet_motion::render_sheet_frame(
+        state,
         sheet_kind,
-        MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc | MobileSheet::AddServer
-    ) {
-        let done_label = if sheet_kind == MobileSheet::ConfirmSignOut {
-            strings.cancel_label
-        } else {
-            strings.close_label
-        };
-        let mut done_btn = div()
-            .id("mobile.sheet.done_btn")
-            .snapshot("mobile.sheet.done_btn", Some("mobile.sheet.panel"))
-            .absolute()
-            .top(px(0.0))
-            .inset_e(px(0.0), dir)
-            .h(px(44.0))
-            .min_w(px(44.0))
-            .px(px(10.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(14.0))
-            .text_color(palette.accent)
-            .child(a11y_bounds_probe(
-                "mobile.sheet.done_btn",
-                a11y_bounds.clone(),
-            ))
-            .child(done_label);
-        if accepts_input {
-            done_btn = done_btn.on_click(cx.listener(|this, _, _, cx| {
-                let t = this.now_ms(cx);
-                this.state.close_sheet(t);
-                cx.notify();
-            }));
-        }
-        header_row = header_row.child(done_btn);
-    }
-
-    let sheet_scroll_y = state.sheet_scroll_y;
-    // Keep the last close frame so the editor can release the outline after the fade.
-    let finishing_toc = sheet_kind == MobileSheet::Toc && !accepts_input && progress <= 1e-4;
-    let shell = cx.entity().downgrade();
-    let content_height = Rc::new(Cell::new(0.0));
-    let measure_content = content_height.clone();
-    let content_probe = canvas(
-        move |bounds, _, _| measure_content.set(bounds.size.height.into()),
-        |_, (), _, _| {},
+        viewport_h,
+        progress,
+        accepts_input,
+        palette,
+        panel_bg,
+        dir,
+        strings,
+        a11y_bounds,
+        content,
+        cx,
     )
-    .absolute()
-    .inset_0();
-    // The viewport probe runs after the content probe. Both heights come from this frame.
-    let viewport_probe = canvas(
-        move |bounds, window, cx| {
-            let extent = SheetScrollExtent {
-                viewport: bounds.size.height.into(),
-                content: content_height.get(),
-            };
-            let redraw = shell
-                .update(cx, |this, _| {
-                    let state = &mut this.state;
-                    let offset = state.sheet_scroll_y.clamp(0.0, extent.max_scroll());
-                    let viewport_changed = sheet_kind == MobileSheet::Toc
-                        && state.sheet_extent.viewport != extent.viewport;
-                    let changed = offset != state.sheet_scroll_y || viewport_changed;
-                    state.sheet_extent = extent;
-                    state.sheet_scroll_y = offset;
-                    changed
-                })
-                .unwrap_or(false);
-            if redraw || finishing_toc {
-                window.request_animation_frame();
-            }
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .inset_0();
-    let scroll_content = div()
-        .id("mobile.sheet.scroll_viewport")
-        .snapshot("mobile.sheet.scroll_viewport", Some("mobile.sheet.panel"))
-        .relative()
-        .w_full()
-        .flex_1()
-        .min_h(px(0.0))
-        .overflow_hidden()
-        .on_scroll(cx.listener(move |this, event: &ui::ScrollEvent, _, cx| {
-            let dy: f32 = event.delta.pixel_delta(px(24.0)).y.into();
-            if dy.abs() > 0.01 {
-                let max_scroll = this.state.sheet_extent.max_scroll();
-                this.state.sheet_scroll_y = (this.state.sheet_scroll_y - dy).clamp(0.0, max_scroll);
-                cx.notify();
-            }
-        }))
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .top(px(-sheet_scroll_y))
-                .child(content)
-                .child(content_probe),
-        )
-        .child(viewport_probe);
-
-    let mut panel = div()
-        .id("mobile.sheet.panel")
-        .snapshot("mobile.sheet.panel", Some("mobile.sheet.backdrop"))
-        .relative()
-        .w_full()
-        .max_h(px((viewport_h - 24.0).max(180.0)))
-        .pt(px(6.0))
-        .pb(px(if compact { 12.0 } else { 16.0 }))
-        .px(px(if compact { 12.0 } else { 16.0 }))
-        .bg(palette.bg_elevated)
-        .border_t(px(1.0))
-        .border_color(palette.border)
-        .opacity(p)
-        .flex()
-        .flex_col()
-        .gap(px(if compact { 8.0 } else { 12.0 }))
-        .overflow_hidden()
-        .child(a11y_bounds_probe("app.sheet.dialog", a11y_bounds.clone()))
-        .child(
-            div().w_full().flex().justify_center().child(
-                div()
-                    .w(px(36.0))
-                    .h(px(5.0))
-                    .rounded(px(2.5))
-                    .bg(palette.border),
-            ),
-        )
-        .child(header_row)
-        .child(scroll_content);
-    panel.style().corner_radii.top_left = Some(px(38.0).into());
-    panel.style().corner_radii.top_right = Some(px(38.0).into());
-    if accepts_input {
-        panel = panel.on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
-    }
-
-    let mut backdrop = div()
-        .id("mobile.sheet.backdrop")
-        .snapshot("mobile.sheet.backdrop", Some("mobile.shell.root"))
-        .absolute()
-        .inset_0()
-        .bg(scrim_bg)
-        .flex()
-        .flex_col()
-        .justify_end()
-        .child(panel);
-    if accepts_input {
-        backdrop = backdrop.occlude().on_click(cx.listener(|this, _, _, cx| {
-            let t = this.now_ms(cx);
-            this.state.close_sheet(t);
-            cx.notify();
-        }));
-    }
-    backdrop.into_any_element()
 }

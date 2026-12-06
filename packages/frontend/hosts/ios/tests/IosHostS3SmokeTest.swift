@@ -1912,7 +1912,8 @@ struct IosHostS3SmokeTest {
     let view = vc.textHostView
     _ = affine_ios_host_render_frame(host, 0.1)
     requireS3(affine_ios_host_shell_route(host) == 1, "shell must launch on Home")
-    requireS3(shellNodeCenter(host, "mobile.tab.search") != nil, "Home must show the 4-TabBar")
+    requireS3(shellNodeCenter(host, "mobile.tab.new_page") != nil, "The tab bar must show New Page")
+    requireS3(shellNodeCenter(host, "mobile.home.quick_search") != nil, "Home must show Quick search")
     requireS3(affine_ios_host_utf16_len(host) == 0, "Home must expose no editor text")
 
     shellTap(host, view, 1, "mobile.home.doc.")
@@ -1937,8 +1938,8 @@ struct IosHostS3SmokeTest {
     requireS3(affine_ios_host_shell_route(host) == 1, "back must return to Home")
     requireS3(affine_ios_host_utf16_len(host) == 0, "Home must release the page editor input")
 
-    shellTap(host, view, 4, "mobile.tab.search")
-    requireS3(affine_ios_host_shell_route(host) == 4, "Search tab tap must open Search")
+    shellTap(host, view, 4, "mobile.home.quick_search")
+    requireS3(affine_ios_host_shell_route(host) == 4, "Quick search tap must open Search")
     shellTap(host, view, 5, "mobile.search.input")
     requireS3(
       affine_ios_host_wants_software_keyboard(host) && !affine_ios_host_is_surface_readonly(host),
@@ -1974,7 +1975,7 @@ struct IosHostS3SmokeTest {
       return
     }
     requireS3(shellNodeCenter(first, "mobile.home.doc.") == nil, "local workspace must hide showcase rows")
-    shellTap(first, view, 10, "mobile.home.new_doc_btn")
+    shellTap(first, view, 10, "mobile.tab.new_page")
     requireS3(affine_ios_host_shell_route(first) == 5, "new document must open the Page route")
     shellTap(first, view, 11, "mobile.page.block.")
     let saved = Array("Saved 本地".utf16)

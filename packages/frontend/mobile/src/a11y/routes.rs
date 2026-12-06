@@ -366,3 +366,202 @@ pub(super) fn insert_search_a11y_nodes(
         }
     }
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn insert_home_a11y_nodes(
+    state: &mut MobileAppState,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    nodes: &mut BTreeMap<String, AccessibilityNode>,
+    children: &mut Vec<String>,
+) {
+    use crate::home_model::{
+        CARD_GAP, CARD_H, CARD_PAD, CARD_W, DENSE_AT, HEADER_H, HomeGeometry, HomeRowAction,
+        HomeSection, ROW_H, TOP_H, clamp_scroll, home_model, recent_max_scroll,
+    };
+
+    let model = home_model(state);
+    let geometry = HomeGeometry::new((height - HEADER_H).max(0.0), state.home_scroll_y, &model);
+    let rtl = state.locale().direction().is_rtl();
+    let strings = state.locale().strings();
+    let mut add = |id: &str, name: &str, role, expanded, selected, x, y, w, h| {
+        let x = if rtl { width - x - w } else { x };
+        nodes.insert(
+            id.to_owned(),
+            AccessibilityNode {
+                id: id.to_owned(),
+                role,
+                name: name.to_owned(),
+                value: None,
+                state: AccessibilityState {
+                    expanded,
+                    selected,
+                    ..AccessibilityState::default()
+                },
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: left + x,
+                    y: top + y,
+                    width: w,
+                    height: h,
+                },
+                children: Vec::new(),
+            },
+        );
+        children.push(id.to_owned());
+    };
+    let dense = geometry.scroll_y >= DENSE_AT;
+    let content_y = HEADER_H - geometry.scroll_y;
+    add(
+        "mobile.home.workspace_btn",
+        &state.active_workspace().summary.name,
+        AccessibilityRole::Button,
+        Some(false),
+        false,
+        16.0,
+        if dense {
+            6.0
+        } else {
+            (content_y + 4.0).max(HEADER_H)
+        },
+        if dense {
+            (width - 74.0).max(0.0)
+        } else {
+            width - 32.0
+        },
+        if dense {
+            44.0
+        } else {
+            (DENSE_AT - geometry.scroll_y).min(48.0)
+        },
+    );
+    add(
+        "mobile.home.settings_btn",
+        strings.settings_title,
+        AccessibilityRole::Button,
+        None,
+        false,
+        width - 54.0,
+        6.0,
+        44.0,
+        44.0,
+    );
+    let search_y = content_y + 67.0;
+    let visible_search_top = search_y.max(HEADER_H);
+    let visible_search_bottom = (search_y + 44.0).min(height);
+    if visible_search_bottom > visible_search_top {
+        add(
+            "mobile.home.quick_search",
+            crate::state::home_copy(state.locale()).quick_search,
+            AccessibilityRole::Button,
+            None,
+            false,
+            16.0,
+            visible_search_top,
+            width - 32.0,
+            visible_search_bottom - visible_search_top,
+        );
+    }
+
+    if !model.recent.is_empty() && geometry.visible(TOP_H, ROW_H) {
+        let y = (content_y + TOP_H).max(HEADER_H);
+        let h = (content_y + TOP_H + ROW_H).min(height) - y;
+        add(
+            HomeSection::Recent.id(),
+            HomeSection::Recent.title(state.locale()),
+            AccessibilityRole::Button,
+            Some(model.recent_expanded),
+            false,
+            0.0,
+            y,
+            width,
+            h,
+        );
+    }
+    let card_top = TOP_H + ROW_H + 8.0;
+    if model.recent_expanded && !model.recent.is_empty() && geometry.visible(card_top, CARD_H) {
+        let y = (content_y + card_top).max(HEADER_H);
+        let h = (content_y + card_top + CARD_H).min(height) - y;
+        add(
+            "mobile.home.recent.viewport",
+            HomeSection::Recent.title(state.locale()),
+            AccessibilityRole::List,
+            None,
+            false,
+            0.0,
+            y,
+            width,
+            h,
+        );
+        let offset = clamp_scroll(
+            state.home.recent_scroll_x,
+            recent_max_scroll(model.recent.len(), width),
+        );
+        for (idx, doc) in model.recent.iter().enumerate() {
+            let x = CARD_PAD + idx as f32 * (CARD_W + CARD_GAP) - offset;
+            let visible_x = x.max(0.0);
+            let visible_w = (x + CARD_W).min(width) - visible_x;
+            if visible_w <= 0.0 {
+                continue;
+            }
+            add(
+                &format!("mobile.home.doc.{}", doc.id),
+                &doc.title,
+                AccessibilityRole::Button,
+                None,
+                false,
+                visible_x,
+                y,
+                visible_w,
+                h,
+            );
+            let star_x = x + CARD_W - 48.5;
+            let star_y = content_y + card_top + 16.5;
+            let clipped_x = star_x.max(0.0);
+            let clipped_y = star_y.max(HEADER_H);
+            let clipped_w = (star_x + 32.0).min(width) - clipped_x;
+            let clipped_h = (star_y + 32.0).min(height) - clipped_y;
+            if clipped_w > 0.0 && clipped_h > 0.0 {
+                let name = if doc.is_favorite {
+                    strings.remove_from_favorites
+                } else {
+                    strings.add_to_favorites
+                };
+                add(
+                    &format!("mobile.home.star.{}", doc.id),
+                    name,
+                    AccessibilityRole::Button,
+                    None,
+                    doc.is_favorite,
+                    clipped_x,
+                    clipped_y,
+                    clipped_w,
+                    clipped_h,
+                );
+            }
+        }
+    }
+    for idx in geometry.tree_window(model.rows.len()).visible_range {
+        let row = &model.rows[idx];
+        let top = geometry.tree_top + idx as f32 * ROW_H;
+        if !geometry.contains(top, ROW_H) {
+            continue;
+        }
+        let y = (content_y + top).max(HEADER_H);
+        let h = (content_y + top + ROW_H).min(height) - y;
+        let expanded = match row.action {
+            HomeRowAction::Section(_, expanded) | HomeRowAction::Folder(_, expanded) => {
+                Some(expanded)
+            }
+            _ => None,
+        };
+        let role = if matches!(row.action, HomeRowAction::None) {
+            AccessibilityRole::Status
+        } else {
+            AccessibilityRole::Button
+        };
+        add(&row.id, &row.title, role, expanded, false, 0.0, y, width, h);
+    }
+}

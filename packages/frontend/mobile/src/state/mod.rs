@@ -7,7 +7,9 @@ mod cloud_migration;
 mod cloud_ops;
 mod collab;
 mod derived;
+mod home;
 mod page_session;
+mod settings;
 mod text_field;
 mod workspace;
 
@@ -50,7 +52,12 @@ pub use collab::{
 };
 pub use derived::WorkStats;
 pub(crate) use derived::cached;
+use home::HomeState;
+pub(crate) use home::{NEW_PAGE_ID, TAB_BAR_HEIGHT, home_copy};
 pub use page_session::{DocAction, PageSession, TocEntry, VIEW_MODE_SWITCH};
+pub use settings::{
+    ExperimentalFlag, SettingRowInteraction, SettingsGroupId, SettingsState, ThemePreference,
+};
 pub use text_field::FieldScroll;
 pub(crate) use text_field::{
     CaretMove, DRAWER_FILTER_TEXT_SIZE, SEARCH_TEXT_SIZE, TextFieldMut, utf16_to_byte,
@@ -106,13 +113,12 @@ pub enum MobileRoute {
 }
 
 impl MobileRoute {
-    /// Whether the bottom TabBar shows: on the tab routes only, and never while the software
-    /// keyboard is up (`0.27.5` `AppTabs` hides itself while `VirtualKeyboardService.visible$`).
+    /// Whether this route can show the tab bar while the software keyboard is down.
     pub fn shows_tabbar(&self, keyboard_visible: bool) -> bool {
         !keyboard_visible
             && matches!(
                 self,
-                Self::Home | Self::Explorer | Self::Journals | Self::Search
+                Self::Home | Self::Explorer | Self::Journals | Self::Search | Self::Page(_)
             )
     }
 }
@@ -187,177 +193,6 @@ impl SheetScrollExtent {
     }
 }
 
-/// Appearance mode preference in Settings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ThemePreference {
-    Light,
-    Dark,
-    System,
-}
-
-impl ThemePreference {
-    pub const fn resolve(self, system_dark: bool) -> ThemeMode {
-        match self {
-            Self::Light => ThemeMode::Light,
-            Self::Dark => ThemeMode::Dark,
-            Self::System if system_dark => ThemeMode::Dark,
-            Self::System => ThemeMode::Light,
-        }
-    }
-}
-
-/// The 10 mobile settings sections (Experimental intentionally omits `enable_editor_rtl`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum SettingsGroupId {
-    Account,
-    Workspace,
-    Appearance,
-    Language,
-    Editor,
-    SyncOffline,
-    Storage,
-    Notifications,
-    Experimental,
-    About,
-}
-
-/// Honest interaction kind for each mobile Settings row: a read-only value, a preference that
-/// cycles in place, or a sheet that the row opens.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum SettingRowInteraction {
-    Info,
-    Cycle,
-    Sheet(MobileSheet),
-}
-
-impl SettingsGroupId {
-    pub const ALL: [Self; 10] = [
-        Self::Account,
-        Self::Workspace,
-        Self::Appearance,
-        Self::Language,
-        Self::Editor,
-        Self::SyncOffline,
-        Self::Storage,
-        Self::Notifications,
-        Self::Experimental,
-        Self::About,
-    ];
-
-    pub const fn interaction(self) -> SettingRowInteraction {
-        match self {
-            Self::Account => SettingRowInteraction::Sheet(MobileSheet::Account),
-            Self::Appearance | Self::Language | Self::Editor => SettingRowInteraction::Cycle,
-            Self::Workspace => SettingRowInteraction::Sheet(MobileSheet::WorkspaceSelector),
-            Self::Experimental => SettingRowInteraction::Sheet(MobileSheet::Experimental),
-            Self::SyncOffline | Self::Storage | Self::Notifications | Self::About => {
-                SettingRowInteraction::Info
-            }
-        }
-    }
-
-    /// Accessibility and snapshot ID of the row: by position for a read-only row, by key for a
-    /// row that reacts to a tap.
-    pub fn a11y_id(self) -> String {
-        match self.interaction() {
-            SettingRowInteraction::Info => format!("mobile.settings.group.{}", self as usize),
-            _ => format!("mobile.settings.row.{}", self.a11y_key()),
-        }
-    }
-
-    pub const fn a11y_key(self) -> &'static str {
-        match self {
-            Self::Account => "account",
-            Self::Workspace => "workspace",
-            Self::Appearance => "appearance",
-            Self::Language => "language",
-            Self::Editor => "editor",
-            Self::SyncOffline => "sync_offline",
-            Self::Storage => "storage",
-            Self::Notifications => "notifications",
-            Self::Experimental => "experimental",
-            Self::About => "about",
-        }
-    }
-}
-
-/// Experimental features of the `Settings -> Experimental` sheet: the `0.27.5` feature flags
-/// that mobile can configure and this shell implements. `enable_editor_rtl` is never one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum ExperimentalFlag {
-    /// `enable_mobile_edgeless_editing`: Edgeless mode accepts edits on writable documents.
-    MobileEdgelessEditing,
-}
-
-impl ExperimentalFlag {
-    pub const ALL: [Self; 1] = [Self::MobileEdgelessEditing];
-
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::MobileEdgelessEditing => "enable_mobile_edgeless_editing",
-        }
-    }
-
-    pub fn a11y_id(self) -> String {
-        format!("mobile.sheet.experimental.{}", self.key())
-    }
-
-    pub const fn name(self, strings: &MobileStrings) -> &'static str {
-        match self {
-            Self::MobileEdgelessEditing => strings.edgeless_editing_name,
-        }
-    }
-
-    pub const fn description(self, strings: &MobileStrings) -> &'static str {
-        match self {
-            Self::MobileEdgelessEditing => strings.edgeless_editing_description,
-        }
-    }
-}
-
-/// Full 10-group mobile settings model.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SettingsState {
-    pub account_email: String,
-    pub account_plan: String,
-    pub theme_preference: ThemePreference,
-    pub locale: MobileLocale,
-    pub editor_font_scale_pct: u16,
-    pub enable_mobile_edgeless_editing: bool,
-    pub app_version: &'static str,
-}
-
-impl SettingsState {
-    pub const fn flag(&self, flag: ExperimentalFlag) -> bool {
-        match flag {
-            ExperimentalFlag::MobileEdgelessEditing => self.enable_mobile_edgeless_editing,
-        }
-    }
-
-    pub fn set_flag(&mut self, flag: ExperimentalFlag, enabled: bool) {
-        match flag {
-            ExperimentalFlag::MobileEdgelessEditing => {
-                self.enable_mobile_edgeless_editing = enabled
-            }
-        }
-    }
-}
-
-impl Default for SettingsState {
-    fn default() -> Self {
-        Self {
-            account_email: String::new(),
-            account_plan: "Free".to_string(),
-            theme_preference: ThemePreference::Light,
-            locale: MobileLocale::En,
-            editor_font_scale_pct: 100,
-            enable_mobile_edgeless_editing: false,
-            app_version: "0.27.5",
-        }
-    }
-}
-
 /// Result of dispatching a platform back gesture through [`MobileBackCoordinator`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackOutcome {
@@ -416,6 +251,7 @@ pub struct MobileAppState {
     pub explorer_scroll_y: f32,
     pub explorer_scroll_by_seq: std::collections::HashMap<u64, f32>,
     pub home_scroll_y: f32,
+    pub(crate) home: HomeState,
     pub search_scroll_y: f32,
     pub settings_scroll_y: f32,
     pub page_scroll_y: f32,
@@ -469,6 +305,7 @@ impl MobileAppState {
             return;
         }
         self.active_workspace_idx = idx;
+        self.home = HomeState::default();
         self.page_session = PageSession::default();
         self.cloud.clear_collaborators();
         self.selected_journal_date = self.today_date.clone();
@@ -513,16 +350,9 @@ impl MobileAppState {
         }
     }
 
-    /// True while any sheet or tab micro-icon transition is mid-flight at `now_ms`.
+    /// True while a sheet transition is in progress at `now_ms`.
     pub fn has_active_animation(&self, now_ms: f64) -> bool {
-        let snap = self.sheet_motion.snapshot_at(now_ms);
-        let sheet_animating = snap.is_open
-            && ((self.active_sheet != MobileSheet::None && snap.progress < 1.0 - 1e-4)
-                || (self.active_sheet == MobileSheet::None && snap.progress > 1e-4));
-        let tab_animating = self.tab_anim_start_ms > 0.0
-            && now_ms >= self.tab_anim_start_ms
-            && (now_ms - self.tab_anim_start_ms) < 280.0;
-        sheet_animating || tab_animating
+        self.sheet_motion.is_animating(now_ms)
     }
 
     /// Push `target` onto `history` unless it already sits at the top of the active scope.

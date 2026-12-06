@@ -204,36 +204,36 @@ fn landscape_notch_a11y_bounds_match_rendered_snapshot_in_ltr_and_rtl() {
                 "mobile.tab.home",
                 "mobile.tab.explorer",
                 "mobile.tab.journals",
-                "mobile.tab.search",
+                "mobile.tab.new_page",
             ],
         );
 
-        // Verify physical LTR/RTL tab ordering respects horizontal notch + 8pt padding.
+        // Verify physical LTR/RTL tab ordering respects horizontal notch + 16pt padding.
         app.app
             .update(|cx| {
                 app.window_handle.update(cx, |v, _, _| {
                     let tree = v.published_a11y_tree();
                     let home_x = tree.nodes["mobile.tab.home"].bounds.x;
-                    let search_x = tree.nodes["mobile.tab.search"].bounds.x;
+                    let new_page_x = tree.nodes["mobile.tab.new_page"].bounds.x;
                     if locale.direction().is_rtl() {
                         assert!(
-                            home_x > search_x,
-                            "{label}: RTL home tab must sit right of search tab"
+                            home_x > new_page_x,
+                            "{label}: RTL home tab must sit right of New Page"
                         );
                         assert!(
-                            (search_x - (safe_left + 8.0)).abs() <= 1.0,
-                            "{label}: RTL leftmost tab x={search_x} expected {}",
-                            safe_left + 8.0
+                            (new_page_x - (safe_left + 16.0)).abs() <= 1.0,
+                            "{label}: RTL leftmost tab x={new_page_x} expected {}",
+                            safe_left + 16.0
                         );
                     } else {
                         assert!(
-                            home_x < search_x,
-                            "{label}: LTR home tab must sit left of search tab"
+                            home_x < new_page_x,
+                            "{label}: LTR home tab must sit left of New Page"
                         );
                         assert!(
-                            (home_x - (safe_left + 8.0)).abs() <= 1.0,
+                            (home_x - (safe_left + 16.0)).abs() <= 1.0,
                             "{label}: LTR leftmost tab x={home_x} expected {}",
-                            safe_left + 8.0
+                            safe_left + 16.0
                         );
                     }
                 })
@@ -983,7 +983,7 @@ fn a11y_sink_publishes_once_per_frame_with_measured_bounds_including_rotation() 
                 for id in [
                     "mobile.home.workspace_btn",
                     "mobile.tab.home",
-                    "mobile.tab.search",
+                    "mobile.tab.new_page",
                 ] {
                     let a = tree.nodes[id].bounds;
                     let s = snap.elements[id].bounds;
@@ -1029,7 +1029,7 @@ fn a11y_sink_publishes_once_per_frame_with_measured_bounds_including_rotation() 
             for id in [
                 "mobile.home.workspace_btn",
                 "mobile.tab.home",
-                "mobile.tab.search",
+                "mobile.tab.new_page",
             ] {
                 let a = tree.nodes[id].bounds;
                 let s = snap.elements[id].bounds;

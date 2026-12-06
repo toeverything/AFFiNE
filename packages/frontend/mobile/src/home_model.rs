@@ -1,40 +1,123 @@
-//! Cached Home document list and viewport geometry shared by `views::tabs` and `a11y`.
+//! Cached Home card metadata, navigation rows, and viewport geometry.
 
-use std::sync::Arc;
+use std::{cmp::Reverse, collections::HashMap, sync::Arc};
+
+use affine_client::{
+    DirectKind, FolderForest, FolderForestState, FolderPlacement, NavTarget, Origin,
+};
+use affine_store::workspace_db::{FavoriteKind, FolderRow};
 
 use crate::{
-    state::{MobileAppState, cached},
+    explorer_model::row_window_overscan,
+    state::{MobileAppState, MobileCollection, MobileDocRecord, cached, home_copy},
     strings::MobileLocale,
 };
 
-/// Header (`56`) plus tab bar (`64`) heights around the Home scroll viewport.
-const CHROME_H: f32 = 56.0 + 64.0;
-/// `text_size(12.0)` section label (`19.0`) plus `gap(6.0)` above the section body.
-const SECTION_HEADER_H: f32 = 25.0;
-/// Top and bottom `1.0` borders around `recent_list`.
-const LIST_BORDER_H: f32 = 2.0;
-/// Maximum number of favorite cards rendered on Home.
-const HOME_FAVORITES: usize = 2;
+pub(crate) const HEADER_H: f32 = 56.0;
+pub(crate) const TOP_H: f32 = 126.0;
+pub(crate) const DENSE_AT: f32 = 52.0;
+pub(crate) const ROW_H: f32 = 44.0;
+pub(crate) const CARD_W: f32 = 172.0;
+pub(crate) const CARD_H: f32 = 210.0;
+pub(crate) const CARD_GAP: f32 = 10.0;
+pub(crate) const CARD_PAD: f32 = 16.0;
+const RECENT_H: f32 = 8.0 + CARD_H + 32.0;
+const RECENT_COLLAPSED_H: f32 = 32.0;
 
-/// One recent-document row on Home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HomeDocRow {
-    pub id: String,
-    pub title: String,
-    pub body_preview: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum HomeSection {
+    Recent,
+    Favorites,
+    Organize,
+    Collections,
+    Tags,
 }
 
-/// Cached favorites and non-trashed recent documents of the active workspace.
-#[derive(Debug, Default)]
+impl HomeSection {
+    pub(crate) const TREE: [Self; 4] = [
+        Self::Favorites,
+        Self::Organize,
+        Self::Collections,
+        Self::Tags,
+    ];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Recent => "mobile.home.section.recent",
+            Self::Favorites => "mobile.home.section.favorites",
+            Self::Organize => "mobile.home.section.organize",
+            Self::Collections => "mobile.home.section.collections",
+            Self::Tags => "mobile.home.section.tags",
+        }
+    }
+
+    pub(crate) fn title(self, locale: MobileLocale) -> &'static str {
+        let copy = home_copy(locale);
+        let strings = locale.strings();
+        match self {
+            Self::Recent => copy.recent,
+            Self::Favorites => strings.favorites,
+            Self::Organize => copy.organize,
+            Self::Collections => strings.collections,
+            Self::Tags => strings.tags,
+        }
+    }
+
+    fn empty(self, locale: MobileLocale) -> &'static str {
+        let copy = home_copy(locale);
+        match self {
+            Self::Recent => "",
+            Self::Favorites => copy.no_favorites,
+            Self::Organize => copy.no_folders,
+            Self::Collections => copy.no_collections,
+            Self::Tags => copy.no_tags,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct HomeDocRow {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) body_preview: String,
+    pub(crate) tags: Vec<(String, String)>,
+    pub(crate) is_favorite: bool,
+    pub(crate) has_more_tags: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum HomeRowAction {
+    Section(HomeSection, bool),
+    Folder(String, bool),
+    OpenDoc(String, Origin),
+    Navigate(NavTarget),
+    None,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct HomeRow {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) depth: usize,
+    pub(crate) action: HomeRowAction,
+}
+
+#[derive(Debug)]
 pub(crate) struct HomeModel {
-    pub favorites: Vec<(String, String)>,
-    pub recent: Vec<HomeDocRow>,
+    pub(crate) recent: Vec<HomeDocRow>,
+    pub(crate) recent_expanded: bool,
+    pub(crate) rows: Vec<HomeRow>,
 }
 
 pub(crate) struct HomeKey {
-    workspace_id: String,
     locale: MobileLocale,
     docs_rev: u64,
+    folder_rev: u64,
+    folders_resolved: bool,
+    home_rev: u64,
+    navigation_revision: u64,
+    tags: Vec<(String, String)>,
+    collections: Vec<MobileCollection>,
 }
 
 impl HomeKey {
@@ -42,159 +125,561 @@ impl HomeKey {
         let ws = state.active_workspace();
         self.docs_rev == ws.docs_revision()
             && self.locale == state.locale()
-            && self.workspace_id == ws.scope.workspace_id
+            && self.folder_rev == ws.folder_revision
+            && self.folders_resolved == ws.folders_resolved
+            && self.home_rev == state.home.revision
+            && self.navigation_revision == ws.navigation_revision
+            && self.tags == ws.tags
+            && self.collections == ws.collections
     }
 }
 
-/// Cached Home favorites and document rows; rebuilt only when documents, workspace, or locale change.
-pub(crate) fn home_model(state: &MobileAppState) -> Arc<HomeModel> {
+pub(crate) fn home_model(state: &mut MobileAppState) -> Arc<HomeModel> {
+    {
+        let slot = state
+            .active_workspace()
+            .derived
+            .home
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some((key, model)) = slot.as_ref()
+            && key.matches(state)
+        {
+            return Arc::clone(model);
+        }
+    }
+    let forest = state.forest_state();
     let ws = state.active_workspace();
-    let locale = state.locale();
-    let docs_rev = ws.docs_revision();
     cached(
         &ws.derived.home,
         ws.derived.home_builds(),
         |key| key.matches(state),
         || {
-            let mut favorites = Vec::with_capacity(HOME_FAVORITES);
-            let mut recent = Vec::new();
-            for doc in ws.docs() {
-                if doc.trashed {
-                    continue;
-                }
-                let title = doc.display_title(locale);
-                if doc.is_favorite && favorites.len() < HOME_FAVORITES {
-                    favorites.push((doc.id.clone(), title.clone()));
-                }
-                recent.push(HomeDocRow {
-                    id: doc.id.clone(),
-                    title,
-                    body_preview: doc.body_preview.clone(),
-                });
-            }
             let key = HomeKey {
-                workspace_id: ws.scope.workspace_id.clone(),
-                locale,
-                docs_rev,
+                locale: state.locale(),
+                docs_rev: ws.docs_revision(),
+                folder_rev: ws.folder_revision,
+                folders_resolved: ws.folders_resolved,
+                home_rev: state.home.revision,
+                navigation_revision: ws.navigation_revision,
+                tags: ws.tags.clone(),
+                collections: ws.collections.clone(),
             };
-            (key, HomeModel { favorites, recent })
+            (key, build_model(state, &forest))
         },
     )
 }
 
-/// Content geometry of the Home scroll viewport for `effective_h` and document counts.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct HomeGeometry {
-    pub compact: bool,
-    pub tight_portrait: bool,
-    pub row_h: f32,
-    pub fav_card_h: f32,
-    pub pad: f32,
-    pub gap: f32,
-    pub avail_h: f32,
-    pub shown_docs: usize,
-    pub list_top: f32,
-    pub overscan_px: f32,
-    pub max_scroll: f32,
+fn build_model(state: &MobileAppState, forest: &FolderForestState) -> HomeModel {
+    let ws = state.active_workspace();
+    let locale = state.locale();
+    let docs = ws.docs().iter().filter(|doc| !doc.trashed);
+    let mut by_recent: Vec<_> = docs.clone().collect();
+    let by_date = |doc: &&crate::state::MobileDocRecord| Reverse(doc.updated_at_ms);
+    if by_recent.len() > 5 {
+        by_recent.select_nth_unstable_by(5, |a, b| {
+            by_date(a).cmp(&by_date(b)).then_with(|| a.id.cmp(&b.id))
+        });
+        by_recent.truncate(5);
+    }
+    by_recent.sort_unstable_by(|a, b| by_date(a).cmp(&by_date(b)).then_with(|| a.id.cmp(&b.id)));
+    let tag_names: HashMap<_, _> = ws.tags.iter().map(|(id, name)| (id, name)).collect();
+    let recent = by_recent
+        .into_iter()
+        .map(|doc| HomeDocRow {
+            id: doc.id.clone(),
+            title: doc.display_title(locale),
+            body_preview: {
+                let preview = doc.body_preview.trim();
+                if preview.is_empty() {
+                    home_copy(locale).empty_doc
+                } else {
+                    preview
+                }
+                .to_string()
+            },
+            tags: doc
+                .tags
+                .iter()
+                .filter_map(|id| tag_names.get(id).map(|name| (id.clone(), (*name).clone())))
+                .take(2)
+                .collect(),
+            is_favorite: doc.is_favorite,
+            has_more_tags: doc.tags.len() > 2,
+        })
+        .collect();
+    let mut rows = Vec::new();
+    for section in HomeSection::TREE {
+        let expanded = !state.home.collapsed_sections.contains(&section);
+        rows.push(HomeRow {
+            id: section.id().to_string(),
+            title: section.title(locale).to_string(),
+            depth: 0,
+            action: HomeRowAction::Section(section, expanded),
+        });
+        if !expanded {
+            continue;
+        }
+        let start = rows.len();
+        match section {
+            HomeSection::Favorites => append_favorite_rows(&mut rows, state, forest),
+            HomeSection::Organize => match forest {
+                FolderForestState::Ready(forest) => append_organize_rows(&mut rows, state, forest),
+                FolderForestState::Unresolved => rows.push(HomeRow {
+                    id: "mobile.home.section.organize.loading".to_string(),
+                    title: home_copy(locale).loading_folders.to_string(),
+                    depth: 0,
+                    action: HomeRowAction::None,
+                }),
+            },
+            HomeSection::Collections => {
+                rows.extend(ws.collections.iter().map(|collection| HomeRow {
+                    id: format!("mobile.home.collection.{}", collection.id),
+                    title: collection.name.clone(),
+                    depth: 0,
+                    action: HomeRowAction::Navigate(NavTarget::Collection(collection.id.clone())),
+                }))
+            }
+            HomeSection::Tags => rows.extend(ws.tags.iter().map(|(id, name)| HomeRow {
+                id: format!("mobile.home.tag.{id}"),
+                title: name.clone(),
+                depth: 0,
+                action: HomeRowAction::Navigate(NavTarget::Tag(id.clone())),
+            })),
+            HomeSection::Recent => {}
+        }
+        if rows.len() == start {
+            rows.push(HomeRow {
+                id: format!("{}.empty", section.id()),
+                title: section.empty(locale).to_string(),
+                depth: 0,
+                action: HomeRowAction::None,
+            });
+        }
+    }
+    HomeModel {
+        recent,
+        recent_expanded: !state.home.collapsed_sections.contains(&HomeSection::Recent),
+        rows,
+    }
 }
 
-impl HomeGeometry {
-    pub(crate) fn new(effective_h: f32, has_favorites: bool, doc_count: usize) -> Self {
-        let compact = effective_h < 460.0;
-        let tight_portrait = !compact && effective_h < 620.0;
-        let row_h = if compact {
-            46.0
-        } else if tight_portrait {
-            78.0
-        } else {
-            84.0
+fn favorite_doc_row(doc: &MobileDocRecord, locale: MobileLocale) -> HomeRow {
+    HomeRow {
+        id: format!("mobile.home.fav.{}", doc.id),
+        title: doc.display_title(locale),
+        depth: 0,
+        action: HomeRowAction::OpenDoc(doc.id.clone(), Origin::Direct(DirectKind::Home)),
+    }
+}
+
+fn append_favorite_rows(
+    rows: &mut Vec<HomeRow>,
+    state: &MobileAppState,
+    forest: &FolderForestState,
+) {
+    let ws = state.active_workspace();
+    let locale = state.locale();
+    let Some(records) = &ws.favorite_records else {
+        rows.extend(
+            ws.docs()
+                .iter()
+                .filter(|doc| doc.is_favorite && !doc.trashed)
+                .map(|doc| favorite_doc_row(doc, locale)),
+        );
+        return;
+    };
+
+    for record in records {
+        let target = &record.target;
+        let id = &target.id;
+        let (title, destination) = match target.kind {
+            FavoriteKind::Doc => {
+                if let Some(doc) = ws.doc(id).filter(|doc| !doc.trashed) {
+                    rows.push(favorite_doc_row(doc, locale));
+                }
+                continue;
+            }
+            FavoriteKind::Folder => {
+                let FolderForestState::Ready(forest) = forest else {
+                    continue;
+                };
+                let Some(folder) = forest.folder_chain(id).and_then(|chain| chain.last()) else {
+                    continue;
+                };
+                (&folder.name, NavTarget::Folder(id.clone()))
+            }
+            FavoriteKind::Collection => {
+                let Some(collection) = ws
+                    .collections
+                    .iter()
+                    .find(|collection| &collection.id == id)
+                else {
+                    continue;
+                };
+                (&collection.name, NavTarget::Collection(id.clone()))
+            }
+            FavoriteKind::Tag => {
+                let Some((_, name)) = ws.tags.iter().find(|(key, _)| key == id) else {
+                    continue;
+                };
+                (name, NavTarget::Tag(id.clone()))
+            }
         };
-        let fav_card_h = if compact { 64.0 } else { 87.0 };
-        let avail_h = (effective_h - CHROME_H).max(44.0);
-        let pad = if compact || tight_portrait {
-            10.0
-        } else {
-            16.0
-        };
-        let gap = if tight_portrait { 8.0 } else { 14.0 };
-        let fav_h = SECTION_HEADER_H + if has_favorites { fav_card_h } else { 0.0 };
-        let shown_docs = if compact { doc_count.min(2) } else { doc_count };
-        let recent_h = SECTION_HEADER_H + (shown_docs as f32) * row_h + LIST_BORDER_H;
-        let content_h = if compact {
-            pad * 2.0 + fav_h.max(recent_h)
-        } else {
-            pad * 2.0 + fav_h + gap + recent_h
-        };
-        let list_top = if compact {
-            pad + SECTION_HEADER_H + 1.0
-        } else {
-            pad + fav_h + gap + SECTION_HEADER_H + 1.0
-        };
-        Self {
-            compact,
-            tight_portrait,
-            row_h,
-            fav_card_h,
-            pad,
-            gap,
-            avail_h,
-            shown_docs,
-            list_top,
-            overscan_px: 2.0 * row_h,
-            max_scroll: (content_h - avail_h).max(0.0),
+        rows.push(HomeRow {
+            id: format!("mobile.home.fav.{}", target.key()),
+            title: title.clone(),
+            depth: 0,
+            action: HomeRowAction::Navigate(destination),
+        });
+    }
+}
+
+enum OrganizeItem<'a> {
+    Folder(&'a FolderRow),
+    Doc(&'a FolderPlacement, &'a MobileDocRecord),
+}
+
+impl OrganizeItem<'_> {
+    fn position(&self) -> (&str, &str) {
+        match self {
+            Self::Folder(row) => (&row.index, &row.id),
+            Self::Doc(link, _) => (&link.leaf_index, &link.link_id),
         }
     }
 }
 
-/// Clamp `scroll_y` into `0.0..=max_scroll`, resetting non-finite values to `0.0`.
-pub(crate) fn clamp_scroll(scroll_y: f32, max_scroll: f32) -> f32 {
-    if scroll_y.is_finite() {
-        scroll_y.clamp(0.0, max_scroll.max(0.0))
+fn append_organize_rows(rows: &mut Vec<HomeRow>, state: &MobileAppState, forest: &FolderForest) {
+    let ws = state.active_workspace();
+    let mut siblings = HashMap::<Option<&str>, Vec<OrganizeItem<'_>>>::new();
+    for row in forest.list_valid_folders() {
+        siblings
+            .entry(row.parent_id.as_deref())
+            .or_default()
+            .push(OrganizeItem::Folder(row));
+    }
+    for doc in ws.docs().iter().filter(|doc| !doc.trashed) {
+        for placement in forest.placements_for_doc(&doc.id) {
+            let parent = placement
+                .ancestors
+                .last()
+                .map(|folder| folder.folder_id.as_str());
+            siblings
+                .entry(parent)
+                .or_default()
+                .push(OrganizeItem::Doc(placement, doc));
+        }
+    }
+    let mut push_children = |parent, depth, stack: &mut Vec<_>| {
+        if let Some(mut children) = siblings.remove(&parent) {
+            children.sort_unstable_by(|a, b| b.position().cmp(&a.position()));
+            stack.extend(children.into_iter().map(|item| (item, depth)));
+        }
+    };
+    let mut stack = Vec::new();
+    push_children(None, 0, &mut stack);
+    while let Some((item, depth)) = stack.pop() {
+        match item {
+            OrganizeItem::Folder(folder) => {
+                let expanded = !state.home.collapsed_folders.contains(&folder.id);
+                rows.push(HomeRow {
+                    id: format!("mobile.home.folder.{}", folder.id),
+                    title: folder.data.clone(),
+                    depth,
+                    action: HomeRowAction::Folder(folder.id.clone(), expanded),
+                });
+                if expanded {
+                    push_children(Some(folder.id.as_str()), depth + 1, &mut stack);
+                }
+            }
+            OrganizeItem::Doc(placement, doc) => rows.push(HomeRow {
+                id: format!("mobile.home.placement.{}", placement.link_id),
+                title: doc.display_title(state.locale()),
+                depth,
+                action: HomeRowAction::OpenDoc(
+                    doc.id.clone(),
+                    Origin::Placement {
+                        link_id: placement.link_id.clone(),
+                    },
+                ),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HomeGeometry {
+    pub(crate) viewport_h: f32,
+    pub(crate) tree_top: f32,
+    pub(crate) scroll_y: f32,
+    pub(crate) max_scroll: f32,
+}
+
+impl HomeGeometry {
+    pub(crate) fn new(viewport_h: f32, scroll_y: f32, model: &HomeModel) -> Self {
+        let recent = if model.recent.is_empty() {
+            0.0
+        } else {
+            ROW_H
+                + if model.recent_expanded {
+                    RECENT_H
+                } else {
+                    RECENT_COLLAPSED_H
+                }
+        };
+        let tree_top = TOP_H + recent;
+        let max_scroll = (tree_top + model.rows.len() as f32 * ROW_H + 16.0 - viewport_h).max(0.0);
+        Self {
+            viewport_h,
+            tree_top,
+            scroll_y: clamp_scroll(scroll_y, max_scroll),
+            max_scroll,
+        }
+    }
+
+    pub(crate) fn tree_window(self, count: usize) -> ui_kit::VirtualWindow {
+        row_window_overscan(
+            count,
+            ROW_H,
+            self.tree_top,
+            self.scroll_y,
+            self.viewport_h,
+            ROW_H,
+        )
+    }
+
+    pub(crate) fn contains(self, top: f32, height: f32) -> bool {
+        top >= self.scroll_y && top + height <= self.scroll_y + self.viewport_h
+    }
+
+    pub(crate) fn visible(self, top: f32, height: f32) -> bool {
+        top + height > self.scroll_y && top < self.scroll_y + self.viewport_h
+    }
+}
+
+pub(crate) fn recent_max_scroll(count: usize, width: f32) -> f32 {
+    (count as f32 * (CARD_W + CARD_GAP) - CARD_GAP + 2.0 * CARD_PAD - width).max(0.0)
+}
+
+pub(crate) fn clamp_scroll(scroll: f32, max: f32) -> f32 {
+    if scroll.is_finite() {
+        scroll.clamp(0.0, max)
     } else {
         0.0
     }
 }
 
+pub(crate) fn activate_home_row(state: &mut MobileAppState, action: &HomeRowAction) -> bool {
+    match action {
+        HomeRowAction::Section(section, _) => state.toggle_home_section(*section),
+        HomeRowAction::Folder(id, _) => state.toggle_home_folder(id),
+        HomeRowAction::OpenDoc(id, origin) => state.open_doc(id, origin.clone()),
+        HomeRowAction::Navigate(target) => state.navigate_target(
+            target.clone(),
+            Origin::Direct(affine_client::DirectKind::Home),
+        ),
+        HomeRowAction::None => return false,
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{HomeGeometry, clamp_scroll};
-    use crate::explorer_model::row_window_overscan;
+    use super::*;
+    use crate::showcase::seed_showcase_state;
+    use affine_client::{HostKind, WorkspaceSession};
+    use affine_store::workspace_db::{
+        FavoritePosition, FavoriteRef, NavigationEdit, UserdataTableName, WorkspaceCollection,
+        WorkspaceDb, WorkspaceTag,
+    };
+    use ui_tokens::ThemeMode;
 
     #[test]
-    fn home_window_mounts_only_visible_rows_and_clamps_non_finite_or_overshot_scroll() {
-        // (doc_count, viewport_h, scroll_y, expected_range, expected_clamped)
-        let cases = [
-            (0usize, 844.0_f32, 0.0_f32, 0..0, 0.0_f32),
-            (3, 844.0, 0.0, 0..3, 0.0),
-            (3, 844.0, 20_000.0, 0..3, 0.0),
-            (3, 844.0, f32::NAN, 0..3, 0.0),
-            (1_000, 844.0, 0.0, 0..9, 0.0),
-            (1_000, 844.0, 20_000.0, 234..247, 20_000.0),
-            (1_000, 844.0, 1.0e9, 989..1_000, 83_461.0),
-            (1_000, 390.0, 20_000.0, 0..2, 0.0),
+    fn organize_keeps_mixed_sibling_order_and_root_document_placements() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let workspace = state.active_workspace_mut();
+        let row = |id: &str, parent: Option<&str>, kind: &str, data: &str, index: &str| FolderRow {
+            id: id.to_owned(),
+            parent_id: parent.map(str::to_owned),
+            folder_type: kind.to_owned(),
+            data: data.to_owned(),
+            index: index.to_owned(),
+        };
+        workspace.folder_rows = vec![
+            row("parent", None, "folder", "Parent", "a1"),
+            row("root-link", None, "doc", "doc-journal", "a0"),
+            row("child", Some("parent"), "folder", "Child", "a1"),
+            row("doc-a", Some("parent"), "doc", "doc-arch", "a0"),
+            row("nested-doc", Some("child"), "doc", "doc-arch", "a0"),
+            row("doc-b", Some("parent"), "doc", "doc-sync", "a2"),
         ];
-        for (count, vp_h, raw_scroll, expected_range, expected_scroll) in cases {
-            let g = HomeGeometry::new(vp_h, true, count);
-            let clamped = clamp_scroll(raw_scroll, g.max_scroll);
-            assert_eq!(clamped, expected_scroll, "count={count} vp_h={vp_h}");
-            let win = row_window_overscan(
-                g.shown_docs,
-                g.row_h,
-                g.list_top,
-                clamped,
-                g.avail_h,
-                g.overscan_px,
-            );
-            assert_eq!(
-                win.visible_range, expected_range,
-                "count={count} vp_h={vp_h}"
-            );
-            assert_eq!(
-                win.leading_spacer
-                    + (win.visible_range.len() as f32) * g.row_h
-                    + win.trailing_spacer,
-                (g.shown_docs as f32) * g.row_h
-            );
+        workspace.folder_revision += 1;
+        let model = home_model(&mut state);
+        let visible: Vec<_> = model
+            .rows
+            .iter()
+            .filter_map(|row| {
+                row.id
+                    .strip_prefix("mobile.home.folder.")
+                    .or_else(|| row.id.strip_prefix("mobile.home.placement."))
+                    .map(|id| (id, row.depth))
+            })
+            .collect();
+        assert_eq!(
+            visible,
+            [
+                ("root-link", 0),
+                ("parent", 0),
+                ("doc-a", 1),
+                ("child", 1),
+                ("nested-doc", 2),
+                ("doc-b", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn favorites_projects_all_remote_types_in_order_and_invalidates_on_reorder() {
+        let session = WorkspaceSession::new(
+            "favorites-test",
+            "tester",
+            410,
+            HostKind::Native,
+            "local",
+            "https://app.affine.pro",
+            100,
+        )
+        .unwrap();
+        let mut bridge = crate::MobileWorkspaceBridge::new(session);
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let (doc, _) = bridge
+            .create_and_open_document(&mut state, "Quarterly Plan", None, 200)
+            .unwrap();
+        let folder = bridge
+            .create_folder(&mut state, None, "Travel Notes", 210)
+            .unwrap();
+        for edit in [
+            NavigationEdit::CreateTag(WorkspaceTag {
+                id: "urgent".into(),
+                name: "Urgent".into(),
+                color: "#345678".into(),
+            }),
+            NavigationEdit::CreateCollection(WorkspaceCollection {
+                id: "budget".into(),
+                name: "Budget".into(),
+                allow_list: vec![doc.id.as_str().into()],
+                filters: Vec::new(),
+            }),
+        ] {
+            bridge
+                .session()
+                .directory()
+                .lock_directory()
+                .db_mut()
+                .edit_navigation(&edit, 220)
+                .unwrap();
+        }
+        let targets = [
+            FavoriteRef::new(FavoriteKind::Doc, doc.id.as_str()),
+            FavoriteRef::new(FavoriteKind::Folder, &folder),
+            FavoriteRef::new(FavoriteKind::Collection, "budget"),
+            FavoriteRef::new(FavoriteKind::Tag, "urgent"),
+        ];
+        let mut peer = WorkspaceDb::new("favorites-test", "tester", 411);
+        for target in &targets {
+            let update = peer
+                .place_favorite(target, FavoritePosition::Last)
+                .unwrap()
+                .unwrap();
+            bridge
+                .session()
+                .directory()
+                .lock_directory()
+                .db_mut()
+                .load_userdata_table(UserdataTableName::Favorite, &update)
+                .unwrap();
+        }
+        assert!(bridge.sync_into_state(&mut state, 300));
+        let favorite_rows = |model: &HomeModel| {
+            model
+                .rows
+                .iter()
+                .filter(|row| row.id.starts_with("mobile.home.fav."))
+                .map(|row| row.title.clone())
+                .collect::<Vec<_>>()
+        };
+        let model = home_model(&mut state);
+        assert_eq!(
+            favorite_rows(&model),
+            ["Quarterly Plan", "Travel Notes", "Budget", "Urgent"]
+        );
+        let update = peer
+            .place_favorite(&targets[3], FavoritePosition::First)
+            .unwrap()
+            .unwrap();
+        bridge
+            .session()
+            .directory()
+            .lock_directory()
+            .db_mut()
+            .load_userdata_table(UserdataTableName::Favorite, &update)
+            .unwrap();
+        assert!(
+            bridge.sync_into_state(&mut state, 310),
+            "reordering must repaint"
+        );
+        let model = home_model(&mut state);
+        assert_eq!(
+            favorite_rows(&model),
+            ["Urgent", "Quarterly Plan", "Travel Notes", "Budget"]
+        );
+        let folder_row = model
+            .rows
+            .iter()
+            .find(|row| row.title == "Travel Notes")
+            .unwrap();
+        assert!(activate_home_row(&mut state, &folder_row.action));
+        assert_eq!(
+            state.active_workspace().history.current().unwrap().target,
+            NavTarget::Folder(folder)
+        );
+    }
+
+    #[test]
+    fn localized_home_copy_covers_empty_and_loading_states() {
+        for locale in [MobileLocale::ZhHans, MobileLocale::Ar] {
+            let mut state = seed_showcase_state(locale, ThemeMode::Dark, "2026-11-25");
+            let ws = state.active_workspace_mut();
+            ws.collections.clear();
+            ws.tags.clear();
+            ws.folder_rows.clear();
+            ws.folder_revision += 1;
+            for doc in ws.docs_mut() {
+                doc.is_favorite = false;
+                doc.body_preview.clear();
+            }
+            let copy = home_copy(locale);
+            assert!(!copy.quick_search.is_ascii());
+            assert!(!HomeSection::Recent.title(locale).is_ascii());
+            for (resolved, expected) in [(true, copy.no_folders), (false, copy.loading_folders)] {
+                state.active_workspace_mut().folders_resolved = resolved;
+                let model = home_model(&mut state);
+                assert!(model.rows.iter().all(|row| !row.title.is_ascii()));
+                assert!(model.rows.iter().any(|row| row.title == expected));
+                assert!(
+                    model
+                        .recent
+                        .iter()
+                        .all(|doc| doc.body_preview == copy.empty_doc)
+                );
+                assert_eq!(
+                    model
+                        .rows
+                        .iter()
+                        .any(|row| row.id == "mobile.home.section.organize.empty"),
+                    resolved
+                );
+            }
         }
     }
 }

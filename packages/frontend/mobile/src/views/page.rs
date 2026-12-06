@@ -490,8 +490,8 @@ pub(super) fn render_page(
         .w_full()
         .flex_shrink(0.0)
         .px(px(if compact_h { 8.0 } else { 16.0 }))
-        .pt(px(if compact_h { 6.0 } else { 10.0 }))
-        .pb(px(if compact_h { 4.0 } else { 8.0 }))
+        .pt(px(if compact_h { 4.0 } else { 10.0 }))
+        .pb(px(if compact_h { 2.0 } else { 8.0 }))
         .flex()
         .flex_col()
         .gap(px(if compact_h { 6.0 } else { 8.0 }));

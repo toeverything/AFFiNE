@@ -34,9 +34,31 @@ pub fn a11y_bounds_probe_border(
     map: A11yBoundsMap,
     border: f32,
 ) -> impl IntoElement {
+    bounds_probe(id, map, border, false)
+}
+
+/// Record the part of a control that the scroll viewport exposes.
+pub(crate) fn a11y_bounds_probe_clipped(
+    id: impl Into<String>,
+    map: A11yBoundsMap,
+) -> impl IntoElement {
+    bounds_probe(id, map, 0.0, true)
+}
+
+fn bounds_probe(
+    id: impl Into<String>,
+    map: A11yBoundsMap,
+    border: f32,
+    clipped: bool,
+) -> impl IntoElement {
     let id = id.into();
     canvas(
-        move |bounds, _, _| {
+        move |bounds, window, _| {
+            let bounds = if clipped {
+                bounds.intersect(&window.content_mask().bounds)
+            } else {
+                bounds
+            };
             let x: f32 = bounds.origin.x.into();
             let y: f32 = bounds.origin.y.into();
             let w: f32 = bounds.size.width.into();
@@ -236,7 +258,20 @@ pub(crate) fn perform_a11y_action_with_layout(
         action,
         MobileA11yAction::ScrollForward | MobileA11yAction::ScrollBackward
     ) {
-        if state.active_sheet != MobileSheet::None || state.route != MobileRoute::Explorer {
+        if state.active_sheet != MobileSheet::None {
+            return false;
+        }
+        if state.route == MobileRoute::Home {
+            return scroll_home(
+                state,
+                node_id,
+                action,
+                viewport_width,
+                viewport_height,
+                safe_area,
+            );
+        }
+        if state.route != MobileRoute::Explorer {
             return false;
         }
         let valid_scroll_target = node_id == "mobile.explorer.scroll_viewport"
@@ -331,8 +366,8 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.switch_tab(MobileTab::Journals, now_ms);
             true
         }
-        "mobile.tab.search" => {
-            state.switch_tab(MobileTab::Search, now_ms);
+        "mobile.home.quick_search" => {
+            state.open_home_search();
             true
         }
         "mobile.page.back_btn" | "mobile.settings.back_btn" | "mobile.page.not_found_back_btn" => {
@@ -375,10 +410,7 @@ pub(crate) fn perform_a11y_action_with_layout(
             );
             true
         }
-        "mobile.home.new_doc_btn" => {
-            state.create_doc(None, now_ms);
-            true
-        }
+        crate::state::NEW_PAGE_ID => !state.create_doc(None, now_ms).is_empty(),
         "mobile.home.settings_btn" => {
             state.open_settings();
             true
@@ -445,15 +477,31 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.select_journal_date(&next);
             true
         }
-        _ if node_id.starts_with("mobile.home.fav.") => {
-            let doc_id = &node_id["mobile.home.fav.".len()..];
-            state.open_doc(doc_id, Origin::Direct(DirectKind::Home));
-            true
-        }
         _ if node_id.starts_with("mobile.home.doc.") => {
             let doc_id = &node_id["mobile.home.doc.".len()..];
             state.open_doc(doc_id, Origin::Direct(DirectKind::Home));
             true
+        }
+        "mobile.home.section.recent" => {
+            state.toggle_home_section(crate::home_model::HomeSection::Recent);
+            true
+        }
+        _ if node_id.starts_with("mobile.home.star.") => {
+            let id = &node_id["mobile.home.star.".len()..];
+            let ws = state.active_workspace().scope.workspace_id.clone();
+            state.toggle_favorite_scoped(&ws, id)
+        }
+        _ if node_id.starts_with("mobile.home.") => {
+            let model = crate::home_model::home_model(state);
+            let geometry = crate::home_model::HomeGeometry::new(
+                home_viewport_height(state, viewport_height, safe_area),
+                state.home_scroll_y,
+                &model,
+            );
+            model.rows[geometry.tree_window(model.rows.len()).visible_range]
+                .iter()
+                .find(|row| row.id == node_id)
+                .is_some_and(|row| crate::home_model::activate_home_row(state, &row.action))
         }
         _ if node_id.starts_with("mobile.search.hit.") => {
             let doc_id = &node_id["mobile.search.hit.".len()..];
@@ -635,4 +683,58 @@ fn explorer_back_parent_target(state: &mut MobileAppState) -> Option<NavTarget> 
         NavTarget::Collection(_) | NavTarget::Tag(_) | NavTarget::Trash => Some(NavTarget::AllDocs),
         _ => None,
     }
+}
+
+fn home_viewport_height(state: &MobileAppState, height: f32, safe: super::SafeAreaMetrics) -> f32 {
+    let banner = if state.cloud.first_reauth_account().is_some() {
+        44.0
+    } else {
+        0.0
+    };
+    let tab = if state.route.shows_tabbar(safe.keyboard > 0.0) {
+        crate::state::TAB_BAR_HEIGHT
+    } else {
+        0.0
+    };
+    ((height - safe.top - safe.bottom - banner).max(160.0) - tab - crate::home_model::HEADER_H)
+        .max(0.0)
+}
+
+fn scroll_home(
+    state: &mut MobileAppState,
+    node_id: &str,
+    action: MobileA11yAction,
+    width: f32,
+    height: f32,
+    safe: super::SafeAreaMetrics,
+) -> bool {
+    use crate::home_model::{HomeGeometry, ROW_H, clamp_scroll, home_model, recent_max_scroll};
+    let model = home_model(state);
+    let geometry = HomeGeometry::new(
+        home_viewport_height(state, height, safe),
+        state.home_scroll_y,
+        &model,
+    );
+    let direction = if action == MobileA11yAction::ScrollForward {
+        1.0
+    } else {
+        -1.0
+    };
+    if node_id == "mobile.home.recent.viewport" {
+        let width = (width - safe.left - safe.right).max(44.0);
+        let previous = state.home.recent_scroll_x;
+        state.home.recent_scroll_x = clamp_scroll(
+            previous + direction * (crate::home_model::CARD_W + crate::home_model::CARD_GAP),
+            recent_max_scroll(model.recent.len(), width),
+        );
+        return state.home.recent_scroll_x != previous;
+    }
+    if node_id == "app.main" || node_id.starts_with("mobile.home.") {
+        state.home_scroll_y = clamp_scroll(
+            geometry.scroll_y + direction * (geometry.viewport_h - ROW_H).max(ROW_H),
+            geometry.max_scroll,
+        );
+        return state.home_scroll_y != geometry.scroll_y;
+    }
+    false
 }

@@ -2,8 +2,10 @@
 //! `Focusable` + `EntityInputHandler` for Search IME, and live `AccessibilityTree` publication).
 
 mod account_sheet;
+mod app_tabs;
 mod cloud_sheets;
 mod collab_widgets;
+mod doc_card;
 mod doc_info_sheet;
 mod drawer;
 mod experimental_sheet;
@@ -11,6 +13,8 @@ mod explorer;
 mod explorer_rows;
 mod field_text;
 mod history_sheet;
+mod home_header;
+mod home_tree;
 mod journal_conflicts;
 mod journal_date_strip;
 mod journals;
@@ -20,13 +24,15 @@ mod page_directory;
 mod page_editor;
 mod palette;
 mod public_doc_reader;
+mod recent_cards;
 mod search;
 mod settings;
 mod share_sheet;
 mod sheet;
 mod sheet_actions;
+mod sheet_motion;
+mod shell_text_input;
 mod sign_in_sheet;
-mod tabs;
 mod toc_sheet;
 mod workspace_selector;
 
@@ -38,7 +44,6 @@ pub(super) use palette::{MobilePalette, palette_for};
 use std::{
     cell::RefCell,
     collections::HashMap,
-    ops::Range,
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -48,9 +53,9 @@ use affine_client::{
 };
 use affine_store::AccountScope;
 use ui::{
-    App, Bounds, Context, Direction, EntityInputHandler, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, Styled,
-    TextAlign, UTF16Selection, Window, WindowInsets, canvas, div, px, size,
+    App, Context, Direction, EntityInputHandler, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, Styled, TextAlign, Window, WindowInsets,
+    canvas, div, px,
 };
 use ui_kit::{BreadcrumbBarLayout, LogicalStyled, SafeArea, SafeAreaEdges};
 use ui_tokens::FONT_SANS;
@@ -78,11 +83,6 @@ pub(super) trait MobileFlexExt: Styled {
 
     fn items_start(mut self) -> Self {
         self.style().align_items = Some(ui::AlignItems::FlexStart);
-        self
-    }
-
-    fn items_stretch(mut self) -> Self {
-        self.style().align_items = Some(ui::AlignItems::Stretch);
         self
     }
 
@@ -131,6 +131,7 @@ pub struct MobileShellView {
     last_safe_area: SafeAreaMetrics,
     last_measured_breadcrumb: Option<(String, Option<u64>, f32, BreadcrumbBarLayout)>,
     page_editor: page_editor::EmbeddedPageEditor,
+    sheet_gesture: sheet_motion::SheetGesture,
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
     pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
     pub(crate) public_generation: u64,
@@ -182,6 +183,7 @@ impl MobileShellView {
             last_safe_area: SafeAreaMetrics::default(),
             last_measured_breadcrumb: None,
             page_editor: page_editor::EmbeddedPageEditor::default(),
+            sheet_gesture: sheet_motion::SheetGesture::default(),
             public_reader: None,
             public_view: None,
             public_generation: 0,
@@ -245,6 +247,33 @@ impl MobileShellView {
             cx.notify();
             return true;
         }
+        let home_entry = action == MobileA11yAction::Activate
+            && self.state.active_sheet == MobileSheet::None
+            && self.published_a11y_tree.nodes.contains_key(node_id);
+        if home_entry {
+            let changed = if node_id == crate::state::NEW_PAGE_ID {
+                !self.create_doc_action(None, now_ms).is_empty()
+            } else if let Some(doc_id) = node_id.strip_prefix("mobile.home.star.") {
+                let ws_id = self.state.active_workspace().scope.workspace_id.clone();
+                self.toggle_favorite_action(&ws_id, doc_id, now_ms)
+            } else {
+                return self.perform_other_a11y_action(node_id, action, now_ms, cx);
+            };
+            if changed {
+                cx.notify();
+            }
+            return changed;
+        }
+        self.perform_other_a11y_action(node_id, action, now_ms, cx)
+    }
+
+    fn perform_other_a11y_action(
+        &mut self,
+        node_id: &str,
+        action: MobileA11yAction,
+        now_ms: f64,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(handled) = self.perform_bridged_a11y_action(node_id, action, now_ms) {
             if handled {
                 cx.notify();
@@ -307,7 +336,7 @@ impl MobileShellView {
 
     /// Control-key handler of the active text field (`Backspace`, `Delete`, `Escape`, caret
     /// keys with `Shift` to extend, and `Cmd` / `Ctrl` + `A`).
-    /// Printable character insertion flows exclusively through [`EntityInputHandler`] so
+    /// Printable character insertion flows exclusively through [`ui::EntityInputHandler`] so
     /// physical keyboard events never duplicate characters on Web or native hosts.
     fn handle_text_key_down(
         &mut self,
@@ -361,138 +390,6 @@ impl Focusable for MobileShellView {
 }
 
 /// Platform text input of the `Search` query and the `WorkspaceDrawer` filter.
-impl EntityInputHandler for MobileShellView {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        adjusted_range: &mut Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let (text, range) = self.state.active_text_field()?.text_for_range(range);
-        *adjusted_range = Some(range);
-        Some(text)
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let field = self.state.active_text_field()?;
-        Some(UTF16Selection {
-            range: field.selected_range(),
-            reversed: *field.reversed,
-        })
-    }
-
-    fn set_selected_text_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(mut field) = self.state.active_text_field() {
-            field.select(range_utf16);
-            cx.notify();
-        }
-    }
-
-    fn text_length_utf16(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        Some(self.state.active_text_field()?.len_utf16())
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        if self.state.active_sheet == MobileSheet::WorkspaceDrawer {
-            self.state.drawer_filter_preedit.clone()
-        } else {
-            self.state.search_preedit.clone()
-        }
-    }
-
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(field) = self.state.active_text_field() {
-            *field.preedit = None;
-            cx.notify();
-        }
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(mut field) = self.state.active_text_field() {
-            field.replace(range, text);
-            cx.notify();
-        }
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range: Option<Range<usize>>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(mut field) = self.state.active_text_field() {
-            field.replace_and_mark(range, new_text, new_selected_range);
-            cx.notify();
-        }
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        element_bounds: Bounds<Pixels>,
-        window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let dir = self.state.locale().direction();
-        let masked = self.state.is_active_field_masked();
-        let field = self.state.active_text_field()?;
-        let mut input = field_text::LineText::of_input(&field);
-        input.masked = masked;
-        let line = field_text::FieldLine::layout(&input, Hsla::default(), window);
-        let span = line.screen_span(range_utf16, field.scroll, dir);
-        let height = field_text::CARET_HEIGHT;
-        let top = f32::from(element_bounds.origin.y)
-            + (f32::from(element_bounds.size.height) - height) / 2.0;
-        Some(Bounds::new(
-            Point::new(px(span.start), px(top)),
-            size(px(span.end - span.start), px(height)),
-        ))
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        let dir = self.state.locale().direction();
-        let masked = self.state.is_active_field_masked();
-        let field = self.state.active_text_field()?;
-        let mut input = field_text::LineText::of_input(&field);
-        input.masked = masked;
-        input.focused = self.search_focus.is_focused(window);
-        let line = field_text::FieldLine::layout(&input, Hsla::default(), window);
-        Some(line.utf16_for_screen_x(f32::from(point.x), field.scroll, dir))
-    }
-}
-
 impl Render for MobileShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now_ms = self.now_ms(cx);
@@ -504,6 +401,7 @@ impl Render for MobileShellView {
             return self.render_public_doc_screen(window, cx);
         }
         self.resume_invite_preview(cx);
+        self.sheet_gesture.update(&mut self.state, window, now_ms);
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);
 
@@ -534,16 +432,24 @@ impl Render for MobileShellView {
         let a11y_bounds: A11yBoundsMap = Rc::new(RefCell::new(HashMap::new()));
         let search_focused = self.search_focus.is_focused(window);
 
+        let show_tabbar = self
+            .state
+            .shows_tabbar(viewport_w, viewport_h, keyboard > 0.0);
+        let tab_h = if show_tabbar {
+            crate::state::TAB_BAR_HEIGHT
+        } else {
+            0.0
+        };
         let mut measured_bc_layout = None;
         let mut editor_mounted = false;
         let mut editor_owns_bottom = false;
         let body: ui::AnyElement = match self.state.route.clone() {
-            MobileRoute::Home => tabs::render_home(
+            MobileRoute::Home => home_tree::render_home(
                 &mut self.state,
-                avail_h,
+                content_w,
+                avail_h - tab_h,
                 palette,
                 dir,
-                strings,
                 &a11y_bounds,
                 cx,
             )
@@ -651,7 +557,6 @@ impl Render for MobileShellView {
             window.request_animation_frame();
         }
 
-        let show_tabbar = self.state.route.shows_tabbar(keyboard > 0.0);
         // A Page editor keeps its keyboard toolbar and its last lines above the bottom safe area
         // and the keyboard itself, so the shell leaves that edge to it. Padding it here as well
         // would lift the toolbar by the keyboard height a second time. The Edgeless canvas
@@ -660,7 +565,7 @@ impl Render for MobileShellView {
             &raw_insets,
             dir,
             SafeAreaEdges {
-                bottom: !editor_owns_bottom,
+                bottom: show_tabbar || !editor_owns_bottom,
                 ..SafeAreaEdges::all()
             },
         );
@@ -726,12 +631,10 @@ impl Render for MobileShellView {
         );
 
         if show_tabbar {
-            root = root.child(tabs::render_bottom_tabbar(
+            root = root.child(app_tabs::render_bottom_tabbar(
                 &self.state,
-                now_ms,
                 palette,
                 dir,
-                strings,
                 &a11y_bounds,
                 cx,
             ));
