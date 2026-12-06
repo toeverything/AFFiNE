@@ -108,7 +108,9 @@ pub(super) fn render_bottom_tabbar(
                 .justify_center()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let now = this.now_ms(cx);
-                    if let Some(tab) = tab {
+                    if tab == Some(MobileTab::Journals) {
+                        this.open_today_journal(now);
+                    } else if let Some(tab) = tab {
                         this.state.switch_tab(tab, now);
                     } else {
                         this.create_doc_action(None, now);

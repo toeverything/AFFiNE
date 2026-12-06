@@ -8,6 +8,84 @@ use crate::state::{DocMode, MobileAppState};
 use super::MobileWorkspaceBridge;
 
 impl MobileWorkspaceBridge {
+    /// Create a persisted page with copies of the source's block and surface subtrees.
+    pub(crate) fn duplicate_document(
+        &mut self,
+        state: &mut MobileAppState,
+        source_id: &str,
+        title: &str,
+        source: &blocksuite_playground_doc::session::PageDocSession,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        use affine_client::{ClientError, EditorDocMode};
+        use blocksuite_playground_doc::{session::PageDocSession, try_random_client_id};
+
+        let ws_id = self.session.space_id();
+        let Some(doc) = state.doc_by_id(source_id).filter(|doc| !doc.trashed) else {
+            return Ok(false);
+        };
+        if !state.can_write_doc(ws_id, source_id) {
+            return Ok(false);
+        }
+        let mode = match doc.primary_mode {
+            DocMode::Page => EditorDocMode::Page,
+            DocMode::Edgeless => EditorDocMode::Edgeless,
+        };
+        let store_error =
+            |err: blocksuite_playground_doc::DocError| ClientError::Store(err.to_string());
+        let actor = try_random_client_id().map_err(|err| ClientError::Store(err.to_string()))?;
+        let (summary, pending) = self.session.create_document(title, mode, None, now_ms)?;
+        self.session.enqueue_pending_persist_updates(pending);
+        let id = summary.id.as_str();
+
+        // Clone on a private writer so a failed copy cannot leave part of the body in the session.
+        let cloned = (|| {
+            let mut target = PageDocSession::new(id, actor).map_err(store_error)?;
+            let base = self
+                .session
+                .open_document(id)?
+                .encode_update_v1()
+                .map_err(store_error)?;
+            target.apply_remote_update_v1(&base).map_err(store_error)?;
+            let mut next = 0;
+            target
+                .clone_body_blocks_from(
+                    source,
+                    &mut || {
+                        next += 1;
+                        format!("copy-{next}")
+                    },
+                    now_ms.max(0) as u64,
+                )
+                .map_err(store_error)
+        })();
+        match cloned {
+            Ok(Some(commit)) => {
+                if self
+                    .session
+                    .merge_local_doc_update(id, &commit.update, now_ms)
+                    .is_err()
+                {
+                    // Keep the content in the same WAL flush as the root and skeleton even
+                    // when the peer cannot accept the update on this turn.
+                    self.session.enqueue_pending_persist_updates(vec![
+                        affine_store::workspace_db::PendingDocUpdate {
+                            doc_id: id.to_string(),
+                            update: commit.update,
+                        },
+                    ]);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = self.session.delete_document_permanently(id, now_ms);
+                return Err(error);
+            }
+        }
+        self.sync_into_state(state, now_ms);
+        Ok(true)
+    }
+
     /// Create a document through the authoritative `WorkspaceSession`, enqueue root + page
     /// updates for SQLite WAL flush, optionally place it in `folder_id`, and open it in `state`.
     pub fn create_and_open_document_in_folder(
@@ -103,6 +181,9 @@ impl MobileWorkspaceBridge {
             .map(|d| d.id.clone())
         {
             let ws_id = state.active_workspace_id().to_string();
+            if !state.can_write_doc(&ws_id, &trashed_id) {
+                return Ok(String::new());
+            }
             self.restore_document(state, &ws_id, &trashed_id, now_ms)?;
             self.open_document(state, &trashed_id, now_ms)?;
             state.open_doc(&trashed_id, Origin::Journal);

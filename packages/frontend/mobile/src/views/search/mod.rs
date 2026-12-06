@@ -40,7 +40,7 @@ pub(in crate::views) fn render_search(
 ) -> impl IntoElement {
     let locale = state.locale();
     let auth_strings = AuthSettingsStrings::for_locale(locale);
-    let hits = state.search_hits();
+    let hits = state.search_route_hits();
     let trimmed_query = state.search_query.trim().to_string();
     let query_lower = trimmed_query.to_lowercase();
 
@@ -368,7 +368,11 @@ pub(in crate::views) fn render_search(
                 list = list.child(row);
             }
             results_col = results_col.child(search_section(
-                auth_strings.search_group_docs,
+                if trimmed_query.is_empty() {
+                    crate::state::home_copy(locale).recent
+                } else {
+                    auth_strings.search_group_docs
+                },
                 palette,
                 dir,
                 list,
@@ -458,7 +462,7 @@ pub(in crate::views) fn render_search(
             }))
             .child(div().w_full().mt(px(-scroll_y)).child(results_col));
         root = root.child(scroll_box);
-    } else if !state.search_query.is_empty() {
+    } else if !trimmed_query.is_empty() {
         let mut empty = div()
             .id("mobile.search.empty_state")
             .snapshot("mobile.search.empty_state", Some("mobile.shell.root"))

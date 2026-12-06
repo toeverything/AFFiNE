@@ -1,10 +1,8 @@
 //! Semantic accessibility actions on the nodes of the open modal bottom sheet.
 
-use affine_client::{BreadcrumbAction, ContextState, LocationChoice, Origin};
+use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
 
-use crate::state::{
-    DocAction, ExperimentalFlag, MobileAppState, MobileRoute, MobileSheet, VIEW_MODE_SWITCH,
-};
+use crate::state::{DocAction, ExperimentalFlag, MobileAppState, MobileSheet, VIEW_MODE_SWITCH};
 
 pub(super) fn perform_sheet_a11y_action(
     state: &mut MobileAppState,
@@ -30,6 +28,7 @@ pub(super) fn perform_sheet_a11y_action(
 
     match state.active_sheet {
         MobileSheet::WorkspaceSelector => match node_id {
+            "mobile.sheet.ws.members_btn" => state.open_members_sheet(Some(node_id), now_ms),
             "mobile.sheet.ws.enable_cloud_btn" => {
                 let ws_id = state.active_workspace_id().to_string();
                 state.start_enable_cloud_for_workspace(
@@ -153,33 +152,7 @@ pub(super) fn perform_sheet_a11y_action(
             }
             false
         }
-        MobileSheet::Backlinks => {
-            let Some(rest) = node_id.strip_prefix("mobile.sheet.backlink.") else {
-                return false;
-            };
-            let Ok(idx) = rest.parse::<usize>() else {
-                return false;
-            };
-            let doc_id = match &state.route {
-                MobileRoute::Page(id) => id.clone(),
-                _ => return false,
-            };
-            let bl = state.backlinks_for(&doc_id);
-            let Some(item) = bl.items.get(idx) else {
-                return false;
-            };
-            let src_id = item.source_doc_id.clone();
-            let block_id = item.source_block_id.clone();
-            state.close_sheet(now_ms);
-            state.open_doc(
-                &src_id,
-                Origin::Backlink {
-                    source_doc_id: doc_id,
-                    block_id: Some(block_id),
-                },
-            );
-            true
-        }
+        MobileSheet::ExplorerDocActions => false,
         MobileSheet::DocActions => {
             let ws_id = state.active_workspace_id().to_string();
             let Some(doc_id) = state.page_doc_id().map(str::to_string) else {
@@ -212,13 +185,9 @@ pub(super) fn perform_sheet_a11y_action(
                 DocAction::History => {
                     state.open_history_sheet(&doc_id, Some("mobile.page.more_btn"), now_ms)
                 }
-                DocAction::ViewInfo
-                | DocAction::LocationTrail
-                | DocAction::Toc
-                | DocAction::JournalConflicts => {
+                DocAction::ViewInfo | DocAction::Toc | DocAction::JournalConflicts => {
                     let sheet = match action {
                         DocAction::ViewInfo => MobileSheet::DocInfo,
-                        DocAction::LocationTrail => MobileSheet::LocationAndTrail,
                         DocAction::Toc => MobileSheet::Toc,
                         _ => MobileSheet::JournalConflicts,
                     };
@@ -239,6 +208,33 @@ pub(super) fn perform_sheet_a11y_action(
             true
         }
         MobileSheet::DocInfo => {
+            if node_id == "mobile.sheet.doc_info.location_trail" {
+                state.open_sheet_from(
+                    MobileSheet::LocationAndTrail,
+                    Some("mobile.page.more_btn"),
+                    now_ms,
+                );
+                return true;
+            }
+            if let Some(id) = node_id.strip_prefix("mobile.sheet.doc_info.crumb.") {
+                return state
+                    .page_session
+                    .doc_info
+                    .as_ref()
+                    .and_then(|info| {
+                        info.breadcrumb
+                            .crumbs
+                            .iter()
+                            .position(|crumb| crumb.id == id)
+                    })
+                    .is_some_and(|index| state.activate_doc_info_crumb(index, now_ms));
+            }
+            if let Some(index) = node_id
+                .strip_prefix("mobile.sheet.backlink.")
+                .and_then(|id| id.parse().ok())
+            {
+                return state.activate_doc_info_backlink(index, now_ms);
+            }
             let ws_id = state.active_workspace_id().to_string();
             let Some(doc_id) = state.page_doc_id().map(str::to_string) else {
                 return false;
@@ -342,71 +338,6 @@ pub(super) fn perform_sheet_a11y_action(
             }
             false
         }
-        MobileSheet::WorkspaceDrawer => match node_id {
-            "mobile.drawer.close_btn" => {
-                state.close_sheet(now_ms);
-                true
-            }
-            "mobile.drawer.account_btn" => {
-                if state.cloud.active_account_info().is_some() {
-                    state.open_sheet_from(
-                        MobileSheet::Account,
-                        Some("mobile.drawer.account_btn"),
-                        now_ms,
-                    );
-                } else {
-                    state.open_sign_in_sheet(
-                        None,
-                        Some(MobileSheet::WorkspaceDrawer),
-                        Some("mobile.drawer.account_btn"),
-                        now_ms,
-                    );
-                }
-                true
-            }
-            "mobile.drawer.enable_cloud_btn" => {
-                let ws_id = state.active_workspace_id().to_string();
-                state.start_enable_cloud_for_workspace(
-                    &ws_id,
-                    Some("mobile.drawer.enable_cloud_btn"),
-                    now_ms,
-                );
-                true
-            }
-            "mobile.drawer.switch_ws_btn" => {
-                state.open_sheet_from(
-                    MobileSheet::WorkspaceSelector,
-                    Some("mobile.drawer.switch_ws_btn"),
-                    now_ms,
-                );
-                true
-            }
-            "mobile.drawer.new_doc_btn" => {
-                state.close_sheet(now_ms);
-                state.create_doc(None, now_ms);
-                true
-            }
-            "mobile.drawer.filter_bar" => true,
-            "mobile.drawer.filter_clear_btn" => {
-                let had_filter = !state.drawer_filter.is_empty();
-                state.set_drawer_filter("");
-                had_filter
-            }
-            _ => {
-                let doc_id = node_id
-                    .strip_prefix("mobile.drawer.fav.")
-                    .or_else(|| node_id.strip_prefix("mobile.drawer.recent."))
-                    .or_else(|| node_id.strip_prefix("mobile.drawer.doc."));
-                let Some(doc_id) = doc_id else {
-                    return false;
-                };
-                if state.doc_by_id(doc_id).is_none() {
-                    return false;
-                }
-                state.open_document(doc_id, now_ms);
-                true
-            }
-        },
         MobileSheet::SignIn => {
             if node_id == "mobile.sheet.sign_in.add_server_btn" {
                 return state

@@ -167,7 +167,10 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for renaming a document.
     pub fn rename_doc_action(&mut self, doc_id: &str, new_title: &str, now_ms: i64) -> bool {
-        if self.state.is_active_workspace_write_fenced() {
+        if !self
+            .state
+            .can_write_doc(self.state.active_workspace_id(), doc_id)
+        {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -234,7 +237,7 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for toggling a document's favorite state.
     pub fn toggle_favorite_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
-        if self.state.is_workspace_write_fenced(ws_id) {
+        if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -300,7 +303,7 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for restoring a trashed document.
     pub fn restore_doc_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
-        if self.state.is_workspace_write_fenced(ws_id) {
+        if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -314,7 +317,7 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for soft-deleting a document into Trash.
     pub fn move_doc_to_trash_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
-        if self.state.is_workspace_write_fenced(ws_id) {
+        if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -333,7 +336,7 @@ impl MobileShellView {
         doc_id: &str,
         now_ms: f64,
     ) -> bool {
-        if self.state.is_workspace_write_fenced(ws_id) {
+        if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -354,7 +357,7 @@ impl MobileShellView {
         mode: crate::state::DocMode,
         now_ms: f64,
     ) -> bool {
-        if self.state.is_workspace_write_fenced(ws_id) {
+        if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -375,7 +378,7 @@ impl MobileShellView {
         tag_id: &str,
         now_ms: f64,
     ) -> bool {
-        if self.state.is_workspace_write_fenced(ws_id) {
+        if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
         let Some(tags) = self.state.toggled_doc_tags(doc_id, tag_id) else {
@@ -392,7 +395,7 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for removing a document's journal date.
     pub fn remove_journal_date_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
-        if self.state.is_workspace_write_fenced(ws_id) {
+        if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -417,11 +420,6 @@ impl MobileShellView {
         }
         match node_id {
             "mobile.home.new_doc_btn" => {
-                self.create_doc_action(None, now_ms);
-                Some(true)
-            }
-            "mobile.drawer.new_doc_btn" => {
-                self.state.close_sheet(now_ms);
                 self.create_doc_action(None, now_ms);
                 Some(true)
             }

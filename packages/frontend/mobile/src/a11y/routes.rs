@@ -245,7 +245,7 @@ pub(super) fn insert_search_a11y_nodes(
     );
     main_children.push(cancel_id);
 
-    let hits = state.search_hits();
+    let hits = state.search_route_hits();
     let trimmed = state.search_query.trim().to_string();
     let query_lower = trimmed.to_lowercase();
     let mut y = safe_top + 72.0;
@@ -517,6 +517,9 @@ pub(super) fn insert_home_a11y_nodes(
                 visible_w,
                 h,
             );
+            if !state.can_write_doc(state.active_workspace_id(), &doc.id) {
+                continue;
+            }
             let star_x = x + CARD_W - 48.5;
             let star_y = content_y + card_top + 16.5;
             let clipped_x = star_x.max(0.0);

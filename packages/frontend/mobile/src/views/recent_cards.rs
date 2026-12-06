@@ -63,6 +63,7 @@ pub(super) fn recent_cards(
                 &state.active_workspace().scope.workspace_id,
                 state.resolved_theme(),
                 visible,
+                state.can_write_doc(state.active_workspace_id(), &doc.id),
                 palette,
                 dir,
                 bounds,

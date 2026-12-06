@@ -623,6 +623,14 @@ impl Shell {
 
     /// Activate `id` as a screen reader does.
     fn activate(&self, id: &str) {
+        if id == "mobile.sheet.ws.members_btn"
+            && self.read(|v| v.state.active_sheet != MobileSheet::WorkspaceSelector)
+        {
+            self.update(|v, _| {
+                v.state.open_sheet(MobileSheet::WorkspaceSelector, 0.0);
+            });
+            self.settle();
+        }
         let handled =
             self.update(|v, cx| v.perform_a11y_action(id, MobileA11yAction::Activate, cx));
         assert!(handled, "{id}");
@@ -766,9 +774,12 @@ fn members_sheet_pages_invites_manages_links_and_members_from_capabilities() {
         ..Default::default()
     })));
     let shell = Shell::new(cloud_state(0), Some(&ports));
-    shell.update(|v, _| v.state.open_workspace_drawer(None, 0.0));
+    shell.update(|v, _| {
+        v.state
+            .open_sheet_from(MobileSheet::WorkspaceSelector, None, 0.0)
+    });
     shell.settle();
-    shell.tap("mobile.drawer.members_btn");
+    shell.tap("mobile.sheet.ws.members_btn");
 
     let panel = |shell: &Shell| {
         shell.read(|v| {
@@ -871,7 +882,12 @@ fn owner_with_a_seat_limit_sees_seats_and_role_and_ownership_actions() {
     })));
     let shell = Shell::new(cloud_state(0), Some(&ports));
     shell.update(|v, cx| {
-        v.perform_a11y_action("mobile.drawer.members_btn", MobileA11yAction::Activate, cx)
+        v.state.open_sheet(MobileSheet::WorkspaceSelector, 0.0);
+        v.perform_a11y_action(
+            "mobile.sheet.ws.members_btn",
+            MobileA11yAction::Activate,
+            cx,
+        )
     });
     shell.settle();
     let label = shell.read(|v| {
@@ -922,7 +938,7 @@ fn leave_workspace_asks_about_unsynced_changes_before_it_leaves() {
             ..Default::default()
         })));
         let shell = Shell::new(cloud_state(3), Some(&ports));
-        shell.activate("mobile.drawer.members_btn");
+        shell.activate("mobile.sheet.ws.members_btn");
         shell.tap("mobile.sheet.members.leave_btn");
         shell.tap("mobile.sheet.members.leave.confirm");
         assert_eq!(
@@ -1792,7 +1808,7 @@ fn leaving_a_workspace_keeps_another_account_with_the_same_workspace_id() {
         state.select_workspace(alice, 0.0);
         state.settle_animations(2_000.0);
         let shell = Shell::new(state, Some(&ports));
-        shell.activate("mobile.drawer.members_btn");
+        shell.activate("mobile.sheet.ws.members_btn");
         assert_eq!(
             shell.read(|v| v.state.collab.members.as_ref().unwrap().scope.clone()),
             scope()
@@ -2044,7 +2060,7 @@ fn two_accounts_save_separate_local_copies_of_the_same_workspace() {
             v.state.select_workspace(idx, 3_000.0);
         });
         shell.settle();
-        shell.activate("mobile.drawer.members_btn");
+        shell.activate("mobile.sheet.ws.members_btn");
         shell.tap("mobile.sheet.members.leave_btn");
         shell.tap("mobile.sheet.members.leave.confirm");
         shell.tap("mobile.sheet.members.leave.save_local");
@@ -2345,7 +2361,7 @@ fn committed_leave_keeps_the_other_accounts_workspace_and_new_sheet() {
         state.select_workspace(alice_idx, 0.0);
         state.cloud.active_account = Some(scope());
         let shell = Shell::new(state, Some(&ports));
-        shell.activate("mobile.drawer.members_btn");
+        shell.activate("mobile.sheet.ws.members_btn");
         shell.activate("mobile.sheet.members.leave_btn");
         shell.activate("mobile.sheet.members.leave.confirm");
         shell.update(|v, _| {
@@ -2356,7 +2372,8 @@ fn committed_leave_keeps_the_other_accounts_workspace_and_new_sheet() {
                     user_id: "bob".into(),
                     ..scope()
                 });
-                v.state.open_workspace_drawer(None, 500.0);
+                v.state
+                    .open_sheet_from(MobileSheet::WorkspaceSelector, None, 500.0);
             } else if change == "sign out" {
                 v.state.request_sign_out(&scope(), 0, 500.0);
             }
@@ -2374,7 +2391,7 @@ fn committed_leave_keeps_the_other_accounts_workspace_and_new_sheet() {
             assert_eq!(accounts, ["bob"]);
             if change == "switch" {
                 assert_eq!(v.state.active_workspace().scope.account_id, "bob");
-                assert_eq!(v.state.active_sheet, MobileSheet::WorkspaceDrawer);
+                assert_eq!(v.state.active_sheet, MobileSheet::WorkspaceSelector);
             } else {
                 assert_eq!(v.state.active_sheet, MobileSheet::None);
             }
@@ -2410,7 +2427,7 @@ fn member_actions_recheck_actor_and_target_permissions_before_mutation() {
         ..Default::default()
     })));
     let shell = Shell::new(cloud_state(0), Some(&ports));
-    shell.activate("mobile.drawer.members_btn");
+    shell.activate("mobile.sheet.ws.members_btn");
     for idx in 0..4 {
         for action in [
             "approve",
@@ -2508,7 +2525,7 @@ fn terminal_invite_confirmation_errors_close_the_retry_and_clear_its_receipt() {
 #[test]
 fn leaving_one_account_resumes_the_new_members_share_and_history_sheets() {
     for (trigger, sheet) in [
-        ("mobile.drawer.members_btn", MobileSheet::Members),
+        ("mobile.sheet.ws.members_btn", MobileSheet::Members),
         ("mobile.sheet.doc_action.share", MobileSheet::Share),
         ("mobile.sheet.doc_action.history", MobileSheet::History),
     ] {
@@ -2530,7 +2547,7 @@ fn leaving_one_account_resumes_the_new_members_share_and_history_sheets() {
         let bob_idx = add_bob_workspace(&mut state);
         state.cloud.active_account = Some(scope());
         let shell = Shell::new(state, Some(&ports));
-        shell.activate("mobile.drawer.members_btn");
+        shell.activate("mobile.sheet.ws.members_btn");
         shell.activate("mobile.sheet.members.leave_btn");
         shell.activate("mobile.sheet.members.leave.confirm");
         shell.update(|v, _| {

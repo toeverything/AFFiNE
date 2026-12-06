@@ -32,7 +32,6 @@ pub enum DocAction {
         favorited: bool,
     },
     ViewInfo,
-    LocationTrail,
     Toc,
     /// `Share` and `History` of a document in a cloud workspace.
     Share,
@@ -47,7 +46,6 @@ impl DocAction {
             Self::DefaultMode(_) => "mobile.sheet.doc_action.default_mode",
             Self::Favorite { .. } => "mobile.sheet.doc_action.favorite",
             Self::ViewInfo => "mobile.sheet.doc_action.view_info",
-            Self::LocationTrail => "mobile.sheet.doc_action.location_trail",
             Self::Toc => "mobile.sheet.doc_action.toc",
             Self::Share => "mobile.sheet.doc_action.share",
             Self::History => "mobile.sheet.doc_action.history",
@@ -63,7 +61,6 @@ impl DocAction {
             Self::Favorite { favorited: true } => strings.remove_from_favorites,
             Self::Favorite { favorited: false } => strings.add_to_favorites,
             Self::ViewInfo => strings.view_info,
-            Self::LocationTrail => strings.location_trail_title,
             Self::Toc => strings.view_toc,
             Self::Share => strings.collab.share_title,
             Self::History => strings.collab.history_title,
@@ -98,6 +95,7 @@ pub const VIEW_MODE_SWITCH: [ViewModeSegment; 2] = [
 #[derive(Clone, Debug, Default)]
 pub struct PageSession {
     view_mode: Option<(String, DocMode)>,
+    pub(crate) doc_info: Option<DocInfoContext>,
     readonly_doc: Option<String>,
     /// Outline of the open page, refreshed from the editor while the `Toc` sheet is open.
     pub toc: Vec<TocEntry>,
@@ -109,9 +107,24 @@ pub struct PageSession {
     /// `(doc, date)`: a date of the week the journal strip of the doc shows, when the strip
     /// moved away from the week of the journal date.
     journal_week: Option<(String, String)>,
+    pub(crate) journal_month_expanded: bool,
+    pub(crate) journal_month_scroll_y: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DocInfoContext {
+    pub(crate) doc_id: String,
+    pub(crate) breadcrumb: affine_client::BreadcrumbDerivation,
+    pub(crate) backlinks: affine_client::BacklinksResult,
 }
 
 impl PageSession {
+    pub(crate) fn reset_journal_calendar(&mut self) {
+        self.journal_week = None;
+        self.journal_month_expanded = false;
+        self.journal_month_scroll_y = 0.0;
+    }
+
     pub(crate) fn release_toc(&mut self) {
         self.toc_key = None;
         self.toc = Vec::new();
@@ -119,6 +132,50 @@ impl PageSession {
 }
 
 impl MobileAppState {
+    pub(crate) fn activate_doc_info_crumb(&mut self, index: usize, now_ms: f64) -> bool {
+        let Some(action) = self
+            .page_session
+            .doc_info
+            .as_ref()
+            .and_then(|info| info.breadcrumb.crumbs.get(index))
+            .map(|crumb| crumb.action.clone())
+        else {
+            return false;
+        };
+        match action {
+            affine_client::BreadcrumbAction::None => return false,
+            affine_client::BreadcrumbAction::OpenLocationSheet { .. } => {
+                self.open_sheet_from(
+                    MobileSheet::LocationAndTrail,
+                    Some("mobile.page.more_btn"),
+                    now_ms,
+                );
+            }
+            _ => {
+                self.close_sheet(now_ms);
+                self.click_breadcrumb(&action, now_ms);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn activate_doc_info_backlink(&mut self, index: usize, now_ms: f64) -> bool {
+        let Some(info) = self.page_session.doc_info.as_ref() else {
+            return false;
+        };
+        let Some(item) = info.backlinks.items.get(index) else {
+            return false;
+        };
+        let source = item.source_doc_id.clone();
+        let origin = Origin::Backlink {
+            source_doc_id: info.doc_id.clone(),
+            block_id: Some(item.source_block_id.clone()),
+        };
+        self.close_sheet(now_ms);
+        self.open_doc(&source, origin);
+        true
+    }
+
     /// Document of the current `Page` route.
     pub fn page_doc_id(&self) -> Option<&str> {
         match &self.route {
@@ -145,11 +202,27 @@ impl MobileAppState {
         self.close_sheet(now_ms);
     }
 
+    pub(crate) fn doc_role_allows_write(&self, doc_id: &str) -> bool {
+        self.active_workspace()
+            .doc_roles
+            .get(doc_id)
+            .is_none_or(|role| role.can_write())
+    }
+
+    /// Whether the active workspace permits a write to this document.
+    pub(crate) fn can_write_doc(&self, ws_id: &str, doc_id: &str) -> bool {
+        let ws = self.active_workspace();
+        ws.scope.workspace_id == ws_id
+            && !self.is_workspace_write_fenced(ws_id)
+            && ws.doc(doc_id).is_some()
+            && self.doc_role_allows_write(doc_id)
+    }
+
     /// Whether the header shows the `Read-only` / `Editing` toggle: an untrashed document outside a
     /// write fence in Page mode, or in Edgeless mode with `enable_mobile_edgeless_editing`
     /// (Edgeless is read-only on mobile without it).
     pub fn page_toggles_readonly(&self, doc_id: &str) -> bool {
-        !self.is_active_workspace_write_fenced()
+        self.can_write_doc(self.active_workspace_id(), doc_id)
             && self.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
             && (self.page_view_mode(doc_id) == DocMode::Page
                 || self.settings.enable_mobile_edgeless_editing)
@@ -168,7 +241,7 @@ impl MobileAppState {
 
     /// Whether the editor gates Page-mode edits of `doc_id`.
     pub fn page_readonly(&self, doc_id: &str) -> bool {
-        self.is_active_workspace_write_fenced()
+        !self.can_write_doc(self.active_workspace_id(), doc_id)
             || self.doc_by_id(doc_id).is_none_or(|d| d.trashed)
             || (self.page_toggles_readonly(doc_id)
                 && self.page_session.readonly_doc.as_deref() == Some(doc_id))
@@ -198,7 +271,7 @@ impl MobileAppState {
         doc_id: &str,
         mode: DocMode,
     ) -> bool {
-        if self.is_workspace_write_fenced(ws_id) {
+        if !self.can_write_doc(ws_id, doc_id) {
             return false;
         }
         let ws = self.active_workspace_mut();
@@ -218,19 +291,21 @@ impl MobileAppState {
         let Some(doc) = self.doc_by_id(doc_id) else {
             return Vec::new();
         };
-        let mut rows = vec![
-            DocAction::DefaultMode(match doc.primary_mode {
-                DocMode::Page => DocMode::Edgeless,
-                DocMode::Edgeless => DocMode::Page,
-            }),
-            DocAction::Favorite {
-                favorited: doc.is_favorite,
-            },
-            DocAction::ViewInfo,
-            DocAction::LocationTrail,
-            DocAction::Toc,
-        ];
-        if self.active_workspace_is_cloud() && !doc.trashed {
+        let writable = self.can_write_doc(self.active_workspace_id(), doc_id) && !doc.trashed;
+        let mut rows = Vec::new();
+        if writable {
+            rows.extend([
+                DocAction::DefaultMode(match doc.primary_mode {
+                    DocMode::Page => DocMode::Edgeless,
+                    DocMode::Edgeless => DocMode::Page,
+                }),
+                DocAction::Favorite {
+                    favorited: doc.is_favorite,
+                },
+            ]);
+        }
+        rows.extend([DocAction::ViewInfo, DocAction::Toc]);
+        if writable && self.active_workspace_is_cloud() {
             rows.extend([DocAction::Share, DocAction::History]);
         }
         if doc
@@ -240,7 +315,9 @@ impl MobileAppState {
         {
             rows.push(DocAction::JournalConflicts);
         }
-        rows.push(DocAction::Trash);
+        if writable {
+            rows.push(DocAction::Trash);
+        }
         rows
     }
 
@@ -289,7 +366,7 @@ impl MobileAppState {
 
     /// Remove the journal date of `doc_id` (`removeJournalDate`).
     pub fn remove_journal_date_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
-        if self.is_workspace_write_fenced(ws_id) {
+        if !self.can_write_doc(ws_id, doc_id) {
             return false;
         }
         let ws = self.active_workspace_mut();
@@ -307,6 +384,9 @@ impl MobileAppState {
 
     /// Open the `Remove journal mark` / `Move to trash` sheet of one conflicting journal.
     pub fn open_journal_conflict_ops(&mut self, doc_id: &str, now_ms: f64) {
+        if !self.can_write_doc(self.active_workspace_id(), doc_id) {
+            return;
+        }
         self.page_session.conflict_target = Some(doc_id.to_string());
         self.open_sheet_from(
             MobileSheet::JournalConflictOps,
@@ -330,7 +410,7 @@ impl MobileAppState {
         now_ms: f64,
     ) -> bool {
         let ws = self.active_workspace();
-        if ws.scope.workspace_id != ws_id || !ws.doc(doc_id).is_some_and(|d| !d.trashed) {
+        if !self.can_write_doc(ws_id, doc_id) || !ws.doc(doc_id).is_some_and(|d| !d.trashed) {
             return false;
         }
         self.pending_delete_target = Some((ws_id.to_string(), doc_id.to_string()));
@@ -380,8 +460,25 @@ impl MobileAppState {
         let Some(date) = self.journal_strip_date(&doc_id) else {
             return false;
         };
-        let week = crate::views::shift_iso_date(&date, weeks * 7);
+        let week = if self.page_session.journal_month_expanded {
+            crate::views::shift_iso_month(&date, weeks)
+        } else {
+            crate::views::shift_iso_date(&date, weeks * 7)
+        };
         self.page_session.journal_week = Some((doc_id, week));
+        self.page_session.journal_month_scroll_y = 0.0;
+        true
+    }
+
+    pub(crate) fn toggle_journal_calendar(&mut self) -> bool {
+        if self
+            .page_doc_id()
+            .is_none_or(|id| self.journal_strip_date(id).is_none())
+        {
+            return false;
+        }
+        self.page_session.journal_month_expanded = !self.page_session.journal_month_expanded;
+        self.page_session.journal_month_scroll_y = 0.0;
         true
     }
 
@@ -431,7 +528,7 @@ impl MobileAppState {
 
     /// Set the tag IDs of an untrashed document of the active workspace.
     pub fn set_doc_tags_scoped(&mut self, ws_id: &str, doc_id: &str, tags: Vec<String>) -> bool {
-        if self.is_workspace_write_fenced(ws_id) {
+        if !self.can_write_doc(ws_id, doc_id) {
             return false;
         }
         let ws = self.active_workspace_mut();

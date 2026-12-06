@@ -325,9 +325,12 @@ impl Shell {
             view,
         };
         shell.settle();
-        shell.update(|v, _| v.state.open_workspace_drawer(None, 0.0));
+        shell.update(|v, _| {
+            v.state
+                .open_sheet_from(MobileSheet::WorkspaceSelector, None, 0.0)
+        });
         shell.settle();
-        shell.tap("mobile.drawer.members_btn");
+        shell.tap("mobile.sheet.ws.members_btn");
         assert_eq!(shell.read(|v| v.state.active_sheet), MobileSheet::Members);
         while shell.loaded() < loaded {
             shell.activate(LOAD_MORE);

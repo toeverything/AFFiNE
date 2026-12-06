@@ -1,8 +1,8 @@
 //! L4 pure-Rust mobile product shell for AFFiNE (`affine-mobile`).
 //!
-//! Renders the 4-TabBar shell (`Home`, `Explorer`, `Journals`, `Search`), `Settings`
-//! (10 groups, without `enable_editor_rtl`), `Page` header with `Breadcrumb` + `Location & Trail Sheet`
-//! + independent `Backlinks` pill/sheet, `MobileBackCoordinator`, and production frame-1
+//! Renders Home, All Docs, Journals, Search, Settings, the workspace selector, and the Page
+//! editor. Doc Info shows the document path and backlinks. The shell owns back navigation
+//! and the production first-frame
 //! `AccessibilityTree` export.
 
 #![forbid(unsafe_code)]

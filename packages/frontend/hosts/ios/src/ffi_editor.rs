@@ -685,8 +685,8 @@ pub unsafe extern "C" fn affine_ios_host_shell_route(host: *const AffineIosHost)
         .map_or(0, IosEditorRuntime::shell_route)
 }
 
-/// Runs the platform back action through `MobileBackCoordinator`: closes the open sheet or
-/// drawer, or steps back through the route history. Returns `false` at the root route.
+/// Run the platform back action. Close a sheet or step back through the route history.
+/// Return `false` at the root route.
 ///
 /// # Safety
 /// `host` must be null or a live pointer returned by `affine_ios_host_create_shell`.

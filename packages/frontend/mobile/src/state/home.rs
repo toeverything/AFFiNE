@@ -21,6 +21,7 @@ pub(crate) struct HomeState {
     pub(crate) collapsed_folders: BTreeSet<String>,
     pub(crate) recent_scroll_x: f32,
     pub(crate) revision: u64,
+    pub(crate) explorer_action_doc: Option<String>,
 }
 
 impl MobileAppState {

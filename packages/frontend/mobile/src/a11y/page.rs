@@ -1,17 +1,11 @@
-//! Page-route accessibility tree builder (breadcrumb landmark, drawer button, journal week
-//! strip, document title heading, backlinks pill, trash actions, and block-level semantic nodes).
+//! Document header and editor accessibility nodes.
 
 use std::collections::BTreeMap;
 
-use affine_client::{
-    AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState, ContextState,
-};
-use ui_kit::{
-    BreadcrumbBarConfig, BreadcrumbBarLayout, BreadcrumbItem, BreadcrumbItemKind,
-    layout_breadcrumb_bar,
-};
-
 use crate::state::{MobileAppState, MobileDocBlock, MobileSheet};
+use affine_client::{
+    AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
+};
 
 use super::SafeAreaMetrics;
 
@@ -21,179 +15,17 @@ pub(super) fn insert_page_a11y_nodes(
     doc_id: &str,
     content_left: f32,
     content_w: f32,
+    viewport_height: f32,
     safe: SafeAreaMetrics,
     is_rtl: bool,
-    measured_breadcrumb: Option<&BreadcrumbBarLayout>,
     nodes: &mut BTreeMap<String, AccessibilityNode>,
-    root_children: &mut Vec<String>,
     main_children: &mut Vec<String>,
 ) {
     let locale = state.locale();
     let strings = locale.strings();
     let safe_top = safe.top;
-    let derivation = state.derive_breadcrumb();
-    let toggles_readonly = !derivation.in_trash && state.page_toggles_readonly(doc_id);
-    let toggle_w = if toggles_readonly { 48.0 } else { 0.0 };
-
-    if !derivation.should_hide_bar_on_mobile && !derivation.crumbs.is_empty() {
-        let nav_bc_id = "app.nav.breadcrumb".to_string();
-        let owned_layout;
-        let layout = if let Some(pre) = measured_breadcrumb {
-            pre
-        } else {
-            let items: Vec<BreadcrumbItem> = derivation
-                .crumbs
-                .iter()
-                .map(|c| {
-                    let label = if c.is_switcher {
-                        match &derivation.context {
-                            ContextState::MultiLocation {
-                                count,
-                                owner_doc_id,
-                                owner_doc_title,
-                                ..
-                            } if owner_doc_id != doc_id => strings
-                                .compact_owner_multi_location_label(
-                                    locale,
-                                    owner_doc_title,
-                                    *count,
-                                ),
-                            ContextState::MultiLocation { count, .. } => {
-                                strings.multi_location_label(locale, *count)
-                            }
-                            _ => c.label.clone(),
-                        }
-                    } else if c.id == "root:trash" {
-                        strings.trash.to_string()
-                    } else if c.id == "root:journals" {
-                        strings.tab_journals.to_string()
-                    } else {
-                        c.label.clone()
-                    };
-                    BreadcrumbItem {
-                        id: c.id.clone(),
-                        label,
-                        kind: if c.is_current {
-                            BreadcrumbItemKind::Current
-                        } else if c.is_switcher {
-                            BreadcrumbItemKind::Switcher
-                        } else {
-                            BreadcrumbItemKind::Segment
-                        },
-                        clickable: !c.is_current,
-                    }
-                })
-                .collect();
-            owned_layout = layout_breadcrumb_bar(
-                &items,
-                &BreadcrumbBarConfig::new(content_w, locale.direction())
-                    .with_font_scale(state.font_scale),
-            );
-            &owned_layout
-        };
-
-        let mut bc_children = Vec::new();
-        for slot in &layout.slots {
-            let node_id = format!("breadcrumb.slot.{}", slot.id);
-            let is_ellipsis = slot.kind == ui_kit::BreadcrumbSlotKind::Ellipsis;
-            let a11y_name = if slot.kind == ui_kit::BreadcrumbSlotKind::Switcher {
-                match &derivation.context {
-                    ContextState::MultiLocation {
-                        count,
-                        owner_doc_id,
-                        owner_doc_title,
-                        ..
-                    } if owner_doc_id != doc_id => {
-                        strings.owner_multi_location_label(locale, owner_doc_title, *count)
-                    }
-                    _ => slot.full_title.clone(),
-                }
-            } else {
-                slot.full_title.clone()
-            };
-            nodes.insert(
-                node_id.clone(),
-                AccessibilityNode {
-                    id: node_id.clone(),
-                    role: if is_ellipsis {
-                        AccessibilityRole::Button
-                    } else {
-                        AccessibilityRole::Link
-                    },
-                    name: a11y_name,
-                    value: None,
-                    state: AccessibilityState {
-                        current: slot.is_current,
-                        expanded: if is_ellipsis
-                            || slot.kind == ui_kit::BreadcrumbSlotKind::Switcher
-                        {
-                            Some(state.active_sheet == MobileSheet::LocationAndTrail)
-                        } else {
-                            None
-                        },
-                        ..AccessibilityState::default()
-                    },
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + slot.x,
-                        y: safe_top + 52.0,
-                        width: slot.width,
-                        height: slot.height,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            bc_children.push(node_id);
-        }
-
-        nodes.insert(
-            nav_bc_id.clone(),
-            AccessibilityNode {
-                id: nav_bc_id.clone(),
-                role: AccessibilityRole::Navigation,
-                name: "Breadcrumb".to_string(),
-                value: None,
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: content_left,
-                    y: safe_top + 52.0,
-                    width: content_w,
-                    height: layout.height,
-                },
-                children: bc_children,
-            },
-        );
-        root_children.push(nav_bc_id);
-    }
-
-    let drawer_id = "mobile.page.drawer_btn".to_string();
-    nodes.insert(
-        drawer_id.clone(),
-        AccessibilityNode {
-            id: drawer_id.clone(),
-            role: AccessibilityRole::Button,
-            name: strings.open_drawer_label.to_string(),
-            value: None,
-            state: AccessibilityState {
-                expanded: Some(state.active_sheet == MobileSheet::WorkspaceDrawer),
-                ..AccessibilityState::default()
-            },
-            focused: false,
-            bounds: AccessibilityBounds {
-                x: if is_rtl {
-                    content_left + 56.0 + toggle_w
-                } else {
-                    content_left + (content_w - 100.0 - toggle_w).max(0.0)
-                },
-                y: safe_top + 4.0,
-                width: 44.0,
-                height: 44.0,
-            },
-            children: Vec::new(),
-        },
-    );
-    main_children.push(drawer_id);
+    let in_trash = state.doc_by_id(doc_id).is_some_and(|doc| doc.trashed);
+    let toggles_readonly = !in_trash && state.page_toggles_readonly(doc_id);
 
     if toggles_readonly {
         let toggle_id = "mobile.page.readonly_toggle".to_string();
@@ -231,7 +63,7 @@ pub(super) fn insert_page_a11y_nodes(
         main_children.push(toggle_id);
     }
 
-    if !derivation.in_trash {
+    if !in_trash {
         let more_id = "mobile.page.more_btn".to_string();
         nodes.insert(
             more_id.clone(),
@@ -261,9 +93,10 @@ pub(super) fn insert_page_a11y_nodes(
         main_children.push(more_id);
     }
 
-    if !derivation.in_trash {
+    if !in_trash {
         main_children.extend(insert_journal_strip_nodes(
             state,
+            viewport_height - safe.top - safe.bottom,
             doc_id,
             content_left,
             content_w,
@@ -299,7 +132,30 @@ pub(super) fn insert_page_a11y_nodes(
         return;
     };
 
-    if derivation.in_trash {
+    let writable = state.can_write_doc(&ws_id, doc_id);
+    if !writable && !in_trash {
+        let id = "mobile.page.readonly_status".to_string();
+        nodes.insert(
+            id.clone(),
+            AccessibilityNode {
+                id: id.clone(),
+                role: AccessibilityRole::Region,
+                name: strings.readonly_toggle_read_only.to_string(),
+                value: None,
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: content_left + (content_w - 144.0).max(0.0),
+                    y: safe_top + 12.0,
+                    width: 90.0,
+                    height: 26.0,
+                },
+                children: Vec::new(),
+            },
+        );
+        main_children.push(id);
+    }
+    if in_trash && writable {
         let scoped = crate::encode_scoped_doc_target(&ws_id, doc_id);
         let restore_id = format!("mobile.page.trash_restore_btn.{scoped}");
         nodes.insert(
@@ -343,35 +199,6 @@ pub(super) fn insert_page_a11y_nodes(
         );
         main_children.push(delete_id);
     }
-
-    let backlinks_id = "page.backlinks.pill".to_string();
-    let bl = state.backlinks_for(doc_id);
-    nodes.insert(
-        backlinks_id.clone(),
-        AccessibilityNode {
-            id: backlinks_id.clone(),
-            role: AccessibilityRole::Button,
-            name: strings.backlinks_pill_label(
-                locale,
-                bl.items.len(),
-                bl.completeness == affine_client::BacklinkCompleteness::Ready,
-            ),
-            value: None,
-            state: AccessibilityState {
-                expanded: Some(state.active_sheet == MobileSheet::Backlinks),
-                ..AccessibilityState::default()
-            },
-            focused: false,
-            bounds: AccessibilityBounds {
-                x: content_left + 16.0,
-                y: safe_top + 108.0,
-                width: (content_w - 32.0).max(44.0),
-                height: 44.0,
-            },
-            children: Vec::new(),
-        },
-    );
-    main_children.push(backlinks_id);
 
     let title_id = "mobile.page.title".to_string();
     nodes.insert(
@@ -472,10 +299,84 @@ pub(super) fn insert_page_a11y_nodes(
     }
 }
 
+/// Replace the document projections with geometry from the editor that painted this frame.
+pub(crate) fn measure_page_content(
+    tree: &mut affine_client::AccessibilityTree,
+    editor: &playground::PlaygroundView,
+    window: &ui::Window,
+    clip: ui::Bounds<ui::Pixels>,
+) {
+    use playground::{PlaygroundMode, SelectionEndpointAnchor, editor_session::DocPoint};
+    use ui::{Bounds, point, px, size};
+
+    if editor.mode() != PlaygroundMode::Page {
+        return;
+    }
+    let Some(layout) = editor.flow_layout() else {
+        return;
+    };
+    let Some(anchor) = layout.blocks.iter().find(|block| block.is_title_block) else {
+        return;
+    };
+    let position = DocPoint::new(&anchor.block_id, 0);
+    let Some(world) = anchor.caret_rect(position.caret) else {
+        return;
+    };
+    let Some(screen) =
+        editor.caret_rect_for_anchor(&SelectionEndpointAnchor::Doc(position), window)
+    else {
+        return;
+    };
+    let measure = |rect: playground::block_flow::FlowRect| {
+        let visible = Bounds::new(
+            point(
+                px(screen.x - world.x + rect.x),
+                px(screen.y - world.y + rect.y),
+            ),
+            size(px(rect.w), px(rect.h)),
+        )
+        .intersect(&clip);
+        AccessibilityBounds {
+            x: visible.origin.x.into(),
+            y: visible.origin.y.into(),
+            width: f32::from(visible.size.width).max(0.0),
+            height: f32::from(visible.size.height).max(0.0),
+        }
+    };
+    if let Some(title) = tree.nodes.get_mut("mobile.page.title") {
+        title.bounds = measure(anchor.rect());
+    }
+    for (id, node) in &mut tree.nodes {
+        if id.starts_with("mobile.page.block.") {
+            node.bounds = AccessibilityBounds::default();
+        }
+    }
+    if let Some(body) = tree.nodes.get_mut("mobile.page.block.body")
+        && let Some(first) = layout
+            .blocks
+            .iter()
+            .find(|b| !b.is_title_block && b.editable())
+    {
+        body.bounds = measure(first.rect());
+    }
+    for block in layout.blocks.iter().filter(|block| !block.is_title_block) {
+        let bounds = measure(block.rect());
+        if bounds.height > 0.0
+            && let Some(node) = tree
+                .nodes
+                .get_mut(&format!("mobile.page.block.{}", block.block_id))
+        {
+            node.bounds = bounds;
+        }
+    }
+}
+
 /// Buttons of the journal week strip of `doc_id` in reading order, when the document is a
 /// journal. Painted bounds replace these estimates once the frame is laid out.
+#[allow(clippy::too_many_arguments)]
 fn insert_journal_strip_nodes(
     state: &MobileAppState,
+    viewport_h: f32,
     doc_id: &str,
     content_left: f32,
     content_w: f32,
@@ -490,6 +391,7 @@ fn insert_journal_strip_nodes(
         return Vec::new();
     };
     let strings = state.locale().strings();
+    let expanded = state.page_session.journal_month_expanded;
     let top = safe_top + 52.0;
     let inline_x = |start: f32, width: f32| {
         if is_rtl {
@@ -500,10 +402,25 @@ fn insert_journal_strip_nodes(
     };
     let mut buttons = vec![(
         "mobile.page.journal_strip.prev_btn".to_string(),
-        strings.prev_week_label.to_string(),
+        if expanded {
+            strings.prev_month
+        } else {
+            strings.prev_week_label
+        }
+        .to_string(),
         false,
         (inline_x(4.0, 44.0), top, 44.0),
     )];
+    buttons.push((
+        "mobile.page.journal_strip.calendar_btn".to_string(),
+        strings.journal_calendar.to_string(),
+        false,
+        (
+            inline_x(48.0, (content_w - 96.0).max(44.0)),
+            top,
+            (content_w - 96.0).max(44.0),
+        ),
+    ));
     if state.journal_strip_shows_today(doc_id) {
         buttons.push((
             "mobile.page.journal_strip.today_btn".to_string(),
@@ -514,51 +431,112 @@ fn insert_journal_strip_nodes(
     }
     buttons.push((
         "mobile.page.journal_strip.next_btn".to_string(),
-        strings.next_week_label.to_string(),
+        if expanded {
+            strings.next_month
+        } else {
+            strings.next_week_label
+        }
+        .to_string(),
         false,
         (inline_x(content_w - 48.0, 44.0), top, 44.0),
     ));
-    let cell_w = ((content_w - 8.0 - 24.0) / 7.0).max(1.0);
-    for (idx, (_, day, date)) in crate::views::week_days_for_date(&week_date)
-        .into_iter()
-        .enumerate()
-    {
-        buttons.push((
-            format!("mobile.page.journal_strip.day.{date}"),
-            format!("{} {day}, {date}", strings.weekday_short[idx]),
-            date == selected,
-            (
-                inline_x(4.0 + idx as f32 * (cell_w + 4.0), cell_w),
-                top + 44.0,
-                cell_w,
-            ),
-        ));
-    }
-    buttons
-        .into_iter()
-        .map(|(id, name, selected, (x, y, width))| {
-            nodes.insert(
-                id.clone(),
-                AccessibilityNode {
-                    id: id.clone(),
-                    role: AccessibilityRole::Button,
-                    name,
-                    value: None,
-                    state: AccessibilityState {
-                        selected,
-                        ..AccessibilityState::default()
-                    },
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x,
-                        y,
-                        width,
-                        height: 44.0,
-                    },
-                    children: Vec::new(),
+    let cell_w = ((content_w - 8.0 - 3.0) / 7.0).max(1.0);
+    let weeks = if expanded {
+        crate::views::month_weeks(&week_date)
+    } else {
+        vec![crate::views::week_days_for_date(&week_date)]
+    };
+    let grid_height = weeks.len() as f32 * 48.0;
+    let visible_height = crate::views::journal_month_viewport_height(viewport_h).min(grid_height);
+    let scroll_limit = (grid_height - visible_height).max(0.0);
+    let scroll_y = if expanded {
+        state
+            .page_session
+            .journal_month_scroll_y
+            .clamp(0.0, scroll_limit)
+    } else {
+        0.0
+    };
+    let mut region = None;
+    if expanded {
+        let id = crate::views::JOURNAL_MONTH_VIEWPORT.to_string();
+        nodes.insert(
+            id.clone(),
+            AccessibilityNode {
+                id: id.clone(),
+                role: AccessibilityRole::Region,
+                name: strings.journal_calendar.to_string(),
+                value: (scroll_limit > 0.0).then(|| format!("{scroll_y:.0}/{scroll_limit:.0}")),
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: content_left + 4.0,
+                    y: top + 64.0,
+                    width: content_w - 8.0,
+                    height: visible_height,
                 },
-            );
-            id
-        })
+                children: Vec::new(),
+            },
+        );
+        region = Some(id);
+    }
+    for (row, week) in weeks.into_iter().enumerate() {
+        let row_top = row as f32 * 48.0 - scroll_y;
+        if expanded && (row_top < -0.5 || row_top + 48.0 > visible_height + 0.5) {
+            continue;
+        }
+        for (idx, (_, day, date)) in week.into_iter().enumerate() {
+            if expanded && date.get(..7) != week_date.get(..7) {
+                continue;
+            }
+            buttons.push((
+                format!("mobile.page.journal_strip.day.{date}"),
+                format!("{} {day}, {date}", strings.weekday_short[idx]),
+                date == selected,
+                (
+                    inline_x(4.0 + idx as f32 * (cell_w + 0.5), cell_w),
+                    top + 44.0 + if expanded { 20.0 } else { 0.0 } + row_top,
+                    cell_w,
+                ),
+            ));
+        }
+    }
+    region
+        .into_iter()
+        .chain(
+            buttons
+                .into_iter()
+                .map(|(id, name, selected, (x, y, width))| {
+                    nodes.insert(
+                        id.clone(),
+                        AccessibilityNode {
+                            id: id.clone(),
+                            role: AccessibilityRole::Button,
+                            name,
+                            value: None,
+                            state: AccessibilityState {
+                                selected,
+                                expanded: id.ends_with(".calendar_btn").then_some(expanded),
+                                disabled: id
+                                    .strip_prefix("mobile.page.journal_strip.day.")
+                                    .is_some_and(|date| {
+                                        state.is_active_workspace_write_fenced()
+                                            && !state.has_journal_on(date)
+                                    }),
+                                ..AccessibilityState::default()
+                            },
+                            focused: false,
+                            bounds: AccessibilityBounds {
+                                x,
+                                y,
+                                width,
+                                height: 44.0,
+                            },
+                            children: Vec::new(),
+                        },
+                    );
+                    id
+                }),
+        )
         .collect()
 }

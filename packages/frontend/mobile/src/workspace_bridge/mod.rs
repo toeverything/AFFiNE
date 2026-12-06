@@ -7,6 +7,7 @@ use affine_client::{
     BlobUploadState, ClientResult, DirectKind, DirectoryError, DocQueryPage, DocQueryRequest,
     EditorDocMode, EditorDocSummary, IngestedBlobRecord, InsertedMediaBlock, Origin,
     PickedMediaInput, WorkspaceSession,
+    domain::{CivilDate, property_table_revisions},
 };
 #[cfg(not(target_family = "wasm"))]
 use affine_client::{HostBridge, SqliteWorkspaceStore};
@@ -18,7 +19,7 @@ use affine_store::workspace_db::{
 };
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 
-use crate::state::{DocMode, MobileAppState, MobileCollection, MobileDocBlock, MobileDocRecord};
+use crate::state::{DocMode, MobileAppState, MobileDocBlock, MobileDocRecord};
 
 fn body_preview_from_blocks(blocks: &[MobileDocBlock]) -> String {
     blocks
@@ -118,6 +119,8 @@ pub struct MobileWorkspaceBridge {
     projected_root_rev: Option<u64>,
     projected_folders_rev: Option<u64>,
     projected_doc_props_rev: Option<u64>,
+    projected_custom_props_rev: Option<u64>,
+    projected_filter_date: Option<CivilDate>,
     projected_favorites_rev: Option<u64>,
     pruned_non_session_docs: bool,
     /// Root-document page IDs of the last projection and the workspace it went into, so a page
@@ -143,6 +146,8 @@ impl MobileWorkspaceBridge {
             projected_root_rev: None,
             projected_folders_rev: None,
             projected_doc_props_rev: None,
+            projected_custom_props_rev: None,
+            projected_filter_date: None,
             projected_favorites_rev: None,
             pruned_non_session_docs: false,
             session_doc_ids: HashSet::new(),
@@ -362,7 +367,7 @@ impl MobileWorkspaceBridge {
     /// session) leave the shell with their cached bytes; shell-only drafts that never reached
     /// the root document stay. The first projection evicts non-session showcase docs.
     fn sync_root_and_folders_into_state(&mut self, state: &mut MobileAppState, now_ms: i64) {
-        let (root_rev, folders_rev, props_rev, favorites_rev) = {
+        let (root_rev, folders_rev, props_rev, favorites_rev, custom_props_rev) = {
             let dir = self.session.directory().lock_directory();
             let db = dir.db();
             let root_rev = db.root().revision();
@@ -377,16 +382,34 @@ impl MobileWorkspaceBridge {
             let favorites_rev = db
                 .userdata_table(UserdataTableName::Favorite)
                 .map(|table| table.revision());
-            (root_rev, folders_rev, props_rev, favorites_rev)
+            (
+                root_rev,
+                folders_rev,
+                props_rev,
+                favorites_rev,
+                property_table_revisions(db).0,
+            )
         };
+        let today = CivilDate::parse(&state.today_date);
         self.sync_folders_into_state(state, folders_rev);
         if self.projected_root_rev == Some(root_rev)
             && self.projected_doc_props_rev == Some(props_rev)
             && self.projected_favorites_rev == favorites_rev
+            && self.projected_custom_props_rev == custom_props_rev
+            && self.projected_filter_date == today
         {
             return;
         }
-        let (persisted_pages, journals, favorite_records, edgeless, tags, collections) = {
+        let (
+            persisted_pages,
+            journals,
+            favorite_records,
+            edgeless,
+            tags,
+            collections,
+            collection_rules,
+            page_widths,
+        ) = {
             let dir = self.session.directory().lock_directory();
             let db = dir.db();
             let pages = db.root().list_pages().unwrap_or_default();
@@ -400,19 +423,7 @@ impl MobileWorkspaceBridge {
                 .into_iter()
                 .map(|tag| (tag.id, tag.name))
                 .collect();
-            let collections = db
-                .root()
-                .navigation_collections()
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|collection| MobileCollection {
-                    id: collection.id,
-                    name: collection.name,
-                    doc_ids: collection.allow_list,
-                })
-                .collect();
+            let (collections, collection_rules) = collections::project(db, today, &tags);
             let prop_rows = db
                 .db_table(WorkspaceDbTableName::DocProperties)
                 .and_then(|table| table.list_rows::<DocPropertiesRow>().ok())
@@ -420,12 +431,16 @@ impl MobileWorkspaceBridge {
             let mut journals = BTreeMap::new();
             let favorite_records = db.favorites();
             let mut edgeless = HashSet::new();
+            let mut page_widths = BTreeMap::new();
             for row in prop_rows {
                 if DocMode::from_wire(row.primary_mode.as_deref()) == DocMode::Edgeless {
                     edgeless.insert(row.id.clone());
                 }
                 if let Some(date) = row.journal {
                     journals.insert(row.id.clone(), date);
+                }
+                if let Some(width @ ("standard" | "fullWidth")) = row.page_width.as_deref() {
+                    page_widths.insert(row.id, width.to_string());
                 }
             }
             (
@@ -435,6 +450,8 @@ impl MobileWorkspaceBridge {
                 edgeless,
                 tags,
                 collections,
+                collection_rules,
+                page_widths,
             )
         };
         let persisted_ids: HashSet<String> = persisted_pages.iter().map(|p| p.id.clone()).collect();
@@ -471,7 +488,7 @@ impl MobileWorkspaceBridge {
             }
         }
         let ws = state.active_workspace_mut();
-        ws.set_navigation_targets(tags, collections);
+        ws.set_navigation_targets(tags, collections, collection_rules, page_widths);
         let favorites: HashSet<_> = favorite_records
             .iter()
             .filter(|record| record.target.kind == FavoriteKind::Doc)
@@ -540,6 +557,8 @@ impl MobileWorkspaceBridge {
         self.projected_workspace = Some(ws_id);
         self.projected_root_rev = Some(root_rev);
         self.projected_doc_props_rev = Some(props_rev);
+        self.projected_custom_props_rev = custom_props_rev;
+        self.projected_filter_date = today;
         state
             .active_workspace_mut()
             .set_favorite_records(favorite_records);
@@ -769,4 +788,5 @@ impl VisibleStamp {
 }
 
 mod blobs;
+mod collections;
 mod ops;

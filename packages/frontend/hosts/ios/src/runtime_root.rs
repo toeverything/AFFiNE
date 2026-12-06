@@ -35,7 +35,7 @@ impl RuntimeRoot {
     }
 
     /// The root editor, or the shell's embedded editor while the `Page` route is shown with
-    /// no sheet or drawer above it.
+    /// no sheet above it.
     pub(crate) fn editor(self, cx: &App) -> Option<Entity<PlaygroundView>> {
         match self {
             Self::Editor(handle) => handle.entity(cx).ok(),

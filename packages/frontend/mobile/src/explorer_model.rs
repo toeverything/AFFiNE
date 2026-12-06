@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use affine_client::{FolderForestState, NavTarget};
+use affine_client::{
+    FolderForestState, NavTarget,
+    domain::{CollectionRule, CompiledCollection, DocFacts},
+};
 use ui_kit::{VirtualList, VirtualWindow};
 
 use crate::{
@@ -51,6 +54,19 @@ pub(crate) struct ExplorerModel {
     /// Root documents, or the rows of a drill-down list.
     pub rows: Vec<ExplorerRow>,
     pub trash_count: usize,
+    pub tabs: bool,
+    pub cards: [Vec<CardPlacement>; 2],
+}
+
+pub(crate) const EXPLORER_CARD_GAP: f32 = 10.0;
+pub(crate) const EXPLORER_TABS_H: f32 = 44.0;
+
+#[derive(Debug)]
+pub(crate) struct CardPlacement {
+    pub index: usize,
+    pub top: f32,
+    pub height: f32,
+    pub preview_lines: usize,
 }
 
 pub(crate) struct ExplorerKey {
@@ -58,6 +74,7 @@ pub(crate) struct ExplorerKey {
     workspace_id: String,
     locale: MobileLocale,
     docs_rev: u64,
+    navigation_rev: u64,
     folders_resolved: bool,
     folder_revision: u64,
     collapsed: BTreeSet<String>,
@@ -69,6 +86,7 @@ impl ExplorerKey {
     fn matches(&self, state: &MobileAppState, target: &NavTarget) -> bool {
         let ws = state.active_workspace();
         self.docs_rev == ws.docs_revision()
+            && self.navigation_rev == ws.navigation_revision
             && self.folder_revision == ws.folder_revision
             && self.folders_resolved == ws.folders_resolved
             && self.locale == state.locale()
@@ -116,6 +134,7 @@ pub(crate) fn explorer_model(state: &mut MobileAppState) -> Arc<ExplorerModel> {
                 workspace_id: ws.scope.workspace_id.clone(),
                 locale: state.locale(),
                 docs_rev: ws.docs_revision(),
+                navigation_rev: ws.navigation_revision,
                 folders_resolved: ws.folders_resolved,
                 folder_revision: ws.folder_revision,
                 collapsed: ws.collapsed_folders.clone(),
@@ -150,6 +169,31 @@ fn folder_row(id: &str, name: &str, depth: usize) -> ExplorerRow {
     }
 }
 
+fn collection_facts<'a>(
+    d: &'a crate::state::MobileDocRecord,
+    ws: &'a crate::state::WorkspaceData,
+) -> DocFacts<'a> {
+    DocFacts {
+        id: &d.id,
+        title: &d.title,
+        tags: &d.tags,
+        mode: match d.primary_mode {
+            crate::state::DocMode::Page => "page",
+            crate::state::DocMode::Edgeless => "edgeless",
+        },
+        page_width: ws.doc_page_widths.get(&d.id).map(String::as_str),
+        favorite: d.is_favorite,
+        journal: d.journal_date.is_some(),
+        trashed: d.trashed,
+        created: ws
+            .doc_created_ms
+            .get(&d.id)
+            .copied()
+            .and_then(crate::state::stored_doc_time),
+        updated: crate::state::stored_doc_time(d.updated_at_ms),
+    }
+}
+
 fn build_model(
     state: &MobileAppState,
     target: &NavTarget,
@@ -173,7 +217,20 @@ fn build_model(
             .map(|d| doc_row(ws_id, d, locale))
             .collect()
     };
-    match target {
+    let collection_docs = |col: &MobileCollection| {
+        let mut rules = ws
+            .collection_rules
+            .get(&col.id)
+            .cloned()
+            .unwrap_or_default();
+        rules.push(CollectionRule::IncludeDocIds(col.doc_ids.clone()));
+        let compiled = CompiledCollection::new(&rules);
+        let mut scratch = String::new();
+        docs.iter()
+            .filter(|doc| compiled.matches(&collection_facts(doc, ws), &mut scratch))
+            .collect::<Vec<_>>()
+    };
+    let mut model = match target {
         NavTarget::Folder(folder_id) => {
             let FolderForestState::Ready(forest) = forest else {
                 return drilldown(
@@ -213,10 +270,7 @@ fn build_model(
                     id: format!("mobile.explorer.collection.{}", col.id),
                     label: col.name.clone(),
                     depth: 0,
-                    count: docs
-                        .iter()
-                        .filter(|d| !d.trashed && col.doc_ids.contains(&d.id))
-                        .count(),
+                    count: collection_docs(col).len(),
                     action: RowAction::Navigate(NavTarget::Collection(col.id.clone())),
                 })
                 .collect();
@@ -230,7 +284,10 @@ fn build_model(
         NavTarget::Collection(col_id) => {
             let col = ws.collections.iter().find(|c| c.id == *col_id);
             let rows = col.map_or_else(Vec::new, |c| {
-                doc_rows(&|d| !d.trashed && c.doc_ids.contains(&d.id))
+                collection_docs(c)
+                    .into_iter()
+                    .map(|doc| doc_row(ws_id, doc, locale))
+                    .collect()
             });
             drilldown(
                 col.map_or_else(|| strings.collections.to_string(), |c| c.name.clone()),
@@ -296,12 +353,56 @@ fn build_model(
             ExplorerModel {
                 is_root: true,
                 folders,
-                rows: doc_rows(&|d| !d.trashed),
+                rows: {
+                    let mut sorted: Vec<_> = docs
+                        .iter()
+                        .filter(|doc| {
+                            !doc.trashed
+                                && (doc.journal_date.is_none() || !doc.body_preview.is_empty())
+                        })
+                        .collect();
+                    sorted.sort_by_key(|doc| {
+                        (
+                            std::cmp::Reverse(crate::state::stored_doc_time(doc.updated_at_ms)),
+                            &doc.id,
+                        )
+                    });
+                    sorted
+                        .into_iter()
+                        .map(|doc| doc_row(ws_id, doc, locale))
+                        .collect()
+                },
                 trash_count: docs.iter().filter(|d| d.trashed).count(),
                 ..ExplorerModel::default()
             }
         }
+    };
+    model.tabs = match target {
+        NavTarget::Collection(id) | NavTarget::Tag(id) => id.is_empty(),
+        _ => model.is_root,
+    };
+    if model.is_root {
+        let mut bottoms = [0.0_f32; 2];
+        for (index, row) in model.rows.iter().enumerate() {
+            let RowAction::Doc(id) = &row.action else {
+                continue;
+            };
+            let Some(doc) = ws.doc(id) else {
+                continue;
+            };
+            let col = usize::from(bottoms[1] < bottoms[0]);
+            let preview_lines = doc.body_preview.chars().count().div_ceil(24).clamp(1, 4);
+            let height = 108.0 + preview_lines as f32 * 18.0;
+            model.cards[col].push(CardPlacement {
+                index,
+                top: bottoms[col],
+                height,
+                preview_lines,
+            });
+            bottoms[col] += height + EXPLORER_CARD_GAP;
+        }
     }
+    model
 }
 
 /// Height of the Explorer scroll viewport for the content height `effective_h`.
@@ -313,7 +414,6 @@ pub(crate) fn explorer_avail_h(effective_h: f32) -> f32 {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RootGeometry {
     pub compact: bool,
-    pub tight_portrait: bool,
     pub row_h: f32,
     pub pad: f32,
     pub gap: f32,
@@ -325,7 +425,7 @@ pub(crate) struct RootGeometry {
 }
 
 impl RootGeometry {
-    pub(crate) fn new(effective_h: f32, folder_count: usize, doc_count: usize) -> Self {
+    pub(crate) fn new(effective_h: f32, folder_count: usize, docs_h: f32) -> Self {
         let compact = effective_h < 460.0;
         let tight_portrait = !compact && effective_h < 620.0;
         let row_h = if compact || tight_portrait {
@@ -341,35 +441,25 @@ impl RootGeometry {
         let gap = if tight_portrait { 8.0 } else { 12.0 };
         let heading_h = 16.0;
         let folder_h = (folder_count as f32) * row_h + 2.0;
-        let org_h = if tight_portrait {
-            44.0 + 2.0
-        } else {
-            3.0 * row_h + 2.0
-        };
-        let docs_h = if doc_count == 0 {
-            0.0
-        } else {
-            (doc_count as f32) * row_h + 2.0
-        };
+        let org_h = row_h + 2.0;
         let (folder_top, org_top, docs_top) = if compact {
-            (pad + 1.0, pad + 1.0, pad + 1.0)
+            (pad + 1.0, pad + 1.0, pad)
         } else {
             (
                 pad + heading_h + gap + 1.0,
                 pad + heading_h + gap + folder_h + gap + 1.0,
-                pad + heading_h + gap + folder_h + gap + org_h + gap + heading_h + gap + 1.0,
+                pad + heading_h + gap + folder_h + gap + org_h + gap + heading_h + gap,
             )
         };
         let content_h = if compact {
             pad * 2.0 + folder_h.max(org_h).max(docs_h)
-        } else if doc_count == 0 {
+        } else if docs_h == 0.0 {
             pad * 2.0 + heading_h + gap + folder_h + gap + org_h
         } else {
             pad * 2.0 + heading_h + gap + folder_h + gap + org_h + gap + heading_h + gap + docs_h
         };
         Self {
             compact,
-            tight_portrait,
             row_h,
             pad,
             gap,
@@ -383,10 +473,36 @@ impl RootGeometry {
 }
 
 impl ExplorerModel {
+    pub(crate) fn cards_height(&self) -> f32 {
+        self.cards
+            .iter()
+            .filter_map(|col| col.last())
+            .map(|card| card.top + card.height)
+            .fold(0.0, f32::max)
+    }
+
+    pub(crate) fn cards_in_view(
+        &self,
+        start: f32,
+        height: f32,
+        overscan: f32,
+    ) -> impl Iterator<Item = (usize, &CardPlacement)> {
+        self.cards
+            .iter()
+            .enumerate()
+            .flat_map(move |(column, cards)| {
+                let first = cards.partition_point(|card| card.top + card.height < start - overscan);
+                cards[first..]
+                    .iter()
+                    .take_while(move |card| card.top < start + height + overscan)
+                    .map(move |card| (column, card))
+            })
+    }
+
     /// Content height of the current target inside the scroll viewport.
     pub(crate) fn content_h(&self, effective_h: f32) -> f32 {
         if self.is_root {
-            RootGeometry::new(effective_h, self.folders.len(), self.rows.len()).content_h
+            RootGeometry::new(effective_h, self.folders.len(), self.cards_height()).content_h
         } else {
             32.0 + (self.rows.len() as f32) * LIST_ROW_H + 2.0
         }
@@ -394,7 +510,8 @@ impl ExplorerModel {
 
     /// `(avail_h, max_scroll)` of the Explorer scroll viewport.
     pub(crate) fn scroll_metrics(&self, effective_h: f32) -> (f32, f32) {
-        let avail_h = explorer_avail_h(effective_h);
+        let tabs = if self.tabs { EXPLORER_TABS_H } else { 0.0 };
+        let avail_h = explorer_avail_h(effective_h - tabs);
         (avail_h, (self.content_h(effective_h) - avail_h).max(0.0))
     }
 }
@@ -468,5 +585,51 @@ mod tests {
                 count as f32 * 46.0
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod collection_tests {
+    use affine_client::{DirectKind, Origin};
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+
+    #[test]
+    fn collection_counts_and_rows_apply_saved_rules_and_explicit_members() {
+        let mut state =
+            crate::seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        state.active_workspace_mut().set_collection_rules(
+            "col-core",
+            vec![CollectionRule::TitleContains("offline".into())],
+        );
+        state.navigate_target(
+            NavTarget::Collection(String::new()),
+            Origin::Direct(DirectKind::AllDocs),
+        );
+        let model = explorer_model(&mut state);
+        let count = model
+            .rows
+            .iter()
+            .find(|row| row.id == "mobile.explorer.collection.col-core")
+            .unwrap()
+            .count;
+        state.navigate_target(
+            NavTarget::Collection("col-core".into()),
+            Origin::Direct(DirectKind::AllDocs),
+        );
+        let docs: Vec<_> = explorer_model(&mut state)
+            .rows
+            .iter()
+            .map(|row| row.action.clone())
+            .collect();
+        assert_eq!(
+            docs,
+            [
+                RowAction::Doc("doc-arch".into()),
+                RowAction::Doc("doc-sync".into())
+            ]
+        );
+        assert_eq!(count, docs.len());
     }
 }

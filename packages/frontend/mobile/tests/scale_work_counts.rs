@@ -1,13 +1,13 @@
 //! Deterministic work counts at a fixed `390×844` viewport with 10 / 100 / 1,000 extra
 //! documents: Explorer frames build only the rows inside the viewport plus overscan, warm
-//! Explorer, Search, drawer, and Page frames rebuild no derived list, and a steady bridge sync
+//! Explorer, Search, workspace selector, and Page frames rebuild no derived list, and a steady bridge sync
 //! reads no cached CRDT bytes.
 
 use std::{cell::RefCell, rc::Rc};
 
 use affine_client::{DirectKind, EditorDocMode, HostKind, NavTarget, Origin, WorkspaceSession};
 use affine_mobile::{
-    MobileAppState, MobileDocRecord, MobileLocale, MobileShellView, MobileTab,
+    MobileAppState, MobileDocRecord, MobileLocale, MobileSheet, MobileShellView, MobileTab,
     MobileWorkspaceBridge, WorkStats, build_accessibility_tree, register_mobile_fonts,
     seed_showcase_state,
 };
@@ -127,7 +127,8 @@ fn scale_state(n: usize) -> MobileAppState {
 }
 
 #[test]
-fn home_explorer_search_drawer_and_page_frames_mount_visible_rows_without_warm_rebuilds() {
+fn home_explorer_search_workspace_selector_and_page_frames_mount_visible_rows_without_warm_rebuilds()
+ {
     enum RouteKind {
         Home,
         Explorer(u64),
@@ -170,10 +171,10 @@ fn home_explorer_search_drawer_and_page_frames_mount_visible_rows_without_warm_r
                 false,
             ),
             (
-                "drawer",
+                "workspace_selector",
                 Box::new(|s| {
                     s.switch_tab(MobileTab::Home, 0.0);
-                    s.open_workspace_drawer(None, 0.0);
+                    s.open_sheet_from(MobileSheet::WorkspaceSelector, None, 0.0);
                     s.settle_animations(1_000.0);
                 }),
                 RouteKind::Other,
@@ -228,7 +229,6 @@ fn home_explorer_search_drawer_and_page_frames_mount_visible_rows_without_warm_r
                 ("explorer", rebuilds(|s| s.explorer_builds)),
                 ("home", rebuilds(|s| s.home_builds)),
                 ("search", rebuilds(|s| s.search_builds)),
-                ("drawer", rebuilds(|s| s.drawer_builds)),
                 ("breadcrumb", rebuilds(|s| s.breadcrumb_builds)),
             ] {
                 assert_eq!(count, 0, "{n} docs, {route}: warm {what} rebuilds");

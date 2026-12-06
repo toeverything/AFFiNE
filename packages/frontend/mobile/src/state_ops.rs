@@ -163,7 +163,9 @@ impl MobileAppState {
             .map(|d| d.id.clone())
         {
             let ws_id = self.active_workspace_id().to_string();
-            self.restore_doc_scoped(&ws_id, &trashed_id);
+            if !self.restore_doc_scoped(&ws_id, &trashed_id) {
+                return String::new();
+            }
             self.open_doc(&trashed_id, Origin::Journal);
             return trashed_id;
         }
@@ -209,7 +211,7 @@ impl MobileAppState {
         trigger_a11y_id: Option<&str>,
         now_ms: f64,
     ) -> bool {
-        if self.is_workspace_write_fenced(ws_id) {
+        if !self.can_write_doc(ws_id, doc_id) {
             return false;
         }
         let ws = self.active_workspace();
@@ -227,7 +229,7 @@ impl MobileAppState {
     /// Restore a trashed document scoped to `(ws_id, doc_id)`, synchronizing its `link_graph`
     /// clock so workspace backlinks stay `Ready`.
     pub fn restore_doc_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
-        if self.is_workspace_write_fenced(ws_id) {
+        if !self.can_write_doc(ws_id, doc_id) {
             return false;
         }
         let ws = self.active_workspace_mut();
@@ -256,7 +258,7 @@ impl MobileAppState {
         doc_id: &str,
         now_ms: f64,
     ) -> bool {
-        if self.is_workspace_write_fenced(ws_id) {
+        if !self.can_write_doc(ws_id, doc_id) {
             return false;
         }
         let ws = self.active_workspace();
@@ -282,7 +284,9 @@ impl MobileAppState {
             .is_some_and(|(ws_id, id)| ws_id == self.active_workspace_id() && doc_ids.contains(id));
         let ws = self.active_workspace_mut();
         ws.docs_mut().retain(|d| !doc_ids.contains(&d.id));
+        ws.recent_doc_ids.retain(|doc| !doc_ids.contains(doc));
         for doc_id in doc_ids {
+            ws.doc_roles.remove(doc_id);
             ws.remove_doc_crdt_update(doc_id);
             ws.doc_created_ms.remove(doc_id);
             ws.link_graph.replace_edges(doc_id, Vec::new(), u64::MAX);
@@ -324,7 +328,7 @@ impl MobileAppState {
 
     /// Toggle `is_favorite` on a non-trashed document scoped to `(ws_id, doc_id)`.
     pub fn toggle_favorite_scoped(&mut self, ws_id: &str, doc_id: &str) -> bool {
-        if self.is_workspace_write_fenced(ws_id) {
+        if !self.can_write_doc(ws_id, doc_id) {
             return false;
         }
         let ws = self.active_workspace_mut();
@@ -345,7 +349,7 @@ impl MobileAppState {
     /// Move an active document into Trash scoped to `(ws_id, doc_id)`, updating `link_graph`,
     /// closing any open sheet, and navigating back to Home if currently viewing that document.
     pub fn move_doc_to_trash_scoped(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
-        if self.is_workspace_write_fenced(ws_id) {
+        if !self.can_write_doc(ws_id, doc_id) {
             return false;
         }
         {

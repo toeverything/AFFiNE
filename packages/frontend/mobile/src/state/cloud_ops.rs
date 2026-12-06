@@ -9,7 +9,7 @@ use affine_client::{
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
-use super::{MobileAppState, MobileSheet, SignInField, WorkspaceDrawerGroup, cloud::*};
+use super::{MobileAppState, MobileSheet, SignInField, WorkspaceSelectorGroup, cloud::*};
 
 impl CloudShellState {
     /// Resolves enabled OAuth providers for the currently selected server entry.
@@ -144,7 +144,7 @@ impl MobileAppState {
     }
 
     /// Group workspaces by `Local Workspaces` followed by each non-sealed `(Server, Account)`.
-    pub fn workspace_groups(&self) -> Vec<WorkspaceDrawerGroup> {
+    pub fn workspace_groups(&self) -> Vec<WorkspaceSelectorGroup> {
         let locale = self.locale();
         let mut local_indices = Vec::new();
         let mut per_account: BTreeMap<AccountScope, Vec<usize>> = BTreeMap::new();
@@ -160,7 +160,7 @@ impl MobileAppState {
             per_account.entry(scope).or_default().push(idx);
         }
 
-        let mut groups = vec![WorkspaceDrawerGroup::Local {
+        let mut groups = vec![WorkspaceSelectorGroup::Local {
             workspaces: local_indices,
         }];
         for (scope, info) in &self.cloud.accounts {
@@ -170,7 +170,7 @@ impl MobileAppState {
             }
             let workspaces = per_account.remove(scope).unwrap_or_default();
             let server_label = self.cloud.server_label(&scope.origin, locale);
-            groups.push(WorkspaceDrawerGroup::Account {
+            groups.push(WorkspaceSelectorGroup::Account {
                 scope: scope.clone(),
                 server_id: info.server_id.clone(),
                 server_label,
@@ -181,7 +181,7 @@ impl MobileAppState {
         }
         for (scope, workspaces) in per_account {
             let server_label = self.cloud.server_label(&scope.origin, locale);
-            groups.push(WorkspaceDrawerGroup::Account {
+            groups.push(WorkspaceSelectorGroup::Account {
                 server_id: self
                     .cloud
                     .registry

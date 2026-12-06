@@ -3,8 +3,7 @@
 //! `d0 -> cur` location pick + `Return to Trail`, Search focus + keyboard + IME commit,
 //! live frame-1 `published_a11y_tree` Dialog children + focus restoration, closing-sheet
 //! content retention & click-through, compact `568x320` landscape sheet reachability, editor
-//! write gates, `Experimental` and `View Info` sheets, the journal week strip, and the typed
-//! drawer filter.
+//! write gates, `Experimental` and `Doc Info` sheets, and the journal calendar.
 
 use std::{
     cell::RefCell,
@@ -172,7 +171,9 @@ fn headless_click_drives_tabs_doc_open_location_pick_and_back_navigation() {
     assert_eq!(route, MobileRoute::Page("doc-arch".into()));
     assert!(is_multi);
 
-    t.click_id("mobile.page.breadcrumb.slot.switcher:");
+    t.click_id("mobile.page.more_btn");
+    t.click_id("mobile.sheet.doc_action.view_info");
+    t.click_id("mobile.sheet.doc_info.crumb.switcher:");
     t.click_id("mobile.sheet.loc.0");
     let (sheet_after, labels) = t
         .app
@@ -250,7 +251,9 @@ fn explorer_drilldown_and_breadcrumb_folder_navigation_roundtrip() {
     assert_eq!(route, MobileRoute::Page("doc-arch".into()));
 
     // Click ancestor folder crumb `Engineering` -> opens folder drilldown for `f-eng`.
-    t.click_id("mobile.page.breadcrumb.slot.folder:f-eng");
+    t.click_id("mobile.page.more_btn");
+    t.click_id("mobile.sheet.doc_action.view_info");
+    t.click_id("mobile.sheet.doc_info.crumb.folder:f-eng");
     let (route, target) = t
         .app
         .update(|cx| {
@@ -302,7 +305,8 @@ fn doc_link_cur_location_pick_preserves_d0_and_return_to_trail_restores_without_
 
     // Open Location & Trail sheet via DocActions and pick cur (`doc-sync`)'s own folder location.
     t.click_id("mobile.page.more_btn");
-    t.click_id("mobile.sheet.doc_action.location_trail");
+    t.click_id("mobile.sheet.doc_action.view_info");
+    t.click_id("mobile.sheet.doc_info.crumb.switcher:");
     t.click_id("mobile.sheet.loc.0");
 
     let (can_return, d0_pick_is_none, len_after_pick) = t
@@ -332,7 +336,8 @@ fn doc_link_cur_location_pick_preserves_d0_and_return_to_trail_restores_without_
 
     // Reopen sheet and click `Return to Trail` -> restores `d0 -> cur` trail with zero history push.
     t.click_id("mobile.page.more_btn");
-    t.click_id("mobile.sheet.doc_action.location_trail");
+    t.click_id("mobile.sheet.doc_action.view_info");
+    t.click_id("mobile.sheet.doc_info.location_trail");
     t.click_id("mobile.sheet.use_trail_btn");
     let (trail_len, len_after_return) = t
         .app
@@ -499,9 +504,14 @@ fn compact_landscape_location_sheet_keeps_owner_locations_and_use_trail_reachabl
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
                 assert!(v.perform_a11y_action(
-                    "mobile.sheet.doc_action.location_trail",
+                    "mobile.sheet.doc_action.view_info",
                     MobileA11yAction::Activate,
                     cx,
+                ));
+                assert!(v.perform_a11y_action(
+                    "mobile.sheet.doc_info.location_trail",
+                    MobileA11yAction::Activate,
+                    cx
                 ));
             })
         })
@@ -603,7 +613,7 @@ fn explorer_drilldown_back_pops_history_with_dynamic_parent_label() {
 fn explorer_collections_and_tags_index_filter_exact_members() {
     let t = TestApp::launch(390, 844, MobileLocale::En);
     t.click_id("mobile.tab.explorer");
-    t.click_id("mobile.explorer.collections");
+    t.click_id("mobile.explorer.tab.collections");
     t.click_id("mobile.explorer.collection.col-sync");
 
     let (has_sync, has_journal, has_arch) = t
@@ -644,7 +654,7 @@ fn explorer_collections_and_tags_index_filter_exact_members() {
     assert_eq!(target_index, Some(NavTarget::Collection(String::new())));
 
     t.click_id("mobile.explorer.back_btn");
-    t.click_id("mobile.explorer.tags");
+    t.click_id("mobile.explorer.tab.tags");
     t.click_id("mobile.explorer.tag.sync");
     let (tag_has_sync, tag_has_arch) = t
         .app
@@ -760,10 +770,16 @@ fn host_a11y_sink_receives_published_tree_with_contained_dialog_bounds_and_actio
                 .open_doc("doc-arch", Origin::Direct(DirectKind::Home));
             assert!(v.perform_a11y_action("mobile.page.more_btn", MobileA11yAction::Activate, cx));
             assert!(v.perform_a11y_action(
-                "mobile.sheet.doc_action.location_trail",
+                "mobile.sheet.doc_action.view_info",
                 MobileA11yAction::Activate,
                 cx
             ));
+            let now = v.clock_ms(cx);
+            v.state.open_sheet_from(
+                MobileSheet::LocationAndTrail,
+                Some("mobile.page.more_btn"),
+                now,
+            );
         })
     })
     .unwrap();
@@ -1027,37 +1043,24 @@ fn search_no_results_omits_bordered_list_and_shows_empty_state() {
 }
 
 #[test]
-fn journals_week_strip_switches_date_and_creates_new_journal_for_empty_day() {
+fn journal_tab_opens_today_and_the_month_picker_creates_an_empty_day() {
     let t = TestApp::launch(390, 844, MobileLocale::En);
+    let count = t.read(|v, _| v.state.active_workspace().docs().len());
     t.click_id("mobile.tab.journals");
-
-    // Today (2026-11-25) already has `doc-journal`: clicking CTA opens it without creating a new doc.
-    let docs_before = t
-        .app
-        .update(|cx| {
-            t.window_handle
-                .update(cx, |v, _, _| v.state.active_workspace().docs().len())
-        })
-        .unwrap();
-    t.click_id("mobile.journals.create_btn");
-    let (route_today, docs_after_today) = t
-        .app
-        .update(|cx| {
-            t.window_handle.update(cx, |v, _, _| {
-                (
-                    v.state.route.clone(),
-                    v.state.active_workspace().docs().len(),
-                )
-            })
-        })
-        .unwrap();
-    assert_eq!(route_today, MobileRoute::Page("doc-journal".into()));
-    assert_eq!(docs_after_today, docs_before);
-
-    // Go back, select 2026-11-26 (no journal yet), and click CTA -> creates & opens new journal.
-    t.click_id("mobile.page.back_btn");
-    t.click_id("mobile.journals.day.2026-11-26");
-    t.click_id("mobile.journals.create_btn");
+    assert_eq!(
+        t.read(|v, _| v.state.route.clone()),
+        MobileRoute::Page("doc-journal".into())
+    );
+    assert_eq!(
+        t.read(|v, _| v.state.active_workspace().docs().len()),
+        count
+    );
+    t.click_id("mobile.page.journal_strip.calendar_btn");
+    assert!(t.has_element("mobile.page.journal_strip.day.2026-11-01"));
+    t.click_id("mobile.page.journal_strip.prev_btn");
+    assert!(t.has_element("mobile.page.journal_strip.day.2026-10-01"));
+    t.click_id("mobile.page.journal_strip.next_btn");
+    t.click_id("mobile.page.journal_strip.day.2026-11-26");
     let (new_route, new_title, new_date, origin) = t
         .app
         .update(|cx| {
@@ -1242,7 +1245,7 @@ fn explorer_scrolls_30_docs_keeps_tabbar_fixed_and_opens_30th_doc() {
                             title: format!("Bulk Document {i}"),
                             body_preview: format!("Preview {i}"),
                             tags: Vec::new(),
-                            updated_at_ms: 1_764_000_000 + i as i64,
+                            updated_at_ms: 1_764_000_000 + (31 - i) as i64,
                             is_favorite: false,
                             trashed: false,
                             journal_date: None,
@@ -1291,11 +1294,20 @@ fn explorer_scrolls_30_docs_keeps_tabbar_fixed_and_opens_30th_doc() {
             t.window_handle.update(cx, |v, window, _| {
                 let snap = window.frame_snapshot();
                 let tb = snap.elements["mobile.tabbar"].bounds;
-                let sb = snap
+                let element = snap
                     .elements
                     .get(doc30_id)
-                    .expect("30th doc must be visible in FrameSnapshot after scrolling")
-                    .bounds;
+                    .expect("30th doc must be visible in FrameSnapshot after scrolling");
+                let rect = element.bounds;
+                let clip = element.content_mask;
+                let x = rect.x.max(clip.x);
+                let y = rect.y.max(clip.y);
+                let sb = (
+                    x,
+                    y,
+                    rect.right().min(clip.right()) - x,
+                    rect.bottom().min(clip.bottom()) - y,
+                );
                 let ab = v
                     .published_a11y_tree()
                     .nodes
@@ -1308,11 +1320,11 @@ fn explorer_scrolls_30_docs_keeps_tabbar_fixed_and_opens_30th_doc() {
         .unwrap();
 
     assert!((tabbar_after.y - tabbar_before.y).abs() <= 0.5);
-    let drift = (snap_bounds.x - a11y_bounds.x)
+    let drift = (snap_bounds.0 - a11y_bounds.x)
         .abs()
-        .max((snap_bounds.y - a11y_bounds.y).abs())
-        .max((snap_bounds.width - a11y_bounds.width).abs())
-        .max((snap_bounds.height - a11y_bounds.height).abs());
+        .max((snap_bounds.1 - a11y_bounds.y).abs())
+        .max((snap_bounds.2 - a11y_bounds.width).abs())
+        .max((snap_bounds.3 - a11y_bounds.height).abs());
     assert!(drift <= 1.0, "30th doc a11y drift {drift:.2}px");
 
     t.click_id(doc30_id);
@@ -1329,6 +1341,7 @@ fn touch_swipe_scrolls_30_docs_without_accidental_click_and_back_restores_scroll
     t.app
         .update(|cx| {
             t.window_handle.update(cx, |v, _, cx| {
+                v.state.active_workspace_mut().docs_mut().clear();
                 for i in 1..=30 {
                     v.state.active_workspace_mut().docs_mut().push(
                         affine_mobile::MobileDocRecord {
@@ -1336,7 +1349,7 @@ fn touch_swipe_scrolls_30_docs_without_accidental_click_and_back_restores_scroll
                             title: format!("Bulk Document {i}"),
                             body_preview: format!("Preview {i}"),
                             tags: Vec::new(),
-                            updated_at_ms: 1_764_000_000 + i as i64,
+                            updated_at_ms: 1_764_000_000 + (31 - i) as i64,
                             is_favorite: false,
                             trashed: false,
                             journal_date: None,
@@ -1364,14 +1377,14 @@ fn touch_swipe_scrolls_30_docs_without_accidental_click_and_back_restores_scroll
         })
         .unwrap();
 
-    // Perform 4 native Touch pan swipes upward (y=600 -> y=160) to scroll to the 30th doc.
-    for swipe in 0..4u64 {
+    // Pan over the cards to the end of the document grid.
+    for swipe in 0..6u64 {
         let touch_id = ui::TouchId(swipe + 1);
         t.headless_win
             .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
                 id: touch_id,
                 phase: ui::TouchPhase::Started,
-                position: point(px(195.0), px(600.0)),
+                position: point(px(100.0), px(600.0)),
                 predicted_position: None,
                 force: None,
             }));
@@ -1381,7 +1394,7 @@ fn touch_swipe_scrolls_30_docs_without_accidental_click_and_back_restores_scroll
                 .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
                     id: touch_id,
                     phase: ui::TouchPhase::Moved,
-                    position: point(px(195.0), px(y)),
+                    position: point(px(100.0), px(y)),
                     predicted_position: None,
                     force: None,
                 }));
@@ -1390,7 +1403,7 @@ fn touch_swipe_scrolls_30_docs_without_accidental_click_and_back_restores_scroll
             .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
                 id: touch_id,
                 phase: ui::TouchPhase::Ended,
-                position: point(px(195.0), px(160.0)),
+                position: point(px(100.0), px(160.0)),
                 predicted_position: None,
                 force: None,
             }));
@@ -1490,7 +1503,7 @@ fn mouse_drag_off_list_and_hover_does_not_scroll_or_open_doc() {
                             title: format!("Bulk Document {i}"),
                             body_preview: format!("Preview {i}"),
                             tags: Vec::new(),
-                            updated_at_ms: 1_764_000_000 + i as i64,
+                            updated_at_ms: 1_764_000_000 + (31 - i) as i64,
                             is_favorite: false,
                             trashed: false,
                             journal_date: None,
@@ -2290,8 +2303,7 @@ fn view_info_sheet_toggles_doc_tags_and_lists_times_and_link_counts() {
 }
 
 #[test]
-fn journal_strip_returns_to_today_and_opens_a_dated_journal_in_place_or_an_empty_day_on_the_journals_tab()
- {
+fn journal_strip_returns_to_today_and_opens_a_dated_journal_in_place_or_creates_an_empty_day() {
     let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
     let ws = state.active_workspace_mut();
     let mut monday = ws.doc("doc-journal").expect("journal").clone();
@@ -2348,135 +2360,13 @@ fn journal_strip_returns_to_today_and_opens_a_dated_journal_in_place_or_an_empty
     assert!(t.has_element("mobile.page.journal_strip.day.2026-11-16"));
     t.click_id("mobile.page.journal_strip.next_btn");
     t.click_id("mobile.page.journal_strip.day.2026-11-27");
-    let (route, date) =
-        t.read(|v, _| (v.state.route.clone(), v.state.selected_journal_date.clone()));
-    assert_eq!(
-        (route, date.as_str()),
-        (MobileRoute::Journals, "2026-11-27")
-    );
+    let date = t.read(|v, _| {
+        let id = v.state.page_doc_id().unwrap();
+        v.state.doc_by_id(id).unwrap().journal_date.clone()
+    });
+    assert_eq!(date.as_deref(), Some("2026-11-27"));
 }
 
-#[test]
-fn drawer_filter_takes_ime_text_moves_and_draws_the_caret_filters_rows_and_clears() {
-    let t = TestApp::launch(390, 844, MobileLocale::En);
-    t.click_id("mobile.home.doc.doc-arch");
-    t.click_id("mobile.page.drawer_btn");
-    t.click_id("mobile.drawer.filter_bar");
-    let key = |t: &TestApp, keystroke: &'static str| {
-        t.headless_win
-            .dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
-                keystroke: Keystroke::parse(keystroke).unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            }));
-        t.platform.run_until_parked();
-    };
-    let typed = |t: &TestApp, text: &'static str| {
-        t.app
-            .update(|cx| {
-                t.window_handle.update(cx, |v, window, cx| {
-                    v.replace_text_in_range(None, text, window, cx);
-                })
-            })
-            .unwrap();
-        t.platform.run_until_parked();
-    };
-    t.app
-        .update(|cx| {
-            t.window_handle.update(cx, |v, window, cx| {
-                v.replace_and_mark_text_in_range(None, "Sy", None, window, cx);
-                assert_eq!(v.marked_text_range(window, cx), Some(0..2));
-                v.replace_text_in_range(None, "Syc", window, cx);
-                assert_eq!(v.text_length_utf16(window, cx), Some(3));
-            })
-        })
-        .unwrap();
-    t.platform.run_until_parked();
-    assert!(!t.has_element("mobile.drawer.doc.doc-sync"));
-    let caret_x = |t: &TestApp| {
-        t.headless_win.request_frame();
-        t.app
-            .update(|cx| {
-                t.window_handle.update(cx, |_, window, _| {
-                    window.frame_snapshot().elements["mobile.drawer.filter_bar.caret"]
-                        .bounds
-                        .x
-                })
-            })
-            .unwrap()
-    };
-    let at_end = caret_x(&t);
-
-    // A typo fixed in place: `Left` then `n` turns `Syc` into `Sync`, and the caret is drawn
-    // where it inserts.
-    key(&t, "left");
-    assert!(caret_x(&t) < at_end, "the caret moves into the word");
-    typed(&t, "n");
-    assert_eq!(t.read(|v, _| v.state.drawer_filter.clone()), "Sync");
-    assert!(t.has_element("mobile.drawer.doc.doc-sync"));
-    assert!(!t.has_element("mobile.drawer.doc.doc-arch"));
-
-    // `End`, `Home`, then `Shift+Right`: each frame draws the field differently, as the caret
-    // moves to the start and the first character gets the selection highlight.
-    let field_pixels = |t: &TestApp| {
-        t.headless_win.request_frame();
-        t.app
-            .update(|cx| {
-                t.window_handle.update(cx, |_, window, _| {
-                    let b = window.frame_snapshot().elements["mobile.drawer.filter_bar"].bounds;
-                    let image = window.render_to_image().expect("render frame");
-                    let width = image.width() as usize;
-                    let raw = image.as_raw();
-                    let mut pixels = Vec::new();
-                    for y in b.y as usize..(b.y + b.height) as usize {
-                        let row = (y * width + b.x as usize) * 4;
-                        pixels.extend_from_slice(&raw[row..row + b.width as usize * 4]);
-                    }
-                    pixels
-                })
-            })
-            .unwrap()
-    };
-    let mut frames = Vec::new();
-    for k in ["end", "home", "shift-right"] {
-        key(&t, k);
-        frames.push(field_pixels(&t));
-    }
-    let selection = t.read(|v, _| v.state.drawer_filter_selection.clone());
-    assert_eq!(selection, 0..1);
-    for (a, b) in [(0, 1), (1, 2), (0, 2)] {
-        assert_ne!(
-            frames[a], frames[b],
-            "frames {a} and {b} draw the same field"
-        );
-    }
-    key(&t, "end");
-
-    for (keys, text, filter) in [
-        (&["home", "shift-right"][..], "X", "Xync"),
-        (&["end", "backspace"][..], "", "Xyn"),
-        (&["cmd-a"][..], "Sync", "Sync"),
-    ] {
-        for k in keys {
-            key(&t, k);
-        }
-        if !text.is_empty() {
-            typed(&t, text);
-        }
-        assert_eq!(
-            t.read(|v, _| v.state.drawer_filter.clone()),
-            filter,
-            "{keys:?}"
-        );
-    }
-
-    t.click_id("mobile.drawer.filter_clear_btn");
-    let (filter, sheet) = t.read(|v, _| (v.state.drawer_filter.clone(), v.state.active_sheet));
-    assert_eq!((filter.as_str(), sheet), ("", MobileSheet::WorkspaceDrawer));
-    assert!(t.has_element("mobile.drawer.doc.doc-arch"));
-}
-
-/// Window-space `(x, y, width, height)` of the element `id` in a fresh frame.
 fn element_bounds(t: &TestApp, id: &str) -> Option<(f32, f32, f32, f32)> {
     t.headless_win.request_frame();
     t.app
@@ -2615,15 +2505,14 @@ fn page_editor_sits_above_the_tab_bar_or_places_its_toolbar_on_the_keyboard() {
 }
 
 #[test]
-fn overlay_sheets_over_a_page_take_the_editor_focus_and_the_drawer_leaves_it() {
+fn overlay_sheets_over_a_page_take_the_editor_focus() {
     // A host opens the sheet (an accessibility action or a deep link), so no click on the
     // shell moves the focus first. `(sheet, the shell takes the focus)`
     for (sheet, shell_focus) in [
         (MobileSheet::DocActions, true),
         (MobileSheet::DocInfo, true),
-        (MobileSheet::Backlinks, true),
         (MobileSheet::ConfirmTrashDoc, true),
-        (MobileSheet::WorkspaceDrawer, false),
+        (MobileSheet::WorkspaceSelector, true),
     ] {
         let t = TestApp::launch(390, 844, MobileLocale::En);
         t.click_id("mobile.home.doc.doc-arch");
@@ -2730,27 +2619,11 @@ fn long_field_text_scrolls_to_keep_the_caret_inside_the_field() {
         t.platform.run_until_parked();
     };
 
-    // `(how to reach the field, field ID, the clear button at the end of the field)`
-    let search: &dyn Fn() = &|| {
-        t.click_id("mobile.home.quick_search");
-        t.click_id("mobile.search.clear_btn");
-        t.click_id("mobile.search.input");
-    };
-    let drawer: &dyn Fn() = &|| {
-        t.click_id("mobile.tab.home");
-        t.click_id("mobile.home.doc.doc-arch");
-        t.click_id("mobile.page.drawer_btn");
-        t.click_id("mobile.drawer.filter_bar");
-    };
-    for (open, field, clear) in [
-        (search, "mobile.search.input", "mobile.search.clear_btn"),
-        (
-            drawer,
-            "mobile.drawer.filter_bar",
-            "mobile.drawer.filter_clear_btn",
-        ),
-    ] {
-        open();
+    let field = "mobile.search.input";
+    let clear = "mobile.search.clear_btn";
+    t.click_id("mobile.home.quick_search");
+    t.click_id(field);
+    {
         type_query();
         assert_eq!(QUERY.len(), 53);
         let (field_x, _, _, _) = element_bounds(&t, field).unwrap();
@@ -2785,28 +2658,17 @@ fn long_field_text_scrolls_to_keep_the_caret_inside_the_field() {
 }
 
 #[test]
-fn field_ime_rects_and_touch_offsets_follow_shaped_glyphs_in_both_fields() {
+fn search_ime_rects_and_touch_offsets_follow_shaped_glyphs() {
     const ARABIC: &str = "بحث عربي";
     const MIXED: &str = "AFFiNE بحث notes";
     const QUERY: &str = "mobile shell breadcrumb architecture sync design note";
     assert_eq!(QUERY.len(), 53);
 
-    for (locale, drawer) in [
-        (MobileLocale::En, false),
-        (MobileLocale::Ar, false),
-        (MobileLocale::En, true),
-        (MobileLocale::Ar, true),
-    ] {
+    for locale in [MobileLocale::En, MobileLocale::Ar] {
         let t = TestApp::launch(390, 844, locale);
-        let field_id = if drawer {
-            t.click_id("mobile.home.doc.doc-arch");
-            t.click_id("mobile.page.drawer_btn");
-            "mobile.drawer.filter_bar"
-        } else {
-            t.click_id("mobile.home.quick_search");
-            t.click_id("mobile.search.clear_btn");
-            "mobile.search.input"
-        };
+        t.click_id("mobile.home.quick_search");
+        t.click_id("mobile.search.clear_btn");
+        let field_id = "mobile.search.input";
         t.click_id(field_id);
         let field_bounds = || {
             let (x, y, w, h) = element_bounds(&t, field_id).unwrap();
@@ -2970,13 +2832,7 @@ fn field_ime_rects_and_touch_offsets_follow_shaped_glyphs_in_both_fields() {
         set_text(ARABIC);
         edit(&|v, window, cx| v.set_selected_text_range(4..4, window, cx));
         settle();
-        let scroll = t.read(|v, _| {
-            if drawer {
-                v.state.drawer_filter_scroll
-            } else {
-                v.state.search_scroll
-            }
-        });
+        let scroll = t.read(|v, _| v.state.search_scroll);
         for (x, expected) in [
             (scroll.origin_x + 0.25, 8),
             (scroll.origin_x + scroll.visible_width - 0.25, 0),
@@ -2997,12 +2853,11 @@ fn field_ime_rects_and_touch_offsets_follow_shaped_glyphs_in_both_fields() {
 }
 
 #[test]
-fn drawer_ime_underlines_are_visible_for_ltr_rtl_and_mixed_text() {
+fn search_ime_underlines_are_visible_for_ltr_rtl_and_mixed_text() {
     for locale in [MobileLocale::En, MobileLocale::Ar] {
         let t = TestApp::launch(390, 844, locale);
-        let field_id = "mobile.drawer.filter_bar";
-        t.click_id("mobile.home.doc.doc-arch");
-        t.click_id("mobile.page.drawer_btn");
+        let field_id = "mobile.search.input";
+        t.click_id("mobile.home.quick_search");
         t.click_id(field_id);
         let frame = || {
             for _ in 0..3 {
@@ -3028,7 +2883,7 @@ fn drawer_ime_underlines_are_visible_for_ltr_rtl_and_mixed_text() {
                 })
                 .unwrap();
             let plain = frame();
-            let (x, y, w, h) = element_bounds(&t, "mobile.drawer.filter_bar.caret").unwrap();
+            let (x, y, w, h) = element_bounds(&t, "mobile.search.input.caret").unwrap();
             let accent = plain.get_pixel((x + w / 2.0) as u32, (y + h / 2.0) as u32);
             let start = text.char_indices().nth(marked.start).unwrap().0;
             let end = text.char_indices().nth(marked.end).unwrap().0;
@@ -3078,22 +2933,10 @@ fn drawer_ime_underlines_are_visible_for_ltr_rtl_and_mixed_text() {
 
 #[test]
 fn field_pointer_clicks_stop_at_extended_grapheme_boundaries() {
-    for (locale, drawer) in [
-        (MobileLocale::En, false),
-        (MobileLocale::Ar, false),
-        (MobileLocale::En, true),
-        (MobileLocale::Ar, true),
-    ] {
+    for locale in [MobileLocale::En, MobileLocale::Ar] {
         let t = TestApp::launch(390, 844, locale);
-        let field_id = if drawer {
-            t.click_id("mobile.home.doc.doc-arch");
-            t.click_id("mobile.page.drawer_btn");
-            "mobile.drawer.filter_bar"
-        } else {
-            t.click_id("mobile.home.quick_search");
-            t.click_id("mobile.search.clear_btn");
-            "mobile.search.input"
-        };
+        t.click_id("mobile.home.quick_search");
+        let field_id = "mobile.search.input";
         t.click_id(field_id);
         for text in [
             "🇯🇵",
@@ -3360,4 +3203,779 @@ fn recent_a11y_exposes_clipped_card_and_star_above_the_landscape_safe_area() {
             !before
         );
     }
+}
+
+#[test]
+fn edits_skip_backlink_lookups_until_doc_info_opens() {
+    use blocksuite_playground_doc::schema::ParagraphType;
+
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    t.click_id("mobile.home.doc.doc-arch");
+    let before = t.read(|view, _| view.state.work_stats());
+    add_headings(
+        &t,
+        [("lazy-info".into(), ParagraphType::H2, "New heading".into())],
+    );
+    let after_edit = t.read(|view, _| view.state.work_stats());
+    assert_eq!(after_edit.backlinks_builds, before.backlinks_builds);
+    assert_eq!(after_edit.live_clocks_builds, before.live_clocks_builds);
+    assert_eq!(after_edit.breadcrumb_builds, before.breadcrumb_builds);
+    assert!(!t.has_element("mobile.page.breadcrumb_bar"));
+    assert!(!t.has_element("mobile.page.backlinks_pill"));
+
+    t.click_id("mobile.page.more_btn");
+    t.click_id("mobile.sheet.doc_action.view_info");
+    t.read(|view, _| {
+        let nodes = &view.published_a11y_tree().nodes;
+        assert!(
+            nodes
+                .values()
+                .any(|node| node.id.starts_with("mobile.sheet.doc_info.crumb.")
+                    && node.name == "Mobile Shell & Breadcrumb Spec")
+        );
+        assert!(nodes.contains_key("mobile.sheet.backlink.0"));
+        assert!(nodes.contains_key("mobile.sheet.backlink.1"));
+        assert_eq!(
+            view.state.work_stats().backlinks_builds,
+            before.backlinks_builds + 1
+        );
+    });
+}
+
+#[test]
+fn read_only_doc_role_closes_editor_and_semantic_write_actions() {
+    use affine_mobile::state::DocRole;
+
+    for role in [DocRole::Unknown, DocRole::Reader] {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        state.active_workspace_mut().set_doc_role("doc-arch", role);
+        state.settings.enable_mobile_edgeless_editing = true;
+        state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+        let t = TestApp::launch_with_state(390, 844, state);
+        t.read(|view, cx| {
+            let editor = view.page_editor().unwrap().read(cx);
+            assert!(
+                editor.page_readonly() && editor.database_readonly() && editor.edgeless_readonly()
+            );
+            assert!(
+                !view
+                    .published_a11y_tree()
+                    .nodes
+                    .contains_key("mobile.page.readonly_toggle")
+            );
+            assert_eq!(
+                view.published_a11y_tree().nodes["mobile.page.readonly_status"].name,
+                "Read only"
+            );
+        });
+        t.click_id("mobile.page.more_btn");
+        for id in [
+            "mobile.sheet.doc_action.default_mode",
+            "mobile.sheet.doc_action.favorite",
+            "mobile.sheet.doc_action.trash",
+        ] {
+            assert!(!t.has_element(id));
+            assert!(!recent_accessibility_action(
+                &t,
+                id,
+                MobileA11yAction::Activate
+            ));
+        }
+        t.click_id("mobile.sheet.doc_action.view_info");
+        let tag_id = "mobile.sheet.doc_info.tag.rust";
+        assert!(t.read(|view, _| view.published_a11y_tree().nodes[tag_id].state.disabled));
+        assert!(!recent_accessibility_action(
+            &t,
+            tag_id,
+            MobileA11yAction::Activate
+        ));
+    }
+}
+
+#[test]
+fn empty_search_lists_recent_visits_in_order_and_opens_the_chosen_document() {
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    for id in ["doc-arch", "doc-sync", "doc-arch"] {
+        state.open_doc(id, Origin::Direct(DirectKind::Home));
+    }
+    state.switch_tab(affine_mobile::MobileTab::Search, 0.0);
+    state.search_query.clear();
+    state.search_selection = 0..0;
+    let t = TestApp::launch_with_state(390, 844, state);
+    let (arch, sync) = t.read(|view, _| {
+        let nodes = &view.published_a11y_tree().nodes;
+        assert!(!nodes.contains_key("mobile.search.hit.doc-journal"));
+        (
+            nodes["mobile.search.hit.doc-arch"].bounds,
+            nodes["mobile.search.hit.doc-sync"].bounds,
+        )
+    });
+    assert!(arch.y < sync.y);
+    t.click_id("mobile.search.hit.doc-sync");
+    assert_eq!(
+        t.read(|view, _| view.state.route.clone()),
+        MobileRoute::Page("doc-sync".into())
+    );
+}
+
+#[test]
+fn home_workspace_menu_preserves_local_switch_sync_and_cloud_setup_entries() {
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    t.click_id("mobile.home.workspace_btn");
+    t.read(|view, _| {
+        let nodes = &view.published_a11y_tree().nodes;
+        let active = &nodes["mobile.sheet.ws.ws-mobile-rust"];
+        assert!(active.state.selected);
+        assert!(
+            active.name.contains(
+                &view
+                    .state
+                    .locale()
+                    .strings()
+                    .sync_status_label(view.state.active_workspace().sync_status)
+            )
+        );
+        assert!(nodes.contains_key("mobile.sheet.ws.ws-personal"));
+        assert!(nodes.contains_key("mobile.sheet.ws.enable_cloud_btn"));
+        assert!(!nodes.contains_key("mobile.sheet.ws.members_btn"));
+    });
+    t.click_id("mobile.sheet.done_btn");
+    t.click_id("mobile.home.settings_btn");
+    t.click_id("mobile.settings.row.workspace");
+    assert_eq!(
+        t.read(|view, _| view.state.active_sheet),
+        MobileSheet::WorkspaceSelector
+    );
+}
+
+#[test]
+fn explorer_card_swipe_opens_actions_and_duplicate_keeps_document_content() {
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    t.click_id("mobile.tab.explorer");
+    let row = "mobile.explorer.doc.14:ws-mobile-rustdoc-arch";
+    let (x, y, width, height) = element_bounds(&t, row).unwrap();
+    let origin = x + width * 0.75;
+    for (phase, offset) in [
+        (ui::TouchPhase::Started, 0.0),
+        (ui::TouchPhase::Moved, -25.0),
+        (ui::TouchPhase::Moved, -60.0),
+        (ui::TouchPhase::Ended, -60.0),
+    ] {
+        t.headless_win
+            .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
+                id: ui::TouchId(11),
+                phase,
+                position: point(px(origin + offset), px(y + height * 0.6)),
+                predicted_position: None,
+                force: None,
+            }));
+        t.platform.run_until_parked();
+        t.headless_win.request_frame();
+    }
+    t.platform.advance_clock(Duration::from_millis(400));
+    t.platform.run_until_parked();
+    assert_eq!(
+        t.read(|view, _| view.state.active_sheet),
+        MobileSheet::ExplorerDocActions
+    );
+    assert!(t.has_element("mobile.sheet.explorer_doc.favorite"));
+    assert!(t.has_element("mobile.sheet.explorer_doc.trash"));
+    t.click_id("mobile.sheet.explorer_doc.duplicate");
+    t.read(|view, _| {
+        let ws = view.state.active_workspace();
+        let source = ws.doc("doc-arch").unwrap();
+        let copy = ws
+            .docs()
+            .iter()
+            .find(|doc| doc.title == format!("Copy of {}", source.title))
+            .unwrap();
+        assert!(!copy.is_favorite);
+        assert_eq!(copy.body_preview, source.body_preview);
+        assert!(ws.doc_crdt_updates().contains_key(&copy.id));
+    });
+}
+
+#[test]
+fn compact_journal_month_scrolls_to_late_dates_for_accessibility() {
+    let t = TestApp::launch(568, 320, MobileLocale::En);
+    t.click_id("mobile.tab.journals");
+    t.click_id("mobile.page.journal_strip.calendar_btn");
+    let month = "mobile.page.journal_strip.month";
+    let last = "mobile.page.journal_strip.day.2026-11-30";
+    assert!(!t.has_element(last));
+    for _ in 0..6 {
+        if !recent_accessibility_action(&t, month, MobileA11yAction::ScrollForward) {
+            break;
+        }
+    }
+    assert!(t.has_element(last));
+    assert!(recent_accessibility_action(
+        &t,
+        last,
+        MobileA11yAction::Activate
+    ));
+    let date = t.read(|view, _| {
+        view.state
+            .page_doc_id()
+            .and_then(|id| view.state.doc_by_id(id))
+            .and_then(|doc| doc.journal_date.clone())
+    });
+    assert_eq!(date.as_deref(), Some("2026-11-30"));
+}
+
+#[test]
+fn saved_collection_rules_and_allow_list_share_the_same_members_and_count() {
+    use affine_client::{EditorDocMode, HostKind, WorkspaceSession};
+    use affine_store::workspace_db::{CollectionFilter, NavigationEdit, WorkspaceCollection};
+
+    // A rule match, an unrelated page, and one explicit member.
+    let mut session = WorkspaceSession::new(
+        "ws-mobile-rust",
+        "reviewer",
+        41,
+        HostKind::Native,
+        "local",
+        "https://example.org",
+        100,
+    )
+    .unwrap();
+    let ids = ["North report", "Elsewhere", "Explicit"].map(|title| {
+        session
+            .create_document(title, EditorDocMode::Page, None, 120)
+            .unwrap()
+            .0
+            .id
+            .as_str()
+            .to_owned()
+    });
+    let filter = CollectionFilter {
+        kind: "system".into(),
+        key: "title".into(),
+        method: "match".into(),
+        value: Some("North".into()),
+    };
+    assert!(
+        session
+            .set_doc_page_width(&ids[1], "fullWidth", 140)
+            .unwrap()
+    );
+    let width = CollectionFilter {
+        kind: "system".into(),
+        key: "pageWidth".into(),
+        method: "is".into(),
+        value: Some("fullWidth".into()),
+    };
+    for (id, filters, allow_list) in [
+        ("curated", vec![filter.clone()], vec![ids[2].clone()]),
+        ("manual", vec![], vec![ids[0].clone()]),
+        ("wide", vec![width], vec![]),
+    ] {
+        assert!(
+            session
+                .edit_workspace_navigation(
+                    &NavigationEdit::CreateCollection(WorkspaceCollection {
+                        id: id.into(),
+                        name: id.into(),
+                        allow_list,
+                        filters
+                    }),
+                    150
+                )
+                .unwrap()
+        );
+    }
+    let saved = session
+        .directory()
+        .lock_directory()
+        .db()
+        .root()
+        .navigation_collections()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        saved
+            .iter()
+            .find(|entry| entry.id == "curated")
+            .unwrap()
+            .filters,
+        [filter]
+    );
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |view, _, cx| {
+                view.attach_workspace_bridge(
+                    affine_mobile::MobileWorkspaceBridge::new(session),
+                    170,
+                )
+                .unwrap();
+                cx.notify();
+            })
+            .unwrap()
+    });
+    t.click_id("mobile.tab.explorer");
+    t.click_id("mobile.explorer.tab.collections");
+    let seen = || {
+        ids.each_ref()
+            .map(|id| t.has_element(&format!("mobile.explorer.doc.14:ws-mobile-rust{id}")))
+    };
+    for (id, count, expected) in [
+        ("manual", 1, [true, false, false]),
+        ("curated", 2, [true, false, true]),
+        ("wide", 1, [false, true, false]),
+    ] {
+        let collection = format!("mobile.explorer.collection.{id}");
+        assert_eq!(
+            t.read(|view, _| view.published_a11y_tree().nodes[&collection].value.clone()),
+            Some(count.to_string()),
+        );
+        t.click_id(&collection);
+        let members = seen();
+        eprintln!("{id}: {count} documents, [North report, Elsewhere, Explicit] = {members:?}");
+        assert_eq!(members, expected);
+        if id == "curated"
+            && let Some(dir) = std::env::var_os("AFFINE_MOBILE_R2_EVIDENCE_DIR")
+        {
+            let frame = t
+                .app
+                .update(|cx| {
+                    t.window_handle
+                        .update(cx, |_, window, _| window.render_to_image().unwrap())
+                })
+                .unwrap();
+            frame
+                .save(std::path::PathBuf::from(dir).join("P3-M2b-R2-collection.png"))
+                .unwrap();
+        }
+        t.click_id("mobile.explorer.back_btn");
+    }
+}
+
+#[test]
+fn tall_landscape_card_has_clipped_semantic_bounds_and_a_swipe_action() {
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    state
+        .active_workspace_mut()
+        .docs_mut()
+        .retain(|doc| doc.id == "doc-arch");
+    state
+        .active_workspace_mut()
+        .doc_mut("doc-arch")
+        .unwrap()
+        .body_preview = "Four lines of body preview. ".repeat(8);
+    let t = TestApp::launch_with_state(568, 320, state);
+    t.click_id("mobile.tab.explorer");
+    let row = "mobile.explorer.doc.14:ws-mobile-rustdoc-arch";
+    let menu = format!("mobile.explorer.card_menu.{row}");
+    let (card, more) = t.read(|v, _| {
+        let nodes = &v.published_a11y_tree().nodes;
+        (nodes[row].bounds, nodes[&menu].bounds)
+    });
+    assert!(card.height > 0.0 && card.height < 180.0);
+    assert!(more.height > 0.0 && more.height <= 44.0);
+    assert!(more.y >= card.y && more.y + more.height <= card.y + card.height + 1.0);
+    assert!(card.y >= 56.0 && card.y + card.height <= 320.0);
+    let x = card.x + card.width * 0.75;
+    let y = card.y + card.height * 0.6;
+    for (phase, offset) in [
+        (ui::TouchPhase::Started, 0.0),
+        (ui::TouchPhase::Moved, -25.0),
+        (ui::TouchPhase::Moved, -65.0),
+        (ui::TouchPhase::Ended, -65.0),
+    ] {
+        t.headless_win
+            .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
+                id: ui::TouchId(23),
+                phase,
+                position: point(px(x + offset), px(y)),
+                predicted_position: None,
+                force: None,
+            }));
+        t.platform.run_until_parked();
+        t.headless_win.request_frame();
+    }
+    assert_eq!(
+        t.read(|view, _| view.state.active_sheet),
+        MobileSheet::ExplorerDocActions
+    );
+}
+
+#[test]
+fn bridged_write_actions_reject_read_only_and_unknown_roles() {
+    use affine_client::{EditorDocMode, HostKind, WorkspaceSession};
+    use affine_mobile::{
+        MobileWorkspaceBridge,
+        state::{DocMode, DocRole},
+    };
+
+    let mut session = WorkspaceSession::new(
+        "ws-mobile-rust",
+        "reviewer",
+        42,
+        HostKind::Native,
+        "local",
+        "https://example.org",
+        100,
+    )
+    .unwrap();
+    let active = session
+        .create_document("Active", EditorDocMode::Page, None, 120)
+        .unwrap()
+        .0
+        .id
+        .as_str()
+        .to_owned();
+    let trashed = session
+        .create_document("Trashed", EditorDocMode::Page, None, 130)
+        .unwrap()
+        .0
+        .id
+        .as_str()
+        .to_owned();
+    session
+        .set_doc_journal_date(&active, "2026-11-25", 140)
+        .unwrap();
+    assert!(session.trash_document(&trashed, 150).unwrap());
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |view, _, _| {
+                view.attach_workspace_bridge(MobileWorkspaceBridge::new(session), 160)
+                    .unwrap();
+                view.state.active_workspace_mut().tags = vec![("rust".into(), "Rust".into())];
+                for role in [DocRole::Reader, DocRole::Unknown] {
+                    let ws = view.state.active_workspace_id().to_owned();
+                    view.state
+                        .active_workspace_mut()
+                        .set_doc_role(&active, role);
+                    view.state
+                        .active_workspace_mut()
+                        .set_doc_role(&trashed, role);
+                    let pending = view
+                        .workspace_bridge()
+                        .unwrap()
+                        .session()
+                        .pending_persist_count();
+                    assert!(!view.rename_doc_action(&active, "Denied", 170));
+                    assert!(!view.toggle_favorite_action(&ws, &active, 170.0));
+                    assert!(!view.move_doc_to_trash_action(&ws, &active, 170.0));
+                    assert!(!view.set_doc_primary_mode_action(
+                        &ws,
+                        &active,
+                        DocMode::Edgeless,
+                        170.0
+                    ));
+                    assert!(!view.toggle_doc_tag_action(&ws, &active, "rust", 170.0));
+                    assert!(!view.remove_journal_date_action(&ws, &active, 170.0));
+                    assert!(!view.restore_doc_action(&ws, &trashed, 170.0));
+                    assert!(!view.delete_doc_permanently_action(&ws, &trashed, 170.0));
+                    assert_eq!(
+                        view.workspace_bridge()
+                            .unwrap()
+                            .session()
+                            .pending_persist_count(),
+                        pending
+                    );
+                    assert_eq!(view.state.doc_by_id(&active).unwrap().title, "Active");
+                    assert!(view.state.doc_by_id(&trashed).unwrap().trashed);
+                }
+            })
+            .unwrap()
+    });
+}
+
+#[test]
+fn doc_info_scrolling_updates_backlink_touch_bounds() {
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let source = state.doc_by_id("doc-sync").unwrap().clone();
+    for index in 0..24 {
+        let mut doc = source.clone();
+        doc.id = format!("scroll-backlink-{index:02}");
+        for edge in &mut doc.outgoing_edges {
+            edge.source_doc_id.clone_from(&doc.id);
+        }
+        let workspace = state.active_workspace_mut();
+        workspace
+            .link_graph
+            .replace_edges(&doc.id, doc.outgoing_edges.clone(), doc.clock);
+        workspace.docs_mut().push(doc);
+    }
+    let t = TestApp::launch_with_state(390, 844, state);
+    t.click_id("mobile.home.doc.doc-arch");
+    t.click_id("mobile.page.more_btn");
+    t.click_id("mobile.sheet.doc_action.view_info");
+    let link = "mobile.sheet.backlink.20";
+    let bounds = || t.read(|v, _| v.published_a11y_tree().nodes[link].bounds);
+    assert_eq!(bounds().height, 0.0);
+    for _ in 0..10 {
+        if t.has_element(link) {
+            break;
+        }
+        assert!(recent_accessibility_action(
+            &t,
+            "app.sheet.dialog",
+            MobileA11yAction::ScrollForward
+        ));
+    }
+    let (x, y, width, height) = element_bounds(&t, link).unwrap();
+    let measured = bounds();
+    assert!((measured.x - x).abs() <= 1.0 && (measured.y - y).abs() <= 1.0);
+    assert!((measured.width - width).abs() <= 1.0 && (measured.height - height).abs() <= 1.0);
+    t.headless_win.simulate_click(point(
+        px(measured.x + measured.width / 2.0),
+        px(measured.y + measured.height / 2.0),
+    ));
+    t.platform.run_until_parked();
+    assert_ne!(
+        t.read(|v, _| v.state.route.clone()),
+        MobileRoute::Page("doc-arch".into())
+    );
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test]
+async fn page_body_semantics_focus_the_flushed_text_after_cold_reopen() {
+    use affine_client::{HostKind, SqliteWorkspaceStore};
+    use affine_mobile::MobileWorkspaceBridge;
+
+    let root = std::env::temp_dir().join(format!("mobile-semantic-ime-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ws = "ws-mobile-rust";
+    let server = "https://example.org";
+    let store = SqliteWorkspaceStore::open(&root, "workspace", "local", ws)
+        .await
+        .unwrap();
+    let session = store
+        .load_workspace_session("user", 70, HostKind::Native, "local", server, 100)
+        .await
+        .unwrap();
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    mount_test_bridge(&t, MobileWorkspaceBridge::new(session));
+    t.click_id("mobile.tab.new_page");
+    let doc = t.read(|view, _| view.state.page_doc_id().unwrap().to_owned());
+
+    tap_first_semantic_body(&t);
+    let saved = "Saved 本地";
+    page_ime_text(&t, Some(saved), saved.encode_utf16().count());
+    assert_eq!(
+        page_ime_text(&t, None, saved.encode_utf16().count()).as_deref(),
+        Some(saved)
+    );
+    let mut bridge = take_test_bridge(&t);
+    assert!(
+        store
+            .flush_session_mutations(bridge.session_mut(), None, 300)
+            .await
+            .unwrap()
+            > 0
+    );
+    drop(bridge);
+    drop(t);
+    store.close().await;
+
+    let store = SqliteWorkspaceStore::open(&root, "workspace", "local", ws)
+        .await
+        .unwrap();
+    let mut session = store
+        .load_workspace_session("user", 71, HostKind::Native, "local", server, 400)
+        .await
+        .unwrap();
+    store
+        .open_or_hydrate_document(&mut session, &doc, 410)
+        .await
+        .unwrap();
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    mount_test_bridge(&t, MobileWorkspaceBridge::new(session));
+    t.click_id(&format!("mobile.home.doc.{doc}"));
+    tap_first_semantic_body(&t);
+    assert_eq!(
+        page_ime_text(&t, None, saved.encode_utf16().count()).as_deref(),
+        Some(saved)
+    );
+    store.close().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test]
+async fn copied_explorer_document_opens_and_accepts_edits_after_sqlite_reopen() {
+    use affine_client::{HostKind, SqliteWorkspaceStore};
+    use affine_mobile::MobileWorkspaceBridge;
+
+    let root = std::env::temp_dir().join(format!("mobile-persisted-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ws = "ws-mobile-rust";
+    let server = "https://example.org";
+    let store = SqliteWorkspaceStore::open(&root, "workspace", "local", ws)
+        .await
+        .unwrap();
+    let session = store
+        .load_workspace_session("user", 81, HostKind::Native, "local", server, 100)
+        .await
+        .unwrap();
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    mount_test_bridge(&t, MobileWorkspaceBridge::new(session));
+
+    t.click_id("mobile.tab.new_page");
+    let source = t.read(|view, _| view.state.page_doc_id().unwrap().to_owned());
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |view, _, _| {
+                assert!(view.rename_doc_action(&source, "Source page", 210));
+            })
+            .unwrap()
+    });
+    tap_first_semantic_body_at(&t, "source page");
+    page_ime_text(&t, Some("Source body"), 11);
+
+    t.click_id("mobile.tab.explorer");
+    let menu = format!("mobile.explorer.card_menu.mobile.explorer.doc.14:ws-mobile-rust{source}");
+    t.click_id(&menu);
+    t.click_id("mobile.sheet.explorer_doc.duplicate");
+    let copy = t.read(|view, _| {
+        view.state
+            .active_workspace()
+            .docs()
+            .iter()
+            .find(|doc| doc.title == "Copy of Source page")
+            .unwrap()
+            .id
+            .clone()
+    });
+    let row = format!("mobile.explorer.doc.14:ws-mobile-rust{copy}");
+    t.click_id(&row);
+    assert_eq!(
+        t.read(|view, _| view.state.route.clone()),
+        MobileRoute::Page(copy.clone())
+    );
+    tap_first_semantic_body_at(&t, "open copy");
+    assert_eq!(page_ime_text(&t, None, 11).as_deref(), Some("Source body"));
+    let mut bridge = take_test_bridge(&t);
+    assert!(
+        store
+            .flush_session_mutations(bridge.session_mut(), None, 300)
+            .await
+            .unwrap()
+            > 0
+    );
+    drop(bridge);
+    drop(t);
+    store.close().await;
+
+    let store = SqliteWorkspaceStore::open(&root, "workspace", "local", ws)
+        .await
+        .unwrap();
+    let session = store
+        .load_workspace_session("user", 82, HostKind::Native, "local", server, 400)
+        .await
+        .unwrap();
+    assert!(!session.is_doc_loaded(&copy));
+    let t = TestApp::launch(390, 844, MobileLocale::En);
+    mount_test_bridge(&t, MobileWorkspaceBridge::new(session));
+    t.click_id("mobile.tab.explorer");
+    t.click_id(&row);
+    assert_eq!(
+        t.read(|view, _| view.state.route.clone()),
+        MobileRoute::Page(copy.clone())
+    );
+    let mut bridge = take_test_bridge(&t);
+    store
+        .open_or_hydrate_document(bridge.session_mut(), &copy, 410)
+        .await
+        .unwrap();
+    mount_test_bridge(&t, bridge);
+    tap_first_semantic_body_at(&t, "cold hydrated copy");
+    assert_eq!(page_ime_text(&t, None, 11).as_deref(), Some("Source body"));
+    page_ime_text(&t, Some("!"), 12);
+    let edited = page_ime_text(&t, None, 12).unwrap();
+    assert_eq!(edited.replace('!', ""), "Source body");
+    assert!(edited.contains('!'));
+    let mut bridge = take_test_bridge(&t);
+    assert!(
+        store
+            .flush_session_mutations(bridge.session_mut(), None, 500)
+            .await
+            .unwrap()
+            > 0
+    );
+    store.close().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn mount_test_bridge(t: &TestApp, bridge: affine_mobile::MobileWorkspaceBridge) {
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |view, _, cx| {
+                view.attach_workspace_bridge(bridge, 200).unwrap();
+                cx.notify();
+            })
+            .unwrap()
+    });
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn take_test_bridge(t: &TestApp) -> affine_mobile::MobileWorkspaceBridge {
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |view, _, _| {
+                view.take_workspace_bridge(290).unwrap().unwrap()
+            })
+            .unwrap()
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn tap_first_semantic_body(t: &TestApp) {
+    tap_first_semantic_body_at(t, "page body");
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn tap_first_semantic_body_at(t: &TestApp, stage: &str) {
+    t.headless_win.request_frame();
+    let bounds = t.read(|view, _| {
+        view.published_a11y_tree()
+            .nodes
+            .values()
+            .filter(|node| node.id.starts_with("mobile.page.block.") && node.bounds.height > 0.0)
+            .min_by(|a, b| a.bounds.y.total_cmp(&b.bounds.y))
+            .unwrap_or_else(|| panic!("missing visible semantic body on {stage}"))
+            .bounds
+    });
+    for phase in [ui::TouchPhase::Started, ui::TouchPhase::Ended] {
+        t.headless_win
+            .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
+                id: ui::TouchId(33),
+                phase,
+                position: point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ),
+                predicted_position: None,
+                force: None,
+            }));
+    }
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn page_ime_text(t: &TestApp, insert: Option<&str>, len: usize) -> Option<String> {
+    let result = t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |view, window, cx| {
+                view.page_editor().unwrap().update(cx, |editor, cx| {
+                    if let Some(text) = insert {
+                        editor.replace_text_in_range(None, text, window, cx);
+                    }
+                    editor.text_for_range(0..len, &mut None, window, cx)
+                })
+            })
+            .unwrap()
+    });
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+    result
 }

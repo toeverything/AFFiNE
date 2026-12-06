@@ -277,7 +277,7 @@ pub(super) fn setup_sign_in_code(state: &mut MobileAppState) {
     state.settle_animations(500.0);
 }
 
-pub(super) fn setup_multi_server_drawer(state: &mut MobileAppState) {
+pub(super) fn setup_multi_server_selector(state: &mut MobileAppState) {
     seed_signed_in_alice(state);
     let _ = state.cloud.registry.add_self_hosted_server(
         "selfhosted-1",

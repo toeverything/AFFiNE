@@ -116,8 +116,9 @@ pub(super) fn render_sheet_frame(
                 .update(cx, |this, _| {
                     let state = &mut this.state;
                     let offset = state.sheet_scroll_y.clamp(0.0, extent.max_scroll());
-                    let viewport_changed = sheet_kind == MobileSheet::Toc
-                        && state.sheet_extent.viewport != extent.viewport;
+                    let viewport_changed =
+                        matches!(sheet_kind, MobileSheet::Toc | MobileSheet::DocInfo)
+                            && state.sheet_extent.viewport != extent.viewport;
                     let changed = offset != state.sheet_scroll_y || viewport_changed;
                     state.sheet_extent = extent;
                     state.sheet_scroll_y = offset;
@@ -332,7 +333,7 @@ impl SheetGesture {
         use ui::TouchGesture::{PanEnd, PanStart, PanUpdate, PinchEnd, PinchStart};
 
         let active = state.active_sheet;
-        if matches!(active, MobileSheet::None | MobileSheet::WorkspaceDrawer) {
+        if active == MobileSheet::None {
             self.drag = None;
             self.handle = None;
             self.panel_height = 0.0;

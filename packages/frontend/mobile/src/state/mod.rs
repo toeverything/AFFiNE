@@ -31,7 +31,7 @@ pub(crate) use cloud::{
 };
 pub use cloud::{
     CloudShellState, CollaboratorBadge, HostFuture, MobileAccountInfo, MobileCloudHost,
-    MobileOAuthProvider, MobileReleaseChannel, SignInField, TextFieldState, WorkspaceDrawerGroup,
+    MobileOAuthProvider, MobileReleaseChannel, SignInField, TextFieldState, WorkspaceSelectorGroup,
     is_supported_server_version, official_cloud_url, workspace_account_scope,
 };
 pub(crate) use cloud_accounts::workspace_pending_updates;
@@ -59,11 +59,10 @@ pub use settings::{
     ExperimentalFlag, SettingRowInteraction, SettingsGroupId, SettingsState, ThemePreference,
 };
 pub use text_field::FieldScroll;
-pub(crate) use text_field::{
-    CaretMove, DRAWER_FILTER_TEXT_SIZE, SEARCH_TEXT_SIZE, TextFieldMut, utf16_to_byte,
-};
+pub(crate) use text_field::{CaretMove, SEARCH_TEXT_SIZE, TextFieldMut, utf16_to_byte};
+pub(crate) use workspace::stored_doc_time;
 pub use workspace::{
-    MobileCollection, MobileDocBlock, MobileDocRecord, WorkspaceData, WorkspaceSummary,
+    DocRole, MobileCollection, MobileDocBlock, MobileDocRecord, WorkspaceData, WorkspaceSummary,
 };
 
 use crate::strings::{MobileLocale, MobileStrings};
@@ -123,16 +122,15 @@ impl MobileRoute {
     }
 }
 
-/// Active modal bottom sheet or drawer presented above the mobile shell.
+/// Active modal bottom sheet presented above the mobile shell.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MobileSheet {
     None,
     WorkspaceSelector,
-    WorkspaceDrawer,
     DocActions,
+    ExplorerDocActions,
     LocationAndTrail,
-    Backlinks,
     ConfirmDeleteDoc,
     ConfirmTrashDoc,
     Toc,
@@ -156,10 +154,8 @@ impl MobileSheet {
     pub const fn title(self, strings: &MobileStrings) -> &'static str {
         match self {
             Self::WorkspaceSelector => strings.switch_workspace,
-            Self::WorkspaceDrawer => strings.drawer_title,
-            Self::DocActions => strings.doc_actions_title,
+            Self::ExplorerDocActions | Self::DocActions => strings.doc_actions_title,
             Self::LocationAndTrail => strings.location_trail_title,
-            Self::Backlinks => strings.backlinks_label,
             Self::ConfirmDeleteDoc => strings.confirm_delete_title,
             Self::ConfirmTrashDoc => strings.confirm_trash_title,
             Self::Toc => strings.toc_title,
@@ -203,7 +199,7 @@ pub enum BackOutcome {
 }
 
 /// Priority back-gesture coordinator:
-/// 1. Dismiss open bottom sheet (`LocationAndTrail` / `Backlinks` / `WorkspaceSelector`).
+/// 1. Dismiss open bottom sheet (`DocInfo` or `WorkspaceSelector`).
 /// 2. Dismiss in-page overlay or text selection.
 /// 3. Step backward through `NavHistory::back()`.
 /// 4. Yield to host platform to exit/background the app.
@@ -269,11 +265,6 @@ pub struct MobileAppState {
     pub settings: SettingsState,
     pub system_dark: bool,
     pub font_scale: f32,
-    pub drawer_filter: String,
-    pub drawer_filter_selection: Range<usize>,
-    pub drawer_filter_reversed: bool,
-    pub drawer_filter_preedit: Option<Range<usize>>,
-    pub drawer_filter_scroll: FieldScroll,
     pub page_session: PageSession,
     pub cloud: CloudShellState,
     pub collab: CollabState,
@@ -421,26 +412,9 @@ impl MobileAppState {
         self.navigate_target(NavTarget::Doc(doc_id.to_string()), origin);
     }
 
-    /// Millisecond workspace document switch: opens `doc_id` and dismisses the drawer if open.
-    pub fn open_document(&mut self, doc_id: &str, now_ms: f64) {
-        if self.active_sheet == MobileSheet::WorkspaceDrawer {
-            self.close_sheet(now_ms);
-        }
+    /// Open a document from All Docs.
+    pub fn open_document(&mut self, doc_id: &str, _now_ms: f64) {
         self.open_doc(doc_id, Origin::Direct(DirectKind::AllDocs));
-    }
-
-    /// Open the multi-document workspace drawer sheet.
-    pub fn open_workspace_drawer(&mut self, trigger_a11y_id: Option<&str>, now_ms: f64) {
-        self.open_sheet_from(MobileSheet::WorkspaceDrawer, trigger_a11y_id, now_ms);
-    }
-
-    /// Update the live document filter query inside the workspace drawer.
-    pub fn set_drawer_filter(&mut self, query: impl Into<String>) {
-        self.drawer_filter = query.into();
-        let end = self.drawer_filter.encode_utf16().count();
-        self.drawer_filter_selection = end..end;
-        self.drawer_filter_reversed = false;
-        self.drawer_filter_preedit = None;
     }
 
     /// Update the active workspace's live sync status indicator.
@@ -462,6 +436,19 @@ impl MobileAppState {
         trigger_a11y_id: Option<&str>,
         now_ms: f64,
     ) {
+        self.page_session.doc_info = if sheet == MobileSheet::DocInfo {
+            self.page_doc_id().map(str::to_owned).map(|doc_id| {
+                let breadcrumb = self.derive_breadcrumb();
+                let backlinks = self.backlinks_for(&doc_id);
+                page_session::DocInfoContext {
+                    doc_id,
+                    breadcrumb,
+                    backlinks,
+                }
+            })
+        } else {
+            None
+        };
         self.active_sheet = sheet;
         self.closing_sheet = None;
         self.sheet_scroll_y = 0.0;
@@ -487,6 +474,9 @@ impl MobileAppState {
         self.sheet_motion.settle(now_ms);
         if !self.sheet_motion.snapshot_at(now_ms).is_open {
             self.closing_sheet = None;
+            if self.active_sheet != MobileSheet::DocInfo {
+                self.page_session.doc_info = None;
+            }
         }
     }
 
@@ -559,6 +549,14 @@ impl MobileAppState {
                 self.route = MobileRoute::Search;
             }
             NavTarget::Doc(id) => {
+                let ws = self.active_workspace_mut();
+                if ws.doc(&id).is_some_and(|doc| !doc.trashed)
+                    && ws.recent_doc_ids.first() != Some(&id)
+                {
+                    ws.recent_doc_ids.retain(|recent| recent != &id);
+                    ws.recent_doc_ids.insert(0, id.clone());
+                    ws.recent_doc_ids.truncate(3);
+                }
                 self.route = MobileRoute::Page(id);
             }
             NavTarget::Settings => {
@@ -608,8 +606,11 @@ impl MobileAppState {
     }
 
     pub fn backlinks_for(&self, doc_id: &str) -> BacklinksResult {
-        let live_clocks = self.live_doc_clocks();
         let ws = self.active_workspace();
+        ws.derived
+            .backlinks_builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let live_clocks = self.live_doc_clocks();
         ws.link_graph
             .backlinks(doc_id, &live_clocks, ws.workspace_index_seeded, None)
     }

@@ -156,8 +156,6 @@ impl ParityApp {
                             "mobile.page.backlinks_pill".to_string()
                         } else if *a11y_id == "app.sheet.dialog" {
                             "mobile.sheet.panel".to_string()
-                        } else if let Some(slot) = a11y_id.strip_prefix("breadcrumb.slot.") {
-                            format!("mobile.page.breadcrumb.slot.{slot}")
                         } else {
                             (*a11y_id).to_string()
                         };
@@ -240,7 +238,7 @@ fn landscape_notch_a11y_bounds_match_rendered_snapshot_in_ltr_and_rtl() {
             })
             .unwrap();
 
-        // 2. Page with multi-location breadcrumb + Backlinks pill.
+        // 2. Page with a multi-location document.
         app.app
             .update(|cx| {
                 app.window_handle.update(cx, |v, _, cx| {
@@ -261,29 +259,10 @@ fn landscape_notch_a11y_bounds_match_rendered_snapshot_in_ltr_and_rtl() {
         app.platform.run_until_parked();
         app.headless_win.request_frame();
 
-        let slot_ids: Vec<String> = app
-            .app
-            .update(|cx| {
-                app.window_handle.update(cx, |v, _, _| {
-                    v.published_a11y_tree()
-                        .nodes
-                        .keys()
-                        .filter(|k| k.starts_with("breadcrumb.slot."))
-                        .cloned()
-                        .collect()
-                })
-            })
-            .unwrap();
-        assert!(!slot_ids.is_empty(), "{label}: breadcrumb slots expected");
-        let mut page_ids = vec![
-            "mobile.page.back_btn",
-            "mobile.page.more_btn",
-            "page.backlinks.pill",
-        ];
-        for s in &slot_ids {
-            page_ids.push(s.as_str());
-        }
-        app.assert_a11y_matches_snapshot(&format!("{label}/page"), &page_ids);
+        app.assert_a11y_matches_snapshot(
+            &format!("{label}/page"),
+            &["mobile.page.back_btn", "mobile.page.more_btn"],
+        );
 
         // 3. Settled Location & Trail modal sheet.
         app.app
@@ -373,7 +352,7 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
             Box::new(|| {
                 let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
                 s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
-                s.open_sheet(MobileSheet::Backlinks, 0.0);
+                s.open_sheet(MobileSheet::DocInfo, 0.0);
                 s.settle_animations(500.0);
                 s
             }),
@@ -473,10 +452,12 @@ fn all_published_interactive_a11y_nodes_activate_and_modal_blocks_background() {
 
         // Every published interactive node must succeed on Activate via the real view dispatcher.
         for (id, node) in &tree.nodes {
-            if matches!(
-                node.role,
-                AccessibilityRole::Button | AccessibilityRole::Tab | AccessibilityRole::Link
-            ) {
+            if !node.state.disabled
+                && matches!(
+                    node.role,
+                    AccessibilityRole::Button | AccessibilityRole::Tab | AccessibilityRole::Link
+                )
+            {
                 let probe_app = ParityApp::launch_with_state(390, 844, make_state());
                 probe_app.headless_win.request_frame();
                 let handled = probe_app
@@ -567,7 +548,9 @@ fn a11y_actions_match_real_clicks_for_explorer_back_breadcrumb_and_backlink() {
         };
 
         let click_app = ParityApp::launch_with_state(390, 844, make_state());
-        click_app.click_id("mobile.page.breadcrumb.slot.folder:f-eng");
+        click_app.click_id("mobile.page.more_btn");
+        click_app.click_id("mobile.sheet.doc_action.view_info");
+        click_app.click_id("mobile.sheet.doc_info.crumb.folder:f-eng");
         let (click_route, click_len, click_target) = click_app
             .app
             .update(|cx| {
@@ -586,9 +569,10 @@ fn a11y_actions_match_real_clicks_for_explorer_back_breadcrumb_and_backlink() {
             .unwrap();
 
         let mut a11y_state = make_state();
+        a11y_state.open_sheet(MobileSheet::DocInfo, 0.0);
         assert!(perform_a11y_action(
             &mut a11y_state,
-            "breadcrumb.slot.folder:f-eng",
+            "mobile.sheet.doc_info.crumb.folder:f-eng",
             MobileA11yAction::Activate,
             400.0
         ));
@@ -609,7 +593,7 @@ fn a11y_actions_match_real_clicks_for_explorer_back_breadcrumb_and_backlink() {
         let make_state = || {
             let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
             init.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
-            init.open_sheet(MobileSheet::Backlinks, 0.0);
+            init.open_sheet(MobileSheet::DocInfo, 0.0);
             init.settle_animations(500.0);
             init
         };
@@ -807,7 +791,7 @@ fn explorer_a11y_drilldown_and_origins_match_clicks_across_folder_collection_tag
 fn cross_sheet_stale_a11y_action_is_rejected() {
     let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
     state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
-    state.open_sheet(MobileSheet::Backlinks, 0.0);
+    state.open_sheet(MobileSheet::DocInfo, 0.0);
     state.settle_animations(500.0);
 
     let ws_before = state.active_workspace_idx;
@@ -820,11 +804,11 @@ fn cross_sheet_stale_a11y_action_is_rejected() {
     ));
     assert_eq!(state.active_workspace_idx, ws_before);
     assert_eq!(state.route, route_before);
-    assert_eq!(state.active_sheet, MobileSheet::Backlinks);
+    assert_eq!(state.active_sheet, MobileSheet::DocInfo);
 }
 
 #[test]
-fn narrow_breadcrumb_ellipsis_sheet_close_restores_focus_to_ellipsis() {
+fn narrow_doc_info_close_restores_focus_to_more_button() {
     let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
     init.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
     let s1 = init.active_workspace().history.current().unwrap().seq;
@@ -848,12 +832,17 @@ fn narrow_breadcrumb_ellipsis_sheet_close_restores_focus_to_ellipsis() {
     app.headless_win.request_frame();
 
     // Activate ellipsis -> opens LocationAndTrail -> close via Done -> focus returns to ellipsis.
-    let ellipsis_id = "breadcrumb.slot.breadcrumb.ellipsis";
+    let ellipsis_id = "mobile.page.more_btn";
     app.app
         .update(|cx| {
             app.window_handle.update(cx, |v, _, cx| {
                 assert!(v.published_a11y_tree().nodes.contains_key(ellipsis_id));
                 assert!(v.perform_a11y_action(ellipsis_id, MobileA11yAction::Activate, cx));
+                assert!(v.perform_a11y_action(
+                    "mobile.sheet.doc_action.view_info",
+                    MobileA11yAction::Activate,
+                    cx
+                ));
             })
         })
         .unwrap();
@@ -896,6 +885,11 @@ fn narrow_breadcrumb_ellipsis_sheet_close_restores_focus_to_ellipsis() {
         .update(|cx| {
             app.window_handle.update(cx, |v, _, cx| {
                 assert!(v.perform_a11y_action(ellipsis_id, MobileA11yAction::Activate, cx));
+                assert!(v.perform_a11y_action(
+                    "mobile.sheet.doc_action.view_info",
+                    MobileA11yAction::Activate,
+                    cx
+                ));
                 let t = v.clock_ms(cx) + 400.0;
                 MobileBackCoordinator::handle_back(&mut v.state, t);
                 cx.notify();
@@ -1136,96 +1130,6 @@ fn stale_explorer_doc_action_from_previous_workspace_is_rejected() {
 }
 
 #[test]
-fn stale_breadcrumb_ellipsis_action_after_widening_viewport_is_rejected() {
-    let mut init = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
-    init.open_doc(
-        "doc-arch",
-        Origin::Placement {
-            link_id: "l-arch-mobile".into(),
-        },
-    );
-    let arch_seq = init.active_workspace().history.current().unwrap().seq;
-    init.open_doc(
-        "doc-sync",
-        Origin::DocLink {
-            parent_seq: arch_seq,
-            block_id: None,
-        },
-    );
-    let sync_seq = init.active_workspace().history.current().unwrap().seq;
-    init.open_doc(
-        "doc-journal",
-        Origin::DocLink {
-            parent_seq: sync_seq,
-            block_id: None,
-        },
-    );
-
-    // 1. At narrow 320x568 viewport, the 3-doc trail overflows and publishes an ellipsis slot.
-    let app = ParityApp::launch_with_state(320, 568, init);
-    app.headless_win.request_frame();
-
-    app.app
-        .update(|cx| {
-            app.window_handle.update(cx, |v, _, cx| {
-                assert!(
-                    v.published_a11y_tree()
-                        .nodes
-                        .contains_key("breadcrumb.slot.breadcrumb.ellipsis"),
-                    "narrow 320px viewport must publish breadcrumb ellipsis slot"
-                );
-                assert!(v.perform_a11y_action(
-                    "breadcrumb.slot.breadcrumb.ellipsis",
-                    MobileA11yAction::Activate,
-                    cx
-                ));
-                assert_eq!(v.state.active_sheet, MobileSheet::LocationAndTrail);
-                assert!(v.perform_a11y_action(
-                    "mobile.sheet.done_btn",
-                    MobileA11yAction::Activate,
-                    cx
-                ));
-                assert_eq!(v.state.active_sheet, MobileSheet::None);
-            })
-        })
-        .unwrap();
-    app.platform.run_until_parked();
-    app.headless_win.request_frame();
-
-    // 2. Widen viewport to 960x568 so all breadcrumb segments fit without an ellipsis slot.
-    app.app
-        .update(|cx| {
-            app.window_handle.update(cx, |_, window, cx| {
-                window.resize(ui::size(ui::px(960.0), ui::px(568.0)));
-                cx.notify();
-            })
-        })
-        .unwrap();
-    app.platform.run_until_parked();
-    app.headless_win.request_frame();
-
-    // 3. Dispatching the stale ellipsis slot ID must now be rejected.
-    app.app
-        .update(|cx| {
-            app.window_handle.update(cx, |v, _, cx| {
-                assert!(
-                    !v.published_a11y_tree()
-                        .nodes
-                        .contains_key("breadcrumb.slot.breadcrumb.ellipsis"),
-                    "wide 960px viewport must not publish breadcrumb ellipsis slot"
-                );
-                assert!(!v.perform_a11y_action(
-                    "breadcrumb.slot.breadcrumb.ellipsis",
-                    MobileA11yAction::Activate,
-                    cx
-                ));
-                assert_eq!(v.state.active_sheet, MobileSheet::None);
-            })
-        })
-        .unwrap();
-}
-
-#[test]
 fn dotted_workspace_and_doc_ids_do_not_collide_in_scoped_actions() {
     let enc_a = affine_mobile::encode_scoped_doc_target("team.eu", "notes");
     let enc_b = affine_mobile::encode_scoped_doc_target("team", "eu.notes");
@@ -1378,7 +1282,7 @@ fn screen_reader_scroll_actions_reach_34th_doc_and_30th_collection_and_tag() {
                     title: format!("A11y Document {i}"),
                     body_preview: format!("Body {i}"),
                     tags: Vec::new(),
-                    updated_at_ms: 1_764_000_000 + i as i64,
+                    updated_at_ms: 1_764_000_000 + (35 - i) as i64,
                     is_favorite: false,
                     trashed: false,
                     journal_date: None,
@@ -1694,7 +1598,7 @@ fn empty_title_uses_localized_untitled_in_main_landmark_and_backlinks_sheet() {
                 v.state
                     .open_doc("doc-arch", Origin::Direct(DirectKind::Home));
                 v.state
-                    .open_sheet_from(MobileSheet::Backlinks, Some("page.backlinks.pill"), 200.0);
+                    .open_sheet_from(MobileSheet::DocInfo, Some("page.backlinks.pill"), 200.0);
                 v.state.settle_animations(700.0);
                 cx.notify();
             })

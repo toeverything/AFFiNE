@@ -1,11 +1,10 @@
 //! Mobile shell visual evidence offscreen gallery (`mobile-harness shell-gallery --out <dir>`).
 //!
 //! Renders Phone (`390×844 @ 2x`) and Tablet (`1024×768 @ 2x`) Light & Dark screenshots covering:
-//! - Multi-doc workspace drawer open (iOS 27 `pane_corner = 38pt`, fixed short title, liquid-glass close)
+//! - Workspace selector with local and cloud workspaces and their sync status
 //! - Document switch before (`doc-arch`) and after (`doc-sync`) via `open_document`
-//! - Inserted `affine:image` + `affine:attachment` blocks with blob metadata & upload badges
-//! - Live `SpaceSync` status indicator (`Synced`, `Syncing (2)`) in the drawer
-//! - `Settings -> Experimental`, `View Info`, the journal week strip, and the typed drawer filter
+//! - Inserted `affine:image` and `affine:attachment` blocks with upload badges
+//! - Settings, Doc Info, All Docs, and the journal calendar
 //!
 //! `--only <pattern>` renders the shots whose file name contains the pattern, `--jobs <n>`
 //! sets the thread count (default: the available cores, at most 4; the phone and the tablet
@@ -24,8 +23,9 @@ use ui_tokens::ThemeMode;
 
 use super::{
     cloud_fixtures::{
-        setup_account_sheet, setup_confirm_sign_out, setup_enable_cloud, setup_multi_server_drawer,
-        setup_reauth_collaborators, setup_sign_in_code, setup_sign_in_email,
+        seed_signed_in_alice, setup_account_sheet, setup_confirm_sign_out, setup_enable_cloud,
+        setup_multi_server_selector, setup_reauth_collaborators, setup_sign_in_code,
+        setup_sign_in_email,
     },
     default_jobs, open_doclink_multi, parse_jobs, run_in_order, start_session,
 };
@@ -103,18 +103,18 @@ struct ShellShot {
 const PHONE: (u32, u32) = (390, 844);
 const TABLET: (u32, u32) = (1024, 768);
 
-static SHELL_SHOTS: [ShellShot; 33] = [
+static SHELL_SHOTS: &[ShellShot] = &[
     ShellShot {
-        filename: "mobile-phone-drawer-light.png",
+        filename: "mobile-phone-workspace-selector-light.png",
         size: PHONE,
         theme: ThemeMode::Light,
-        setup: open_phone_drawer,
+        setup: open_workspace_selector,
     },
     ShellShot {
-        filename: "mobile-phone-drawer-dark.png",
+        filename: "mobile-phone-workspace-selector-dark.png",
         size: PHONE,
         theme: ThemeMode::Dark,
-        setup: open_phone_drawer,
+        setup: open_workspace_selector,
     },
     ShellShot {
         filename: "mobile-phone-doc-before-light.png",
@@ -180,16 +180,16 @@ static SHELL_SHOTS: [ShellShot; 33] = [
         setup: open_journal_strip,
     },
     ShellShot {
-        filename: "mobile-phone-drawer-filter-light.png",
+        filename: "mobile-phone-all-docs-light.png",
         size: PHONE,
         theme: ThemeMode::Light,
-        setup: open_filtered_drawer,
+        setup: open_all_docs,
     },
     ShellShot {
-        filename: "mobile-phone-drawer-filter-dark.png",
+        filename: "mobile-phone-all-docs-dark.png",
         size: PHONE,
         theme: ThemeMode::Dark,
-        setup: open_filtered_drawer,
+        setup: open_all_docs,
     },
     ShellShot {
         filename: "mobile-phone-doc-actions-light.png",
@@ -202,16 +202,16 @@ static SHELL_SHOTS: [ShellShot; 33] = [
         },
     },
     ShellShot {
-        filename: "mobile-tablet-drawer-light.png",
+        filename: "mobile-tablet-workspace-selector-light.png",
         size: TABLET,
         theme: ThemeMode::Light,
-        setup: open_tablet_drawer,
+        setup: open_workspace_selector,
     },
     ShellShot {
-        filename: "mobile-tablet-drawer-dark.png",
+        filename: "mobile-tablet-workspace-selector-dark.png",
         size: TABLET,
         theme: ThemeMode::Dark,
-        setup: open_tablet_drawer,
+        setup: open_workspace_selector,
     },
     ShellShot {
         filename: "mobile-tablet-media-sync-light.png",
@@ -250,16 +250,16 @@ static SHELL_SHOTS: [ShellShot; 33] = [
         setup: setup_sign_in_code,
     },
     ShellShot {
-        filename: "cloud-multi-server-drawer-light.png",
+        filename: "cloud-multi-server-workspace-selector-light.png",
         size: PHONE,
         theme: ThemeMode::Light,
-        setup: setup_multi_server_drawer,
+        setup: setup_multi_server_selector,
     },
     ShellShot {
-        filename: "cloud-multi-server-drawer-dark.png",
+        filename: "cloud-multi-server-workspace-selector-dark.png",
         size: PHONE,
         theme: ThemeMode::Dark,
-        setup: setup_multi_server_drawer,
+        setup: setup_multi_server_selector,
     },
     ShellShot {
         filename: "cloud-account-settings-light.png",
@@ -309,12 +309,113 @@ static SHELL_SHOTS: [ShellShot; 33] = [
         theme: ThemeMode::Dark,
         setup: setup_reauth_collaborators,
     },
+    ShellShot {
+        filename: "mobile-phone-doc-before-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: |s| s.open_document("doc-arch", 0.0),
+    },
+    ShellShot {
+        filename: "mobile-phone-journal-month-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: open_journal_month,
+    },
+    ShellShot {
+        filename: "mobile-phone-journal-month-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: open_journal_month,
+    },
+    ShellShot {
+        filename: "m2b-home-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: open_workspace_selector,
+    },
+    ShellShot {
+        filename: "m2b-home-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: open_workspace_selector,
+    },
+    ShellShot {
+        filename: "m2b-page-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: |s| s.open_document("doc-arch", 0.0),
+    },
+    ShellShot {
+        filename: "m2b-page-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: |s| s.open_document("doc-arch", 0.0),
+    },
+    ShellShot {
+        filename: "m2b-doc-info-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: open_doc_info_sheet,
+    },
+    ShellShot {
+        filename: "m2b-doc-info-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: open_doc_info_sheet,
+    },
+    ShellShot {
+        filename: "m2b-all-docs-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: open_all_docs,
+    },
+    ShellShot {
+        filename: "m2b-all-docs-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: open_all_docs,
+    },
+    ShellShot {
+        filename: "m2b-journals-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: open_journal_month,
+    },
+    ShellShot {
+        filename: "m2b-journals-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: open_journal_month,
+    },
+    ShellShot {
+        filename: "m2b-home-cloud-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: open_cloud_workspace_selector,
+    },
+    ShellShot {
+        filename: "m2b-home-cloud-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: open_cloud_workspace_selector,
+    },
 ];
 
-fn open_phone_drawer(s: &mut MobileAppState) {
-    s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
-    s.open_workspace_drawer(Some("mobile.page.drawer_btn"), 0.0);
+fn open_workspace_selector(s: &mut MobileAppState) {
+    s.open_sheet(MobileSheet::WorkspaceSelector, 0.0);
     s.settle_animations(500.0);
+}
+
+fn open_cloud_workspace_selector(s: &mut MobileAppState) {
+    seed_signed_in_alice(s);
+    if let Some(index) = s
+        .workspace_store
+        .iter()
+        .position(|ws| ws.summary.id == "ws-cloud-team")
+    {
+        s.select_workspace(index, 0.0);
+    }
+    open_workspace_selector(s);
 }
 
 fn open_experimental_sheet(s: &mut MobileAppState) {
@@ -340,15 +441,19 @@ fn open_journal_strip(s: &mut MobileAppState) {
     s.open_doc("doc-journal", Origin::Journal);
 }
 
-fn open_filtered_drawer(s: &mut MobileAppState) {
-    open_phone_drawer(s);
-    s.set_drawer_filter("Sync");
+fn open_journal_month(s: &mut MobileAppState) {
+    s.switch_tab(MobileTab::Journals, 0.0);
+    open_journal_strip(s);
+    affine_mobile::perform_a11y_action(
+        s,
+        "mobile.page.journal_strip.calendar_btn",
+        affine_mobile::MobileA11yAction::Activate,
+        0.0,
+    );
 }
 
-fn open_tablet_drawer(s: &mut MobileAppState) {
-    s.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
-    s.open_sheet(MobileSheet::WorkspaceDrawer, 0.0);
-    s.settle_animations(500.0);
+fn open_all_docs(s: &mut MobileAppState) {
+    s.switch_tab(MobileTab::Explorer, 0.0);
 }
 
 /// Renders the selected shots at 2x with one session for each window size, the phone and

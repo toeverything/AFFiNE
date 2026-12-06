@@ -338,11 +338,15 @@ fn all_four_sign_in_entries_and_verification_code_cooldown_work() {
     };
     let mut vault = MemoryVault::default();
 
-    // Entry 1: WorkspaceDrawer account button
-    state.open_workspace_drawer(Some("mobile.home.workspace_btn"), 10.0);
+    // Entry 1. Sign in from the workspace selector.
+    state.open_sheet_from(
+        MobileSheet::WorkspaceSelector,
+        Some("mobile.home.workspace_btn"),
+        10.0,
+    );
     assert!(perform_a11y_action(
         &mut state,
-        "mobile.drawer.account_btn",
+        "mobile.sheet.ws.sign_in_btn",
         MobileA11yAction::Activate,
         20.0
     ));
@@ -2469,7 +2473,7 @@ fn mobile_shell_view_a11y_activate_drives_async_sign_in_enable_cloud_and_sign_ou
     let mut initial_state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-28");
     let official_url = initial_state.cloud.official_cloud_url().to_string();
     initial_state.cloud.email_field.set("alice@example.com");
-    initial_state.open_workspace_drawer(None, 0.0);
+    initial_state.open_sheet_from(MobileSheet::WorkspaceSelector, None, 0.0);
 
     let (platform, app, view, _click) = spawn_test_shell(initial_state, Some(ctrl.clone()));
     let a11y_activate = |id: &str| -> bool {
@@ -2485,7 +2489,7 @@ fn mobile_shell_view_a11y_activate_drives_async_sign_in_enable_cloud_and_sign_ou
     };
 
     // 1. Open SignInSheet and drive email preflight purely via AccessibilityAction::Activate.
-    assert!(a11y_activate("mobile.drawer.account_btn"));
+    assert!(a11y_activate("mobile.sheet.ws.sign_in_btn"));
     assert_eq!(ctrl.lock().unwrap().preflight_calls, 0);
     assert!(a11y_activate("mobile.sheet.sign_in.continue_btn"));
     assert_eq!(ctrl.lock().unwrap().preflight_calls, 1);
@@ -2531,13 +2535,13 @@ fn mobile_shell_view_a11y_activate_drives_async_sign_in_enable_cloud_and_sign_ou
     app.update(|cx| {
         view.update(cx, |v, _, _| {
             assert_eq!(v.state.cloud.auth.access(&scope), AccountAccess::Active);
-            assert_eq!(v.state.active_sheet, MobileSheet::WorkspaceDrawer);
+            assert_eq!(v.state.active_sheet, MobileSheet::WorkspaceSelector);
         })
     })
     .unwrap();
 
-    // 3. Trigger EnableCloud via drawer -> start_btn via a11y Activate -> complete full Local->Copying->Switching->Done!
-    assert!(a11y_activate("mobile.drawer.enable_cloud_btn"));
+    // 3. Start the move from the workspace selector and complete it using accessibility actions.
+    assert!(a11y_activate("mobile.sheet.ws.enable_cloud_btn"));
     assert!(a11y_activate("mobile.sheet.enable_cloud.start_btn"));
     list_ws_gate.resolve(Ok(Vec::new()));
     platform.run_until_parked();
@@ -4163,23 +4167,38 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
         MobileWorkspaceBridge::new(session)
     };
 
-    // Import a PNG into `doc-arch` through the shell, which writes it to SQLite, and close.
-    let key = {
+    // Import a PNG into a stored page through the shell and close it.
+    let (doc_id, key) = {
         let store = Arc::new(
             SqliteWorkspaceStore::open(&dir, "workspace", SERVER, "ws-mobile-rust")
                 .await
                 .unwrap(),
         );
-        let bridge = open_session(store.clone(), 51).await;
+        let mut bridge = open_session(store.clone(), 51).await;
         let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-01");
-        state.open_document("doc-arch", 1.0);
+        bridge.sync_into_state(&mut state, 2_000);
+        let doc_id = bridge
+            .create_and_open_document_in_folder(&mut state, "Media page", None, None, 2_001)
+            .unwrap()
+            .id
+            .as_str()
+            .to_string();
         let (platform, app, view, _) = spawn_test_shell(state, None);
         let host = open_host(&store);
+        app.update(|cx| {
+            view.update(cx, |v, _, cx| {
+                v.connect_workspace(bridge, host, 2_010, |_| {}, cx)
+                    .unwrap();
+                v.state.open_document(&doc_id, 2_020.0);
+                cx.notify();
+            })
+        })
+        .unwrap();
+        platform.windows()[0].request_frame();
+        platform.run_until_parked();
         let key = app
             .update(|cx| {
                 view.update(cx, |v, _, cx| {
-                    v.connect_workspace(bridge, host, 2_000, |_| {}, cx)
-                        .unwrap();
                     let input = PickedMediaInput {
                         filename: "one-pixel.png".into(),
                         mime_type: "image/png".into(),
@@ -4217,10 +4236,10 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
             .unwrap()
         });
         store.close().await;
-        key
+        (doc_id, key)
     };
 
-    // Reopen, keep `doc-arch` closed, and move to the cloud. A switch to another workspace
+    // Reopen, keep the page closed, and move to the cloud. A switch to another workspace
     // during the create request detaches this one; without a store, the move fails.
     for held in [true, false] {
         let store = Arc::new(
@@ -4274,7 +4293,7 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
                     !v.state
                         .active_workspace()
                         .doc_crdt_updates()
-                        .contains_key("doc-arch")
+                        .contains_key(&doc_id)
                 );
             })
         })
@@ -4341,7 +4360,7 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
                         Some(&png),
                         "the target reads the PNG"
                     );
-                    let page = target_page(&c, "doc-arch");
+                    let page = target_page(&c, &doc_id);
                     assert_eq!(media_source(&page, "img-1"), Some(key.clone()));
                 } else {
                     assert!(!migrated);

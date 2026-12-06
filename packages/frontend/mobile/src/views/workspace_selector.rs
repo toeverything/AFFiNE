@@ -12,7 +12,7 @@ use ui_tokens::icons;
 
 use crate::{
     state::{
-        CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileSheet, SignInField, WorkspaceDrawerGroup,
+        CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileSheet, SignInField, WorkspaceSelectorGroup,
     },
     strings::MobileStrings,
 };
@@ -41,7 +41,7 @@ pub(super) fn render_workspace_selector_content(
 
     for group in groups {
         match group {
-            WorkspaceDrawerGroup::Local { workspaces } => {
+            WorkspaceSelectorGroup::Local { workspaces } => {
                 if workspaces.is_empty() {
                     continue;
                 }
@@ -72,7 +72,7 @@ pub(super) fn render_workspace_selector_content(
                     ));
                 sections.push(sec);
             }
-            WorkspaceDrawerGroup::Account {
+            WorkspaceSelectorGroup::Account {
                 scope,
                 server_id,
                 server_label,
@@ -304,6 +304,25 @@ pub(super) fn render_workspace_selector_content(
         }));
     }
 
+    let members = ws.summary.is_cloud.then(|| {
+        super::collab_widgets::tappable(
+            div()
+                .w_full()
+                .h(px(44.0))
+                .px(px(12.0))
+                .rounded(px(10.0))
+                .bg(palette.bg_surface)
+                .flex()
+                .items_center()
+                .text_size(px(14.0))
+                .text_color(palette.text_primary)
+                .child(strings.collab.members_title),
+            "mobile.sheet.ws.members_btn".to_string(),
+            accepts_input,
+            a11y_bounds,
+            cx,
+        )
+    });
     if compact {
         let sec_count = sections.len();
         let mut cols: Vec<ui::Div> = (0..sec_count.clamp(2, 3))
@@ -324,7 +343,7 @@ pub(super) fn render_workspace_selector_content(
             actions_row = actions_row.child(add_srv);
         }
         actions_row = actions_row.child(sign_in_btn.flex_1());
-        target = target.child(actions_row);
+        target = target.children(members).child(actions_row);
         cols.insert(footer_col, target);
         let mut row = row_dir(dir).w_full().gap(px(8.0)).items_start();
         for col in cols {
@@ -348,7 +367,7 @@ pub(super) fn render_workspace_selector_content(
     } else {
         actions_row = actions_row.child(sign_in_btn.flex_1());
     }
-    root.child(actions_row)
+    root.children(members).child(actions_row)
 }
 
 #[allow(clippy::too_many_arguments)]

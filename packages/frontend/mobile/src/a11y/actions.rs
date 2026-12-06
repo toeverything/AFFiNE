@@ -8,8 +8,8 @@ use std::{
 };
 
 use affine_client::{
-    AccessibilityBounds, AccessibilityTree, BreadcrumbAction, DirectKind, FolderForestState,
-    NavTarget, Origin, PlatformAccessibility,
+    AccessibilityBounds, AccessibilityTree, DirectKind, FolderForestState, NavTarget, Origin,
+    PlatformAccessibility,
 };
 use ui::{IntoElement, Styled, canvas};
 
@@ -45,6 +45,14 @@ pub(crate) fn a11y_bounds_probe_clipped(
     bounds_probe(id, map, 0.0, true)
 }
 
+pub(crate) fn a11y_bounds_probe_clipped_border(
+    id: impl Into<String>,
+    map: A11yBoundsMap,
+    border: f32,
+) -> impl IntoElement {
+    bounds_probe(id, map, border, true)
+}
+
 fn bounds_probe(
     id: impl Into<String>,
     map: A11yBoundsMap,
@@ -54,6 +62,7 @@ fn bounds_probe(
     let id = id.into();
     canvas(
         move |bounds, window, _| {
+            let bounds = bounds.dilate(ui::px(border));
             let bounds = if clipped {
                 bounds.intersect(&window.content_mask().bounds)
             } else {
@@ -66,10 +75,10 @@ fn bounds_probe(
             map.borrow_mut().insert(
                 id.clone(),
                 AccessibilityBounds {
-                    x: x - border,
-                    y: y - border,
-                    width: w + border * 2.0,
-                    height: h + border * 2.0,
+                    x,
+                    y,
+                    width: w.max(0.0),
+                    height: h.max(0.0),
                 },
             );
         },
@@ -231,7 +240,6 @@ pub fn perform_a11y_action_with_viewport(
         viewport_width,
         viewport_height,
         safe_area,
-        None,
     )
 }
 
@@ -244,7 +252,6 @@ pub(crate) fn perform_a11y_action_with_layout(
     viewport_width: f32,
     viewport_height: f32,
     safe_area: super::SafeAreaMetrics,
-    measured_breadcrumb: Option<&ui_kit::BreadcrumbBarLayout>,
 ) -> bool {
     if action == MobileA11yAction::Dismiss {
         if state.active_sheet != MobileSheet::None {
@@ -258,6 +265,18 @@ pub(crate) fn perform_a11y_action_with_layout(
         action,
         MobileA11yAction::ScrollForward | MobileA11yAction::ScrollBackward
     ) {
+        if state.active_sheet == MobileSheet::DocInfo {
+            let visible = state.sheet_extent.viewport;
+            let prev = state.sheet_scroll_y;
+            let step = (visible - 44.0).max(44.0);
+            let delta = if action == MobileA11yAction::ScrollForward {
+                step
+            } else {
+                -step
+            };
+            state.sheet_scroll_y = (prev + delta).clamp(0.0, state.sheet_extent.max_scroll());
+            return state.sheet_scroll_y != prev;
+        }
         if state.active_sheet != MobileSheet::None {
             return false;
         }
@@ -271,6 +290,31 @@ pub(crate) fn perform_a11y_action_with_layout(
                 safe_area,
             );
         }
+        if node_id == crate::views::JOURNAL_MONTH_VIEWPORT
+            && state.page_session.journal_month_expanded
+            && let Some(date) = state
+                .page_doc_id()
+                .and_then(|id| state.journal_strip_date(id))
+        {
+            let height = crate::views::month_weeks(&date).len() as f32 * 48.0;
+            let visible = crate::views::journal_month_viewport_height(
+                viewport_height - safe_area.top - safe_area.bottom,
+            );
+            let max_scroll = (height - visible).max(0.0);
+            let prev = state
+                .page_session
+                .journal_month_scroll_y
+                .clamp(0.0, max_scroll);
+            let step = (visible - 48.0).max(48.0);
+            state.page_session.journal_month_scroll_y = (prev
+                + if action == MobileA11yAction::ScrollForward {
+                    step
+                } else {
+                    -step
+                })
+            .clamp(0.0, max_scroll);
+            return state.page_session.journal_month_scroll_y != prev;
+        }
         if state.route != MobileRoute::Explorer {
             return false;
         }
@@ -283,7 +327,6 @@ pub(crate) fn perform_a11y_action_with_layout(
                 viewport_width,
                 viewport_height,
                 safe_area,
-                measured_breadcrumb,
             )
             .nodes
             .contains_key(node_id)
@@ -325,7 +368,6 @@ pub(crate) fn perform_a11y_action_with_layout(
             viewport_width,
             viewport_height,
             safe_area,
-            measured_breadcrumb,
         );
         if tree.nodes.contains_key(node_id) {
             state.focused_a11y_id = Some(node_id.to_string());
@@ -339,13 +381,12 @@ pub(crate) fn perform_a11y_action_with_layout(
     }
 
     // Reject stale node IDs that are not present in the live semantic tree for the current
-    // workspace, route, viewport, and measured breadcrumb layout.
+    // workspace, route, and viewport.
     if !super::build_accessibility_tree_with_layout(
         state,
         viewport_width,
         viewport_height,
         safe_area,
-        measured_breadcrumb,
     )
     .nodes
     .contains_key(node_id)
@@ -364,6 +405,10 @@ pub(crate) fn perform_a11y_action_with_layout(
         }
         "mobile.tab.journals" => {
             state.switch_tab(MobileTab::Journals, now_ms);
+            let today = state.today_date.clone();
+            state.select_journal_date(&today);
+            state.page_session.reset_journal_calendar();
+            state.open_or_create_journal_for_date(&today, now_ms);
             true
         }
         "mobile.home.quick_search" => {
@@ -379,10 +424,6 @@ pub(crate) fn perform_a11y_action_with_layout(
                 return false;
             };
             state.navigate_back_or_replace(parent_target, now_ms);
-            true
-        }
-        "mobile.page.drawer_btn" => {
-            state.open_workspace_drawer(Some("mobile.page.drawer_btn"), now_ms);
             true
         }
         "mobile.page.readonly_toggle" => state.toggle_page_readonly(),
@@ -564,33 +605,46 @@ pub(crate) fn perform_a11y_action_with_layout(
             };
             state.activate_setting(group, now_ms)
         }
+        "mobile.page.journal_strip.calendar_btn" => state.toggle_journal_calendar(),
         "mobile.page.journal_strip.prev_btn" => state.shift_journal_strip(-1),
         "mobile.page.journal_strip.next_btn" => state.shift_journal_strip(1),
         "mobile.page.journal_strip.today_btn" => {
             let today = state.today_date.clone();
-            state.open_journal_date(&today, now_ms)
+            if state.has_journal_on(&today) {
+                state.open_journal_date(&today, now_ms)
+            } else {
+                !state
+                    .open_or_create_journal_for_date(&today, now_ms)
+                    .is_empty()
+            }
         }
         _ if node_id.starts_with("mobile.page.journal_strip.day.") => {
             let date = node_id["mobile.page.journal_strip.day.".len()..].to_string();
-            state.open_journal_date(&date, now_ms)
+            if state.has_journal_on(&date) {
+                state.open_journal_date(&date, now_ms)
+            } else {
+                !state
+                    .open_or_create_journal_for_date(&date, now_ms)
+                    .is_empty()
+            }
         }
         _ if node_id.starts_with("mobile.journals.day.") => {
             let date = &node_id["mobile.journals.day.".len()..];
             state.select_journal_date(date);
             true
         }
-        "page.backlinks.pill" => {
-            state.open_sheet_from(MobileSheet::Backlinks, Some("page.backlinks.pill"), now_ms);
+        "mobile.explorer.tab.docs" => {
+            state.navigate_target(NavTarget::AllDocs, Origin::Direct(DirectKind::AllDocs));
             true
         }
-        "mobile.explorer.collections" => {
+        "mobile.explorer.tab.collections" => {
             state.navigate_target(
                 NavTarget::Collection(String::new()),
                 Origin::Direct(DirectKind::AllDocs),
             );
             true
         }
-        "mobile.explorer.tags" => {
+        "mobile.explorer.tab.tags" => {
             state.navigate_target(
                 NavTarget::Tag(String::new()),
                 Origin::Direct(DirectKind::AllDocs),
@@ -601,8 +655,13 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.navigate_target(NavTarget::Trash, Origin::Direct(DirectKind::AllDocs));
             true
         }
-        _ if node_id.starts_with("breadcrumb.slot.") => {
-            perform_breadcrumb_a11y_action(state, &node_id["breadcrumb.slot.".len()..], now_ms)
+        _ if node_id.starts_with("mobile.explorer.card_menu.mobile.explorer.doc.") => {
+            let raw = &node_id["mobile.explorer.card_menu.mobile.explorer.doc.".len()..];
+            let Some((ws_id, doc_id)) = crate::decode_scoped_doc_target(raw) else {
+                return false;
+            };
+            ws_id == state.active_workspace_id()
+                && state.open_explorer_doc_actions(doc_id, node_id, now_ms)
         }
         _ if node_id.starts_with("mobile.explorer.folder.") => {
             let folder_id = node_id["mobile.explorer.folder.".len()..].to_string();
@@ -639,27 +698,6 @@ pub(crate) fn perform_a11y_action_with_layout(
         }
         _ => false,
     }
-}
-
-fn perform_breadcrumb_a11y_action(state: &mut MobileAppState, slot_id: &str, now_ms: f64) -> bool {
-    let derivation = state.derive_breadcrumb();
-    let trigger = format!("breadcrumb.slot.{slot_id}");
-    if slot_id == "ellipsis" || slot_id == "breadcrumb.ellipsis" {
-        let owner_seq = derivation.chain_head_seq.unwrap_or(0);
-        state.click_breadcrumb_from(
-            &BreadcrumbAction::OpenLocationSheet { owner_seq },
-            Some(&trigger),
-            now_ms,
-        );
-        return true;
-    }
-    let Some(crumb) = derivation.crumbs.iter().find(|c| c.id == slot_id) else {
-        return false;
-    };
-    if !matches!(crumb.action, BreadcrumbAction::None) {
-        state.click_breadcrumb_from(&crumb.action, Some(&trigger), now_ms);
-    }
-    true
 }
 
 fn explorer_back_parent_target(state: &mut MobileAppState) -> Option<NavTarget> {

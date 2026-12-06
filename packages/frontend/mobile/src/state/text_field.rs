@@ -21,8 +21,6 @@ pub(crate) enum CaretMove {
 
 /// Font size of the `Search` query.
 pub(crate) const SEARCH_TEXT_SIZE: f32 = 14.0;
-/// Font size of the `WorkspaceDrawer` filter.
-pub(crate) const DRAWER_FILTER_TEXT_SIZE: f32 = 13.0;
 
 /// Horizontal scroll of a single-line field: how far its text line moves toward the end, and
 /// the window-space start edge and width of the line at the last paint.
@@ -219,7 +217,6 @@ impl TextFieldMut<'_> {
 
 enum ActiveTextField {
     Search,
-    Drawer,
     InviteEmail,
     Cloud(SignInField),
 }
@@ -238,8 +235,7 @@ impl MobileAppState {
             }
             MobileSheet::AddServer => ActiveTextField::Cloud(SignInField::ServerUrl),
             MobileSheet::Members => ActiveTextField::InviteEmail,
-            MobileSheet::WorkspaceDrawer => ActiveTextField::Drawer,
-            _ if self.route == MobileRoute::Search => ActiveTextField::Search,
+            MobileSheet::None if self.route == MobileRoute::Search => ActiveTextField::Search,
             _ => return None,
         })
     }
@@ -247,7 +243,6 @@ impl MobileAppState {
     pub(crate) fn active_marked_text_range(&self) -> Option<Range<usize>> {
         let preedit = match self.active_text_field_kind()? {
             ActiveTextField::Search => &self.search_preedit,
-            ActiveTextField::Drawer => &self.drawer_filter_preedit,
             ActiveTextField::InviteEmail => &self.collab.invite_email.preedit,
             ActiveTextField::Cloud(SignInField::Email) => &self.cloud.email_field.preedit,
             ActiveTextField::Cloud(SignInField::Password) => &self.cloud.password_field.preedit,
@@ -268,16 +263,6 @@ impl MobileAppState {
                     preedit: &mut self.search_preedit,
                     text_size: SEARCH_TEXT_SIZE,
                     scroll: self.search_scroll,
-                });
-            }
-            ActiveTextField::Drawer => {
-                return Some(TextFieldMut {
-                    text: &mut self.drawer_filter,
-                    selection: &mut self.drawer_filter_selection,
-                    reversed: &mut self.drawer_filter_reversed,
-                    preedit: &mut self.drawer_filter_preedit,
-                    text_size: DRAWER_FILTER_TEXT_SIZE,
-                    scroll: self.drawer_filter_scroll,
                 });
             }
             ActiveTextField::InviteEmail => &mut self.collab.invite_email,

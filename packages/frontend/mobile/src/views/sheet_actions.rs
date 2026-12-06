@@ -99,7 +99,6 @@ pub(super) fn render_doc_actions_content(
             DocAction::Favorite { favorited: true } => icons::FAVORITED,
             DocAction::Favorite { favorited: false } => icons::FAVORITE,
             DocAction::ViewInfo => icons::INFORMATION,
-            DocAction::LocationTrail => icons::FOLDER,
             DocAction::Toc => icons::TOC,
             DocAction::Share => icons::SHARE,
             DocAction::History => icons::HISTORY,
@@ -122,6 +121,9 @@ pub(super) fn render_doc_actions_content(
             let (ws_id, doc_id) = (ws_id.clone(), doc_id.clone());
             row = row.on_click(cx.listener(move |this, _, _, cx| {
                 let t = this.now_ms(cx);
+                if !this.state.doc_actions(&doc_id).contains(&action) {
+                    return;
+                }
                 match action {
                     DocAction::DefaultMode(mode) => {
                         this.state.close_sheet(t);
@@ -133,11 +135,6 @@ pub(super) fn render_doc_actions_content(
                     }
                     DocAction::ViewInfo => this.state.open_sheet_from(
                         MobileSheet::DocInfo,
-                        Some("mobile.page.more_btn"),
-                        t,
-                    ),
-                    DocAction::LocationTrail => this.state.open_sheet_from(
-                        MobileSheet::LocationAndTrail,
                         Some("mobile.page.more_btn"),
                         t,
                     ),
@@ -292,6 +289,9 @@ pub(super) fn render_confirm_delete_content(
     if accepts_input {
         confirm_btn = confirm_btn.on_click(cx.listener(move |this, _, _, cx| {
             let t = this.now_ms(cx);
+            if !this.state.can_write_doc(&ws_id, &doc_id) {
+                return;
+            }
             if trash {
                 this.move_doc_to_trash_action(&ws_id, &doc_id, t);
             } else {

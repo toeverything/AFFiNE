@@ -280,7 +280,7 @@ pub(super) fn sync_playground_edits_back(
     doc_id: &str,
     pv: &PlaygroundView,
 ) -> Option<u64> {
-    if state.is_active_workspace_write_fenced() {
+    if state.page_readonly(doc_id) {
         return state.active_workspace().doc_crdt_revision(doc_id);
     }
     let crdt_rev = pv
@@ -506,7 +506,7 @@ impl EmbeddedPageEditor {
                     };
                     let pv = editor.read(cx);
                     if pv.active_page_id() != Some(active_doc_id.as_str())
-                        || shell.state.is_active_workspace_write_fenced()
+                        || shell.state.page_readonly(&active_doc_id)
                     {
                         return;
                     }
@@ -559,15 +559,18 @@ impl EmbeddedPageEditor {
         };
         // A fenced workspace keeps its bytes, so the editor reloads them over an edit that
         // reached it anyway.
-        let reverted = state.is_active_workspace_write_fenced()
-            && entity.read(cx).doc_rev() != self.last_doc_rev;
+        let reverted =
+            state.page_readonly(doc_id) && entity.read(cx).doc_rev() != self.last_doc_rev;
         let ws = state.active_workspace();
+        let crdt_rev = ws.doc_crdt_revision(doc_id);
+        // Load the first stored update over the cold page's preview block tree.
+        let hydrated = self.synced_crdt_rev.is_none() && crdt_rev.is_some();
         let switched_doc = reverted
+            || hydrated
             || self
                 .loaded_doc
                 .as_ref()
                 .is_none_or(|(ws_id, id)| *ws_id != ws.scope.workspace_id || id != doc_id);
-        let crdt_rev = ws.doc_crdt_revision(doc_id);
         let remote_changed =
             !switched_doc && crdt_rev.is_some() && crdt_rev != self.synced_crdt_rev;
         let directory_only = display_changed && entity.read(cx).doc_rev() == self.last_doc_rev;
@@ -671,7 +674,7 @@ impl EmbeddedPageEditor {
         let crate::state::MobileRoute::Page(doc_id) = state.route.clone() else {
             return None;
         };
-        if state.is_active_workspace_write_fenced() {
+        if state.page_readonly(&doc_id) {
             return None;
         }
         let editor = self.entity.clone()?;

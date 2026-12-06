@@ -19,6 +19,7 @@ pub(super) fn doc_card(
     workspace_id: &str,
     mode: ThemeMode,
     visible: bool,
+    writable: bool,
     palette: MobilePalette,
     dir: Direction,
     bounds: &A11yBoundsMap,
@@ -47,7 +48,9 @@ pub(super) fn doc_card(
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             let now = this.now_ms(cx);
-            this.toggle_favorite_action(&ws, &doc_id, now);
+            if this.state.can_write_doc(&ws, &doc_id) {
+                this.toggle_favorite_action(&ws, &doc_id, now);
+            }
             cx.notify();
         }))
         .child(a11y_bounds_probe_clipped(favorite_id, bounds.clone()))
@@ -114,7 +117,7 @@ pub(super) fn doc_card(
                         .text_size(px(16.0))
                         .child(doc.title.clone()),
                 )
-                .child(favorite),
+                .children(writable.then_some(favorite)),
         )
         .child(
             div()

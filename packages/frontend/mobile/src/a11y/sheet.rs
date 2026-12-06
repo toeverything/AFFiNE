@@ -1,4 +1,4 @@
-//! Modal bottom-sheet accessibility tree builder (every `MobileSheet`, the drawer included).
+//! Modal bottom-sheet accessibility tree builder.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +11,7 @@ use crate::{
         DocAction, ExperimentalFlag, MobileAppState, MobileRoute, MobileSheet, TocEntry,
         VIEW_MODE_SWITCH,
     },
-    views::{doc_info_rows, doc_info_tag_id},
+    views::{doc_info_crumb_label, doc_info_rows, doc_info_tag_id},
 };
 
 use super::SafeAreaMetrics;
@@ -128,8 +128,10 @@ pub(super) fn insert_sheet_a11y_nodes(
             let mut rows = Vec::new();
             for group in state.workspace_groups() {
                 let (indices, scope_id_opt) = match group {
-                    crate::state::WorkspaceDrawerGroup::Local { workspaces } => (workspaces, None),
-                    crate::state::WorkspaceDrawerGroup::Account {
+                    crate::state::WorkspaceSelectorGroup::Local { workspaces } => {
+                        (workspaces, None)
+                    }
+                    crate::state::WorkspaceSelectorGroup::Account {
                         server_id,
                         access,
                         workspaces,
@@ -143,7 +145,11 @@ pub(super) fn insert_sheet_a11y_nodes(
                     let ws = &state.workspace_store[i];
                     rows.push((
                         format!("mobile.sheet.ws.{}", ws.summary.id),
-                        ws.summary.name.clone(),
+                        format!(
+                            "{} · {}",
+                            ws.summary.name,
+                            strings.sync_status_label(ws.sync_status)
+                        ),
                         i == state.active_workspace_idx,
                         48.0,
                     ));
@@ -157,7 +163,14 @@ pub(super) fn insert_sheet_a11y_nodes(
                     ));
                 }
             }
-            if !state.active_workspace().summary.is_cloud {
+            if state.active_workspace_is_cloud() {
+                rows.push((
+                    "mobile.sheet.ws.members_btn".to_string(),
+                    strings.collab.members_title.to_string(),
+                    false,
+                    44.0,
+                ));
+            } else {
                 rows.push((
                     "mobile.sheet.ws.enable_cloud_btn".to_string(),
                     strings.enable_cloud_start.to_string(),
@@ -185,26 +198,6 @@ pub(super) fn insert_sheet_a11y_nodes(
                 44.0,
             ));
             cols.push(rows);
-        }
-        MobileSheet::Backlinks => {
-            let doc_id = match &state.route {
-                MobileRoute::Page(id) => id.clone(),
-                _ => String::new(),
-            };
-            let bl = state.backlinks_for(&doc_id);
-            cols.push(
-                bl.items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, item)| {
-                        let title = state
-                            .doc_by_id(&item.source_doc_id)
-                            .map(|d| d.display_title(state.locale()))
-                            .unwrap_or_else(|| item.source_doc_id.clone());
-                        (format!("mobile.sheet.backlink.{i}"), title, false, 46.0)
-                    })
-                    .collect(),
-            );
         }
         MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc => {
             let trash = state.active_sheet == MobileSheet::ConfirmTrashDoc;
@@ -257,6 +250,14 @@ pub(super) fn insert_sheet_a11y_nodes(
                 }
                 .to_string(),
             ));
+        }
+        MobileSheet::ExplorerDocActions => {
+            cols.push(
+                crate::views::explorer_cards::menu_actions(state)
+                    .into_iter()
+                    .map(|(id, label, _)| (id.to_string(), label.to_string(), false, 44.0))
+                    .collect(),
+            );
         }
         MobileSheet::DocActions => {
             let doc_id = state.page_doc_id().unwrap_or_default().to_string();
@@ -354,6 +355,36 @@ pub(super) fn insert_sheet_a11y_nodes(
             );
         }
         MobileSheet::DocInfo => {
+            let mut navigation = Vec::new();
+            if let Some(info) = &state.page_session.doc_info {
+                for crumb in &info.breadcrumb.crumbs {
+                    let id = format!("mobile.sheet.doc_info.crumb.{}", crumb.id);
+                    if crumb.action == affine_client::BreadcrumbAction::None {
+                        disabled_rows.push(id.clone());
+                    }
+                    navigation.push((
+                        id,
+                        doc_info_crumb_label(state, crumb),
+                        crumb.is_current,
+                        44.0,
+                    ));
+                }
+                if !info.breadcrumb.crumbs.iter().any(|crumb| crumb.is_switcher) {
+                    navigation.push((
+                        "mobile.sheet.doc_info.location_trail".to_string(),
+                        strings.location_trail_title.to_string(),
+                        false,
+                        48.0,
+                    ));
+                }
+                for (index, item) in info.backlinks.items.iter().enumerate() {
+                    let title = state.doc_by_id(&item.source_doc_id).map_or_else(
+                        || item.source_doc_id.clone(),
+                        |doc| doc.display_title(state.locale()),
+                    );
+                    navigation.push((format!("mobile.sheet.backlink.{index}"), title, false, 46.0));
+                }
+            }
             let doc_id = state.page_doc_id().unwrap_or_default().to_string();
             let (times, links) = doc_info_rows(state, &doc_id);
             for (id, _, label, value) in times.into_iter().chain(links) {
@@ -364,132 +395,20 @@ pub(super) fn insert_sheet_a11y_nodes(
                     44.0,
                 ));
             }
-            switch_rows = true;
+
             let doc_tags = state
                 .doc_by_id(&doc_id)
                 .map(|d| d.tags.clone())
                 .unwrap_or_default();
-            cols.push(
-                state
-                    .active_workspace()
-                    .tags
-                    .iter()
-                    .map(|(tag_id, name)| {
-                        (
-                            doc_info_tag_id(tag_id),
-                            name.clone(),
-                            doc_tags.contains(tag_id),
-                            44.0,
-                        )
-                    })
-                    .collect(),
-            );
-        }
-        MobileSheet::WorkspaceDrawer => {
-            let is_tablet = viewport_width >= 720.0 && !compact;
-            let sections = state.drawer_sections();
-            intro_nodes.push((
-                "mobile.drawer.filter_bar".to_string(),
-                AccessibilityRole::TextField,
-                strings.drawer_filter_placeholder.to_string(),
-                44.0,
-            ));
-            let mut items = vec![
-                (
-                    "mobile.drawer.close_btn".to_string(),
-                    strings.close_label.to_string(),
-                    false,
-                    44.0,
-                ),
-                (
-                    "mobile.drawer.account_btn".to_string(),
-                    if state.cloud.active_account_info().is_some() {
-                        strings.account_title
-                    } else {
-                        strings.sign_in_label
-                    }
-                    .to_string(),
-                    false,
-                    44.0,
-                ),
-                (
-                    "mobile.drawer.switch_ws_btn".to_string(),
-                    strings.switch_workspace.to_string(),
-                    false,
-                    44.0,
-                ),
-                (
-                    "mobile.drawer.new_doc_btn".to_string(),
-                    strings.new_doc_label.to_string(),
-                    false,
-                    44.0,
-                ),
-            ];
-            if state.active_workspace_is_cloud() {
-                items.insert(
-                    3,
-                    (
-                        "mobile.drawer.members_btn".to_string(),
-                        strings.collab.members_title.to_string(),
-                        false,
-                        44.0,
-                    ),
-                );
-            }
-            if !compact && !state.active_workspace().summary.is_cloud {
-                items.push((
-                    "mobile.drawer.enable_cloud_btn".to_string(),
-                    strings.enable_cloud_start.to_string(),
-                    false,
-                    44.0,
-                ));
-            }
-            if !state.drawer_filter.is_empty() {
-                items.push((
-                    "mobile.drawer.filter_clear_btn".to_string(),
-                    strings.clear_label.to_string(),
-                    false,
-                    44.0,
-                ));
-            }
-            if compact {
-                for (id, title) in sections.all_docs.iter().take(2) {
-                    items.push((
-                        format!("mobile.drawer.doc.{id}"),
-                        title.clone(),
-                        false,
-                        44.0,
-                    ));
+            let writable = state.can_write_doc(state.active_workspace_id(), &doc_id);
+            navigation.extend(state.active_workspace().tags.iter().map(|(tag_id, name)| {
+                let id = doc_info_tag_id(tag_id);
+                if !writable {
+                    disabled_rows.push(id.clone());
                 }
-            } else {
-                for (id, title) in sections.favorites.iter().take(2) {
-                    items.push((
-                        format!("mobile.drawer.fav.{id}"),
-                        title.clone(),
-                        false,
-                        44.0,
-                    ));
-                }
-                if viewport_height >= 720.0 {
-                    for (id, title) in sections.recent.iter().take(2) {
-                        items.push((
-                            format!("mobile.drawer.recent.{id}"),
-                            title.clone(),
-                            false,
-                            44.0,
-                        ));
-                    }
-                }
-                for (id, title) in sections.all_docs.iter().take(if is_tablet { 6 } else { 3 }) {
-                    items.push((
-                        format!("mobile.drawer.doc.{id}"),
-                        title.clone(),
-                        false,
-                        44.0,
-                    ));
-                }
-            }
-            cols.push(items);
+                (id, name.clone(), doc_tags.contains(tag_id), 44.0)
+            }));
+            cols.push(navigation);
         }
         MobileSheet::SignIn
         | MobileSheet::AddServer
@@ -517,6 +436,14 @@ pub(super) fn insert_sheet_a11y_nodes(
         MobileSheet::None => {}
     }
 
+    if let Some((_, _, confirm_id, _)) = &confirm_rows
+        && state
+            .pending_delete_target
+            .as_ref()
+            .is_some_and(|(ws, doc)| !state.can_write_doc(ws, doc))
+    {
+        disabled_rows.push(confirm_id.clone());
+    }
     let intro_gap = if intro_nodes.len() > 1 { 6.0 } else { 0.0 };
     let intro_h: f32 = intro_nodes.iter().map(|(_, _, _, h)| *h).sum::<f32>() + intro_gap;
     let max_col_h = if confirm_rows.is_some() {
@@ -533,10 +460,7 @@ pub(super) fn insert_sheet_a11y_nodes(
     let mut sheet_children = Vec::new();
     if !matches!(
         state.active_sheet,
-        MobileSheet::ConfirmDeleteDoc
-            | MobileSheet::ConfirmTrashDoc
-            | MobileSheet::AddServer
-            | MobileSheet::WorkspaceDrawer
+        MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc | MobileSheet::AddServer
     ) {
         let done_w = 56.0_f32;
         let done_x = if is_rtl {
@@ -607,10 +531,6 @@ pub(super) fn insert_sheet_a11y_nodes(
         intro_y += h;
     }
 
-    if let Some(field) = nodes.get_mut("mobile.drawer.filter_bar") {
-        field.value = Some(state.drawer_filter.clone());
-    }
-
     if let Some((cancel_id, cancel_name, confirm_id, confirm_name)) = confirm_rows {
         let btn_w = ((inner_w - 10.0) * 0.5).max(44.0);
         let btn_y =
@@ -632,7 +552,10 @@ pub(super) fn insert_sheet_a11y_nodes(
                     role: AccessibilityRole::Button,
                     name,
                     value: None,
-                    state: AccessibilityState::default(),
+                    state: AccessibilityState {
+                        disabled: disabled_rows.contains(&id),
+                        ..AccessibilityState::default()
+                    },
                     focused: false,
                     bounds: AccessibilityBounds {
                         x,
@@ -647,7 +570,7 @@ pub(super) fn insert_sheet_a11y_nodes(
         }
     }
 
-    let is_toc = state.active_sheet == MobileSheet::Toc;
+    let scrolls = matches!(state.active_sheet, MobileSheet::Toc | MobileSheet::DocInfo);
     for (c_idx, col) in cols.into_iter().enumerate() {
         let col_x = if is_rtl {
             (viewport_width - pad - ((c_idx + 1) as f32) * col_w - (c_idx as f32) * col_gap)
@@ -657,7 +580,8 @@ pub(super) fn insert_sheet_a11y_nodes(
         };
         let mut y = content_top + 16.0;
         for (id, name, selected, h) in col {
-            let (row_y, row_h) = if is_toc {
+            let is_switch = switch_rows || id.starts_with("mobile.sheet.doc_info.tag.");
+            let (row_y, row_h) = if scrolls {
                 (y - state.sheet_scroll_y, h)
             } else {
                 let clamped_y = y.min((panel_bottom - h).max(content_top));
@@ -672,8 +596,8 @@ pub(super) fn insert_sheet_a11y_nodes(
                     value: None,
                     state: AccessibilityState {
                         disabled: disabled_rows.contains(&id),
-                        selected: selected && !switch_rows,
-                        checked: switch_rows.then_some(selected),
+                        selected: selected && !is_switch,
+                        checked: is_switch.then_some(selected),
                         ..AccessibilityState::default()
                     },
                     focused: false,

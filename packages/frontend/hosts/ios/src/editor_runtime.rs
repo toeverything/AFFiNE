@@ -738,7 +738,7 @@ impl IosEditorRuntime {
     }
 
     /// Platform back action: the page editor closes its own overlay first, then the shell
-    /// closes a sheet or the drawer, or steps back through its route history.
+    /// closes a sheet or steps back through its route history.
     pub(crate) fn handle_back(&mut self) -> bool {
         let handled = self.app.update(|cx| {
             self.view()

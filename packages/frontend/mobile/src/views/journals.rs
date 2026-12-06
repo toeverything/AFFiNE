@@ -443,9 +443,17 @@ pub(crate) fn shift_iso_date(iso_date: &str, delta_days: i64) -> String {
     format!("{ny:04}-{nm:02}-{nd:02}")
 }
 
-/// Pure calendar week derivation (Monday..Sunday) from an ISO `YYYY-MM-DD` date string.
-/// Returns `(weekday_short, day_number, full_iso_date)` for each of the 7 days.
-pub(crate) fn week_days_for_date(iso_date: &str) -> Vec<(&'static str, String, String)> {
+pub(crate) const JOURNAL_MONTH_VIEWPORT: &str = "mobile.page.journal_strip.month";
+
+pub(crate) fn journal_month_viewport_height(viewport_h: f32) -> f32 {
+    let chrome = 52.0 + 44.0 + 20.0 + 14.0 + crate::state::TAB_BAR_HEIGHT;
+    (((viewport_h - chrome) / 48.0).floor().max(1.0)) * 48.0
+}
+
+pub(crate) type JournalDay = (&'static str, String, String);
+
+/// Pure calendar week derivation (Monday to Sunday) from an ISO date string.
+pub(crate) fn week_days_for_date(iso_date: &str) -> Vec<JournalDay> {
     const LABELS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
     let Some((y, m, d)) = parse_iso_date(iso_date) else {
         return LABELS
@@ -469,6 +477,43 @@ pub(crate) fn week_days_for_date(iso_date: &str) -> Vec<(&'static str, String, S
             )
         })
         .collect()
+}
+
+pub(crate) fn shift_iso_month(date: &str, step: i64) -> String {
+    let Some((year, month, _)) = parse_iso_date(date) else {
+        return date.to_string();
+    };
+    let month = i64::from(year) * 12 + i64::from(month) - 1 + step;
+    format!(
+        "{:04}-{:02}-01",
+        month.div_euclid(12),
+        month.rem_euclid(12) + 1
+    )
+}
+
+pub(crate) fn month_weeks(date: &str) -> Vec<Vec<JournalDay>> {
+    let first = shift_iso_month(date, 0);
+    let month = first.get(..7);
+    let mut week = week_days_for_date(&first);
+    let mut weeks = Vec::new();
+    while week.iter().any(|(_, _, day)| day.get(..7) == month) {
+        let Some((_, _, end)) = week.last() else {
+            break;
+        };
+        let next = week_days_for_date(&shift_iso_date(end, 1));
+        if next == week {
+            break;
+        }
+        weeks.push(week);
+        week = next;
+    }
+    weeks
+}
+
+pub(crate) fn journal_day_start_ms(date: &str) -> i64 {
+    parse_iso_date(date).map_or(0, |(year, month, day)| {
+        days_from_civil(year, month, day).saturating_mul(86_400_000)
+    })
 }
 
 /// Format Unix milliseconds as a UTC `YYYY-MM-DD HH:MM` date and time.

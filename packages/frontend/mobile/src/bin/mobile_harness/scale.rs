@@ -1,5 +1,5 @@
 //! `mobile-harness scale-probe [--json <path>] [--png <dir>]`: per-frame timings and heap
-//! allocations of the Explorer, folder, Search, drawer, and Page routes and of a steady bridge
+//! allocations of the Explorer, folder, Search, workspace selector, and Page frames and of a steady bridge
 //! sync pair with 10 / 100 / 1,000 extra documents at a fixed `390×844` viewport, plus the
 //! deterministic work counters (built list rows, derived rebuilds, bridge bytes read) for each
 //! case. With `--png`, it renders 1,000-document lists at several scroll offsets instead.
@@ -147,7 +147,6 @@ fn frames(session: &MobileSession, mut step: impl FnMut(&mut MobileAppState)) ->
     out["explorer_builds"] = json!(stats.explorer_builds - stats_before.explorer_builds);
     out["home_builds"] = json!(stats.home_builds - stats_before.home_builds);
     out["search_builds"] = json!(stats.search_builds - stats_before.search_builds);
-    out["drawer_builds"] = json!(stats.drawer_builds - stats_before.drawer_builds);
     out["index_builds"] = json!(stats.index_builds - stats_before.index_builds);
     out["breadcrumb_builds"] = json!(stats.breadcrumb_builds - stats_before.breadcrumb_builds);
     out["explorer_mounted_rows"] = json!(stats.explorer_mounted_rows);
@@ -194,11 +193,11 @@ fn route_cases(n: usize) -> Result<Value> {
 
     session.update_state(|s| {
         s.switch_tab(MobileTab::Home, 0.0);
-        s.open_workspace_drawer(None, 0.0);
+        s.open_sheet(MobileSheet::WorkspaceSelector, 0.0);
         s.settle_animations(1_000.0);
     })?;
     session.draw();
-    out["drawer"] = frames(&session, |_| {})?;
+    out["workspace_selector"] = frames(&session, |_| {})?;
 
     session.update_state(|s| {
         s.close_sheet(1_000.0);
@@ -209,7 +208,7 @@ fn route_cases(n: usize) -> Result<Value> {
     out["page"] = frames(&session, |_| {})?;
     anyhow::ensure!(
         session.update_state(|s| s.active_sheet == MobileSheet::None)?,
-        "drawer must be closed before measuring the page"
+        "the sheet must be closed before measuring the page"
     );
     Ok(out)
 }

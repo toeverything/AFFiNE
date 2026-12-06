@@ -132,7 +132,7 @@ impl IosEditorRuntime {
         true
     }
 
-    /// Close a sheet, the drawer, or the page, or step back through the route history.
+    /// Close a sheet or step back through the route history.
     /// Returns `false` at the root route, where the platform handles back.
     pub(crate) fn shell_back(&mut self) -> bool {
         let Some(shell) = self.root.shell() else {
@@ -163,22 +163,19 @@ impl IosEditorRuntime {
         handled
     }
 
-    /// Whether a shell text field holds keyboard focus: Search with no sheet above it, or the
-    /// drawer filter.
+    /// Whether a shell text field holds keyboard focus.
     pub(crate) fn shell_search_focused(&self) -> bool {
         self.shell_text_focus() == Some(true)
     }
 
-    /// Whether a sheet covers the shell while no shell text field has focus. Text and
-    /// composition edits are then dropped instead of reaching the page editor under the sheet.
+    /// Whether a sheet covers the shell and blocks text and composition edits.
     pub(crate) fn shell_blocks_text_input(&self) -> bool {
         self.shell_text_focus() == Some(false)
     }
 
     /// `Some(true)` when a shell text field has focus, `Some(false)` when a sheet covers the
     /// shell without one, and `None` when the shell takes no part in text input. A sheet with a
-    /// field (the drawer filter, sign-in, server, and `Members` fields) takes text once its field
-    /// holds the focus.
+    /// field (sign-in, server, or `Members`) takes text when the field has focus.
     fn shell_text_focus(&self) -> Option<bool> {
         let shell = self.root.shell()?;
         self.app
@@ -566,16 +563,12 @@ mod tests {
             .is_some()
         );
 
-        // A sheet or the drawer above the page owns touches and back: the page editor exposes
-        // no input, document positions, or selection until back closes it.
+        // Modal sheets hide the page editor from the native input system until Back.
         let page_text = rt.utf16_text();
-        // An overlay sheet takes the focus from the editor, so the keyboard has no text; the
-        // drawer leaves the focus where it is. `(sheet, the editor keeps the focus)`
-        for (sheet, editor_focus) in [
-            (MobileSheet::DocActions, false),
-            (MobileSheet::WorkspaceDrawer, true),
-        ] {
+        for sheet in [MobileSheet::DocActions, MobileSheet::WorkspaceSelector] {
             open_sheet(&mut rt, sheet);
+            assert_eq!(active_sheet(&rt), Some(sheet));
+            assert!(rt.shell_blocks_text_input());
             // Text and composition edits under the sheet are dropped.
             rt.insert_text(&"LEAK".encode_utf16().collect::<Vec<u16>>());
             rt.set_marked_text(
@@ -586,12 +579,8 @@ mod tests {
                 },
             );
             let _ = rt.render_frame(0.75);
-            let shown = if editor_focus {
-                page_text.clone()
-            } else {
-                Vec::new()
-            };
-            assert_eq!(rt.utf16_text(), shown, "{sheet:?} input text");
+            assert!(rt.utf16_text().is_empty(), "{sheet:?} input text");
+            assert_eq!(rt.marked_range().length, 0, "{sheet:?} marked text");
             assert!(
                 rt.app.update(|cx| rt.root.editor(cx)).is_none(),
                 "{sheet:?}"
@@ -646,18 +635,13 @@ mod tests {
         assert_eq!(rt.shell_route(), 1);
         assert!(!rt.handle_back());
 
-        // The drawer filter, once it holds focus, takes text: the runtime stops dropping edits
-        // and asks for the keyboard.
-        open_sheet(&mut rt, MobileSheet::WorkspaceDrawer);
-        if let Some(shell) = rt.root.shell() {
-            let _ = rt
-                .app
-                .update(|cx| shell.update(cx, |s, window, cx| window.focus(&s.search_focus, cx)));
-        }
-        assert!(rt.shell_search_focused() && !rt.shell_blocks_text_input());
-        rt.insert_text(&"filter".encode_utf16().collect::<Vec<u16>>());
-        assert!(rt.handle_back(), "back closes the drawer");
+        // The Home workspace button opens a modal sheet and Back dismisses it.
+        tap(&mut rt, 4, "mobile.home.workspace_btn");
+        assert_eq!(active_sheet(&rt), Some(MobileSheet::WorkspaceSelector));
+        assert!(rt.shell_blocks_text_input());
+        assert!(rt.handle_back());
         let _ = rt.render_frame(0.85);
+        assert_eq!(active_sheet(&rt), Some(MobileSheet::None));
         assert!(!rt.shell_search_focused() && !rt.shell_blocks_text_input());
         assert_eq!(rt.shell_route(), 1);
 
@@ -823,6 +807,8 @@ mod tests {
 
     #[test]
     fn shell_links_open_pages_readers_and_invites_and_wait_for_the_mount() {
+        // The anonymous reader uses the active cloud runtime. Keep other tests out.
+        let _guard = crate::cloud::active_cloud_test_guard();
         let base =
             std::env::temp_dir().join(format!("affine-ios-shell-links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -894,21 +880,25 @@ mod tests {
     }
 
     #[test]
-    fn scrolled_drawer_filter_maps_caret_rects_and_touches_to_the_same_offsets() {
-        const QUERY: &str = "offline-first collaborative workspace synchronization notes";
+    fn scrolled_search_field_maps_caret_rects_and_touches_to_the_same_offsets() {
+        const QUERY: &str =
+            "local drafts and offline-first collaborative workspace synchronization notes";
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
             .expect("shell runtime");
         let _ = rt.render_frame(0.1);
-        open_sheet(&mut rt, MobileSheet::WorkspaceDrawer);
-        if let Some(shell) = rt.root.shell() {
-            let _ = rt
-                .app
-                .update(|cx| shell.update(cx, |s, window, cx| window.focus(&s.search_focus, cx)));
-        }
+        tap(&mut rt, 1, "mobile.home.quick_search");
+        assert_eq!(rt.shell_route(), 4);
+        tap(&mut rt, 2, "mobile.search.input");
+        assert!(rt.shell_search_focused());
         rt.insert_text(&QUERY.encode_utf16().collect::<Vec<u16>>());
         for frame in 0..3 {
-            let _ = rt.render_frame(1.0 + f64::from(frame));
+            let _ = rt.render_frame(3.0 + f64::from(frame));
         }
+        let shell = rt.root.shell().expect("mobile shell");
+        let scroll = rt
+            .app
+            .update(|cx| shell.read_with(cx, |s, _| s.state.search_scroll.offset));
+        assert!(scroll.expect("search scroll offset") > 0.0);
         let len = QUERY.encode_utf16().count() as u32;
         // The caret rect of each offset, given back as a touch, lands on the same offset: the
         // end of the line, the start of `notes`, and the start of `synchronization`.

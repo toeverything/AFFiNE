@@ -1,5 +1,5 @@
-//! Closed-form animated mobile bottom sheets (`Location & Trail`, `Backlinks`,
-//! `WorkspaceSelector`, `Experimental`, `DocActions` and its `View Info`, `Table of contents`,
+//! Closed-form animated mobile bottom sheets (`Location & Trail`,
+//! `WorkspaceSelector`, `Experimental`, `DocActions` and its `Doc Info`, `Table of contents`,
 //! and journal conflict sheets) with closing-transition content retention and input release.
 
 use affine_client::{BreadcrumbAction, ContextState, LocationChoice};
@@ -22,7 +22,6 @@ use super::{
 pub(super) fn render_active_sheet(
     state: &mut MobileAppState,
     sheet_kind: MobileSheet,
-    viewport_w: f32,
     viewport_h: f32,
     now_ms: f64,
     progress: f32,
@@ -35,23 +34,6 @@ pub(super) fn render_active_sheet(
     window: &Window,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
-    if sheet_kind == MobileSheet::WorkspaceDrawer {
-        return super::drawer::render_workspace_drawer(
-            state,
-            viewport_w,
-            viewport_h,
-            progress,
-            accepts_input,
-            text_focus,
-            palette,
-            dir,
-            strings,
-            a11y_bounds,
-            window,
-            cx,
-        )
-        .into_any_element();
-    }
     let dark = state.resolved_theme() == ui_tokens::ThemeMode::Dark;
     let panel_bg = if dark {
         palette.bg_canvas
@@ -412,19 +394,21 @@ pub(super) fn render_active_sheet(
                 ),
             );
         }
-        MobileSheet::DocActions => {
-            content = content.child(super::sheet_actions::render_doc_actions_content(
+        MobileSheet::ExplorerDocActions => {
+            content = content.child(super::explorer_cards::render_menu(
                 state,
+                super::explorer_rows::ExplorerEnv {
+                    palette,
+                    dir,
+                    strings,
+                    a11y_bounds,
+                },
                 accepts_input,
-                palette,
-                dir,
-                strings,
-                a11y_bounds,
                 cx,
             ));
         }
-        MobileSheet::Backlinks => {
-            content = content.child(super::toc_sheet::render_backlinks_content(
+        MobileSheet::DocActions => {
+            content = content.child(super::sheet_actions::render_doc_actions_content(
                 state,
                 accepts_input,
                 palette,
@@ -500,7 +484,7 @@ pub(super) fn render_active_sheet(
         MobileSheet::DocInfo => {
             content = content.child(super::doc_info_sheet::render_doc_info_content(
                 state,
-                compact,
+                viewport_h,
                 accepts_input,
                 palette,
                 dir,
@@ -618,7 +602,7 @@ pub(super) fn render_active_sheet(
                 cx,
             ));
         }
-        MobileSheet::WorkspaceDrawer | MobileSheet::None => {}
+        MobileSheet::None => {}
     }
 
     super::sheet_motion::render_sheet_frame(

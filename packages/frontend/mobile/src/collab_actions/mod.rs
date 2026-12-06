@@ -284,7 +284,10 @@ impl MobileShellView {
             Some(_) => share.can_publish,
             None => share.can_unpublish,
         });
-        if !allowed || self.state.collab.is_busy() {
+        if !allowed
+            || self.state.collab.is_busy()
+            || !self.state.can_write_doc(&panel.workspace_id, &panel.doc_id)
+        {
             return;
         }
         let (scope, ws, doc) = (
@@ -360,6 +363,12 @@ impl MobileShellView {
                 let Some(doc_id) = self.state.page_doc_id().map(str::to_string) else {
                     return false;
                 };
+                if !self
+                    .state
+                    .can_write_doc(self.state.active_workspace_id(), &doc_id)
+                {
+                    return false;
+                }
                 self.open_share_action(&doc_id, cx);
                 true
             }
@@ -367,11 +376,19 @@ impl MobileShellView {
                 let Some(doc_id) = self.state.page_doc_id().map(str::to_string) else {
                     return false;
                 };
+                if !self
+                    .state
+                    .can_write_doc(self.state.active_workspace_id(), &doc_id)
+                {
+                    return false;
+                }
                 self.open_history_action(&doc_id, cx);
                 true
             }
-            (MobileSheet::None | MobileSheet::WorkspaceDrawer, "mobile.drawer.members_btn") => {
-                self.open_members_action(Some("mobile.drawer.members_btn"), cx);
+            (MobileSheet::WorkspaceSelector, "mobile.sheet.ws.members_btn")
+                if self.state.active_workspace_is_cloud() =>
+            {
+                self.open_members_action(Some("mobile.sheet.ws.members_btn"), cx);
                 true
             }
             (MobileSheet::Share, "mobile.sheet.share.publish_toggle") => {

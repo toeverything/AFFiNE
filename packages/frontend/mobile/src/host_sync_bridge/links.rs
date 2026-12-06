@@ -9,8 +9,7 @@ use super::{DeepLink, WorkspaceKey};
 use crate::{MobileShellView, state::MobileAppState};
 
 impl MobileShellView {
-    /// Whether typed text has a field of the shell to go to: a field of the open sheet, the
-    /// drawer filter, or the query of the `Search` route.
+    /// Whether the open sheet has a field or the `Search` query can take input.
     pub fn has_text_field(&mut self) -> bool {
         self.state.active_text_field().is_some()
     }

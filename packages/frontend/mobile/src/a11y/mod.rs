@@ -15,7 +15,11 @@ pub use actions::{
     a11y_bounds_probe_border, apply_measured_bounds, derive_explorer_doc_origin,
     perform_a11y_action, perform_a11y_action_with_viewport,
 };
-pub(crate) use actions::{a11y_bounds_probe_clipped, perform_a11y_action_with_layout};
+pub(crate) use actions::{
+    a11y_bounds_probe_clipped, a11y_bounds_probe_clipped_border, perform_a11y_action_with_layout,
+};
+
+pub(crate) use page::measure_page_content;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -23,7 +27,6 @@ use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState,
     AccessibilityTree,
 };
-use ui_kit::BreadcrumbBarLayout;
 
 use crate::state::{
     MobileAppState, MobileRoute, MobileSheet, MobileTab, SettingRowInteraction, SettingsGroupId,
@@ -59,12 +62,10 @@ pub fn build_accessibility_tree(
         viewport_width,
         viewport_height,
         SafeAreaMetrics::default(),
-        None,
     )
 }
 
-/// Build the production accessibility tree using actual four-edge safe-area insets and optional
-/// measured [`BreadcrumbBarLayout`] so screen geometry and semantic bounds stay synchronized.
+/// Build the production accessibility tree using the four safe-area insets.
 ///
 /// While a modal sheet is open (`state.active_sheet != MobileSheet::None`), background landmarks
 /// and controls are pruned so screen readers interact exclusively with the active dialog.
@@ -73,7 +74,6 @@ pub fn build_accessibility_tree_with_layout(
     viewport_width: f32,
     viewport_height: f32,
     safe: SafeAreaMetrics,
-    measured_breadcrumb: Option<&BreadcrumbBarLayout>,
 ) -> AccessibilityTree {
     let locale = state.locale();
     let strings = locale.strings();
@@ -257,11 +257,10 @@ pub fn build_accessibility_tree_with_layout(
             &doc_id,
             content_left,
             content_w,
+            viewport_height,
             safe,
             is_rtl,
-            measured_breadcrumb,
             &mut nodes,
-            &mut root_children,
             &mut main_children,
         );
     }

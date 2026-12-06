@@ -1,8 +1,7 @@
-//! Revision-keyed caches derived from one workspace slice (search hits, drawer sections, and
+//! Revision-keyed caches derived from one workspace slice (search hits and
 //! Explorer lists) with deterministic work counters.
 
 use std::{
-    cmp::Reverse,
     fmt,
     sync::{
         Arc, Mutex,
@@ -19,11 +18,6 @@ use crate::{explorer_model::ExplorerModel, home_model::HomeModel, strings::Mobil
 
 /// Most search hits the shell shows.
 pub(crate) const SEARCH_HIT_LIMIT: usize = 20;
-/// Favorites, recent, and all-docs rows the workspace drawer can show at most.
-pub(crate) const DRAWER_FAVORITES: usize = 2;
-pub(crate) const DRAWER_RECENT: usize = 3;
-pub(crate) const DRAWER_ALL_DOCS: usize = 6;
-
 /// Deterministic counts of the derived work done for one workspace slice.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WorkStats {
@@ -31,8 +25,6 @@ pub struct WorkStats {
     pub index_builds: u64,
     /// Search result builds.
     pub search_builds: u64,
-    /// Workspace drawer section builds.
-    pub drawer_builds: u64,
     /// Explorer list builds.
     pub explorer_builds: u64,
     /// Home list builds.
@@ -41,19 +33,12 @@ pub struct WorkStats {
     pub breadcrumb_builds: u64,
     /// Live document clock table builds for backlink lookups.
     pub live_clocks_builds: u64,
+    /// Backlink lookups requested by document details.
+    pub backlinks_builds: u64,
     /// List rows that the last Explorer frame built.
     pub explorer_mounted_rows: u64,
     /// Document rows that the last Home frame built.
     pub home_mounted_rows: u64,
-}
-
-/// `(favorites, recent, all docs)` drawer rows of `(doc_id, display title)`, capped at the
-/// counts the drawer can show.
-#[derive(Debug, Default, Eq, PartialEq)]
-pub(crate) struct DrawerSections {
-    pub favorites: Vec<(String, String)>,
-    pub recent: Vec<(String, String)>,
-    pub all_docs: Vec<(String, String)>,
 }
 
 struct SearchKey {
@@ -82,18 +67,11 @@ impl BreadcrumbKey {
     }
 }
 
-struct DrawerKey {
-    filter: String,
-    locale: MobileLocale,
-    docs_rev: u64,
-}
-
 type Slot<K, V> = Mutex<Option<(K, Arc<V>)>>;
 
 #[derive(Default)]
 pub(crate) struct DerivedCache {
     search: Slot<SearchKey, Vec<SearchHit>>,
-    drawer: Slot<DrawerKey, DrawerSections>,
     pub(crate) explorer: Slot<crate::explorer_model::ExplorerKey, ExplorerModel>,
     pub(crate) home: Slot<crate::home_model::HomeKey, HomeModel>,
     breadcrumb: Slot<BreadcrumbKey, WorkspaceBreadcrumbSnapshot>,
@@ -101,8 +79,8 @@ pub(crate) struct DerivedCache {
     index_builds: AtomicU64,
     breadcrumb_builds: AtomicU64,
     live_clocks_builds: AtomicU64,
+    pub(crate) backlinks_builds: AtomicU64,
     search_builds: AtomicU64,
-    drawer_builds: AtomicU64,
     explorer_builds: AtomicU64,
     home_builds: AtomicU64,
     explorer_mounted_rows: AtomicU64,
@@ -150,10 +128,10 @@ impl DerivedCache {
         WorkStats {
             index_builds: self.index_builds.load(Ordering::Relaxed),
             search_builds: self.search_builds.load(Ordering::Relaxed),
-            drawer_builds: self.drawer_builds.load(Ordering::Relaxed),
             explorer_builds: self.explorer_builds.load(Ordering::Relaxed),
             home_builds: self.home_builds.load(Ordering::Relaxed),
             breadcrumb_builds: self.breadcrumb_builds.load(Ordering::Relaxed),
+            backlinks_builds: self.backlinks_builds.load(Ordering::Relaxed),
             live_clocks_builds: self.live_clocks_builds.load(Ordering::Relaxed),
             explorer_mounted_rows: self.explorer_mounted_rows.load(Ordering::Relaxed),
             home_mounted_rows: self.home_mounted_rows.load(Ordering::Relaxed),
@@ -216,25 +194,26 @@ impl MobileAppState {
         )
     }
 
-    /// Filtered, ordered drawer rows of the active workspace for `drawer_filter`.
-    pub(crate) fn drawer_sections(&self) -> Arc<DrawerSections> {
+    pub(crate) fn search_route_hits(&self) -> Arc<Vec<SearchHit>> {
+        if !self.search_query.trim().is_empty() {
+            return self.search_hits();
+        }
         let ws = self.active_workspace();
-        let docs_rev = ws.docs_revision();
-        let locale = self.locale();
-        cached(
-            &ws.derived.drawer,
-            &ws.derived.drawer_builds,
-            |key| {
-                key.docs_rev == docs_rev && key.locale == locale && key.filter == self.drawer_filter
-            },
-            || {
-                let key = DrawerKey {
-                    filter: self.drawer_filter.clone(),
-                    locale,
-                    docs_rev,
-                };
-                (key, build_drawer_sections(self))
-            },
+        Arc::new(
+            ws.recent_doc_ids
+                .iter()
+                .filter_map(|id| ws.doc(id))
+                .filter(|doc| !doc.trashed)
+                .map(|doc| SearchHit {
+                    doc_id: doc.id.clone(),
+                    title: doc.title.clone(),
+                    score: 0.0,
+                    title_highlights: Vec::new(),
+                    matched_tags: Vec::new(),
+                    body_highlights: Vec::new(),
+                    updated_at_ms: doc.updated_at_ms,
+                })
+                .collect(),
         )
     }
 
@@ -294,56 +273,6 @@ impl MobileAppState {
     }
 }
 
-fn contains_ascii_case_insensitive(
-    hay: &str,
-    needle_ascii_lower: &str,
-    scratch: &mut String,
-) -> bool {
-    scratch.clear();
-    scratch.push_str(hay);
-    scratch.make_ascii_lowercase();
-    scratch.contains(needle_ascii_lower)
-}
-
-fn build_drawer_sections(state: &MobileAppState) -> DrawerSections {
-    let locale = state.locale();
-    let needle = state.drawer_filter.trim().to_ascii_lowercase();
-    let row = |d: &super::MobileDocRecord| (d.id.clone(), d.display_title(locale));
-    let mut sections = DrawerSections::default();
-    // Top recent documents by `updated_at_ms`, ties in list order (a stable sort prefix).
-    let mut recent: Vec<(Reverse<i64>, usize, &super::MobileDocRecord)> = Vec::new();
-    let mut scratch = String::new();
-    let active = state
-        .active_workspace()
-        .docs()
-        .iter()
-        .filter(|d| !d.trashed)
-        .filter(|d| {
-            needle.is_empty()
-                || contains_ascii_case_insensitive(&d.title, &needle, &mut scratch)
-                || contains_ascii_case_insensitive(&d.body_preview, &needle, &mut scratch)
-                || d.tags
-                    .iter()
-                    .any(|t| contains_ascii_case_insensitive(t, &needle, &mut scratch))
-        });
-    for (pos, doc) in active.enumerate() {
-        if doc.is_favorite && sections.favorites.len() < DRAWER_FAVORITES {
-            sections.favorites.push(row(doc));
-        }
-        if sections.all_docs.len() < DRAWER_ALL_DOCS {
-            sections.all_docs.push(row(doc));
-        }
-        let entry = (Reverse(doc.updated_at_ms), pos, doc);
-        let at = recent.partition_point(|e| (e.0, e.1) <= (entry.0, entry.1));
-        if at < DRAWER_RECENT {
-            recent.insert(at, entry);
-            recent.truncate(DRAWER_RECENT);
-        }
-    }
-    sections.recent = recent.into_iter().map(|(_, _, d)| row(d)).collect();
-    sections
-}
-
 #[cfg(test)]
 mod tests {
     use affine_client::SearchDocument;
@@ -397,116 +326,6 @@ mod tests {
             assert_eq!(*hits, expected, "query={query:?}");
             assert!(std::sync::Arc::ptr_eq(&hits, &state.search_hits()));
             assert_eq!(builds(&state) - start, step as u64 + 1, "query={query:?}");
-        }
-    }
-
-    #[test]
-    fn drawer_sections_match_ascii_case_insensitive_filter_across_unicode_and_keep_order() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
-        let ws = state.active_workspace_mut();
-        ws.docs_mut().extend([
-            MobileDocRecord {
-                id: "doc-uni-1".into(),
-                title: "Alpha 🚀 笔记 مرحبا BETA".into(),
-                body_preview: "Mixed ASCII Preview".into(),
-                tags: vec!["TagOne".into()],
-                updated_at_ms: 9_000_000_002,
-                is_favorite: true,
-                trashed: false,
-                journal_date: None,
-                primary_mode: crate::state::DocMode::Page,
-                clock: 1,
-                outgoing_edges: Vec::new(),
-                blocks: Vec::new(),
-            },
-            MobileDocRecord {
-                id: "doc-uni-2".into(),
-                title: "lowercase only title".into(),
-                body_preview: "Body contains Café and CamelCaseToken".into(),
-                tags: vec!["RUST-UI".into(), "中文标签".into()],
-                updated_at_ms: 9_000_000_003,
-                is_favorite: false,
-                trashed: false,
-                journal_date: None,
-                primary_mode: crate::state::DocMode::Page,
-                clock: 1,
-                outgoing_edges: Vec::new(),
-                blocks: Vec::new(),
-            },
-            MobileDocRecord {
-                id: "doc-uni-trashed".into(),
-                title: "ALPHA TRASHED".into(),
-                body_preview: "beta".into(),
-                tags: vec!["TAGONE".into()],
-                updated_at_ms: 9_000_000_009,
-                is_favorite: true,
-                trashed: true,
-                journal_date: None,
-                primary_mode: crate::state::DocMode::Page,
-                clock: 1,
-                outgoing_edges: Vec::new(),
-                blocks: Vec::new(),
-            },
-        ]);
-
-        let expected_for = |s: &crate::MobileAppState, query: &str| {
-            let locale = s.locale();
-            let needle = query.trim().to_ascii_lowercase();
-            let row = |d: &MobileDocRecord| (d.id.clone(), d.display_title(locale));
-            let mut out = super::DrawerSections::default();
-            let mut recent: Vec<(std::cmp::Reverse<i64>, usize, &MobileDocRecord)> = Vec::new();
-            for (pos, doc) in s
-                .active_workspace()
-                .docs()
-                .iter()
-                .filter(|d| !d.trashed)
-                .filter(|d| {
-                    needle.is_empty()
-                        || d.title.to_ascii_lowercase().contains(&needle)
-                        || d.body_preview.to_ascii_lowercase().contains(&needle)
-                        || d.tags
-                            .iter()
-                            .any(|t| t.to_ascii_lowercase().contains(&needle))
-                })
-                .enumerate()
-            {
-                if doc.is_favorite && out.favorites.len() < super::DRAWER_FAVORITES {
-                    out.favorites.push(row(doc));
-                }
-                if out.all_docs.len() < super::DRAWER_ALL_DOCS {
-                    out.all_docs.push(row(doc));
-                }
-                let entry = (std::cmp::Reverse(doc.updated_at_ms), pos, doc);
-                let at = recent.partition_point(|e| (e.0, e.1) <= (entry.0, entry.1));
-                if at < super::DRAWER_RECENT {
-                    recent.insert(at, entry);
-                    recent.truncate(super::DRAWER_RECENT);
-                }
-            }
-            out.recent = recent.into_iter().map(|(_, _, d)| row(d)).collect();
-            out
-        };
-
-        for query in [
-            "",
-            "   ",
-            "ALPHA",
-            "alpha",
-            "BeTa",
-            "camelcasetoken",
-            "rust-ui",
-            "中文标签",
-            "笔记",
-            "مرحبا",
-            "🚀",
-            "Café",
-            "CAFÉ",
-            "no-match-zzz",
-        ] {
-            state.drawer_filter = query.into();
-            let actual = state.drawer_sections();
-            let expected = expected_for(&state, query);
-            assert_eq!(*actual, expected, "query={query:?}");
         }
     }
 

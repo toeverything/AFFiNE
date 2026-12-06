@@ -202,9 +202,9 @@ impl MobileAccountInfo {
     }
 }
 
-/// Grouped workspace section rendered inside `WorkspaceDrawer` and `WorkspaceSelector`.
+/// Grouped workspace section rendered in `WorkspaceSelector`.
 #[derive(Clone, Debug)]
-pub enum WorkspaceDrawerGroup {
+pub enum WorkspaceSelectorGroup {
     Local {
         workspaces: Vec<usize>,
     },

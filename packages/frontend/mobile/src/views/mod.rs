@@ -7,9 +7,9 @@ mod cloud_sheets;
 mod collab_widgets;
 mod doc_card;
 mod doc_info_sheet;
-mod drawer;
 mod experimental_sheet;
 mod explorer;
+pub(crate) mod explorer_cards;
 mod explorer_rows;
 mod field_text;
 mod history_sheet;
@@ -36,8 +36,11 @@ mod sign_in_sheet;
 mod toc_sheet;
 mod workspace_selector;
 
-pub(crate) use doc_info_sheet::{doc_info_rows, doc_info_tag_id};
-pub(crate) use journals::{format_utc_ms, shift_iso_date, week_days_for_date};
+pub(crate) use doc_info_sheet::{doc_info_crumb_label, doc_info_rows, doc_info_tag_id};
+pub(crate) use journals::{
+    JOURNAL_MONTH_VIEWPORT, format_utc_ms, journal_day_start_ms, journal_month_viewport_height,
+    month_weeks, shift_iso_date, shift_iso_month, week_days_for_date,
+};
 pub use page_editor::NativeSelectionUi;
 pub(super) use palette::{MobilePalette, palette_for};
 
@@ -57,7 +60,7 @@ use ui::{
     IntoElement, KeyDownEvent, ParentElement, Render, Styled, TextAlign, Window, WindowInsets,
     canvas, div, px,
 };
-use ui_kit::{BreadcrumbBarLayout, LogicalStyled, SafeArea, SafeAreaEdges};
+use ui_kit::{LogicalStyled, SafeArea, SafeAreaEdges};
 use ui_tokens::FONT_SANS;
 
 pub(super) use crate::a11y::{A11yBoundsMap, a11y_bounds_probe, a11y_bounds_probe_border};
@@ -65,9 +68,10 @@ pub(super) use crate::state::utf16_to_byte;
 use crate::{
     a11y::{
         InMemoryPlatformAccessibility, MobileA11yAction, SafeAreaMetrics, apply_measured_bounds,
-        build_accessibility_tree_with_layout, perform_a11y_action_with_layout,
+        build_accessibility_tree_with_layout, measure_page_content,
+        perform_a11y_action_with_layout,
     },
-    state::{CaretMove, DocMode, MobileAppState, MobileRoute, MobileSheet},
+    state::{CaretMove, DocMode, MobileAppState, MobileRoute, MobileSheet, MobileTab},
 };
 
 pub(super) trait MobileFlexExt: Styled {
@@ -129,8 +133,8 @@ pub struct MobileShellView {
     insets_override: Option<WindowInsets>,
     last_viewport: (f32, f32),
     last_safe_area: SafeAreaMetrics,
-    last_measured_breadcrumb: Option<(String, Option<u64>, f32, BreadcrumbBarLayout)>,
     page_editor: page_editor::EmbeddedPageEditor,
+    pub(super) card_swipe: Option<(String, String, ui::Pixels)>,
     sheet_gesture: sheet_motion::SheetGesture,
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
     pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
@@ -164,7 +168,6 @@ impl MobileShellView {
             390.0,
             844.0,
             SafeAreaMetrics::default(),
-            None,
         );
         Self {
             state,
@@ -181,8 +184,8 @@ impl MobileShellView {
             insets_override: None,
             last_viewport: (390.0, 844.0),
             last_safe_area: SafeAreaMetrics::default(),
-            last_measured_breadcrumb: None,
             page_editor: page_editor::EmbeddedPageEditor::default(),
+            card_swipe: None,
             sheet_gesture: sheet_motion::SheetGesture::default(),
             public_reader: None,
             public_view: None,
@@ -227,10 +230,20 @@ impl MobileShellView {
         &self.published_a11y_tree
     }
 
-    pub fn last_measured_breadcrumb(&self) -> Option<&BreadcrumbBarLayout> {
-        self.last_measured_breadcrumb
-            .as_ref()
-            .map(|(_, _, _, layout)| layout)
+    pub(super) fn open_today_journal(&mut self, now_ms: f64) -> bool {
+        self.state.switch_tab(MobileTab::Journals, now_ms);
+        let today = self.state.today_date.clone();
+        self.state.select_journal_date(&today);
+        self.state.page_session.reset_journal_calendar();
+        self.open_or_create_journal_action(&today, now_ms);
+        true
+    }
+
+    pub(super) fn pick_journal_day(&mut self, date: &str, now_ms: f64) -> bool {
+        if self.state.has_journal_on(date) {
+            return self.state.open_journal_date(date, now_ms);
+        }
+        !self.open_or_create_journal_action(date, now_ms).is_empty()
     }
 
     pub fn perform_a11y_action(
@@ -247,15 +260,34 @@ impl MobileShellView {
             cx.notify();
             return true;
         }
-        let home_entry = action == MobileA11yAction::Activate
+        let route_activation = action == MobileA11yAction::Activate
             && self.state.active_sheet == MobileSheet::None
             && self.published_a11y_tree.nodes.contains_key(node_id);
-        if home_entry {
-            let changed = if node_id == crate::state::NEW_PAGE_ID {
+        if route_activation {
+            let changed = if let Some(row) = node_id.strip_prefix("mobile.explorer.card_menu.") {
+                let Some(raw) = row.strip_prefix("mobile.explorer.doc.") else {
+                    return false;
+                };
+                let Some((workspace, doc)) = crate::decode_scoped_doc_target(raw) else {
+                    return false;
+                };
+                if workspace != self.state.active_workspace_id() {
+                    return false;
+                }
+                self.state.open_explorer_doc_actions(doc, node_id, now_ms)
+            } else if node_id == "mobile.tab.journals" {
+                self.open_today_journal(now_ms)
+            } else if let Some(date) = node_id.strip_prefix("mobile.page.journal_strip.day.") {
+                self.pick_journal_day(date, now_ms)
+            } else if node_id == "mobile.page.journal_strip.today_btn" {
+                let today = self.state.today_date.clone();
+                self.pick_journal_day(&today, now_ms)
+            } else if node_id == crate::state::NEW_PAGE_ID {
                 !self.create_doc_action(None, now_ms).is_empty()
             } else if let Some(doc_id) = node_id.strip_prefix("mobile.home.star.") {
-                let ws_id = self.state.active_workspace().scope.workspace_id.clone();
-                self.toggle_favorite_action(&ws_id, doc_id, now_ms)
+                let ws_id = self.state.active_workspace_id().to_string();
+                self.state.can_write_doc(&ws_id, doc_id)
+                    && self.toggle_favorite_action(&ws_id, doc_id, now_ms)
             } else {
                 return self.perform_other_a11y_action(node_id, action, now_ms, cx);
             };
@@ -274,6 +306,56 @@ impl MobileShellView {
         now_ms: f64,
         cx: &mut Context<Self>,
     ) -> bool {
+        if action == MobileA11yAction::Activate
+            && self.state.active_sheet == MobileSheet::ExplorerDocActions
+            && node_id.starts_with("mobile.sheet.explorer_doc.")
+        {
+            let changed = self.perform_explorer_menu_action(node_id, now_ms);
+            if changed {
+                cx.notify();
+            }
+            return changed;
+        }
+        let doc_write = node_id.starts_with("mobile.sheet.doc_info.tag.")
+            || matches!(
+                node_id,
+                "mobile.sheet.doc_action.default_mode"
+                    | "mobile.sheet.doc_action.favorite"
+                    | "mobile.sheet.doc_action.trash"
+            );
+        if action == MobileA11yAction::Activate
+            && doc_write
+            && self.state.page_doc_id().is_none_or(|id| {
+                !self
+                    .state
+                    .can_write_doc(self.state.active_workspace_id(), id)
+            })
+        {
+            return false;
+        }
+        if action == MobileA11yAction::Activate {
+            let target = [
+                "app.sheet.trash_confirm.",
+                "app.sheet.delete_confirm.",
+                "mobile.page.trash_restore_btn.",
+            ]
+            .iter()
+            .find_map(|prefix| node_id.strip_prefix(prefix))
+            .and_then(crate::decode_scoped_doc_target)
+            .or_else(|| {
+                if node_id == "mobile.sheet.journal_conflict.remove_mark" {
+                    Some((
+                        self.state.active_workspace_id(),
+                        self.state.journal_conflict_target()?,
+                    ))
+                } else {
+                    None
+                }
+            });
+            if target.is_some_and(|(ws, doc)| !self.state.can_write_doc(ws, doc)) {
+                return false;
+            }
+        }
         if let Some(handled) = self.perform_bridged_a11y_action(node_id, action, now_ms) {
             if handled {
                 cx.notify();
@@ -281,21 +363,6 @@ impl MobileShellView {
             return handled;
         }
         let (vp_w, vp_h) = self.last_viewport;
-        let content_w = (vp_w - self.last_safe_area.left - self.last_safe_area.right).max(44.0);
-        let head_seq = self
-            .state
-            .active_workspace()
-            .history
-            .current()
-            .map(|e| e.seq);
-        let measured = match (&self.state.route, &self.last_measured_breadcrumb) {
-            (MobileRoute::Page(doc_id), Some((c_doc, c_seq, c_w, layout)))
-                if c_doc == doc_id && *c_seq == head_seq && (c_w - content_w).abs() < 0.5 =>
-            {
-                Some(layout)
-            }
-            _ => None,
-        };
         let handled = perform_a11y_action_with_layout(
             &mut self.state,
             node_id,
@@ -304,15 +371,11 @@ impl MobileShellView {
             vp_w,
             vp_h,
             self.last_safe_area,
-            measured,
         );
         #[cfg(not(target_family = "wasm"))]
         let handled = self.detach_inactive_workspace(now_ms) && handled;
         if handled
-            && matches!(
-                node_id,
-                "mobile.settings.row.account" | "mobile.drawer.account_btn"
-            )
+            && node_id == "mobile.settings.row.account"
             && self.state.active_sheet == crate::state::MobileSheet::Account
             && let Some(scope) = self.state.cloud.active_account.clone()
         {
@@ -389,7 +452,6 @@ impl Focusable for MobileShellView {
     }
 }
 
-/// Platform text input of the `Search` query and the `WorkspaceDrawer` filter.
 impl Render for MobileShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now_ms = self.now_ms(cx);
@@ -401,6 +463,7 @@ impl Render for MobileShellView {
             return self.render_public_doc_screen(window, cx);
         }
         self.resume_invite_preview(cx);
+        self.update_explorer_swipe(window, now_ms);
         self.sheet_gesture.update(&mut self.state, window, now_ms);
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);
@@ -440,7 +503,6 @@ impl Render for MobileShellView {
         } else {
             0.0
         };
-        let mut measured_bc_layout = None;
         let mut editor_mounted = false;
         let mut editor_owns_bottom = false;
         let body: ui::AnyElement = match self.state.route.clone() {
@@ -508,7 +570,7 @@ impl Render for MobileShellView {
                     // The editor reads the keyboard from the insets that this shell resolved.
                     editor.update(cx, |pv, _| pv.set_host_ime_bottom(keyboard));
                 }
-                let (el, bc_layout) = page::render_page(
+                page::render_page(
                     &mut self.state,
                     &doc_id,
                     content_w,
@@ -518,11 +580,9 @@ impl Render for MobileShellView {
                     dir,
                     strings,
                     &a11y_bounds,
-                    window,
                     cx,
-                );
-                measured_bc_layout = bc_layout;
-                el.into_any_element()
+                )
+                .into_any_element()
             }
         };
 
@@ -533,25 +593,9 @@ impl Render for MobileShellView {
             viewport_w,
             viewport_h,
             safe_metrics,
-            measured_bc_layout.as_ref(),
         );
         self.last_viewport = (viewport_w, viewport_h);
         self.last_safe_area = safe_metrics;
-        self.last_measured_breadcrumb =
-            measured_bc_layout.and_then(|layout| match &self.state.route {
-                MobileRoute::Page(doc_id) => Some((
-                    doc_id.clone(),
-                    self.state
-                        .active_workspace()
-                        .history
-                        .current()
-                        .map(|e| e.seq),
-                    content_w,
-                    layout,
-                )),
-                _ => None,
-            });
-
         // Schedule the next animation frame automatically while any transition is mid-flight.
         if self.state.has_active_animation(now_ms) {
             window.request_animation_frame();
@@ -570,16 +614,13 @@ impl Render for MobileShellView {
             },
         );
         // An overlay sheet over the page takes the focus from the editor, so its keyboard goes
-        // down. The drawer manages the focus of its own filter field.
+        // down.
         if (editor_mounted
             || matches!(
                 self.state.active_sheet,
                 MobileSheet::SignIn | MobileSheet::AddServer | MobileSheet::Members
             ))
-            && !matches!(
-                self.state.active_sheet,
-                MobileSheet::None | MobileSheet::WorkspaceDrawer
-            )
+            && self.state.active_sheet != MobileSheet::None
             && !self.search_focus.is_focused(window)
         {
             window.focus(&self.search_focus, cx);
@@ -652,7 +693,6 @@ impl Render for MobileShellView {
             root = root.child(sheet::render_active_sheet(
                 &mut self.state,
                 sheet_kind,
-                viewport_w,
                 viewport_h,
                 now_ms,
                 sheet_snap.progress as f32,
@@ -672,9 +712,34 @@ impl Render for MobileShellView {
         root = root.child(
             canvas(
                 |_, _, _| (),
-                move |_, (), _, cx| {
+                move |_, (), window, cx| {
                     let measured = sync_bounds.borrow();
-                    let _ = view_entity.update(cx, |this, _| {
+                    let _ = view_entity.update(cx, |this, cx| {
+                        if let MobileRoute::Page(doc_id) = &this.state.route
+                            && let Some(editor) = this.page_editor.entity()
+                        {
+                            let editor = editor.read(cx);
+                            if editor.active_page_id() == Some(doc_id.as_str()) {
+                                let viewport = window.visual_viewport_bounds();
+                                let origin = editor.canvas_origin();
+                                let top = origin.y.max(viewport.origin.y);
+                                let bottom = measured
+                                    .get("mobile.tab.home")
+                                    .map_or(viewport.bottom(), |tab| {
+                                        px(tab.y).min(viewport.bottom())
+                                    });
+                                let clip = ui::Bounds::new(
+                                    ui::point(viewport.origin.x, top),
+                                    ui::size(viewport.size.width, (bottom - top).max(px(0.0))),
+                                );
+                                measure_page_content(
+                                    &mut this.published_a11y_tree,
+                                    editor,
+                                    window,
+                                    clip,
+                                );
+                            }
+                        }
                         apply_measured_bounds(&mut this.published_a11y_tree, &measured);
                         if let Ok(mut sink) = this.a11y_sink.lock() {
                             sink.publish_tree(&this.published_a11y_tree);

@@ -165,13 +165,6 @@ impl MobileSession {
         })
     }
 
-    fn measured_breadcrumb(&self) -> Result<Option<ui_kit::BreadcrumbBarLayout>> {
-        self.app.update(|cx| {
-            self.window_handle
-                .update(cx, |view, _, _| view.last_measured_breadcrumb().cloned())
-        })
-    }
-
     /// Renders the window into a PNG at `out_path`. With `fast_png`, the encoder uses the
     /// `Sub` filter instead of the default adaptive one: same pixels, larger file.
     pub(crate) fn render_png(&self, out_path: &Path, fast_png: bool) -> Result<usize> {

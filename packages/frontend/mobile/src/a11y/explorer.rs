@@ -8,7 +8,8 @@ use affine_client::{
 
 use crate::{
     explorer_model::{
-        ExplorerRow, LIST_ROW_H, LIST_TOP, RootGeometry, current_target, explorer_model, row_window,
+        EXPLORER_CARD_GAP, EXPLORER_TABS_H, ExplorerRow, LIST_ROW_H, LIST_TOP, RootGeometry,
+        current_target, explorer_model, row_window,
     },
     state::MobileAppState,
 };
@@ -29,10 +30,47 @@ pub(super) fn insert_explorer_a11y_nodes(
     let content_w = (viewport_width - safe.left - safe.right).max(44.0);
     let safe_top = safe.top;
     let effective_h = (viewport_height - safe.top - safe.bottom).max(160.0);
-    let avail_h = (effective_h - 56.0 - 64.0).max(44.0);
     let strings = state.locale().strings();
     let scroll_y = state.explorer_scroll_y.max(0.0);
     let model = explorer_model(state);
+    let (avail_h, max_scroll) = model.scroll_metrics(effective_h);
+    let header_h = 56.0 + if model.tabs { EXPLORER_TABS_H } else { 0.0 };
+    if model.tabs {
+        let width = ((content_w - 36.0) / 3.0).max(44.0);
+        for (index, (id, label, target)) in crate::views::explorer_cards::tabs(state)
+            .into_iter()
+            .enumerate()
+        {
+            let offset = 12.0 + index as f32 * (width + 6.0);
+            nodes.insert(
+                id.to_string(),
+                AccessibilityNode {
+                    id: id.to_string(),
+                    role: AccessibilityRole::Button,
+                    name: label.to_string(),
+                    value: None,
+                    state: AccessibilityState {
+                        selected: current_target(state) == &target,
+                        ..AccessibilityState::default()
+                    },
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: content_left
+                            + if is_rtl {
+                                content_w - offset - width
+                            } else {
+                                offset
+                            },
+                        y: safe_top + 56.0,
+                        width,
+                        height: EXPLORER_TABS_H,
+                    },
+                    children: Vec::new(),
+                },
+            );
+            main_children.push(id.to_string());
+        }
+    }
 
     if !model.is_root {
         let back_id = "mobile.explorer.back_btn".to_string();
@@ -92,12 +130,11 @@ pub(super) fn insert_explorer_a11y_nodes(
         main_children.push(new_doc_id);
     }
 
-    let (_, max_scroll) = model.scroll_metrics(effective_h);
     let clamped_scroll = scroll_y.clamp(0.0, max_scroll);
     let row_x = content_left + 16.0;
     let row_w = (content_w - 32.0).max(44.0);
     let mut viewport_children = Vec::new();
-    let mut publish = |id: &str, name: &str, top_in_content: f32, h: f32| {
+    let mut publish = |id: &str, name: &str, count: Option<usize>, top_in_content: f32, h: f32| {
         let vis_top = top_in_content - clamped_scroll;
         if vis_top < -1.0 || vis_top + h > avail_h + 1.0 {
             return;
@@ -108,12 +145,12 @@ pub(super) fn insert_explorer_a11y_nodes(
                 id: id.to_string(),
                 role: AccessibilityRole::Button,
                 name: name.to_string(),
-                value: None,
+                value: count.map(|count| count.to_string()),
                 state: AccessibilityState::default(),
                 focused: false,
                 bounds: AccessibilityBounds {
                     x: row_x,
-                    y: safe_top + 56.0 + vis_top,
+                    y: safe_top + header_h + vis_top,
                     width: row_w,
                     height: h,
                 },
@@ -123,15 +160,8 @@ pub(super) fn insert_explorer_a11y_nodes(
         viewport_children.push(id.to_string());
     };
     if model.is_root {
-        let g = RootGeometry::new(effective_h, model.folders.len(), model.rows.len());
-        let meta_top = |slot: f32| {
-            if g.tight_portrait {
-                g.org_top
-            } else {
-                g.org_top + g.row_h * slot
-            }
-        };
-        let (scroll, rows) = (clamped_scroll, &model.rows);
+        let g = RootGeometry::new(effective_h, model.folders.len(), model.cards_height());
+        let scroll = clamped_scroll;
         publish_window(
             &model.folders,
             g.row_h,
@@ -141,19 +171,86 @@ pub(super) fn insert_explorer_a11y_nodes(
             &mut publish,
         );
         publish(
-            "mobile.explorer.collections",
-            strings.collections,
+            "mobile.explorer.trash",
+            strings.trash,
+            Some(model.trash_count),
             g.org_top,
             g.row_h,
         );
-        publish("mobile.explorer.tags", strings.tags, meta_top(1.0), g.row_h);
-        publish(
-            "mobile.explorer.trash",
-            strings.trash,
-            meta_top(2.0),
-            g.row_h,
-        );
-        publish_window(rows, g.row_h, g.docs_top, scroll, avail_h, &mut publish);
+        let docs_w = if g.compact {
+            (content_w - 2.0 * g.pad - 20.0) / 3.0
+        } else {
+            content_w - 2.0 * g.pad
+        };
+        let width = ((docs_w - EXPLORER_CARD_GAP) / 2.0).max(1.0);
+        let mut cards: Vec<_> = model
+            .cards_in_view(scroll - g.docs_top, avail_h, 0.0)
+            .collect();
+        cards.sort_by_key(|(_, card)| card.index);
+        for (col, card) in cards {
+            let y = g.docs_top + card.top - scroll;
+            let clip = |top: f32, height: f32| {
+                let visible_top = top.max(0.0);
+                let visible_height = (top + height).min(avail_h) - visible_top;
+                (visible_height > 0.0)
+                    .then_some((safe_top + header_h + visible_top, visible_height))
+            };
+            let Some((visible_y, visible_height)) = clip(y, card.height) else {
+                continue;
+            };
+            let row = &model.rows[card.index];
+            let offset = g.pad
+                + col as f32 * (width + EXPLORER_CARD_GAP)
+                + if g.compact {
+                    2.0 * (docs_w + 10.0)
+                } else {
+                    0.0
+                };
+            let x = content_left
+                + if is_rtl {
+                    content_w - offset - width
+                } else {
+                    offset
+                };
+            let bounds = AccessibilityBounds {
+                x,
+                y: visible_y,
+                width,
+                height: visible_height,
+            };
+            let mut add = |id: String, name: String, bounds| {
+                viewport_children.push(id.clone());
+                nodes.insert(
+                    id.clone(),
+                    AccessibilityNode {
+                        id,
+                        name,
+                        bounds,
+                        role: AccessibilityRole::Button,
+                        value: None,
+                        focused: false,
+                        state: AccessibilityState::default(),
+                        children: Vec::new(),
+                    },
+                );
+            };
+            add(row.id.clone(), row.label.clone(), bounds);
+            if let crate::explorer_model::RowAction::Doc(doc) = &row.action
+                && state.can_write_doc(state.active_workspace_id(), doc)
+                && let Some((menu_y, menu_h)) = clip(y + 1.0, 44.0)
+            {
+                add(
+                    format!("mobile.explorer.card_menu.{}", row.id),
+                    strings.doc_actions_title.to_string(),
+                    AccessibilityBounds {
+                        x: if is_rtl { x } else { x + width - 44.0 },
+                        y: menu_y,
+                        width: 44.0,
+                        height: menu_h,
+                    },
+                );
+            }
+        }
     } else {
         publish_window(
             &model.rows,
@@ -177,7 +274,7 @@ pub(super) fn insert_explorer_a11y_nodes(
             focused: false,
             bounds: AccessibilityBounds {
                 x: content_left,
-                y: safe_top + 56.0,
+                y: safe_top + header_h,
                 width: content_w,
                 height: avail_h,
             },
@@ -194,12 +291,25 @@ fn publish_window(
     list_top: f32,
     scroll_y: f32,
     avail_h: f32,
-    publish: &mut impl FnMut(&str, &str, f32, f32),
+    publish: &mut impl FnMut(&str, &str, Option<usize>, f32, f32),
 ) {
     let window = row_window(rows.len(), row_h, list_top, scroll_y, avail_h);
     for idx in window.visible_range {
         let row = &rows[idx];
-        publish(&row.id, &row.label, list_top + (idx as f32) * row_h, row_h);
+        let count = matches!(
+            row.action,
+            crate::explorer_model::RowAction::Navigate(
+                NavTarget::Collection(_) | NavTarget::Tag(_)
+            )
+        )
+        .then_some(row.count);
+        publish(
+            &row.id,
+            &row.label,
+            count,
+            list_top + (idx as f32) * row_h,
+            row_h,
+        );
     }
 }
 

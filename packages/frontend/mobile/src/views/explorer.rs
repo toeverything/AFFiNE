@@ -23,9 +23,10 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
+    explorer_cards::{render_cards, render_tabs},
     explorer_rows::{
-        ExplorerEnv, drilldown_header, explorer_compact_meta_cell, explorer_doc_row,
-        explorer_meta_row, explorer_scroll_viewport, new_doc_button,
+        ExplorerEnv, drilldown_header, explorer_doc_row, explorer_meta_row,
+        explorer_scroll_viewport, new_doc_button,
     },
     row_dir,
 };
@@ -93,6 +94,7 @@ pub(super) fn render_explorer(
         .flex_col()
         .overflow_hidden()
         .child(header)
+        .children(model.tabs.then(|| render_tabs(state, env, cx)))
         .child(explorer_scroll_viewport(vp.scroll_y, max_scroll, inner, cx))
 }
 
@@ -311,7 +313,7 @@ fn render_root(
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
     let (palette, dir, strings) = (env.palette, env.dir, env.strings);
-    let g = RootGeometry::new(viewport_h, model.folders.len(), model.rows.len());
+    let g = RootGeometry::new(viewport_h, model.folders.len(), model.cards_height());
     let row_h = g.row_h;
     let is_visible = |top: f32, h: f32| fully_visible(top, h, vp.scroll_y, vp.avail_h);
 
@@ -334,92 +336,28 @@ fn render_root(
         },
     );
 
-    let ws = state.active_workspace();
-    let org_card = if g.tight_portrait {
-        row_dir(dir)
-            .w_full()
-            .rounded(px(12.0))
-            .bg(palette.bg_surface)
-            .border_1()
-            .border_color(palette.border)
-            .overflow_hidden()
-            .child(explorer_compact_meta_cell(
-                "mobile.explorer.collections",
-                strings.collections,
-                ws.collections.len(),
-                NavTarget::Collection(String::new()),
-                env,
-                false,
-                cx,
-            ))
-            .child(explorer_compact_meta_cell(
-                "mobile.explorer.tags",
-                strings.tags,
-                ws.tags.len(),
-                NavTarget::Tag(String::new()),
-                env,
-                true,
-                cx,
-            ))
-            .child(explorer_compact_meta_cell(
-                "mobile.explorer.trash",
-                strings.trash,
-                model.trash_count,
-                NavTarget::Trash,
-                env,
-                true,
-                cx,
-            ))
-            .into_any_element()
-    } else {
-        list_card(palette)
-            .child(explorer_meta_row(
-                "mobile.explorer.collections",
-                strings.collections,
-                ws.collections.len(),
-                NavTarget::Collection(String::new()),
-                row_h,
-                is_visible(g.org_top, row_h),
-                env,
-                false,
-                cx,
-            ))
-            .child(explorer_meta_row(
-                "mobile.explorer.tags",
-                strings.tags,
-                ws.tags.len(),
-                NavTarget::Tag(String::new()),
-                row_h,
-                is_visible(g.org_top + row_h, row_h),
-                env,
-                true,
-                cx,
-            ))
-            .child(explorer_meta_row(
-                "mobile.explorer.trash",
-                strings.trash,
-                model.trash_count,
-                NavTarget::Trash,
-                row_h,
-                is_visible(g.org_top + row_h * 2.0, row_h),
-                env,
-                true,
-                cx,
-            ))
-            .into_any_element()
-    };
+    let trash_card = list_card(palette).child(explorer_meta_row(
+        "mobile.explorer.trash",
+        strings.trash,
+        model.trash_count,
+        NavTarget::Trash,
+        row_h,
+        is_visible(g.org_top, row_h),
+        env,
+        false,
+        cx,
+    ));
 
     let docs_card_opt = (!model.rows.is_empty()).then(|| {
-        let docs_window = row_window(model.rows.len(), row_h, g.docs_top, vp.scroll_y, vp.avail_h);
-        mount_window(
-            list_card(palette),
-            &model.rows,
-            &docs_window,
+        render_cards(
+            state,
+            model,
+            vp.scroll_y,
+            vp.avail_h,
+            g.docs_top,
+            env,
             mounted,
-            |idx, row| {
-                let publish = is_visible(g.docs_top + (idx as f32) * row_h, row_h);
-                doc_row(row, row_h, publish, idx > 0, env, cx)
-            },
+            cx,
         )
     });
 
@@ -439,7 +377,7 @@ fn render_root(
             .gap(px(10.0))
             .items_start()
             .child(div().flex_1().min_w(px(0.0)).child(folder_card))
-            .child(div().flex_1().min_w(px(0.0)).child(org_card));
+            .child(div().flex_1().min_w(px(0.0)).child(trash_card));
         if let Some(docs_card) = docs_card_opt {
             row = row.child(div().flex_1().min_w(px(0.0)).child(docs_card));
         }
@@ -453,7 +391,7 @@ fn render_root(
             .gap(px(g.gap))
             .child(heading(strings.folders))
             .child(folder_card)
-            .child(org_card);
+            .child(trash_card);
         if let Some(docs_card) = docs_card_opt {
             col = col
                 .child(heading(strings.documents_heading))

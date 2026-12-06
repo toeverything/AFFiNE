@@ -1,8 +1,8 @@
 //! End-to-end deterministic tests for the mobile workspace shell:
-//! - Workspace drawer open/filter/new-doc/switch + iOS 27 structure
+//! - Workspace selector, workspace switching, and document creation
 //! - `MobileWorkspaceBridge` live `WorkspaceSession` integration (`open_document`, `@` query,
 //!   image/attachment ingestion + single-step Undo)
-//! - Production `PlatformAccessibility` tree (drawer, topbar, document title, block-level nodes,
+//! - Production `PlatformAccessibility` tree (workspace selector, topbar, document title, block-level nodes,
 //!   focus and action dispatch without `harness` branches)
 
 use std::{
@@ -13,8 +13,8 @@ use std::{
 };
 
 use affine_client::{
-    AccessibilityRole, DocQueryCancelToken, DocQueryRequest, HostKind, PickedMediaInput,
-    WorkspaceSession, WorkspaceSyncStatus,
+    AccessibilityRole, DirectKind, DocQueryCancelToken, DocQueryRequest, HostKind, NavTarget,
+    Origin, PickedMediaInput, WorkspaceSession, WorkspaceSyncStatus,
 };
 use affine_mobile::{
     InMemoryPlatformAccessibility, MobileA11yAction, MobileDocBlock, MobileLocale, MobileRoute,
@@ -30,7 +30,7 @@ use ui_tokens::ThemeMode;
 use crate::minimal_png_bytes;
 
 #[test]
-fn workspace_drawer_doc_switch_media_undo_and_production_a11y_tree() {
+fn search_doc_switch_media_undo_and_production_a11y_tree() {
     let sink = InMemoryPlatformAccessibility::new();
     let sink_for_view = sink.clone();
 
@@ -47,7 +47,7 @@ fn workspace_drawer_doc_switch_media_undo_and_production_a11y_tree() {
     .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(ws_session);
 
-    // Create real session documents for drawer switch, `@` directory search, and trashed readonly.
+    // Create real session documents for workspace switching, `@` directory search, and trashed readonly.
     let (arch_doc, _) = bridge
         .create_and_open_document(
             &mut state,
@@ -134,7 +134,7 @@ fn workspace_drawer_doc_switch_media_undo_and_production_a11y_tree() {
     assert!(!blocks_after_undo.iter().any(|b| b.id() == att_res.block_id));
     assert!(blocks_after_undo.iter().any(|b| b.id() == img_res.block_id));
 
-    // Mount MobileShellView and verify production PlatformAccessibility tree + drawer interactions.
+    // Mount MobileShellView and verify the production accessibility tree and workspace switching.
     state.set_sync_status(WorkspaceSyncStatus::Synced);
     let platform = HeadlessPlatform::new(390, 844, 1.0);
     let handle_cell: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> =
@@ -183,35 +183,22 @@ fn workspace_drawer_doc_switch_media_undo_and_production_a11y_tree() {
         AccessibilityRole::Image
     );
 
-    // Open WorkspaceDrawer via a11y action, verify Dialog children, and switch to `doc-sync`.
     app.update(|cx| {
         window_handle.update(cx, |v, _, cx| {
-            assert!(v.perform_a11y_action(
-                "mobile.page.drawer_btn",
-                MobileA11yAction::Activate,
-                cx
-            ));
+            v.state.search_query = "Sync Design".into();
+            v.state
+                .navigate_target(NavTarget::Search, Origin::Direct(DirectKind::Search));
+            cx.notify();
         })
     })
     .unwrap();
-    platform.advance_clock(Duration::from_millis(400));
     platform.run_until_parked();
     headless_win.request_frame();
-
-    let drawer_tree = sink.latest_tree().expect("drawer a11y tree");
-    assert!(validate_accessibility_tree(&drawer_tree).is_empty());
-    let dialog = drawer_tree.nodes.get("app.sheet.dialog").expect("dialog");
-    assert_eq!(dialog.role, AccessibilityRole::Dialog);
-    assert_eq!(dialog.name, "Workspace");
-    assert!(drawer_tree.nodes.contains_key("mobile.drawer.close_btn"));
-    assert!(drawer_tree.nodes.contains_key("mobile.drawer.new_doc_btn"));
-
-    // Focus and activate `mobile.drawer.doc.<sync_doc_id>` via a11y actions.
-    let sync_drawer_node = format!("mobile.drawer.doc.{sync_doc_id}");
+    let sync_search_node = format!("mobile.search.hit.{sync_doc_id}");
     app.update(|cx| {
         window_handle.update(cx, |v, _, cx| {
-            assert!(v.perform_a11y_action(&sync_drawer_node, MobileA11yAction::Focus, cx));
-            assert!(v.perform_a11y_action(&sync_drawer_node, MobileA11yAction::Activate, cx));
+            assert!(v.perform_a11y_action(&sync_search_node, MobileA11yAction::Focus, cx));
+            assert!(v.perform_a11y_action(&sync_search_node, MobileA11yAction::Activate, cx));
         })
     })
     .unwrap();
@@ -335,7 +322,7 @@ fn workspace_drawer_doc_switch_media_undo_and_production_a11y_tree() {
 
 #[test]
 fn mobile_shell_locale_back_doc_actions_journals_settings_search_and_backlinks() {
-    use affine_client::{DirectKind, Origin, WorkspaceSyncStatus};
+    use affine_client::WorkspaceSyncStatus;
     use affine_mobile::{
         BackOutcome, MobileBackCoordinator, MobileTab, SettingsGroupId, build_accessibility_tree,
         perform_a11y_action,
@@ -445,7 +432,7 @@ fn mobile_shell_locale_back_doc_actions_journals_settings_search_and_backlinks()
 
     // Backlink navigation sets Origin::Backlink.source_doc_id to the page navigated FROM.
     state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
-    state.open_sheet(MobileSheet::Backlinks, 130.0);
+    state.open_sheet(MobileSheet::DocInfo, 130.0);
     assert!(perform_a11y_action(
         &mut state,
         "mobile.sheet.backlink.0",
@@ -533,8 +520,8 @@ fn embedded_playground_screen_click_hits_body_block_and_types_accurately() {
         .unwrap();
 
     assert!(
-        canvas_origin_y > 120.0,
-        "embedded PlaygroundView must be offset below Header+Breadcrumb+Backlinks, got y={canvas_origin_y}"
+        canvas_origin_y < 120.0,
+        "embedded PlaygroundView must start below the compact document header, got y={canvas_origin_y}"
     );
 
     // Click at the computed window screen coordinate on the body paragraph block.

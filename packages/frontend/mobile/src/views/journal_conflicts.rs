@@ -121,7 +121,13 @@ pub(super) fn render_journal_conflicts_content(
         if idx > 0 {
             row = row.border_t(px(1.0)).border_color(palette.border);
         }
-        list = list.child(row.child(edit));
+        list = list.child(
+            row.children(
+                state
+                    .can_write_doc(state.active_workspace_id(), &doc.id)
+                    .then_some(edit),
+            ),
+        );
     }
     list.into_any_element()
 }
@@ -171,6 +177,9 @@ pub(super) fn render_journal_conflict_ops_content(
             let (ws_id, doc_id) = (ws_id.clone(), doc_id.clone());
             row = row.on_click(cx.listener(move |this, _, _, cx| {
                 let t = this.now_ms(cx);
+                if !this.state.can_write_doc(&ws_id, &doc_id) {
+                    return;
+                }
                 if danger {
                     this.state.request_trash_doc_scoped(
                         &ws_id,

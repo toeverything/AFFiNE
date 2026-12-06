@@ -28,6 +28,15 @@ pub(crate) fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Read the Unix seconds that early workspaces stored in millisecond fields.
+pub(crate) fn stored_doc_time(ms: i64) -> Option<i64> {
+    match ms {
+        1_000_000_000..=9_999_999_999 => Some(ms * 1_000),
+        1.. => Some(ms),
+        _ => None,
+    }
+}
+
 /// Single-document changes kept for incremental consumers before they fall back to a full pass.
 const DOC_CHANGE_LOG_CAPACITY: usize = 32;
 
@@ -38,6 +47,22 @@ pub struct WorkspaceSummary {
     pub name: String,
     pub doc_count: usize,
     pub is_cloud: bool,
+}
+
+/// The active account's role on a document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DocRole {
+    Unknown,
+    Reader,
+    Editor,
+    Manager,
+    Owner,
+}
+
+impl DocRole {
+    pub(crate) fn can_write(self) -> bool {
+        matches!(self, Self::Editor | Self::Manager | Self::Owner)
+    }
 }
 
 /// Named collection with explicit member document IDs.
@@ -87,12 +112,16 @@ pub struct WorkspaceData {
     pub folder_cache: FolderForestCache,
     pub(crate) docs: Vec<MobileDocRecord>,
     pub collections: Vec<MobileCollection>,
+    pub(crate) doc_page_widths: BTreeMap<String, String>,
+    pub(crate) collection_rules: BTreeMap<String, Vec<affine_client::domain::CollectionRule>>,
     pub tags: Vec<(String, String)>,
     pub(crate) favorite_records: Option<Vec<FavoriteRecord>>,
     pub(crate) navigation_revision: u64,
     pub link_graph: LinkGraph,
     pub workspace_index_seeded: bool,
     pub history: NavHistory,
+    pub(crate) recent_doc_ids: Vec<String>,
+    pub(crate) doc_roles: BTreeMap<String, DocRole>,
     pub next_doc_seq: u64,
     pub sync_status: WorkspaceSyncStatus,
     pub collapsed_folders: BTreeSet<String>,
@@ -128,12 +157,16 @@ impl WorkspaceData {
             folder_cache: FolderForestCache::new(),
             docs: Vec::new(),
             collections: Vec::new(),
+            collection_rules: BTreeMap::new(),
+            doc_page_widths: BTreeMap::new(),
             tags: Vec::new(),
             favorite_records: None,
             navigation_revision: 0,
             link_graph: LinkGraph::default(),
             workspace_index_seeded: true,
             history,
+            recent_doc_ids: Vec::new(),
+            doc_roles: BTreeMap::new(),
             next_doc_seq: 1,
             sync_status: WorkspaceSyncStatus::Offline,
             collapsed_folders: BTreeSet::new(),
@@ -157,12 +190,35 @@ impl WorkspaceData {
         &mut self,
         tags: Vec<(String, String)>,
         collections: Vec<MobileCollection>,
+        rules: BTreeMap<String, Vec<affine_client::domain::CollectionRule>>,
+        page_widths: BTreeMap<String, String>,
     ) {
-        if self.tags != tags || self.collections != collections {
+        if self.tags != tags
+            || self.collections != collections
+            || self.collection_rules != rules
+            || self.doc_page_widths != page_widths
+        {
             self.tags = tags;
             self.collections = collections;
+            self.collection_rules = rules;
+            self.doc_page_widths = page_widths;
             self.navigation_revision = next_revision();
         }
+    }
+
+    /// Set the saved filter rules of a workspace collection.
+    pub fn set_collection_rules(
+        &mut self,
+        id: &str,
+        rules: Vec<affine_client::domain::CollectionRule>,
+    ) {
+        self.collection_rules.insert(id.to_string(), rules);
+        self.navigation_revision = next_revision();
+    }
+
+    /// Set the role for a document in this workspace. Use `Unknown` while a role is pending.
+    pub fn set_doc_role(&mut self, doc_id: &str, role: DocRole) {
+        self.doc_roles.insert(doc_id.to_string(), role);
     }
 
     /// Count of non-trashed documents in this workspace.

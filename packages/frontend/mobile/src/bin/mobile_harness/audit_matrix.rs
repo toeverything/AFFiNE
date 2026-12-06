@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use affine_client::{AccessibilityRole, DirectKind, Origin};
+use affine_client::{DirectKind, Origin};
 use affine_mobile::{
     ExperimentalFlag, MobileAppState, MobileLocale, MobileSheet, MobileTab, SettingsGroupId,
     build_accessibility_tree, seed_showcase_state, validate_accessibility_tree,
@@ -17,8 +17,9 @@ use ui_tokens::ThemeMode;
 use super::{
     VIEWPORTS,
     cloud_fixtures::{
-        setup_account_sheet, setup_confirm_sign_out, setup_enable_cloud, setup_multi_server_drawer,
-        setup_reauth_collaborators, setup_sign_in_code, setup_sign_in_email,
+        setup_account_sheet, setup_confirm_sign_out, setup_enable_cloud,
+        setup_multi_server_selector, setup_reauth_collaborators, setup_sign_in_code,
+        setup_sign_in_email,
     },
     open_doclink_multi, run_in_order, select_only, start_session,
 };
@@ -45,9 +46,7 @@ fn check_snapshot_bounds(
             || id.contains("_btn")
             || id.starts_with("mobile.tab.")
             || id.starts_with("mobile.journals.day.")
-            || id.starts_with("mobile.settings.row.")
-            || id == "mobile.page.backlinks_pill"
-            || id == "mobile.page.breadcrumb_bar";
+            || id.starts_with("mobile.settings.row.");
         if is_touch_control && (b.height < 43.5 || b.width < 43.5) {
             violations.push(format!(
                 "{context}: touch target {id} size {:.1}x{:.1} < 44x44pt",
@@ -56,63 +55,6 @@ fn check_snapshot_bounds(
         }
     }
     violations
-}
-
-fn check_doclink_switcher(
-    snap: &FrameSnapshot,
-    tree: &affine_client::AccessibilityTree,
-    measured_bc: Option<&ui_kit::BreadcrumbBarLayout>,
-    locale: MobileLocale,
-    ctx: &str,
-    violations: &mut Vec<String>,
-) {
-    if snap
-        .elements
-        .contains_key("mobile.page.breadcrumb.slot.breadcrumb.ellipsis")
-    {
-        violations.push(format!(
-            "{ctx}: doclink multi-location switcher degraded to bare ellipsis"
-        ));
-    }
-    let ok = tree
-        .nodes
-        .get("app.nav.breadcrumb")
-        .and_then(|nav| nav.children.first())
-        .and_then(|id| tree.nodes.get(id))
-        .is_some_and(|n| {
-            n.id != "breadcrumb.slot.breadcrumb.ellipsis"
-                && n.role == AccessibilityRole::Link
-                && n.state.expanded.is_some()
-        });
-    if !ok {
-        violations.push(format!(
-            "{ctx}: expected Switcher as first breadcrumb slot in accessibility tree"
-        ));
-    }
-    let expected_unit = match locale {
-        MobileLocale::En | MobileLocale::RtlFallback => "2 places",
-        MobileLocale::ZhHans => "2 处",
-        MobileLocale::Ar => "2 مواقع",
-    };
-    match measured_bc.and_then(|bc| bc.slots.first()) {
-        Some(slot) if slot.kind == ui_kit::BreadcrumbSlotKind::Switcher => {
-            let text = slot
-                .display_text
-                .trim_matches(|c| c == ui_kit::BIDI_FSI || c == ui_kit::BIDI_PDI);
-            let has_unit = text.contains(expected_unit);
-            let has_owner_prefix = text.rsplit_once(" · ").is_some_and(|(prefix, _)| {
-                !prefix
-                    .trim_matches(|c: char| c.is_whitespace() || c == '…')
-                    .is_empty()
-            });
-            if !has_unit || !has_owner_prefix {
-                violations.push(format!(
-                    "{ctx}: switcher text `{text}` must preserve owner prefix and `{expected_unit}`"
-                ));
-            }
-        }
-        _ => violations.push(format!("{ctx}: missing measured Switcher slot")),
-    }
 }
 
 /// One unit of `audit-matrix`, in the order of the report.
@@ -292,10 +234,10 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
                     }),
                 ),
                 (
-                    "drawer_filter",
+                    "workspace_selector",
                     Box::new(|s| {
-                        s.open_workspace_drawer(Some("mobile.page.drawer_btn"), 3300.0);
-                        s.set_drawer_filter("Sync");
+                        s.switch_tab(MobileTab::Home, 3300.0);
+                        s.open_sheet(MobileSheet::WorkspaceSelector, 3300.0);
                         s.settle_animations(3800.0);
                     }),
                 ),
@@ -314,10 +256,10 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
                     }),
                 ),
                 (
-                    "cloud_multi_server_drawer",
+                    "cloud_multi_server_selector",
                     Box::new(move |s| {
                         *s = seed_showcase_state(locale, theme, "2026-11-25");
-                        setup_multi_server_drawer(s);
+                        setup_multi_server_selector(s);
                     }),
                 ),
                 (
@@ -357,22 +299,13 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
                 let ctx = format!("{tag_prefix}/{route_name}");
                 write_snapshot(snapshots, &ctx, &snap)?;
                 violations.extend(check_snapshot_bounds(&snap, vp_w as f32, vp_h as f32, &ctx));
-                let (a11y_errors, tree) = session.update_state(|s| {
-                    let tree = build_accessibility_tree(s, vp_w as f32, vp_h as f32);
-                    let errs = validate_accessibility_tree(&tree);
-                    (errs, tree)
+                let a11y_errors = session.update_state(|s| {
+                    validate_accessibility_tree(&build_accessibility_tree(
+                        s,
+                        vp_w as f32,
+                        vp_h as f32,
+                    ))
                 })?;
-                if *route_name == "page_doclink_multi" {
-                    let measured_bc = session.measured_breadcrumb()?;
-                    check_doclink_switcher(
-                        &snap,
-                        &tree,
-                        measured_bc.as_ref(),
-                        locale,
-                        &ctx,
-                        &mut violations,
-                    );
-                }
                 for err in a11y_errors {
                     violations.push(format!("{ctx}: a11y {err}"));
                 }
@@ -387,7 +320,7 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
                 "page_doclink_multi",
                 "location_sheet",
                 "cloud_sign_in_email",
-                "cloud_multi_server_drawer",
+                "cloud_multi_server_selector",
                 "cloud_confirm_sign_out",
                 "cloud_enable_cloud",
                 "cloud_reauth_collaborators",
@@ -405,10 +338,10 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
                         setup_sign_in_email(&mut fresh);
                         *s = fresh;
                     }
-                    "cloud_multi_server_drawer" => {
+                    "cloud_multi_server_selector" => {
                         let mut fresh = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
                         fresh.font_scale = 1.35;
-                        setup_multi_server_drawer(&mut fresh);
+                        setup_multi_server_selector(&mut fresh);
                         *s = fresh;
                     }
                     "cloud_confirm_sign_out" => {
@@ -436,19 +369,6 @@ fn audit_case(case: &MatrixCase, snapshots: Option<&Path>) -> Result<(Vec<String
                 let ctx = format!("{tag_prefix}/{route_name}");
                 write_snapshot(snapshots, &ctx, &snap)?;
                 violations.extend(check_snapshot_bounds(&snap, 320.0, 568.0, &ctx));
-                if route_name == "page_doclink_multi" {
-                    let tree =
-                        session.update_state(|s| build_accessibility_tree(s, 320.0, 568.0))?;
-                    let measured_bc = session.measured_breadcrumb()?;
-                    check_doclink_switcher(
-                        &snap,
-                        &tree,
-                        measured_bc.as_ref(),
-                        locale,
-                        &ctx,
-                        &mut violations,
-                    );
-                }
             }
         }
     }

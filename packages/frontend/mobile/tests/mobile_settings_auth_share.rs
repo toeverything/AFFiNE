@@ -1036,14 +1036,12 @@ fn shell_ime_reads_and_clears_the_active_fields_utf16_marked_range() {
     let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
     state.route = MobileRoute::Search;
     state.search_query.clear();
-    state.set_drawer_filter("");
     let app = TestApp::launch_with_state(390, 844, state);
     app.app
         .update(|cx| {
             app.window_handle.update(cx, |v, window, cx| {
                 let cases = [
                     (MobileSheet::None, SignInField::Email),
-                    (MobileSheet::WorkspaceDrawer, SignInField::Email),
                     (MobileSheet::SignIn, SignInField::Email),
                     (MobileSheet::SignIn, SignInField::Password),
                     (MobileSheet::SignIn, SignInField::Code),
@@ -1061,6 +1059,14 @@ fn shell_ime_reads_and_clears_the_active_fields_utf16_marked_range() {
                         Some(0..3),
                         "{sheet:?} {field:?}"
                     );
+                }
+
+                for sheet in [MobileSheet::DocActions, MobileSheet::WorkspaceSelector] {
+                    v.state.active_sheet = sheet;
+                    assert_eq!(v.marked_text_range(window, cx), None, "{sheet:?}");
+                    v.replace_and_mark_text_in_range(None, "hidden", None, window, cx);
+                    v.unmark_text(window, cx);
+                    assert_eq!(v.state.search_query, "中🐈", "{sheet:?}");
                 }
 
                 // Keep each composition active while switching fields, then clear one at a time.

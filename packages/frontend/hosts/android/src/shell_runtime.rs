@@ -131,7 +131,7 @@ impl AndroidEditorRuntime {
         true
     }
 
-    /// Close a sheet, the drawer, or the page, or step back through the route history.
+    /// Close a sheet or step back through the route history.
     /// Returns `false` at the root route, where the platform handles back.
     pub(crate) fn shell_back(&mut self) -> bool {
         let Some(shell) = self.root.shell() else {
@@ -162,22 +162,19 @@ impl AndroidEditorRuntime {
         handled
     }
 
-    /// Whether a shell text field holds keyboard focus: Search with no sheet above it, or the
-    /// drawer filter.
+    /// Whether a shell text field holds keyboard focus.
     pub(crate) fn shell_search_focused(&self) -> bool {
         self.shell_text_focus() == Some(true)
     }
 
-    /// Whether a sheet covers the shell while no shell text field has focus. Text and
-    /// composition edits are then dropped instead of reaching the page editor under the sheet.
+    /// Whether a sheet covers the shell and blocks text and composition edits.
     pub(crate) fn shell_blocks_text_input(&self) -> bool {
         self.shell_text_focus() == Some(false)
     }
 
     /// `Some(true)` when a shell text field has focus, `Some(false)` when a sheet covers the
     /// shell without one, and `None` when the shell takes no part in text input. A sheet with a
-    /// field (the drawer filter, sign-in, server, and `Members` fields) takes text once its field
-    /// holds the focus.
+    /// field (sign-in, server, or `Members`) takes text when the field has focus.
     fn shell_text_focus(&self) -> Option<bool> {
         let shell = self.root.shell()?;
         self.app
@@ -555,26 +552,18 @@ mod tests {
         assert!(String::from_utf16_lossy(&rt.utf16_text()).contains("你好 Hi"));
         assert!(rt.caret_rect_dp().is_some());
 
-        // A sheet or the drawer above the page owns touches and back: system back closes it
-        // before the page editor sees back, and the page editor exposes no caret meanwhile.
+        // Modal sheets hide the page editor from the native input system until Back.
         let page_text = rt.utf16_text();
-        // An overlay sheet takes the focus from the editor, so the keyboard has no text; the
-        // drawer leaves the focus where it is. `(sheet, the editor keeps the focus)`
-        for (sheet, editor_focus) in [
-            (MobileSheet::DocActions, false),
-            (MobileSheet::WorkspaceDrawer, true),
-        ] {
+        for sheet in [MobileSheet::DocActions, MobileSheet::WorkspaceSelector] {
             open_sheet(&mut rt, sheet);
+            assert_eq!(active_sheet(&rt), Some(sheet));
+            assert!(rt.shell_blocks_text_input());
             // Text and composition edits under the sheet are dropped.
             rt.set_composing_text_utf16(&units("ni"), 1);
             rt.commit_text_utf16(&units("LEAK"), 1);
             let _ = rt.render_frame();
-            let shown = if editor_focus {
-                page_text.clone()
-            } else {
-                Vec::new()
-            };
-            assert_eq!(rt.utf16_text(), shown, "{sheet:?} input text");
+            assert!(rt.utf16_text().is_empty(), "{sheet:?} input text");
+            assert_eq!(rt.composing_range(), None, "{sheet:?} composing text");
             assert!(
                 rt.app.update(|cx| rt.root.editor(cx)).is_none(),
                 "{sheet:?}"
@@ -626,18 +615,13 @@ mod tests {
         }
         assert_eq!(rt.shell_route(), 1);
 
-        // The drawer filter, once it holds focus, takes text: the runtime stops dropping edits
-        // and asks for the keyboard.
-        open_sheet(&mut rt, MobileSheet::WorkspaceDrawer);
-        if let Some(shell) = rt.root.shell() {
-            let _ = rt
-                .app
-                .update(|cx| shell.update(cx, |s, window, cx| window.focus(&s.search_focus, cx)));
-        }
-        assert!(rt.shell_search_focused() && !rt.shell_blocks_text_input());
-        rt.commit_text_utf16(&units("filter"), 1);
-        assert!(rt.handle_back(), "back closes the drawer");
+        // The Home workspace button opens a modal sheet and Back dismisses it.
+        tap(&mut rt, 4, "mobile.home.workspace_btn");
+        assert_eq!(active_sheet(&rt), Some(MobileSheet::WorkspaceSelector));
+        assert!(rt.shell_blocks_text_input());
+        assert!(rt.handle_back());
         let _ = rt.render_frame();
+        assert_eq!(active_sheet(&rt), Some(MobileSheet::None));
         assert!(!rt.shell_search_focused() && !rt.shell_blocks_text_input());
         assert_eq!(rt.shell_route(), 1);
 
@@ -815,6 +799,8 @@ mod tests {
 
     #[test]
     fn shell_links_open_pages_readers_and_invites_and_wait_for_the_mount() {
+        // The anonymous reader uses the active cloud runtime. Keep other tests out.
+        let _guard = crate::cloud::active_cloud_test_guard();
         let base =
             std::env::temp_dir().join(format!("affine-android-shell-links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

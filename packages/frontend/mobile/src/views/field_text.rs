@@ -1,4 +1,4 @@
-//! Layout, paint, and hit tests for the Search query and WorkspaceDrawer filter.
+//! Layout, paint, and hit tests for the shell text fields.
 
 use std::ops::Range;
 

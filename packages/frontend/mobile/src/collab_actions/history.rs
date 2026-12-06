@@ -238,7 +238,7 @@ impl MobileShellView {
         else {
             return;
         };
-        let fenced = self.state.is_workspace_write_fenced(&ws);
+        let fenced = !self.state.can_write_doc(&ws, &doc);
         let Some(panel) = &mut self.state.collab.history else {
             return;
         };
@@ -350,6 +350,15 @@ impl MobileShellView {
             .as_ref()
             .map(|p| p.doc_id.clone())
             .unwrap_or_default();
+        if !self
+            .state
+            .can_write_doc(self.state.active_workspace_id(), &doc_id)
+        {
+            if let Some(panel) = &mut self.state.collab.history {
+                panel.restore = RestoreStep::Idle;
+            }
+            return;
+        }
         let outcome = match (&self.workspace_bridge, generation) {
             (Some(bridge), Some(generation)) => {
                 let mut bridge = bridge.lock().unwrap_or_else(|e| e.into_inner());
