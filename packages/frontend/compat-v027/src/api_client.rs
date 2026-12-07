@@ -1,10 +1,13 @@
 //! Frozen `v0.27.5` REST (`/api/auth/session*`) and GraphQL (`/graphql`) request/response codecs.
 
-use serde::{Deserialize, Serialize};
+use affine_client::remote::{MAX_PAGE_SIZE, Page, PageQuery, RemoteResult};
+use affine_store::AccountScope;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
     error::{StoreError, StoreResult},
+    http::{CompatV027Adapter, RawHttpTransport, protocol, query},
     sync::DEFAULT_CLIENT_VERSION,
 };
 
@@ -444,6 +447,71 @@ pub fn build_list_blobs_request(
             "after": after,
         }),
     )
+}
+
+impl<T: RawHttpTransport> CompatV027Adapter<T> {
+    pub(crate) async fn scoped_graphql(
+        &mut self,
+        scope: &AccountScope,
+        operation: &str,
+        document: &str,
+        variables: Value,
+    ) -> RemoteResult<Value> {
+        let context = self.scoped_context(scope)?;
+        let request = query(&context, operation, document, variables)?;
+        self.graphql(&scope.origin, request).await
+    }
+
+    pub(crate) async fn scoped_graphql_bool(
+        &mut self,
+        scope: &AccountScope,
+        operation: &str,
+        document: &str,
+        variables: Value,
+    ) -> RemoteResult<bool> {
+        let data = self
+            .scoped_graphql(scope, operation, document, variables)
+            .await?;
+        data[operation]
+            .as_bool()
+            .ok_or_else(|| protocol("Missing mutation result"))
+    }
+}
+
+pub(crate) fn pagination(query: &PageQuery, size: u32) -> Value {
+    let mut input = json!({ "first": size });
+    if let Some(after) = query.after() {
+        input["after"] = json!(after);
+    }
+    input
+}
+
+pub(crate) fn decode_payload<T: DeserializeOwned>(payload: Option<&mut Value>) -> RemoteResult<T> {
+    let payload = payload.ok_or_else(|| protocol("Missing response fields"))?;
+    serde_json::from_value(payload.take()).map_err(|_| protocol("Invalid response fields"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WirePageInfo {
+    start_cursor: Option<String>,
+    end_cursor: Option<String>,
+    has_next_page: bool,
+}
+
+impl WirePageInfo {
+    pub(crate) fn into_page<T>(self, items: Vec<T>, total_count: u32) -> RemoteResult<Page<T>> {
+        if items.len() > MAX_PAGE_SIZE as usize {
+            return Err(protocol("The response exceeds the page size limit"));
+        }
+        Ok(Page {
+            items,
+            start_cursor: self.start_cursor,
+            end_cursor: self.end_cursor,
+            has_next_page: self.has_next_page,
+            total_count,
+        })
+    }
 }
 
 #[cfg(test)]

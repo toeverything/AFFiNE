@@ -41,6 +41,18 @@ void test('the source gate rejects upstream collaboration GraphQL documents', ()
     import.meta.url
   );
   for (const file of [
+    'comment-change-list.gql',
+    'comment-create.gql',
+    'comment-delete.gql',
+    'comment-list.gql',
+    'comment-reply-create.gql',
+    'comment-reply-delete.gql',
+    'comment-reply-update.gql',
+    'comment-resolve.gql',
+    'comment-update.gql',
+    'list-notifications.gql',
+    'read-all-notifications.gql',
+    'read-notification.gql',
     'doc-role-permissions.gql',
     'get-invite-info.gql',
     'get-member-count-by-workspace-id.gql',
@@ -120,6 +132,69 @@ void test('the source gate confines collaboration wire syntax to the adapter', (
     const { errors } = checkWireSources([['core.rs', source]], '');
     assert.equal(errors.length, expectedErrors, source);
   }
+});
+
+void test('the source gate rejects comment and notification fields, aliases, and includes', () => {
+  for (const source of [
+    'workspace { threads: comments(docId: $id, pagination: $page) { totalCount } }',
+    'workspace { changes: commentChanges(docId: $id, pagination: $page) { totalCount } }',
+    'currentUser { notifications(pagination: $page) { totalCount } }',
+    'mutation alias { result: readAllNotifications }',
+    'mutation alias { result: updateReply(input: $input) }',
+    'enum CommentChangeAction { update delete }',
+    'edges { node }',
+    'node { action }',
+    'include_str!("../graphql/comment-list.gql")',
+    'include_str!("../graphql/read-all-notifications.gql")',
+  ]) {
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.equal(errors.length, 1, source);
+  }
+  for (const source of [
+    'fn list_comment_changes() -> Page<CommentChange> {}',
+    'fn read_all_notifications() -> bool {}',
+    'for edge in edges { process(edge); }',
+    'format!("node {id} references missing child {child}")',
+  ]) {
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.equal(errors.length, 0, source);
+  }
+});
+
+void test('the source gate rejects comment and notification DTOs and operation strings in client', () => {
+  for (const path of [
+    'packages/frontend/client/src/remote/imported.rs',
+    'packages/frontend/client/tests/imported.rs',
+  ]) {
+    for (const source of [
+      'const OP: &str = "listCommentChanges";',
+      'const OP: &str = "readAllNotifications";',
+      'struct ImportedPage { edges: Vec<ImportedEdge> }',
+      'struct ImportedEdge { cursor: String, node: Comment }',
+      '    pub(crate) edges: Vec<ImportedEdge>,',
+      '    node: Comment,',
+      '#[serde(rename = "edges")]',
+      'let item = data.get("node");',
+    ]) {
+      const { errors } = checkWireSources(
+        [[path, source + ' // compat(client-0275): old-wire']],
+        '### old-wire'
+      );
+      assert.equal(errors.length, 1, source);
+    }
+  }
+  const domain = [
+    [
+      'packages/frontend/client/src/links.rs',
+      'fn add_edges(edges: Vec<DocRefEdge>) {}',
+    ],
+    ['blocksuite/crates/doc/src/clone.rs', '    node: ClonedBlock,'],
+    [
+      'packages/frontend/client/src/domain/mod.rs',
+      'fn upsert_folder(node: FolderNode) {}',
+    ],
+  ];
+  assert.deepEqual(checkWireSources(domain, '').errors, []);
 });
 
 void test('the graph gate follows transitive normal edges for each platform', () => {

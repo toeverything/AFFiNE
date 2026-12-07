@@ -13,11 +13,20 @@ const forbiddenWire = [
   /\b(?:acceptInviteById|approveMember|createInviteLink|getInviteInfo|getInviteLink|grantMember|inviteMembers|leaveWorkspace|publishDoc|recoverDoc|revokeInviteLink|revokeMember|revokePublicDoc|workspaceRolePermissions)\s*\(/,
   /\b(?:inviteLink|publicDocs)\s*\{/,
   /\b(?:histories|members)\s*\(\s*(?:before|guid|query|skip|take)\s*:\s*[$"\d-]/,
+  /\b(?:listComments|listCommentChanges|createComment|updateComment|deleteComment|resolveComment|createReply|updateReply|deleteReply|listNotifications|readNotification|readAllNotifications|CommentChangeAction)\b/,
+  /\b(?:comments|commentChanges|notifications)\s*\(\s*(?:docId|pagination)\s*:/,
+  /\b(?:edges\s*\{\s*(?:cursor|node)|node\s*\{\s+(?:id|action|content))\b/,
+  /include_str!\(\s*"[^"]*\/(?:comment-[^/"]+|(?:list|read(?:-all)?)-notifications?)\.gql"/,
+];
+
+const clientWireFields = [
+  /"(?:edges|node)"/,
+  /(?:^\s*|\bstruct\s+\w+[^{}]*\{[^{}]*?)(?:pub(?:\([^)]+\))?\s+)?\b(?:edges|node)\s*:/,
 ];
 
 const guardedRoots = [
   'packages/common/store/src',
-  'packages/frontend/client/src',
+  'packages/frontend/client',
   'packages/frontend/desktop/src',
   'packages/frontend/hosts/desktop/src',
   'packages/frontend/mobile/src',
@@ -46,6 +55,9 @@ export function checkWireSources(sources, backlog) {
     headings.add(match[1].trim());
   }
   for (const [path, source] of sources) {
+    const isClient = path
+      .replaceAll('\\', '/')
+      .startsWith('packages/frontend/client/');
     source.split('\n').forEach((line, index) => {
       const location = `${path}:${index + 1}`;
       const slug = marker.exec(line)?.[1];
@@ -56,7 +68,15 @@ export function checkWireSources(sources, backlog) {
       } else if (slug) {
         markers.set(slug, location);
       }
-      if (!slug && forbiddenWire.some(pattern => pattern.test(line))) {
+      const matchesWire = forbiddenWire.some(pattern => pattern.test(line));
+      if (
+        isClient &&
+        (matchesWire || clientWireFields.some(pattern => pattern.test(line)))
+      ) {
+        errors.push(
+          `${location}: legacy wire syntax is forbidden in client core`
+        );
+      } else if (!slug && matchesWire) {
         errors.push(
           `${location}: legacy wire syntax requires a compatibility marker`
         );

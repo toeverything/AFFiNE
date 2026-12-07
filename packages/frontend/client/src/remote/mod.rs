@@ -2,19 +2,32 @@
 
 mod blob;
 mod catalog;
+mod comments;
 mod document;
 mod error;
 mod history;
 mod members;
+mod notifications;
 mod probe;
 mod public_reader;
 mod publication;
 mod session;
 
-use std::{future::Future, pin::Pin};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Weak},
+};
+
+use affine_store::AccountScope;
 
 pub use blob::{AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind};
 pub use catalog::{AccountProfile, CatalogPort, Quota, RemoteWorkspace};
+pub use comments::{
+    Comment, CommentAuthor, CommentChange, CommentChangePage, CommentDocMode, CommentDraftTarget,
+    CommentEntry, CommentPanelSession, CommentSync, CommentSyncReceipt, CommentTarget,
+    CommentsPort, CreateCommentInput, CreateReplyInput, Reply,
+};
 pub use document::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate};
 pub use error::RemoteError;
 pub use history::{DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot};
@@ -24,6 +37,9 @@ pub use members::{
     MemberInviteStatus, MemberPage, MemberQuery, MemberRowAction, MemberUserId,
     WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
     member_action_permissions, member_row_actions,
+};
+pub use notifications::{
+    Notification, NotificationInboxSession, NotificationKind, NotificationLevel, NotificationsPort,
 };
 pub use probe::{
     MIN_SUPPORTED_SERVER_VERSION, ServerProbe, ServerProbePort, ensure_supported_server_version,
@@ -40,3 +56,145 @@ pub use session::{
 
 pub type RemoteResult<T> = Result<T, RemoteError>;
 pub type RemoteFuture<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + 'a>>;
+
+pub const MAX_PAGE_SIZE: u32 = 30;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PageQuery {
+    after: Option<String>,
+    size: u32,
+}
+
+impl PageQuery {
+    pub fn new(after: Option<String>, size: u32) -> Self {
+        Self {
+            after,
+            size: size.clamp(1, MAX_PAGE_SIZE),
+        }
+    }
+
+    pub fn after(&self) -> Option<&str> {
+        self.after.as_deref()
+    }
+
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub start_cursor: Option<String>,
+    pub end_cursor: Option<String>,
+    pub has_next_page: bool,
+    pub total_count: u32,
+}
+
+#[derive(Default)]
+enum PageProgress {
+    #[default]
+    First,
+    After(String),
+    End,
+}
+
+impl PageProgress {
+    fn query(&self, size: u32) -> Option<PageQuery> {
+        match self {
+            Self::First => Some(PageQuery::new(None, size)),
+            Self::After(cursor) => Some(PageQuery::new(Some(cursor.clone()), size)),
+            Self::End => None,
+        }
+    }
+
+    fn advance<T>(&mut self, query: &PageQuery, page: &Page<T>) -> bool {
+        let matches = match self {
+            Self::First => query.after().is_none(),
+            Self::After(cursor) => query.after() == Some(cursor.as_str()),
+            Self::End => false,
+        };
+        if !matches {
+            return false;
+        }
+        *self = match &page.end_cursor {
+            Some(cursor) if page.has_next_page && query.after() != Some(cursor.as_str()) => {
+                Self::After(cursor.clone())
+            }
+            _ => Self::End,
+        };
+        true
+    }
+}
+
+/// The account and lifetime of a request that a session starts.
+#[derive(Clone)]
+pub struct ScopedRequest {
+    scope: AccountScope,
+    generation: Weak<()>,
+}
+
+impl ScopedRequest {
+    fn new(scope: &AccountScope, generation: &Arc<()>) -> Self {
+        Self {
+            scope: scope.clone(),
+            generation: Arc::downgrade(generation),
+        }
+    }
+
+    pub fn scope(&self) -> &AccountScope {
+        &self.scope
+    }
+
+    fn belongs_to(&self, generation: &Arc<()>) -> bool {
+        self.generation.ptr_eq(&Arc::downgrade(generation))
+    }
+
+    /// Return `None` if the session closed before this call or before the result.
+    /// Check the request against the session again before you apply a result.
+    pub async fn run<F, T>(&self, start: impl FnOnce() -> F) -> Option<RemoteResult<T>>
+    where
+        F: Future<Output = RemoteResult<T>>,
+    {
+        if self.generation.strong_count() == 0 {
+            return None;
+        }
+        let result = start().await;
+        (self.generation.strong_count() != 0).then_some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_query_bounds_size_and_keeps_opaque_cursors() {
+        let cursor = Some(" +/a==\t\n".to_owned());
+        for (size, bounded) in [(0, 1), (1, 1), (15, 15), (30, 30), (u32::MAX, 30)] {
+            let query = PageQuery::new(cursor.clone(), size);
+            assert_eq!(query.after(), cursor.as_deref());
+            assert_eq!(query.size(), bounded);
+        }
+    }
+
+    #[test]
+    fn page_progress_rejects_replayed_pages_and_stops_at_a_repeated_cursor() {
+        let mut progress = PageProgress::default();
+        let first = progress.query(10).unwrap();
+        let page = Page::<()> {
+            items: vec![],
+            start_cursor: None,
+            end_cursor: Some("continuation".into()),
+            has_next_page: true,
+            total_count: 0,
+        };
+
+        assert!(progress.advance(&first, &page));
+        assert!(!progress.advance(&first, &page));
+        let next = progress.query(10).unwrap();
+        assert_eq!(next.after(), Some("continuation"));
+        assert!(progress.advance(&next, &page));
+        assert!(progress.query(10).is_none());
+    }
+}
