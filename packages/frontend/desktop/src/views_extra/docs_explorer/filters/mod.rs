@@ -33,6 +33,7 @@ pub(crate) enum FilterMenu {
 pub(crate) struct FilterMenuState {
     pub(super) menu: Option<(FilterMenu, Point<Pixels>)>,
     pub(super) highlight: Option<usize>,
+    pub(super) focus_field: Option<usize>,
     scroll: f32,
 }
 
@@ -166,7 +167,7 @@ impl FilterCx {
         window: &mut Window,
         app: &mut App,
     ) -> Entity<TextField> {
-        let (palette, owner, root) = (self.palette, self.clone(), self.root);
+        let (owner, root, shell) = (self.clone(), self.root, self.shell.clone());
         let key = ElementId::NamedInteger(
             SharedString::from(format!("{root}.{name}.{}", self.session)),
             slot,
@@ -174,7 +175,7 @@ impl FilterCx {
         window.use_keyed_state(key, app, move |_, cx| {
             TextField::new(
                 cx.focus_handle(),
-                palette,
+                shell,
                 (format!("{root}.{name}.{index}").into(), root),
                 placeholder,
                 text.to_owned(),
@@ -247,8 +248,8 @@ pub(super) const FILTERS: &[FilterDef] = &[
         methods: &[
             ("include-all", "contains all"),
             ("include-any-of", "contains one of"),
-            ("not-include-all", "does not contains all"),
-            ("not-include-any-of", "does not contains one of"),
+            ("not-include-all", "does not contain all"),
+            ("not-include-any-of", "does not contain one of"),
             ("is-not-empty", "is not empty"),
             ("is-empty", "is empty"),
         ],
@@ -311,6 +312,34 @@ pub(super) fn definition(filter: &CollectionFilter) -> Option<&'static FilterDef
         .flatten()
 }
 
+/// The input shape expected by a filter method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ValueShape {
+    None,
+    SingleDate,
+    DateRange,
+    Tags,
+    Other,
+}
+
+fn value_shape(def: &FilterDef, method: &str) -> ValueShape {
+    match def.value {
+        ValueKind::Tags => {
+            if has_value(def, method) {
+                ValueShape::Tags
+            } else {
+                ValueShape::None
+            }
+        }
+        ValueKind::Date => match method {
+            "after" | "before" => ValueShape::SingleDate,
+            "between" => ValueShape::DateRange,
+            _ => ValueShape::None,
+        },
+        ValueKind::Flag | ValueKind::Choice(_) | ValueKind::Text => ValueShape::Other,
+    }
+}
+
 /// Whether the condition shows a value after its method.
 pub(super) fn has_value(def: &FilterDef, method: &str) -> bool {
     match def.value {
@@ -343,15 +372,15 @@ impl FilterEdits for Vec<CollectionFilter> {
         Some(self.len() - 1)
     }
 
-    /// Change the method of a condition. A value that the new method does not read is removed.
+    /// Change the method of a condition. A value whose shape does not match the new method is
+    /// cleared.
     fn set_method(&mut self, index: usize, method: &str) {
         let Some(filter) = self.get_mut(index) else {
             return;
         };
-        let date_value = |method: &str| matches!(method, "after" | "before" | "between");
-        if definition(filter).is_some_and(|def| {
-            matches!(def.value, ValueKind::Date) && date_value(&filter.method) != date_value(method)
-        }) {
+        if definition(filter)
+            .is_some_and(|def| value_shape(def, &filter.method) != value_shape(def, method))
+        {
             filter.value = None;
         }
         filter.method = method.into();
@@ -539,8 +568,9 @@ fn condition(
         let value = filter.value.clone().unwrap_or_default();
         chip = chip.child(match def.value {
             ValueKind::Date | ValueKind::Text => {
-                // A new field takes the stored value, so a field of another condition count
-                // or index, or a field from before `Reset`, never shows a stale value.
+                // A new field takes the stored value, so a field of another condition count,
+                // index, value shape, or from before `Reset` never shows a stale value.
+                let shape = value_shape(def, &filter.method);
                 let field = fcx.field(
                     (
                         if matches!(def.value, ValueKind::Date) {
@@ -549,7 +579,7 @@ fn condition(
                             "filter.text"
                         },
                         index,
-                        ui::hash(&(index, count, resets)),
+                        ui::hash(&(index, count, resets, shape)),
                     ),
                     if matches!(def.value, ValueKind::Date) {
                         if filter.method == "between" {
@@ -564,6 +594,11 @@ fn condition(
                     window,
                     app,
                 );
+                if fcx.menu.read(app).focus_field == Some(index) {
+                    let focus = field.read(app).focus.clone();
+                    window.focus(&focus, app);
+                    fcx.menu.update(app, |state, _| state.focus_field = None);
+                }
                 div()
                     .w(px(if filter.method == "between" {
                         196.0

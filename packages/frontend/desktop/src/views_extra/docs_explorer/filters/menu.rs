@@ -159,6 +159,10 @@ fn open_rows(fcx: &FilterCx, app: &App) -> Option<(Option<&'static str>, Vec<Men
 
 /// Do what a click on row `row` of the open menu does.
 pub(crate) fn choose(fcx: &FilterCx, row: usize, app: &mut App) {
+    let method_index = match fcx.menu.read(app).menu.map(|(menu, _)| menu) {
+        Some(FilterMenu::Method(index)) => Some(index),
+        _ => None,
+    };
     let Some(action) = open_rows(fcx, app)
         .and_then(|(_, rows)| rows.into_iter().nth(row))
         .map(|row| row.action)
@@ -167,6 +171,18 @@ pub(crate) fn choose(fcx: &FilterCx, row: usize, app: &mut App) {
     };
     let mut next = None;
     fcx.edit(app, |filters| next = action(filters));
+    let focus_field = method_index.filter(|&index| {
+        fcx.filters(app)
+            .and_then(|filters| filters.get(index))
+            .is_some_and(|filter| {
+                definition(filter).is_some_and(|def| {
+                    matches!(def.value, ValueKind::Date | ValueKind::Text)
+                        && has_value(def, &filter.method)
+                })
+            })
+    });
+    fcx.menu
+        .update(app, |state, _| state.focus_field = focus_field);
     let anchor = fcx.menu.read(app).menu.map(|(_, point)| point);
     fcx.set_menu(app, next.zip(anchor));
 }

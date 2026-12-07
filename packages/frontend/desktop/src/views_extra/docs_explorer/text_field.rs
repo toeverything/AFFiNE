@@ -5,14 +5,14 @@ use std::{ops::Range, rc::Rc};
 
 use blocksuite_editor::inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte};
 use ui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, Window, canvas,
-    div, fill, point, prelude::FluentBuilder as _, px, size, svg,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
+    Point, Render, ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, Window,
+    canvas, div, fill, point, prelude::FluentBuilder as _, px, size, svg,
 };
 use ui_tokens::icons::SEARCH;
 
-use crate::{DesktopFlexExt as _, DesktopPalette};
+use crate::{DesktopFlexExt as _, DesktopPalette, workbench::DesktopShellView};
 
 /// Receives the text after each edit.
 type OnChange = Rc<dyn Fn(&str, &mut App)>;
@@ -20,7 +20,7 @@ type OnChange = Rc<dyn Fn(&str, &mut App)>;
 pub(super) struct TextField {
     buffer: Utf16ImeBuffer,
     pub(super) focus: FocusHandle,
-    palette: DesktopPalette,
+    shell: Entity<DesktopShellView>,
     bounds: Option<Bounds<Pixels>>,
     /// The snapshot ID of the field and of its parent.
     snapshot: (SharedString, &'static str),
@@ -36,12 +36,12 @@ impl TextField {
     /// edit renders it again.
     pub(super) fn tag_search(
         focus: FocusHandle,
-        palette: DesktopPalette,
+        shell: Entity<DesktopShellView>,
         on_change: impl Fn(&str, &mut App) + 'static,
     ) -> Self {
         Self::new(
             focus,
-            palette,
+            shell,
             (
                 "desktop.explorer.tag_search".into(),
                 "desktop.explorer.menu",
@@ -54,7 +54,7 @@ impl TextField {
 
     pub(super) fn new(
         focus: FocusHandle,
-        palette: DesktopPalette,
+        shell: Entity<DesktopShellView>,
         snapshot: (SharedString, &'static str),
         placeholder: &'static str,
         text: String,
@@ -63,7 +63,7 @@ impl TextField {
         Self {
             buffer: Utf16ImeBuffer::new(text, false),
             focus,
-            palette,
+            shell,
             bounds: None,
             snapshot,
             placeholder,
@@ -71,6 +71,10 @@ impl TextField {
             text_size: px(14.0),
             on_change: Rc::new(on_change),
         }
+    }
+
+    fn current_palette(&self, cx: &App) -> DesktopPalette {
+        crate::palette_for(self.shell.read(cx).state.theme)
     }
 
     /// Hide the search icon and show the text at `size`.
@@ -142,7 +146,7 @@ impl TextField {
         cx.stop_propagation();
     }
 
-    fn line(&self, bounds: Bounds<Pixels>, window: &Window) -> InputLine {
+    fn line(&self, bounds: Bounds<Pixels>, window: &Window, palette: DesktopPalette) -> InputLine {
         let shown = self.buffer.display_text();
         let (selection, reversed) = self.buffer.shown_selection();
         let caret = if reversed {
@@ -162,9 +166,9 @@ impl TextField {
             len: text.len(),
             font,
             color: if empty {
-                self.palette.text_muted
+                palette.text_muted
             } else {
-                self.palette.text_primary
+                palette.text_primary
             },
             background_color: None,
             underline: None,
@@ -225,7 +229,7 @@ impl Render for TextField {
         let entity = cx.entity();
         let layout_entity = entity.clone();
         let focus = self.focus.clone();
-        let palette = self.palette;
+        let palette = self.current_palette(cx);
         let (id, parent) = self.snapshot.clone();
         let line_height = (self.text_size * 1.5).max(px(22.0));
         let text = self.buffer.text().to_owned();
@@ -256,7 +260,10 @@ impl Render for TextField {
                     .overflow_hidden()
                     .child(
                         canvas(
-                            move |bounds, window, cx| layout_entity.read(cx).line(bounds, window),
+                            move |bounds, window, cx| {
+                                let field = layout_entity.read(cx);
+                                field.line(bounds, window, field.current_palette(cx))
+                            },
                             move |bounds, layout, window, cx| {
                                 entity.update(cx, |field, _| field.bounds = Some(bounds));
                                 window.handle_input(
@@ -315,7 +322,10 @@ impl Render for TextField {
                 cx.listener(|this, event: &ui::MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
                     if let Some(bounds) = this.bounds {
-                        let index = this.line(bounds, window).index_at_x(event.position.x);
+                        let palette = this.current_palette(cx);
+                        let index = this
+                            .line(bounds, window, palette)
+                            .index_at_x(event.position.x);
                         this.buffer.unmark();
                         this.buffer.move_caret(index, event.modifiers.shift);
                         this.changed(window, cx);
@@ -387,20 +397,22 @@ impl EntityInputHandler for TextField {
         range: Range<usize>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(self.line(bounds, window).range_bounds(range))
+        let palette = self.current_palette(cx);
+        Some(self.line(bounds, window, palette).range_bounds(range))
     }
 
     fn character_index_for_point(
         &mut self,
         position: Point<Pixels>,
         window: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<usize> {
         let bounds = self.bounds?;
+        let palette = self.current_palette(cx);
         bounds
             .contains(&position)
-            .then(|| self.line(bounds, window).index_at_x(position.x))
+            .then(|| self.line(bounds, window, palette).index_at_x(position.x))
     }
 }

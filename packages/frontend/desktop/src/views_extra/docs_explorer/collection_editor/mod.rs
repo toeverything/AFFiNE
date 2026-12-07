@@ -243,11 +243,11 @@ impl EditorCx {
         app: &mut App,
         change: impl Fn(&mut CollectionEditor, &str) + 'static,
     ) -> Entity<TextField> {
-        let (palette, editor) = (self.palette, self.clone());
+        let (shell, editor) = (self.shell.clone(), self.clone());
         window.use_keyed_state(self.key(name, slot), app, move |_, cx| {
             TextField::new(
                 cx.focus_handle(),
-                palette,
+                shell,
                 (
                     index.map_or_else(|| name.into(), |index| format!("{name}.{index}").into()),
                     "desktop.collection_editor",

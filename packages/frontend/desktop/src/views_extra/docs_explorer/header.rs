@@ -169,8 +169,9 @@ pub(super) fn tag_breadcrumb(
                 move |event, window, app| {
                     app.stop_propagation();
                     let explorer = controls.state.clone();
+                    let shell = controls.shell.clone();
                     let search = app.new(|cx| {
-                        TextField::tag_search(cx.focus_handle(), palette, move |_, app| {
+                        TextField::tag_search(cx.focus_handle(), shell, move |_, app| {
                             explorer.update(app, |_, cx| cx.notify());
                         })
                     });

@@ -33,6 +33,11 @@ pub(crate) struct AllDocsFilters {
     pub(super) focus_name: bool,
     /// The collection of a save that the workspace did not store.
     pub(super) pending: Option<String>,
+    /// Pending collections canceled while the workspace was read-only, keyed as
+    /// `(workspace_id, collection_id)` so they are deleted once writable again.
+    pub(super) pending_discards: Vec<(String, String)>,
+    /// Inline error message shown when saving the collection fails or is blocked.
+    pub(super) save_error: Option<&'static str>,
 }
 
 /// The documents that the conditions matched, and what they depend on.
@@ -141,6 +146,7 @@ impl Controls {
 
     /// Drop the temporary filters and close their menu.
     pub(super) fn clear_filters(&self, app: &mut App) {
+        self.flush_pending_discards(app);
         if self.filters.read(app).filters.is_none() {
             return;
         }
@@ -193,10 +199,12 @@ impl Controls {
         window: &mut Window,
         app: &mut App,
     ) -> Option<(Div, Option<ui::AnyElement>)> {
+        self.flush_pending_discards(app);
         let conditions = self.filters.read(app).filters.clone()?;
         let fcx = self.filter_cx(app);
         let resets = self.filters.read(app).starts;
         let shell = self.shell.clone();
+        let writable = writable && !shell.read(app).is_workspace_readonly();
         let store = &shell.read(app).state.store;
         let viewport = f32::from(window.viewport_size().height);
         let menu = filters::render_menu(&conditions, store, &fcx, viewport, app);
