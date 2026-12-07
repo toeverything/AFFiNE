@@ -90,7 +90,7 @@ fn render_strip(
         let room = (inset - STRIP_PADDING - STRIP_GAP).max(0.0);
         strip = strip.child(window_drag_region("desktop.app_tabs.window_controls").w(px(room)));
     }
-    if shell.state.sidebar.open && shell.docked_sidebar_open.is_none() {
+    if shell.tab_strip_has_sidebar_switch() {
         let focus = window.use_state(cx, |_, cx| cx.focus_handle().tab_stop(true));
         let focus = focus.read(cx).clone();
         strip = strip
@@ -239,6 +239,15 @@ fn render_strip(
         .when(inset > 0.0, |strip| {
             strip.child(window_drag_region("desktop.app_tabs.drag_region").flex_1())
         })
+}
+
+impl DesktopShellView {
+    /// As in the Electron app, the native app tab strip holds the one sidebar switch, with the
+    /// sidebar open or closed. Web chrome and the compact drawer keep the switch in the sidebar
+    /// and in the pane header.
+    pub(crate) fn tab_strip_has_sidebar_switch(&self) -> bool {
+        !self.state.web_chrome && self.docked_sidebar_open.is_none()
+    }
 }
 
 /// Empty strip area of a window without a system titlebar: a press moves the window and a
@@ -1051,7 +1060,7 @@ mod tests {
         ];
         assert!(regions.iter().all(|id| shell.bounds(id).is_none()));
         shell.update(|shell, _, cx| {
-            shell.set_window_controls_inset(76.0);
+            shell.set_window_controls_inset(82.0);
             cx.notify();
         });
         shell.frame();
@@ -1059,14 +1068,39 @@ mod tests {
             let bounds = shell.bounds(id).unwrap_or_else(|| panic!("{id}"));
             (bounds.x, bounds.x + bounds.width)
         };
-        assert_eq!(span(regions[0]), (8.0, 72.0));
-        assert_eq!(span("desktop.sidebar.collapse").0, 76.0);
+        assert_eq!(span(regions[0]), (8.0, 78.0));
+        assert_eq!(span("desktop.sidebar.collapse").0, 82.0);
         let (_, new_end) = span("desktop.app_tabs.new");
         let (drag_start, drag_end) = span(regions[1]);
         assert!(
             drag_start >= new_end && drag_end == 1272.0,
             "{drag_start}..{drag_end}"
         );
+    }
+
+    #[test]
+    fn the_native_strip_holds_the_one_sidebar_switch_beside_the_window_buttons() {
+        let shell = Shell::with_tabs(3);
+        shell.update(|shell, _, cx| {
+            shell.set_window_controls_inset(82.0);
+            cx.notify();
+        });
+        shell.frame();
+        let switches = [
+            "desktop.sidebar.collapse",
+            "desktop.sidebar.switch",
+            "desktop.topbar.sidebar_toggle",
+        ];
+        for open in [true, false, true] {
+            assert_eq!(shell.update(|shell, _, _| shell.state.sidebar.open), open);
+            let shown: Vec<_> = switches
+                .into_iter()
+                .filter(|id| shell.bounds(id).is_some())
+                .collect();
+            assert_eq!(shown, [switches[0]], "sidebar open: {open}");
+            assert_eq!(shell.bounds(switches[0]).map(|b| b.x), Some(82.0));
+            shell.click(switches[0]);
+        }
     }
 
     #[test]

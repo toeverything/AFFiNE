@@ -453,16 +453,27 @@ fn sidebar_menus_anchor_below_their_triggers_and_dismiss_in_each_layout() {
 
 #[test]
 fn collapsed_sidebar_floats_without_moving_the_pane_and_closes_after_navigation() {
-    for (web, top, collapse) in [
-        (true, 52.0, "desktop.sidebar.switch"),
-        (false, 92.0, "desktop.sidebar.collapse"),
+    // Web chrome collapses with the sidebar switch and expands with the pane header switch. The
+    // native app tab strip keeps one switch for both.
+    for (web, top, collapse, toggle) in [
+        (
+            true,
+            52.0,
+            "desktop.sidebar.switch",
+            "desktop.topbar.sidebar_toggle",
+        ),
+        (
+            false,
+            92.0,
+            "desktop.sidebar.collapse",
+            "desktop.sidebar.collapse",
+        ),
     ] {
         let app = TestShell::at_width(1280, web);
         let bounds = |id: &str| {
             app.shell(|_, window, _| window.frame_snapshot().elements.get(id).map(|el| el.bounds))
         };
         let floating = "desktop.sidebar.floating";
-        let toggle = "desktop.topbar.sidebar_toggle";
         app.click(collapse);
         let pane = bounds("desktop.pane.0");
         app.hover(toggle);

@@ -87,7 +87,8 @@ impl DesktopShellView {
         show_shell_toast(message, cx);
     }
 
-    pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open Quick Search with the keyboard focus in its search field.
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.open_quick_search();
         self.sync_search_input();
         self.update_shell_focus(Some(self.quick_search_focus.clone()), window, cx);

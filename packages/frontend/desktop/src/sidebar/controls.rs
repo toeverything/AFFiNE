@@ -27,8 +27,11 @@ pub(crate) enum Popup {
     LinkPicker(super::link_picker::LinkPicker),
 }
 
+/// The workspace switcher, with the sidebar switch when `switch` is set and the sidebar does
+/// not float.
 pub(super) fn workspace_header(
     sidebar: &SidebarState,
+    switch: bool,
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
     t: &'static WorkbenchStrings,
@@ -71,7 +74,7 @@ pub(super) fn workspace_header(
         .h(px(38.0))
         .flex_shrink(0.0)
         .child(trigger)
-        .children((!sidebar.hover_floating).then(|| {
+        .children((switch && !sidebar.hover_floating).then(|| {
             button("desktop.sidebar.switch", SIDEBAR_TOGGLE_SVG, 28.0, palette)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
         }))

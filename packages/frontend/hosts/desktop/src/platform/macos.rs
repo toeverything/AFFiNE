@@ -33,6 +33,7 @@ ui::actions!(
         NewWindow,
         NewPage,
         NewEdgeless,
+        CloseView,
         CloseWindow,
         Undo,
         Redo,
@@ -51,8 +52,9 @@ const CLOSE_WITHOUT_SAVING: &str = "Close Without Saving";
 /// The window buttons sit in the app tab strip (40 px tall): 16 px from the start, centered.
 const TRAFFIC_LIGHTS_X: f32 = 16.0;
 const TRAFFIC_LIGHTS_Y: f32 = 13.0;
-/// The strip keeps the window buttons (16 + 3 × 14 + 2 × 6 = 70 px) and a 6 px gap free.
-const WINDOW_CONTROLS_INSET: f32 = 76.0;
+/// The strip keeps the window buttons (16 + 3 × 14 + 2 × 6 = 70 px) and a 12 px gap free, as
+/// the `0.27.5` app tab header pads its start by `12 + 70` px on macOS.
+const WINDOW_CONTROLS_INSET: f32 = 82.0;
 
 /// The open windows with the pool window that each one writes through.
 type Windows = Rc<RefCell<Vec<(AnyWindowHandle, Rc<OnceCell<Running>>)>>>;
@@ -298,29 +300,57 @@ fn front_window(cx: &App) -> Option<WindowHandle<DesktopShellView>> {
         .or_else(|| cx.windows().iter().find_map(|window| window.downcast()))
 }
 
+/// Run `act` on the front window after the current update, outside the window that dispatched
+/// the action.
+fn on_front_window(
+    cx: &mut App,
+    act: impl FnOnce(WindowHandle<DesktopShellView>, &mut App) + 'static,
+) {
+    cx.defer(move |cx| {
+        if let Some(window) = front_window(cx) {
+            act(window, cx);
+        }
+    });
+}
+
+/// Close `window` after its save, as its close button does.
+fn close_window(windows: &Windows, window: WindowHandle<DesktopShellView>, cx: &mut App) {
+    let handle: AnyWindowHandle = window.into();
+    let running = windows
+        .borrow()
+        .iter()
+        .find(|(open, _)| *open == handle)
+        .map(|(_, running)| running.clone());
+    let _ = window.update(cx, |_, window, cx| {
+        if running.is_none_or(|running| closed_or_asked(&running, window, cx)) {
+            window.remove_window();
+        }
+    });
+}
+
 fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
     cx.on_action({
         let pool = pool.clone();
         move |_: &Quit, cx| quit_or_ask(&pool, cx)
     });
+    // Cmd+W closes the peek view, the split view, or the tab before the window.
+    cx.on_action({
+        let windows = windows.clone();
+        move |_: &CloseView, cx| {
+            let windows = windows.clone();
+            on_front_window(cx, move |window, cx| {
+                let closed = window.update(cx, |shell, window, cx| shell.close_view(window, cx));
+                if matches!(closed, Ok(false)) {
+                    close_window(&windows, window, cx);
+                }
+            });
+        }
+    });
     cx.on_action({
         let windows = windows.clone();
         move |_: &CloseWindow, cx| {
-            let Some(window) = front_window(cx) else {
-                return;
-            };
-            let handle: AnyWindowHandle = window.into();
-            let running = windows
-                .borrow()
-                .iter()
-                .find(|(open, _)| *open == handle)
-                .map(|(_, running)| running.clone());
-            let _ = window.update(cx, |_, window, cx| {
-                let closes = running.is_none_or(|running| closed_or_asked(&running, window, cx));
-                if closes {
-                    window.remove_window();
-                }
-            });
+            let windows = windows.clone();
+            on_front_window(cx, move |window, cx| close_window(&windows, window, cx));
         }
     });
     cx.on_action(move |_: &NewWindow, cx| {
@@ -332,18 +362,19 @@ fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
         }
     });
     let shell_action = move |cx: &mut App, act: fn(&mut DesktopShellView)| {
-        let Some(window) = front_window(cx) else {
-            return;
-        };
-        let _ = window.update(cx, |shell, _, cx| {
-            act(shell);
-            shell.sync_editors(cx);
-            cx.notify();
+        on_front_window(cx, move |window, cx| {
+            let _ = window.update(cx, |shell, _, cx| {
+                act(shell);
+                shell.sync_editors(cx);
+                cx.notify();
+            });
         });
     };
     cx.on_action(move |_: &Settings, cx| shell_action(cx, |s| s.state_mut().open_settings()));
     cx.on_action(move |_: &QuickSearch, cx| {
-        shell_action(cx, |s| s.state_mut().open_quick_search())
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, |shell, window, cx| shell.open_search(window, cx));
+        });
     });
     cx.on_action(move |_: &NewPage, cx| {
         shell_action(cx, |s| drop(s.state_mut().create_new_doc(DocMode::Page)))
@@ -355,10 +386,12 @@ fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
     });
     // The editor and the shell take these keys themselves. A menu click sends the same key.
     let keystroke = move |cx: &mut App, source: &'static str| {
-        let (Some(window), Ok(keystroke)) = (front_window(cx), Keystroke::parse(source)) else {
+        let Ok(keystroke) = Keystroke::parse(source) else {
             return;
         };
-        let _ = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
+        on_front_window(cx, move |window, cx| {
+            let _ = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
+        });
     };
     cx.on_action(move |_: &Undo, cx| keystroke(cx, "cmd-z"));
     cx.on_action(move |_: &Redo, cx| keystroke(cx, "cmd-shift-z"));
@@ -369,7 +402,8 @@ fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-n", NewWindow, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-w", CloseView, None),
+        KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-,", Settings, None),
     ]);
     cx.set_menus([
@@ -383,6 +417,7 @@ fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
             MenuItem::action("New Page", NewPage),
             MenuItem::action("New Edgeless", NewEdgeless),
             MenuItem::separator(),
+            MenuItem::action("Close View", CloseView),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
@@ -398,4 +433,241 @@ fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
         // AppKit adds the window items to the menu that is named "Window".
         Menu::new("Window"),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use ui::{Application, ApplicationHandle, HeadlessPlatform};
+
+    use super::*;
+
+    const NOW_MS: i64 = 1_764_400_000_000;
+
+    /// Native windows over one pool, with the actions and the keys of the app menu.
+    struct Host {
+        app: ApplicationHandle,
+        platform: Rc<HeadlessPlatform>,
+        windows: Windows,
+        dir: PathBuf,
+    }
+
+    impl Host {
+        fn new(name: &str, count: usize) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("affine-menu-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let pool = WorkspaceSessionPool::open(&dir, &[], Rc::new(|| NOW_MS)).unwrap();
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let windows = Windows::default();
+            app.update(|cx| {
+                affine_desktop::register_desktop_fonts(cx).unwrap();
+                for _ in 0..count {
+                    let boot = pool.boot(None, ThemeMode::Light).unwrap();
+                    open_window(boot, &windows, cx).unwrap();
+                }
+                bind_menus(pool, windows.clone(), cx);
+            });
+            let host = Self {
+                app,
+                platform,
+                windows,
+                dir,
+            };
+            host.frame();
+            host
+        }
+
+        fn frame(&self) {
+            self.platform.run_until_parked();
+            for window in self.platform.windows() {
+                window.request_frame();
+            }
+        }
+
+        /// Make the last open window the key window, as AppKit does when a window closes.
+        fn front(&self) -> WindowHandle<DesktopShellView> {
+            let window = self.windows.borrow().last().unwrap().0;
+            let window = window.downcast::<DesktopShellView>().unwrap();
+            self.app
+                .update(|cx| window.update(cx, |_, window, _| window.activate_window()))
+                .unwrap();
+            window
+        }
+
+        fn key(&self, key: &'static str) {
+            let window = AnyWindowHandle::from(self.front());
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.app
+                .update(|cx| {
+                    window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx))
+                })
+                .unwrap();
+            self.frame();
+        }
+
+        fn shell<T>(
+            &self,
+            f: impl FnOnce(&mut DesktopShellView, &mut Window, &mut ui::Context<DesktopShellView>) -> T,
+        ) -> T {
+            let window = self.front();
+            self.app.update(|cx| window.update(cx, f).unwrap())
+        }
+
+        /// Send `action` from the app menu to the front window.
+        fn menu(&self, action: &dyn ui::Action) {
+            self.front();
+            self.app.update(|cx| cx.dispatch_action(action));
+            self.frame();
+        }
+
+        /// Whether the front window shows a peek view and a split view, its app tabs, whether
+        /// its active tab is pinned, whether it shows Quick Search, and the open windows.
+        fn shown(&self) -> (bool, bool, usize, bool, bool, usize) {
+            let (peek, split, tabs, pinned, search) = self.shell(|shell, _, _| {
+                let state = shell.state();
+                let pane = &state.split.panes[0];
+                (
+                    state.peek_view.is_open(),
+                    state.split.is_split(),
+                    pane.tabs.len(),
+                    pane.active_tab().pinned,
+                    state.quick_search.open,
+                )
+            });
+            (
+                peek,
+                split,
+                tabs,
+                pinned,
+                search,
+                self.windows.borrow().len(),
+            )
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn close_view_closes_the_peek_split_tab_and_search_before_the_window_and_keeps_a_pinned_tab() {
+        let host = Host::new("close", 3);
+        let doc =
+            |host: &Host| host.shell(|shell, _, _| shell.state_mut().create_new_doc(DocMode::Page));
+        let peek = |host: &Host| {
+            let doc = doc(host);
+            host.shell(|shell, _, cx| {
+                shell.state_mut().open_peek_view(&doc);
+                cx.notify();
+            });
+            host.frame();
+        };
+        let split = |host: &Host| {
+            let doc = doc(host);
+            host.shell(|shell, _, cx| {
+                shell.state_mut().open_doc_in_split(&doc);
+                cx.notify();
+            });
+            host.frame();
+            assert!(host.shown().1, "split view");
+        };
+        let tab = |host: &Host| host.key("cmd-t");
+        let pin = |host: &Host| {
+            host.shell(|shell, _, cx| {
+                let pane = &mut shell.state_mut().split.panes[0];
+                let id = pane.active_tab().id;
+                let index = pane.tabs.iter().position(|tab| tab.id == id).unwrap();
+                pane.set_tab_pinned(index, true);
+                cx.notify();
+            });
+            host.frame();
+        };
+        let search_over_a_pinned_tab = |host: &Host| {
+            tab(host);
+            pin(host);
+            host.menu(&QuickSearch);
+            assert!(host.shown().4, "Quick Search");
+        };
+        let none = |_: &Host| {};
+        let close_view = |host: &Host| host.key("cmd-w");
+        let close_window = |host: &Host| host.key("cmd-shift-w");
+        let menu_close_view = |host: &Host| host.menu(&CloseView);
+        type Step<'a> = &'a dyn Fn(&Host);
+        // The setup, the close command, then (peek view, split view, app tabs, pinned active
+        // tab, Quick Search, open windows).
+        let steps: [(Step, Step, _); 8] = [
+            (&peek, &close_view, (false, false, 1, false, false, 3)),
+            (&split, &close_view, (false, false, 1, false, false, 3)),
+            (&tab, &close_view, (false, false, 1, false, false, 3)),
+            (&pin, &close_view, (false, false, 1, true, false, 3)),
+            (&none, &menu_close_view, (false, false, 1, true, false, 3)),
+            (
+                &search_over_a_pinned_tab,
+                &menu_close_view,
+                (false, false, 2, true, false, 3),
+            ),
+            (&none, &close_window, (false, false, 1, false, false, 2)),
+            (&none, &close_view, (false, false, 1, false, false, 1)),
+        ];
+        for (index, (setup, close, after)) in steps.into_iter().enumerate() {
+            setup(&host);
+            let before = host.shown();
+            close(&host);
+            assert_eq!(host.shown(), after, "step {index} after {before:?}");
+        }
+    }
+
+    #[test]
+    fn the_sidebar_switch_follows_the_window_buttons_with_the_sidebar_open_or_closed() {
+        let host = Host::new("switch", 1);
+        let switches = [
+            "desktop.sidebar.collapse",
+            "desktop.sidebar.switch",
+            "desktop.topbar.sidebar_toggle",
+        ];
+        for open in [true, false, true] {
+            let shown = host.shell(|shell, window, _| {
+                assert_eq!(shell.state().sidebar.open, open);
+                let frame = window.frame_snapshot();
+                switches
+                    .iter()
+                    .filter_map(|id| Some((*id, frame.elements.get(*id)?.bounds.x)))
+                    .collect::<Vec<_>>()
+            });
+            // The `0.27.5` app tab header starts its controls at 12 + 70 px.
+            assert_eq!(shown, [(switches[0], 82.0)], "open: {open}");
+            let center = host.shell(|_, window, _| {
+                let bounds = window.frame_snapshot().elements[switches[0]].bounds;
+                point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                )
+            });
+            host.platform.windows()[0].simulate_click(center);
+            host.frame();
+        }
+    }
+
+    #[test]
+    fn quick_search_of_the_view_menu_opens_with_the_focus_in_its_field() {
+        let host = Host::new("search", 1);
+        let before = host.shell(|_, window, cx| window.focused(cx));
+        host.app.update(|cx| cx.dispatch_action(&QuickSearch));
+        host.platform.run_until_parked();
+        host.shell(|shell, window, cx| {
+            assert!(shell.state().quick_search.open);
+            assert!(
+                window
+                    .focused(cx)
+                    .is_some_and(|focus| Some(&focus) != before.as_ref())
+            );
+        });
+        host.key("a");
+        host.shell(|shell, _, _| assert_eq!(shell.state().quick_search.query, "a"));
+    }
 }

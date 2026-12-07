@@ -183,11 +183,13 @@ impl DesktopShellView {
         let scroll = self.state.sidebar.scroll_y;
         let previous_rows = self.sidebar_rows.row_count();
         let t = crate::i18n::workbench(&self.state.display_language);
+        let switch = !self.tab_strip_has_sidebar_switch();
         let sidebar = &mut self.state.sidebar;
         let rows = &mut self.sidebar_rows;
         let store = &self.state.store;
         let element = render_sidebar(
             sidebar,
+            switch,
             store,
             &self.cloud,
             (rows, &self.dnd),
@@ -205,6 +207,7 @@ impl DesktopShellView {
             sidebar.scroll_y = 0.0;
             return render_sidebar(
                 sidebar,
+                switch,
                 store,
                 &self.cloud,
                 (rows, &self.dnd),
@@ -223,6 +226,7 @@ impl DesktopShellView {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_sidebar(
     sidebar: &mut SidebarState,
+    switch: bool,
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
     (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
@@ -267,7 +271,9 @@ pub(crate) fn render_sidebar(
         .flex_shrink(0.0)
         .px(px(8.0))
         .pt(px(8.0))
-        .child(workspace_header(sidebar, store, cloud, t, palette, cx))
+        .child(workspace_header(
+            sidebar, switch, store, cloud, t, palette, cx,
+        ))
         .child(quick_actions(sidebar, store, t, palette, cx))
         .children(routes.map(|(route, icon, selected)| {
             let (id, label) = match route {

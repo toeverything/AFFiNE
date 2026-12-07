@@ -404,6 +404,32 @@ impl DesktopShellView {
         true
     }
 
+    /// Close the front view for the Close View command of the app menu, in the order of the
+    /// Electron app: the peek view, then the active split view, then the active app tab. A
+    /// pinned active tab stays open, also when it is the last tab. Returns `false` when the
+    /// window shows one view in one unpinned tab, so that the host closes the window.
+    pub fn close_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let split = &self.state.split;
+        if self.state.peek_view.is_open() {
+            self.state.peek_view.close();
+        } else if split.is_split()
+            || split.panes[0].tabs.len() > 1
+            || split.panes[0].active_tab().pinned
+        {
+            if self.state.quick_search.open || self.state.modal.is_some() {
+                self.dismiss_modal(window, cx);
+            }
+            self.sync_editors(cx);
+            let scope = self.state.current_scope();
+            self.state.split.close_active_view_or_tab(scope);
+            window.focus(&self.focus_handle, cx);
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     fn handle_capture_shortcut(
         &mut self,
         event: &KeyDownEvent,
@@ -846,5 +872,73 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn close_view_closes_the_peek_split_tab_and_search_and_keeps_a_pinned_tab() {
+        let app = crate::workbench::interaction_tests::Workbench::new(1280, 800);
+        let single_unpinned_tab = |view: &mut DesktopShellView| {
+            let split = &mut view.state.split;
+            while let Some(index) = split.panes[0].tabs.iter().position(|tab| tab.pinned) {
+                split.panes[0].set_tab_pinned(index, false);
+            }
+            while split.panes[0].tabs.len() > 1 {
+                let id = split.panes[0].tabs[1].id;
+                split.close_app_tab(id);
+            }
+        };
+        app.shell(|view, _, _| single_unpinned_tab(view));
+        let peek = |view: &mut DesktopShellView| view.state.open_peek_view("doc-arch");
+        let split = |view: &mut DesktopShellView| view.state.open_doc_in_split("doc-sync");
+        let tab = |view: &mut DesktopShellView| view.state.open_app_tab(DocViewMode::Page);
+        let pin_active = |view: &mut DesktopShellView| {
+            let pane = &mut view.state.split.panes[0];
+            let id = pane.active_tab().id;
+            let index = pane.tabs.iter().position(|tab| tab.id == id).unwrap();
+            pane.set_tab_pinned(index, true);
+        };
+        let search_over_a_pinned_tab = |view: &mut DesktopShellView| {
+            view.state.open_app_tab(DocViewMode::Page);
+            pin_active(view);
+            view.state.open_quick_search();
+        };
+        // The setup, then whether `close_view` handled the command and (peek view, split view,
+        // app tabs, pinned active tab, Quick Search) after it. `false` leaves the window to the
+        // host.
+        let steps: [(
+            &dyn Fn(&mut DesktopShellView),
+            bool,
+            (bool, bool, usize, bool, bool),
+        ); 6] = [
+            (&peek, true, (false, false, 1, false, false)),
+            (&split, true, (false, false, 1, false, false)),
+            (&tab, true, (false, false, 1, false, false)),
+            (&pin_active, true, (false, false, 1, true, false)),
+            (
+                &search_over_a_pinned_tab,
+                true,
+                (false, false, 2, true, false),
+            ),
+            (&single_unpinned_tab, false, (false, false, 1, false, false)),
+        ];
+        for (index, (setup, handled, after)) in steps.into_iter().enumerate() {
+            app.shell(|view, _, cx| {
+                setup(view);
+                cx.notify();
+            });
+            app.window.request_frame();
+            let closed = app.shell(|view, window, cx| view.close_view(window, cx));
+            let shown = app.shell(|view, _, _| {
+                let pane = &view.state.split.panes[0];
+                (
+                    view.state.peek_view.is_open(),
+                    view.state.split.is_split(),
+                    pane.tabs.len(),
+                    pane.active_tab().pinned,
+                    view.state.quick_search.open,
+                )
+            });
+            assert_eq!((closed, shown), (handled, after), "step {index}");
+        }
     }
 }

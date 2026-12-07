@@ -255,7 +255,8 @@ pub(super) fn render_detail_header(
     let tight_journal = journal && width < if split_visible { 400.0 } else { 340.0 };
     let tight_split_journal = tight_journal && split_visible;
     let hide_doc_actions = width < 300.0;
-    let show_sidebar_switch = first && !shell.state.sidebar.open;
+    let show_sidebar_switch =
+        first && !shell.state.sidebar.open && !shell.tab_strip_has_sidebar_switch();
     let inset = if tight_split_journal {
         4.0
     } else if compact_journal {
