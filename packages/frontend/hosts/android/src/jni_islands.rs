@@ -358,6 +358,13 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShareIsDura
     let explicit_ws_key = unsafe { read_jstring_utf8(env, workspace_storage_key) }
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    if let Some(committed) = crate::editor_runtime::with_editor_mut(handle, |editor| {
+        editor.shell_share_committed(explicit_ws_key.as_deref(), &share_id_str)
+    })
+    .flatten()
+    {
+        return u8::from(committed);
+    }
     let committed = with_host_mut(handle, |host| {
         let resolved_ws = match &explicit_ws_key {
             Some(key) => host.sqlite.has_connection(key).then(|| key.clone()),
@@ -449,18 +456,10 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeIngestShare
 
     // The shell's mounted local workspace takes shares through its own store owner and then
     // shows them; no second store writes its database.
-    let shell_workspace =
-        crate::editor_runtime::with_editor_mut(handle, |ed| ed.shell_local_workspace_id())
-            .flatten()
-            .filter(|space_id| {
-                explicit_ws_key.as_deref().is_none_or(|key| {
-                    key == crate::storage::AndroidSqliteBridge::connection_key(
-                        affine_store::SpaceType::Workspace,
-                        "local",
-                        space_id,
-                    )
-                })
-            });
+    let shell_workspace = crate::editor_runtime::with_editor_mut(handle, |editor| {
+        editor.shell_share_workspace(explicit_ws_key.as_deref())
+    })
+    .flatten();
     if let Some(space_id) = shell_workspace {
         if targets_active_editor_doc && editor_writable == Some(false) {
             return 0;

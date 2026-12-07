@@ -342,7 +342,7 @@ pub(super) fn insert_search_a11y_nodes(
         let has_exact = hits
             .iter()
             .any(|h| h.title.trim().to_lowercase() == query_lower);
-        if !has_exact && !state.is_active_workspace_write_fenced() {
+        if !has_exact && !state.active_workspace_read_only() {
             let create_id = "mobile.search.create_doc_btn".to_string();
             nodes.insert(
                 create_id.clone(),

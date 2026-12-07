@@ -18,9 +18,9 @@ use std::{
 use affine_client::{
     auth::{
         AccountAccess, AuthCoordinator, AuthEffect, AuthError, ConnectionAuth, RefreshOutcome,
-        SignInFlow, SignOutChoice, SignOutGuard, SignOutProgress,
+        SignInFlow, SignInStep, SignOutChoice, SignOutGuard, SignOutProgress,
     },
-    remote::{DocumentPeer, PeerInput, RemoteError, SessionGrant},
+    remote::{CaptchaProof, DocumentPeer, PeerInput, RemoteError, SessionGrant},
 };
 use affine_compat_v027::{
     CompatV027Adapter,
@@ -52,8 +52,10 @@ use super::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SignInAction {
     Email(String),
+    EmailWithCaptcha(String),
     Password(String),
     Code(String),
+    Captcha(String),
     RequestCode,
     RequestMagicLink,
     Cancel,
@@ -247,15 +249,27 @@ impl Worker {
     }
 
     fn emit_step(&self) {
-        let step = self
-            .flow
-            .as_ref()
-            .map_or("idle", |flow| step_name(flow.step()));
-        self.emit(json!({ "type": "signInStep", "step": step }));
+        let step = self.flow.as_ref().map(SignInFlow::step);
+        let resend_delay_ms = match step {
+            Some(
+                SignInStep::EnteringCode { resend_at_ms, .. }
+                | SignInStep::WaitingMagicLink { resend_at_ms, .. },
+            ) => resend_at_ms.saturating_sub(self.now_ms).max(0),
+            _ => 0,
+        };
+        self.emit(json!({
+            "type": "signInStep",
+            "step": step.map_or("idle", step_name),
+            "attempt": self.attempt,
+            "resendDelayMs": resend_delay_ms,
+        }));
     }
 
     fn emit_error(&self, command: &str, err: &AuthError) {
-        self.emit(json!({ "type": "error", "command": command, "message": err.to_string() }));
+        self.emit(json!({
+            "type": "error", "command": command, "message": err.to_string(),
+            "attempt": self.attempt,
+        }));
     }
 
     fn handle_msg(&mut self, msg: WorkerMsg) {
@@ -522,9 +536,14 @@ impl Worker {
     }
 
     async fn finish_sign_in(&mut self, grant: SessionGrant) -> Result<(), AuthError> {
+        let scope = grant.scope.clone();
         let effects = self.auth.complete_sign_in(&mut self.vault, grant).await?;
         self.flow = None;
         self.apply(effects);
+        self.emit(json!({
+            "type": "signedIn", "origin": scope.origin.as_str(), "userId": scope.user_id,
+            "access": access_name(self.auth.access(&scope)), "attempt": self.attempt,
+        }));
         self.emit_step();
         Ok(())
     }
@@ -581,8 +600,17 @@ impl Worker {
     ) -> Result<(), AuthError> {
         // An email follows the same attempt rule as an OAuth start.
         let attempt = self.attempt;
-        if matches!(action, SignInAction::Email(_)) && self.host.auth_attempt() != attempt {
+        if matches!(
+            action,
+            SignInAction::Email(_) | SignInAction::EmailWithCaptcha(_)
+        ) && self.host.auth_attempt() != attempt
+        {
             return Ok(());
+        }
+        if matches!(action, SignInAction::EmailWithCaptcha(_)) {
+            self.flow = Some(SignInFlow::new(origin.clone(), true));
+        } else if matches!(action, SignInAction::Email(_)) {
+            self.flow = None;
         }
         self.ensure_flow(origin);
         let Some(flow) = self.flow.as_mut() else {
@@ -590,7 +618,7 @@ impl Worker {
         };
         let port = &mut self.adapter;
         let grant = match action {
-            SignInAction::Email(email) => {
+            SignInAction::Email(email) | SignInAction::EmailWithCaptcha(email) => {
                 flow.cancel();
                 let submitted = flow.submit_email(port, &email, now_ms).await;
                 if self.host.auth_attempt() != attempt {
@@ -602,6 +630,11 @@ impl Worker {
             }
             SignInAction::Password(password) => Some(flow.submit_password(port, password).await?),
             SignInAction::Code(code) => Some(flow.submit_code(port, code).await?),
+            SignInAction::Captcha(token) => {
+                flow.provide_captcha(port, CaptchaProof::Turnstile { token }, now_ms)
+                    .await?;
+                None
+            }
             SignInAction::RequestCode => {
                 flow.request_code(port, now_ms).await?;
                 None

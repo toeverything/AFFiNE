@@ -136,6 +136,16 @@ class AndroidBootstrapCoordinator(
       .distinct()
   }
 
+  /** Close each bootstrap store before the shell opens its store. */
+  fun releaseForShell(outcome: BootstrapOutcome): List<String> {
+    val ids = shellWorkspaceIds(outcome)
+    val handle = handleProvider()
+    if (handle != 0L) {
+      for (key in outcome.connectedWorkspaceKeys) NativeBridge.nativeStorageClose(handle, key)
+    }
+    return ids
+  }
+
   /** What a bootstrap retry runs. */
   enum class Retry {
     /** The workspace is mounted: report the current outcome. */

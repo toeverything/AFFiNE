@@ -1849,13 +1849,22 @@ final class MetalHostViewController:
   /// Shell links that arrived before the host existed.
   private var pendingShellUrls: [URL] = []
 
-  init(root: MetalHostRoot = .shell) {
+  init(
+    root: MetalHostRoot = .shell,
+    bootstrapCoordinator: HostBootstrapCoordinator? = nil,
+    mountShell: @escaping (OpaquePointer, UnsafePointer<CChar>, UnsafePointer<CChar>, Int64) -> Bool =
+      affine_ios_host_shell_mount_workspaces
+  ) {
     self.root = root
+    self.bootstrapCoordinator = bootstrapCoordinator ?? HostBootstrapCoordinator()
+    self.mountShell = mountShell
     super.init(nibName: nil, bundle: nil)
   }
 
   required init?(coder: NSCoder) {
     root = .shell
+    bootstrapCoordinator = HostBootstrapCoordinator()
+    mountShell = affine_ios_host_shell_mount_workspaces
     super.init(coder: coder)
   }
 
@@ -1869,8 +1878,11 @@ final class MetalHostViewController:
   private let textRenderingBridge = IosHostStartupTiming.measure("TextRenderingBridge") {
     TextRenderingBridge()
   }
+  private lazy var mediaPicker = NativeMediaPicker(controller: self)
+  private lazy var edgeBack = ShellEdgeBack(controller: self)
   private let hapticsBridge = HapticsBridge()
-  private let bootstrapCoordinator = HostBootstrapCoordinator()
+  private let bootstrapCoordinator: HostBootstrapCoordinator
+  private let mountShell: (OpaquePointer, UnsafePointer<CChar>, UnsafePointer<CChar>, Int64) -> Bool
   private let shareExtensionBridge = IosHostStartupTiming.measure("ShareExtensionBridge") {
     ShareExtensionBridge()
   }
@@ -1885,6 +1897,21 @@ final class MetalHostViewController:
         installationId: LegacyAuthBridge.installationId(),
         deviceName: UIDevice.current.name
       )
+      cloudBridgeStorage?.onEvent = { [weak self] type, object in
+        switch type {
+        case "signInStep", "account", "accessChanged", "error", "signedIn", "signOut":
+          break
+        default:
+          return
+        }
+        guard let self, let handle = self.hostHandle,
+          let data = try? JSONSerialization.data(withJSONObject: object),
+          let json = String(data: data, encoding: .utf8)
+        else { return }
+        if json.withCString({ affine_ios_host_apply_cloud_event(handle, $0) }) {
+          self.wakeDisplayLink()
+        }
+      }
     }
     return cloudBridgeStorage
   }
@@ -1928,7 +1955,6 @@ final class MetalHostViewController:
     ime_bottom: 0
   )
   private(set) var lastBootstrapError: Error?
-  private var bootstrapCompleted = false
   private var bootstrapTask: Task<Void, Never>?
   private var hostHandle: OpaquePointer?
   private var displayLink: CADisplayLink?
@@ -1999,7 +2025,9 @@ final class MetalHostViewController:
   }
 
   private func drainPendingShareInboxInBackground() {
-    guard bootstrapCompleted else {
+    guard bootstrapCoordinator.imported,
+      root != .shell || bootstrapCoordinator.allowlistedLocalIds.isEmpty || shellWorkspaceMounted
+    else {
       return
     }
     let preferredWorkspaceId = bootstrapCoordinator.lastSnapshot?.entries["last_workspace_id"]
@@ -2055,6 +2083,7 @@ final class MetalHostViewController:
     )
     hostView.frame = clampedInitial
     view.addSubview(hostView)
+    if root == .shell { edgeBack.install(on: view, content: hostView) }
 
     let scale = Float(view.window?.screen.scale ?? UIScreen.main.scale)
     let rawLayer = Unmanaged.passUnretained(hostView.metalLayer).toOpaque()
@@ -2191,7 +2220,11 @@ final class MetalHostViewController:
 
   @MainActor
   func retryBootstrapIfNeeded() {
-    guard !bootstrapCompleted, bootstrapTask == nil else {
+    guard bootstrapTask == nil else { return }
+    if bootstrapCoordinator.imported {
+      if mountShellWorkspaceIfNeeded() {
+        drainPendingShareInboxInBackground()
+      }
       return
     }
     bootstrapTask = Task { @MainActor [weak self] in
@@ -2203,10 +2236,9 @@ final class MetalHostViewController:
         _ = try await self.bootstrapCoordinator.bootstrapFromLegacyStorage()
         guard !Task.isCancelled else { return }
         self.lastBootstrapError = nil
-        self.bootstrapCompleted = true
         self.cloudBridge?.presentationWindow = self.view.window
         self.cloudBridge?.restore()
-        self.mountShellWorkspaceIfNeeded()
+        _ = self.mountShellWorkspaceIfNeeded()
         self.drainPendingShareInboxInBackground()
       } catch {
         self.lastBootstrapError = error
@@ -2346,7 +2378,22 @@ final class MetalHostViewController:
     }
   }
 
-  /// Renders one dirty frame immediately and syncs background/dark-chrome appearance.
+  func deliverPickedMedia(_ request: UInt32, name: String = "", mime: String = "", data: Data = Data()) {
+    guard let handle = hostHandle else { return }
+    let accepted = name.withCString { name in
+      mime.withCString { mime in
+        data.withUnsafeBytes { raw in
+          affine_ios_host_ingest_media(
+            handle, request, name, mime, raw.bindMemory(to: UInt8.self).baseAddress, data.count)
+        }
+      }
+    }
+    if accepted {
+      affine_ios_host_request_frame(handle)
+      wakeDisplayLink()
+    }
+  }
+
   @discardableResult
   func renderFrameNow(timestamp: Double = CACurrentMediaTime()) -> UInt32 {
     guard let handle = hostHandle else { return 0 }
@@ -2675,6 +2722,10 @@ final class MetalHostViewController:
         applyClearColor(clearRgba)
       }
       syncDocumentSelectionFromEditor(suppressInputDelegateNotification: false)
+      let pattern = affine_ios_host_take_shell_haptic(handle)
+      if pattern != 0 { _ = affine_ios_host_trigger_haptic(handle, pattern) }
+      let request = affine_ios_host_take_media_request(handle)
+      if request != 0 { mediaPicker.open(request) }
     }
     if !affine_ios_host_is_dirty(handle) {
       pauseDisplayLinkUntilNextTimer(handle: handle)
@@ -2717,7 +2768,7 @@ final class MetalHostViewController:
 
   /// A device that was locked at launch kept its accounts as `vault_locked`; load them again.
   @objc private func handleProtectedDataAvailable() {
-    guard bootstrapCompleted else {
+    guard bootstrapCoordinator.imported else {
       return
     }
     cloudBridge?.restore()
@@ -2739,27 +2790,30 @@ final class MetalHostViewController:
   /// Lists the allowlisted local workspaces that bootstrap opened in the shell in place of the
   /// showcase. Rust mounts the one that the shell showed last, else the legacy last used one,
   /// which comes first, else the first.
-  private func mountShellWorkspaceIfNeeded() {
+  private func mountShellWorkspaceIfNeeded() -> Bool {
+    guard root == .shell, !shellWorkspaceMounted else { return false }
+    bootstrapCoordinator.closeAllForShell()
     let lastUsed = bootstrapCoordinator.lastSnapshot?.entries["last_workspace_id"]
     var spaceIds: [String] = []
     for id in (lastUsed.map { [$0] } ?? []) + bootstrapCoordinator.allowlistedLocalIds
     where bootstrapCoordinator.workspace(id: id) != nil && !spaceIds.contains(id) {
       spaceIds.append(id)
     }
-    guard root == .shell, !shellWorkspaceMounted, let handle = hostHandle, !spaceIds.isEmpty,
+    guard let handle = hostHandle, !spaceIds.isEmpty,
       let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
       let idsData = try? JSONSerialization.data(withJSONObject: spaceIds),
       let idsJson = String(data: idsData, encoding: .utf8)
     else {
-      return
+      return false
     }
     shellWorkspaceMounted = documents.path.withCString { base in
       idsJson.withCString { ids in
-        affine_ios_host_shell_mount_workspaces(handle, base, ids, Self.nowMs)
+        mountShell(handle, base, ids, Self.nowMs)
       }
     }
     affine_ios_host_request_frame(handle)
     wakeDisplayLink()
+    return shellWorkspaceMounted
   }
 
   /// Lets the shell follow the system appearance while the app runs.
@@ -2785,6 +2839,7 @@ final class MetalHostViewController:
   @objc private func handleWillEnterForeground() {
     shareExtensionBridge.resetFailedBackoff()
     drainPendingShareInboxInBackground()
+    retryBootstrapIfNeeded()
     if let handle = hostHandle {
       affine_ios_host_request_frame(handle)
     }

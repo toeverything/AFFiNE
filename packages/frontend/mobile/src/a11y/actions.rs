@@ -491,7 +491,7 @@ pub(crate) fn perform_a11y_action_with_layout(
                 return false;
             }
             let title = state.search_query.trim().to_string();
-            if title.is_empty() || state.is_active_workspace_write_fenced() {
+            if title.is_empty() || state.active_workspace_read_only() {
                 return false;
             }
             let doc_id = state.create_doc(None, now_ms);

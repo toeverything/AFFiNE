@@ -106,6 +106,9 @@ pub(super) fn render_server_selector(
         }
         if accepts_input {
             row = row.on_click(cx.listener(move |this, _, _, cx| {
+                if this.state.cloud.selected_server_id != server_id {
+                    this.cancel_native_auth();
+                }
                 this.state.cloud.select_server(&server_id);
                 this.state.cloud.sign_in_password_visible = false;
                 this.state.cloud.ensure_sign_in_flow();
@@ -222,6 +225,7 @@ pub(super) fn email_banner(
         .child(strings.use_another_email);
     if accepts_input {
         change_btn = change_btn.on_click(cx.listener(|this, _, _, cx| {
+            this.cancel_native_auth();
             this.state.cloud.bump_cloud_generation();
             if let Some(flow) = this.state.cloud.sign_in_flow.as_mut() {
                 flow.cancel();

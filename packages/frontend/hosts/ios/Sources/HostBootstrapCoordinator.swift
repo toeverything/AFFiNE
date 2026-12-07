@@ -145,6 +145,13 @@ final class HostBootstrapCoordinator {
     return allSucceeded
   }
 
+  /// Keep workspace IDs available for share routing after the shell takes store ownership.
+  func closeAllForShell() {
+    for bridge in activeWorkspaces.values {
+      bridge.close()
+    }
+  }
+
   func closeAll() {
     for bridge in activeWorkspaces.values {
       bridge.close()

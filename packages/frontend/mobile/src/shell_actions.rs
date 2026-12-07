@@ -23,6 +23,19 @@ pub(crate) fn try_workspace_bridge(
 }
 
 impl MobileShellView {
+    /// Whether a host should claim the system back gesture.
+    pub fn has_back_destination(&self, allow_sheet: bool) -> bool {
+        if self.public_view.is_some() || self.state.active_sheet != crate::MobileSheet::None {
+            return allow_sheet;
+        }
+        if !allow_sheet && self.state.closing_sheet.is_some() {
+            return false;
+        }
+        self.state.page_overlay_active
+            || self.state.route != crate::MobileRoute::Home
+            || self.state.active_workspace().history.can_back()
+    }
+
     /// Construct a `MobileShellView` backed by an authoritative [`MobileWorkspaceBridge`].
     pub fn with_workspace_bridge(
         state: MobileAppState,
@@ -146,12 +159,12 @@ impl MobileShellView {
     /// When a live [`MobileWorkspaceBridge`] is mounted, errors never fall back to ephemeral
     /// in-memory UI state.
     pub fn create_doc_action(&mut self, folder_id: Option<&str>, now_ms: f64) -> String {
-        if self.state.is_active_workspace_write_fenced() {
+        if self.state.active_workspace_read_only() {
             return String::new();
         }
-        if let Some(shared) = &self.workspace_bridge {
+        let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.create_and_open_document_in_folder(
+            match bridge.create_and_open_document_in_folder(
                 &mut self.state,
                 "",
                 folder_id,
@@ -160,9 +173,14 @@ impl MobileShellView {
             ) {
                 Ok(summary) => summary.id.as_str().to_string(),
                 Err(_) => String::new(),
-            };
+            }
+        } else {
+            self.state.create_doc(folder_id, now_ms)
+        };
+        if !done.is_empty() {
+            self.play_haptic(4);
         }
-        self.state.create_doc(folder_id, now_ms)
+        done
     }
 
     /// Single authoritative UI entry point for renaming a document.
@@ -196,7 +214,7 @@ impl MobileShellView {
         now_ms: f64,
     ) -> bool {
         let title = title.trim();
-        if title.is_empty() || self.state.is_active_workspace_write_fenced() {
+        if title.is_empty() || self.state.active_workspace_read_only() {
             return false;
         }
         let doc_id = self.create_doc_action(None, now_ms);
@@ -213,7 +231,7 @@ impl MobileShellView {
     /// in-memory UI state. While a cloud switch fences the active workspace, it only opens the
     /// existing journal of `date`.
     pub fn open_or_create_journal_action(&mut self, date: &str, now_ms: f64) -> String {
-        if self.state.is_active_workspace_write_fenced() {
+        if self.state.active_workspace_read_only() {
             let existing = self
                 .state
                 .active_workspace()
@@ -240,13 +258,18 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
-        if let Some(shared) = &self.workspace_bridge {
+        let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return bridge
+            bridge
                 .toggle_favorite(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
-                .unwrap_or_default();
+                .unwrap_or_default()
+        } else {
+            self.state.toggle_favorite_scoped(ws_id, doc_id)
+        };
+        if done {
+            self.play_haptic(3);
         }
-        self.state.toggle_favorite_scoped(ws_id, doc_id)
+        done
     }
 
     /// Single authoritative UI entry point for creating a folder.
@@ -256,7 +279,7 @@ impl MobileShellView {
         name: &str,
         now_ms: f64,
     ) -> String {
-        if self.state.is_active_workspace_write_fenced() {
+        if self.state.active_workspace_read_only() {
             return String::new();
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -270,7 +293,7 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for renaming a folder.
     pub fn rename_folder_action(&mut self, folder_id: &str, new_name: &str, now_ms: f64) -> bool {
-        if self.state.is_active_workspace_write_fenced() {
+        if self.state.active_workspace_read_only() {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -284,7 +307,7 @@ impl MobileShellView {
 
     /// Single authoritative UI entry point for recursively deleting a folder subtree.
     pub fn delete_folder_action(&mut self, folder_id: &str, now_ms: f64) -> bool {
-        if self.state.is_active_workspace_write_fenced() {
+        if self.state.active_workspace_read_only() {
             return false;
         }
         if let Some(shared) = &self.workspace_bridge {
@@ -320,13 +343,18 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
-        if let Some(shared) = &self.workspace_bridge {
+        let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return bridge
+            bridge
                 .trash_document(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
-                .unwrap_or_default();
+                .unwrap_or_default()
+        } else {
+            self.state.move_doc_to_trash_scoped(ws_id, doc_id, now_ms)
+        };
+        if done {
+            self.play_haptic(4);
         }
-        self.state.move_doc_to_trash_scoped(ws_id, doc_id, now_ms)
+        done
     }
 
     /// Single authoritative UI entry point for permanently deleting a trashed document.
@@ -339,14 +367,19 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
-        if let Some(shared) = &self.workspace_bridge {
+        let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return bridge
+            bridge
                 .delete_document_permanently(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
-                .unwrap_or_default();
+                .unwrap_or_default()
+        } else {
+            self.state
+                .delete_doc_permanently_scoped(ws_id, doc_id, now_ms)
+        };
+        if done {
+            self.play_haptic(4);
         }
-        self.state
-            .delete_doc_permanently_scoped(ws_id, doc_id, now_ms)
+        done
     }
 
     /// Single authoritative UI entry point for changing a document's primary mode.

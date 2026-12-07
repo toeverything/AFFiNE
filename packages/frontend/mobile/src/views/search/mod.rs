@@ -72,9 +72,8 @@ pub(in crate::views) fn render_search(
         && hits
             .iter()
             .any(|h| h.title.trim().to_lowercase() == query_lower);
-    let show_create_doc = !trimmed_query.is_empty()
-        && !has_exact_title_hit
-        && !state.is_active_workspace_write_fenced();
+    let show_create_doc =
+        !trimmed_query.is_empty() && !has_exact_title_hit && !state.active_workspace_read_only();
 
     let search_entity = cx.entity();
 

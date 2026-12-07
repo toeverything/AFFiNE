@@ -118,6 +118,52 @@ struct IosHostS3SmokeTest {
   }
 
   @MainActor
+  private static func testControllerRetriesShellMountAfterClosingBootstrapStore() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("bootstrap-shell-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let workspaceID = "ws-shell-retry"
+    let key = "affine-local-workspace"
+    let bootstrap = HostBootstrapCoordinator(documentsDirectory: directory)
+    _ = try bootstrap.applySnapshot(LegacyLocalStorageSnapshot(
+      origin: "capacitor://localhost",
+      length: 1,
+      keys: [key],
+      entries: [key: "[\"\(workspaceID)\"]"],
+      idbAccessCount: 0
+    ))
+    guard let probe = bootstrap.workspace(id: workspaceID) else {
+      requireS3(false, "The allowlist must open the bootstrap workspace")
+      return
+    }
+    requireS3(probe.checkpointPassive(), "The bootstrap workspace must start open")
+
+    var calls = 0
+    var mountReady = false
+    var mounted = false
+    let controller = MetalHostViewController(bootstrapCoordinator: bootstrap) { handle, _, ids, now in
+      calls += 1
+      requireS3(!probe.checkpointPassive(), "Each shell attempt must start with its probe closed")
+      guard mountReady else { return false }
+      mounted = directory.path.withCString { base in
+        affine_ios_host_shell_mount_workspaces(handle, base, ids, now)
+      }
+      return mounted
+    }
+    controller.loadViewIfNeeded()
+    controller.retryBootstrapIfNeeded()
+    requireS3(calls == 1 && !mounted, "The initial shell mount must fail once")
+
+    mountReady = true
+    controller.retryBootstrapIfNeeded()
+    requireS3(calls == 2 && mounted, "The same controller must mount on its second attempt")
+    controller.retryBootstrapIfNeeded()
+    requireS3(calls == 2 && !probe.checkpointPassive(), "A successful mount must keep the probe closed")
+    smokeLog("PASS: controller retries shell mount with its bootstrap store closed")
+  }
+
+  @MainActor
   private static func runSmokeTests() async {
     do {
       smokeLog("START [1/11]: PDFKit geometry and guards")
@@ -130,6 +176,7 @@ struct IosHostS3SmokeTest {
       testHapticsBridgeDispatchAndBoundedHistory()
       smokeLog("START [5/11]: MetalHostViewController end to end")
       testMetalHostViewControllerEndToEndTextSelectionDragCopyAndMenu()
+      try testControllerRetriesShellMountAfterClosingBootstrapStore()
       smokeLog("START [6/11]: native GPU editor mount and IME")
       try await testS6NativeEditorMountImeAndStageOneReadonly()
       smokeLog("START [7/11]: WKWebView and SQLite upgrade drill")

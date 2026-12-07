@@ -6,7 +6,7 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use affine_client::{PickedMediaInput, PickedMediaKind, ingest_media_into_doc_session};
+use affine_client::{PickedMediaInput, PickedMediaKind, Scope, ingest_media_into_doc_session};
 use blocksuite_playground_doc::{
     read::BlockContent,
     schema::{BlockSpec, ParagraphType},
@@ -377,7 +377,7 @@ struct DirectorySnapshot {
 pub(super) struct EmbeddedPageEditor {
     entity: Option<Entity<PlaygroundView>>,
     dir: Rc<RefCell<MobileDirShared>>,
-    loaded_doc: Option<(String, String)>,
+    loaded_doc: Option<(Scope, String)>,
     /// CRDT cache revision of the loaded document that the editor content already contains.
     synced_crdt_rev: Option<u64>,
     dir_snapshot: Option<DirectorySnapshot>,
@@ -570,7 +570,7 @@ impl EmbeddedPageEditor {
             || self
                 .loaded_doc
                 .as_ref()
-                .is_none_or(|(ws_id, id)| *ws_id != ws.scope.workspace_id || id != doc_id);
+                .is_none_or(|(scope, id)| scope != &ws.scope || id != doc_id);
         let remote_changed =
             !switched_doc && crdt_rev.is_some() && crdt_rev != self.synced_crdt_rev;
         let directory_only = display_changed && entity.read(cx).doc_rev() == self.last_doc_rev;
@@ -628,7 +628,7 @@ impl EmbeddedPageEditor {
             (doc_rev, next_sv)
         });
         if switched_doc || remote_changed {
-            self.loaded_doc = Some((ws.scope.workspace_id.clone(), doc_id.to_string()));
+            self.loaded_doc = Some((ws.scope.clone(), doc_id.to_string()));
             self.synced_crdt_rev = crdt_rev;
             self.last_seen_view_sv = next_sv.unwrap_or_default();
             self.last_doc_rev = doc_rev;
@@ -663,6 +663,30 @@ impl EmbeddedPageEditor {
         Some(entity)
     }
 
+    pub(super) fn media_editor(
+        &self,
+        state: &MobileAppState,
+        doc_id: &str,
+        cx: &ui::App,
+    ) -> Option<Entity<PlaygroundView>> {
+        if state.page_readonly(doc_id)
+            || self.loaded_doc.as_ref().is_none_or(|(workspace, page)| {
+                workspace != &state.active_workspace().scope || page != doc_id
+            })
+        {
+            return None;
+        }
+        let editor = self.entity.as_ref()?;
+        let view = editor.read(cx);
+        if view.page_readonly()
+            || view.active_page_id() != Some(doc_id)
+            || view.document().workspace.page(doc_id).is_none()
+        {
+            return None;
+        }
+        Some(editor.clone())
+    }
+
     pub(super) fn ingest_media(
         &mut self,
         state: &mut MobileAppState,
@@ -674,10 +698,7 @@ impl EmbeddedPageEditor {
         let crate::state::MobileRoute::Page(doc_id) = state.route.clone() else {
             return None;
         };
-        if state.page_readonly(&doc_id) {
-            return None;
-        }
-        let editor = self.entity.clone()?;
+        let editor = self.media_editor(state, &doc_id, cx)?;
         self.syncing.set(true);
         let res = editor.update(cx, |pv, cx| {
             ingest_media_into_playground(pv, &doc_id, input, block_id, now_ms, cx)
@@ -695,7 +716,7 @@ impl EmbeddedPageEditor {
             let doc_rev = pv.doc_rev();
             self.synced_crdt_rev = sync_playground_edits_back(state, &doc_id, pv);
             if state.doc_by_id(&doc_id).is_some() {
-                self.loaded_doc = Some((state.active_workspace_id().to_string(), doc_id.clone()));
+                self.loaded_doc = Some((state.active_workspace().scope.clone(), doc_id.clone()));
                 self.last_seen_view_sv = pv
                     .document()
                     .workspace

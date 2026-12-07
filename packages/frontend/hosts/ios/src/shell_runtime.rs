@@ -74,6 +74,8 @@ impl IosEditorRuntime {
                         native_selection_ui: true,
                         native_suppresses_gpu_caret_and_selection: true,
                     });
+                    shell.enable_native_media();
+                    shell.set_native_auth_dispatch(super::cloud::dispatch_shell_auth);
                     shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
                     shell.set_public_reader(super::cloud::active_public_doc_reader());
                     shell
@@ -140,6 +142,11 @@ impl IosEditorRuntime {
         };
         let handled = self.app.update(|cx| {
             shell.update(cx, |s, _, cx| {
+                if s.public_doc_viewer().is_some() {
+                    s.close_public_doc();
+                    cx.notify();
+                    return true;
+                }
                 let now_ms = s.clock_ms(cx);
                 let handled = match MobileBackCoordinator::handle_back(&mut s.state, now_ms) {
                     // Without history left, another tab steps back to Home before the app exits.
@@ -161,6 +168,61 @@ impl IosEditorRuntime {
             self.window.request_frame_now();
         }
         handled
+    }
+
+    pub(crate) fn apply_native_cloud_event(&mut self, json: &str) -> bool {
+        let Some(shell) = self.root.shell() else {
+            return false;
+        };
+        let handled = self
+            .app
+            .update(|cx| shell.update(cx, |s, _, cx| s.apply_native_cloud_event(json, cx)))
+            .unwrap_or(false);
+        if handled {
+            self.window.request_frame_now();
+        }
+        handled
+    }
+
+    pub(crate) fn take_native_media_request(&mut self) -> u32 {
+        let Some(shell) = self.root.shell() else {
+            return 0;
+        };
+        self.app
+            .update(|cx| shell.update(cx, |s, _, _| s.take_native_media_request()))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn ingest_native_media(
+        &mut self,
+        request: u32,
+        input: affine_client::PickedMediaInput,
+    ) -> bool {
+        let accepted = self
+            .with_shell_sync(|sync, s, now_ms, cx| sync.ingest_media(s, request, input, now_ms, cx))
+            .unwrap_or(false);
+        if accepted {
+            self.window.request_frame_now();
+        }
+        accepted
+    }
+
+    pub(crate) fn take_shell_haptic(&mut self) -> u8 {
+        let Some(shell) = self.root.shell() else {
+            return 0;
+        };
+        self.app
+            .update(|cx| shell.update(cx, |s, _, _| s.take_haptic()))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn shell_has_back_destination(&self) -> bool {
+        let Some(shell) = self.root.shell() else {
+            return false;
+        };
+        self.app
+            .update(|cx| shell.read_with(cx, |s, _| s.has_back_destination(false)))
+            .unwrap_or(false)
     }
 
     /// Whether a shell text field holds keyboard focus.
@@ -317,20 +379,17 @@ impl IosEditorRuntime {
 
     /// Write one share inbox item to the shown local workspace `space_id` while its store is
     /// detached, then mount the workspace again so the shell shows the shared page. The shell's
-    /// edits commit first. `None` when `space_id` is not the shown local workspace.
+    /// edits commit first if the shell shows `space_id`.
     pub(crate) fn ingest_share_into_shell(
         &mut self,
         space_id: &str,
         request: &ShareIngestRequest,
         blob: &[u8],
     ) -> Option<Result<ShareIngestOutcome, String>> {
-        let mounted = self.shell.as_ref()?.sync.as_ref()?.mounted()?.clone();
-        if mounted.account.is_some() || mounted.space_id != space_id {
-            return None;
-        }
         // A frame moves the page editor's last edits into the shell first.
         self.window.request_frame_now();
         let written = self.with_shell_sync(|sync, s, now_ms, cx| {
+            sync.local_db_path(s, space_id)?;
             let written = sync.write_detached(s, space_id, now_ms, cx, |db_path| {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -342,8 +401,8 @@ impl IosEditorRuntime {
                     .map_err(|e| e.to_string())
             });
             cx.notify();
-            written
-        })?;
+            Some(written)
+        })??;
         self.window.request_frame_now();
         Some(
             written
@@ -765,7 +824,7 @@ mod tests {
         assert!(
             rt.ingest_share_into_shell("ws-other", &request, &[])
                 .is_none(),
-            "only the shown local workspace takes writes"
+            "an unlisted workspace cannot take writes"
         );
         let titles = with_shell(&mut rt, |s| {
             s.state

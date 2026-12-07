@@ -10,7 +10,7 @@ use affine_client::{
 use affine_store::{AccountScope, CanonicalOrigin};
 
 use crate::{
-    MobileShellView,
+    MobileShellView, NativeAuthAction,
     state::{
         MobileCloudHost, MobileOAuthProvider, SignInField, format_auth_error,
         is_supported_server_version,
@@ -58,6 +58,15 @@ async fn verify_server_version_before_login(
     Ok(Some(probe.version))
 }
 
+fn selected_server_captcha(state: &crate::MobileAppState) -> bool {
+    state
+        .cloud
+        .selected_server_entry()
+        .and_then(|entry| entry.config.as_ref())
+        .and_then(|config| config.get("turnstile"))
+        .is_some()
+}
+
 impl MobileShellView {
     pub fn set_cloud_host(&mut self, host: Box<dyn MobileCloudHost>) {
         self.cloud_host = Some(Arc::new(Mutex::new(Some(host))));
@@ -71,6 +80,10 @@ impl MobileShellView {
         let locale = self.state.locale();
         if let Err(msg) = self.state.cloud.check_selected_server_supported(locale) {
             self.state.cloud.sign_in_error = Some(msg);
+            return;
+        }
+        if self.uses_native_auth() {
+            self.dispatch_native_auth(NativeAuthAction::OAuth(provider.id().to_owned()));
             return;
         }
         let Some(shared) = self.cloud_host.clone() else {
@@ -176,6 +189,14 @@ impl MobileShellView {
             );
             return;
         }
+        if self.uses_native_auth() {
+            let captcha_required = selected_server_captcha(&self.state);
+            self.dispatch_native_auth(NativeAuthAction::Email {
+                email,
+                captcha_required,
+            });
+            return;
+        }
         let Some(shared) = self.cloud_host.clone() else {
             self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
             return;
@@ -275,6 +296,19 @@ impl MobileShellView {
     pub(crate) fn submit_sign_in_secret_action(&mut self, cx: &mut ui::Context<Self>) {
         let now_ms = self.now_ms(cx);
         let locale = self.state.locale();
+        if self.uses_native_auth() {
+            let action = match self.state.cloud.sign_in_step() {
+                Some(SignInStep::EnteringPassword { .. }) => {
+                    NativeAuthAction::Password(self.state.cloud.password_field.text.clone())
+                }
+                Some(SignInStep::EnteringCode { .. }) => {
+                    NativeAuthAction::Code(self.state.cloud.code_field.text.trim().to_owned())
+                }
+                _ => return,
+            };
+            self.dispatch_native_auth(action);
+            return;
+        }
         let Some(shared) = self.cloud_host.clone() else {
             self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
             return;
@@ -375,6 +409,10 @@ impl MobileShellView {
         if self.state.cloud.resend_cooldown_secs(now_ms).is_some() {
             return;
         }
+        if self.uses_native_auth() {
+            self.dispatch_native_auth(NativeAuthAction::RequestCode);
+            return;
+        }
         self.spawn_flow_step(now_ms, cx, move |flow, port| {
             Box::pin(async move {
                 let res = flow.request_code(port, now_ms).await;
@@ -393,6 +431,10 @@ impl MobileShellView {
         if self.state.cloud.resend_cooldown_secs(now_ms).is_some() {
             return;
         }
+        if self.uses_native_auth() {
+            self.dispatch_native_auth(NativeAuthAction::RequestMagicLink);
+            return;
+        }
         self.spawn_flow_step(now_ms, cx, move |flow, port| {
             Box::pin(async move {
                 let res = flow.request_magic_link(port, None, now_ms).await;
@@ -407,6 +449,10 @@ impl MobileShellView {
         let now_ms = self.now_ms(cx) as i64;
         let token = self.state.cloud.captcha_field.text.trim().to_string();
         if token.is_empty() {
+            return;
+        }
+        if self.uses_native_auth() {
+            self.dispatch_native_auth(NativeAuthAction::Captcha(token));
             return;
         }
         let proof = CaptchaProof::Turnstile { token };
@@ -475,7 +521,11 @@ impl MobileShellView {
         .detach();
     }
 
-    fn schedule_resend_cooldown_refresh(&self, wait_secs: u64, cx: &mut ui::Context<Self>) {
+    pub(crate) fn schedule_resend_cooldown_refresh(
+        &self,
+        wait_secs: u64,
+        cx: &mut ui::Context<Self>,
+    ) {
         let clock = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             clock
@@ -584,15 +634,16 @@ impl MobileShellView {
             return;
         };
         cx.spawn(async move |view, cx| {
-            let sessions = match checkout.as_mut().and_then(|h| h.session_port()) {
-                Some(port) => port.sessions(&scope).await.ok(),
+            let sessions = match checkout.as_mut() {
+                Some(host) => host.account_sessions(&scope).await.ok(),
                 None => None,
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
                 shell.state.cloud.finish_cloud_request(req_gen);
                 if let Some(list) = sessions
-                    && !list.is_empty()
+                    && shell.state.cloud.effective_access(&scope)
+                        == affine_client::AccountAccess::Active
                 {
                     shell.state.cloud.active_sessions.insert(scope, list);
                 }

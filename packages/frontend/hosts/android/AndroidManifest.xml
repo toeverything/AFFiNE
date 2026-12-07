@@ -7,6 +7,11 @@
     android:allowBackup="false"
     android:enableOnBackInvokedCallback="true"
     android:label="AFFiNE">
+    <provider
+      android:name=".CaptureProvider"
+      android:authorities="app.affine.pro.host.capture"
+      android:exported="false"
+      android:grantUriPermissions="true" />
     <activity
       android:name=".MainActivity"
       android:exported="true"

@@ -213,7 +213,7 @@ impl MobileAppState {
     pub(crate) fn can_write_doc(&self, ws_id: &str, doc_id: &str) -> bool {
         let ws = self.active_workspace();
         ws.scope.workspace_id == ws_id
-            && !self.is_workspace_write_fenced(ws_id)
+            && !self.active_workspace_read_only()
             && ws.doc(doc_id).is_some()
             && self.doc_role_allows_write(doc_id)
     }
@@ -237,6 +237,10 @@ impl MobileAppState {
     /// Whether a cloud switch holds the write fence of the active workspace.
     pub fn is_active_workspace_write_fenced(&self) -> bool {
         self.is_workspace_write_fenced(self.active_workspace_id())
+    }
+
+    pub(crate) fn active_workspace_read_only(&self) -> bool {
+        self.active_workspace().catalog_read_only || self.is_active_workspace_write_fenced()
     }
 
     /// Whether the editor gates Page-mode edits of `doc_id`.

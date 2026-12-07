@@ -418,41 +418,48 @@ fn a_store_that_failed_to_open_keeps_the_shown_workspace_until_a_new_selection_r
     let mounted = || bridge.borrow().mounted().map(|k| k.space_id.clone());
     let mut page = String::new();
     run(&mut |bridge, shell, cx| {
-        let entries = ["ws-a", "ws-b"].map(|id| LocalWorkspace {
+        let entries = ["ws-a", "ws-b", "ws-c"].map(|id| LocalWorkspace {
             space_id: id.into(),
             name: id.into(),
         });
         bridge.mount(shell, &entries, 1_000, cx).unwrap();
         page = shell.create_doc_action(None, 1_100.0);
     });
-    // A directory where the database of `ws-b` belongs keeps its store from opening.
-    let blocker = base.join("workspaces/workspace/local/ws-b.db");
-    std::fs::create_dir_all(&blocker).unwrap();
-    for frame in 0..2 {
+    for (target_idx, target, shown, intermediate_frame) in
+        [(1, "ws-b", "ws-a", true), (2, "ws-c", "ws-b", false)]
+    {
+        // Use a fresh target for each failure. A directory cannot serve as a database.
+        let blocker = base.join(format!("workspaces/workspace/local/{target}.db"));
+        std::fs::create_dir_all(&blocker).unwrap();
         run(&mut |bridge, shell, cx| {
-            if frame == 0 {
-                shell.state.select_workspace(1, 2_000.0);
+            shell.state.select_workspace(target_idx, 2_000.0);
+            bridge.reconcile(shell, 2_000, cx);
+            assert_eq!(shell.state.active_workspace().summary.id, shown);
+            if shown == "ws-a" {
+                assert!(
+                    shell
+                        .state
+                        .active_workspace()
+                        .docs()
+                        .iter()
+                        .any(|d| d.id == page)
+                );
             }
-            bridge.reconcile(shell, 2_000 + frame, cx);
-            assert_eq!(shell.state.active_workspace().summary.id, "ws-a");
-            assert!(
-                shell
-                    .state
-                    .active_workspace()
-                    .docs()
-                    .iter()
-                    .any(|d| d.id == page)
-            );
         });
-        assert_eq!(mounted().as_deref(), Some("ws-a"), "frame {frame}");
+        assert_eq!(mounted().as_deref(), Some(shown));
+        std::fs::remove_dir(&blocker).unwrap();
+        if intermediate_frame {
+            run(&mut |bridge, shell, cx| {
+                assert!(!bridge.reconcile(shell, 2_001, cx));
+            });
+            assert_eq!(mounted().as_deref(), Some(shown));
+        }
+        run(&mut |bridge, shell, cx| {
+            shell.state.select_workspace(target_idx, 3_000.0);
+            assert!(bridge.reconcile(shell, 3_000, cx));
+        });
+        assert_eq!(mounted().as_deref(), Some(target));
     }
-    // Once the store can open, one new selection mounts it.
-    std::fs::remove_dir_all(&blocker).unwrap();
-    run(&mut |bridge, shell, cx| {
-        shell.state.select_workspace(1, 3_000.0);
-        assert!(bridge.reconcile(shell, 3_000, cx));
-    });
-    assert_eq!(mounted().as_deref(), Some("ws-b"));
     drop(bridge);
     drop(app);
     let _ = std::fs::remove_dir_all(&base);

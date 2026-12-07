@@ -19,6 +19,8 @@ mod journal_conflicts;
 mod journal_date_strip;
 mod journals;
 mod members_sheet;
+#[cfg(not(target_family = "wasm"))]
+mod native_media;
 mod page;
 mod page_directory;
 mod page_editor;
@@ -41,6 +43,8 @@ pub(crate) use journals::{
     JOURNAL_MONTH_VIEWPORT, format_utc_ms, journal_day_start_ms, journal_month_viewport_height,
     month_weeks, shift_iso_date, shift_iso_month, week_days_for_date,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use native_media::MAX_PICKED_MEDIA_BYTES;
 pub use page_editor::NativeSelectionUi;
 pub(super) use palette::{MobilePalette, palette_for};
 
@@ -137,6 +141,10 @@ pub struct MobileShellView {
     pub(super) card_swipe: Option<(String, String, ui::Pixels)>,
     sheet_gesture: sheet_motion::SheetGesture,
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
+    #[cfg(not(target_family = "wasm"))]
+    native_media: native_media::NativeMedia,
+    haptic: u8,
+    pub(crate) native_auth: crate::native_auth::NativeAuth,
     pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
     pub(crate) public_generation: u64,
 }
@@ -188,6 +196,10 @@ impl MobileShellView {
             card_swipe: None,
             sheet_gesture: sheet_motion::SheetGesture::default(),
             public_reader: None,
+            #[cfg(not(target_family = "wasm"))]
+            native_media: native_media::NativeMedia::default(),
+            haptic: 0,
+            native_auth: crate::native_auth::NativeAuth::default(),
             public_view: None,
             public_generation: 0,
         }
@@ -216,6 +228,15 @@ impl MobileShellView {
         #[cfg(not(target_family = "wasm"))]
         self.store_imported_media(cx);
         Some(inserted)
+    }
+
+    pub(crate) fn play_haptic(&mut self, pattern: u8) {
+        self.haptic = pattern;
+    }
+
+    /// Take the feedback for the last completed interaction.
+    pub fn take_haptic(&mut self) -> u8 {
+        std::mem::take(&mut self.haptic)
     }
 
     pub fn set_insets_override(&mut self, insets: Option<WindowInsets>) {
@@ -362,6 +383,11 @@ impl MobileShellView {
             }
             return handled;
         }
+        if action == MobileA11yAction::Activate
+            && node_id == "mobile.sheet.sign_in.change_email_btn"
+        {
+            self.cancel_native_auth();
+        }
         let (vp_w, vp_h) = self.last_viewport;
         let handled = perform_a11y_action_with_layout(
             &mut self.state,
@@ -459,6 +485,9 @@ impl Render for MobileShellView {
         self.detach_inactive_workspace(now_ms);
         self.refresh_history_revert_context();
         window.set_touch_gestures_enabled(true);
+        #[cfg(not(target_family = "wasm"))]
+        self.cancel_media_for_hidden_page();
+        self.reconcile_native_auth();
         if self.public_view.is_some() {
             return self.render_public_doc_screen(window, cx);
         }
@@ -564,6 +593,8 @@ impl Render for MobileShellView {
                 let editor_entity =
                     self.page_editor
                         .sync(&mut self.state, &doc_id, content_w, window, cx);
+                #[cfg(not(target_family = "wasm"))]
+                self.bind_native_media(cx);
                 if let Some(editor) = &editor_entity {
                     editor_mounted = true;
                     editor_owns_bottom = self.state.page_view_mode(&doc_id) == DocMode::Page;

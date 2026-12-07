@@ -564,6 +564,22 @@ impl DocHistoryPort for AndroidCloudMobileHost {
 }
 
 impl MobileCloudHost for AndroidCloudMobileHost {
+    fn account_sessions<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+    ) -> affine_mobile::state::HostFuture<
+        'a,
+        Result<Vec<affine_client::remote::SessionInfo>, RemoteError>,
+    > {
+        let scope = scope.clone();
+        self.run_read(scope.clone(), move |adapter| {
+            let scope = scope.clone();
+            Box::pin(
+                async move { affine_client::remote::SessionPort::sessions(adapter, &scope).await },
+            )
+        })
+    }
+
     fn probe_port(&mut self) -> Option<&mut dyn ServerProbePort> {
         Some(self)
     }

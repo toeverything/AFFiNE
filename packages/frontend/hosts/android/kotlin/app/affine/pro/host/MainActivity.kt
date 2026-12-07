@@ -393,6 +393,13 @@ object NativeBridge {
     deltaY: Float,
   )
 
+  external fun nativeApplyCloudEvent(handle: Long, json: String): Boolean
+  external fun nativeTakeMediaRequest(handle: Long): Int
+  external fun nativeIngestMedia(
+    handle: Long, request: Int, name: String, mime: String, bytes: ByteArray,
+  ): Boolean
+  external fun nativeShellHasBackDestination(handle: Long): Boolean
+  external fun nativeTakeShellHaptic(handle: Long): Int
   external fun nativeHandleBack(handle: Long): Boolean
   external fun nativeCreateShellHost(
     languageTag: String,
@@ -3470,6 +3477,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       cipher = AuthTokenCipher(),
       openBrowser = { url, current -> mainHandler.post { if (current()) openCustomTab(url) } },
       onEvent = { type, json ->
+        if (type in setOf("signInStep", "account", "accessChanged", "error", "signedIn", "signOut")) {
+          mainHandler.post {
+            if (nativeHandle != 0L && NativeBridge.nativeApplyCloudEvent(nativeHandle, json)) {
+              requestFrameAndSchedule()
+            }
+          }
+        }
         if (needsCloudRestore(type, json, NativeBridge::nativeExtractJsonStringField)) {
           cloudNeedsRestore.set(true)
         }
@@ -3650,6 +3664,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     scheduleFrameIfNeeded()
   }
 
+  private val nativeMediaPicker by lazy {
+    ShellMediaPicker(this) { request, name, mime, bytes ->
+      if (nativeHandle != 0L &&
+        NativeBridge.nativeIngestMedia(nativeHandle, request, name, mime, bytes)
+      ) requestFrameAndSchedule()
+    }
+  }
+
+  @Deprecated("Uses the result callback of the framework Activity.")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    if (!nativeMediaPicker.onResult(requestCode, resultCode, data)) {
+      super.onActivityResult(requestCode, resultCode, data)
+    }
+  }
+
   override fun onStop() {
     frameLoopActive = false
     mainHandler.removeCallbacks(timerWakeRunnable)
@@ -3687,7 +3716,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
    */
   private fun mountShellWorkspace(outcome: BootstrapOutcome): Boolean? {
     if (nativeHandle == 0L) return null
-    val workspaceIds = bootstrapCoordinator.shellWorkspaceIds(outcome)
+    val workspaceIds = bootstrapCoordinator.releaseForShell(outcome)
     if (workspaceIds.isEmpty()) return null
     val mounted = NativeBridge.nativeShellMountWorkspaces(
       nativeHandle,
@@ -3718,7 +3747,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     cloudBridge?.close()
     cloudBridge = null
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+      if (backCallbackRegistered) {
+        backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+      }
       backCallback = null
     }
     if (nativeHandle != 0L) {
@@ -3733,6 +3764,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     frameCallbackPosted = false
     if (!frameLoopActive || !surfaceReady || nativeHandle == 0L) return
     NativeBridge.nativeOnFrameTick(nativeHandle, frameTimeNanos)
+    syncBackCallback()
+    when (NativeBridge.nativeTakeShellHaptic(nativeHandle)) {
+      1 -> surfaceView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+      3 -> surfaceView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+      4 -> surfaceView.performHapticFeedback(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) android.view.HapticFeedbackConstants.CONFIRM
+        else android.view.HapticFeedbackConstants.VIRTUAL_KEY,
+      )
+    }
+    val mediaRequest = NativeBridge.nativeTakeMediaRequest(nativeHandle)
+    if (mediaRequest != 0) nativeMediaPicker.open(mediaRequest)
     val pageReadonlyNow = NativeBridge.nativeIsPageReadonly(nativeHandle)
     if (lastObservedPageReadonly && !pageReadonlyNow) {
       if (ShareDiskInbox(java.io.File(filesDir, ShareDiskInbox.DEFAULT_DIR_NAME)).hasPendingManifests()) {
@@ -4113,58 +4155,63 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     requestFrameAndSchedule()
   }
 
+  private var backCallbackRegistered = false
+
+  private fun syncBackCallback() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val callback = backCallback ?: return
+    val canGoBack = floatingActionMode != null ||
+      (nativeHandle != 0L && NativeBridge.nativeShellHasBackDestination(nativeHandle))
+    if (canGoBack == backCallbackRegistered) return
+    if (canGoBack) {
+      onBackInvokedDispatcher.registerOnBackInvokedCallback(
+        OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback,
+      )
+    } else {
+      onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+    }
+    backCallbackRegistered = canGoBack
+  }
+
+  private fun commitShellBack() {
+    when {
+      floatingActionMode != null -> dismissFloatingActionMode()
+      nativeHandle != 0L && NativeBridge.nativeHandleBack(nativeHandle) -> {
+        syncDocumentSelectionFromEditor()
+        requestFrameAndSchedule()
+      }
+      else -> moveTaskToBack(false)
+    }
+    syncBackCallback()
+  }
+
   private fun installPredictiveBackBridge() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      val callback = object : OnBackAnimationCallback {
-        override fun onBackStarted(backEvent: BackEvent) {
-          backDispatcher.onBackStarted(backEvent.progress)
-        }
+      backCallback = object : OnBackAnimationCallback {
+        override fun onBackStarted(backEvent: BackEvent) = Unit
 
         override fun onBackProgressed(backEvent: BackEvent) {
-          backDispatcher.onBackProgressed(backEvent.progress)
+          if (floatingActionMode != null || nativeHandle == 0L ||
+            !NativeBridge.nativeShellHasBackDestination(nativeHandle)
+          ) return
+          val sign = if (backEvent.swipeEdge == BackEvent.EDGE_LEFT) 1 else -1
+          surfaceView.translationX = sign * surfaceView.width * 0.15f * backEvent.progress
         }
 
         override fun onBackCancelled() {
-          backDispatcher.onBackCancelled()
+          surfaceView.animate().translationX(0f).setDuration(150).start()
         }
 
         override fun onBackInvoked() {
-          if (floatingActionMode != null) {
-            dismissFloatingActionMode()
-            return
-          }
-          if (nativeHandle != 0L && NativeBridge.nativeHandleBack(nativeHandle)) {
-            syncDocumentSelectionFromEditor()
-            requestFrameAndSchedule()
-            return
-          }
-          backDispatcher.onBackInvoked()
+          surfaceView.animate().cancel()
+          surfaceView.translationX = 0f
+          commitShellBack()
         }
       }
-      backCallback = callback
-      onBackInvokedDispatcher.registerOnBackInvokedCallback(
-        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-        callback,
-      )
     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val callback = OnBackInvokedCallback {
-        if (floatingActionMode != null) {
-          dismissFloatingActionMode()
-          return@OnBackInvokedCallback
-        }
-        if (nativeHandle != 0L && NativeBridge.nativeHandleBack(nativeHandle)) {
-          syncDocumentSelectionFromEditor()
-          requestFrameAndSchedule()
-          return@OnBackInvokedCallback
-        }
-        backDispatcher.onLegacyBackPressed()
-      }
-      backCallback = callback
-      onBackInvokedDispatcher.registerOnBackInvokedCallback(
-        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-        callback,
-      )
+      backCallback = OnBackInvokedCallback { commitShellBack() }
     }
+    syncBackCallback()
   }
 
   private fun configureAutofillIfSupported() {
@@ -4378,4 +4425,170 @@ internal data class ShellAccessibilityNode(
       return out.toString()
     }
   }
+}
+
+/** The system photo, camera, and document activities deliver a single URI. */
+@Suppress("DEPRECATION")
+private class ShellMediaPicker(
+  private val activity: Activity,
+  private val deliver: (Int, String, String, ByteArray) -> Unit,
+) {
+  private var request = 0
+  private var cameraFile: java.io.File? = null
+
+  fun open(next: Int) {
+    if (request != 0) {
+      deliver(next, "", "", ByteArray(0))
+      return
+    }
+    request = next
+    if (next and 3 == 2) {
+      launch(documentIntent("*/*"))
+    } else if (activity.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)) {
+      android.app.AlertDialog.Builder(activity)
+        .setTitle("Add image")
+        .setItems(arrayOf("Photo Library", "Camera")) { _, index ->
+          if (index == 0) openLibrary() else openCamera()
+        }
+        .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+        .setOnCancelListener { finish() }
+        .show()
+    } else {
+      openLibrary()
+    }
+  }
+
+  private fun documentIntent(mime: String) = Intent(Intent.ACTION_OPEN_DOCUMENT)
+    .addCategory(Intent.CATEGORY_OPENABLE)
+    .setType(mime)
+
+  private fun openLibrary() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      try {
+        activity.startActivityForResult(
+          Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*"), RESULT,
+        )
+        return
+      } catch (_: android.content.ActivityNotFoundException) {
+        // Older devices use the system document picker.
+      }
+    }
+    launch(documentIntent("image/*"))
+  }
+
+  private fun openCamera() {
+    val file = runCatching {
+      java.io.File.createTempFile("capture-", ".jpg", activity.cacheDir)
+    }.getOrNull()
+    if (file == null) {
+      finish()
+      return
+    }
+    cameraFile = file
+    val uri = Uri.Builder().scheme("content").authority(activity.packageName + ".capture")
+      .appendPath(file.name).build()
+    launch(Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+      .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+      .apply {
+        clipData = android.content.ClipData.newRawUri("Camera", uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+      })
+  }
+
+  private fun launch(intent: Intent) {
+    try {
+      activity.startActivityForResult(intent, RESULT)
+    } catch (_: android.content.ActivityNotFoundException) {
+      finish()
+    } catch (_: SecurityException) {
+      finish()
+    }
+  }
+
+  fun onResult(code: Int, result: Int, data: Intent?): Boolean {
+    if (code != RESULT) return false
+    val file = cameraFile
+    cameraFile = null
+    val uri = data?.data
+    if (request == 0 || result != Activity.RESULT_OK || (file == null && uri == null)) {
+      file?.delete()
+      finish()
+      return true
+    }
+    Thread {
+      val picked = runCatching {
+        if (file != null) {
+          Triple("Camera.jpg", "image/jpeg", file.inputStream().use(::boundedRead))
+        } else if (uri != null) {
+          val resolver = activity.contentResolver
+          val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty()
+          val mime = resolver.getType(uri).orEmpty()
+          Triple(name, mime, resolver.openInputStream(uri)?.use(::boundedRead) ?: ByteArray(0))
+        } else null
+      }.getOrNull()
+      file?.delete()
+      activity.runOnUiThread {
+        if (picked == null) finish() else finish(picked.first, picked.second, picked.third)
+      }
+    }.start()
+    return true
+  }
+
+  private fun boundedRead(stream: java.io.InputStream): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val chunk = ByteArray(64 * 1024)
+    while (true) {
+      val count = stream.read(chunk)
+      if (count < 0) return out.toByteArray()
+      if (count > LIMIT - out.size()) return ByteArray(0)
+      out.write(chunk, 0, count)
+    }
+  }
+
+  private fun finish(name: String = "", mime: String = "", bytes: ByteArray = ByteArray(0)) {
+    cameraFile?.delete()
+    cameraFile = null
+    val completed = request
+    request = 0
+    if (completed != 0) deliver(completed, name, mime, bytes)
+  }
+
+  companion object {
+    private const val RESULT = 1411
+    private const val LIMIT = 32 * 1024 * 1024
+  }
+}
+
+/** Grants the camera app access to a capture file in the private cache. */
+class CaptureProvider : android.content.ContentProvider() {
+  override fun onCreate() = true
+
+  override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor {
+    val name = uri.pathSegments.singleOrNull()
+    if (name == null || !name.matches(Regex("capture-[0-9]+[.]jpg"))) {
+      throw java.io.FileNotFoundException()
+    }
+    val file = java.io.File(context?.cacheDir ?: throw java.io.FileNotFoundException(), name)
+    if (!file.isFile) throw java.io.FileNotFoundException()
+    val flags = when (mode) {
+      "r" -> android.os.ParcelFileDescriptor.MODE_READ_ONLY
+      "rw" -> android.os.ParcelFileDescriptor.MODE_READ_WRITE
+      "w", "wt", "rwt" ->
+        android.os.ParcelFileDescriptor.MODE_READ_WRITE or android.os.ParcelFileDescriptor.MODE_TRUNCATE
+      else -> throw java.io.FileNotFoundException()
+    }
+    return android.os.ParcelFileDescriptor.open(file, flags)
+  }
+
+  override fun getType(uri: Uri) = "image/jpeg"
+  override fun query(
+    uri: Uri, projection: Array<out String>?, selection: String?,
+    selectionArgs: Array<out String>?, sortOrder: String?,
+  ): android.database.Cursor? = null
+  override fun insert(uri: Uri, values: android.content.ContentValues?): Uri? = null
+  override fun update(
+    uri: Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?,
+  ) = 0
+  override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
 }

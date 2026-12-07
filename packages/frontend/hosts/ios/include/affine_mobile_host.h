@@ -252,6 +252,14 @@ char *affine_ios_host_shell_ingest_share(
     const uint8_t *blob_ptr,
     size_t blob_len);
 
+bool affine_ios_host_apply_cloud_event(const AffineIosHost *host, const char *json);
+uint32_t affine_ios_host_take_media_request(const AffineIosHost *host);
+bool affine_ios_host_ingest_media(
+    const AffineIosHost *host, uint32_t request, const char *filename,
+    const char *mime, const uint8_t *bytes, size_t len);
+bool affine_ios_host_can_swipe_back(const AffineIosHost *host);
+uint8_t affine_ios_host_take_shell_haptic(const AffineIosHost *host);
+
 bool affine_ios_host_shell_open_url(AffineIosHost *host, const char *url);
 
 void affine_ios_host_destroy(AffineIosHost *host);

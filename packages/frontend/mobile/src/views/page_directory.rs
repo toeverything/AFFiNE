@@ -335,7 +335,7 @@ pub(super) fn drain_editor_events(
                 mode,
                 update_v1,
             } => {
-                if state.is_active_workspace_write_fenced() {
+                if state.active_workspace_read_only() {
                     continue;
                 }
                 let ws = state.active_workspace_mut();

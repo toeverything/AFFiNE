@@ -16,12 +16,69 @@ impl MobileWorkspaceBridge {
         }
     }
 
+    /// Store the blob if it is new. The upload queue includes blobs without a peer receipt.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn persist_picked_blob(
+        &self,
+        host: &affine_client::SqliteSyncHost,
+        record: &affine_client::IngestedBlobRecord,
+        bytes: Vec<u8>,
+    ) -> ClientResult<bool> {
+        let blob = affine_store::sqlite::SetBlob {
+            key: record.key.clone(),
+            data: bytes,
+            mime: record.mime_type.clone(),
+        };
+        let awaiting_removal = self.rejected_picked_blobs.contains(&record.key);
+        host.save_local_with(move |runtime, store| {
+            runtime.block_on(async {
+                let storage = store.storage();
+                if storage.has_active_blob(&blob.key).await? {
+                    return Ok(awaiting_removal);
+                }
+                storage.set_blob(blob).await?;
+                Ok(true)
+            })
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn keep_picked_blob(&mut self, key: String) {
+        self.rejected_picked_blobs.remove(&key);
+        self.pending_blobs.remove(&key);
+        self.stored_blobs.insert(key);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn discard_picked_blob(
+        &mut self,
+        host: &affine_client::SqliteSyncHost,
+        key: String,
+        now_ms: i64,
+    ) {
+        let discarded = host.save_local_with(|runtime, store| {
+            runtime
+                .block_on(store.storage().delete_blob(&key, true, now_ms))
+                .map_err(ClientError::from)
+        });
+        if discarded.is_ok() {
+            self.rejected_picked_blobs.remove(&key);
+        } else {
+            self.rejected_picked_blobs.insert(key);
+        }
+    }
+
     /// Write the queued media to SQLite. A blob that fails stays queued for the next write.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn store_pending_blobs(
         &mut self,
         store: &SqliteWorkspaceStore,
     ) -> ClientResult<()> {
+        // Remove rejected blobs before a sync tick can list uploads.
+        while let Some(key) = self.rejected_picked_blobs.first() {
+            store.storage().delete_blob(key, true, 0).await?;
+            self.rejected_picked_blobs.pop_first();
+        }
         while let Some((key, blob)) = self.pending_blobs.pop_first() {
             let set = affine_store::sqlite::SetBlob {
                 key: key.clone(),

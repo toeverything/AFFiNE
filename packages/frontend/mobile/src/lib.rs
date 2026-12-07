@@ -9,6 +9,8 @@
 
 pub mod a11y;
 mod cloud_actions;
+mod native_auth;
+pub use native_auth::{NativeAuthAction, NativeAuthDispatch};
 mod cloud_migration_actions;
 mod cloud_source;
 mod collab_actions;
@@ -85,3 +87,6 @@ pub fn register_mobile_fonts(cx: &App) -> anyhow::Result<()> {
 
     cx.text_system().add_fonts(fonts)
 }
+
+#[cfg(not(target_family = "wasm"))]
+pub use views::MAX_PICKED_MEDIA_BYTES;

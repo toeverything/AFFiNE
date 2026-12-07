@@ -241,7 +241,7 @@ pub(super) fn render_journal_date_strip(
             ));
             if is_selected {
                 cell = cell.bg(palette.accent);
-            } else if !state.is_active_workspace_write_fenced() || state.has_journal_on(&date) {
+            } else if !state.active_workspace_read_only() || state.has_journal_on(&date) {
                 cell = cell.on_click(cx.listener(move |this, _, _, cx| {
                     let t = this.now_ms(cx);
                     this.pick_journal_day(&date, t);

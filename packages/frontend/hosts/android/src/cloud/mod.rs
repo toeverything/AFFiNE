@@ -22,6 +22,40 @@ pub use runtime::{CloudCommand, CloudConfig, CloudRuntime, SignInAction, shell_c
 pub use transport::{AndroidHttpTransport, PeerKey, SOCKET_PATH, WsBridge, WsFrame};
 pub use vault::{AndroidCredentialVault, VAULT_KEY_PREFIX};
 
+#[cfg(any(target_os = "android", test, feature = "host-jni"))]
+pub(crate) fn dispatch_shell_auth(
+    origin: affine_store::CanonicalOrigin,
+    action: affine_mobile::NativeAuthAction,
+) -> Option<u64> {
+    use affine_mobile::NativeAuthAction;
+    let action = match action {
+        NativeAuthAction::OAuth(provider) => {
+            return collab_dispatch::current_dispatch()?.send_command_with_attempt(
+                CloudCommand::StartOAuth { origin, provider },
+                collab_dispatch::current_epoch_ms(),
+            );
+        }
+        NativeAuthAction::Email {
+            email,
+            captcha_required: true,
+        } => SignInAction::EmailWithCaptcha(email),
+        NativeAuthAction::Email {
+            email,
+            captcha_required: false,
+        } => SignInAction::Email(email),
+        NativeAuthAction::Password(password) => SignInAction::Password(password),
+        NativeAuthAction::Code(code) => SignInAction::Code(code),
+        NativeAuthAction::Captcha(token) => SignInAction::Captcha(token),
+        NativeAuthAction::RequestCode => SignInAction::RequestCode,
+        NativeAuthAction::RequestMagicLink => SignInAction::RequestMagicLink,
+        NativeAuthAction::Cancel => SignInAction::Cancel,
+    };
+    collab_dispatch::current_dispatch()?.send_command_with_attempt(
+        CloudCommand::SignIn { origin, action },
+        collab_dispatch::current_epoch_ms(),
+    )
+}
+
 #[cfg(test)]
 mod callback_tests {
     use super::{AuthCallback, is_auth_callback, parse_auth_callback};

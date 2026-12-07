@@ -73,6 +73,8 @@ impl AndroidEditorRuntime {
                         native_selection_ui: true,
                         native_suppresses_gpu_caret_and_selection: false,
                     });
+                    shell.enable_native_media();
+                    shell.set_native_auth_dispatch(super::cloud::dispatch_shell_auth);
                     shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
                     shell.set_public_reader(super::cloud::active_public_doc_reader());
                     shell
@@ -139,6 +141,11 @@ impl AndroidEditorRuntime {
         };
         let handled = self.app.update(|cx| {
             shell.update(cx, |s, _, cx| {
+                if s.public_doc_viewer().is_some() {
+                    s.close_public_doc();
+                    cx.notify();
+                    return true;
+                }
                 let now_ms = s.clock_ms(cx);
                 let handled = match MobileBackCoordinator::handle_back(&mut s.state, now_ms) {
                     // Without history left, another tab steps back to Home before the app exits.
@@ -160,6 +167,56 @@ impl AndroidEditorRuntime {
             self.window.request_frame_now();
         }
         handled
+    }
+
+    pub(crate) fn apply_native_cloud_event(&mut self, json: &str) -> bool {
+        let Some(shell) = self.root.shell() else {
+            return false;
+        };
+        let handled = self
+            .app
+            .update(|cx| shell.update(cx, |s, _, cx| s.apply_native_cloud_event(json, cx)))
+            .unwrap_or(false);
+        if handled {
+            self.window.request_frame_now();
+        }
+        handled
+    }
+
+    pub(crate) fn take_native_media_request(&mut self) -> u32 {
+        let Some(shell) = self.root.shell() else {
+            return 0;
+        };
+        self.app
+            .update(|cx| shell.update(cx, |s, _, _| s.take_native_media_request()))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn ingest_native_media(
+        &mut self,
+        request: u32,
+        input: affine_client::PickedMediaInput,
+    ) -> bool {
+        self.with_shell_sync(|sync, s, now_ms, cx| sync.ingest_media(s, request, input, now_ms, cx))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn take_shell_haptic(&mut self) -> u8 {
+        let Some(shell) = self.root.shell() else {
+            return 0;
+        };
+        self.app
+            .update(|cx| shell.update(cx, |s, _, _| s.take_haptic()))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn shell_has_back_destination(&self) -> bool {
+        let Some(shell) = self.root.shell() else {
+            return false;
+        };
+        self.app
+            .update(|cx| shell.read_with(cx, |s, _| s.has_back_destination(true)))
+            .unwrap_or(false)
     }
 
     /// Whether a shell text field holds keyboard focus.
@@ -321,9 +378,37 @@ impl AndroidEditorRuntime {
         key.account.is_none().then(|| key.space_id.clone())
     }
 
+    pub(crate) fn shell_share_workspace(&mut self, explicit_key: Option<&str>) -> Option<String> {
+        let Some(key) = explicit_key else {
+            return self.shell_local_workspace_id();
+        };
+        let id = key.strip_prefix("workspace:local:")?;
+        self.with_shell_sync(|sync, shell, _, _| {
+            sync.local_db_path(shell, id).map(|_| id.to_owned())
+        })
+        .flatten()
+    }
+
+    pub(crate) fn shell_share_committed(
+        &mut self,
+        explicit_key: Option<&str>,
+        share_id: &str,
+    ) -> Option<bool> {
+        let id = self.shell_share_workspace(explicit_key)?;
+        let runtime = self.shell.as_ref()?.runtime.clone()?;
+        self.with_shell_sync(|sync, shell, _, _| {
+            sync.local_db_path(shell, &id).is_some_and(|path| {
+                runtime
+                    .block_on(affine_store::share_ingest::is_share_durably_committed(
+                        &path, share_id,
+                    ))
+                    .unwrap_or(false)
+            })
+        })
+    }
+
     /// Commit the shell's edits, run `write` on the closed database of the shown local
-    /// workspace `space_id` with the store runtime, and mount the workspace again, so the shell
-    /// shows what `write` added. `None` when `space_id` is not the shown local workspace.
+    /// workspace with the store runtime, then mount it again. An inactive store stays detached.
     pub(crate) fn write_shell_workspace<R>(
         &mut self,
         space_id: &str,

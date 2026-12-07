@@ -160,3 +160,83 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellSetSystemDark
     }
     u8::from(applied)
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeTakeMediaRequest(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+) -> JInt {
+    with_editor_mut(handle, AndroidEditorRuntime::take_native_media_request).unwrap_or(0) as JInt
+}
+
+/// # Safety
+/// The JVM must supply valid JNI references.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeIngestMedia(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    request: JInt,
+    filename: JString,
+    mime: JString,
+    bytes: crate::jni_bridge::JObject,
+) -> JBoolean {
+    let Some(bytes) = (unsafe {
+        crate::jni_islands::read_jbyte_array_bounded(
+            env,
+            bytes,
+            affine_mobile::MAX_PICKED_MEDIA_BYTES,
+        )
+    }) else {
+        return 0;
+    };
+    let input = affine_client::PickedMediaInput {
+        filename: unsafe { read_jstring_utf8(env, filename) }.unwrap_or_default(),
+        mime_type: unsafe { read_jstring_utf8(env, mime) }.unwrap_or_default(),
+        bytes,
+        dimensions: None,
+        caption: String::new(),
+    };
+    u8::from(
+        with_editor_mut(handle, |editor| {
+            editor.ingest_native_media(request as u32, input)
+        })
+        .unwrap_or(false),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellHasBackDestination(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+) -> JBoolean {
+    u8::from(with_editor_mut(handle, |editor| editor.shell_has_back_destination()).unwrap_or(false))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeTakeShellHaptic(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+) -> JInt {
+    JInt::from(with_editor_mut(handle, AndroidEditorRuntime::take_shell_haptic).unwrap_or(0))
+}
+
+/// # Safety
+/// The JVM must supply valid JNI references.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeApplyCloudEvent(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    json: JString,
+) -> JBoolean {
+    let Some(json) = (unsafe { read_jstring_utf8(env, json) }) else {
+        return 0;
+    };
+    u8::from(
+        with_editor_mut(handle, |editor| editor.apply_native_cloud_event(&json)).unwrap_or(false),
+    )
+}

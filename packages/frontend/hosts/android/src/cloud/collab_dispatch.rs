@@ -126,25 +126,33 @@ impl CloudDispatch {
     }
 
     pub(super) fn send_command(&self, command: CloudCommand, now_ms: i64) -> bool {
+        self.send_command_with_attempt(command, now_ms).is_some()
+    }
+
+    pub(super) fn send_command_with_attempt(
+        &self,
+        command: CloudCommand,
+        now_ms: i64,
+    ) -> Option<u64> {
         let commands = self
             .commands
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let Some(sender) = commands.as_ref() else {
-            return false;
-        };
+        let sender = commands.as_ref()?;
         // The attempt rises under the lock, so the attempts keep the order of the queue.
         let attempt = match &command {
             CloudCommand::StartOAuth { .. }
             | CloudCommand::SignIn {
-                action: SignInAction::Email(_) | SignInAction::Cancel,
+                action:
+                    SignInAction::Email(_) | SignInAction::EmailWithCaptcha(_) | SignInAction::Cancel,
                 ..
             } => self.host.raise_auth_attempt(),
             _ => self.host.auth_attempt(),
         };
         sender
             .send(WorkerMsg::Command(command, now_ms, attempt))
-            .is_ok()
+            .ok()?;
+        Some(attempt)
     }
 
     pub(super) fn close(self: &Arc<Self>) {

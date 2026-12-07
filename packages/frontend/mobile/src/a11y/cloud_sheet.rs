@@ -38,9 +38,9 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
             }
             let step = state
                 .cloud
-                .sign_in_flow
-                .as_ref()
-                .map_or(affine_client::SignInStep::Idle, |f| f.step().clone());
+                .sign_in_step()
+                .cloned()
+                .unwrap_or(affine_client::SignInStep::Idle);
             match step {
                 affine_client::SignInStep::EnteringPassword { .. } => {
                     let auth_strings =

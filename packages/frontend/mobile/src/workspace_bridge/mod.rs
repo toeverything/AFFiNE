@@ -132,6 +132,8 @@ pub struct MobileWorkspaceBridge {
     pending_blobs: BTreeMap<String, affine_client::enable_cloud::SourceBlob>,
     /// Blob keys that SQLite already holds.
     stored_blobs: HashSet<String>,
+    #[cfg(not(target_family = "wasm"))]
+    rejected_picked_blobs: BTreeSet<String>,
 }
 
 impl MobileWorkspaceBridge {
@@ -155,6 +157,8 @@ impl MobileWorkspaceBridge {
             merged_crdt_bytes: 0,
             pending_blobs: BTreeMap::new(),
             stored_blobs: HashSet::new(),
+            #[cfg(not(target_family = "wasm"))]
+            rejected_picked_blobs: BTreeSet::new(),
         }
     }
 

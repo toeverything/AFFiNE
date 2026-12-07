@@ -344,6 +344,7 @@ impl HostSyncBridge {
                 return false;
             };
             select_key(shell, &shown, now_ms);
+            self.last_selected = Some(shown.clone());
             if connected {
                 return true;
             }
@@ -365,12 +366,32 @@ impl HostSyncBridge {
             self.unavailable = Some(desired);
             if let Some(shown) = shown.filter(|_| !unmountable) {
                 select_key(shell, &shown, now_ms);
+                self.last_selected = Some(shown.clone());
                 let _ = self.open(shell, shown, now_ms, cx);
             }
             return true;
         }
         self.open_pending_doc(shell);
         true
+    }
+
+    /// Deliver a picker result through the store owner of the shown workspace.
+    pub fn ingest_media(
+        &mut self,
+        shell: &mut MobileShellView,
+        request: u32,
+        input: affine_client::PickedMediaInput,
+        now_ms: i64,
+        cx: &mut Context<MobileShellView>,
+    ) -> bool {
+        if self
+            .mounted
+            .as_ref()
+            .is_none_or(|mounted| mounted.key != WorkspaceKey::of(shell.state.active_workspace()))
+        {
+            return false;
+        }
+        shell.ingest_native_media(request, input, now_ms, cx)
     }
 
     /// Load the page that the shell shows from SQLite before it renders. A page loads once; a
@@ -417,9 +438,8 @@ impl HostSyncBridge {
         shell.flush_connected_workspace(now_ms)
     }
 
-    /// Commit the shell's edits, run `write` on the closed database of the shown local
-    /// workspace `space_id`, and mount it again. Nothing else holds the database while `write`
-    /// runs.
+    /// Run a write on a listed local workspace. If the shell holds the store, commit
+    /// its edits and close it before the write. Mount that store again after the write.
     pub fn write_detached<R>(
         &mut self,
         shell: &mut MobileShellView,
@@ -428,19 +448,38 @@ impl HostSyncBridge {
         cx: &mut Context<MobileShellView>,
         write: impl FnOnce(&Path) -> R,
     ) -> ClientResult<R> {
-        let key = self.mounted_key()?;
-        if key.account.is_some() || key.space_id != space_id {
+        let path = self
+            .local_db_path(shell, space_id)
+            .ok_or_else(|| ClientError::Store("the local workspace is unavailable".into()))?;
+        if shell.state.is_workspace_write_fenced(space_id) {
             return Err(ClientError::Store(
-                "the workspace is not the shown local workspace".into(),
+                "the local workspace is read-only".into(),
             ));
         }
-        let path = self
-            .mounted_db_path()
-            .ok_or_else(|| ClientError::Store("no workspace is mounted".into()))?;
+        let key = self.mounted_key()?;
+        if key.account.is_some() || key.space_id != space_id {
+            return Ok(write(&path));
+        }
         self.detach(shell, now_ms, false)?;
         let written = write(&path);
         self.open(shell, key, now_ms, cx)?;
         Ok(written)
+    }
+
+    /// Resolve the store path of a listed local workspace.
+    pub fn local_db_path(&self, shell: &MobileShellView, space_id: &str) -> Option<PathBuf> {
+        if !shell.state.workspace_store.iter().any(|workspace| {
+            !workspace.summary.is_cloud && workspace.scope.workspace_id == space_id
+        }) {
+            return None;
+        }
+        affine_store::sqlite::resolve_workspace_db_path(
+            &self.base_dir,
+            "workspace",
+            LOCAL_PEER_DIR,
+            space_id,
+        )
+        .ok()
     }
 
     /// Open a shell link. A workspace link selects a listed workspace and opens the document

@@ -76,7 +76,7 @@ impl MobileAppState {
     /// Create a new document in the active workspace, optionally placing a folder link under
     /// `folder_id`, and immediately open it.
     pub fn create_doc(&mut self, folder_id: Option<&str>, now_ms: f64) -> String {
-        if self.is_active_workspace_write_fenced() {
+        if self.active_workspace_read_only() {
             return String::new();
         }
         let (doc_id, origin) = {
@@ -152,7 +152,7 @@ impl MobileAppState {
             self.open_doc(&existing_id, Origin::Journal);
             return existing_id;
         }
-        if self.is_active_workspace_write_fenced() {
+        if self.active_workspace_read_only() {
             return String::new();
         }
         if let Some(trashed_id) = self
@@ -391,7 +391,7 @@ impl MobileAppState {
 
     /// Create a new folder under `parent_id` (or root) and bump `folder_revision`.
     pub fn create_folder(&mut self, parent_id: Option<&str>, name: &str) -> String {
-        if self.is_active_workspace_write_fenced() {
+        if self.active_workspace_read_only() {
             return String::new();
         }
         let ws = self.active_workspace_mut();
@@ -419,7 +419,7 @@ impl MobileAppState {
 
     /// Rename an existing folder by ID.
     pub fn rename_folder(&mut self, folder_id: &str, new_name: &str) -> bool {
-        if self.is_active_workspace_write_fenced() {
+        if self.active_workspace_read_only() {
             return false;
         }
         let ws = self.active_workspace_mut();
@@ -437,7 +437,7 @@ impl MobileAppState {
 
     /// Recursively delete a folder, all descendant subfolders, and all doc links under them.
     pub fn delete_folder(&mut self, folder_id: &str) -> bool {
-        if self.is_active_workspace_write_fenced() {
+        if self.active_workspace_read_only() {
             return false;
         }
         let ws = self.active_workspace_mut();

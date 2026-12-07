@@ -32,6 +32,17 @@ pub trait MobileCloudHost: Send {
     fn session_port(&mut self) -> Option<&mut dyn SessionPort> {
         None
     }
+    fn account_sessions<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+    ) -> HostFuture<'a, Result<Vec<SessionInfo>, RemoteError>> {
+        Box::pin(async move {
+            self.session_port()
+                .ok_or(RemoteError::TransientNetwork)?
+                .sessions(scope)
+                .await
+        })
+    }
     fn probe_port(&mut self) -> Option<&mut dyn ServerProbePort> {
         None
     }
@@ -250,6 +261,8 @@ pub struct CloudShellState {
     pub active_sessions: BTreeMap<AccountScope, Vec<SessionInfo>>,
     pub active_account: Option<AccountScope>,
     pub selected_server_id: String,
+    pub native_sign_in_step: Option<SignInStep>,
+    pub native_sign_in_busy: bool,
     pub sign_in_flow: Option<SignInFlow>,
     pub(crate) sign_in_session_gen: u64,
     pub sign_in_focused_field: SignInField,
@@ -306,6 +319,8 @@ impl CloudShellState {
             active_sessions: BTreeMap::new(),
             active_account: None,
             selected_server_id: DEFAULT_CLOUD_SERVER_ID.to_string(),
+            native_sign_in_step: None,
+            native_sign_in_busy: false,
             sign_in_flow: None,
             sign_in_session_gen: 0,
             sign_in_focused_field: SignInField::Email,
@@ -621,9 +636,15 @@ impl CloudShellState {
         }
     }
 
+    pub fn sign_in_step(&self) -> Option<&SignInStep> {
+        self.native_sign_in_step
+            .as_ref()
+            .or_else(|| self.sign_in_flow.as_ref().map(SignInFlow::step))
+    }
+
     /// Remaining seconds for the active verification-code / magic-link resend cooldown.
     pub fn resend_cooldown_secs(&self, now_ms: i64) -> Option<u64> {
-        let resend_at = match self.sign_in_flow.as_ref()?.step() {
+        let resend_at = match self.sign_in_step()? {
             SignInStep::EnteringCode { resend_at_ms, .. }
             | SignInStep::WaitingMagicLink { resend_at_ms, .. } => *resend_at_ms,
             _ => return None,

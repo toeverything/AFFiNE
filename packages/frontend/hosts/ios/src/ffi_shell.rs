@@ -134,3 +134,98 @@ pub unsafe extern "C" fn affine_ios_host_shell_open_url(
     host.state.request_frame();
     opened
 }
+
+/// # Safety
+/// `host` must be a live host or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_take_media_request(host: *const AffineIosHost) -> u32 {
+    unsafe { host.as_ref() }
+        .and_then(|host| {
+            host.editor
+                .borrow_mut()
+                .as_mut()
+                .map(IosEditorRuntime::take_native_media_request)
+        })
+        .unwrap_or(0)
+}
+
+/// # Safety
+/// `host` must be a live host or null. Strings and the byte span must be readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_ingest_media(
+    host: *const AffineIosHost,
+    request: u32,
+    filename: *const c_char,
+    mime: *const c_char,
+    bytes: *const u8,
+    len: usize,
+) -> bool {
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return false;
+    };
+    if len > affine_mobile::MAX_PICKED_MEDIA_BYTES || (len != 0 && bytes.is_null()) {
+        return false;
+    }
+    let bytes = if len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec()
+    };
+    let input = affine_client::PickedMediaInput {
+        filename: (unsafe { c_str_opt(filename) })
+            .unwrap_or_default()
+            .to_owned(),
+        mime_type: (unsafe { c_str_opt(mime) }).unwrap_or_default().to_owned(),
+        bytes,
+        dimensions: None,
+        caption: String::new(),
+    };
+    let accepted = host
+        .editor
+        .borrow_mut()
+        .as_mut()
+        .is_some_and(|editor| editor.ingest_native_media(request, input));
+    accepted
+}
+
+/// # Safety
+/// `host` must be a live host or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_can_swipe_back(host: *const AffineIosHost) -> bool {
+    unsafe { host.as_ref() }.is_some_and(|host| {
+        host.editor
+            .borrow()
+            .as_ref()
+            .is_some_and(IosEditorRuntime::shell_has_back_destination)
+    })
+}
+
+/// # Safety
+/// `host` must be a live host or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_take_shell_haptic(host: *const AffineIosHost) -> u8 {
+    unsafe { host.as_ref() }
+        .and_then(|host| {
+            host.editor
+                .borrow_mut()
+                .as_mut()
+                .map(IosEditorRuntime::take_shell_haptic)
+        })
+        .unwrap_or(0)
+}
+
+/// # Safety
+/// `host` must be a live host or null. `json` must be a readable C string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_apply_cloud_event(
+    host: *const AffineIosHost,
+    json: *const c_char,
+) -> bool {
+    let (Some(host), Some(json)) = (unsafe { host.as_ref() }, unsafe { c_str_opt(json) }) else {
+        return false;
+    };
+    host.editor
+        .borrow_mut()
+        .as_mut()
+        .is_some_and(|editor| editor.apply_native_cloud_event(json))
+}

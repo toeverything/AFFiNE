@@ -121,7 +121,7 @@ impl MobileAppState {
             return false;
         }
         matches!(
-            self.cloud.sign_in_flow.as_ref().map(|f| f.step()),
+            self.cloud.sign_in_step(),
             Some(SignInStep::EnteringPassword { .. })
         ) || self.cloud.sign_in_focused_field == SignInField::Password
     }
@@ -437,7 +437,7 @@ impl MobileAppState {
                     self.cloud.sign_in_focused_field = f;
                 }
                 if !matches!(
-                    self.cloud.sign_in_flow.as_ref().map(|f| f.step()),
+                    self.cloud.sign_in_step(),
                     Some(SignInStep::EnteringPassword { .. })
                 ) {
                     self.cloud.sign_in_password_visible = false;
@@ -570,7 +570,7 @@ impl MobileAppState {
         plan_label: &str,
         session: Option<SessionInfo>,
         now_ms: f64,
-        navigate_sheet: bool,
+        finish_sign_in: bool,
     ) {
         let resolved_email = if email.trim().is_empty() {
             scope.user_id.clone()
@@ -618,7 +618,9 @@ impl MobileAppState {
             list.insert(0, sess);
         }
         if !is_sealed {
-            self.cloud.active_account = Some(scope.clone());
+            if finish_sign_in {
+                self.cloud.active_account = Some(scope.clone());
+            }
             for ws in &mut self.workspace_store {
                 if workspace_account_scope(ws).as_ref() == Some(&scope) && ws.summary.is_cloud {
                     ws.sync_status = if is_expired {
@@ -630,7 +632,7 @@ impl MobileAppState {
             }
         }
         self.sync_account_settings();
-        if !navigate_sheet || is_sealed {
+        if !finish_sign_in || is_sealed {
             return;
         }
 

@@ -222,9 +222,9 @@ pub(in crate::views) fn render_sign_in_content(
 
     let step = state
         .cloud
-        .sign_in_flow
-        .as_ref()
-        .map_or(SignInStep::Idle, |f| f.step().clone());
+        .sign_in_step()
+        .cloned()
+        .unwrap_or(SignInStep::Idle);
     let focused_field = state.cloud.sign_in_focused_field;
     let has_error = state.cloud.sign_in_error.is_some();
 

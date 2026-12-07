@@ -467,6 +467,27 @@ impl MobileShellView {
             return;
         }
         let rtl = self.state.locale().direction().is_rtl();
+        let card_at = |view: &Self, position: ui::Point<ui::Pixels>| {
+            let x = f32::from(position.x);
+            let y = f32::from(position.y);
+            view.published_a11y_tree.nodes.values().find_map(|node| {
+                let raw = node.id.strip_prefix("mobile.explorer.doc.")?;
+                let (workspace, doc) = crate::decode_scoped_doc_target(raw)?;
+                let bounds = node.bounds;
+                (workspace == view.state.active_workspace_id()
+                    && view.state.can_write_doc(workspace, doc)
+                    && x >= bounds.x
+                    && x <= bounds.x + bounds.width
+                    && y >= bounds.y
+                    && y <= bounds.y + bounds.height)
+                    .then(|| {
+                        (
+                            doc.to_owned(),
+                            format!("mobile.explorer.card_menu.{}", node.id),
+                        )
+                    })
+            })
+        };
         for gesture in window.take_touch_gestures() {
             match gesture {
                 TouchGesture::PanStart {
@@ -474,23 +495,18 @@ impl MobileShellView {
                     axis: Some(ScrollAxis::Horizontal),
                 } => {
                     let x = f32::from(origin.x);
-                    let y = f32::from(origin.y);
                     if x < 24.0 || x > f32::from(window.viewport_size().width) - 24.0 {
                         continue;
                     }
-                    self.card_swipe = self.published_a11y_tree.nodes.values().find_map(|node| {
-                        let raw = node.id.strip_prefix("mobile.explorer.doc.")?;
-                        let (workspace, doc) = crate::decode_scoped_doc_target(raw)?;
-                        let bounds = node.bounds;
-                        let trigger = format!("mobile.explorer.card_menu.{}", node.id);
-                        (workspace == self.state.active_workspace_id()
-                            && self.state.can_write_doc(workspace, doc)
-                            && x >= bounds.x
-                            && x <= bounds.x + bounds.width
-                            && y >= bounds.y
-                            && y <= bounds.y + bounds.height)
-                            .then(|| (doc.to_string(), trigger, origin.x))
-                    });
+                    self.card_swipe =
+                        card_at(self, origin).map(|(doc, trigger)| (doc, trigger, origin.x));
+                }
+                TouchGesture::LongPress { position } => {
+                    if let Some((doc, trigger)) = card_at(self, position)
+                        && self.state.open_explorer_doc_actions(&doc, &trigger, now)
+                    {
+                        self.play_haptic(1);
+                    }
                 }
                 TouchGesture::PanEnd {
                     position,
@@ -505,8 +521,9 @@ impl MobileShellView {
                                     "mobile.explorer.card_menu.mobile.explorer.doc.",
                                 ))
                                 .map_or("", |(ws, _)| ws)
+                                && self.state.open_explorer_doc_actions(&doc, &trigger, now)
                             {
-                                self.state.open_explorer_doc_actions(&doc, &trigger, now);
+                                self.play_haptic(1);
                             }
                         }
                     }

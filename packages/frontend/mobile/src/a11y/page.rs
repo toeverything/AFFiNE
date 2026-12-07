@@ -520,7 +520,7 @@ fn insert_journal_strip_nodes(
                                 disabled: id
                                     .strip_prefix("mobile.page.journal_strip.day.")
                                     .is_some_and(|date| {
-                                        state.is_active_workspace_write_fenced()
+                                        state.active_workspace_read_only()
                                             && !state.has_journal_on(date)
                                     }),
                                 ..AccessibilityState::default()
