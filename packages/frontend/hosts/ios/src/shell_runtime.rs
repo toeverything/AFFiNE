@@ -75,6 +75,7 @@ impl IosEditorRuntime {
                         native_suppresses_gpu_caret_and_selection: true,
                     });
                     shell.enable_native_media();
+                    shell.enable_native_export(false);
                     shell.set_native_auth_dispatch(super::cloud::dispatch_shell_auth);
                     shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
                     shell.set_public_reader(super::cloud::active_public_doc_reader());
@@ -182,6 +183,32 @@ impl IosEditorRuntime {
             self.window.request_frame_now();
         }
         handled
+    }
+
+    pub(crate) fn take_native_export(&mut self) -> Option<affine_mobile::ExportPayload> {
+        let shell = self.root.shell()?;
+        self.app
+            .update(|cx| shell.update(cx, |s, _, _| s.take_native_export()))
+            .ok()?
+    }
+
+    pub(crate) fn native_export_is_current(&self, generation: u64) -> bool {
+        self.root.shell().is_some_and(|shell| {
+            self.app
+                .update(|cx| shell.read_with(cx, |s, _| s.native_export_is_current(generation)))
+                .unwrap_or(false)
+        })
+    }
+
+    pub(crate) fn finish_native_export(&mut self, generation: u64, success: bool) {
+        if let Some(shell) = self.root.shell() {
+            let _ = self.app.update(|cx| {
+                shell.update(cx, |s, _, cx| {
+                    s.finish_native_export(generation, success, cx)
+                })
+            });
+            self.window.request_frame_now();
+        }
     }
 
     pub(crate) fn take_native_media_request(&mut self) -> u32 {

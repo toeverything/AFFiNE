@@ -19,6 +19,7 @@ pub(super) fn render_sheet_frame(
     state: &mut MobileAppState,
     sheet_kind: MobileSheet,
     viewport_h: f32,
+    bottom_inset: f32,
     progress: f32,
     accepts_input: bool,
     palette: MobilePalette,
@@ -59,7 +60,10 @@ pub(super) fn render_sheet_frame(
         sheet_kind,
         MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc | MobileSheet::AddServer
     ) {
-        let done_label = if sheet_kind == MobileSheet::ConfirmSignOut {
+        let done_label = if matches!(
+            sheet_kind,
+            MobileSheet::ConfirmSignOut | MobileSheet::Export
+        ) {
             strings.cancel_label
         } else {
             strings.close_label
@@ -188,6 +192,7 @@ pub(super) fn render_sheet_frame(
     .w_full()
     .h(px(if compact { 61.0 } else { 65.0 }));
 
+    let padding_bottom = if compact { 12.0 } else { 16.0 } + bottom_inset;
     let mut panel = div()
         .id("mobile.sheet.panel")
         .snapshot("mobile.sheet.panel", Some("mobile.sheet.backdrop"))
@@ -195,7 +200,7 @@ pub(super) fn render_sheet_frame(
         .w_full()
         .max_h(px((viewport_h - 24.0).max(180.0)))
         .pt(px(6.0))
-        .pb(px(if compact { 12.0 } else { 16.0 }))
+        .pb(px(padding_bottom))
         .px(px(if compact { 12.0 } else { 16.0 }))
         .bg(panel_bg)
         .border_t(px(1.0))

@@ -253,6 +253,9 @@ char *affine_ios_host_shell_ingest_share(
     size_t blob_len);
 
 bool affine_ios_host_apply_cloud_event(const AffineIosHost *host, const char *json);
+AffineIosByteBuffer affine_ios_host_take_export(const AffineIosHost *host);
+bool affine_ios_host_export_is_current(const AffineIosHost *host, uint64_t generation);
+void affine_ios_host_finish_export(const AffineIosHost *host, uint64_t generation, bool success);
 uint32_t affine_ios_host_take_media_request(const AffineIosHost *host);
 bool affine_ios_host_ingest_media(
     const AffineIosHost *host, uint32_t request, const char *filename,

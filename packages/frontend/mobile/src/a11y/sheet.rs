@@ -283,6 +283,31 @@ pub(super) fn insert_sheet_a11y_nodes(
             }));
             cols.push(col);
         }
+        MobileSheet::Export => {
+            let rows: Vec<_> = state
+                .export_formats()
+                .map(|format| {
+                    (
+                        format.id().to_owned(),
+                        format.label().to_owned(),
+                        false,
+                        48.0,
+                    )
+                })
+                .collect();
+            if state.export.busy() {
+                disabled_rows.extend(rows.iter().map(|(id, _, _, _)| id.clone()));
+            }
+            if let Some(message) = state.export_status(strings) {
+                intro_nodes.push((
+                    "mobile.sheet.export.status".into(),
+                    AccessibilityRole::Status,
+                    message.into(),
+                    36.0,
+                ));
+            }
+            cols.push(rows);
+        }
         MobileSheet::Toc => {
             cols.push(
                 state
@@ -474,7 +499,10 @@ pub(super) fn insert_sheet_a11y_nodes(
             AccessibilityNode {
                 id: done_id.clone(),
                 role: AccessibilityRole::Button,
-                name: if state.active_sheet == MobileSheet::ConfirmSignOut {
+                name: if matches!(
+                    state.active_sheet,
+                    MobileSheet::ConfirmSignOut | MobileSheet::Export
+                ) {
                     strings.cancel_label.to_string()
                 } else {
                     strings.close_label.to_string()

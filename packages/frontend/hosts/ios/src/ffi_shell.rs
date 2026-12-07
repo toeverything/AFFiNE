@@ -229,3 +229,45 @@ pub unsafe extern "C" fn affine_ios_host_apply_cloud_event(
         .as_mut()
         .is_some_and(|editor| editor.apply_native_cloud_event(json))
 }
+
+/// # Safety
+/// The host must be live or null. Free the returned buffer with affine_ios_bytes_free.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_take_export(
+    host: *const AffineIosHost,
+) -> crate::ffi::AffineIosByteBuffer {
+    unsafe { host.as_ref() }
+        .and_then(|host| host.editor.borrow_mut().as_mut()?.take_native_export())
+        .map(|payload| crate::ffi::AffineIosByteBuffer::from_vec(payload.into_host_bytes()))
+        .unwrap_or_else(crate::ffi::AffineIosByteBuffer::empty)
+}
+
+/// # Safety
+/// The host must be live or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_export_is_current(
+    host: *const AffineIosHost,
+    generation: u64,
+) -> bool {
+    unsafe { host.as_ref() }.is_some_and(|host| {
+        host.editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|editor| editor.native_export_is_current(generation))
+    })
+}
+
+/// # Safety
+/// The host must be live or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_finish_export(
+    host: *const AffineIosHost,
+    generation: u64,
+    success: bool,
+) {
+    if let Some(host) = unsafe { host.as_ref() }
+        && let Some(editor) = host.editor.borrow_mut().as_mut()
+    {
+        editor.finish_native_export(generation, success);
+    }
+}

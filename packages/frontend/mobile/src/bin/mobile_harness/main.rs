@@ -9,6 +9,7 @@
 mod audit_matrix;
 mod cloud_fixtures;
 mod collab_gallery;
+mod export_gallery;
 mod scale;
 mod shell_gallery;
 
@@ -453,7 +454,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
         bail!(
-            "usage: mobile-harness <audit-matrix [--jobs <n>] [--only <pattern>] [--snapshots <dir>] | fps-replay | gallery [--out <dir>] [--fast-png] | shell-gallery [--out <dir>] [--jobs <n>] [--only <pattern>] [--fast-png] | collab-gallery [--out <dir>] [--only <pattern>] [--fast-png] | scale-probe [--json <path>] [--png <dir>]>"
+            "usage: mobile-harness <audit-matrix [--jobs <n>] [--only <pattern>] [--snapshots <dir>] | fps-replay | gallery [--out <dir>] [--fast-png] | shell-gallery [--out <dir>] [--jobs <n>] [--only <pattern>] [--fast-png] | collab-gallery [--out <dir>] [--only <pattern>] [--fast-png] | export-gallery [--out <dir>] | scale-probe [--json <path>] [--png <dir>]>"
         );
     };
     match cmd.as_str() {
@@ -485,6 +486,11 @@ fn main() -> Result<()> {
             &mut args,
             "evidence/mobile-shell",
             true,
+        )?),
+        "export-gallery" => export_gallery::run(shell_gallery::parse_gallery_args(
+            &mut args,
+            "mobile-export-gallery",
+            false,
         )?),
         "collab-gallery" => collab_gallery::run_collab_gallery(shell_gallery::parse_gallery_args(
             &mut args,

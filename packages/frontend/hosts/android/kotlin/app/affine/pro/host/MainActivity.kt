@@ -394,6 +394,9 @@ object NativeBridge {
   )
 
   external fun nativeApplyCloudEvent(handle: Long, json: String): Boolean
+  external fun nativeTakeExport(handle: Long): ByteArray?
+  external fun nativeExportIsCurrent(handle: Long, generation: Long): Boolean
+  external fun nativeFinishExport(handle: Long, generation: Long, success: Boolean)
   external fun nativeTakeMediaRequest(handle: Long): Int
   external fun nativeIngestMedia(
     handle: Long, request: Int, name: String, mime: String, bytes: ByteArray,
@@ -3311,6 +3314,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   override fun onCreate(savedInstanceState: Bundle?) {
     requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
     super.onCreate(savedInstanceState)
+    nativeExport.clean()
     actionBar?.hide()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       window.setDecorFitsSystemWindows(false)
@@ -3664,6 +3668,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     scheduleFrameIfNeeded()
   }
 
+  private val nativeExport by lazy {
+    NativeDocumentExport(this, { generation ->
+      nativeHandle != 0L && NativeBridge.nativeExportIsCurrent(nativeHandle, generation)
+    }, { generation, success ->
+      if (nativeHandle != 0L) NativeBridge.nativeFinishExport(nativeHandle, generation, success)
+    })
+  }
+
   private val nativeMediaPicker by lazy {
     ShellMediaPicker(this) { request, name, mime, bytes ->
       if (nativeHandle != 0L &&
@@ -3775,6 +3787,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     }
     val mediaRequest = NativeBridge.nativeTakeMediaRequest(nativeHandle)
     if (mediaRequest != 0) nativeMediaPicker.open(mediaRequest)
+    NativeBridge.nativeTakeExport(nativeHandle)?.let(nativeExport::submit)
     val pageReadonlyNow = NativeBridge.nativeIsPageReadonly(nativeHandle)
     if (lastObservedPageReadonly && !pageReadonlyNow) {
       if (ShareDiskInbox(java.io.File(filesDir, ShareDiskInbox.DEFAULT_DIR_NAME)).hasPendingManifests()) {

@@ -147,6 +147,7 @@ pub enum MobileSheet {
     InviteAccept,
     Share,
     History,
+    Export,
 }
 
 impl MobileSheet {
@@ -171,6 +172,7 @@ impl MobileSheet {
             Self::InviteAccept => strings.collab.invite_accept_title,
             Self::Share => strings.collab.share_title,
             Self::History => strings.collab.history_title,
+            Self::Export => strings.export_title,
             Self::None => "",
         }
     }
@@ -268,6 +270,7 @@ pub struct MobileAppState {
     pub page_session: PageSession,
     pub cloud: CloudShellState,
     pub collab: CollabState,
+    pub(crate) export: crate::export::ExportState,
 }
 
 impl MobileAppState {
@@ -449,6 +452,9 @@ impl MobileAppState {
         } else {
             None
         };
+        if self.active_sheet == MobileSheet::Export || sheet == MobileSheet::Export {
+            self.export.reset();
+        }
         self.active_sheet = sheet;
         self.closing_sheet = None;
         self.sheet_scroll_y = 0.0;
@@ -464,6 +470,9 @@ impl MobileAppState {
             self.closing_sheet = Some(closed);
             self.active_sheet = MobileSheet::None;
             self.release_collab_sheet(closed);
+            if closed == MobileSheet::Export {
+                self.export.reset();
+            }
             self.pending_delete_target = None;
             self.focused_a11y_id = self.sheet_trigger_a11y_id.take();
             self.sheet_motion.close(now_ms);

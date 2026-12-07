@@ -19,6 +19,7 @@ mod journal_conflicts;
 mod journal_date_strip;
 mod journals;
 mod members_sheet;
+mod native_export;
 #[cfg(not(target_family = "wasm"))]
 mod native_media;
 mod page;
@@ -143,6 +144,7 @@ pub struct MobileShellView {
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
     #[cfg(not(target_family = "wasm"))]
     native_media: native_media::NativeMedia,
+    native_export: native_export::NativeExport,
     haptic: u8,
     pub(crate) native_auth: crate::native_auth::NativeAuth,
     pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
@@ -198,6 +200,7 @@ impl MobileShellView {
             public_reader: None,
             #[cfg(not(target_family = "wasm"))]
             native_media: native_media::NativeMedia::default(),
+            native_export: native_export::NativeExport::default(),
             haptic: 0,
             native_auth: crate::native_auth::NativeAuth::default(),
             public_view: None,
@@ -275,7 +278,8 @@ impl MobileShellView {
     ) -> bool {
         let now_ms = self.now_ms(cx);
         if action == MobileA11yAction::Activate
-            && (self.perform_collab_a11y_action(node_id, cx)
+            && (self.perform_export_a11y_action(node_id, cx)
+                || self.perform_collab_a11y_action(node_id, cx)
                 || self.perform_async_cloud_a11y_action(node_id, cx))
         {
             cx.notify();
@@ -480,6 +484,7 @@ impl Focusable for MobileShellView {
 
 impl Render for MobileShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_export_scope(window);
         let now_ms = self.now_ms(cx);
         #[cfg(not(target_family = "wasm"))]
         self.detach_inactive_workspace(now_ms);
@@ -725,6 +730,7 @@ impl Render for MobileShellView {
                 &mut self.state,
                 sheet_kind,
                 viewport_h,
+                safe_metrics.bottom,
                 now_ms,
                 sheet_snap.progress as f32,
                 sheet_snap.accepts_input,

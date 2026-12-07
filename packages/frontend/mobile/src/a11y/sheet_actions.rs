@@ -152,7 +152,7 @@ pub(super) fn perform_sheet_a11y_action(
             }
             false
         }
-        MobileSheet::ExplorerDocActions => false,
+        MobileSheet::ExplorerDocActions | MobileSheet::Export => false,
         MobileSheet::DocActions => {
             let ws_id = state.active_workspace_id().to_string();
             let Some(doc_id) = state.page_doc_id().map(str::to_string) else {
@@ -185,10 +185,14 @@ pub(super) fn perform_sheet_a11y_action(
                 DocAction::History => {
                     state.open_history_sheet(&doc_id, Some("mobile.page.more_btn"), now_ms)
                 }
-                DocAction::ViewInfo | DocAction::Toc | DocAction::JournalConflicts => {
+                DocAction::ViewInfo
+                | DocAction::Toc
+                | DocAction::JournalConflicts
+                | DocAction::Export => {
                     let sheet = match action {
                         DocAction::ViewInfo => MobileSheet::DocInfo,
                         DocAction::Toc => MobileSheet::Toc,
+                        DocAction::Export => MobileSheet::Export,
                         _ => MobileSheet::JournalConflicts,
                     };
                     state.open_sheet_from(sheet, Some("mobile.page.more_btn"), now_ms);

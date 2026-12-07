@@ -3,6 +3,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputConnection
 import app.affine.pro.host.AffineImeController
 import app.affine.pro.host.AffineSurfaceView
+import app.affine.pro.host.ExportFiles
 import app.affine.pro.host.ShareDiskInbox
 import app.affine.pro.host.ShellAccessibilityNode
 import app.affine.pro.host.ShellAccessibilityViews
@@ -242,7 +243,36 @@ private fun cloudEventDispatchChecks() {
   }
 }
 
+private fun checkExportTTLAndPathWhitelist() {
+  val root = java.nio.file.Files.createTempDirectory("affine-export").toFile()
+  val now = 1_800_000_000_000L
+  val oldId = "10000000-0000-4000-a000-000000000000"
+  val freshId = "20000000-0000-4000-a000-000000000000"
+  try {
+    for ((id, age) in listOf(oldId to ExportFiles.TTL_MS + 2000, freshId to ExportFiles.TTL_MS - 2000)) {
+      val directory = java.io.File(root, id)
+      check(directory.mkdir())
+      directory.resolve("笔记.md").writeText("notes")
+      check(directory.setLastModified(now - age))
+    }
+    ExportFiles.clean(root, now)
+    checkEq(ExportFiles.resolve(root, oldId, "笔记.md"), null, "old export removed")
+    checkEq(ExportFiles.resolve(root, freshId, "笔记.md")?.readText(), "notes", "fresh export retained")
+    for (name in listOf("../笔记.md", "path/笔记.md", "a\\b.md", ".hidden.md", "a\u0000.md", "name.exe")) {
+      checkEq(ExportFiles.mime(name), null, "unsafe export name")
+      checkEq(ExportFiles.resolve(root, freshId, name), null, "unsafe provider name")
+    }
+    checkEq(ExportFiles.resolve(root, "..", "笔记.md"), null, "unsafe export directory")
+    val symlinkRoot = root.resolve(freshId).resolve("link.md")
+    java.nio.file.Files.createSymbolicLink(symlinkRoot.toPath(), root.resolve(freshId).resolve("笔记.md").toPath())
+    checkEq(ExportFiles.resolve(root, freshId, "link.md"), null, "provider rejects symlinks")
+  } finally {
+    root.deleteRecursively()
+  }
+}
+
 fun main() {
+  checkExportTTLAndPathWhitelist()
   // 1. Empty editor: commitText("AB", 1) persists and is readable via getTextBeforeCursor(2, 0).
   withHost { ic, ime ->
     checkEq(ic.commitText("AB", 1), true, "seq1 commitText")

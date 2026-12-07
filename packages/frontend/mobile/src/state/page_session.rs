@@ -36,6 +36,7 @@ pub enum DocAction {
     /// `Share` and `History` of a document in a cloud workspace.
     Share,
     History,
+    Export,
     JournalConflicts,
     Trash,
 }
@@ -49,6 +50,7 @@ impl DocAction {
             Self::Toc => "mobile.sheet.doc_action.toc",
             Self::Share => "mobile.sheet.doc_action.share",
             Self::History => "mobile.sheet.doc_action.history",
+            Self::Export => "mobile.sheet.doc_action.export",
             Self::JournalConflicts => "mobile.sheet.doc_action.journal_conflicts",
             Self::Trash => "mobile.sheet.doc_action.trash",
         }
@@ -64,6 +66,7 @@ impl DocAction {
             Self::Toc => strings.view_toc,
             Self::Share => strings.collab.share_title,
             Self::History => strings.collab.history_title,
+            Self::Export => strings.export_title,
             Self::JournalConflicts => strings.journal_conflicts,
             Self::Trash => strings.move_to_trash,
         }
@@ -312,6 +315,7 @@ impl MobileAppState {
         if writable && self.active_workspace_is_cloud() {
             rows.extend([DocAction::Share, DocAction::History]);
         }
+        rows.push(DocAction::Export);
         if doc
             .journal_date
             .as_deref()

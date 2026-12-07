@@ -443,6 +443,7 @@ pub fn seed_showcase_state(
         font_scale: 1.0,
         page_session: Default::default(),
         sheet_extent: Default::default(),
+        export: Default::default(),
         cloud: Default::default(),
         collab: Default::default(),
     };

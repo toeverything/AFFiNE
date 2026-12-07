@@ -240,3 +240,95 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeApplyCloudE
         with_editor_mut(handle, |editor| editor.apply_native_cloud_event(&json)).unwrap_or(false),
     )
 }
+
+/// # Safety
+/// The JVM must provide a valid JNI environment.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeTakeExport(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+) -> crate::jni_interaction::JByteArray {
+    let Some(payload) = with_editor_mut(handle, AndroidEditorRuntime::take_native_export).flatten()
+    else {
+        return core::ptr::null_mut();
+    };
+    let generation = payload.generation;
+    let raw = unsafe { new_jbyte_array(env, &payload.into_host_bytes()) };
+    if raw.is_null() {
+        let _ = with_editor_mut(handle, |editor| {
+            editor.finish_native_export(generation, false)
+        });
+    }
+    raw
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeExportIsCurrent(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    generation: JLong,
+) -> JBoolean {
+    u8::from(
+        with_editor_mut(handle, |editor| {
+            editor.native_export_is_current(generation as u64)
+        })
+        .unwrap_or(false),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeFinishExport(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    generation: JLong,
+    success: JBoolean,
+) {
+    let _ = with_editor_mut(handle, |editor| {
+        editor.finish_native_export(generation as u64, success != 0);
+    });
+}
+
+/// # Safety
+/// The JVM must provide a valid JNI environment.
+unsafe fn new_jbyte_array(env: JniEnvPtr, bytes: &[u8]) -> crate::jni_interaction::JByteArray {
+    let Ok(len) = crate::jni_bridge::JSize::try_from(bytes.len()) else {
+        return core::ptr::null_mut();
+    };
+    if env.is_null() {
+        return core::ptr::null_mut();
+    }
+    use core::ffi::c_void;
+    type NewByteArray = unsafe extern "C" fn(JniEnvPtr, i32) -> crate::jni_interaction::JByteArray;
+    type SetByteArrayRegion =
+        unsafe extern "C" fn(JniEnvPtr, crate::jni_interaction::JByteArray, i32, i32, *const i8);
+    type ExceptionCheck = unsafe extern "C" fn(JniEnvPtr) -> JBoolean;
+    const JNI_NEW_BYTE_ARRAY_INDEX: usize = 176;
+    const JNI_SET_BYTE_ARRAY_REGION_INDEX: usize = 208;
+    const JNI_EXCEPTION_CHECK_INDEX: usize = 228;
+
+    let vtable = unsafe { *(env as *const *const *const c_void) };
+    if vtable.is_null() {
+        return core::ptr::null_mut();
+    }
+    let new = unsafe { *vtable.add(JNI_NEW_BYTE_ARRAY_INDEX) };
+    let set = unsafe { *vtable.add(JNI_SET_BYTE_ARRAY_REGION_INDEX) };
+    let check = unsafe { *vtable.add(JNI_EXCEPTION_CHECK_INDEX) };
+    if new.is_null() || set.is_null() || check.is_null() {
+        return core::ptr::null_mut();
+    }
+    let new: NewByteArray = unsafe { core::mem::transmute(new) };
+    let set: SetByteArrayRegion = unsafe { core::mem::transmute(set) };
+    let check: ExceptionCheck = unsafe { core::mem::transmute(check) };
+    let array = unsafe { new(env, len) };
+    if array.is_null() || unsafe { check(env) } != 0 {
+        return core::ptr::null_mut();
+    }
+    unsafe { set(env, array, 0, len, bytes.as_ptr().cast()) };
+    if unsafe { check(env) } != 0 {
+        return core::ptr::null_mut();
+    }
+    array
+}

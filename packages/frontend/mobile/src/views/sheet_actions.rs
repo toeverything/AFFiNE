@@ -102,6 +102,7 @@ pub(super) fn render_doc_actions_content(
             DocAction::Toc => icons::TOC,
             DocAction::Share => icons::SHARE,
             DocAction::History => icons::HISTORY,
+            DocAction::Export => icons::EXPORT,
             DocAction::JournalConflicts => icons::TODAY,
             DocAction::Trash => icons::DELETE,
         };
@@ -145,6 +146,11 @@ pub(super) fn render_doc_actions_content(
                     ),
                     DocAction::Share => this.open_share_action(&doc_id, cx),
                     DocAction::History => this.open_history_action(&doc_id, cx),
+                    DocAction::Export => this.state.open_sheet_from(
+                        MobileSheet::Export,
+                        Some("mobile.page.more_btn"),
+                        t,
+                    ),
                     DocAction::JournalConflicts => this.state.open_sheet_from(
                         MobileSheet::JournalConflicts,
                         Some("mobile.page.more_btn"),

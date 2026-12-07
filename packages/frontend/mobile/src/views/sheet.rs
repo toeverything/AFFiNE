@@ -23,6 +23,7 @@ pub(super) fn render_active_sheet(
     state: &mut MobileAppState,
     sheet_kind: MobileSheet,
     viewport_h: f32,
+    safe_bottom: f32,
     now_ms: f64,
     progress: f32,
     accepts_input: bool,
@@ -50,7 +51,7 @@ pub(super) fn render_active_sheet(
     };
     let palette = if matches!(
         sheet_kind,
-        MobileSheet::DocActions | MobileSheet::Toc | MobileSheet::DocInfo
+        MobileSheet::DocActions | MobileSheet::Export | MobileSheet::Toc | MobileSheet::DocInfo
     ) {
         let theme = state.resolved_theme();
         MobilePalette {
@@ -418,6 +419,17 @@ pub(super) fn render_active_sheet(
                 cx,
             ));
         }
+        MobileSheet::Export => {
+            content = content.child(super::native_export::render_sheet(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
         MobileSheet::ConfirmDeleteDoc | MobileSheet::ConfirmTrashDoc => {
             content = content.child(super::sheet_actions::render_confirm_delete_content(
                 state,
@@ -609,6 +621,11 @@ pub(super) fn render_active_sheet(
         state,
         sheet_kind,
         viewport_h,
+        if sheet_kind == MobileSheet::Export {
+            safe_bottom
+        } else {
+            0.0
+        },
         progress,
         accepts_input,
         palette,

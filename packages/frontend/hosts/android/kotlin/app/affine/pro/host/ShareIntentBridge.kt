@@ -10,6 +10,25 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
+import android.app.Activity
+import android.content.ClipData
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import java.io.FileNotFoundException
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import org.json.JSONObject
 
 /**
  * Durable `<filesDir>/share-inbox/` queue written by [ShareReceiverActivity] and drained by
@@ -1404,5 +1423,256 @@ class ShareIntentBridge(
     val handle = handleProvider()
     if (handle == 0L) return "[]"
     return NativeBridge.nativeShareDrainJson(handle) ?: "[]"
+  }
+}
+
+internal object ExportFiles {
+  const val DIRECTORY = "affine-exports"
+  const val TTL_MS = 24L * 60L * 60L * 1000L
+  private val folderId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+  fun mime(name: String): String? {
+    if (name.toByteArray(Charsets.UTF_8).size > 124 || name.startsWith('.') ||
+      name.contains("..") || name.any { it == '/' || it == '\\' || it == ':' || it.isISOControl() }
+    ) return null
+    return when (name.substringAfterLast('.', "")) {
+      "md" -> "text/markdown"
+      "png" -> "image/png"
+      "pdf" -> "application/pdf"
+      else -> null
+    }
+  }
+
+  fun root(context: Context): File = File(context.cacheDir.canonicalFile, DIRECTORY)
+
+  fun authority(context: Context) = "${context.packageName}.exports"
+
+  fun uri(context: Context, file: File): Uri = Uri.Builder()
+    .scheme("content").authority(authority(context))
+    .appendPath(file.parentFile?.name.orEmpty()).appendPath(file.name).build()
+
+  fun resolve(root: File, id: String, name: String): File? {
+    if (!folderId.matches(id) || mime(name) == null) return null
+    val expectedRoot = root.absoluteFile
+    if (expectedRoot.canonicalFile != expectedRoot) return null
+    val directory = File(expectedRoot, id)
+    val file = File(directory, name)
+    return file.takeIf { it.canonicalFile == it && it.isFile }
+  }
+
+  fun clean(root: File, now: Long) {
+    if (root.canonicalFile != root.absoluteFile) return
+    for (entry in root.listFiles().orEmpty()) {
+      if (!folderId.matches(entry.name) || entry.canonicalFile != entry.absoluteFile) continue
+      if (entry.lastModified() < now - TTL_MS) {
+        for (file in entry.listFiles().orEmpty()) {
+          if (mime(file.name) != null && file.canonicalFile == file.absoluteFile && file.isFile) {
+            file.delete()
+          }
+        }
+        entry.delete()
+      }
+    }
+  }
+}
+
+/** Serves a single private export to an app with a temporary URI grant. */
+class ExportFileProvider : ContentProvider() {
+  override fun onCreate() = true
+
+  private fun resolve(uri: Uri): File? {
+    val owner = context ?: return null
+    if (uri.scheme != "content" || uri.authority != ExportFiles.authority(owner) ||
+      uri.query != null || uri.fragment != null || uri.pathSegments.size != 2
+    ) return null
+    return try {
+      ExportFiles.resolve(ExportFiles.root(owner), uri.pathSegments[0], uri.pathSegments[1])
+    } catch (_: java.io.IOException) {
+      null
+    }
+  }
+
+  override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+    if (mode != "r") throw FileNotFoundException()
+    val file = resolve(uri) ?: throw FileNotFoundException()
+    return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+  }
+
+  override fun getType(uri: Uri): String? = resolve(uri)?.let { ExportFiles.mime(it.name) }
+
+  override fun query(
+    uri: Uri,
+    projection: Array<out String>?,
+    selection: String?,
+    selectionArgs: Array<out String>?,
+    sortOrder: String?,
+  ): Cursor? {
+    val file = resolve(uri) ?: return null
+    val names = (projection?.toList() ?: listOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
+      .filter { it == OpenableColumns.DISPLAY_NAME || it == OpenableColumns.SIZE }
+    return MatrixCursor(names.toTypedArray()).apply {
+      addRow(names.map { if (it == OpenableColumns.DISPLAY_NAME) file.name else file.length() })
+    }
+  }
+
+  override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+  override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+  override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+}
+
+internal class NativeDocumentExport(
+  private val activity: Activity,
+  private val isCurrent: (Long) -> Boolean,
+  private val finish: (Long, Boolean) -> Unit,
+) {
+  fun clean() {
+    worker.execute { runCatching { ExportFiles.clean(ExportFiles.root(activity), System.currentTimeMillis()) } }
+  }
+
+  fun submit(bytes: ByteArray) {
+    if (bytes.size < 9) return
+    val generation = ByteBuffer.wrap(bytes).long
+    worker.execute {
+      val file = runCatching { prepare(bytes) }.getOrNull()
+      activity.runOnUiThread {
+        if (!isCurrent(generation)) {
+          if (file != null) worker.execute { discard(file) }
+          return@runOnUiThread
+        }
+        val presented = file != null && !activity.isFinishing && !activity.isDestroyed &&
+          activity.hasWindowFocus() && present(file)
+        if (!presented && file != null) worker.execute { discard(file) }
+        finish(generation, presented)
+      }
+    }
+  }
+
+  private fun prepare(bytes: ByteArray): File {
+    val root = ExportFiles.root(activity)
+    ExportFiles.clean(root, System.currentTimeMillis())
+    val nameLength = bytes[8].toInt() and 0xff
+    val contentOffset = 9 + nameLength
+    require(nameLength > 0 && contentOffset < bytes.size)
+    val name = String(bytes, 9, nameLength, Charsets.UTF_8)
+    requireNotNull(ExportFiles.mime(name))
+    require(root.canonicalFile == root.absoluteFile)
+    val directory = File(root, UUID.randomUUID().toString())
+    check(directory.mkdirs())
+    val file = File(directory, name)
+    try {
+      if (file.extension == "pdf") {
+        ExportPdf.write(String(bytes, contentOffset, bytes.size - contentOffset, Charsets.UTF_8), file)
+      } else {
+        file.outputStream().use { it.write(bytes, contentOffset, bytes.size - contentOffset) }
+      }
+    } catch (error: Exception) {
+      discard(file)
+      throw error
+    }
+    return file
+  }
+
+  private fun present(file: File): Boolean = runCatching {
+    val mime = requireNotNull(ExportFiles.mime(file.name))
+    check(file.parentFile?.setLastModified(System.currentTimeMillis()) == true)
+    val uri = ExportFiles.uri(activity, file)
+    activity.startActivity(Intent.createChooser(shareIntent(uri, mime, file.name), null))
+  }.isSuccess
+
+  private fun discard(file: File) {
+    file.delete()
+    file.parentFile?.delete()
+  }
+
+  companion object {
+    fun shareIntent(uri: Uri, mime: String, name: String): Intent = Intent(Intent.ACTION_SEND).apply {
+      type = mime
+      putExtra(Intent.EXTRA_STREAM, uri)
+      clipData = ClipData.newRawUri(name, uri)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    private val worker = Executors.newSingleThreadExecutor { work ->
+      Thread(work, "affine-document-export").apply { isDaemon = true }
+    }
+  }
+}
+
+internal object ExportPdf {
+  private const val WIDTH = 595
+  private const val HEIGHT = 842
+  private const val MARGIN = 42
+  private const val BODY_WIDTH = WIDTH - 2 * MARGIN
+  private const val BODY_HEIGHT = HEIGHT - 2 * MARGIN
+
+  fun write(json: String, file: File) {
+    val paragraphs = JSONObject(json).getJSONArray("paragraphs")
+    require(paragraphs.length() > 0)
+    val pdf = PdfDocument()
+    try {
+      var pageNumber = 0
+      fun startPage(): PdfDocument.Page = pdf.startPage(
+        PdfDocument.PageInfo.Builder(WIDTH, HEIGHT, ++pageNumber).create()
+      )
+      var page = startPage()
+      var used = 0
+      try {
+        for (index in 0 until paragraphs.length()) {
+          val paragraph = paragraphs.getJSONObject(index)
+          val kind = paragraph.getString("kind")
+          val text = paragraph.getString("text")
+          if (text.isEmpty()) continue
+          val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = when (kind) {
+              "title" -> 24f
+              "heading" -> 17f
+              "code", "table" -> 10f
+              else -> 12f
+            }
+            typeface = when (kind) {
+              "title", "heading" -> Typeface.DEFAULT_BOLD
+              "code", "table" -> Typeface.MONOSPACE
+              "quote" -> Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
+              else -> Typeface.DEFAULT
+            }
+          }
+          val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, BODY_WIDTH)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(2f, 1f)
+            .build()
+          var first = 0
+          while (first < layout.lineCount) {
+            val top = layout.getLineTop(first)
+            var end = first
+            while (end < layout.lineCount && layout.getLineTop(end + 1) - top <= BODY_HEIGHT - used) {
+              end++
+            }
+            if (end == first) {
+              check(used > 0) { "A line exceeds the PDF page height." }
+              pdf.finishPage(page)
+              page = startPage()
+              used = 0
+              continue
+            }
+            val height = layout.getLineTop(end) - top
+            val canvas = page.canvas
+            val saved = canvas.save()
+            canvas.clipRect(MARGIN, MARGIN + used, WIDTH - MARGIN, MARGIN + used + height)
+            canvas.translate(MARGIN.toFloat(), (MARGIN + used - top).toFloat())
+            layout.draw(canvas)
+            canvas.restoreToCount(saved)
+            used += height
+            first = end
+          }
+          used = (used + if (kind == "list") 3 else 9).coerceAtMost(BODY_HEIGHT)
+        }
+      } finally {
+        pdf.finishPage(page)
+      }
+      file.outputStream().use { pdf.writeTo(it) }
+    } finally {
+      pdf.close()
+    }
   }
 }

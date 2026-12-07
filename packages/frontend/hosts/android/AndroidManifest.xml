@@ -12,6 +12,11 @@
       android:authorities="app.affine.pro.host.capture"
       android:exported="false"
       android:grantUriPermissions="true" />
+    <provider
+      android:name=".ExportFileProvider"
+      android:authorities="app.affine.pro.host.exports"
+      android:exported="false"
+      android:grantUriPermissions="true" />
     <activity
       android:name=".MainActivity"
       android:exported="true"

@@ -17,6 +17,8 @@ mod collab_actions;
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;
 mod explorer_model;
+mod export;
+pub use export::{ExportFormat, ExportPayload};
 mod home_model;
 #[cfg(not(target_family = "wasm"))]
 pub mod host_sync_bridge;

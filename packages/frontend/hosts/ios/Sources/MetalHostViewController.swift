@@ -2071,6 +2071,7 @@ final class MetalHostViewController:
     let timing = IosHostStartupTiming.enabled ? IosHostStartupTiming() : nil
     defer { timing?.finish("viewDidLoad") }
     super.viewDidLoad()
+    NativeDocumentExport.clean()
     view.backgroundColor = .white
     hostView.isMultipleTouchEnabled = true
     hostView.backgroundColor = .white
@@ -2726,10 +2727,32 @@ final class MetalHostViewController:
       if pattern != 0 { _ = affine_ios_host_trigger_haptic(handle, pattern) }
       let request = affine_ios_host_take_media_request(handle)
       if request != 0 { mediaPicker.open(request) }
+      drainDocumentExport(handle)
     }
     if !affine_ios_host_is_dirty(handle) {
       pauseDisplayLinkUntilNextTimer(handle: handle)
     }
+  }
+
+  private func drainDocumentExport(_ handle: OpaquePointer) {
+    let wire = affine_ios_host_take_export(handle)
+    guard let bytes = wire.ptr, wire.len > 0 else { return }
+    defer { affine_ios_bytes_free(wire) }
+    guard let request = DocumentExportRequest(wire: Data(bytes: bytes, count: wire.len)) else {
+      return
+    }
+    NativeDocumentExport.submit(
+      request,
+      presenter: self,
+      isCurrent: { [weak self] generation in
+        guard let current = self?.hostHandle, current == handle else { return false }
+        return affine_ios_host_export_is_current(current, generation)
+      },
+      finish: { [weak self] generation, success in
+        guard let current = self?.hostHandle, current == handle else { return }
+        affine_ios_host_finish_export(current, generation, success)
+      }
+    )
   }
 
   private func observeNotifications() {
