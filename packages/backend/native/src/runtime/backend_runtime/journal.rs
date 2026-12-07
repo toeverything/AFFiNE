@@ -52,7 +52,8 @@ fn legacy_dates(root: &Doc) -> BTreeMap<String, String> {
     .collect()
 }
 
-fn merge_dates(dates: &mut BTreeMap<String, String>, properties: &ReadDoc) {
+fn current_dates(properties: &ReadDoc) -> BTreeMap<String, String> {
+  let mut dates = BTreeMap::new();
   for id in properties.root_names() {
     let Some(record) = properties.map(id) else { continue };
     if record
@@ -68,12 +69,10 @@ fn merge_dates(dates: &mut BTreeMap<String, String>, properties: &ReadDoc) {
     if value.as_any().is_some_and(|v| v.is_null() || v.is_undefined()) {
       continue;
     }
-    if let Some(date) = value.as_any().and_then(|v| v.as_str()) {
-      dates.insert(id.to_string(), date.to_string());
-    } else {
-      dates.remove(id);
-    }
+    let date = value.as_any().and_then(|v| v.as_str()).unwrap_or_default();
+    dates.insert(id.to_owned(), date.to_owned());
   }
+  dates
 }
 
 #[napi_derive::napi]
@@ -99,7 +98,7 @@ impl BackendRuntime {
       .execute(&mut *tx)
       .await
       .map_err(|e| RuntimeError::database("configure journal lookup", e))?;
-    let ignored: BTreeSet<_> =
+    let mut ignored: BTreeSet<_> =
       sqlx::query_scalar::<_, String>("SELECT doc_id FROM ai_workspace_ignored_docs WHERE workspace_id=$1")
         .bind(&workspace_id)
         .fetch_all(&mut *tx)
@@ -111,40 +110,62 @@ impl BackendRuntime {
     let properties_id = format!("db${workspace_id}$docProperties");
     let properties = load_current_doc_in(&mut tx, &workspace_id, &properties_id).await?;
     let (legacy, dates) = {
-      let (root, revision) = load_workspace_root_in(&mut tx, &workspace_id).await?;
-      let mut dates = legacy_dates(&root);
-      if let Some(properties) = properties {
-        let properties = ReadDoc::from_update_v1(properties.blob)
-          .map_err(|e| RuntimeError::invalid_state(format!("workspace properties projection failed: {e}")))?;
-        merge_dates(&mut dates, &properties);
-      }
-      let legacy = if lifecycle_active {
-        // Migration switches reads to logical IDs, but exclusions can still contain storage GUIDs.
-        if !ignored.is_empty()
-          && let Some(spaces) = workspace_spaces(&root)?
+      let (root, revision) = match load_workspace_root_in(&mut tx, &workspace_id).await {
+        Ok(root) => root,
+        // Migrated workspaces can use current properties alone unless exclusions need the alias map.
+        Err(RuntimeError::InvalidState(_) | RuntimeError::SearchSourceInvalid(_))
+          if lifecycle_active && ignored.is_empty() =>
         {
-          dates.retain(|id, _| !matches!(spaces.get(id), Some(Value::Doc(doc)) if ignored.contains(doc.guid())));
+          (Doc::new(), String::new())
         }
+        Err(error) => return Err(error.into()),
+      };
+      let legacy = if lifecycle_active {
         None
       } else {
         Some(project_legacy_workspace(&root, &workspace_id, revision)?)
       };
+      let mut dates = legacy_dates(&root);
+      let mut current = if let Some(properties) = properties {
+        let properties = ReadDoc::from_update_v1(properties.blob)
+          .map_err(|e| RuntimeError::invalid_state(format!("workspace properties projection failed: {e}")))?;
+        current_dates(&properties)
+      } else {
+        BTreeMap::new()
+      };
+      // Before migration, both sources use the storage GUID for authorization.
+      // After migration, keep each current record's ID and suppress its old alias.
+      if let Some(workspace) = &legacy {
+        let canonicalize = |(id, date): (String, String)| (workspace.aliases.get(&id).cloned().unwrap_or(id), date);
+        dates = dates.into_iter().map(canonicalize).collect();
+        current = current.into_iter().map(canonicalize).collect();
+      } else if let Some(spaces) = workspace_spaces(&root)? {
+        for (id, value) in spaces.iter() {
+          let Value::Doc(doc) = value else { continue };
+          let guid = doc.guid();
+          if current.contains_key(guid) {
+            dates.remove(&id);
+          }
+          if current.contains_key(&id) {
+            dates.remove(guid);
+          }
+          if ignored.contains(guid) || ignored.contains(&id) {
+            ignored.insert(id);
+            ignored.insert(guid.to_owned());
+          }
+        }
+      }
+      dates.extend(current);
       (legacy, dates)
     };
     let scope = doc_ids.map(BTreeSet::from_iter);
-    let mut candidates = BTreeMap::new();
-    for (id, journal_date) in dates {
-      let id = legacy
-        .as_ref()
-        .and_then(|workspace| workspace.aliases.get(&id))
-        .unwrap_or(&id);
-      if !is_ordinary_workspace_doc(&workspace_id, id) || scope.as_ref().is_some_and(|ids| !ids.contains(id)) {
-        continue;
-      }
-      if valid_date(&journal_date) && date.as_ref().is_none_or(|value| value == &journal_date) {
-        candidates.insert(id.clone(), journal_date);
-      }
-    }
+    let mut candidates = dates;
+    candidates.retain(|id, journal_date| {
+      is_ordinary_workspace_doc(&workspace_id, id)
+        && scope.as_ref().is_none_or(|ids| ids.contains(id))
+        && valid_date(journal_date)
+        && date.as_ref().is_none_or(|value| value == journal_date)
+    });
     for id in ignored {
       candidates.remove(&id);
       if let Some(storage_id) = legacy.as_ref().and_then(|workspace| workspace.aliases.get(&id)) {

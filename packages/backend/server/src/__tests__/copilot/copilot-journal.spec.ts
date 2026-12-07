@@ -201,19 +201,10 @@ test.serial(
         },
       ],
     });
-    const [previous] = await db.$queryRaw<{ status: string }[]>`
-      SELECT status FROM storage_reconciliation_checkpoints
-      WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global'
-    `;
-    const setStatus = (status: string) => db.$executeRaw`
-      INSERT INTO storage_reconciliation_checkpoints(kind, scope, status)
-      VALUES ('workspace_doc_lifecycle_activation', 'global', ${status})
-      ON CONFLICT (kind, scope) DO UPDATE SET status = excluded.status
-    `;
     const search = (date?: string) =>
       runtime.searchJournals(workspaceId, userId, 1, date);
     const journalDate = '2026-01-03';
-    try {
+    await withLifecycle(db, async setStatus => {
       await setStatus('inactive');
       t.deepEqual(await search(), [{ docId: 'storage-alpha', journalDate }]);
       await db.aiWorkspaceIgnoredDocs.create({
@@ -230,15 +221,143 @@ test.serial(
       t.deepEqual(await search(journalDate), []);
       await db.aiWorkspaceIgnoredDocs.deleteMany({ where: { workspaceId } });
       t.deepEqual(await search(), [{ docId: 'alpha', journalDate }]);
-    } finally {
-      if (previous) {
-        await setStatus(previous.status);
-      } else {
-        await db.$executeRaw`
-          DELETE FROM storage_reconciliation_checkpoints
-          WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global'
-        `;
-      }
+    });
+  }
+);
+
+async function withLifecycle(
+  db: PrismaClient,
+  run: (
+    setStatus: (status: 'active' | 'inactive') => Promise<number>
+  ) => Promise<void>
+) {
+  const [previous] = await db.$queryRaw<{ status: string }[]>`
+    SELECT status FROM storage_reconciliation_checkpoints
+    WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global'
+  `;
+  const setStatus = (status: string) => db.$executeRaw`
+    INSERT INTO storage_reconciliation_checkpoints(kind, scope, status)
+    VALUES ('workspace_doc_lifecycle_activation', 'global', ${status})
+    ON CONFLICT (kind, scope) DO UPDATE SET status = excluded.status
+  `;
+  try {
+    await run(setStatus);
+  } finally {
+    if (previous) {
+      await setStatus(previous.status);
+    } else {
+      await db.$executeRaw`
+        DELETE FROM storage_reconciliation_checkpoints
+        WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global'
+      `;
     }
+  }
+}
+
+test.serial(
+  'current journal dates override legacy aliases before filtering',
+  async t => {
+    await using module = await createModule();
+    const db = module.get(PrismaClient);
+    const runtime = module.get(BackendRuntimeProvider);
+    const root = new Doc();
+    const pages = new YMap();
+    root.getMap('affine:workspace-properties').set('pageProperties', pages);
+    const entries = [
+      { id: 'zeta', storage: 'alpha', current: '2026-01-04' },
+      { id: 'beta', storage: 'theta', current: '2026-01-02' },
+      { id: 'gamma', storage: 'delta', current: '' },
+    ];
+    root.getMap('meta').set(
+      'pages',
+      entries.map(({ id }) => ({ id, title: id }))
+    );
+    const props = new Doc();
+    for (const { id, storage, current } of entries) {
+      root.getMap('spaces').set(id, new Doc({ guid: storage }));
+      const page = new YMap();
+      page.set('system', { journal: { value: '2026-01-08' } });
+      pages.set(id, page);
+      props.getMap(storage).set('journal', current);
+    }
+    const { id: workspaceId } = await module.create(MockWorkspace, {
+      snapshot: encodeStateAsUpdate(root),
+    });
+    const { id: userId } = await module.create(MockUser);
+    await module.create(MockWorkspaceUser, { workspaceId, userId });
+    await db.snapshot.createMany({
+      data: [
+        ...entries.map(({ storage }) => ({
+          workspaceId,
+          id: storage,
+          blob: createDocWithMarkdown(storage, 'A plain paragraph.', storage),
+          updatedAt: new Date(),
+        })),
+        {
+          workspaceId,
+          id: `db$${workspaceId}$docProperties`,
+          blob: encodeStateAsUpdate(props),
+          updatedAt: new Date(),
+        },
+      ],
+    });
+    const search = (date?: string) =>
+      runtime.searchJournals(workspaceId, userId, 3, date);
+    await withLifecycle(db, async setStatus => {
+      for (const mode of ['inactive', 'active'] as const) {
+        await setStatus(mode);
+        t.deepEqual(await search(), [
+          { docId: 'alpha', journalDate: '2026-01-04' },
+          { docId: 'theta', journalDate: '2026-01-02' },
+        ]);
+        t.deepEqual(await search('2026-01-08'), []);
+      }
+    });
+  }
+);
+
+test.serial(
+  'migrated journals can use current properties when the root is corrupt',
+  async t => {
+    await using module = await createModule();
+    const db = module.get(PrismaClient);
+    const runtime = module.get(BackendRuntimeProvider);
+    const { id: workspaceId } = await module.create(MockWorkspace, {
+      snapshot: Buffer.from([255]),
+    });
+    const { id: userId } = await module.create(MockUser);
+    await module.create(MockWorkspaceUser, { workspaceId, userId });
+    const props = new Doc();
+    props.getMap('alpha').set('journal', '2026-01-03');
+    await db.snapshot.createMany({
+      data: [
+        {
+          workspaceId,
+          id: 'alpha',
+          blob: createDocWithMarkdown('alpha', 'A plain paragraph.', 'alpha'),
+          updatedAt: new Date(),
+        },
+        {
+          workspaceId,
+          id: `db$${workspaceId}$docProperties`,
+          blob: encodeStateAsUpdate(props),
+          updatedAt: new Date(),
+        },
+      ],
+    });
+    const search = () => runtime.searchJournals(workspaceId, userId, 1);
+    await withLifecycle(db, async setStatus => {
+      await setStatus('inactive');
+      await t.throwsAsync(search());
+      await setStatus('active');
+      t.deepEqual(await search(), [
+        { docId: 'alpha', journalDate: '2026-01-03' },
+      ]);
+      // The unreadable root may hold aliases required to enforce an exclusion.
+      await db.aiWorkspaceIgnoredDocs.create({
+        data: { workspaceId, docId: 'storage-alpha' },
+      });
+      await t.throwsAsync(search());
+    });
   }
 );
