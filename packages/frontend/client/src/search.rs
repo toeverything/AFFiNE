@@ -264,11 +264,22 @@ impl PartialEq for Candidate<'_> {
 
 impl Eq for Candidate<'_> {}
 
-#[cfg(not(target_family = "wasm"))]
-pub use affine_store::sqlite::fts::{BLOCK_SEARCH_LIMIT, BlockSearchHit, SnippetPart};
+pub const BLOCK_SEARCH_LIMIT: u32 = 50;
 
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn searchable_blocks(
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockSearchHit {
+    pub doc_id: String,
+    pub block_id: String,
+    pub snippet: Vec<SnippetPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnippetPart {
+    pub text: String,
+    pub matched: bool,
+}
+
+pub fn searchable_blocks(
     page: &blocksuite_playground_doc::session::PageDocSession,
 ) -> crate::ClientResult<Vec<(String, String)>> {
     use blocksuite_playground_doc::read::{BlockContent, BlockNode};
@@ -315,7 +326,6 @@ pub(crate) fn searchable_blocks(
 mod tests {
     use super::*;
 
-    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn block_search_extracts_plain_text_from_supported_body_blocks() {
         use blocksuite_playground_doc::{

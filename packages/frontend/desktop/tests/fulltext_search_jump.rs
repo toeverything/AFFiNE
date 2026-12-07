@@ -1,287 +1,306 @@
 #![cfg(not(target_family = "wasm"))]
 
-use affine_client::{
-    HostKind, MemoryHostBridge, SqliteWorkspaceStore, WorkspaceSession,
-    remote::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate, RemoteResult},
-    search::BLOCK_SEARCH_LIMIT,
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use affine_client::search::{BlockSearchHit, SnippetPart, searchable_blocks};
+use affine_desktop::{
+    DesktopAppState, DesktopShellView,
+    quick_search::{BlockSearch, QuickSearchItem},
+    register_desktop_fonts,
 };
-use affine_store::{AccountScope, CanonicalOrigin, DocAddress, PeerSyncEvent, PeerSyncState};
-use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+use affine_store::directory::DocMode;
+use ui::{
+    AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, HeadlessPlatform,
+    HeadlessWindow, Keystroke, PlatformInputHandler, PlatformWindow, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
+};
+use ui_tokens::ThemeMode;
 
-const SPACE: &str = "workspace-search";
-const USER: &str = "lin@example.com";
-const ORIGIN: &str = "https://example.com";
-const WS_URL: &str = "wss://example.com/socket";
-const BLOCK: &str = "searchable-paragraph";
-
-struct IncomingUpdate(Option<PeerSyncEvent>);
-
-impl DocumentPeer for IncomingUpdate {
-    fn state(&self) -> PeerSyncState {
-        PeerSyncState::Ready
-    }
-
-    fn pending_pushes(&self) -> usize {
-        0
-    }
-
-    fn load(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn diff(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn push(&mut self, _: PushUpdate, _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn discard(&mut self, _: &DocAddress) {}
-
-    fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
-        self.0.take().into_iter().collect()
-    }
-
-    fn on_input(&mut self, _: PeerInput<'_>, _: i64) -> RemoteResult<()> {
-        Ok(())
-    }
-
-    fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
-        None
-    }
+struct SearchShell {
+    app: ApplicationHandle,
+    handle: WindowHandle<DesktopShellView>,
+    window: HeadlessWindow,
+    platform: Rc<HeadlessPlatform>,
 }
 
-async fn load(store: &SqliteWorkspaceStore, client_id: u64, now: i64) -> WorkspaceSession {
-    store
-        .load_workspace_session(USER, client_id, HostKind::Native, "example", ORIGIN, now)
-        .await
-        .unwrap()
-}
-
-#[tokio::test]
-async fn block_search_defers_cold_rebuild_and_tracks_trash_restore_and_remote_removal() {
-    let dir = std::env::temp_dir().join(format!("affine-fulltext-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let store = SqliteWorkspaceStore::open(&dir, "workspace", "local", SPACE)
-        .await
-        .unwrap();
-    let mut local = load(&store, 7, 1_000).await;
-    let (doc, updates) = local
-        .create_document(
-            "Research Notes",
-            affine_client::EditorDocMode::Page,
-            None,
-            1_001,
-        )
-        .unwrap();
-    let doc_id = doc.id.as_str();
-    local.enqueue_pending_persist_updates(updates);
-    store
-        .flush_session_mutations(&mut local, None, 1_002)
-        .await
-        .unwrap();
-
-    let mut page = store.load_doc_session(doc_id, 8).await.unwrap().unwrap();
-    let snapshot = page.read_page_snapshot().unwrap();
-    let note = snapshot
-        .root
-        .as_ref()
-        .unwrap()
-        .walk()
-        .find(|block| block.flavour == "affine:note")
-        .unwrap();
-    let commit = page
-        .add_block(
-            BLOCK,
-            BlockSpec::Paragraph {
-                paragraph_type: ParagraphType::Text,
-                text: "Observe the violet quasar tonight".into(),
-            },
-            Some(&note.id),
-            None,
-            1_003,
-        )
-        .unwrap()
-        .unwrap();
-    assert!(
-        local
-            .merge_local_doc_update(doc_id, &commit.update, 1_003)
-            .unwrap()
-    );
-    assert!(
-        store
-            .search_blocks("quasar", BLOCK_SEARCH_LIMIT)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    store
-        .flush_session_mutations(&mut local, None, 1_004)
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .search_blocks("quasar", BLOCK_SEARCH_LIMIT)
-            .await
-            .unwrap()[0]
-            .block_id,
-        BLOCK
-    );
-
-    store
-        .storage()
-        .remove_block_search_doc(doc_id)
-        .await
-        .unwrap();
-    store.close().await;
-    drop(local);
-    drop(store);
-
-    let store = SqliteWorkspaceStore::open(&dir, "workspace", "local", SPACE)
-        .await
-        .unwrap();
-    let mut local = load(&store, 9, 1_005).await;
-    assert!(
-        store
-            .storage()
-            .indexed_block_search_docs()
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        store
-            .flush_session_mutations(&mut local, None, 1_005)
-            .await
-            .unwrap(),
-        0
-    );
-    assert!(
-        store
-            .storage()
-            .indexed_block_search_docs()
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let (new_doc, updates) = local
-        .create_document("New notes", affine_client::EditorDocMode::Page, None, 1_005)
-        .unwrap();
-    local.enqueue_pending_persist_updates(updates);
-    store
-        .flush_session_mutations(&mut local, None, 1_005)
-        .await
-        .unwrap();
-    assert_eq!(
-        store.storage().indexed_block_search_docs().await.unwrap(),
-        [new_doc.id.as_str()],
-    );
-    let hits = store
-        .search_blocks("\"violet\"* quasar", BLOCK_SEARCH_LIMIT)
-        .await
-        .unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].doc_id, doc_id);
-    assert_eq!(hits[0].block_id, BLOCK);
-    let matched: Vec<_> = hits[0]
-        .snippet
-        .iter()
-        .filter(|part| part.matched)
-        .map(|part| part.text.as_str())
-        .collect();
-    assert_eq!(matched, ["violet", "quasar"]);
-
-    for (trashed, now_ms) in [(true, 1_006), (false, 1_008)] {
-        let changed = if trashed {
-            local.trash_document(doc_id, now_ms)
-        } else {
-            local.restore_document(doc_id, now_ms)
-        };
-        assert!(changed.unwrap());
-        store
-            .flush_session_mutations(&mut local, None, now_ms + 1)
-            .await
-            .unwrap();
-        let hits = store
-            .search_blocks("quasar", BLOCK_SEARCH_LIMIT)
-            .await
-            .unwrap();
-        assert_eq!(hits.is_empty(), trashed);
-    }
-
-    let root = store
-        .storage()
-        .get_doc_readonly(SPACE)
-        .await
-        .unwrap()
-        .unwrap();
-    let mut remote =
-        affine_store::workspace_db::WorkspaceRootDoc::from_update_v1(SPACE, 10, &root.bin).unwrap();
-    let removal = remote.delete_page(doc_id).unwrap().unwrap();
-    local
-        .bind_document_peer(Box::new(IncomingUpdate(Some(PeerSyncEvent::Updated {
-            address: DocAddress::from_workspace_storage_key(
-                AccountScope {
-                    origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
-                    user_id: USER.into(),
+impl SearchShell {
+    fn open(state: DesktopAppState) -> Self {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
                 },
-                SPACE,
-                SPACE,
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
             )
-            .unwrap(),
-            updates_v1: vec![removal],
-            timestamp_ms: 1_010,
-        }))))
-        .unwrap();
-    let mut host = MemoryHostBridge::new(HostKind::Native, "search-test");
-    local.on_tick(&mut host, WS_URL, 1_010).unwrap();
-    store
-        .flush_session_mutations(&mut local, None, 1_011)
-        .await
-        .unwrap();
+            .expect("desktop window")
+        });
+        let window = platform
+            .windows()
+            .into_iter()
+            .next()
+            .expect("headless window");
+        let shell = Self {
+            app,
+            handle,
+            window,
+            platform,
+        };
+        shell.frame();
+        shell
+    }
 
-    assert!(
-        store
-            .search_blocks("quasar", BLOCK_SEARCH_LIMIT)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        !store
-            .storage()
-            .indexed_block_search_docs()
-            .await
-            .unwrap()
+    fn frame(&self) {
+        self.window.request_frame();
+        self.platform.run_until_parked();
+    }
+
+    fn advance(&self, ms: u64) {
+        self.platform.advance_clock(Duration::from_millis(ms));
+        self.platform.run_until_parked();
+        self.frame();
+    }
+
+    fn shell<T>(
+        &self,
+        f: impl FnOnce(&mut DesktopShellView, &mut ui::Window, &mut ui::Context<DesktopShellView>) -> T,
+    ) -> T {
+        self.app
+            .update(|cx| self.handle.update(cx, f).expect("desktop view"))
+    }
+
+    fn click(&self, id: &str) {
+        let pos = self.shell(|_, window, _| {
+            let b = window.frame_snapshot().elements[id].bounds;
+            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+        });
+        self.window.simulate_click(pos);
+        self.frame();
+    }
+
+    fn key(&self, key: &'static str) {
+        self.app.update(|cx| {
+            AnyWindowHandle::from(self.handle)
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse(key).expect("key"), cx);
+                })
+                .expect("desktop window");
+        });
+        self.frame();
+    }
+
+    fn type_query(&self, query: &str) {
+        let mut window = self.window.clone();
+        let mut handler: PlatformInputHandler =
+            window.take_input_handler().expect("search input handler");
+        let current = handler
+            .selected_text_range(false)
+            .map_or(0, |sel| sel.range.end);
+        handler.replace_text_in_range(Some(0..current), query);
+        window.set_input_handler(handler);
+        self.frame();
+    }
+
+    fn crop_snapshot_row(&self, id: &str) -> Vec<u8> {
+        let (bounds, image) = self.shell(|_, window, _| {
+            let bounds = window.frame_snapshot().elements[id].bounds;
+            let image = window.render_to_image().expect("render frame");
+            (bounds, image)
+        });
+        let x0 = bounds.x.max(0.0) as u32;
+        let y0 = bounds.y.max(0.0) as u32;
+        let x1 = (bounds.x + bounds.width).ceil().min(image.width() as f32) as u32;
+        let y1 = (bounds.y + bounds.height).ceil().min(image.height() as f32) as u32;
+        let mut pixels = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                pixels.extend_from_slice(&image.get_pixel(x, y).0);
+            }
+        }
+        pixels
+    }
+}
+
+fn memory_block_search(
+    blocks: Rc<Vec<(String, String, String)>>,
+    calls: Rc<RefCell<Vec<(String, String)>>>,
+    override_block_id: Option<String>,
+    highlight: bool,
+) -> BlockSearch {
+    Rc::new(move |workspace, query| {
+        calls
+            .borrow_mut()
+            .push((workspace.to_owned(), query.clone()));
+        let needle = query.to_lowercase();
+        let hits = blocks
             .iter()
-            .any(|id| id == doc_id)
-    );
+            .filter_map(|(doc_id, block_id, text)| {
+                let lower = text.to_lowercase();
+                let pos = lower.find(&needle)?;
+                let end = pos + needle.len();
+                let snippet = if highlight {
+                    vec![
+                        SnippetPart {
+                            text: text[..pos].to_owned(),
+                            matched: false,
+                        },
+                        SnippetPart {
+                            text: text[pos..end].to_owned(),
+                            matched: true,
+                        },
+                        SnippetPart {
+                            text: text[end..].to_owned(),
+                            matched: false,
+                        },
+                    ]
+                } else {
+                    vec![SnippetPart {
+                        text: text.clone(),
+                        matched: false,
+                    }]
+                };
+                Some(BlockSearchHit {
+                    doc_id: doc_id.clone(),
+                    block_id: override_block_id
+                        .clone()
+                        .unwrap_or_else(|| block_id.clone()),
+                    snippet,
+                })
+            })
+            .collect();
+        Box::pin(async move { Ok(hits) })
+    })
+}
 
-    store.close().await;
-    std::fs::remove_dir_all(dir).unwrap();
+#[test]
+fn quick_search_block_callback_debounces_renders_highlights_and_jumps_to_block() {
+    for (click, stale) in [(true, false), (false, false), (false, true)] {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        state.open_doc_in_active_pane("doc-sync");
+        let doc_id = state
+            .store
+            .create_doc("Observatory notes", DocMode::Page, None, 10);
+        for index in 0..28 {
+            let text = format!("Observation {}: Record sky conditions.", index + 1);
+            state
+                .store
+                .append_paragraph(&doc_id, &text, 11 + index)
+                .unwrap();
+        }
+        let target_block = state
+            .store
+            .append_paragraph(&doc_id, "Observe the violet quasar tonight.", 39)
+            .unwrap();
+        state
+            .store
+            .append_paragraph(&doc_id, "Check the telescope before sunset.", 40)
+            .unwrap();
+
+        let extracted: Vec<_> = searchable_blocks(&state.store.get_doc(&doc_id).unwrap().session)
+            .unwrap()
+            .into_iter()
+            .map(|(block_id, text)| (doc_id.clone(), block_id, text))
+            .collect();
+        assert_eq!(extracted.len(), 30);
+
+        let blocks = Rc::new(extracted);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let expected_workspace = state.store.active_workspace().id.clone();
+        let override_block = stale.then(|| "removed-block".to_owned());
+        state
+            .quick_search
+            .set_block_search_source(Some(memory_block_search(
+                blocks.clone(),
+                calls.clone(),
+                override_block.clone(),
+                true,
+            )));
+
+        let shell = SearchShell::open(state);
+        shell.click("desktop.sidebar.quick_search");
+
+        // Typing a new query before the 100 ms debounce elapses cancels the earlier query.
+        shell.type_query("telescope");
+        shell.advance(50);
+        assert!(calls.borrow().is_empty());
+
+        shell.type_query("quasar");
+        shell.advance(100);
+        assert_eq!(
+            *calls.borrow(),
+            vec![(expected_workspace.clone(), "quasar".to_owned())]
+        );
+
+        let block_id = if stale {
+            "removed-block"
+        } else {
+            &target_block
+        };
+        let row_id = format!("desktop.qs.block.{doc_id}.{block_id}");
+        shell.shell(|view, window, _| {
+            assert!(
+                window.frame_snapshot().elements.contains_key(&row_id),
+                "expected block search row {row_id}"
+            );
+            assert!(view.state.quick_search.items(&view.state.store).iter().any(
+                |item| matches!(
+                    item,
+                    QuickSearchItem::Block { hit, .. }
+                        if hit.doc_id == doc_id
+                            && hit.block_id == block_id
+                            && hit.snippet.iter().any(|part| part.matched && part.text == "quasar")
+                )
+            ));
+        });
+
+        // Verify matched SnippetPart styling actually paints differently from plain text.
+        if click {
+            let highlighted_pixels = shell.crop_snapshot_row(&row_id);
+            shell.shell(|view, _, _| {
+                view.state
+                    .quick_search
+                    .set_block_search_source(Some(memory_block_search(
+                        blocks.clone(),
+                        calls.clone(),
+                        override_block.clone(),
+                        false,
+                    )));
+            });
+            shell.type_query("quasa");
+            shell.type_query("quasar");
+            shell.advance(100);
+            let unhighlighted_pixels = shell.crop_snapshot_row(&row_id);
+            assert_ne!(
+                highlighted_pixels, unhighlighted_pixels,
+                "matched snippet part must visibly change rendered row pixels"
+            );
+        }
+
+        if click {
+            shell.click(&row_id);
+        } else {
+            shell.key("enter");
+        }
+        shell.frame();
+
+        shell.shell(|view, _, cx| {
+            let pane = view.state.split.active();
+            assert_eq!(pane.active_route().doc_id(), Some(doc_id.as_str()));
+            assert!(!view.state.quick_search.open);
+            let editor = view.editor_host().pane_entity(pane.id).unwrap();
+            let editor = editor.read(cx);
+            if stale {
+                assert!(editor.block_selection().is_empty());
+            } else {
+                assert_eq!(editor.block_selection(), [target_block.as_str()]);
+                assert!(editor.scroll_offset() > 0.0);
+            }
+        });
+    }
 }

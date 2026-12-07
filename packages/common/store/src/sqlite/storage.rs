@@ -160,6 +160,37 @@ impl SqliteDocStorage {
             Sqlite::create_database(&self.path).await?;
         }
         self.migrate().await?;
+        if !self.is_read_only() {
+            self.cleanup_retired_search_objects().await?;
+        }
+        Ok(())
+    }
+
+    async fn cleanup_retired_search_objects(&self) -> StoreResult<()> {
+        if self.is_read_only() {
+            return Ok(());
+        }
+        let has_retired: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name GLOB 'affine_search_*')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if !has_retired {
+            return Ok(());
+        }
+
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::raw_sql(
+            "DROP TRIGGER IF EXISTS affine_search_insert;
+             DROP TRIGGER IF EXISTS affine_search_delete;
+             DROP INDEX IF EXISTS affine_search_blocks_doc;
+             DROP TABLE IF EXISTS affine_search_fts;
+             DROP TABLE IF EXISTS affine_search_blocks;
+             DROP TABLE IF EXISTS affine_search_clock;",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -270,15 +301,6 @@ mod tests {
         sqlite::{SetBlob, millis_to_naive_utc},
         workspace_db::{PageIdSource, WorkspaceDb, WorkspaceDbTableName},
     };
-
-    #[tokio::test]
-    async fn bundled_sqlite_supports_fts5() {
-        let storage = SqliteDocStorage::new(":memory:");
-        sqlx::query("CREATE VIRTUAL TABLE temp.fts_probe USING fts5(text)")
-            .execute(&storage.pool)
-            .await
-            .unwrap();
-    }
 
     #[tokio::test]
     async fn upgrades_0274_db_with_legacy_migration_3_checksum_and_preserves_data() {
@@ -614,5 +636,224 @@ mod tests {
         let _ = std::fs::remove_file(&temp_path);
         let _ = std::fs::remove_file(format!("{}-wal", temp_path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", temp_path.display()));
+    }
+
+    #[tokio::test]
+    async fn connect_drops_legacy_search_objects_on_writable_open_without_touching_readonly() {
+        let base = std::env::temp_dir().join(format!(
+            "affine-store-remove-fts-upgrade-{}",
+            std::process::id()
+        ));
+        let db_path = base.with_extension("db");
+        let export_path = base.with_extension("export.db");
+        for path in [&db_path, &export_path] {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        }
+
+        let db_str = db_path.to_string_lossy().to_string();
+        let export_str = export_path.to_string_lossy().to_string();
+
+        let migrator = get_migrator();
+        let expected_migrations: Vec<(i64, Vec<u8>)> = migrator
+            .iter()
+            .map(|m| (m.version, m.checksum.as_ref().to_vec()))
+            .collect();
+
+        async fn assert_migrations_and_clean_schema(
+            storage: &SqliteDocStorage,
+            expected: &[(i64, Vec<u8>)],
+        ) {
+            let applied: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+                "SELECT version, checksum FROM _sqlx_migrations WHERE success = 1 ORDER BY version",
+            )
+            .fetch_all(&storage.pool)
+            .await
+            .unwrap();
+            assert_eq!(applied, expected);
+
+            let retired_glob: Vec<String> = sqlx::query_scalar(
+                "SELECT name FROM sqlite_schema WHERE name GLOB 'affine_search_*' ORDER BY name",
+            )
+            .fetch_all(&storage.pool)
+            .await
+            .unwrap();
+            assert!(
+                retired_glob.is_empty(),
+                "unexpected retired objects: {retired_glob:?}"
+            );
+
+            let retired_like: Vec<String> = sqlx::query_scalar(
+                "SELECT name FROM sqlite_schema WHERE name LIKE 'affine\\_search\\_%' ESCAPE '\\' ORDER BY name",
+            )
+            .fetch_all(&storage.pool)
+            .await
+            .unwrap();
+            assert!(
+                retired_like.is_empty(),
+                "unexpected retired objects: {retired_like:?}"
+            );
+        }
+
+        let ydoc_bytes = {
+            let doc = y_octo::DocOptions::from_identity(7, "ws-upgrade".to_string()).build();
+            let mut map = doc.get_or_create_map("meta").unwrap();
+            map.insert(
+                "title".to_string(),
+                y_octo::Value::Any(y_octo::Any::String("Preserved Note".to_string())),
+            )
+            .unwrap();
+            doc.encode_update_v1().unwrap()
+        };
+
+        // 1. Fresh DB: 5 frozen migrations and 0 affine_search_* objects.
+        let fresh = SqliteDocStorage::new(&db_str);
+        fresh.connect().await.unwrap();
+        fresh.set_space_id("ws-upgrade").await.unwrap();
+        assert_migrations_and_clean_schema(&fresh, &expected_migrations).await;
+
+        // 2. Seed legacy P3-D3 FTS5 schema, historical token, and real YDoc snapshot.
+        sqlx::raw_sql(
+            "CREATE TABLE affine_search_clock (
+                doc_id TEXT PRIMARY KEY NOT NULL,
+                indexed_clock TIMESTAMP NOT NULL
+             );
+             CREATE TABLE affine_search_blocks (
+                rowid INTEGER PRIMARY KEY,
+                doc_id TEXT NOT NULL,
+                block_id TEXT NOT NULL,
+                tokenized_text TEXT NOT NULL
+             );
+             CREATE INDEX affine_search_blocks_doc ON affine_search_blocks (doc_id);
+             CREATE VIRTUAL TABLE affine_search_fts USING fts5(
+                tokenized_text, content = 'affine_search_blocks', content_rowid = 'rowid'
+             );
+             CREATE TRIGGER affine_search_insert AFTER INSERT ON affine_search_blocks
+             BEGIN
+                INSERT INTO affine_search_fts (rowid, tokenized_text)
+                VALUES (new.rowid, new.tokenized_text);
+             END;
+             CREATE TRIGGER affine_search_delete AFTER DELETE ON affine_search_blocks
+             BEGIN
+                INSERT INTO affine_search_fts (affine_search_fts, rowid, tokenized_text)
+                VALUES ('delete', old.rowid, old.tokenized_text);
+             END;",
+        )
+        .execute(&fresh.pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO affine_search_blocks (doc_id, block_id, tokenized_text) VALUES ('doc-1', 'blk-1', 'retiredtoken')",
+        )
+        .execute(&fresh.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO affine_search_clock (doc_id, indexed_clock) VALUES ('doc-1', CURRENT_TIMESTAMP)",
+        )
+        .execute(&fresh.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO snapshots (doc_id, data, updated_at) VALUES ('doc-1', ?, CURRENT_TIMESTAMP)",
+        )
+        .bind(&ydoc_bytes)
+        .execute(&fresh.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO clocks (doc_id, timestamp) VALUES ('doc-1', CURRENT_TIMESTAMP)")
+            .execute(&fresh.pool)
+            .await
+            .unwrap();
+
+        let seeded_objects: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_schema WHERE name GLOB 'affine_search_*' ORDER BY name",
+        )
+        .fetch_all(&fresh.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            seeded_objects,
+            [
+                "affine_search_blocks",
+                "affine_search_blocks_doc",
+                "affine_search_clock",
+                "affine_search_delete",
+                "affine_search_fts",
+                "affine_search_fts_config",
+                "affine_search_fts_data",
+                "affine_search_fts_docsize",
+                "affine_search_fts_idx",
+                "affine_search_insert",
+            ]
+        );
+        fresh.close().await;
+
+        // 3. Immutable & read-only open must perform zero writes and leave the legacy DB byte-identical.
+        let legacy_file_bytes = std::fs::read(&db_path).unwrap();
+        let immutable = SqliteDocStorage::open_backup_immutable(&db_str).unwrap();
+        assert!(immutable.is_read_only());
+        let immutable_objects: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_schema WHERE name GLOB 'affine_search_*' ORDER BY name",
+        )
+        .fetch_all(&immutable.pool)
+        .await
+        .unwrap();
+        assert_eq!(immutable_objects, seeded_objects);
+        let stale_hits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM affine_search_fts WHERE affine_search_fts MATCH 'retiredtoken'",
+        )
+        .fetch_one(&immutable.pool)
+        .await
+        .unwrap();
+        assert_eq!(stale_hits, 1);
+        assert_eq!(
+            immutable.get_doc("doc-1").await.unwrap().unwrap().bin,
+            ydoc_bytes
+        );
+        immutable.close().await;
+
+        let readonly = SqliteDocStorage::open_read_only(&db_str);
+        assert!(readonly.is_read_only());
+        assert_eq!(
+            readonly.get_doc("doc-1").await.unwrap().unwrap().bin,
+            ydoc_bytes
+        );
+        readonly.close().await;
+        assert_eq!(std::fs::read(&db_path).unwrap(), legacy_file_bytes);
+
+        // 4. Writable connect() twice consecutively: removes all 10 affine_search_* objects idempotently.
+        for _ in 0..2 {
+            let reopened = SqliteDocStorage::new(&db_str);
+            reopened.connect().await.unwrap();
+            assert_migrations_and_clean_schema(&reopened, &expected_migrations).await;
+            assert_eq!(
+                reopened.get_doc("doc-1").await.unwrap().unwrap().bin,
+                ydoc_bytes
+            );
+            reopened.close().await;
+        }
+
+        // 5. Export via vacuum_into and open immutable: zero affine_search_* objects and exact YDoc bytes.
+        let exporter = SqliteDocStorage::new(&db_str);
+        exporter.connect().await.unwrap();
+        exporter.vacuum_into(&export_str).await.unwrap();
+        exporter.close().await;
+
+        let exported = SqliteDocStorage::open_backup_immutable(&export_str).unwrap();
+        assert_migrations_and_clean_schema(&exported, &expected_migrations).await;
+        assert_eq!(
+            exported.get_doc("doc-1").await.unwrap().unwrap().bin,
+            ydoc_bytes
+        );
+        exported.close().await;
+
+        for path in [&db_path, &export_path] {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        }
     }
 }

@@ -179,6 +179,8 @@ pub struct QuickSearchState {
     pub(crate) locale: Locale,
     #[cfg(not(target_family = "wasm"))]
     block_query: BlockQuery,
+    #[cfg(not(target_family = "wasm"))]
+    block_source: Option<BlockSearchSource>,
 }
 
 impl QuickSearchState {
@@ -237,6 +239,12 @@ impl QuickSearchState {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn clear_block_matches(&mut self) {
         self.block_query.reset();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_block_search_source(&mut self, source: Option<BlockSearch>) {
+        self.block_query.reset();
+        self.block_source = source.map(BlockSearchSource);
     }
 
     /// Compute ordered document matches + matching quick commands.
@@ -448,7 +456,25 @@ pub type BlockSearchFuture = std::pin::Pin<
 >;
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) type BlockSearch = std::rc::Rc<dyn Fn(&str, String) -> BlockSearchFuture>;
+pub type BlockSearch = std::rc::Rc<dyn Fn(&str, String) -> BlockSearchFuture>;
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+struct BlockSearchSource(BlockSearch);
+
+#[cfg(not(target_family = "wasm"))]
+impl PartialEq for BlockSearchSource {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl std::fmt::Debug for BlockSearchSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BlockSearchSource(..)")
+    }
+}
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -499,6 +525,14 @@ impl QuickSearchState {
 
 #[cfg(not(target_family = "wasm"))]
 impl DesktopShellView {
+    pub(crate) fn block_search_source(&self) -> Option<BlockSearch> {
+        self.state
+            .quick_search
+            .block_source
+            .as_ref()
+            .map(|source| source.0.clone())
+    }
+
     pub(crate) fn open_search_block(
         &mut self,
         doc_id: &str,
