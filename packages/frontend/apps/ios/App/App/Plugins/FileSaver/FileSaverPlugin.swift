@@ -152,8 +152,8 @@ public class FileSaverPlugin: CAPPlugin, CAPBridgedPlugin {
     }
   }
 
-  /// Keeps only the last path component and adds an extension for the MIME
-  /// type when the name has none, so the receiving app recognises the file.
+  /// Replaces `/`, `\`, `:`, and `\0` with `_`, falls back to `"file"` for
+  /// empty or dot names, and adds a MIME extension when the name has none.
   static func fileName(_ name: String?, mimeType: String?) -> String {
     let base = (name ?? "")
       .components(separatedBy: CharacterSet(charactersIn: "/\\:\0"))

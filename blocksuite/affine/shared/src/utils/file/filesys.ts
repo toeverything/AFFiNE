@@ -420,6 +420,7 @@ export async function getImageFilesFromLocal() {
 }
 
 export async function downloadBlob(blob: Blob, name: string) {
+  // The mobile webviews ignore `<a download>`, so the app saves the file.
   const nativeFileSaver = getNativeFileSaver();
   if (nativeFileSaver) {
     await nativeFileSaver(blob, name);
@@ -428,11 +429,10 @@ export async function downloadBlob(blob: Blob, name: string) {
 
   const dataURL = URL.createObjectURL(blob);
   const tmpLink = document.createElement('a');
-  const event = new MouseEvent('click');
-  tmpLink.download = name;
   tmpLink.href = dataURL;
-  tmpLink.dispatchEvent(event);
-
+  tmpLink.download = name;
+  document.body.append(tmpLink);
+  tmpLink.click();
   tmpLink.remove();
   URL.revokeObjectURL(dataURL);
 }

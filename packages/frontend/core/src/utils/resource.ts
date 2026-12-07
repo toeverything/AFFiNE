@@ -1,5 +1,7 @@
-import { getNativeFileSaver } from '@blocksuite/affine/shared/utils';
+import { downloadBlob } from '@blocksuite/affine/shared/utils';
 import { fileTypeFromBuffer } from 'file-type';
+
+export { downloadBlob };
 
 export async function resourceUrlToBlob(
   url: string
@@ -21,24 +23,6 @@ export async function resourceUrlToBlob(
     console.error('Error converting resource to blob', error);
   }
   return;
-}
-
-export async function downloadBlob(blob: Blob, filename: string) {
-  // The mobile webviews ignore `<a download>`, so the app saves the file.
-  const nativeFileSaver = getNativeFileSaver();
-  if (nativeFileSaver) {
-    await nativeFileSaver(blob, filename);
-    return;
-  }
-
-  const blobUrl = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = blobUrl;
-  a.download = filename;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(blobUrl);
 }
 
 export function downloadFile(url: string, filename: string) {

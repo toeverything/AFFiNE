@@ -15,7 +15,7 @@ describe('downloadBlob', () => {
   it('hands the blob to the registered native file saver', async () => {
     const blob = new Blob(['%PDF-1.7'], { type: 'application/pdf' });
     const nativeSaver = vi.fn(async () => {});
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'dispatchEvent');
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click');
     registerNativeFileSaver(nativeSaver);
 
     await downloadBlob(blob, 'report.pdf');
@@ -34,21 +34,27 @@ describe('downloadBlob', () => {
     );
   });
 
-  it('clicks a download link when no native file saver is registered', async () => {
+  it('appends and clicks a download link when no native file saver is registered', async () => {
     const { createObjectURL, revokeObjectURL } = URL;
     URL.createObjectURL = vi.fn(() => 'blob:test');
     URL.revokeObjectURL = vi.fn();
-    const dispatchEvent = vi
-      .spyOn(HTMLAnchorElement.prototype, 'dispatchEvent')
-      .mockReturnValue(true);
+    let connectedOnClick = false;
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        connectedOnClick = this.isConnected;
+      });
 
     try {
       expect(getNativeFileSaver()).toBeNull();
       await downloadBlob(new Blob(['x']), 'x.txt');
 
-      expect(dispatchEvent).toHaveBeenCalledTimes(1);
-      const link = dispatchEvent.mock.contexts[0] as HTMLAnchorElement;
+      expect(click).toHaveBeenCalledTimes(1);
+      const link = click.mock.contexts[0] as HTMLAnchorElement;
+      expect(connectedOnClick).toBe(true);
       expect(link.download).toBe('x.txt');
+      expect(link.href).toBe('blob:test');
+      expect(link.isConnected).toBe(false);
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test');
     } finally {
       URL.createObjectURL = createObjectURL;
