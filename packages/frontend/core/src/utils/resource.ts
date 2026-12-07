@@ -1,3 +1,4 @@
+import { getNativeFileSaver } from '@blocksuite/affine/shared/utils';
 import { fileTypeFromBuffer } from 'file-type';
 
 export async function resourceUrlToBlob(
@@ -23,6 +24,13 @@ export async function resourceUrlToBlob(
 }
 
 export async function downloadBlob(blob: Blob, filename: string) {
+  // The mobile webviews ignore `<a download>`, so the app saves the file.
+  const nativeFileSaver = getNativeFileSaver();
+  if (nativeFileSaver) {
+    await nativeFileSaver(blob, filename);
+    return;
+  }
+
   const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = blobUrl;

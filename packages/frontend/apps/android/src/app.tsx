@@ -35,6 +35,10 @@ import { configureBrowserWorkspaceFlavours } from '@affine/core/modules/workspac
 import { getWorkerUrl } from '@affine/env/worker';
 import { I18n } from '@affine/i18n';
 import { serveAuthRequests } from '@affine/mobile-shared/auth/channel';
+import {
+  FileSaver,
+  saveBlobWithFileSaver,
+} from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
 import { Container } from '@blocksuite/affine/global/di';
@@ -43,6 +47,7 @@ import {
   MarkdownAdapter,
   titleMiddleware,
 } from '@blocksuite/affine/shared/adapters';
+import { registerNativeFileSaver } from '@blocksuite/affine/shared/utils';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Keyboard } from '@capacitor/keyboard';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -103,6 +108,9 @@ registerNativePreviewHandlers({
   renderMermaidSvg: request => Preview.renderMermaidSvg(request),
   renderTypstSvg: request => Preview.renderTypstSvg(request),
 });
+registerNativeFileSaver((blob, name) =>
+  saveBlobWithFileSaver(FileSaver, blob, name)
+);
 
 framework.impl(PopupWindowProvider, {
   open: (url: string) => {

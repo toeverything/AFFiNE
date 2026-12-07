@@ -1,0 +1,37 @@
+import { uint8ArrayToBase64 } from '@affine/core/modules/workspace-engine/utils/base64';
+import { registerPlugin } from '@capacitor/core';
+
+import type { FileSaverPlugin } from './definitions';
+
+export type { FileSaverPlugin } from './definitions';
+
+// 2 MiB of bytes per bridge call (about 2.7 MB of base64).
+export const FILE_SAVER_CHUNK_SIZE = 2 * 1024 * 1024;
+
+export const FileSaver = registerPlugin<FileSaverPlugin>('FileSaver');
+
+export async function saveBlobWithFileSaver(
+  plugin: FileSaverPlugin,
+  blob: Blob,
+  name: string
+): Promise<void> {
+  const { id } = await plugin.begin({
+    name,
+    mimeType: blob.type || 'application/octet-stream',
+  });
+
+  try {
+    for (let offset = 0; offset < blob.size; offset += FILE_SAVER_CHUNK_SIZE) {
+      const chunk = blob.slice(offset, offset + FILE_SAVER_CHUNK_SIZE);
+      const data = await uint8ArrayToBase64(
+        new Uint8Array(await chunk.arrayBuffer())
+      );
+      await plugin.append({ id, data });
+    }
+  } catch (error) {
+    await plugin.discard({ id }).catch(console.error);
+    throw error;
+  }
+
+  await plugin.save({ id });
+}

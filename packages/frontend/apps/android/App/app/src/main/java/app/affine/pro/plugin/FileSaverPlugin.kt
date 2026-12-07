@@ -1,0 +1,110 @@
+package app.affine.pro.plugin
+
+import android.app.Activity
+import android.content.Intent
+import android.util.Base64
+import androidx.activity.result.ActivityResult
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
+import com.getcapacitor.annotation.CapacitorPlugin
+import kotlinx.coroutines.Dispatchers
+import timber.log.Timber
+import java.io.File
+import java.io.IOException
+
+/**
+ * Saves files the web layer hands over. The WebView ignores `<a download>`,
+ * so the file is staged in the cache directory and then written wherever the
+ * user picks in the system "Save as" dialog. No storage permission is needed.
+ */
+@CapacitorPlugin(name = "FileSaver")
+class FileSaverPlugin : Plugin() {
+
+    private val staging by lazy { FileSaverStaging(File(context.cacheDir, "file-saver")) }
+
+    @PluginMethod
+    fun begin(call: PluginCall) {
+        launch(Dispatchers.IO) {
+            try {
+                val id = staging.begin(
+                    name = call.getString("name").orEmpty(),
+                    mimeType = call.getString("mimeType").orEmpty(),
+                )
+                call.resolve(JSObject().apply { put("id", id) })
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to prepare the file.")
+                call.reject("Failed to prepare the file.", null, e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun append(call: PluginCall) {
+        launch(Dispatchers.IO) {
+            try {
+                val bytes = Base64.decode(call.getStringEnsure("data"), Base64.DEFAULT)
+                staging.append(call.getStringEnsure("id"), bytes)
+                call.resolve()
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to write the file.")
+                call.reject("Failed to write the file.", null, e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun save(call: PluginCall) {
+        val staged = call.getString("id")?.let(staging::get)
+        if (staged == null) {
+            call.reject("Unknown file.")
+            return
+        }
+
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = staged.mimeType
+            putExtra(Intent.EXTRA_TITLE, staged.name)
+        }
+        startActivityForResult(call, intent, "onSaveLocationPicked")
+    }
+
+    @PluginMethod
+    fun discard(call: PluginCall) {
+        call.getString("id")?.let(staging::discard)
+        call.resolve()
+    }
+
+    @ActivityCallback
+    private fun onSaveLocationPicked(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val staged = call.getString("id")?.let(staging::take)
+        if (staged == null) {
+            call.reject("Unknown file.")
+            return
+        }
+
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) {
+            staged.file.delete()
+            call.resolve(JSObject().apply { put("saved", false) })
+            return
+        }
+
+        launch(Dispatchers.IO) {
+            try {
+                val output = context.contentResolver.openOutputStream(uri, "w")
+                    ?: throw IOException("Failed to open $uri")
+                output.use { out -> staged.file.inputStream().use { it.copyTo(out) } }
+                call.resolve(JSObject().apply { put("saved", true) })
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to save the file.")
+                call.reject("Failed to save the file.", null, e)
+            } finally {
+                staged.file.delete()
+            }
+        }
+    }
+}
