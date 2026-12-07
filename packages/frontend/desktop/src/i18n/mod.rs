@@ -3,6 +3,7 @@
 mod cjk;
 mod eu_east;
 mod eu_west;
+mod export_menu;
 mod global_a;
 mod global_b;
 mod helpers;
@@ -15,6 +16,7 @@ mod sign_in;
 mod sign_in_a;
 mod sign_in_b;
 
+pub use export_menu::*;
 pub use helpers::*;
 pub use labels::*;
 pub use share::*;

@@ -10,8 +10,23 @@ const DESCRIPTOR: &[u8; 4] = b"PK\x07\x08";
 pub(super) const MAX_ENTRIES: usize = 2048;
 pub(super) const MAX_TOTAL: usize = 128 * 1024 * 1024;
 const MAX_ENTRY: usize = super::MAX_FILE_BYTES;
+const COMPRESS_SAMPLE_BYTES: usize = 64 * 1024;
 const UTF8: u16 = 1 << 11;
 const HAS_DESCRIPTOR: u16 = 1 << 3;
+
+#[derive(Clone, Copy)]
+enum Method {
+    Stored,
+    Deflate,
+}
+
+struct ParsedEntry<'a> {
+    path: &'a str,
+    method: Method,
+    crc: u32,
+    size: usize,
+    data: &'a [u8],
+}
 
 fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N]> {
     bytes
@@ -73,9 +88,9 @@ pub(super) fn read_within(
     );
     let mut directory = &bytes[start..end];
     let local_area = &bytes[..start];
-    let mut paths = HashSet::new();
+    let mut paths = HashSet::with_capacity(count);
     let mut ranges = Vec::with_capacity(count);
-    let mut entries = Vec::with_capacity(count);
+    let mut parsed = Vec::with_capacity(count);
     let mut remaining = max_total.min(MAX_TOTAL);
     for _ in 0..count {
         ensure!(
@@ -134,6 +149,11 @@ pub(super) fn read_within(
         let data = local
             .get(data_start..data_end)
             .context("The ZIP entry is truncated.")?;
+        let kind = match method {
+            0 if data.len() == size => Method::Stored,
+            8 => Method::Deflate,
+            _ => bail!("The ZIP compression method or size is invalid."),
+        };
         let sizes = (crc, compressed as u32, size as u32);
         let mut entry_end = data_end;
         if flags & HAS_DESCRIPTOR != 0 {
@@ -152,22 +172,31 @@ pub(super) fn read_within(
         }
         ranges.push((offset, offset + entry_end));
         remaining -= size;
-        let decoded = match method {
-            0 if data.len() == size => data.to_vec(),
-            8 => inflate(data, size)?,
-            _ => bail!("The ZIP compression method or size is invalid."),
-        };
-        ensure!(
-            crc32fast::hash(&decoded) == crc,
-            "The ZIP entry checksum is invalid."
-        );
-        entries.push((path, decoded));
+        parsed.push(ParsedEntry {
+            path,
+            method: kind,
+            crc,
+            size,
+            data,
+        });
     }
-    ranges.sort_unstable();
+    ranges.sort_unstable_by_key(|&(start, end)| (start, end));
     ensure!(
         directory.is_empty() && ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0),
         "The ZIP entry boundaries are invalid."
     );
+    let mut entries = Vec::with_capacity(parsed.len());
+    for entry in parsed {
+        let decoded = match entry.method {
+            Method::Stored => entry.data.to_vec(),
+            Method::Deflate => inflate(entry.data, entry.size)?,
+        };
+        ensure!(
+            crc32fast::hash(&decoded) == entry.crc,
+            "The ZIP entry checksum is invalid."
+        );
+        entries.push((entry.path, decoded));
+    }
     Ok(entries)
 }
 
@@ -207,7 +236,31 @@ fn size_fields(bytes: &[u8]) -> Result<(u32, u32, u32)> {
     Ok((u32_at(bytes, 0)?, u32_at(bytes, 4)?, u32_at(bytes, 8)?))
 }
 
-pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
+fn encode_entry(bytes: &[u8], sample_incompressible: bool) -> Result<(u16, Vec<u8>, bool)> {
+    let sampled = sample_incompressible && bytes.len() > COMPRESS_SAMPLE_BYTES;
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    if sampled {
+        encoder.write_all(&bytes[..COMPRESS_SAMPLE_BYTES])?;
+        encoder.flush()?;
+        if encoder.get_ref().len() >= COMPRESS_SAMPLE_BYTES {
+            return Ok((0, Vec::new(), true));
+        }
+        encoder.write_all(&bytes[COMPRESS_SAMPLE_BYTES..])?;
+    } else {
+        encoder.write_all(bytes)?;
+    }
+    let compressed = encoder.finish()?;
+    if compressed.len() < bytes.len() {
+        Ok((8, compressed, sampled))
+    } else {
+        Ok((0, Vec::new(), sampled))
+    }
+}
+
+fn write_entries(
+    entries: &[(String, Vec<u8>)],
+    sample_incompressible: bool,
+) -> Result<Option<Vec<u8>>> {
     ensure!(
         entries.len() <= MAX_ENTRIES,
         "The ZIP has too many entries."
@@ -217,7 +270,8 @@ pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
     let mut index = Vec::new();
     let mut paths = HashSet::new();
     let mut remaining = MAX_TOTAL;
-    for (path, bytes) in &entries {
+    let mut had_sampled = false;
+    for (path, bytes) in entries {
         ensure!(
             paths.insert(path_key(path)?),
             "The ZIP contains a duplicate path."
@@ -229,13 +283,12 @@ pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
         );
         remaining -= bytes.len();
         let offset = output.len() as u32;
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(bytes)?;
-        let compressed = encoder.finish()?;
-        let (method, payload) = if compressed.len() < bytes.len() {
-            (8u16, compressed.as_slice())
+        let (method, compressed, sampled) = encode_entry(bytes, sample_incompressible)?;
+        had_sampled |= sampled;
+        let payload = if method == 8 {
+            compressed.as_slice()
         } else {
-            (0u16, bytes.as_slice())
+            bytes.as_slice()
         };
         let mut common = Vec::new();
         for v in [20u16, UTF8, method, 0, 0x21] {
@@ -250,10 +303,12 @@ pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
         }
         common.extend(len.to_le_bytes());
         common.extend([0; 2]);
-        ensure!(
-            output.len() + 30 + path.len() + payload.len() <= MAX_ENTRY,
-            "The ZIP file is too large."
-        );
+        if output.len() + 30 + path.len() + payload.len() > MAX_ENTRY {
+            if had_sampled {
+                return Ok(None);
+            }
+            bail!("The ZIP file is too large.");
+        }
         output.extend(LOCAL);
         output.extend(&common);
         output.extend(path.as_bytes());
@@ -265,10 +320,12 @@ pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
         index.extend(offset.to_le_bytes());
         index.extend(path.as_bytes());
     }
-    ensure!(
-        output.len() + index.len() + 22 <= MAX_ENTRY,
-        "The ZIP file is too large."
-    );
+    if output.len() + index.len() + 22 > MAX_ENTRY {
+        if had_sampled {
+            return Ok(None);
+        }
+        bail!("The ZIP file is too large.");
+    }
     let index_start = output.len() as u32;
     let index_len = index.len() as u32;
     output.extend(index);
@@ -279,5 +336,245 @@ pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
     output.extend(index_len.to_le_bytes());
     output.extend(index_start.to_le_bytes());
     output.extend([0; 2]);
-    Ok(output)
+    Ok(Some(output))
+}
+
+pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
+    if let Some(zip) = write_entries(&entries, true)? {
+        return Ok(zip);
+    }
+    write_entries(&entries, false)?.context("The ZIP file is too large.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_rejects_malformed_archives_before_decompression() -> Result<()> {
+        fn find_sig(haystack: &[u8], sig: &[u8; 4], from: usize) -> Result<usize> {
+            haystack[from..]
+                .windows(4)
+                .position(|w| w == sig)
+                .map(|rel| from + rel)
+                .context("signature")
+        }
+
+        // Build a valid 2-entry archive where entry 0 is Deflate-compressed (> 200 bytes compressed).
+        let mut seed = 0x1234_5678u32;
+        let first_payload: Vec<u8> = (0..16 * 1024)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if i % 3 == 0 { (seed >> 24) as u8 } else { b'A' }
+            })
+            .collect();
+        let second_payload = b"second-entry-payload".to_vec();
+        let base_zip = write(vec![
+            ("first.bin".into(), first_payload.clone()),
+            ("second.bin".into(), second_payload.clone()),
+        ])?;
+
+        let local1_off = find_sig(&base_zip, b"PK\x03\x04", 4)?;
+        let cd0_off = find_sig(&base_zip, b"PK\x01\x02", local1_off)?;
+        let cd1_off = find_sig(&base_zip, b"PK\x01\x02", cd0_off + 4)?;
+        let end_off = find_sig(&base_zip, b"PK\x05\x06", cd1_off)?;
+
+        // Corrupt entry 0's compressed stream; Pass 2 inflate would fail here.
+        let mut corrupt_base = base_zip.clone();
+        corrupt_base[30 + "first.bin".len()..30 + "first.bin".len() + 16].fill(0xff);
+        let err = read(&corrupt_base).expect_err("corrupt entry 0 deflate must fail in pass 2");
+        assert!(!err.to_string().contains("boundaries") && !err.to_string().contains("limits"));
+
+        // 1. Entry 1 exceeds remaining max_total -> rejected in Pass 1 before entry 0 is inflated.
+        let err = read_within(&corrupt_base, 16, first_payload.len() + 4)
+            .expect_err("over-budget entry 1");
+        assert_eq!(err.to_string(), "The ZIP expands beyond its limits.");
+
+        // 2. Entry 1 local record placed inside entry 0's range -> rejected as overlapping boundaries.
+        let mut overlap = corrupt_base.clone();
+        let local1_bytes = base_zip[local1_off..cd0_off].to_vec();
+        let overlap_off = 30 + "first.bin".len() + 24;
+        overlap[overlap_off..overlap_off + local1_bytes.len()].copy_from_slice(&local1_bytes);
+        overlap[cd1_off + 42..cd1_off + 46].copy_from_slice(&(overlap_off as u32).to_le_bytes());
+        let err = read(&overlap).expect_err("overlapping entry");
+        assert_eq!(err.to_string(), "The ZIP entry boundaries are invalid.");
+
+        // 3. Trailing garbage in central directory -> rejected in Pass 1 before inflating entry 0.
+        let mut trailing_cd = corrupt_base.clone();
+        trailing_cd.splice(end_off..end_off, [0xaa, 0xbb, 0xcc, 0xdd]);
+        let new_cd_size =
+            u32::from_le_bytes(trailing_cd[end_off + 4 + 12..end_off + 4 + 16].try_into()?) + 4;
+        trailing_cd[end_off + 4 + 12..end_off + 4 + 16].copy_from_slice(&new_cd_size.to_le_bytes());
+        let err = read(&trailing_cd).expect_err("trailing cd bytes");
+        assert_eq!(err.to_string(), "The ZIP entry boundaries are invalid.");
+
+        // 4. Unsupported compression method on entry 1 -> rejected in Pass 1 before inflating entry 0.
+        let mut bad_method = corrupt_base.clone();
+        bad_method[local1_off + 8..local1_off + 10].copy_from_slice(&99u16.to_le_bytes());
+        bad_method[cd1_off + 10..cd1_off + 12].copy_from_slice(&99u16.to_le_bytes());
+        let err = read(&bad_method).expect_err("invalid method on entry 1");
+        assert_eq!(
+            err.to_string(),
+            "The ZIP compression method or size is invalid."
+        );
+
+        // 5. Data descriptor (HAS_DESCRIPTOR) support + overlap against descriptor bytes.
+        let mut desc_zip = base_zip.clone();
+        let flags0 = u16::from_le_bytes(desc_zip[6..8].try_into()?) | (1 << 3);
+        desc_zip[6..8].copy_from_slice(&flags0.to_le_bytes());
+        desc_zip[cd0_off + 8..cd0_off + 10].copy_from_slice(&flags0.to_le_bytes());
+        let sizes0 = desc_zip[14..26].to_vec();
+        desc_zip[14..26].fill(0);
+        let mut desc_record = b"PK\x07\x08".to_vec();
+        desc_record.extend_from_slice(&sizes0);
+        desc_zip.splice(local1_off..local1_off, desc_record);
+        let shift = 16u32;
+        let new_local1 = local1_off as u32 + shift;
+        let new_cd1 = cd1_off + shift as usize;
+        let new_end = end_off + shift as usize;
+        desc_zip[new_cd1 + 42..new_cd1 + 46].copy_from_slice(&new_local1.to_le_bytes());
+        let new_cd_start =
+            u32::from_le_bytes(desc_zip[new_end + 16..new_end + 20].try_into()?) + shift;
+        desc_zip[new_end + 16..new_end + 20].copy_from_slice(&new_cd_start.to_le_bytes());
+        let decoded = read(&desc_zip)?;
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].1, first_payload);
+        assert_eq!(decoded[1].1, second_payload);
+
+        // Overlap entry 1's Stored payload right across entry 0's intact data descriptor.
+        let mut desc_overlap = desc_zip.clone();
+        let desc_crc = crc32fast::hash(&desc_zip[local1_off..local1_off + 16]);
+        let overlap_at = local1_off - 30 - "second.bin".len();
+        let mut hdr = Vec::new();
+        hdr.extend_from_slice(LOCAL);
+        for v in [20u16, UTF8, 0u16, 0u16, 0x21u16] {
+            hdr.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [desc_crc, 16u32, 16u32] {
+            hdr.extend_from_slice(&v.to_le_bytes());
+        }
+        hdr.extend_from_slice(&("second.bin".len() as u16).to_le_bytes());
+        hdr.extend_from_slice(&0u16.to_le_bytes());
+        hdr.extend_from_slice(b"second.bin");
+        desc_overlap[overlap_at..local1_off].copy_from_slice(&hdr);
+        desc_overlap[new_cd1 + 8..new_cd1 + 12].copy_from_slice(&[
+            UTF8 as u8,
+            (UTF8 >> 8) as u8,
+            0,
+            0,
+        ]);
+        for (slot, val) in [
+            (16, desc_crc),
+            (20, 16u32),
+            (24, 16u32),
+            (42, overlap_at as u32),
+        ] {
+            desc_overlap[new_cd1 + slot..new_cd1 + slot + 4].copy_from_slice(&val.to_le_bytes());
+        }
+        let err = read(&desc_overlap).expect_err("data descriptor overlap");
+        assert_eq!(err.to_string(), "The ZIP entry boundaries are invalid.");
+
+        // 6. >64 KiB compressible and incompressible entries both roundtrip cleanly.
+        let compressible = vec![b'Z'; 192 * 1024];
+        let mut rng = 0x9e37_79b9u32;
+        let incompressible: Vec<u8> = (0..192 * 1024)
+            .map(|_| {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                rng as u8
+            })
+            .collect();
+        let media_zip = write(vec![
+            ("big.json".into(), compressible.clone()),
+            ("photo.png".into(), incompressible.clone()),
+        ])?;
+        assert!(media_zip.len() < compressible.len() + incompressible.len());
+        let media_entries = read(&media_zip)?;
+        assert_eq!(media_entries[0].1, compressible);
+        assert_eq!(media_entries[1].1, incompressible);
+        Ok(())
+    }
+
+    fn random_prefix_then_zeros(total_len: usize, prefix_len: usize, seed0: u32) -> Vec<u8> {
+        let mut rng = seed0;
+        let mut out = vec![0u8; total_len];
+        for byte in &mut out[..prefix_len] {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            *byte = rng as u8;
+        }
+        out
+    }
+
+    #[test]
+    fn sampled_store_falls_back_to_full_deflate_when_multiple_entries_exceed_max_entry()
+    -> Result<()> {
+        let first = random_prefix_then_zeros(36 * 1024 * 1024, 1024 * 1024, 0x1122_3344);
+        let second = random_prefix_then_zeros(36 * 1024 * 1024, 1024 * 1024, 0x5566_7788);
+        let entries = vec![
+            ("first.bin".to_owned(), first.clone()),
+            ("second.bin".to_owned(), second.clone()),
+        ];
+        assert!(write_entries(&entries, true)?.is_none());
+        let zip = write(entries)?;
+        assert!(zip.len() < 4 * 1024 * 1024);
+        let decoded = read(&zip)?;
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].1, first);
+        assert_eq!(decoded[1].1, second);
+        Ok(())
+    }
+
+    #[test]
+    fn sampled_store_falls_back_to_full_deflate_when_central_directory_exceeds_max_entry()
+    -> Result<()> {
+        // Local entry (30 + 14 + payload) fits inside MAX_ENTRY, while appending central
+        // directory + EOCD (46 + 14 + 22) pushes the archive past MAX_ENTRY.
+        let payload = random_prefix_then_zeros(MAX_ENTRY - 60, 1024 * 1024, 0x99aa_bbcc);
+        let entries = vec![("near-limit.bin".to_owned(), payload.clone())];
+        assert!(write_entries(&entries, true)?.is_none());
+        let zip = write(entries)?;
+        assert!(zip.len() < 2 * 1024 * 1024);
+        let decoded = read(&zip)?;
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].1, payload);
+        Ok(())
+    }
+
+    #[test]
+    fn sampled_deflate_falls_back_to_full_deflate_when_flush_overhead_exceeds_max_entry()
+    -> Result<()> {
+        let mut bulk = vec![0u8; MAX_ENTRY - 32 * 1024];
+        let mut rng = 0x2468_ace1u32;
+        for byte in &mut bulk[32 * 1024..] {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            *byte = rng as u8;
+        }
+        let base_len = write_entries(&[("bulk.bin".to_owned(), bulk.clone())], false)?
+            .context("base bulk fits in MAX_ENTRY")?
+            .len();
+        let overhead = 30 + "data-0".len() + 46 + "data-0".len();
+        let pad_len = MAX_ENTRY - base_len - overhead;
+        let pad = random_prefix_then_zeros(pad_len, pad_len, 0x1357_9bdf);
+        let entries = vec![
+            ("bulk.bin".to_owned(), bulk.clone()),
+            ("data-0".to_owned(), pad.clone()),
+        ];
+        assert_eq!(
+            write_entries(&entries, false)?.map(|z| z.len()),
+            Some(MAX_ENTRY)
+        );
+        assert!(write_entries(&entries, true)?.is_none());
+        let zip = write(entries)?;
+        assert_eq!(zip.len(), MAX_ENTRY);
+        let decoded = read(&zip)?;
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].1, bulk);
+        assert_eq!(decoded[1].1, pad);
+        Ok(())
+    }
 }

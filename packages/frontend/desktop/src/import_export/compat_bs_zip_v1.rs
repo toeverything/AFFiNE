@@ -34,7 +34,9 @@ struct BlockSnapshot {
     flavour: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<i64>,
+    #[serde(default)]
     props: BTreeMap<String, Value>,
+    #[serde(default)]
     children: Vec<BlockSnapshot>,
 }
 
@@ -42,8 +44,11 @@ struct BlockSnapshot {
 #[serde(rename_all = "camelCase")]
 struct Meta {
     id: String,
+    #[serde(default)]
     title: String,
-    create_date: i64,
+    #[serde(default)]
+    create_date: Option<i64>,
+    #[serde(default)]
     tags: Vec<String>,
 }
 
@@ -162,7 +167,7 @@ pub(super) fn decode_entries(
                 client,
                 update_v1,
                 mode,
-                create_date_ms: snapshot.meta.create_date,
+                create_date_ms: snapshot.meta.create_date.unwrap_or(now_ms),
                 tags: snapshot.meta.tags,
             })
         })
@@ -339,7 +344,7 @@ pub(super) fn encode(
         meta: Meta {
             id: page.guid().to_owned(),
             title: title.to_owned(),
-            create_date: created_at_ms,
+            create_date: Some(created_at_ms),
             tags: tags.to_vec(),
         },
         blocks,

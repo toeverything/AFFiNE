@@ -1,11 +1,12 @@
 use ui::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ui_tokens::{ThemeMode, icons};
 
 use crate::{
     DesktopFlexExt,
+    i18n::{ExportMenuStrings, export_menu},
     import_export::{ExportFormat, deliver, export, show_error},
 };
 
@@ -19,43 +20,39 @@ pub(super) struct ExportSubmenu {
     scroll: OverlayScroll,
 }
 
-const ACTIONS: &[(ExportFormat, &str, &str, icons::IconDef)] = &[
-    (
-        ExportFormat::Html,
-        "html",
-        "Export to HTML",
-        icons::EXPORT_TO_HTML,
-    ),
-    (
-        ExportFormat::Png,
-        "png",
-        "Export to PNG",
-        icons::EXPORT_TO_PNG,
-    ),
+const ACTIONS: &[(ExportFormat, &str, icons::IconDef)] = &[
+    (ExportFormat::Html, "html", icons::EXPORT_TO_HTML),
+    (ExportFormat::Png, "png", icons::EXPORT_TO_PNG),
     (
         ExportFormat::Markdown,
         "markdown",
-        "Export to Markdown",
         icons::EXPORT_TO_MARKDOWN,
     ),
     (
         ExportFormat::CopyMarkdown,
         "copy_markdown",
-        "Copy as Markdown",
         icons::EXPORT_TO_MARKDOWN,
     ),
-    (ExportFormat::Pdf, "pdf", "Export to PDF", icons::PRINTER),
-    (
-        ExportFormat::Snapshot,
-        "snapshot",
-        "Export to Snapshot",
-        icons::PAGE,
-    ),
-    (ExportFormat::Print, "print", "Print", icons::PRINTER),
+    (ExportFormat::Pdf, "pdf", icons::PRINTER),
+    (ExportFormat::Snapshot, "snapshot", icons::PAGE),
+    (ExportFormat::Print, "print", icons::PRINTER),
 ];
+
+fn action_label(format: ExportFormat, strings: &'static ExportMenuStrings) -> &'static str {
+    match format {
+        ExportFormat::Html => strings.export_to_html,
+        ExportFormat::Png => strings.export_to_png,
+        ExportFormat::Markdown => strings.export_to_markdown,
+        ExportFormat::CopyMarkdown => strings.copy_as_markdown,
+        ExportFormat::Pdf => strings.export_to_pdf,
+        ExportFormat::Snapshot => strings.export_to_snapshot,
+        ExportFormat::Print => strings.print,
+    }
+}
 
 fn available(
     is_page: bool,
+    strings: &'static ExportMenuStrings,
 ) -> impl Iterator<Item = (ExportFormat, &'static str, &'static str, icons::IconDef)> {
     ACTIONS
         .iter()
@@ -70,47 +67,73 @@ fn available(
             ExportFormat::Print => is_page,
             _ => true,
         })
+        .map(move |(format, id, icon)| (format, id, action_label(format, strings), icon))
 }
 
 pub(super) fn trigger(palette: DesktopPalette, cx: &Context<DesktopShellView>) -> impl IntoElement {
-    let mut row = button(
-        "desktop.header.menu.export",
-        false,
+    ui::ViewElement::new(ExportTrigger {
+        shell: cx.entity(),
         palette,
-        cx.listener(|shell, event: &ui::ClickEvent, _, cx| {
-            open_submenu(shell, event.position().y, cx);
-        }),
-    )
-    .snapshot_text("Export")
-    .px(px(8.0))
-    .text_size(px(14.0))
-    .text_color(palette.text_primary)
-    .child(
-        div()
-            .flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(glyph(icons::EXPORT.svg.as_bytes(), palette.text_primary))
-                    .child("Export"),
-            )
-            .child(glyph(
-                icons::ARROW_RIGHT_SMALL.svg.as_bytes(),
-                palette.text_secondary,
-            )),
-    );
-    row.interactivity()
-        .on_hover(cx.listener(|shell, hovered, window, cx| {
+    })
+}
+
+struct ExportTrigger {
+    shell: Entity<DesktopShellView>,
+    palette: DesktopPalette,
+}
+
+impl RenderOnce for ExportTrigger {
+    fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
+        let strings = export_menu(&self.shell.read(app).state.display_language);
+        let click_shell = self.shell.downgrade();
+        let hover_shell = self.shell.downgrade();
+        let mut row = button(
+            "desktop.header.menu.export",
+            false,
+            self.palette,
+            move |event: &ui::ClickEvent, _, app| {
+                let y = event.position().y;
+                let _ = click_shell.update(app, |shell, cx| {
+                    open_submenu(shell, y, cx);
+                });
+            },
+        )
+        .snapshot_text(strings.export)
+        .px(px(8.0))
+        .text_size(px(14.0))
+        .text_color(self.palette.text_primary)
+        .child(
+            div()
+                .flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(glyph(
+                            icons::EXPORT.svg.as_bytes(),
+                            self.palette.text_primary,
+                        ))
+                        .child(strings.export),
+                )
+                .child(glyph(
+                    icons::ARROW_RIGHT_SMALL.svg.as_bytes(),
+                    self.palette.text_secondary,
+                )),
+        );
+        row.interactivity().on_hover(move |hovered, window, app| {
             if *hovered {
-                open_submenu(shell, window.mouse_position().y, cx);
+                let y = window.mouse_position().y;
+                let _ = hover_shell.update(app, |shell, cx| {
+                    open_submenu(shell, y, cx);
+                });
             }
-        }));
-    row
+        });
+        row
+    }
 }
 
 fn open_submenu(
@@ -146,7 +169,11 @@ pub(super) fn submenu(
     } else {
         (parent_left - panel_width - 4.0).max(8.0)
     };
-    let rows = available(is_page).count() as f32;
+    let rows = available(
+        is_page,
+        crate::i18n::export_menu_for(crate::i18n::Locale::En),
+    )
+    .count() as f32;
     let top = submenu
         .top
         .clamp(8.0, (height - 19.0 - rows * 32.0).max(8.0));
@@ -186,63 +213,85 @@ pub(super) fn share_tabs(
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement {
-    div()
-        .flex()
-        .gap(px(12.0))
-        .h(px(28.0))
-        .flex_shrink(0.0)
-        .border_b_1()
-        .border_color(palette.border)
-        .children(
-            [
-                ("desktop.header.share.tab_share", "Share", false),
-                ("desktop.header.share.tab_export", "Export", true),
-            ]
-            .map(|(id, label, export)| {
-                let active = export == export_selected;
-                div()
-                    .id(id)
-                    .snapshot(id, Some("desktop.header.share"))
-                    .snapshot_text(label)
-                    .h_full()
-                    .px(px(4.0))
-                    .pb(px(6.0))
-                    .flex()
-                    .items_center()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if active {
-                        palette.text_primary
-                    } else {
-                        palette.text_secondary
-                    })
-                    .border_b(px(2.0))
-                    .border_color(if active {
-                        palette.accent
-                    } else {
-                        ui::transparent_black()
-                    })
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(palette.text_primary))
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if let Some(overlay) = &mut shell.header_overlay {
-                            overlay.kind = if export {
-                                OverlayKind::ShareExport(OverlayScroll::default())
-                            } else {
-                                OverlayKind::Share {
-                                    choices: false,
-                                    copied: false,
-                                    picking_server: false,
-                                    bounds: ShareOverlayBounds::default(),
+    ui::ViewElement::new(ShareTabs {
+        shell: cx.entity(),
+        export_selected,
+        palette,
+    })
+}
+
+struct ShareTabs {
+    shell: Entity<DesktopShellView>,
+    export_selected: bool,
+    palette: DesktopPalette,
+}
+
+impl RenderOnce for ShareTabs {
+    fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
+        let strings = export_menu(&self.shell.read(app).state.display_language);
+        let palette = self.palette;
+        let export_selected = self.export_selected;
+        div()
+            .flex()
+            .gap(px(12.0))
+            .h(px(28.0))
+            .flex_shrink(0.0)
+            .border_b_1()
+            .border_color(palette.border)
+            .children(
+                [
+                    ("desktop.header.share.tab_share", strings.share, false),
+                    ("desktop.header.share.tab_export", strings.export, true),
+                ]
+                .map(|(id, label, export)| {
+                    let active = export == export_selected;
+                    let tab_shell = self.shell.downgrade();
+                    div()
+                        .id(id)
+                        .snapshot(id, Some("desktop.header.share"))
+                        .snapshot_text(label)
+                        .h_full()
+                        .px(px(4.0))
+                        .pb(px(6.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if active {
+                            palette.text_primary
+                        } else {
+                            palette.text_secondary
+                        })
+                        .border_b(px(2.0))
+                        .border_color(if active {
+                            palette.accent
+                        } else {
+                            ui::transparent_black()
+                        })
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .hover(move |style| style.text_color(palette.text_primary))
+                        .on_click(move |_, _, app| {
+                            let _ = tab_shell.update(app, |shell, cx| {
+                                if let Some(overlay) = &mut shell.header_overlay {
+                                    overlay.kind = if export {
+                                        OverlayKind::ShareExport(OverlayScroll::default())
+                                    } else {
+                                        OverlayKind::Share {
+                                            choices: false,
+                                            copied: false,
+                                            picking_server: false,
+                                            bounds: ShareOverlayBounds::default(),
+                                        }
+                                    };
+                                    cx.notify();
                                 }
-                            };
-                            cx.notify();
-                        }
-                    }))
-                    .child(label)
-            }),
-        )
+                            });
+                        })
+                        .child(label)
+                }),
+            )
+    }
 }
 
 pub(super) fn share_panel(
@@ -258,21 +307,10 @@ pub(super) fn share_panel(
         .gap(px(8.0))
         .flex_1()
         .min_h(px(0.0))
-        .child(
-            div()
-                .id("desktop.header.share.export_desc")
-                .snapshot(
-                    "desktop.header.share.export_desc",
-                    Some("desktop.header.share"),
-                )
-                .snapshot_text("Download a static copy of your doc to share with others")
-                .flex_shrink(0.0)
-                .px(px(6.0))
-                .text_size(px(12.0))
-                .line_height(px(20.0))
-                .text_color(palette.text_secondary)
-                .child("Download a static copy of your doc to share with others"),
-        )
+        .child(ui::ViewElement::new(ExportDescription {
+            shell: cx.entity(),
+            palette,
+        }))
         .child(scroll_rows(
             "desktop.header.share.export_scroll",
             scroll,
@@ -282,6 +320,30 @@ pub(super) fn share_panel(
             palette,
             cx,
         ))
+}
+
+struct ExportDescription {
+    shell: Entity<DesktopShellView>,
+    palette: DesktopPalette,
+}
+
+impl RenderOnce for ExportDescription {
+    fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
+        let strings = export_menu(&self.shell.read(app).state.display_language);
+        div()
+            .id("desktop.header.share.export_desc")
+            .snapshot(
+                "desktop.header.share.export_desc",
+                Some("desktop.header.share"),
+            )
+            .snapshot_text(strings.share_via_export_desc)
+            .flex_shrink(0.0)
+            .px(px(6.0))
+            .text_size(px(12.0))
+            .line_height(px(20.0))
+            .text_color(self.palette.text_secondary)
+            .child(strings.share_via_export_desc)
+    }
 }
 
 fn scroll_rows(
@@ -312,59 +374,86 @@ fn rows_for(
         .flex()
         .flex_col()
         .flex_shrink(0.0)
-        .children(available(is_page).flat_map(|(format, id, label, icon)| {
-            let target = target.clone();
-            let separator = (format == ExportFormat::Print).then(|| {
-                if share_tab {
-                    div()
-                        .id("desktop.header.share.print_desc")
-                        .snapshot(
-                            "desktop.header.share.print_desc",
-                            Some("desktop.header.share.export_scroll"),
-                        )
-                        .snapshot_text("Print a paper copy")
-                        .px(px(6.0))
-                        .pt(px(8.0))
-                        .pb(px(4.0))
-                        .flex_shrink(0.0)
-                        .text_size(px(12.0))
-                        .line_height(px(20.0))
-                        .text_color(palette.text_secondary)
-                        .child("Print a paper copy")
-                        .into_any_element()
-                } else {
-                    div()
-                        .h(px(1.0))
-                        .my(px(4.0))
-                        .flex_shrink(0.0)
-                        .bg(palette.border)
-                        .into_any_element()
-                }
-            });
-            let row = button(
-                ControlId::new(id, ui::snap_id!("desktop.header.export.{id}")),
-                format == ExportFormat::Png && !cfg!(target_arch = "wasm32"),
-                palette,
-                cx.listener(move |shell, _, window, cx| {
-                    run(format, &target, shell, window, cx);
-                }),
-            )
-            .snapshot_text(label)
-            .px(px(8.0))
-            .text_size(px(14.0))
-            .text_color(palette.text_primary)
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(glyph(icon.svg.as_bytes(), palette.text_primary))
-                    .child(label),
-            )
-            .into_any_element();
-            separator.into_iter().chain([row])
+        .child(ui::ViewElement::new(ExportRows {
+            shell: cx.entity(),
+            target: target.clone(),
+            is_page,
+            share_tab,
+            palette,
         }))
+}
+
+struct ExportRows {
+    shell: Entity<DesktopShellView>,
+    target: DocTarget,
+    is_page: bool,
+    share_tab: bool,
+    palette: DesktopPalette,
+}
+
+impl RenderOnce for ExportRows {
+    fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
+        let strings = export_menu(&self.shell.read(app).state.display_language);
+        let palette = self.palette;
+        let share_tab = self.share_tab;
+        div().flex().flex_col().flex_shrink(0.0).children(
+            available(self.is_page, strings).flat_map(|(format, id, label, icon)| {
+                let target = self.target.clone();
+                let row_shell = self.shell.downgrade();
+                let separator = (format == ExportFormat::Print).then(|| {
+                    if share_tab {
+                        div()
+                            .id("desktop.header.share.print_desc")
+                            .snapshot(
+                                "desktop.header.share.print_desc",
+                                Some("desktop.header.share.export_scroll"),
+                            )
+                            .snapshot_text(strings.share_via_print_desc)
+                            .px(px(6.0))
+                            .pt(px(8.0))
+                            .pb(px(4.0))
+                            .flex_shrink(0.0)
+                            .text_size(px(12.0))
+                            .line_height(px(20.0))
+                            .text_color(palette.text_secondary)
+                            .child(strings.share_via_print_desc)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .h(px(1.0))
+                            .my(px(4.0))
+                            .flex_shrink(0.0)
+                            .bg(palette.border)
+                            .into_any_element()
+                    }
+                });
+                let row = button(
+                    ControlId::new(id, ui::snap_id!("desktop.header.export.{id}")),
+                    format == ExportFormat::Png && !cfg!(target_arch = "wasm32"),
+                    palette,
+                    move |_, window, app| {
+                        let _ = row_shell
+                            .update(app, |shell, cx| run(format, &target, shell, window, cx));
+                    },
+                )
+                .snapshot_text(label)
+                .px(px(8.0))
+                .text_size(px(14.0))
+                .text_color(palette.text_primary)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(glyph(icon.svg.as_bytes(), palette.text_primary))
+                        .child(label),
+                )
+                .into_any_element();
+                separator.into_iter().chain([row])
+            }),
+        )
+    }
 }
 
 fn run(
@@ -386,10 +475,11 @@ fn run(
         shell.close_header_overlay(window, cx);
         return;
     }
+    let failed_title = export_menu(&shell.state.display_language).export_failed;
     shell.sync_editors(cx);
     if shell.state.store.ensure_doc_hydrated(&target.doc) != Ok(true) {
         show_error(
-            "Export failed",
+            failed_title,
             anyhow::anyhow!("The document is still loading."),
             window,
             cx,
@@ -444,10 +534,10 @@ fn run(
     match file {
         Ok(file) if format == ExportFormat::CopyMarkdown => match String::from_utf8(file.bytes) {
             Ok(text) => cx.write_to_clipboard(ui::ClipboardItem::new_string(text)),
-            Err(error) => show_error("Export failed", error.into(), window, cx),
+            Err(error) => show_error(failed_title, error.into(), window, cx),
         },
         Ok(file) => deliver(format, file, region, window, cx),
-        Err(error) => show_error("Export failed", error, window, cx),
+        Err(error) => show_error(failed_title, error, window, cx),
     }
 }
 
@@ -457,7 +547,8 @@ mod tests {
 
     #[test]
     fn export_menu_matches_web_items_and_icons() {
-        let page: Vec<_> = available(true)
+        let en = crate::i18n::export_menu_for(crate::i18n::Locale::En);
+        let page: Vec<_> = available(true, en)
             .map(|(_, id, label, icon)| (id, label, icon.name))
             .collect();
         let web = cfg!(target_arch = "wasm32");
@@ -486,7 +577,7 @@ mod tests {
         .collect();
         assert_eq!(page, expected);
 
-        let edgeless: Vec<_> = available(false)
+        let edgeless: Vec<_> = available(false, en)
             .map(|(_, id, label, icon)| (id, label, icon.name))
             .collect();
         assert_eq!(

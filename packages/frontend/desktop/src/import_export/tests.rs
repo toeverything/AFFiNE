@@ -750,3 +750,48 @@ fn repeated_local_zip_import_keeps_both_document_groups_and_reuses_asset_keys() 
     assert_eq!(first.1, second.1);
     Ok(())
 }
+
+#[test]
+fn compat_bs_zip_v1_decodes_snapshot_with_omitted_optional_meta_fields() -> Result<()> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../templates/onboarding/onboarding.zip");
+    let raw_bytes = std::fs::read(path)?;
+    let raw = mini_zip::read(&raw_bytes)?;
+    let (snap_path, snap) = raw
+        .iter()
+        .find(|(p, _)| p.ends_with(".snapshot.json"))
+        .context("Snapshot")?;
+    let mut val: serde_json::Value = serde_json::from_slice(snap)?;
+    let pack = |v: &serde_json::Value| -> Result<Vec<u8>> {
+        let s = serde_json::to_vec(v)?;
+        mini_zip::write(
+            raw.iter()
+                .filter(|(p, _)| p == snap_path || p.starts_with("assets/"))
+                .map(|(p, b)| {
+                    (
+                        (*p).to_owned(),
+                        if p == snap_path { s.clone() } else { b.clone() },
+                    )
+                })
+                .collect(),
+        )
+    };
+    val["meta"].as_object_mut().context("Meta")?.remove("tags");
+    let bundle = compat_bs_zip_v1::decode(&pack(&val)?, TIME)?;
+    assert!(bundle.docs.len() == 1 && bundle.docs[0].tags.is_empty());
+    let mut store = DesktopDocStore::seed_showcase(TODAY);
+    let (id, _) = super::zip_install::commit_validated_zip_import(
+        &mut store,
+        bundle,
+        MediaTarget::Local,
+        TIME,
+    )?;
+    assert!(store.get_doc(&id).is_some());
+    let meta = val["meta"].as_object_mut().context("Meta")?;
+    meta.remove("title");
+    meta.remove("createDate");
+    let minimal = compat_bs_zip_v1::decode(&pack(&val)?, TIME)?;
+    assert_eq!(minimal.docs[0].create_date_ms, TIME);
+    assert!(minimal.docs[0].tags.is_empty());
+    Ok(())
+}

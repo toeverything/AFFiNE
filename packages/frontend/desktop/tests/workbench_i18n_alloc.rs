@@ -8,8 +8,8 @@ use std::{
 use affine_desktop::{
     DesktopAppState, QuickCommandId,
     i18n::{
-        Locale, extract_password_link_label, parse_legal_message, qa_state, quick_command_label,
-        sign_in, sign_in_for, workbench, workbench_for,
+        Locale, export_menu, export_menu_for, extract_password_link_label, parse_legal_message,
+        qa_state, quick_command_label, sign_in, sign_in_for, workbench, workbench_for,
     },
     quick_search::QuickSearchState,
 };
@@ -82,6 +82,19 @@ fn fixed_workbench_lookups_perform_zero_heap_allocations() {
                 assert!(!legal.terms.is_empty());
                 assert!(!legal.privacy.is_empty());
                 assert!(!extract_password_link_label(si.code_password_link).is_empty());
+                let em = export_menu(tag);
+                let em_enum = export_menu_for(locale);
+                assert!(std::ptr::eq(em, em_enum));
+                assert!(!em.share.is_empty());
+                assert!(!em.export.is_empty());
+                assert!(!em.export_to_html.is_empty());
+                assert!(!em.export_to_markdown.is_empty());
+                assert!(!em.copy_as_markdown.is_empty());
+                assert!(!em.export_to_snapshot.is_empty());
+                assert!(!em.print.is_empty());
+                assert!(!em.share_via_export_desc.is_empty());
+                assert!(!em.share_via_print_desc.is_empty());
+                assert!(!em.export_failed.is_empty());
             }
         }
     });
@@ -120,6 +133,7 @@ fn thousand_language_switches_preserve_static_pointers_and_do_not_leak() {
                 QuickCommandId::NewPage,
             );
             let _ = sign_in(&state.display_language).sign_in_title;
+            let _ = export_menu(&state.display_language).export_to_html;
             qs.set_query("");
         });
         let delta = allocs as isize - deallocs as isize;
@@ -140,6 +154,10 @@ fn thousand_language_switches_preserve_static_pointers_and_do_not_leak() {
     state.display_language = "en".to_owned();
     assert_eq!(workbench(&state.display_language) as *const _, en_ptr);
     assert!(std::ptr::eq(sign_in("zh_CN"), sign_in_for(Locale::ZhHans)));
+    assert!(std::ptr::eq(
+        export_menu("zh_CN"),
+        export_menu_for(Locale::ZhHans)
+    ));
 }
 
 #[test]

@@ -1149,6 +1149,96 @@ fn local_share_localizes_across_all_23_locales_without_audit_violations() -> Res
 }
 
 #[test]
+fn local_share_export_tab_and_menu_localize_across_all_23_locales() -> Result<()> {
+    let desktop = Desktop::open(ThemeMode::Light, "doc-arch", DocViewMode::Page)?;
+
+    // 1. Share -> Export tab across all 23 locales.
+    desktop.click(SHARE_BTN)?;
+    desktop.click(TAB_EXPORT)?;
+    for code in [
+        "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk", "it",
+        "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
+    ] {
+        desktop.update(|shell, _, cx| {
+            shell.state.display_language = code.to_owned();
+            cx.notify();
+        })?;
+        desktop.frame();
+        let em = affine_desktop::i18n::export_menu(code);
+        assert_eq!(desktop.text(TAB_SHARE)?, em.share, "{code}");
+        assert_eq!(desktop.text(TAB_EXPORT)?, em.export, "{code}");
+        assert_eq!(
+            desktop.text("desktop.header.share.export_desc")?,
+            em.share_via_export_desc,
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text("desktop.header.share.print_desc")?,
+            em.share_via_print_desc,
+            "{code}"
+        );
+        for (id, expected) in [
+            ("desktop.header.export.html", em.export_to_html),
+            ("desktop.header.export.markdown", em.export_to_markdown),
+            ("desktop.header.export.copy_markdown", em.copy_as_markdown),
+            ("desktop.header.export.snapshot", em.export_to_snapshot),
+            ("desktop.header.export.print", em.print),
+        ] {
+            assert_eq!(desktop.text(id)?, expected, "{code} {id}");
+        }
+        assert_eq!(
+            desktop.audit_share_violations()?,
+            Vec::<String>::new(),
+            "audit violations in {code}"
+        );
+    }
+
+    // 2. More menu -> Export trigger -> Export submenu across representative locales.
+    desktop.key("escape")?;
+    desktop.click(MORE_BTN)?;
+    desktop.click("desktop.header.menu.export")?;
+    for code in ["en", "zh-Hans", "ja", "de", "fr", "da", "ur"] {
+        desktop.update(|shell, _, cx| {
+            shell.state.display_language = code.to_owned();
+            cx.notify();
+        })?;
+        desktop.frame();
+        let em = affine_desktop::i18n::export_menu(code);
+        assert_eq!(
+            desktop.text("desktop.header.menu.export")?,
+            em.export,
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text("desktop.header.export.html")?,
+            em.export_to_html,
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text("desktop.header.export.markdown")?,
+            em.export_to_markdown,
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text("desktop.header.export.copy_markdown")?,
+            em.copy_as_markdown,
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text("desktop.header.export.snapshot")?,
+            em.export_to_snapshot,
+            "{code}"
+        );
+        assert_eq!(
+            desktop.text("desktop.header.export.print")?,
+            em.print,
+            "{code}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "writes offscreen evidence to LOCAL_SHARE_EVIDENCE_DIR"]
 fn capture_local_share_evidence() -> Result<()> {
     let dir = PathBuf::from(
