@@ -1,3 +1,4 @@
+import { base64ToUint8Array } from '@affine/core/modules/workspace-engine/utils/base64';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { FileSaverPlugin } from './definitions';
@@ -22,7 +23,14 @@ function createPlugin(overrides: Partial<FileSaverPlugin> = {}) {
 }
 
 function decode(chunks: string[]) {
-  return Buffer.concat(chunks.map(chunk => Buffer.from(chunk, 'base64')));
+  const parts = chunks.map(base64ToUint8Array);
+  const bytes = new Uint8Array(parts.reduce((size, p) => size + p.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return bytes;
 }
 
 describe('saveBlobWithFileSaver', () => {
@@ -43,7 +51,8 @@ describe('saveBlobWithFileSaver', () => {
       mimeType: 'application/pdf',
     });
     expect(appended).toHaveLength(3);
-    expect(decode(appended).equals(Buffer.from(bytes))).toBe(true);
+    expect(decode(appended).every((byte, i) => byte === bytes[i])).toBe(true);
+    expect(decode(appended)).toHaveLength(bytes.length);
     expect(plugin.save).toHaveBeenCalledWith({ id: 'staged' });
     expect(plugin.discard).not.toHaveBeenCalled();
   });
