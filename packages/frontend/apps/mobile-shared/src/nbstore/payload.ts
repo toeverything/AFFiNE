@@ -9,6 +9,47 @@ const MOBILE_PAYLOAD_FILE_PATTERN = /^[0-9a-f]{16}\.blob$/;
 const MOBILE_PAYLOAD_PARENT_DIRS = new Set(['cache', 'Caches', 'T', 'tmp']);
 const MOBILE_ANDROID_PACKAGE_PATTERN =
   /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+const MOBILE_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IOS_SIMULATOR_DEVICE_SETS: readonly (readonly string[])[] = [
+  ['CoreSimulator', 'Devices'],
+  ['XCTestDevices'],
+  ['Xcode', 'UserData', 'Previews', 'Simulator Devices'],
+];
+
+function isIosSimulatorContainer(containerParts: string[]): boolean {
+  if (
+    containerParts.length < 11 ||
+    containerParts[0] !== 'Users' ||
+    !containerParts[1] ||
+    containerParts[2] !== 'Library' ||
+    containerParts[3] !== 'Developer'
+  ) {
+    return false;
+  }
+
+  const deviceId = containerParts.at(-6);
+  const containerId = containerParts.at(-1);
+  if (
+    !deviceId ||
+    !containerId ||
+    !MOBILE_UUID_PATTERN.test(deviceId) ||
+    containerParts.at(-5) !== 'data' ||
+    containerParts.at(-4) !== 'Containers' ||
+    containerParts.at(-3) !== 'Data' ||
+    containerParts.at(-2) !== 'Application' ||
+    !MOBILE_UUID_PATTERN.test(containerId)
+  ) {
+    return false;
+  }
+
+  const deviceSet = containerParts.slice(4, -6);
+  return IOS_SIMULATOR_DEVICE_SETS.some(
+    expected =>
+      expected.length === deviceSet.length &&
+      expected.every((segment, index) => deviceSet[index] === segment)
+  );
+}
 
 function normalizeTokenFilePath(rawPath: string): string {
   const trimmedPath = rawPath.trim();
@@ -86,7 +127,11 @@ function isAllowedCacheParent(
   cacheParent: string | undefined
 ): boolean {
   if (parentDir === 'Caches') {
-    return cacheParent === 'Library' && ['var', 'private'].includes(parts[0]);
+    return (
+      cacheParent === 'Library' &&
+      (['var', 'private'].includes(parts[0]) ||
+        isIosSimulatorContainer(parts.slice(0, -5)))
+    );
   }
 
   if (parentDir === 'cache') {
@@ -109,7 +154,8 @@ function isAllowedCacheParent(
   if (parentDir === 'tmp') {
     return (
       parts[0] === 'tmp' ||
-      (parts[0] === 'private' && parts[1] === 'var' && parts[2] === 'tmp')
+      (parts[0] === 'private' && parts[1] === 'var' && parts[2] === 'tmp') ||
+      isIosSimulatorContainer(parts.slice(0, -4))
     );
   }
 
