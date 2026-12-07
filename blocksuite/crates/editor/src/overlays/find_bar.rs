@@ -25,6 +25,7 @@ pub enum FindBarAction {
     Previous,
     Next,
     ToggleCase,
+    ToggleWholeWord,
     ToggleReplace,
     Replace,
     ReplaceAll,
@@ -247,6 +248,7 @@ pub struct FindBarLayout {
     pub status: String,
     pub count: (usize, usize),
     pub match_case: bool,
+    pub whole_word: Option<bool>,
     pub width: f32,
     pub right: f32,
     pub top: f32,
@@ -272,13 +274,18 @@ pub fn find_bar(
     } else {
         0.0
     };
-    let room = (layout.width - count_width - 190.0 - toggle_width).max(1.0);
+    let word_width = layout.whole_word.map_or(0.0, |_| BUTTON_WIDTH + ROW_GAP);
+    let room = (layout.width - count_width - 190.0 - toggle_width - word_width).max(1.0);
     let focused = input.read(cx).focus.is_focused(window);
     let field = input_field(
         input.clone(),
         "pf-query",
         ui::snap_id!("overlay.page_find.query"),
-        "Find in page",
+        if layout.whole_word.is_some() {
+            "Find in Edgeless"
+        } else {
+            "Find in page"
+        },
         room,
         palette,
         window,
@@ -402,7 +409,11 @@ pub fn find_bar(
         })
         .snapshot(
             ui::snap_id!("overlay.page_find"),
-            Some(crate::block_flow::PAGE_SURFACE_ID),
+            Some(if layout.whole_word.is_some() {
+                crate::edgeless::EDGELESS_VIEWPORT_ID
+            } else {
+                crate::block_flow::PAGE_SURFACE_ID
+            }),
         );
     let row = row
         .child(
@@ -447,6 +458,17 @@ pub fn find_bar(
             match_case,
             true,
         ))
+        .children(layout.whole_word.map(|active| {
+            button(
+                "pf-whole-word",
+                ui::snap_id!("overlay.page_find.whole_word"),
+                "Match whole word",
+                FindBarAction::ToggleWholeWord,
+                div().underline().child("ab").into_any_element(),
+                active,
+                true,
+            )
+        }))
         .child(button(
             "pf-previous",
             ui::snap_id!("overlay.page_find.previous"),

@@ -12,11 +12,12 @@ use ui::{AnyElement, AppContext, Context, Entity, KeyDownEvent, Window};
 use crate::{PlaygroundMode, PlaygroundView, theme::Palette};
 
 pub(crate) struct OpenPageFind {
-    input: Entity<FindBarInput>,
+    pub(crate) input: Entity<FindBarInput>,
     replacement: Option<Entity<FindBarInput>>,
     report: Option<replace::ReplaceReport>,
     matches: PageFind,
-    match_case: bool,
+    pub(crate) canvas: crate::edgeless_find::CanvasFind,
+    pub(crate) match_case: bool,
     scroll: Option<EaseOut>,
 }
 
@@ -27,7 +28,10 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.mode != PlaygroundMode::Page || self.has_non_text_modal_open() {
+        if self.has_non_text_modal_open()
+            || (self.mode == PlaygroundMode::Edgeless
+                && self.edgeless.authoring.tool == crate::edgeless::EdgelessTool::Present)
+        {
             return false;
         }
         let stroke = &event.keystroke;
@@ -36,7 +40,8 @@ impl PlaygroundView {
         let open_find = find_key
             && modifiers.number_of_modifiers() == 1
             && (modifiers.platform || modifiers.control);
-        let open_replace = !self.page_readonly
+        let open_replace = self.mode == PlaygroundMode::Page
+            && !self.page_readonly
             && modifiers.secondary(cx)
             && ((find_key
                 && modifiers.platform
@@ -71,6 +76,7 @@ impl PlaygroundView {
                 replacement: None,
                 report: None,
                 matches: PageFind::default(),
+                canvas: Default::default(),
                 match_case: false,
                 scroll: None,
             }));
@@ -132,6 +138,10 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mode == PlaygroundMode::Edgeless && !matches!(action, FindBarAction::Close) {
+            self.edgeless_find_action(action, window, cx);
+            return;
+        }
         match action {
             FindBarAction::Close => {
                 self.close_page_find(window, cx);
@@ -339,23 +349,28 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let find = self.page_find.as_ref()?;
+        let canvas = self.mode == PlaygroundMode::Edgeless;
+        let can_replace = !canvas && !self.page_readonly;
         let right = if viewport_width >= 460.0 { 28.0 } else { 8.0 };
         let dispatch = cx.listener(|this, action: &FindBarAction, window, cx| {
             this.page_find_action(*action, window, cx);
         });
         Some(find_bar(
             find.input.clone(),
-            (!self.page_readonly)
-                .then(|| find.replacement.clone())
-                .flatten(),
+            can_replace.then(|| find.replacement.clone()).flatten(),
             FindBarLayout {
-                can_replace: !self.page_readonly,
+                can_replace,
                 status: find
                     .report
                     .as_ref()
                     .map_or_else(String::new, |report| report.label()),
-                count: find.matches.count(),
+                count: if canvas {
+                    find.canvas.matches.count()
+                } else {
+                    find.matches.count()
+                },
                 match_case: find.match_case,
+                whole_word: canvas.then_some(find.canvas.whole_word),
                 width: (viewport_width - right - 8.0).clamp(0.0, 400.0),
                 right,
                 top: self.find_top(),

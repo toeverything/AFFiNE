@@ -114,6 +114,13 @@ impl SurfaceLayout {
     pub fn bounds(&self) -> impl Iterator<Item = (&str, Bounds<Pixels>)> + '_ {
         self.visible_items().map(|e| (e.id.as_str(), e.bounds))
     }
+    pub(super) fn painted_item(&self, id: &str) -> Option<&Item> {
+        self.cache
+            .get(id)
+            .map(|cached| cached.item.as_ref())
+            .or_else(|| self.visible_items().find(|item| item.id == id))
+    }
+
     pub(crate) fn item_ids(&self) -> impl Iterator<Item = &str> {
         self.items.iter().map(|e| e.id.as_str())
     }

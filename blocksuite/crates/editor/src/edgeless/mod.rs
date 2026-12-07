@@ -7,6 +7,7 @@ mod canvas;
 mod canvas_paint;
 mod element_toolbar;
 mod eraser;
+mod find;
 mod frame_membership;
 mod geometry;
 mod gesture_state;
@@ -55,6 +56,7 @@ pub use element_toolbar::{
     sync_selection_from_snapshot,
 };
 pub use eraser::{ERASER_TRAIL_POINTS, eraser_step_hits};
+pub use find::{EdgelessFind, EdgelessFindHit};
 pub use frame_membership::{
     compute_frame_membership_updates, find_frame_containing_point, hovered_frame_for_drag,
 };

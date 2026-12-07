@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use blocksuite_playground_doc::read::{
     ColorValue, RichText, SurfaceConnector, SurfaceShape, TextAlign, VerticalAlign,
@@ -13,9 +13,36 @@ use crate::{
 use super::{
     P, WorldBounds,
     connector::Route,
-    paint::{Item, Label},
+    paint::{Item, Label, SurfaceLayout},
     parse_css_font_stack,
 };
+
+impl SurfaceLayout {
+    /// Get the world bounds of a UTF-16 range in a painted label.
+    pub fn label_range_bounds(
+        &self,
+        id: &str,
+        range: Range<usize>,
+    ) -> Option<ui::Bounds<ui::Pixels>> {
+        let item = self.painted_item(id)?;
+        let label = item.label.as_ref()?;
+        let origin = label.origin.ui();
+        let clip = item.label_clip.map(WorldBounds::ui);
+        label
+            .layout
+            .selection_rects(range.start as u64, range.end as u64)
+            .into_iter()
+            .filter_map(|rect| {
+                let mut rect = ui::Bounds::new(rect.origin + origin, rect.size);
+                if let Some(clip) = &clip {
+                    rect = rect.intersect(clip);
+                }
+                (rect.size.width > ui::px(0.0) && rect.size.height > ui::px(0.0))
+                    .then(|| item.transform.map_bounds_pixels(rect))
+            })
+            .reduce(|bounds, rect| bounds.union(&rect))
+    }
+}
 
 pub(super) struct TextStyle<'a> {
     pub color: &'a ColorValue,

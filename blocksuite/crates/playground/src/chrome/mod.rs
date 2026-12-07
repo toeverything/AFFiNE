@@ -519,6 +519,9 @@ impl PlaygroundView {
             }
             prepared
         };
+        if !presenting {
+            self.prepare_edgeless_find(vp_size, cx);
+        }
         let (canvas_controls, mut toolbar) = if presenting {
             self.presentation_controls(vp_size, palette, cx)
         } else {
@@ -634,6 +637,17 @@ impl PlaygroundView {
             .children(input_overlay)
             .children(calc_hover)
             .children(active_note_controls)
+            .children(
+                (!presenting)
+                    .then(|| self.edgeless_find_highlights(palette, vp_size))
+                    .into_iter()
+                    .flatten(),
+            )
+            .children(
+                (!presenting)
+                    .then(|| self.render_page_find(viewport_width, palette, window, cx))
+                    .flatten(),
+            )
             .into_any_element()
     }
 }

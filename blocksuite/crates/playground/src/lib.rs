@@ -17,6 +17,9 @@ mod chrome;
 mod database_authoring;
 mod doc_panel;
 pub mod edgeless;
+mod edgeless_find;
+mod full_doc_capture;
+pub use full_doc_capture::{CaptureError, DocumentCapture, PaperSize};
 pub mod editor_session;
 mod editor_typography;
 #[cfg(test)]
@@ -877,6 +880,10 @@ pub(crate) mod tests {
     }
 
     impl Session {
+        pub(crate) fn advance_clock(&self, delta: std::time::Duration) {
+            self.platform.advance_clock(delta);
+        }
+
         /// Draw a frame through the real `Window::draw()` and read it back.
         pub(crate) fn frame(&self) -> (FrameSnapshot, image::RgbaImage) {
             self.headless.request_frame();
