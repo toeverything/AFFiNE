@@ -465,7 +465,11 @@ pub(super) fn render_detail_header(
     };
     let is_template = shell.state.store.doc_is_template(&entry.meta.id);
     let show_journal_template = journal && is_template && width > 400.0;
-    let writable = !readonly && !entry.meta.trashed && entry.is_hydrated();
+    let workspace_readonly = shell.is_workspace_readonly();
+    let pane_locked = shell.is_pane_locked(pane.id, pane.active_tab().id, &entry.meta.id);
+    let can_toggle_lock = shell.can_edit_doc(&entry.meta.id);
+    let effective_readonly = workspace_readonly || entry.meta.trashed || pane_locked;
+    let writable = !effective_readonly && entry.is_hydrated();
     let ControlId { element, snapshot } = id("mode_switch");
     let mut modes = div()
         .id(element)
@@ -550,7 +554,12 @@ pub(super) fn render_detail_header(
     }
     header = header.children(readonly.then(readonly_badge));
     if journal {
-        let icons_width = f32::from(outer_controls + 1) * control_width;
+        let lock_width = match (can_toggle_lock, pane_locked, hide_doc_actions) {
+            (true, true, _) => 78.0 + gap,
+            (true, false, false) => control_width,
+            _ => 0.0,
+        };
+        let icons_width = f32::from(outer_controls + 1) * control_width + lock_width;
         let mode_width = 2.0 * (mode_button_width + mode_padding) + mode_gap + gap;
         let badge_width = if readonly {
             journal_badge_width + gap
@@ -587,6 +596,21 @@ pub(super) fn render_detail_header(
                 shell.state.theme,
             ));
         }
+    }
+    if can_toggle_lock && (pane_locked || !hide_doc_actions) {
+        let lock_target = target.clone();
+        header = header.child(super::page_header::render_topbar_lock_control(
+            index,
+            pane_locked,
+            icon_width,
+            palette,
+            cx.listener(move |this, _, _, cx| {
+                if lock_target.activate(this) {
+                    this.toggle_pane_lock(lock_target.pane, lock_target.tab, &lock_target.doc);
+                    cx.notify();
+                }
+            }),
+        ));
     }
     if show_doc_actions {
         let favorite = entry.meta.is_favorite;

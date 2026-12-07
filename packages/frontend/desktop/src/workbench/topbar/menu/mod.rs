@@ -224,6 +224,8 @@ enum MenuAction {
     Outline,
     Frames,
     Favorite,
+    ToggleLock,
+    ToggleTemplate,
     Info,
     Split,
     Duplicate,
@@ -241,6 +243,7 @@ impl MenuAction {
             Self::Rename
                 | Self::SwitchMode(..)
                 | Self::Favorite
+                | Self::ToggleTemplate
                 | Self::Duplicate
                 | Self::Import
                 | Self::Trash
@@ -260,11 +263,14 @@ fn run_menu_action(
         shell.close_header_overlay(window, cx);
         return;
     }
-    if shell.state.store.is_readonly_sqlite() && action.edits_doc() {
+    if !shell.can_edit_doc(&target.doc) && action.edits_doc() {
         return;
     }
     match action {
         MenuAction::Rename => {
+            if shell.is_pane_readonly(target.pane, target.tab, &target.doc) {
+                return;
+            }
             if let Some(entry) = shell.state.store.get_doc(&target.doc) {
                 shell.begin_title_edit(
                     target.clone(),
@@ -334,6 +340,17 @@ fn run_menu_action(
         MenuAction::Favorite => {
             shell.state.store.toggle_favorite(&target.doc);
         }
+        MenuAction::ToggleLock => {
+            shell.toggle_pane_lock(target.pane, target.tab, &target.doc);
+        }
+        MenuAction::ToggleTemplate => {
+            if shell.can_edit_doc(&target.doc) {
+                let next = !shell.state.store.doc_is_template(&target.doc);
+                if shell.state.store.set_doc_is_template(&target.doc, next) {
+                    shell.flush_persistence();
+                }
+            }
+        }
         MenuAction::Split if f32::from(window.viewport_size().width) >= SPLIT_BREAKPOINT => {
             shell.sync_editors(cx);
             let mode = shell.state.split.active().active_mode();
@@ -367,7 +384,7 @@ pub(in crate::workbench) fn render_header_overlay(
     }
     let target = &overlay.target;
     let entry = shell.state.store.get_doc(&target.doc)?;
-    let locked = shell.state.store.is_readonly_sqlite() || entry.meta.trashed;
+    let locked = !shell.can_edit_doc(&entry.meta.id);
     let (width, height) = size;
     if let OverlayKind::Menu {
         right,
@@ -402,6 +419,19 @@ pub(in crate::workbench) fn render_header_overlay(
         } else {
             ("Favorite", icons::FAVORITE)
         };
+        let is_template = shell.state.store.doc_is_template(&entry.meta.id);
+        let (template_label, template_icon) = if is_template {
+            ("Remove from templates", icons::PAGE)
+        } else {
+            ("Save as template", icons::PAGE)
+        };
+        let can_toggle_lock = shell.can_edit_doc(&entry.meta.id);
+        let pane_locked = shell.is_pane_locked(target.pane, target.tab, &entry.meta.id);
+        let (lock_label, lock_icon) = if pane_locked {
+            ("Unlock page", icons::UNLOCK)
+        } else {
+            ("Lock page", icons::LOCK)
+        };
         use MenuAction::*;
         let row = |action, id, label, icon| Some((action, id, label, icon));
         let convert = SwitchMode(mode, view_mode);
@@ -411,6 +441,8 @@ pub(in crate::workbench) fn render_header_overlay(
                 (!is_journal).then_some((Rename, "rename", "Rename", icons::EDIT)),
                 row(convert, "switch_mode", convert_label, convert_icon),
                 row(Favorite, "favorite", favorite_label, favorite_icon),
+                can_toggle_lock.then_some((ToggleLock, "lock_page", lock_label, lock_icon)),
+                row(ToggleTemplate, "template", template_label, template_icon),
             ],
             &[
                 row(NewTab, "new_tab", "Open in new tab", icons::OPEN_IN_NEW),
@@ -443,10 +475,11 @@ pub(in crate::workbench) fn render_header_overlay(
             .filter(|group| group.iter().any(Option::is_some));
 
         let menu_width = (width - 16.0).clamp(0.0, 228.0);
+        let row_height = if height < 520.0 { 26.0 } else { 32.0 };
         let menu_height = 1.0
             + groups
                 .clone()
-                .map(|group| 9.0 + 32.0 * group.iter().flatten().count() as f32)
+                .map(|group| 9.0 + row_height * group.iter().flatten().count() as f32)
                 .sum::<f32>();
         let top = top.min((height - menu_height - 8.0).max(8.0));
         let left = (right - menu_width).clamp(8.0, (width - menu_width - 8.0).max(8.0));
@@ -484,6 +517,7 @@ pub(in crate::workbench) fn render_header_overlay(
             }
             for &(action, id, label, icon) in group.iter().flatten() {
                 let disabled = (locked && action.edits_doc())
+                    || (pane_locked && matches!(action, Rename))
                     || (matches!(action, Duplicate) && !entry.is_hydrated());
                 let color = if matches!(action, Trash) {
                     palette.danger
@@ -503,6 +537,7 @@ pub(in crate::workbench) fn render_header_overlay(
                         run_menu_action(action, &target, shell, palette, window, cx);
                     }),
                 )
+                .h(px(row_height))
                 .snapshot_text(label)
                 .px(px(8.0))
                 .text_size(px(14.0))

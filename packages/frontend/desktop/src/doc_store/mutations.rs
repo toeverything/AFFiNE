@@ -118,15 +118,7 @@ impl DesktopDocStore {
             return id.clone();
         }
         let template_id = if intent_id.is_none() {
-            let tpl_settings = self.template_settings();
-            let candidate = if journal_date.is_some() {
-                tpl_settings.journal_template_id
-            } else if tpl_settings.enable_page_template {
-                tpl_settings.page_template_id
-            } else {
-                None
-            };
-            candidate.filter(|tpl_id| self.docs.get(tpl_id).is_some_and(|e| !e.meta.trashed))
+            self.resolve_default_template_id(journal_date.is_some())
         } else {
             None
         };
@@ -249,6 +241,9 @@ impl DesktopDocStore {
         let snap = entry.snapshot.clone();
         populate_note_and_surface_ids(&mut entry, &snap);
         self.docs.insert(id.clone(), entry);
+        if let Some(ref tpl_id) = template_id {
+            self.apply_copied_template_properties(tpl_id, &id, now_ms);
+        }
         if let Some(delta) = template_delta {
             self.enqueue_doc_update(&id, delta);
             let _ = self.with_session(now_ms, |_| Ok(()));

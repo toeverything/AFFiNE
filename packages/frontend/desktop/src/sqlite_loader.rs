@@ -122,6 +122,7 @@ async fn read_workspace_snapshot(storage: &SqliteDocStorage) -> Result<Workspace
         WorkspaceDbTableName::DocProperties,
         WorkspaceDbTableName::DocCustomPropertyInfo,
         WorkspaceDbTableName::PinnedCollections,
+        WorkspaceDbTableName::ExplorerIcon,
     ] {
         let doc_id = table.local_doc_id();
         if let Some(rec) = storage

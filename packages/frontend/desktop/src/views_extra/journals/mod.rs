@@ -103,7 +103,7 @@ impl RenderOnce for JournalPlaceholder {
             return div().child("Journal date unavailable.").into_any_element();
         };
         let palette = self.palette;
-        let writable = !shell.state.store.is_readonly_sqlite();
+        let writable = !shell.is_workspace_readonly();
         let create = button_with_fill(
             "desktop.journals.create",
             if date == shell.state.today_date {
@@ -118,9 +118,25 @@ impl RenderOnce for JournalPlaceholder {
         .snapshot("desktop.journals.create", Some("desktop.journals.view"));
         let create = if writable {
             let date = date.to_owned();
-            create.on_click(journal_action(&self.shell, &location, move |state| {
-                state.create_journal(&date);
-            }))
+            let shell = self.shell.clone();
+            let location = location.clone();
+            create.on_click(move |_, _, app| {
+                shell.update(app, |shell, cx| {
+                    if shell.is_workspace_readonly() {
+                        return;
+                    }
+                    if let Some(pane) = location.pane_index(shell) {
+                        shell.sync_editors(cx);
+                        shell.state.split.focus_pane(pane);
+                        let id = shell.state.create_journal(&date);
+                        if !id.is_empty() {
+                            shell.state.store.ensure_doc_journal_property(&id, &date);
+                            shell.flush_persistence();
+                        }
+                        cx.notify();
+                    }
+                });
+            })
         } else {
             create
         };

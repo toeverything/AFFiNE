@@ -6,6 +6,7 @@ mod connected_workspace;
 mod interaction;
 mod keys;
 mod local_workspace;
+pub(crate) mod page_header;
 pub(crate) mod preferences;
 mod registry;
 mod search_input;
@@ -101,7 +102,12 @@ pub struct DesktopShellView {
     settings_focus: FocusHandle,
     collection_editor_focus: FocusHandle,
     header_focus: FocusHandle,
+    pub(crate) page_header_focus: FocusHandle,
     header_overlay: Option<HeaderOverlay>,
+    pub(crate) page_header_overlay: Option<page_header::PageHeaderOverlay>,
+    locked_panes: std::collections::BTreeSet<(String, crate::split_view::PaneId, u64, String)>,
+    page_header_expanded:
+        std::collections::BTreeSet<(String, crate::split_view::PaneId, u64, String)>,
     title_edit: Option<TitleEdit>,
     three_pane_drag: Option<ThreePaneDrag>,
     #[cfg(target_arch = "wasm32")]
@@ -156,7 +162,11 @@ impl DesktopShellView {
             settings_focus: cx.focus_handle(),
             collection_editor_focus: cx.focus_handle(),
             header_focus: cx.focus_handle(),
+            page_header_focus: cx.focus_handle(),
             header_overlay: None,
+            page_header_overlay: None,
+            locked_panes: std::collections::BTreeSet::new(),
+            page_header_expanded: std::collections::BTreeSet::new(),
             title_edit: None,
             three_pane_drag: None,
             #[cfg(target_arch = "wasm32")]
@@ -284,6 +294,7 @@ impl Render for DesktopShellView {
                 self.was_split = split;
             }
             let active_pane_ids = self.state.split.mounted_pane_ids();
+            self.retain_page_header_panes(&active_pane_ids);
             self.editor_host.retain_panes(&active_pane_ids, cx);
             self.editor_host
                 .sync_focused_pane(self.state.split.active().id, window, cx);
@@ -352,9 +363,11 @@ impl Render for DesktopShellView {
         let peek_info_open = peek_open && self.state.peek_view.info_open;
 
         let editor_open = self.state.collection_editor.is_some();
-        if quick_search_open || peek_open || settings_open || editor_open {
+        let hide_header_overlays = quick_search_open || peek_open || settings_open || editor_open;
+        if hide_header_overlays {
             self.header_overlay = None;
         }
+        self.drop_stale_page_header_overlay(hide_header_overlays);
         self.drop_stale_header_controls(cx);
         let cloud_open = self.cloud.dialog.is_some();
         let modal_focus = if cloud_open {
@@ -369,10 +382,12 @@ impl Render for DesktopShellView {
             Some(self.peek_focus.info_focus.clone())
         } else if self.header_overlay.is_some() {
             Some(self.header_focus.clone())
+        } else if self.page_header_overlay.is_some() {
+            Some(self.page_header_focus.clone())
         } else {
             None
         };
-        if (!peek_info_open && self.header_overlay.is_none())
+        if (!peek_info_open && self.header_overlay.is_none() && self.page_header_overlay.is_none())
             || !modal_focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx))
@@ -431,6 +446,7 @@ impl Render for DesktopShellView {
             || drawer_open
             || inspector_floating
             || self.header_overlay.is_some()
+            || self.page_header_overlay.is_some()
             || self.title_edit.is_some()
             || self.resize.is_some()
             || self.three_pane_drag.is_some();
@@ -472,6 +488,14 @@ impl Render for DesktopShellView {
                 .then(|| crate::cloud::chrome::recovery_banner(self, palette, cx))
                 .flatten();
             let banner_height = if banner.is_some() { 40.0 } else { 0.0 };
+            let (pane_readonly, page_header_el, page_header_h) = self.prepare_pane_page_header(
+                idx,
+                pane_w,
+                pane_origin_x,
+                pane_origin_y + banner_height,
+                palette,
+                cx,
+            );
             let content = render_pane_content(
                 &mut self.state.split.panes[idx],
                 idx,
@@ -484,6 +508,8 @@ impl Render for DesktopShellView {
                 pane_w,
                 (pane_body_h - banner_height).max(0.0),
                 self.state.inspector_tab.is_none(),
+                pane_readonly,
+                page_header_el.map(|el| (el, page_header_h)),
                 cx,
             );
             if idx == self.state.split.active_pane
@@ -720,6 +746,11 @@ impl Render for DesktopShellView {
         if let Some(header_overlay) = render_header_overlay(self, (vp_w, vp_h), palette, cx) {
             root = root.child(header_overlay);
         }
+        if let Some(ph_overlay) =
+            page_header::render_page_header_overlay(self, (vp_w, vp_h), palette, cx)
+        {
+            root = root.child(ph_overlay);
+        }
         let editor_focus = self.collection_editor_focus.clone();
         root = root.children(self.render_collection_editor(&editor_focus, window, cx));
         if cloud_open {
@@ -744,6 +775,7 @@ impl Render for DesktopShellView {
             || editor_open
             || peek_info_open
             || self.header_overlay.is_some()
+            || self.page_header_overlay.is_some()
         {
             self.peek_focus.cover(&self.editor_host, window, cx);
         } else if !peek_open {

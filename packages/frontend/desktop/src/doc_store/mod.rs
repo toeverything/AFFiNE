@@ -25,6 +25,9 @@ use blocksuite_playground_doc::{
     read::PageSnapshot, session::PageDocSession, try_random_client_id,
 };
 pub(crate) use database_backlinks::{DatabaseBacklink, DatabaseCellEdit, select_option_rgb};
+pub use explorer_icon::{
+    EXPLORER_EMOJI_CATALOG, ExplorerIconData, ExplorerIconKind, matching_explorer_emoji,
+};
 pub(crate) use explorer_prefs::{
     DisplayPreference, ExplorerGroupBy, ExplorerOrder, ExplorerPrefsStore,
     ExplorerPropertySnapshot, ExplorerRouteScope, ExplorerViewMode, RouteExplorerState,
@@ -636,6 +639,7 @@ impl DesktopDocStore {
 
 mod backup;
 mod database_backlinks;
+mod explorer_icon;
 mod explorer_prefs;
 mod favorites;
 mod hydration;

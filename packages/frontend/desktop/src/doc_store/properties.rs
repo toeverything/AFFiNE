@@ -238,6 +238,77 @@ impl DesktopDocStore {
             == Some(true)
     }
 
+    /// Ensure `db$docProperties.journal` stores `date` for `doc_id` (and never marks it as a
+    /// template), writing only when missing or different.
+    pub(crate) fn ensure_doc_journal_property(&mut self, doc_id: &str, date: &str) -> bool {
+        let Some(entry) = self.get_doc(doc_id) else {
+            return false;
+        };
+        if self.is_readonly_sqlite() || entry.meta.trashed {
+            return false;
+        }
+        let existing = self
+            .directory
+            .db()
+            .db_table(DOC_PROPERTIES)
+            .and_then(|table| table.get_raw_row(doc_id))
+            .and_then(|row| {
+                row.get("journal")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_owned)
+            });
+        if existing.as_deref() == Some(date) {
+            return false;
+        }
+        let default_mode = entry.meta.default_mode;
+        let now = self.writer_now();
+        let session_sync = self.with_session(now, |session| {
+            let diff = {
+                let mut dir = session.directory().lock_directory();
+                patch_local_property(dir.db_mut(), doc_id, "journal", json!(date), default_mode)?
+            };
+            if let Some(bytes) = diff {
+                let table_doc_id = DOC_PROPERTIES.local_doc_id();
+                let _ = session.queue_doc_update(&table_doc_id, bytes.clone(), now);
+                session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
+                    doc_id: table_doc_id,
+                    update: bytes,
+                }]);
+            }
+            Ok(session
+                .directory()
+                .lock_directory()
+                .db()
+                .db_table(DOC_PROPERTIES)
+                .and_then(|t| t.encode_update_v1().ok()))
+        });
+        match session_sync {
+            Some(Ok(Some(bytes))) => {
+                let _ = self
+                    .directory
+                    .db_mut()
+                    .load_db_table(DOC_PROPERTIES, &bytes);
+            }
+            Some(Ok(None)) => {}
+            Some(Err(_)) => return false,
+            None => {
+                if patch_local_property(
+                    self.directory.db_mut(),
+                    doc_id,
+                    "journal",
+                    json!(date),
+                    default_mode,
+                )
+                .is_err()
+                {
+                    return false;
+                }
+            }
+        }
+        self.touch_meta();
+        true
+    }
+
     pub fn set_doc_is_template(&mut self, doc_id: &str, is_template: bool) -> bool {
         let Some(entry) = self.get_doc(doc_id) else {
             return false;
