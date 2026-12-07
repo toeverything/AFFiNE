@@ -74,11 +74,13 @@ impl CloudTextInput {
         &mut self,
         disabled: bool,
         palette: DesktopPalette,
+        placeholder: &'static str,
         invalid: bool,
         on_submit: SubmitCallback,
         on_edit: EditCallback,
     ) {
         self.sync(disabled, palette, on_submit);
+        self.placeholder = placeholder;
         self.invalid = invalid;
         self.on_edit = Some(on_edit);
     }
@@ -288,6 +290,7 @@ impl Render for CloudTextInput {
         let mut root = div()
             .id(self.id.clone())
             .snapshot(self.snapshot.to_owned(), Some(MODAL_ID))
+            .snapshot_text(self.placeholder)
             .snapshot_focused(focused)
             .relative()
             .track_focus(&self.focus)

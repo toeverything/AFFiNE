@@ -7,7 +7,10 @@ use std::{
 
 use affine_desktop::{
     DesktopAppState, QuickCommandId,
-    i18n::{Locale, qa_state, quick_command_label, workbench, workbench_for},
+    i18n::{
+        Locale, extract_password_link_label, parse_legal_message, qa_state, quick_command_label,
+        sign_in, sign_in_for, workbench, workbench_for,
+    },
     quick_search::QuickSearchState,
 };
 use ui_tokens::ThemeMode;
@@ -68,6 +71,17 @@ fn fixed_workbench_lookups_perform_zero_heap_allocations() {
                 let _ = quick_command_label(locale, QuickCommandId::ToggleSidebar);
                 let _ = qa_state(locale, true);
                 let _ = qa_state(locale, false);
+                let si = sign_in(tag);
+                let si_enum = sign_in_for(locale);
+                assert!(std::ptr::eq(si, si_enum));
+                assert!(!si.sign_in_title.is_empty());
+                assert!(!si.email_continue.is_empty());
+                assert!(!si.code_continue.is_empty());
+                assert!(!si.server_connect.is_empty());
+                let legal = parse_legal_message(si.legal_message);
+                assert!(!legal.terms.is_empty());
+                assert!(!legal.privacy.is_empty());
+                assert!(!extract_password_link_label(si.code_password_link).is_empty());
             }
         }
     });
@@ -105,6 +119,7 @@ fn thousand_language_switches_preserve_static_pointers_and_do_not_leak() {
                 Locale::parse(&state.display_language),
                 QuickCommandId::NewPage,
             );
+            let _ = sign_in(&state.display_language).sign_in_title;
             qs.set_query("");
         });
         let delta = allocs as isize - deallocs as isize;
@@ -124,6 +139,7 @@ fn thousand_language_switches_preserve_static_pointers_and_do_not_leak() {
     );
     state.display_language = "en".to_owned();
     assert_eq!(workbench(&state.display_language) as *const _, en_ptr);
+    assert!(std::ptr::eq(sign_in("zh_CN"), sign_in_for(Locale::ZhHans)));
 }
 
 #[test]

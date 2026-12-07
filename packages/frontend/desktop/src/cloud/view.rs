@@ -55,6 +55,13 @@ impl RenderOnce for CloudModal {
                 ..
             }
         );
+        let add_server_dialog = matches!(
+            dialog,
+            CloudDialog::SignIn {
+                server_draft: Some(_),
+                ..
+            } | CloudDialog::AddServer
+        );
         if sign_in {
             let key = ui::ElementId::NamedInteger(
                 "desktop.shell.cloud_scroll".into(),
@@ -68,6 +75,7 @@ impl RenderOnce for CloudModal {
             self.scroll = Some(scroll);
         }
         let shell = self.shell.read(app);
+        let s = crate::i18n::sign_in(&shell.state.display_language);
         let dialog = match shell.cloud.dialog.as_ref() {
             Some(dialog) => dialog,
             None => return div(),
@@ -75,12 +83,12 @@ impl RenderOnce for CloudModal {
         let (title, body) = match dialog {
             CloudDialog::SignIn {
                 server_draft: None, ..
-            } => ("Sign in to AFFiNE", self.sign_in(window, app)),
+            } => (s.sign_in_title, self.sign_in(window, app)),
             CloudDialog::SignIn {
                 server_draft: Some(_),
                 ..
             }
-            | CloudDialog::AddServer => ("Add self-hosted server", self.add_server(window, app)),
+            | CloudDialog::AddServer => (s.add_server_title, self.add_server(window, app)),
             CloudDialog::SignOut {
                 scope,
                 pending_count,
@@ -112,9 +120,15 @@ impl RenderOnce for CloudModal {
                 ..
             })
         ) {
-            Some("Sign-in could not be completed. Try again.".to_owned())
+            Some(s.sign_in_failed.to_owned())
         } else {
-            shell.cloud.error.clone()
+            shell.cloud.error.as_deref().map(|error| {
+                if add_server_dialog {
+                    crate::i18n::localize_server_error(error, s)
+                } else {
+                    crate::i18n::localize_sign_in_error(error, s)
+                }
+            })
         };
         let dismiss = self.shell.downgrade();
         let escape = self.shell.downgrade();
@@ -131,7 +145,7 @@ impl RenderOnce for CloudModal {
         let close = div()
             .id(close_id)
             .snapshot(close_id, Some(MODAL_ID))
-            .snapshot_text("Close")
+            .snapshot_text(s.close)
             .focus_visible(move |style| style.border_1().border_color(palette.accent))
             .size(px(32.0))
             .flex_shrink(0.0)
@@ -204,6 +218,8 @@ impl RenderOnce for CloudModal {
                     .children(sign_in.then(|| self.sign_in_logo()))
                     .child(
                         div()
+                            .snapshot("desktop.shell.cloud_title", Some(MODAL_ID))
+                            .snapshot_text(title)
                             .when(sign_in, |title| {
                                 title.w_full().text_align(ui::TextAlign::Center)
                             })

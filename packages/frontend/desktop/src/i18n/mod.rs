@@ -11,10 +11,14 @@ mod labels_a;
 mod labels_b;
 mod nordic_med;
 mod share;
+mod sign_in;
+mod sign_in_a;
+mod sign_in_b;
 
 pub use helpers::*;
 pub use labels::*;
 pub use share::*;
+pub use sign_in::*;
 use ui::SharedString;
 
 /// Supported canonical workbench locales.

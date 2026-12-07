@@ -51,7 +51,11 @@ struct Server {
     exchanges: usize,
     captcha: bool,
     fail_send: bool,
+    fail_probe: bool,
     pending_send: Option<tokio::sync::oneshot::Receiver<()>>,
+    last_password: Option<String>,
+    last_code: Option<String>,
+    last_probe_origin: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -124,10 +128,18 @@ impl SessionPort for Host {
         _: &'a CanonicalOrigin,
         exchange: LoginExchange,
     ) -> RemoteFuture<'a, SessionGrant> {
-        self.0.borrow_mut().exchanges += 1;
-        if let LoginExchange::VerificationCode { code, attempt_id } = exchange {
-            assert_eq!(code, "012345");
-            assert_eq!(attempt_id, "email-attempt");
+        let mut server = self.0.borrow_mut();
+        server.exchanges += 1;
+        match exchange {
+            LoginExchange::Password { password, .. } => {
+                server.last_password = Some(password);
+            }
+            LoginExchange::VerificationCode { code, attempt_id } => {
+                assert_eq!(code, "012345");
+                assert_eq!(attempt_id, "email-attempt");
+                server.last_code = Some(code);
+            }
+            _ => {}
         }
         Box::pin(async { Err(RemoteError::SessionExpired) })
     }
@@ -150,6 +162,10 @@ impl ServerProbePort for Host {
     fn probe<'a>(&'a mut self, origin: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
         let mut server = self.0.borrow_mut();
         server.probes += 1;
+        server.last_probe_origin = Some(origin.as_str().to_owned());
+        if server.fail_probe {
+            return Box::pin(async { Err(RemoteError::TransientNetwork) });
+        }
         let providers: &[&str] = if origin.as_str() == "https://app.affine.pro" {
             &server.providers
         } else {
@@ -376,6 +392,17 @@ impl Session {
         image.save(path)?;
         Ok(())
     }
+
+    fn set_language(&self, lang: &str) -> Result<()> {
+        self.app.update(|app| {
+            self.shell.update(app, |shell, _, cx| {
+                shell.state.display_language = lang.to_owned();
+                cx.notify();
+            })
+        })?;
+        self.platform.run_until_parked();
+        Ok(())
+    }
 }
 
 fn session(server: Server) -> Result<Session> {
@@ -418,7 +445,7 @@ fn raw_email_validation_precedes_all_submission_requests() -> Result<()> {
         );
         if !valid {
             assert_eq!(server.probes, probes, "{email:?}");
-            assert_eq!(session.label(ERROR)?, "Enter a valid email address.");
+            assert_eq!(session.label(ERROR)?, "Invalid email");
         }
         assert_eq!(server.mails, 0);
     }
@@ -550,10 +577,10 @@ fn resend_uses_the_scheduler_and_a_failed_send_starts_no_cooldown() -> Result<()
     assert_eq!(session.host.0.borrow().mails, 2);
     let mut last = 0;
     for (at, label) in [
-        (0, "Resend code in 60 s"),
-        (1, "Resend code in 60 s"),
-        (59_000, "Resend code in 1 s"),
-        (59_999, "Resend code in 1 s"),
+        (0, "Resend in 60s"),
+        (1, "Resend in 60s"),
+        (59_000, "Resend in 1s"),
+        (59_999, "Resend in 1s"),
         (60_000, "Resend code"),
     ] {
         session
@@ -841,5 +868,357 @@ fn render_sign_in_evidence() -> Result<()> {
         ..Default::default()
     })));
     Session::new(390, 320, ThemeMode::Light, host)?.save(&out.join("short-sign-in-focus.png"))?;
+    Ok(())
+}
+
+#[test]
+fn sign_in_modal_switches_en_zh_hans_and_fr_while_keeping_english_snapshot_ids() -> Result<()> {
+    let session = session(Server {
+        methods: vec![LoginMethod::Password, LoginMethod::MagicLink],
+        providers: vec!["Google", "GitHub"],
+        ..Default::default()
+    })?;
+
+    for (lang, title, email_lbl, email_ph, email_btn, add_srv, local, terms, privacy) in [
+        (
+            "en",
+            "Sign in to AFFiNE",
+            "Email",
+            "Enter your email address",
+            "Continue with email",
+            "Connect to your AFFiNE server",
+            "Start AFFiNE without an account",
+            "Terms of Conditions",
+            "Privacy Policy",
+        ),
+        (
+            "zh-Hans",
+            "登录 AFFiNE",
+            "电子邮件",
+            "请输入电子邮件地址",
+            "以电子邮件继续",
+            "连接到你的 AFFiNE 服务器",
+            "略过登录直接启动AFFiNE",
+            "条件条款",
+            "隐私政策",
+        ),
+        (
+            "fr",
+            "Sign in to AFFiNE",
+            "Email",
+            "Rentrer votre adresse mail",
+            "Se connecter avec une adresse mail",
+            "Connect to your AFFiNE server",
+            "Démarrer AFFiNE sans compte",
+            "Conditions générales d'utilisation",
+            "Politique de confidentialité",
+        ),
+    ] {
+        session.set_language(lang)?;
+        let frame = session.frame()?;
+        for id in [
+            MODAL,
+            "desktop.shell.cloud_title",
+            "desktop.shell.cloud_oauth.0",
+            "desktop.shell.cloud_or",
+            EMAIL,
+            "desktop.shell.cloud_email.label",
+            "Continue with email",
+            ADD,
+            "desktop.shell.cloud_continue_local",
+            "desktop.shell.cloud_terms",
+            "desktop.shell.cloud_privacy",
+        ] {
+            assert!(frame.elements.contains_key(id), "missing {id} for {lang}");
+        }
+        assert_eq!(session.label("desktop.shell.cloud_title")?, title);
+        assert_eq!(
+            session.label("desktop.shell.cloud_oauth.0")?,
+            "Continue with Google"
+        );
+        assert_eq!(session.label("desktop.shell.cloud_or")?, "or");
+        assert_eq!(session.label("desktop.shell.cloud_email.label")?, email_lbl);
+        assert_eq!(session.label(EMAIL)?, email_ph);
+        assert_eq!(session.label("Continue with email")?, email_btn);
+        assert_eq!(session.label(ADD)?, add_srv);
+        assert_eq!(session.label("desktop.shell.cloud_continue_local")?, local);
+        assert_eq!(session.label("desktop.shell.cloud_terms")?, terms);
+        assert_eq!(session.label("desktop.shell.cloud_privacy")?, privacy);
+    }
+
+    // Password page
+    session.action(Action::Email("lin@example.com".into()))?;
+    for (lang, pw_lbl, pw_btn, forgot, magic, back) in [
+        (
+            "en",
+            "Password",
+            "Sign in to AFFiNE",
+            "Forgot password",
+            "Sign in with magic link",
+            "Back",
+        ),
+        (
+            "zh-Hans",
+            "密码",
+            "登录 AFFiNE",
+            "忘记密码",
+            "使用魔法链接登录",
+            "返回首页",
+        ),
+        (
+            "fr",
+            "Mot de passe",
+            "Sign in to AFFiNE",
+            "Mot de passe oublié",
+            "Se connecter avec le lien magique",
+            "Retour à l'accueil",
+        ),
+    ] {
+        session.set_language(lang)?;
+        let frame = session.frame()?;
+        assert!(frame.elements.contains_key(PASSWORD));
+        assert!(frame.elements.contains_key("Sign in"));
+        assert_eq!(session.label("desktop.shell.cloud_password.label")?, pw_lbl);
+        assert_eq!(session.label(PASSWORD)?, pw_lbl);
+        assert_eq!(session.label("Sign in")?, pw_btn);
+        assert_eq!(
+            session.label("desktop.shell.cloud_forgot_password")?,
+            forgot
+        );
+        assert_eq!(session.label("desktop.shell.cloud_send_link")?, magic);
+        assert_eq!(session.label(BACK)?, back);
+    }
+
+    // Code page
+    session.click("desktop.shell.cloud_send_link")?;
+    for (lang, code_lbl, code_btn, resend, use_pw) in [
+        (
+            "en",
+            "Verification code",
+            "Continue with code",
+            "Resend in 60s",
+            "sign in with password",
+        ),
+        (
+            "zh-Hans",
+            "验证码",
+            "输入验证码",
+            "在 60 秒后重新发送",
+            "密码登录",
+        ),
+        (
+            "fr",
+            "Code de vérification",
+            "Continuer avec le code",
+            "Renvoyer dans 60 secondes",
+            "connectez-vous avec votre mot de passe",
+        ),
+    ] {
+        session.set_language(lang)?;
+        let frame = session.frame()?;
+        assert!(frame.elements.contains_key(CODE));
+        assert!(frame.elements.contains_key("Verify code"));
+        assert_eq!(session.label("desktop.shell.cloud_code.label")?, code_lbl);
+        assert_eq!(session.label(CODE)?, code_lbl);
+        assert_eq!(session.label("Verify code")?, code_btn);
+        assert_eq!(session.label(RESEND)?, resend);
+        assert_eq!(session.label("desktop.shell.cloud_use_password")?, use_pw);
+    }
+
+    // Add self-hosted server page
+    session.click(BACK)?;
+    session.click(ADD)?;
+    for (lang, title, url_lbl, btn, back) in [
+        (
+            "en",
+            "Self-hosted AFFiNE",
+            "AFFiNE Server URL",
+            "Connect",
+            "Back",
+        ),
+        (
+            "zh-Hans",
+            "自托管 AFFiNE",
+            "AFFiNE 服务器地址",
+            "连接",
+            "返回首页",
+        ),
+        (
+            "fr",
+            "Self-hosted AFFiNE",
+            "AFFiNE Server URL",
+            "Se connecter",
+            "Retour à l'accueil",
+        ),
+    ] {
+        session.set_language(lang)?;
+        let frame = session.frame()?;
+        assert!(frame.elements.contains_key("desktop.shell.cloud_origin"));
+        assert!(frame.elements.contains_key("Add server"));
+        assert_eq!(session.label("desktop.shell.cloud_title")?, title);
+        assert_eq!(session.label("desktop.shell.cloud_origin.label")?, url_lbl);
+        assert_eq!(
+            session.label("desktop.shell.cloud_origin")?,
+            "https://your-server.com"
+        );
+        assert_eq!(session.label("Add server")?, btn);
+        assert_eq!(session.label(BACK)?, back);
+    }
+    Ok(())
+}
+
+#[test]
+fn hot_language_switch_preserves_password_code_and_server_drafts_in_place() -> Result<()> {
+    // 1. Password draft preserved across zh-Hans -> fr
+    let session = session(Server {
+        methods: vec![LoginMethod::Password, LoginMethod::MagicLink],
+        ..Default::default()
+    })?;
+    session.set_language("zh-Hans")?;
+    session.action(Action::Email("lin@example.com".into()))?;
+    session.click(PASSWORD)?;
+    let pw_draft = "keep-my-pass-42";
+    session.input(|input| input.replace_text_in_range(None, pw_draft))?;
+    assert_eq!(session.label("desktop.shell.cloud_password.label")?, "密码");
+    assert_eq!(session.label(PASSWORD)?, "密码");
+    assert_eq!(session.label("Sign in")?, "登录 AFFiNE");
+    assert!(session.frame()?.elements["Sign in"].interactive);
+
+    session.set_language("fr")?;
+    assert_eq!(
+        session.label("desktop.shell.cloud_password.label")?,
+        "Mot de passe"
+    );
+    assert_eq!(session.label(PASSWORD)?, "Mot de passe");
+    assert_eq!(
+        session.label("desktop.shell.cloud_forgot_password")?,
+        "Mot de passe oublié"
+    );
+    assert_eq!(session.label("Sign in")?, "Sign in to AFFiNE");
+    assert!(session.frame()?.elements["Sign in"].interactive);
+    assert_eq!(
+        session
+            .input(|input| input.text_for_range(0..pw_draft.len(), &mut None))?
+            .as_deref(),
+        Some("•••••••••••••••")
+    );
+    session.click("Sign in")?;
+    assert_eq!(
+        session.host.0.borrow().last_password.as_deref(),
+        Some(pw_draft)
+    );
+
+    // 2. 6-digit code draft preserved across zh-Hans -> fr
+    session.set_language("zh-Hans")?;
+    session.open("")?;
+    session.action(Action::Email("lin@example.com".into()))?;
+    session.click("desktop.shell.cloud_send_link")?;
+    session.click(CODE)?;
+    let code_draft = "012345";
+    session.input(|input| input.replace_text_in_range(None, code_draft))?;
+    assert_eq!(session.label("desktop.shell.cloud_code.label")?, "验证码");
+    assert_eq!(session.label(CODE)?, "验证码");
+    assert_eq!(session.label("Verify code")?, "输入验证码");
+    assert!(session.frame()?.elements["Verify code"].interactive);
+
+    session.set_language("fr")?;
+    assert_eq!(
+        session.label("desktop.shell.cloud_code.label")?,
+        "Code de vérification"
+    );
+    assert_eq!(session.label(CODE)?, "Code de vérification");
+    assert_eq!(session.label("Verify code")?, "Continuer avec le code");
+    assert!(session.frame()?.elements["Verify code"].interactive);
+    assert_eq!(
+        session
+            .input(|input| input.text_for_range(0..32, &mut None))?
+            .as_deref(),
+        Some(code_draft)
+    );
+    session.click("Verify code")?;
+    assert_eq!(
+        session.host.0.borrow().last_code.as_deref(),
+        Some(code_draft)
+    );
+
+    // 3. Self-hosted server URL draft preserved across zh-Hans -> fr
+    session.set_language("zh-Hans")?;
+    session.open("")?;
+    session.click(ADD)?;
+    session.click("desktop.shell.cloud_origin")?;
+    let server_draft = "https://notes.example.com";
+    session.input(|input| input.replace_text_in_range(None, server_draft))?;
+    assert_eq!(
+        session.label("desktop.shell.cloud_origin.label")?,
+        "AFFiNE 服务器地址"
+    );
+    assert_eq!(session.label("Add server")?, "连接");
+    assert!(session.frame()?.elements["Add server"].interactive);
+
+    session.set_language("fr")?;
+    assert_eq!(
+        session.label("desktop.shell.cloud_origin.label")?,
+        "AFFiNE Server URL"
+    );
+    assert_eq!(session.label("Add server")?, "Se connecter");
+    assert_eq!(session.label(BACK)?, "Retour à l'accueil");
+    assert!(session.frame()?.elements["Add server"].interactive);
+    assert_eq!(
+        session
+            .input(|input| input.text_for_range(0..128, &mut None))?
+            .as_deref(),
+        Some(server_draft)
+    );
+    session.click("Add server")?;
+    assert_eq!(
+        session.host.0.borrow().last_probe_origin.as_deref(),
+        Some(server_draft)
+    );
+    Ok(())
+}
+
+#[test]
+fn add_server_probe_failure_localizes_and_hot_switches_in_place() -> Result<()> {
+    let session = session(Server::default())?;
+    session.set_language("zh-Hans")?;
+    session.click(ADD)?;
+    session.click("desktop.shell.cloud_origin")?;
+    session.input(|input| input.replace_text_in_range(None, "https://selfhost.example.com"))?;
+    session.host.0.borrow_mut().fail_probe = true;
+    session.click("Add server")?;
+    assert_eq!(session.label(ERROR)?, "无法连接至服务器。");
+
+    session.set_language("fr")?;
+    assert_eq!(
+        session.label(ERROR)?,
+        "Impossible de se connecter au serveur."
+    );
+
+    // Local endpoint syntax errors are preserved without being masked by server_error.
+    session.open("")?;
+    session.click(ADD)?;
+    session.click("desktop.shell.cloud_origin")?;
+    session.input(|input| input.replace_text_in_range(None, "not-a-valid-url"))?;
+    session.click("Add server")?;
+    assert!(session.label(ERROR)?.contains("invalid server URL"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "set AFFINE_SIGN_IN_ZH_EVIDENCE to capture zh-Hans light and dark screenshots"]
+fn render_zh_hans_sign_in_evidence() -> Result<()> {
+    let out = std::env::var("AFFINE_SIGN_IN_ZH_EVIDENCE")?;
+    let out = Path::new(&out);
+    std::fs::create_dir_all(out)?;
+    for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let host = Host(Rc::new(RefCell::new(Server {
+            methods: vec![LoginMethod::Password, LoginMethod::MagicLink],
+            providers: vec!["Google", "GitHub", "Apple"],
+            ..Default::default()
+        })));
+        let session = Session::new(1280, 800, theme, host)?;
+        session.set_language("zh-Hans")?;
+        session.save(&out.join(format!("sign-in-zh-hans-{name}.png")))?;
+    }
     Ok(())
 }
