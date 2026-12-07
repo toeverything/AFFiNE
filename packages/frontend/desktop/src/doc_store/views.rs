@@ -14,6 +14,7 @@ use std::{
 use affine_client::{
     FolderForest, FolderForestState, SearchDocument, SearchHit,
     domain::{CompiledCollection, FilterScope},
+    organize::LinkKind,
 };
 
 use affine_store::workspace_db::{FavoriteRef, WorkspaceDb, WorkspaceTag};
@@ -59,11 +60,22 @@ struct FolderNode {
 #[derive(Debug)]
 pub(crate) enum FolderChild {
     Folder(String),
-    Doc { link: String, doc: String },
+    Doc {
+        link: String,
+        doc: String,
+    },
+    /// A collection or tag link. `index` is the position of the target in
+    /// `DesktopDocStore::collections` or in `DocViewData::tags`.
+    Group {
+        link: String,
+        kind: LinkKind,
+        index: usize,
+    },
 }
 
 impl SidebarFolderTree {
-    fn build(forest: Option<&FolderForest>, store: &DesktopDocStore) -> Self {
+    /// Links to a deleted collection or tag show no row, as in `0.27.5`.
+    fn build(forest: Option<&FolderForest>, store: &DesktopDocStore, tags: &[VisibleTag]) -> Self {
         let Some(forest) = forest else {
             return Self::default();
         };
@@ -87,6 +99,36 @@ impl SidebarFolderTree {
                 &row.id,
                 FolderChild::Folder(row.id.clone()),
             ));
+        }
+        let collections: HashMap<&str, usize> = store
+            .collections
+            .iter()
+            .enumerate()
+            .map(|(index, collection)| (collection.id.as_str(), index))
+            .collect();
+        let tags: HashMap<&str, usize> = tags
+            .iter()
+            .enumerate()
+            .map(|(index, tag)| (tag.definition.id.as_str(), index))
+            .collect();
+        for row in &folders {
+            for link in forest.group_links_in_folder(&row.id) {
+                let targets = match link.kind {
+                    LinkKind::Collection => &collections,
+                    _ => &tags,
+                };
+                if let Some(&index) = targets.get(link.target.as_str()) {
+                    linked.entry(Some(&row.id)).or_default().push((
+                        &link.index,
+                        &link.link_id,
+                        FolderChild::Group {
+                            link: link.link_id.clone(),
+                            kind: link.kind,
+                            index,
+                        },
+                    ));
+                }
+            }
         }
         for entry in store.docs.values().filter(|e| !e.meta.trashed) {
             for placement in forest.placements_for_doc(&entry.meta.id) {
@@ -113,7 +155,7 @@ impl SidebarFolderTree {
                     node.docs
                         .extend(children.iter().filter_map(|child| match child {
                             FolderChild::Doc { doc, .. } => Some(doc.clone()),
-                            FolderChild::Folder(_) => None,
+                            FolderChild::Folder(_) | FolderChild::Group { .. } => None,
                         }));
                     node.children = children;
                 }
@@ -283,7 +325,7 @@ impl DocViews {
         journals.sort_by(|a, b| b.journal_date.cmp(&a.journal_date).then(a.id.cmp(&b.id)));
 
         let tags = visible_tags(store, &visible);
-        let folders = SidebarFolderTree::build(store.folder_forest().as_deref(), store);
+        let folders = SidebarFolderTree::build(store.folder_forest().as_deref(), store, &tags);
         let favorites = Self::visible_favorites(store, &folders, &tags);
         let mut scratch = String::new();
         let collection_counts = store

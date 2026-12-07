@@ -1,6 +1,6 @@
 //! What a drop does: each target maps to one existing store or layout command.
 
-use affine_client::organize::{DropSource, FolderDrop};
+use affine_client::organize::{DropSource, FolderDrop, LinkKind};
 use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef};
 use ui::{Context, Window};
 
@@ -52,6 +52,8 @@ pub(crate) enum DropPlan {
 pub(crate) enum OrganizeSource {
     Row(String),
     Doc(String),
+    /// A collection or tag that a folder links.
+    Group(LinkKind, String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,6 +82,7 @@ impl OrganizeSource {
         match self {
             Self::Row(id) => DropSource::Row(id),
             Self::Doc(id) => DropSource::Doc(id),
+            Self::Group(kind, id) => DropSource::Group(*kind, id),
         }
     }
 }
@@ -103,6 +106,10 @@ impl DragSource {
         match (&self.origin, &self.entity) {
             (DragOrigin::TreeRow(id), _) => Some(OrganizeSource::Row(id.clone())),
             (_, DragEntity::Doc(id)) => Some(OrganizeSource::Doc(id.clone())),
+            (_, DragEntity::Collection(id)) => {
+                Some(OrganizeSource::Group(LinkKind::Collection, id.clone()))
+            }
+            (_, DragEntity::Tag(id)) => Some(OrganizeSource::Group(LinkKind::Tag, id.clone())),
             _ => None,
         }
     }
@@ -203,12 +210,16 @@ pub(crate) fn plan(
         (DropZone::DocLink { doc: parent, .. }, Edge::Inside) | (DropZone::Doc(parent), _) => {
             link_child(parent)
         }
-        (DropZone::DocLink { link, .. } | DropZone::Folder(link), Edge::Before) => {
-            organize(Placement::Before(link.clone()))
-        }
-        (DropZone::DocLink { link, .. } | DropZone::Folder(link), Edge::After) => {
-            organize(Placement::After(link.clone()))
-        }
+        (
+            DropZone::DocLink { link, .. } | DropZone::Folder(link) | DropZone::GroupLink(link),
+            Edge::Before,
+        ) => organize(Placement::Before(link.clone())),
+        (
+            DropZone::DocLink { link, .. } | DropZone::Folder(link) | DropZone::GroupLink(link),
+            Edge::After,
+        ) => organize(Placement::After(link.clone())),
+        // A collection or tag link takes no child.
+        (DropZone::GroupLink(_), Edge::Inside) => None,
         (DropZone::Folder(id), Edge::Inside) => organize(Placement::Inside(id.clone())),
         (DropZone::Root, _) => organize(Placement::Root),
         (DropZone::Tag(id), _) => {
@@ -219,6 +230,7 @@ pub(crate) fn plan(
             };
             let doc = match source.organize()? {
                 OrganizeSource::Doc(doc) => doc,
+                OrganizeSource::Group(..) => return None,
                 OrganizeSource::Row(row) => store
                     .folder_rows
                     .iter()

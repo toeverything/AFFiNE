@@ -10,7 +10,7 @@ use ui_tokens::icons;
 
 use super::{
     BAR_HEIGHT, EditorCx, FOOTER_HEIGHT, ROW_HEIGHT, TAB_ROW_HEIGHT, action_buttons, doc_row,
-    empty_state, filter_bar, filter_menu, mode_switch, virtual_rows_with_leading,
+    empty_state, filters, mode_switch, virtual_rows_with_leading,
 };
 use super::{button, button_with_fill};
 use crate::{DesktopFlexExt as _, doc_store::DesktopDocStore, state::CollectionEditor};
@@ -30,13 +30,7 @@ pub(super) fn render(
 ) -> (Div, Option<AnyElement>) {
     let palette = ecx.palette;
     let viewport = f32::from(window.viewport_size().height);
-    let menu = ecx.view.read(app).menu.and_then(|(menu, position)| {
-        filter_menu::render(menu, editor, store, ecx, viewport, app).map(|panel| {
-            ui::deferred(ui::anchored().position(position).child(panel))
-                .priority(2)
-                .into_any_element()
-        })
-    });
+    let menu = filters::render_menu(&editor.value.filters, store, &ecx.filters, viewport, app);
     let tips = div()
         .snapshot(
             "desktop.collection_editor.rules.tips",
@@ -95,7 +89,14 @@ pub(super) fn render(
                 .pt(px(12.0))
                 .px(px(16.0))
                 .pb(px(16.0))
-                .child(filter_bar::render(editor, store, ecx, window, app))
+                .child(filters::render(
+                    &editor.value.filters,
+                    editor.resets,
+                    store,
+                    &ecx.filters,
+                    window,
+                    app,
+                ))
                 .child(allow_list(editor, store, ecx)),
         ));
     let body_height = (height - BAR_HEIGHT - FOOTER_HEIGHT).max(0.0);
@@ -167,7 +168,7 @@ pub(super) fn render(
                         Some("desktop.collection_editor"),
                     )
                     .on_click(move |_, _, app| {
-                        reset.set_menu(app, None);
+                        reset.close_menu(app);
                         reset.edit(app, CollectionEditor::reset);
                     }),
                 )

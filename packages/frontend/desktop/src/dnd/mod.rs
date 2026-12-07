@@ -121,6 +121,9 @@ pub(crate) enum DropZone {
         link: String,
         doc: String,
     },
+    /// An Organize tree row that links a collection or a tag. It takes a drop before or after
+    /// it only.
+    GroupLink(String),
     /// The header of the Organize section.
     Root,
     Tag(String),

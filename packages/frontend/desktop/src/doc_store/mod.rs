@@ -589,7 +589,8 @@ impl DesktopDocStore {
         self.change_folder_rows(|row| row.folder_type == "doc" && row.data == doc_id, row);
     }
 
-    /// Recursively delete a folder and every descendant folder and doc placement under it.
+    /// Recursively delete a folder and every descendant folder, document, collection, and tag
+    /// link under it. Rows of a type that `0.27.5` does not read stay.
     pub fn delete_folder_subtree(&mut self, folder_id: &str) -> Vec<String> {
         let mut folders = std::collections::BTreeSet::new();
         folders.insert(folder_id.to_string());
@@ -612,11 +613,12 @@ impl DesktopDocStore {
         }
         self.change_folder_rows(
             |row| {
-                folders.contains(&row.id)
-                    || row
-                        .parent_id
-                        .as_deref()
-                        .is_some_and(|pid| folders.contains(pid))
+                affine_client::organize::is_organize_type(&row.folder_type)
+                    && (folders.contains(&row.id)
+                        || row
+                            .parent_id
+                            .as_deref()
+                            .is_some_and(|pid| folders.contains(pid)))
             },
             None,
         )

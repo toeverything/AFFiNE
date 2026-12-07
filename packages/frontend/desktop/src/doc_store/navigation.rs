@@ -369,15 +369,43 @@ impl DesktopDocStore {
     }
 
     pub(crate) fn create_collection(&mut self, name: &str) -> bool {
-        let Ok(id) = try_random_client_id() else {
-            return false;
-        };
+        self.create_filtered_collection(name, Vec::new()).is_some()
+    }
+
+    /// Create a collection with `filters` in one write and return its ID.
+    fn create_filtered_collection(
+        &mut self,
+        name: &str,
+        filters: Vec<CollectionFilter>,
+    ) -> Option<String> {
+        let id = format!("col-{:x}", try_random_client_id().ok()?);
         self.edit_navigation(NavigationEdit::CreateCollection(WorkspaceCollection {
-            id: format!("col-{id:x}"),
+            id: id.clone(),
             name: name.to_owned(),
             allow_list: Vec::new(),
-            filters: Vec::new(),
+            filters,
         }))
+        .then_some(id)
+    }
+
+    /// `Save` of the `All Docs` filters: create the collection `name` with `filters` and pin it.
+    /// A failed pin deletes the new collection again, so that a retry leaves one collection.
+    /// Returns the ID of the pinned collection.
+    pub(crate) fn save_filters_as_collection(
+        &mut self,
+        name: &str,
+        filters: Vec<CollectionFilter>,
+    ) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() || self.is_readonly_sqlite() {
+            return None;
+        }
+        let id = self.create_filtered_collection(name, filters)?;
+        if self.pin_collection_in_db(&id) {
+            return Some(id);
+        }
+        self.delete_collection(&id);
+        None
     }
 
     pub(crate) fn rename_collection(&mut self, id: &str, name: &str) -> bool {

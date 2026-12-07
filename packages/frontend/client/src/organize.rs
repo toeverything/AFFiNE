@@ -7,6 +7,8 @@
 //!   or tombstoned breaks) so they never inflate a document's valid placement count `M`.
 //! - Deduplicates duplicate leaf links pointing to the same `doc_id` under the same `parent_id`,
 //!   while preserving distinct folders with different IDs even when they share a name.
+//! - Reads the four `0.27.5` row types (`folder`, `doc`, `collection`, `tag`). Rows of any other
+//!   type stay in the table untouched: no projection shows them and no plan rewrites them.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -19,6 +21,50 @@ use serde::{Deserialize, Serialize};
 
 /// Hard depth limit when walking folder ancestor chains.
 pub const MAX_FOLDER_DEPTH: usize = 64;
+
+/// The type of a `db$folders` link row: the row's `data` holds the ID of its target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum LinkKind {
+    Doc,
+    Collection,
+    Tag,
+}
+
+impl LinkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Doc => "doc",
+            Self::Collection => "collection",
+            Self::Tag => "tag",
+        }
+    }
+
+    pub fn parse(folder_type: &str) -> Option<Self> {
+        match folder_type {
+            "doc" => Some(Self::Doc),
+            "collection" => Some(Self::Collection),
+            "tag" => Some(Self::Tag),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `0.27.5` reads a row of `folder_type` (`OrganizeSupportType`). No plan deletes or
+/// rewrites a row of another type.
+pub fn is_organize_type(folder_type: &str) -> bool {
+    folder_type == "folder" || LinkKind::parse(folder_type).is_some()
+}
+
+/// A collection or tag link of a folder.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolderLink {
+    /// Stable `db$folders` row ID.
+    pub link_id: String,
+    pub kind: LinkKind,
+    /// The collection or tag ID.
+    pub target: String,
+    pub index: String,
+}
 
 /// One folder segment along a sanitized ancestor chain.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -76,6 +122,8 @@ pub struct FolderForest {
     folder_chains: BTreeMap<String, Vec<FolderSegment>>,
     placements_by_doc: BTreeMap<String, Vec<FolderPlacement>>,
     placements_by_link: BTreeMap<String, FolderPlacement>,
+    /// Collection and tag links per valid folder, sorted by `(index, id)`.
+    group_links: BTreeMap<String, Vec<FolderLink>>,
 }
 
 /// Readiness-aware folder forest projection backed by `Arc` to avoid per-frame clones.
@@ -170,6 +218,37 @@ impl FolderForest {
             list.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         }
 
+        // Collection and tag links mount only inside a valid folder, as `0.27.5` shows the
+        // root with folders only. A second link to one target in one folder is dropped.
+        let mut group_links: BTreeMap<String, Vec<FolderLink>> = BTreeMap::new();
+        let mut seen_links = HashSet::new();
+        let mut link_rows: Vec<(&FolderRow, LinkKind, &str)> = rows
+            .iter()
+            .filter(|r| !r.data.trim().is_empty())
+            .filter_map(|r| {
+                let kind = LinkKind::parse(&r.folder_type).filter(|k| *k != LinkKind::Doc)?;
+                let parent = r.parent_id.as_deref()?;
+                folder_chains
+                    .get(parent)
+                    .filter(|chain| chain.len() < MAX_FOLDER_DEPTH)?;
+                Some((r, kind, parent))
+            })
+            .collect();
+        link_rows.sort_by(|a, b| (&a.0.index, &a.0.id).cmp(&(&b.0.index, &b.0.id)));
+        for (row, kind, parent) in link_rows {
+            if seen_links.insert((parent, kind, row.data.as_str())) {
+                group_links
+                    .entry(parent.to_owned())
+                    .or_default()
+                    .push(FolderLink {
+                        link_id: row.id.clone(),
+                        kind,
+                        target: row.data.clone(),
+                        index: row.index.clone(),
+                    });
+            }
+        }
+
         Self {
             revision,
             folders,
@@ -177,6 +256,7 @@ impl FolderForest {
             folder_chains,
             placements_by_doc,
             placements_by_link,
+            group_links,
         }
     }
 
@@ -242,6 +322,11 @@ impl FolderForest {
         out
     }
 
+    /// The collection and tag links of `folder_id`, sorted by `(index, id)`.
+    pub fn group_links_in_folder(&self, folder_id: &str) -> &[FolderLink] {
+        self.group_links.get(folder_id).map_or(&[], Vec::as_slice)
+    }
+
     /// Return all valid document placements whose direct parent folder is `folder_id`.
     pub fn doc_links_in_folder(&self, folder_id: &str) -> Vec<&FolderPlacement> {
         let mut out: Vec<&FolderPlacement> = self
@@ -282,12 +367,14 @@ impl<'a> FolderDrop<'a> {
     }
 }
 
-/// What a sidebar drag moves: a row of the organization tree, or a document from any other
-/// section of the sidebar.
+/// What a sidebar drag moves: a row of the organization tree, or a document, collection, or
+/// tag from any other section of the sidebar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DropSource<'a> {
     Row(&'a str),
     Doc(&'a str),
+    /// A collection or tag, which a folder links.
+    Group(LinkKind, &'a str),
 }
 
 impl<'a> From<&'a String> for DropSource<'a> {
@@ -304,13 +391,13 @@ pub fn plan_folder_drop(
 ) -> Option<Vec<FolderRow>> {
     let by_id: HashMap<&str, &FolderRow> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
     let source = *by_id.get(id)?;
-    if !matches!(source.folder_type.as_str(), "folder" | "doc") {
+    if !is_organize_type(&source.folder_type) {
         return None;
     }
     let (parent, anchor) = match drop {
         FolderDrop::Before(target) | FolderDrop::After(target) => {
             let row = by_id.get(target)?;
-            if id == target || !matches!(row.folder_type.as_str(), "folder" | "doc") {
+            if id == target || !is_organize_type(&row.folder_type) {
                 return None;
             }
             (row.parent_id.as_deref(), Some(target))
@@ -346,14 +433,17 @@ pub fn plan_folder_drop(
             }
         }
     }
+    // Rows of an unknown type never take part in the order, so no plan rewrites them.
     let mut siblings: Vec<_> = rows
         .iter()
-        .filter(|row| row.parent_id.as_deref() == parent && row.id != id)
+        .filter(|row| {
+            row.parent_id.as_deref() == parent && row.id != id && is_organize_type(&row.folder_type)
+        })
         .collect();
-    if source.folder_type == "doc"
+    if source.folder_type != "folder"
         && siblings
             .iter()
-            .any(|row| row.folder_type == "doc" && row.data == source.data)
+            .any(|row| row.folder_type == source.folder_type && row.data == source.data)
     {
         return None;
     }
@@ -408,25 +498,27 @@ pub fn plan_folder_drop(
     }])
 }
 
-/// Return the changed rows that link `doc_id` at `drop`. When the destination folder already
-/// links the document, that link moves. Otherwise the plan adds the link row `link_id`.
-pub fn plan_doc_link_drop(
+/// Return the changed rows that link the `kind` target `target` at `drop`. When the destination
+/// folder already links the target, that link moves. Otherwise the plan adds the link row
+/// `link_id`.
+pub fn plan_link_drop(
     rows: &[FolderRow],
-    doc_id: &str,
+    kind: LinkKind,
+    target: &str,
     link_id: &str,
     drop: FolderDrop<'_>,
 ) -> Option<Vec<FolderRow>> {
     let parent = match drop {
-        FolderDrop::Before(target) | FolderDrop::After(target) => rows
+        FolderDrop::Before(anchor) | FolderDrop::After(anchor) => rows
             .iter()
-            .find(|row| row.id == target)?
+            .find(|row| row.id == anchor)?
             .parent_id
             .as_deref(),
-        FolderDrop::Inside(target) => Some(target),
+        FolderDrop::Inside(folder) => Some(folder),
         FolderDrop::Root | FolderDrop::Tag(_) => return None,
     };
     if let Some(existing) = rows.iter().find(|row| {
-        row.folder_type == "doc" && row.data == doc_id && row.parent_id.as_deref() == parent
+        row.folder_type == kind.as_str() && row.data == target && row.parent_id.as_deref() == parent
     }) {
         return plan_folder_drop(rows, &existing.id, drop);
     }
@@ -435,11 +527,35 @@ pub fn plan_doc_link_drop(
     linked.push(FolderRow {
         id: link_id.to_owned(),
         parent_id: None,
-        data: doc_id.to_owned(),
-        folder_type: "doc".to_owned(),
+        data: target.to_owned(),
+        folder_type: kind.as_str().to_owned(),
         index: String::new(),
     });
     plan_folder_drop(&linked, link_id, drop)
+}
+
+/// Return the new link row `link_id` that appends the `kind` target `target` to `folder_id`
+/// (`FolderNode.createLink` at `indexAt('after')`), or `None` when `folder_id` is no valid
+/// folder or already links the target.
+pub fn plan_create_link(
+    rows: &[FolderRow],
+    folder_id: &str,
+    kind: LinkKind,
+    target: &str,
+    link_id: &str,
+) -> Option<FolderRow> {
+    if target.trim().is_empty()
+        || rows.iter().any(|row| {
+            row.parent_id.as_deref() == Some(folder_id)
+                && row.folder_type == kind.as_str()
+                && row.data == target
+        })
+    {
+        return None;
+    }
+    let mut plan = plan_link_drop(rows, kind, target, link_id, FolderDrop::Inside(folder_id))?;
+    plan.pop()
+        .filter(|row| row.id == link_id && plan.is_empty())
 }
 
 /// Revision-keyed cache avoiding redundant forest sanitization when `db$folders` has not changed.
@@ -638,7 +754,7 @@ mod tests {
             (FolderDrop::After("l-1"), Some("a0"), Some("a1")),
             (FolderDrop::After("l-2"), Some("a1"), None),
         ] {
-            let plan = plan_doc_link_drop(&rows, "doc-3", "l-new", drop).unwrap();
+            let plan = plan_link_drop(&rows, LinkKind::Doc, "doc-3", "l-new", drop).unwrap();
             let (parent, index) = parent_and_index(&plan, "l-new").unwrap();
             let expected = match drop {
                 FolderDrop::Inside(id) => id,
@@ -653,7 +769,14 @@ mod tests {
             assert_eq!(plan[0].data, "doc-3");
         }
         // The folder that links the document moves its link and adds no row.
-        let plan = plan_doc_link_drop(&rows, "doc-1", "l-new", FolderDrop::After("l-2")).unwrap();
+        let plan = plan_link_drop(
+            &rows,
+            LinkKind::Doc,
+            "doc-1",
+            "l-new",
+            FolderDrop::After("l-2"),
+        )
+        .unwrap();
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].id, "l-1");
         assert!(parent_and_index(&plan, "l-new").is_none());
@@ -671,7 +794,7 @@ mod tests {
                 "doc-3"
             };
             assert_eq!(
-                plan_doc_link_drop(&rows, doc, "l-new", drop),
+                plan_link_drop(&rows, LinkKind::Doc, doc, "l-new", drop),
                 None,
                 "{drop:?}"
             );
@@ -696,5 +819,135 @@ mod tests {
             dfs,
             vec![("f-eng", 0), ("f-mobile", 1), ("f-core", 2), ("f-prod", 0),]
         );
+    }
+
+    fn link(id: &str, parent: Option<&str>, kind: &str, target: &str, index: &str) -> FolderRow {
+        FolderRow {
+            id: id.into(),
+            parent_id: parent.map(str::to_string),
+            data: target.into(),
+            folder_type: kind.into(),
+            index: index.into(),
+        }
+    }
+
+    #[test]
+    fn forest_projects_collection_and_tag_links_and_skips_unknown_types() {
+        let rows = vec![
+            folder("f-a", None, "A", "a0"),
+            folder("f-b", Some("f-a"), "B", "a1"),
+            link("c-1", Some("f-a"), "collection", "col-1", "a2"),
+            link("t-1", Some("f-a"), "tag", "tag-1", "a0"),
+            // A second link to one target in one folder.
+            link("t-dup", Some("f-a"), "tag", "tag-1", "a3"),
+            // The same target in another folder.
+            link("t-2", Some("f-b"), "tag", "tag-1", "a0"),
+            // The root and a dangling parent mount no link.
+            link("c-root", None, "collection", "col-1", "a0"),
+            link("c-orphan", Some("missing"), "collection", "col-1", "a0"),
+            // A link without a target.
+            link("c-empty", Some("f-a"), "collection", " ", "a4"),
+            // A row of a type that `0.27.5` does not know.
+            link("x-1", Some("f-a"), "link", "doc-1", "a5"),
+            doc_link("d-1", Some("f-a"), "doc-1", "a6"),
+        ];
+        let forest = FolderForest::from_rows(&rows, 1);
+        let ids = |folder: &str| -> Vec<(String, LinkKind, String)> {
+            forest
+                .group_links_in_folder(folder)
+                .iter()
+                .map(|l| (l.link_id.clone(), l.kind, l.target.clone()))
+                .collect()
+        };
+        assert_eq!(
+            ids("f-a"),
+            [
+                ("t-1".into(), LinkKind::Tag, "tag-1".into()),
+                ("c-1".into(), LinkKind::Collection, "col-1".into()),
+            ]
+        );
+        assert_eq!(ids("f-b"), [("t-2".into(), LinkKind::Tag, "tag-1".into())]);
+        assert!(forest.group_links_in_folder("missing").is_empty());
+        assert_eq!(forest.placements_for_doc("doc-1").len(), 1);
+        assert!(forest.placement_by_link("x-1").is_none());
+    }
+
+    #[test]
+    fn link_plans_move_create_and_never_rewrite_unknown_rows() {
+        let rows = vec![
+            folder("f-a", None, "A", "a0"),
+            folder("f-b", None, "B", "a1"),
+            link("c-1", Some("f-a"), "collection", "col-1", "a0"),
+            link("t-1", Some("f-a"), "tag", "tag-1", "a1"),
+            doc_link("d-1", Some("f-b"), "doc-1", "a0"),
+            link("x-1", Some("f-b"), "link", "doc-9", "a1"),
+            link("t-b", Some("f-b"), "tag", "tag-1", "a2"),
+        ];
+        let moved = |id: &str, drop: FolderDrop<'_>| {
+            plan_folder_drop(&rows, id, drop).map(|plan| {
+                plan.iter()
+                    .map(|row| (row.id.clone(), row.parent_id.clone()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let f_b = Some(Some("f-b".to_string()));
+        for (id, drop, expected) in [
+            // A collection link moves into another folder, before or after its rows.
+            ("c-1", FolderDrop::Inside("f-b"), f_b.clone()),
+            ("c-1", FolderDrop::Before("d-1"), f_b.clone()),
+            ("c-1", FolderDrop::After("t-b"), f_b.clone()),
+            // A tag link moves before a document of its folder.
+            (
+                "t-1",
+                FolderDrop::Before("c-1"),
+                Some(Some("f-a".to_string())),
+            ),
+            // The other folder already links the tag.
+            ("t-1", FolderDrop::Inside("f-b"), None),
+            // Links never mount at the root.
+            ("c-1", FolderDrop::Root, None),
+            // An unknown row is neither a source nor an anchor.
+            ("x-1", FolderDrop::Inside("f-a"), None),
+            ("c-1", FolderDrop::Before("x-1"), None),
+        ] {
+            let plan = moved(id, drop);
+            assert_eq!(
+                plan.as_ref()
+                    .map(|plan| plan.iter().find(|(row, _)| row == id).map(|r| r.1.clone())),
+                expected.map(Some),
+                "{id} {drop:?}"
+            );
+            assert!(
+                plan.into_iter().flatten().all(|(row, _)| row != "x-1"),
+                "{id} {drop:?}"
+            );
+        }
+
+        // `Add Collection` and `Add Tag` append a new link after every known row.
+        for (folder, kind, target, after) in [
+            ("f-b", LinkKind::Collection, "col-1", "a2"),
+            ("f-a", LinkKind::Tag, "tag-2", "a1"),
+            ("f-a", LinkKind::Doc, "doc-1", "a1"),
+        ] {
+            let row = plan_create_link(&rows, folder, kind, target, "l-new").unwrap();
+            assert_eq!(row.parent_id.as_deref(), Some(folder));
+            assert_eq!(row.folder_type, kind.as_str());
+            assert_eq!(row.data, target);
+            assert!(row.index.as_str() > after, "{kind:?}");
+        }
+        for (folder, kind, target) in [
+            // The folder already links the target.
+            ("f-a", LinkKind::Collection, "col-1"),
+            // No folder, a link row as a parent, and an empty target.
+            ("missing", LinkKind::Tag, "tag-2"),
+            ("c-1", LinkKind::Tag, "tag-2"),
+            ("f-a", LinkKind::Tag, ""),
+        ] {
+            assert_eq!(
+                plan_create_link(&rows, folder, kind, target, "l-new"),
+                None,
+                "{folder} {kind:?} {target}"
+            );
+        }
     }
 }

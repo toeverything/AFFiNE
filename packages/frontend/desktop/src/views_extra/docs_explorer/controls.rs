@@ -135,6 +135,9 @@ pub(super) struct Controls {
     pub(super) pinned_menu_focus: FocusHandle,
     pub(super) prompt: Entity<TrashPrompt>,
     pub(super) collection_create: Entity<super::collection_create::CollectionCreate>,
+    /// The temporary filters of `All Docs` and the menu of their bar.
+    pub(super) filters: Entity<super::all_docs_filters::AllDocsFilters>,
+    pub(super) filter_menu: Entity<super::filters::FilterMenuState>,
 }
 
 impl Controls {
@@ -162,7 +165,7 @@ impl Controls {
         })
     }
 
-    fn mutate_ws_prefs(
+    pub(super) fn mutate_ws_prefs(
         &self,
         app: &mut App,
         change: impl FnOnce(&mut ExplorerPrefsStore, &str) -> bool,
@@ -215,6 +218,7 @@ impl Controls {
     }
 
     pub(super) fn set_active_pinned(&self, col_id: Option<String>, app: &mut App) {
+        self.clear_filters(app);
         self.mutate_ws_prefs(app, |prefs, ws| {
             let ws_prefs = prefs.workspace_prefs(ws);
             if ws_prefs.active_pinned_collection != col_id {

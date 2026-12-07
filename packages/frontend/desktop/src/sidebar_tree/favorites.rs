@@ -59,6 +59,13 @@ impl Builder<'_> {
         for child in children {
             match child {
                 FolderChild::Folder(child) => self.push_folder(child, ancestors),
+                FolderChild::Group { link, kind, index } => self.push(SidebarRow::FolderGroup {
+                    link_id: link.clone(),
+                    kind: *kind,
+                    index: *index,
+                    depth: usize::from(depth + 1),
+                    favorite_path: ancestors.clone(),
+                }),
                 FolderChild::Doc { link, doc } => {
                     let root = DocRoot::FavoriteFolder {
                         ancestors: ancestors.clone(),

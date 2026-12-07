@@ -1,3 +1,4 @@
+mod all_docs_filters;
 mod cache;
 mod collection_create;
 mod collection_create_copy;
@@ -8,6 +9,7 @@ mod confirm;
 mod controls;
 mod display_menu;
 mod display_sections;
+mod filters;
 mod grouping;
 mod header;
 mod menu;
@@ -15,6 +17,7 @@ mod new_tab;
 mod pinned_collections;
 mod popup_anchor;
 mod rows;
+mod save_filters;
 #[cfg(test)]
 mod tests;
 mod text_field;
@@ -121,6 +124,8 @@ impl RenderOnce for DocsExplorer {
             .clone();
         let prompt = TrashPrompt::keyed(location.key("desktop.explorer.trash_prompt"), window, app);
         let collection_create = collection_create::CollectionCreate::keyed(&location, window, app);
+        let (filters, filter_menu) =
+            all_docs_filters::AllDocsFilters::keyed(&location, window, app);
         let controls = Controls {
             shell: self.shell.clone(),
             location,
@@ -134,6 +139,8 @@ impl RenderOnce for DocsExplorer {
             pinned_menu_focus,
             prompt,
             collection_create,
+            filters,
+            filter_menu,
         };
         let palette = self.palette;
         let on_route = controls.location.route.clone();
@@ -173,8 +180,11 @@ impl RenderOnce for DocsExplorer {
         };
         let overview = on_route == DesktopRoute::AllDocs && destination != Destination::Docs;
 
+        let all_docs = on_route == DesktopRoute::AllDocs && !overview;
         let effective_ids = if !overview && let Some(ref col_id) = active_pinned_col {
             self.shell.read(app).state.store.collection_doc_ids(col_id)
+        } else if let Some(ids) = all_docs.then(|| controls.filtered_ids(app)).flatten() {
+            ids
         } else {
             self.ids
         };
@@ -270,8 +280,13 @@ impl RenderOnce for DocsExplorer {
             .unwrap_or_default();
 
         let escape = {
-            let state = controls.state.clone();
+            let (state, keys) = (controls.state.clone(), controls.clone());
             move |event: &ui::KeyDownEvent, window: &mut Window, app: &mut App| {
+                if keys.filter_menu_key(&event.keystroke.key, window, app) {
+                    window.prevent_default();
+                    app.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key != "escape" {
                     return;
                 }
@@ -521,8 +536,13 @@ impl RenderOnce for DocsExplorer {
         };
 
         root = root.child(header);
-        if on_route == DesktopRoute::AllDocs && !overview && !compact_height {
+        let mut filter_menu = None;
+        if all_docs && !compact_height {
             root = root.child(render_pinned_collections(&controls, palette, writable, app));
+            if let Some((bar, menu)) = controls.render_filters((palette, writable), window, app) {
+                root = root.child(bar);
+                filter_menu = menu;
+            }
         }
 
         if let DesktopRoute::Tag(tag) = &on_route {
@@ -621,7 +641,7 @@ impl RenderOnce for DocsExplorer {
             root.child(vertical_scroll(scroll_key, content))
         };
 
-        root = root.children(popup_menu);
+        root = root.children(popup_menu).children(filter_menu);
 
         let on_trashed = {
             let state = controls.state.clone();
@@ -650,6 +670,7 @@ impl RenderOnce for DocsExplorer {
             window,
             app,
         ))
+        .children(controls.render_save_filters((palette, theme, writable), window, app))
         .into_any_element()
     }
 }

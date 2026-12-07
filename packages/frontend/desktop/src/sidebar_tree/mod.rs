@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use affine_client::organize::LinkKind;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 
 use ui::{Context, ParentElement, Styled, div, px};
@@ -65,6 +66,16 @@ pub(crate) enum SidebarRow {
         doc_id: String,
         depth: usize,
     },
+    /// A collection or tag link of a folder. `index` is the position of the target in
+    /// `DesktopDocStore::collections` or in `DocViewData::tags`.
+    FolderGroup {
+        link_id: String,
+        kind: LinkKind,
+        index: usize,
+        depth: usize,
+        /// The folder path below a favorite folder of the Favorites section, else empty.
+        favorite_path: Vec<String>,
+    },
     Collection(usize),
     Tag(usize),
     GroupDoc {
@@ -88,6 +99,10 @@ pub(crate) enum SidebarRowKey {
         folder_id: Option<String>,
         link_id: String,
         doc_id: String,
+    },
+    FolderGroup {
+        link_id: String,
+        favorite_path: Vec<String>,
     },
     Collection(String),
     CollectionDoc {
@@ -124,6 +139,10 @@ impl SidebarRowKey {
                     doc_id.as_str(),
                 )),
             ),
+            Self::FolderGroup {
+                link_id,
+                favorite_path,
+            } => ("sidebar-fgroup", ui::hash(&(link_id, favorite_path))),
             Self::Collection(id) => ("sidebar-col", ui::hash(id)),
             Self::CollectionDoc { col_id, doc_id } => (
                 "sidebar-col-doc",
@@ -155,7 +174,8 @@ enum RowRef {
         child_idx: u32,
         depth: u16,
     },
-    FolderDoc {
+    /// A document, collection, or tag link of a folder.
+    FolderLeaf {
         parent_row: Option<u32>,
         child_idx: u32,
         depth: u16,
@@ -552,8 +572,13 @@ fn push_folder_row_refs(
                     }
                 }
             }
+            FolderChild::Group { .. } => rows.push(RowRef::FolderLeaf {
+                parent_row,
+                child_idx,
+                depth,
+            }),
             FolderChild::Doc { link, doc } => {
-                rows.push(RowRef::FolderDoc {
+                rows.push(RowRef::FolderLeaf {
                     parent_row,
                     child_idx,
                     depth,
@@ -634,23 +659,26 @@ fn materialize_row(
                 depth: usize::from(*depth),
             })
         }
-        RowRef::FolderDoc {
+        RowRef::FolderLeaf {
             parent_row,
             child_idx,
             depth,
-        } => {
-            let (folder_id, FolderChild::Doc { link, doc }) =
-                resolve_folder_child(rows, &views.folders, *parent_row, *child_idx)?
-            else {
-                return None;
-            };
-            Some(SidebarRow::FolderDoc {
+        } => match resolve_folder_child(rows, &views.folders, *parent_row, *child_idx)? {
+            (folder_id, FolderChild::Doc { link, doc }) => Some(SidebarRow::FolderDoc {
                 folder_id: folder_id.map(str::to_owned),
                 link_id: link.clone(),
                 doc_id: doc.clone(),
                 depth: usize::from(*depth),
-            })
-        }
+            }),
+            (Some(_), FolderChild::Group { link, kind, index }) => Some(SidebarRow::FolderGroup {
+                link_id: link.clone(),
+                kind: *kind,
+                index: *index,
+                depth: usize::from(*depth),
+                favorite_path: Vec::new(),
+            }),
+            _ => None,
+        },
         RowRef::Collection(idx) => Some(SidebarRow::Collection(*idx as usize)),
         RowRef::Tag(idx) => Some(SidebarRow::Tag(*idx as usize)),
         RowRef::CollectionDoc {

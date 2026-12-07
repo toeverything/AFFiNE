@@ -3,6 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use affine_client::organize::LinkKind;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -98,8 +99,10 @@ impl HitRegistry {
             DropZone::Favorite(target) if target.kind == FavoriteKind::Doc => {
                 (hit.zone.clone(), three_way(), None)
             }
-            DropZone::Favorite(_) if fraction < 0.5 => (hit.zone.clone(), Edge::Before, None),
-            DropZone::Favorite(_) => (hit.zone.clone(), Edge::After, None),
+            DropZone::Favorite(_) | DropZone::GroupLink(_) if fraction < 0.5 => {
+                (hit.zone.clone(), Edge::Before, None)
+            }
+            DropZone::Favorite(_) | DropZone::GroupLink(_) => (hit.zone.clone(), Edge::After, None),
             DropZone::Pane(pane) => {
                 let width = f32::from(hit.bounds.size.width);
                 let reach = (width * 0.25).min(SPLIT_EDGE_MAX);
@@ -182,6 +185,32 @@ fn row_roles(
                 DragOrigin::TreeRow(link_id.clone()),
             )),
         ),
+        SidebarRow::FolderGroup {
+            link_id,
+            kind,
+            index,
+            favorite_path,
+            ..
+        } if favorite_path.is_empty() => {
+            let entity = match kind {
+                LinkKind::Collection => store
+                    .collections
+                    .get(*index)
+                    .map(|collection| DragEntity::Collection(collection.id.clone())),
+                _ => views
+                    .tags
+                    .get(*index)
+                    .map(|tag| DragEntity::Tag(tag.definition.id.clone())),
+            };
+            (
+                Some(DropZone::GroupLink(link_id.clone())),
+                None,
+                entity.map(|entity| DragSource {
+                    entity,
+                    origin: DragOrigin::TreeRow(link_id.clone()),
+                }),
+            )
+        }
         SidebarRow::Section(SidebarSection::Folders) => (Some(DropZone::Root), None, None),
         SidebarRow::EmptySection(SidebarSection::Favorites) => {
             (Some(DropZone::EmptyFavorites), None, None)

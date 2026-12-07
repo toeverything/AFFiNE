@@ -186,7 +186,10 @@ pub(super) fn render_pinned_collections(
                 .size(px(16.0))
                 .text_color(palette.text_secondary),
         );
-    row = row.child(controls.popup_button(add, Menu::AddPinnedCollection, app));
+    // `hiddenAdd`: the bar of temporary filters replaces the button.
+    if controls.filters.read(app).filters.is_none() {
+        row = row.child(controls.popup_button(add, Menu::AddPinnedCollection, app));
+    }
 
     row = row.child(div().flex_1());
 
@@ -254,6 +257,38 @@ pub(super) fn render_add_pinned_menu(
         .collect();
 
     let mut list = div().flex().flex_col().gap(px(2.0)).p(px(4.0));
+    let start = controls.clone();
+    list = list
+        .child(
+            div()
+                .id("desktop.explorer.pinned.filter")
+                .snapshot(
+                    "desktop.explorer.pinned.filter",
+                    Some("desktop.explorer.menu"),
+                )
+                .h(px(30.0))
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover_color))
+                .on_click(move |event: &ClickEvent, window, app| {
+                    app.stop_propagation();
+                    start.start_filters(event.position(), window, app);
+                })
+                .child(
+                    svg()
+                        .data(icons::PROPERTY.svg.as_bytes())
+                        .size(px(16.0))
+                        .flex_shrink(0.0)
+                        .text_color(palette.text_secondary),
+                )
+                .child(t.filter),
+        )
+        .child(div().h(px(1.0)).my(px(4.0)).bg(palette.border));
     if unpinned.is_empty() {
         list = list.child(
             div()

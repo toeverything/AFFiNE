@@ -24,6 +24,7 @@ use crate::{
 pub(crate) enum Popup {
     NewDoc,
     Tree(TreeMenu),
+    LinkPicker(super::link_picker::LinkPicker),
 }
 
 pub(super) fn workspace_header(

@@ -334,7 +334,7 @@ impl WorkspaceSession {
 }
 
 /// Returns, in table order, the IDs of `folder_id`, of every folder below it, and of every row
-/// whose parent is one of those folders.
+/// whose parent is one of those folders. Rows of a type that `0.27.5` does not read stay.
 ///
 /// One pass indexes child folders by `parent_id`, and a walk from `folder_id` visits each folder
 /// once, so cycles end and the cost is `O(N log N)` for any tree shape or row order.
@@ -360,6 +360,7 @@ fn subtree_row_ids(rows: &[FolderRow], folder_id: &str) -> Vec<String> {
         }
     }
     rows.iter()
+        .filter(|row| crate::organize::is_organize_type(&row.folder_type))
         .filter(|row| {
             folders.contains(row.id.as_str())
                 || row
@@ -688,6 +689,100 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "cloud-sync")]
+    #[test]
+    fn collection_and_tag_links_create_move_and_remove_with_proven_updates() {
+        use affine_store::workspace_db::WorkspaceDb;
+
+        use crate::{
+            organize::{FolderDrop, LinkKind, plan_create_link},
+            session_ops::RowProof,
+        };
+
+        let table = WorkspaceDbTableName::Folders;
+        let mut session = cloud_session(42);
+        for (id, index) in [("a", "a0"), ("b", "a1")] {
+            session
+                .upsert_folder_row(
+                    &FolderRow {
+                        index: index.into(),
+                        ..row(id, None, "folder")
+                    },
+                    1_010,
+                )
+                .unwrap();
+        }
+        // A row of a type that this client does not know.
+        session
+            .upsert_folder_row(
+                &FolderRow {
+                    data: "doc-9".into(),
+                    index: "a0".into(),
+                    ..row("unknown", Some("b"), "link")
+                },
+                1_010,
+            )
+            .unwrap();
+        session.drain_stamped_persist_updates();
+        let mut peer = WorkspaceDb::new("workspace", "user", 43);
+        let rows = |session: &WorkspaceSession| {
+            let dir = session.directory().lock_directory();
+            dir.db()
+                .db_table(table)
+                .unwrap()
+                .list_rows::<FolderRow>()
+                .unwrap()
+        };
+        let sync = |session: &mut WorkspaceSession, peer: &mut WorkspaceDb| {
+            let updates = session.drain_stamped_persist_updates();
+            assert!(!updates.is_empty());
+            for (update, stamp) in updates {
+                assert_eq!(update.doc_id, table.local_doc_id());
+                assert!(matches!(stamp.proof, RowProof::Pushed(_)));
+                peer.load_db_table(table, &update.update).unwrap();
+            }
+        };
+        let base = {
+            let dir = session.directory().lock_directory();
+            dir.db()
+                .db_table(table)
+                .unwrap()
+                .encode_update_v1()
+                .unwrap()
+        };
+        peer.load_db_table(table, &base).unwrap();
+
+        for (id, kind, target) in [
+            ("l-col", LinkKind::Collection, "col-1"),
+            ("l-tag", LinkKind::Tag, "tag-1"),
+        ] {
+            let link = plan_create_link(&rows(&session), "a", kind, target, id).unwrap();
+            session.upsert_folder_row(&link, 1_020).unwrap();
+            sync(&mut session, &mut peer);
+        }
+        let changed = session
+            .move_folder_row("l-col", FolderDrop::Inside("b"), 1_030)
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed[0].parent_id.as_deref(), Some("b"));
+        sync(&mut session, &mut peer);
+        assert!(session.soft_delete_folder_row("l-tag", 1_040).unwrap());
+        sync(&mut session, &mut peer);
+
+        let folders = peer.db_table(table).unwrap();
+        let stored: FolderRow = folders.get_row("l-col").unwrap().unwrap();
+        assert_eq!(
+            (stored.parent_id.as_deref(), stored.folder_type.as_str()),
+            (Some("b"), "collection")
+        );
+        assert!(folders.get_row::<FolderRow>("l-tag").unwrap().is_none());
+        let unknown: FolderRow = folders.get_row("unknown").unwrap().unwrap();
+        assert_eq!(
+            (unknown.folder_type.as_str(), unknown.index.as_str()),
+            ("link", "a0")
+        );
+    }
+
     fn row(id: &str, parent_id: Option<&str>, folder_type: &str) -> FolderRow {
         FolderRow {
             id: id.into(),
@@ -700,7 +795,7 @@ mod tests {
 
     #[test]
     fn subtree_row_ids_cover_cycles_orphans_repeated_placements_and_unknown_roots() {
-        let cases: [(&str, Vec<FolderRow>, &str, &[&str]); 5] = [
+        let cases: [(&str, Vec<FolderRow>, &str, &[&str]); 6] = [
             (
                 "reverse-ordered chain",
                 vec![
@@ -746,6 +841,16 @@ mod tests {
                 ],
                 "p",
                 &["p", "c1", "c2", "link-1", "link-2"],
+            ),
+            (
+                "row of an unknown type",
+                vec![
+                    row("f1", None, "folder"),
+                    row("unknown", Some("f1"), "link"),
+                    row("l1", Some("f1"), "doc"),
+                ],
+                "f1",
+                &["f1", "l1"],
             ),
             (
                 "unknown start id",

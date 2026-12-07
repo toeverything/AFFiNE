@@ -1,8 +1,6 @@
 //! `EditCollection`: the dialog that edits the documents (`Docs` mode) and the filters
 //! (`Rules` mode) of a collection.
 
-mod filter_bar;
-mod filter_menu;
 mod pages_mode;
 mod rules_mode;
 #[cfg(test)]
@@ -15,13 +13,17 @@ use affine_store::workspace_db::{CollectionFilter, WorkspaceCollection};
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use ui_kit::VirtualList;
 use ui_tokens::{FONT_SANS, ThemeMode};
 
-use super::{LocalZone, text_field::TextField};
+use super::{
+    LocalZone,
+    filters::{self, FilterCx, FilterMenuState, FilterOwner},
+    text_field::TextField,
+};
 use crate::{
     DesktopFlexExt as _, DesktopPalette,
     doc_store::DesktopDocStore,
@@ -78,21 +80,9 @@ impl CollectionEditor {
     }
 }
 
-/// The open menu of the dialog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EditorMenu {
-    AddFilter,
-    Method(usize),
-    Value(usize),
-}
-
 /// View state of one opening of the dialog.
 #[derive(Default)]
 struct EditorView {
-    menu: Option<(EditorMenu, Point<Pixels>)>,
-    /// The menu row that the arrow keys moved to.
-    menu_highlight: Option<usize>,
-    menu_scroll: f32,
     list_scroll: f32,
     preview_scroll: f32,
     rules_match: Option<RulesMatch>,
@@ -197,8 +187,8 @@ impl EditorView {
 struct EditorCx {
     shell: Entity<DesktopShellView>,
     view: Entity<EditorView>,
-    /// The focus of the dialog, which takes the keys of an open menu.
-    focus: FocusHandle,
+    /// The filter bar of `Rules` mode, whose menus take the keys of the dialog.
+    filters: FilterCx,
     session: i64,
     palette: DesktopPalette,
     theme: ThemeMode,
@@ -220,29 +210,8 @@ impl EditorCx {
         });
     }
 
-    fn set_menu(&self, app: &mut App, menu: Option<(EditorMenu, Point<Pixels>)>) {
-        self.view.update(app, |view, cx| {
-            if view.menu.map(|(open, _)| open) != menu.map(|(open, _)| open) {
-                view.menu_highlight = None;
-                view.menu_scroll = 0.0;
-            }
-            view.menu = menu;
-            cx.notify();
-        });
-        self.shell.update(app, |_, cx| cx.notify());
-    }
-
-    /// Open `menu` at `position`, and move the focus to the dialog so that the arrow keys,
-    /// `Enter`, and `Escape` reach the menu.
-    fn open_menu(
-        &self,
-        menu: EditorMenu,
-        position: Point<Pixels>,
-        window: &mut Window,
-        app: &mut App,
-    ) {
-        window.focus(&self.focus, app);
-        self.set_menu(app, Some((menu, position)));
+    fn close_menu(&self, app: &mut App) {
+        self.filters.set_menu(app, None);
     }
 
     fn cancel(&self, app: &mut App) {
@@ -310,15 +279,39 @@ impl DesktopShellView {
             cx,
             |_, _| EditorView::default(),
         );
+        let menu = window.use_keyed_state(
+            ElementId::NamedInteger(
+                "desktop.collection_editor.filter_menu".into(),
+                editor.session as u64,
+            ),
+            cx,
+            |_, _| FilterMenuState::default(),
+        );
+        let (theme, t) = (
+            self.state.theme,
+            crate::i18n::workbench(&self.state.display_language),
+        );
+        let locale = crate::i18n::Locale::parse(&self.state.display_language);
         let ecx = EditorCx {
             shell: cx.entity(),
             view,
-            focus: focus.clone(),
+            filters: FilterCx {
+                shell: cx.entity(),
+                owner: FilterOwner::CollectionEditor,
+                menu,
+                focus: focus.clone(),
+                session: editor.session,
+                root: "desktop.collection_editor",
+                palette,
+                theme,
+                locale,
+                t,
+            },
             session: editor.session,
             palette,
-            theme: self.state.theme,
-            locale: crate::i18n::Locale::parse(&self.state.display_language),
-            t: crate::i18n::workbench(&self.state.display_language),
+            theme,
+            locale,
+            t,
         };
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 64.0).clamp(0.0, MAX_WIDTH);
@@ -348,15 +341,16 @@ impl DesktopShellView {
             // keys while the dialog is open. As the persistent web modal, `Escape` closes only
             // an open menu: only `Cancel` and `Save` close the dialog.
             move |event: &ui::KeyDownEvent, window: &mut Window, app: &mut App| {
-                let menu = ecx.view.read(app).menu.is_some();
+                let fcx = &ecx.filters;
+                let menu = fcx.menu.read(app).menu.is_some();
                 match event.keystroke.key.as_str() {
-                    "escape" if menu => ecx.set_menu(app, None),
+                    "escape" if menu => ecx.close_menu(app),
                     "escape" => {}
-                    "down" if menu => filter_menu::move_highlight(&ecx, 1, window, app),
-                    "up" if menu => filter_menu::move_highlight(&ecx, -1, window, app),
+                    "down" if menu => filters::move_highlight(fcx, 1, window, app),
+                    "up" if menu => filters::move_highlight(fcx, -1, window, app),
                     "enter" | "space" if menu => {
-                        if let Some(row) = ecx.view.read(app).menu_highlight {
-                            filter_menu::choose(&ecx, row, app);
+                        if let Some(row) = fcx.menu.read(app).highlight {
+                            filters::choose(fcx, row, app);
                         }
                     }
                     _ => return,
@@ -446,7 +440,7 @@ fn mode_switch(rules: bool, ecx: &EditorCx) -> impl IntoElement {
             .when(!active, |item| item.text_color(palette.text_secondary))
             .child(label)
             .on_click(move |_, _, app| {
-                ecx.set_menu(app, None);
+                ecx.close_menu(app);
                 ecx.edit(app, |editor| editor.rules = to_rules);
             })
     };

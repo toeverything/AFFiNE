@@ -1,14 +1,192 @@
-//! `Filters`: the filter conditions of a collection.
+//! `Filters`: the filter conditions of a collection draft in `EditCollection`, or of the
+//! temporary filters of `All Docs`. Both show the same bar and menus, and both match documents
+//! with `CompiledCollection` of the store.
+
+mod menu;
 
 use affine_store::workspace_db::CollectionFilter;
 use ui::{
-    App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, Div, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    svg,
 };
-use ui_tokens::icons;
+use ui_tokens::{ThemeMode, icons};
 
-use super::{EditorCx, EditorMenu};
-use crate::{DesktopFlexExt as _, doc_store::DesktopDocStore, state::CollectionEditor};
+use super::{all_docs_filters::AllDocsFilters, text_field::TextField};
+use crate::{
+    DesktopFlexExt as _, DesktopPalette, doc_store::DesktopDocStore, workbench::DesktopShellView,
+};
+
+pub(super) use menu::{choose, move_highlight, render as render_menu};
+
+/// The open menu of a filter bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FilterMenu {
+    AddFilter,
+    Method(usize),
+    Value(usize),
+}
+
+/// The open menu of one filter bar, the menu row that the arrow keys moved to, and the scroll
+/// of a tall menu.
+#[derive(Default)]
+pub(crate) struct FilterMenuState {
+    pub(super) menu: Option<(FilterMenu, Point<Pixels>)>,
+    pub(super) highlight: Option<usize>,
+    scroll: f32,
+}
+
+/// Where a filter bar keeps its conditions.
+#[derive(Clone)]
+pub(crate) enum FilterOwner {
+    /// The draft of the open collection editor.
+    CollectionEditor,
+    /// The temporary filters of an `All Docs` list.
+    AllDocs(Entity<AllDocsFilters>),
+}
+
+/// Everything that a filter bar and its menus read and change.
+#[derive(Clone)]
+pub(crate) struct FilterCx {
+    pub(super) shell: Entity<DesktopShellView>,
+    pub(super) owner: FilterOwner,
+    pub(super) menu: Entity<FilterMenuState>,
+    /// The focus that takes the keys of an open menu.
+    pub(super) focus: FocusHandle,
+    /// Tells apart the text fields of two openings of the bar.
+    pub(super) session: i64,
+    /// The snapshot parent, and the prefix of the snapshot IDs of the bar.
+    pub(super) root: &'static str,
+    pub(super) palette: DesktopPalette,
+    pub(super) theme: ThemeMode,
+    pub(super) locale: crate::i18n::Locale,
+    pub(super) t: &'static crate::i18n::WorkbenchStrings,
+}
+
+/// The snapshot root of the filter bar in `All Docs`.
+pub(super) const ALL_DOCS_ROOT: &str = "desktop.explorer.filters";
+
+impl FilterCx {
+    /// The snapshot parent of the rows of the open menu.
+    fn menu_root(&self) -> &'static str {
+        match self.owner {
+            FilterOwner::CollectionEditor => "desktop.collection_editor.menu",
+            FilterOwner::AllDocs(_) => "desktop.explorer.filters.menu",
+        }
+    }
+
+    /// The snapshot ID of row `row` of the open menu.
+    fn menu_item_id(&self, row: usize) -> ui::SnapshotId {
+        match self.owner {
+            FilterOwner::CollectionEditor => {
+                ui::snap_id!("desktop.collection_editor.menu.item.{row}")
+            }
+            FilterOwner::AllDocs(_) => ui::snap_id!("desktop.explorer.filters.menu.item.{row}"),
+        }
+    }
+
+    /// The snapshot ID of the remove button of condition `index`.
+    fn remove_id(&self, index: usize) -> ui::SnapshotId {
+        match self.owner {
+            FilterOwner::CollectionEditor => {
+                ui::snap_id!("desktop.collection_editor.filter.remove.{index}")
+            }
+            FilterOwner::AllDocs(_) => {
+                ui::snap_id!("desktop.explorer.filters.filter.remove.{index}")
+            }
+        }
+    }
+
+    /// The conditions of the owner, or `None` when the owner holds none.
+    pub(super) fn filters<'a>(&self, app: &'a App) -> Option<&'a [CollectionFilter]> {
+        match &self.owner {
+            FilterOwner::CollectionEditor => self
+                .shell
+                .read(app)
+                .state
+                .collection_editor
+                .as_ref()
+                .map(|editor| editor.value.filters.as_slice()),
+            FilterOwner::AllDocs(filters) => filters.read(app).filters.as_deref(),
+        }
+    }
+
+    pub(super) fn edit(&self, app: &mut App, change: impl FnOnce(&mut Vec<CollectionFilter>)) {
+        match &self.owner {
+            FilterOwner::CollectionEditor => self.shell.update(app, |shell, cx| {
+                if let Some(editor) = shell.state.collection_editor.as_mut() {
+                    change(&mut editor.value.filters);
+                    cx.notify();
+                }
+            }),
+            FilterOwner::AllDocs(filters) => {
+                filters.update(app, |filters, cx| {
+                    if let Some(list) = filters.filters.as_mut() {
+                        change(list);
+                        cx.notify();
+                    }
+                });
+                self.shell.update(app, |_, cx| cx.notify());
+            }
+        }
+    }
+
+    pub(super) fn set_menu(&self, app: &mut App, menu: Option<(FilterMenu, Point<Pixels>)>) {
+        self.menu.update(app, |state, cx| {
+            if state.menu.map(|(open, _)| open) != menu.map(|(open, _)| open) {
+                state.highlight = None;
+                state.scroll = 0.0;
+            }
+            state.menu = menu;
+            cx.notify();
+        });
+        self.shell.update(app, |_, cx| cx.notify());
+    }
+
+    /// Open `menu` at `position`, and move the focus to the owner so that the arrow keys,
+    /// `Enter`, and `Escape` reach the menu.
+    pub(super) fn open_menu(
+        &self,
+        menu: FilterMenu,
+        position: Point<Pixels>,
+        window: &mut Window,
+        app: &mut App,
+    ) {
+        window.focus(&self.focus, app);
+        self.set_menu(app, Some((menu, position)));
+    }
+
+    /// A one-line field whose edits write the value of condition `index`. A new `slot` makes a
+    /// new field that shows `text`.
+    fn field(
+        &self,
+        (name, index, slot): (&'static str, usize, u64),
+        placeholder: &'static str,
+        text: &str,
+        window: &mut Window,
+        app: &mut App,
+    ) -> Entity<TextField> {
+        let (palette, owner, root) = (self.palette, self.clone(), self.root);
+        let key = ElementId::NamedInteger(
+            SharedString::from(format!("{root}.{name}.{}", self.session)),
+            slot,
+        );
+        window.use_keyed_state(key, app, move |_, cx| {
+            TextField::new(
+                cx.focus_handle(),
+                palette,
+                (format!("{root}.{name}.{index}").into(), root),
+                placeholder,
+                text.to_owned(),
+                move |text, app| {
+                    let text = text.to_owned();
+                    owner.edit(app, |filters| filters.set_value(index, Some(text)));
+                },
+            )
+            .plain(14.0)
+        })
+    }
+}
 
 /// How a condition picks its value.
 #[derive(Clone, Copy)]
@@ -142,23 +320,32 @@ pub(super) fn has_value(def: &FilterDef, method: &str) -> bool {
     }
 }
 
-impl CollectionEditor {
+/// The changes that the bar and its menus make to a list of conditions.
+pub(super) trait FilterEdits {
+    fn add_filter(&mut self, key: &str) -> Option<usize>;
+    fn set_method(&mut self, index: usize, method: &str);
+    fn set_value(&mut self, index: usize, value: Option<String>);
+    fn toggle_tag(&mut self, index: usize, tag: &str);
+    fn remove_filter(&mut self, index: usize);
+}
+
+impl FilterEdits for Vec<CollectionFilter> {
     /// Add a condition with the default method and value of `key`.
-    pub(crate) fn add_filter(&mut self, key: &str) -> Option<usize> {
+    fn add_filter(&mut self, key: &str) -> Option<usize> {
         let def = FILTERS.iter().find(|def| def.key == key)?;
         let (method, value) = def.default?;
-        self.value.filters.push(CollectionFilter {
+        self.push(CollectionFilter {
             kind: "system".into(),
             key: key.into(),
             method: method.into(),
             value: value.map(Into::into),
         });
-        Some(self.value.filters.len() - 1)
+        Some(self.len() - 1)
     }
 
     /// Change the method of a condition. A value that the new method does not read is removed.
-    pub(crate) fn set_filter_method(&mut self, index: usize, method: &str) {
-        let Some(filter) = self.value.filters.get_mut(index) else {
+    fn set_method(&mut self, index: usize, method: &str) {
+        let Some(filter) = self.get_mut(index) else {
             return;
         };
         let date_value = |method: &str| matches!(method, "after" | "before" | "between");
@@ -170,15 +357,15 @@ impl CollectionEditor {
         filter.method = method.into();
     }
 
-    pub(crate) fn set_filter_value(&mut self, index: usize, value: Option<String>) {
-        if let Some(filter) = self.value.filters.get_mut(index) {
+    fn set_value(&mut self, index: usize, value: Option<String>) {
+        if let Some(filter) = self.get_mut(index) {
             filter.value = value;
         }
     }
 
     /// Add the tag to the value of a tag condition, or remove it when the value has it.
-    pub(crate) fn toggle_filter_tag(&mut self, index: usize, tag: &str) {
-        let Some(filter) = self.value.filters.get_mut(index) else {
+    fn toggle_tag(&mut self, index: usize, tag: &str) {
+        let Some(filter) = self.get_mut(index) else {
             return;
         };
         let mut ids: Vec<&str> = filter
@@ -197,39 +384,40 @@ impl CollectionEditor {
         filter.value = Some(ids.join(","));
     }
 
-    pub(crate) fn remove_filter(&mut self, index: usize) {
-        if index < self.value.filters.len() {
-            self.value.filters.remove(index);
+    fn remove_filter(&mut self, index: usize) {
+        if index < self.len() {
+            self.remove(index);
         }
     }
 }
 
-/// The conditions and the add button.
+/// The conditions and the add button. `resets` counts the resets of the conditions, so that
+/// a field from before a reset never shows a stale value.
 pub(super) fn render(
-    editor: &CollectionEditor,
+    filters: &[CollectionFilter],
+    resets: u64,
     store: &DesktopDocStore,
-    ecx: &EditorCx,
+    fcx: &FilterCx,
     window: &mut Window,
     app: &mut App,
 ) -> Div {
-    let palette = ecx.palette;
+    let (palette, root) = (fcx.palette, fcx.root);
     let mut bar = div().flex().flex_wrap().items_center().gap(px(10.0));
-    for (index, filter) in editor.value.filters.iter().enumerate() {
-        let count = editor.value.filters.len();
+    for (index, filter) in filters.iter().enumerate() {
         bar = bar.child(condition(
-            (index, count, editor.resets),
+            (index, filters.len(), resets),
             filter,
             store,
-            ecx,
+            fcx,
             window,
             app,
         ));
     }
     let open = {
-        let ecx = ecx.clone();
+        let fcx = fcx.clone();
         move |event: &ui::ClickEvent, window: &mut Window, app: &mut App| {
             app.stop_propagation();
-            ecx.open_menu(EditorMenu::AddFilter, event.position(), window, app);
+            fcx.open_menu(FilterMenu::AddFilter, event.position(), window, app);
         }
     };
     let plus = svg()
@@ -238,11 +426,8 @@ pub(super) fn render(
         .flex_shrink(0.0)
         .text_color(palette.text_secondary);
     let add = div()
-        .id("desktop.collection_editor.add_filter")
-        .snapshot(
-            "desktop.collection_editor.add_filter",
-            Some("desktop.collection_editor"),
-        )
+        .id("filters.add")
+        .snapshot(ui::snap_id!("{root}.add_filter"), Some(root))
         .flex()
         .items_center()
         .gap(px(4.0))
@@ -250,14 +435,14 @@ pub(super) fn render(
         .cursor_pointer()
         .hover(move |style| style.bg(palette.hover_color))
         .on_click(open);
-    bar.child(if editor.value.filters.is_empty() {
+    bar.child(if filters.is_empty() {
         add.h(px(32.0))
             .px(px(12.0))
             .border_1()
             .border_color(palette.border)
             .text_size(px(14.0))
             .child(plus)
-            .child(ecx.t.add_filter_rule)
+            .child(fcx.t.add_filter_rule)
     } else {
         add.size(px(24.0)).justify_center().child(plus)
     })
@@ -267,20 +452,17 @@ fn condition(
     (index, count, resets): (usize, usize, u64),
     filter: &CollectionFilter,
     store: &DesktopDocStore,
-    ecx: &EditorCx,
+    fcx: &FilterCx,
     window: &mut Window,
     app: &mut App,
 ) -> Stateful<Div> {
-    let palette = ecx.palette;
+    let (palette, root) = (fcx.palette, fcx.root);
     let def = definition(filter);
-    let segment = |id: &'static str, label: SharedString, menu: EditorMenu, muted: bool| {
-        let ecx = ecx.clone();
+    let segment = |id: &'static str, label: SharedString, menu: FilterMenu, muted: bool| {
+        let fcx = fcx.clone();
         div()
             .id((id, index))
-            .snapshot(
-                ui::snap_id!("{id}.{index}"),
-                Some("desktop.collection_editor"),
-            )
+            .snapshot(ui::snap_id!("{root}.{id}.{index}"), Some(root))
             .snapshot_text(label.clone())
             .min_w_0()
             .truncate()
@@ -297,15 +479,12 @@ fn condition(
             .child(label)
             .on_click(move |event, window, app| {
                 app.stop_propagation();
-                ecx.open_menu(menu, event.position(), window, app);
+                fcx.open_menu(menu, event.position(), window, app);
             })
     };
     let mut chip = super::max_width(div(), ui::relative(1.0))
-        .id(("desktop.collection_editor.filter", index))
-        .snapshot(
-            ui::snap_id!("desktop.collection_editor.filter.{index}"),
-            Some("desktop.collection_editor"),
-        )
+        .id(("filters.condition", index))
+        .snapshot(ui::snap_id!("{root}.filter.{index}"), Some(root))
         .flex()
         .items_center()
         .gap(px(4.0))
@@ -326,7 +505,7 @@ fn condition(
                 .text_color(palette.text_muted)
                 .child(format!("{} {}", filter.key, filter.method)),
         );
-        return chip.child(remove_button(index, ecx));
+        return chip.child(remove_button(index, fcx));
     };
     chip = chip.child(
         div()
@@ -350,9 +529,9 @@ fn condition(
         .map_or("unknown", |(_, label)| label);
     if def.methods.len() > 1 {
         chip = chip.child(segment(
-            "desktop.collection_editor.filter.method",
+            "filter.method",
             method.into(),
-            EditorMenu::Method(index),
+            FilterMenu::Method(index),
             true,
         ));
     }
@@ -362,14 +541,14 @@ fn condition(
             ValueKind::Date | ValueKind::Text => {
                 // A new field takes the stored value, so a field of another condition count
                 // or index, or a field from before `Reset`, never shows a stale value.
-                let field = ecx.field(
+                let field = fcx.field(
                     (
                         if matches!(def.value, ValueKind::Date) {
-                            "desktop.collection_editor.filter.date"
+                            "filter.date"
                         } else {
-                            "desktop.collection_editor.filter.text"
+                            "filter.text"
                         },
-                        Some(index),
+                        index,
                         ui::hash(&(index, count, resets)),
                     ),
                     if matches!(def.value, ValueKind::Date) {
@@ -379,13 +558,11 @@ fn condition(
                             "YYYY-MM-DD"
                         }
                     } else {
-                        ecx.t.empty_value
+                        fcx.t.empty_value
                     },
                     &value,
-                    14.0,
                     window,
                     app,
-                    move |editor, text| editor.set_filter_value(index, Some(text.to_owned())),
                 );
                 div()
                     .w(px(if filter.method == "between" {
@@ -397,23 +574,23 @@ fn condition(
                     .into_any_element()
             }
             kind => {
-                let label = value_label(kind, &value, store, ecx.locale);
+                let label = value_label(kind, &value, store, fcx.locale);
                 let empty = label.is_empty();
                 segment(
-                    "desktop.collection_editor.filter.value",
+                    "filter.value",
                     if empty {
-                        ecx.t.empty_value.into()
+                        fcx.t.empty_value.into()
                     } else {
                         label.into()
                     },
-                    EditorMenu::Value(index),
+                    FilterMenu::Value(index),
                     empty,
                 )
                 .into_any_element()
             }
         });
     }
-    chip.child(remove_button(index, ecx))
+    chip.child(remove_button(index, fcx))
 }
 
 fn value_label(
@@ -442,14 +619,11 @@ fn value_label(
     }
 }
 
-fn remove_button(index: usize, ecx: &EditorCx) -> impl IntoElement {
-    let (palette, ecx) = (ecx.palette, ecx.clone());
+fn remove_button(index: usize, fcx: &FilterCx) -> impl IntoElement {
+    let (palette, root, fcx) = (fcx.palette, fcx.root, fcx.clone());
     div()
-        .id(("desktop.collection_editor.filter.remove", index))
-        .snapshot(
-            ui::snap_id!("desktop.collection_editor.filter.remove.{index}"),
-            Some("desktop.collection_editor"),
-        )
+        .id(("filters.remove", index))
+        .snapshot(fcx.remove_id(index), Some(root))
         .flex()
         .flex_shrink(0.0)
         .items_center()
@@ -463,7 +637,7 @@ fn remove_button(index: usize, ecx: &EditorCx) -> impl IntoElement {
         )
         .on_click(move |_, _, app| {
             app.stop_propagation();
-            ecx.set_menu(app, None);
-            ecx.edit(app, |editor| editor.remove_filter(index));
+            fcx.set_menu(app, None);
+            fcx.edit(app, |filters| filters.remove_filter(index));
         })
 }

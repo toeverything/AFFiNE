@@ -4,16 +4,15 @@
 
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
-    App, Div, InteractiveElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::icons;
 
-use super::{
-    EditorCx, EditorMenu,
-    filter_bar::{FILTERS, ValueKind, definition, has_value},
-};
-use crate::{DesktopFlexExt as _, doc_store::DesktopDocStore, state::CollectionEditor};
+use affine_store::workspace_db::CollectionFilter;
+
+use super::{FILTERS, FilterCx, FilterEdits as _, FilterMenu, ValueKind, definition, has_value};
+use crate::{DesktopFlexExt as _, doc_store::DesktopDocStore};
 
 /// The height of one menu row.
 const ROW_HEIGHT: f32 = 32.0;
@@ -25,8 +24,8 @@ const CHROME_HEIGHT: f32 = 10.0;
 /// The space that the menu keeps from the top and the bottom of the window.
 const WINDOW_MARGIN: f32 = 8.0;
 
-/// What a row does to the collection editor. It returns the menu to show next.
-type Action = Box<dyn Fn(&mut CollectionEditor) -> Option<EditorMenu>>;
+/// What a row does to the conditions. It returns the menu to show next.
+type Action = Box<dyn Fn(&mut Vec<CollectionFilter>) -> Option<FilterMenu>>;
 
 struct MenuRow {
     label: SharedString,
@@ -37,10 +36,10 @@ struct MenuRow {
 
 /// The title and the rows of `menu`, or `None` for a menu that has no rows to choose.
 fn menu_rows(
-    menu: EditorMenu,
-    editor: &CollectionEditor,
+    menu: FilterMenu,
+    filters: &[CollectionFilter],
     store: &DesktopDocStore,
-    ecx: &EditorCx,
+    fcx: &FilterCx,
 ) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
     let row = |label: SharedString, icon, checked, action: Action| MenuRow {
         label,
@@ -50,42 +49,42 @@ fn menu_rows(
     };
     let mut rows = Vec::new();
     match menu {
-        EditorMenu::AddFilter => {
+        FilterMenu::AddFilter => {
             for def in FILTERS.iter().filter(|def| def.default.is_some()) {
                 let key = def.key;
                 rows.push(row(
                     def.name.into(),
                     Some(def.icon),
                     false,
-                    Box::new(move |editor| {
-                        let index = editor.add_filter(key)?;
-                        let filter = &editor.value.filters[index];
+                    Box::new(move |filters| {
+                        let index = filters.add_filter(key)?;
+                        let filter = &filters[index];
                         let opens_value = definition(filter).is_some_and(|def| {
                             has_value(def, &filter.method)
                                 && !matches!(def.value, ValueKind::Date | ValueKind::Text)
                         });
-                        opens_value.then_some(EditorMenu::Value(index))
+                        opens_value.then_some(FilterMenu::Value(index))
                     }),
                 ));
             }
-            return Some((Some(ecx.t.filter), rows));
+            return Some((Some(fcx.t.filter), rows));
         }
-        EditorMenu::Method(index) => {
-            let filter = editor.value.filters.get(index)?;
+        FilterMenu::Method(index) => {
+            let filter = filters.get(index)?;
             for (method, label) in definition(filter)?.methods {
                 rows.push(row(
                     (*label).into(),
                     None,
                     filter.method == *method,
-                    Box::new(move |editor| {
-                        editor.set_filter_method(index, method);
+                    Box::new(move |filters| {
+                        filters.set_method(index, method);
                         None
                     }),
                 ));
             }
         }
-        EditorMenu::Value(index) => {
-            let filter = editor.value.filters.get(index)?;
+        FilterMenu::Value(index) => {
+            let filter = filters.get(index)?;
             let value = filter.value.as_deref().unwrap_or_default();
             match definition(filter)?.value {
                 ValueKind::Tags => {
@@ -96,24 +95,24 @@ fn menu_rows(
                             store.tag_label(&tag).into(),
                             Some(icons::TAG.svg.as_bytes()),
                             checked,
-                            Box::new(move |editor| {
-                                editor.toggle_filter_tag(index, &tag);
-                                Some(EditorMenu::Value(index))
+                            Box::new(move |filters| {
+                                filters.toggle_tag(index, &tag);
+                                Some(FilterMenu::Value(index))
                             }),
                         ));
                     }
                 }
                 ValueKind::Flag => {
                     for (stored, label) in [
-                        ("true", crate::i18n::bool_label(ecx.locale, true)),
-                        ("false", crate::i18n::bool_label(ecx.locale, false)),
+                        ("true", crate::i18n::bool_label(fcx.locale, true)),
+                        ("false", crate::i18n::bool_label(fcx.locale, false)),
                     ] {
                         rows.push(row(
                             label.into(),
                             None,
                             value == stored,
-                            Box::new(move |editor| {
-                                editor.set_filter_value(index, Some(stored.into()));
+                            Box::new(move |filters| {
+                                filters.set_value(index, Some(stored.into()));
                                 None
                             }),
                         ));
@@ -125,8 +124,8 @@ fn menu_rows(
                             (*label).into(),
                             None,
                             value == *stored,
-                            Box::new(move |editor| {
-                                editor.set_filter_value(index, Some((*stored).into()));
+                            Box::new(move |filters| {
+                                filters.set_value(index, Some((*stored).into()));
                                 None
                             }),
                         ));
@@ -147,30 +146,34 @@ fn rows_height(count: usize, title: bool, viewport: f32) -> (f32, f32) {
     (total.min(room.max(ROW_HEIGHT)), total)
 }
 
-/// The rows of the open menu with the editor and the store of the shell.
-fn open_rows(ecx: &EditorCx, app: &App) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
-    let menu = ecx.view.read(app).menu?.0;
-    let state = &ecx.shell.read(app).state;
-    menu_rows(menu, state.collection_editor.as_ref()?, &state.store, ecx)
+/// The rows of the open menu with the conditions of the owner and the store of the shell.
+fn open_rows(fcx: &FilterCx, app: &App) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
+    let menu = fcx.menu.read(app).menu?.0;
+    menu_rows(
+        menu,
+        fcx.filters(app)?,
+        &fcx.shell.read(app).state.store,
+        fcx,
+    )
 }
 
 /// Do what a click on row `row` of the open menu does.
-pub(super) fn choose(ecx: &EditorCx, row: usize, app: &mut App) {
-    let Some(action) = open_rows(ecx, app)
+pub(crate) fn choose(fcx: &FilterCx, row: usize, app: &mut App) {
+    let Some(action) = open_rows(fcx, app)
         .and_then(|(_, rows)| rows.into_iter().nth(row))
         .map(|row| row.action)
     else {
         return;
     };
     let mut next = None;
-    ecx.edit(app, |editor| next = action(editor));
-    let anchor = ecx.view.read(app).menu.map(|(_, point)| point);
-    ecx.set_menu(app, next.zip(anchor));
+    fcx.edit(app, |filters| next = action(filters));
+    let anchor = fcx.menu.read(app).menu.map(|(_, point)| point);
+    fcx.set_menu(app, next.zip(anchor));
 }
 
 /// Move the highlight of the open menu `step` rows down, and scroll the row into view.
-pub(super) fn move_highlight(ecx: &EditorCx, step: isize, window: &Window, app: &mut App) {
-    let Some((title, rows)) = open_rows(ecx, app) else {
+pub(crate) fn move_highlight(fcx: &FilterCx, step: isize, window: &Window, app: &mut App) {
+    let Some((title, rows)) = open_rows(fcx, app) else {
         return;
     };
     let count = rows.len();
@@ -182,43 +185,40 @@ pub(super) fn move_highlight(ecx: &EditorCx, step: isize, window: &Window, app: 
         title.is_some(),
         f32::from(window.viewport_size().height),
     );
-    ecx.view.update(app, |view, cx| {
-        let row = match view.menu_highlight {
+    fcx.menu.update(app, |state, cx| {
+        let row = match state.highlight {
             None if step > 0 => 0,
             None => count - 1,
             Some(row) => (row as isize + step).rem_euclid(count as isize) as usize,
         };
-        view.menu_highlight = Some(row);
+        state.highlight = Some(row);
         let top = row as f32 * ROW_HEIGHT;
-        view.menu_scroll = view.menu_scroll.min(top).max(top + ROW_HEIGHT - height);
+        state.scroll = state.scroll.min(top).max(top + ROW_HEIGHT - height);
         cx.notify();
     });
-    ecx.shell.update(app, |_, cx| cx.notify());
+    fcx.shell.update(app, |_, cx| cx.notify());
 }
 
-/// The panel of `menu` in a window `viewport` pixels high.
-pub(super) fn render(
-    menu: EditorMenu,
-    editor: &CollectionEditor,
+/// The panel of the open menu in a window `viewport` pixels high, at the menu's position.
+pub(crate) fn render(
+    filters: &[CollectionFilter],
     store: &DesktopDocStore,
-    ecx: &EditorCx,
+    fcx: &FilterCx,
     viewport: f32,
     app: &App,
-) -> Option<Stateful<Div>> {
-    let palette = ecx.palette;
-    let (title, rows) = menu_rows(menu, editor, store, ecx)?;
+) -> Option<ui::AnyElement> {
+    let (palette, root) = (fcx.palette, fcx.root);
+    let state = fcx.menu.read(app);
+    let (menu, position) = state.menu?;
+    let (title, rows) = menu_rows(menu, filters, store, fcx)?;
     let (height, total) = rows_height(rows.len(), title.is_some(), viewport);
     let max_scroll = total - height;
-    let view = ecx.view.read(app);
-    let offset = ScrollAxis::new(view.menu_scroll, max_scroll).offset;
-    let highlight = view.menu_highlight;
-    let close = ecx.clone();
+    let offset = ScrollAxis::new(state.scroll, max_scroll).offset;
+    let highlight = state.highlight;
+    let close = fcx.clone();
     let mut panel = div()
-        .id("desktop.collection_editor.menu")
-        .snapshot(
-            "desktop.collection_editor.menu",
-            Some("desktop.collection_editor"),
-        )
+        .id("filters.menu")
+        .snapshot(ui::snap_id!("{root}.menu"), Some(root))
         .occlude()
         .flex()
         .flex_col()
@@ -230,7 +230,7 @@ pub(super) fn render(
         .border_color(palette.border)
         .bg(palette.bg_elevated)
         .text_color(palette.text_primary)
-        .shadow(crate::theme_shadow(ecx.theme, "--affine-menu-shadow"))
+        .shadow(crate::theme_shadow(fcx.theme, "--affine-menu-shadow"))
         .on_click(|_, _, app| app.stop_propagation())
         .on_mouse_down_out(move |_, _, app| close.set_menu(app, None));
     if let Some(title) = title {
@@ -255,18 +255,16 @@ pub(super) fn render(
                 .py(px(6.0))
                 .text_size(px(14.0))
                 .text_color(palette.text_muted)
-                .child(ecx.t.no_tags),
+                .child(fcx.t.no_tags),
         );
     }
+    let menu_parent = fcx.menu_root();
     for (row, item) in rows.into_iter().enumerate() {
-        let ecx = ecx.clone();
+        let fcx = fcx.clone();
         list = list.child(
             div()
-                .id(("desktop.collection_editor.menu.item", row))
-                .snapshot(
-                    ui::snap_id!("desktop.collection_editor.menu.item.{row}"),
-                    Some("desktop.collection_editor.menu"),
-                )
+                .id(("filters.menu.item", row))
+                .snapshot(fcx.menu_item_id(row), Some(menu_parent))
                 .snapshot_text(item.label.clone())
                 .snapshot_focused(item.checked)
                 .flex()
@@ -299,34 +297,34 @@ pub(super) fn render(
                 })
                 .on_click(move |_, _, app| {
                     app.stop_propagation();
-                    choose(&ecx, row, app);
+                    choose(&fcx, row, app);
                 }),
         );
     }
-    let scroll = ecx.view.clone();
+    let scroll = fcx.menu.clone();
+    let panel = panel.child(
+        div()
+            .id("filters.menu.rows")
+            .snapshot(ui::snap_id!("{root}.menu.rows"), Some(menu_parent))
+            .flex_shrink(0.0)
+            .h(px(height))
+            .overflow_hidden()
+            .on_scroll(move |event, _, app| {
+                scroll.update(app, |state, cx| {
+                    let (_, dy) = wheel_delta(event, 0.0);
+                    let mut axis = ScrollAxis::new(state.scroll, max_scroll);
+                    if axis.apply(dy) {
+                        state.scroll = axis.offset;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                });
+            })
+            .child(list),
+    );
     Some(
-        panel.child(
-            div()
-                .id("desktop.collection_editor.menu.rows")
-                .snapshot(
-                    "desktop.collection_editor.menu.rows",
-                    Some("desktop.collection_editor.menu"),
-                )
-                .flex_shrink(0.0)
-                .h(px(height))
-                .overflow_hidden()
-                .on_scroll(move |event, _, app| {
-                    scroll.update(app, |view, cx| {
-                        let (_, dy) = wheel_delta(event, 0.0);
-                        let mut axis = ScrollAxis::new(view.menu_scroll, max_scroll);
-                        if axis.apply(dy) {
-                            view.menu_scroll = axis.offset;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    });
-                })
-                .child(list),
-        ),
+        ui::deferred(ui::anchored().position(position).child(panel))
+            .priority(2)
+            .into_any_element(),
     )
 }

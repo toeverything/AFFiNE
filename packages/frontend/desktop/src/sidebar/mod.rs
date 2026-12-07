@@ -21,9 +21,12 @@ use crate::{
 };
 
 mod controls;
+mod link_picker;
 mod name_input;
+mod new_pages;
 mod tree_menu;
 use controls::{quick_actions, workspace_header};
+use link_picker::link_picker;
 use tree_menu::tree_popup;
 
 pub(crate) use controls::Popup;
@@ -138,7 +141,7 @@ impl SidebarState {
     pub(crate) fn popup_takes_escape(&self, cx: &App) -> bool {
         match &self.popup {
             Some(Popup::Tree(tree)) => !tree.composing(cx),
-            Some(Popup::NewDoc) => true,
+            Some(Popup::NewDoc | Popup::LinkPicker(_)) => true,
             None => self.workspace_menu_open,
         }
     }
@@ -363,7 +366,8 @@ pub(crate) fn render_sidebar(
             t,
             palette,
             cx,
-        ));
+        ))
+        .children(link_picker(sidebar, store, t, palette, cx));
     ViewElement::new(SidebarPanel { width, panel })
 }
 

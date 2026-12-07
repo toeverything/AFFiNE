@@ -1,13 +1,9 @@
 //! Sidebar tree commands and rename menu.
 
+use affine_client::organize::LinkKind;
 use affine_store::{
     directory::DocMode,
-    workspace_db::{FavoriteKind, FavoriteRef, derive_page_id_for_op},
-};
-use blocksuite_playground_doc::{
-    schema::{BlockSpec, ParagraphType},
-    session::PageDocSession,
-    try_random_client_id,
+    workspace_db::{FavoriteKind, FavoriteRef},
 };
 use ui::{
     App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -16,10 +12,13 @@ use ui::{
 };
 
 use ui_tokens::icons;
-use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use super::{
-    Popup, SidebarSection, SidebarState, close_drawer, controls::popup_panel, name_input::NameInput,
+    Popup, SidebarSection, SidebarState, close_drawer,
+    controls::popup_panel,
+    link_picker::LinkPicker,
+    name_input::NameInput,
+    new_pages::{create_linked_page, create_tagged_page},
 };
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, FOLDER_ICON_SVG, INFO_ICON_SVG, PLUS_ICON_SVG,
@@ -46,17 +45,32 @@ pub(crate) enum TreeTarget {
     },
     Folder(String),
     Group(DesktopRoute),
+    /// A collection or tag link of a folder, which opens `route`.
+    FolderLink {
+        link_id: String,
+        route: DesktopRoute,
+    },
 }
 
 impl TreeTarget {
+    /// The collection or tag route of a group row or of a folder link row.
+    fn group_route(&self) -> Option<&DesktopRoute> {
+        match self {
+            Self::Group(route) | Self::FolderLink { route, .. } => Some(route),
+            _ => None,
+        }
+    }
+
     /// The entity that `Add to favourites` adds.
     fn favorite(&self) -> Option<FavoriteRef> {
         let (kind, id) = match self {
             Self::Doc { id, .. } => (FavoriteKind::Doc, id),
             Self::Folder(id) => (FavoriteKind::Folder, id),
-            Self::Group(DesktopRoute::Tag(id)) => (FavoriteKind::Tag, id),
-            Self::Group(DesktopRoute::Collection(id)) => (FavoriteKind::Collection, id),
-            _ => return None,
+            _ => match self.group_route()? {
+                DesktopRoute::Tag(id) => (FavoriteKind::Tag, id),
+                DesktopRoute::Collection(id) => (FavoriteKind::Collection, id),
+                _ => return None,
+            },
         };
         Some(FavoriteRef::new(kind, id.as_str()))
     }
@@ -67,7 +81,7 @@ impl TreeTarget {
             Self::Doc {
                 folder_id: Some(_),
                 ..
-            }
+            } | Self::FolderLink { .. }
         )
     }
 }
@@ -159,104 +173,6 @@ fn open_name_input(
     begin_rename(shell, &target, window, cx);
 }
 
-fn create_tagged_page(state: &mut crate::DesktopAppState, tag: &str) -> bool {
-    if state.store.views().tag(tag).is_none() {
-        return false;
-    }
-    let id = state.create_new_doc(DocMode::Page);
-    if id.is_empty() {
-        return false;
-    }
-    let store = &mut state.store;
-    let tags = vec![tag.to_owned()];
-    let now = state.logical_clock_ms;
-    let saved = match store.with_session(now, |session| session.set_document_tags(&id, &tags, now))
-    {
-        Some(result) => result.is_ok(),
-        None if store.directory.db().root().is_meta_initialized() => {
-            store.directory.db_mut().set_page_tags(&id, &tags).is_ok()
-        }
-        None => true,
-    };
-    if !saved {
-        state.trash_doc(&id);
-        return false;
-    }
-    if let Some(doc) = store.docs.get_mut(&id) {
-        doc.meta.tags = tags;
-        store.touch_meta();
-    }
-    true
-}
-
-fn create_linked_page(state: &mut crate::DesktopAppState, parent: &str) -> Option<String> {
-    if !state.is_openable_doc(parent) || !state.store.ensure_doc_hydrated(parent).ok()? {
-        return None;
-    }
-    let entry = state.store.get_doc(parent)?;
-    let note = entry.note_id.clone();
-    if note.is_empty() {
-        return None;
-    }
-    let client_id = try_random_client_id().ok()?;
-    let mut page = PageDocSession::new(parent, client_id).ok()?;
-    page.apply_remote_update_v1(&entry.session.encode_update_v1().ok()?)
-        .ok()?;
-
-    let intent = format!("sidebar-link-{client_id:x}");
-    let child = derive_page_id_for_op(&state.store.active_workspace().id, &intent);
-    state.logical_clock_ms += 10;
-    let now_ms = state.logical_clock_ms;
-    let now = now_ms.max(0) as u64;
-    let block = format!("p-{client_id:x}");
-    let commit = page
-        .structural_edit(now, |page| {
-            page.add_block(
-                &block,
-                BlockSpec::Paragraph {
-                    paragraph_type: ParagraphType::Text,
-                    text: String::new(),
-                },
-                Some(&note),
-                None,
-                now,
-            )?;
-            page.apply_text_delta(
-                &block,
-                "prop:text",
-                &[TextDeltaOp::Insert {
-                    insert: TextInsert::Text(" ".into()),
-                    format: Some(TextAttributes::from([(
-                        "reference".into(),
-                        Any::Object(Box::new(
-                            [
-                                ("type".into(), Any::String("LinkedPage".into())),
-                                ("pageId".into(), Any::String(child.clone())),
-                            ]
-                            .into_iter()
-                            .collect(),
-                        )),
-                    )])),
-                }],
-                now,
-            )?;
-            Ok(())
-        })
-        .ok()??;
-
-    let id = state
-        .store
-        .create_linked_doc(String::new(), DocMode::Page, now_ms, &intent);
-    if id.is_empty() {
-        return None;
-    }
-    if state.store.apply_remote_doc_update(parent, &commit.update) {
-        return Some(id);
-    }
-    state.trash_doc(&id);
-    None
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct TreeMenu {
     target: TreeTarget,
@@ -303,7 +219,22 @@ impl TreeMenu {
                 RemovePlacement,
                 Trash,
             ],
-            TreeTarget::Folder(_) => &[ChildDoc, ChildFolder, Rename, FavoriteFolder, DeleteFolder],
+            TreeTarget::Folder(_) => &[
+                ChildDoc,
+                ChildFolder,
+                AddTags,
+                AddCollections,
+                Rename,
+                FavoriteFolder,
+                DeleteFolder,
+            ],
+            TreeTarget::FolderLink { .. } => &[
+                OpenGroup,
+                OpenTab,
+                OpenSplit,
+                ToggleFavorite,
+                RemovePlacement,
+            ],
             TreeTarget::Group(DesktopRoute::Tag(_)) => &[
                 ChildDoc,
                 OpenTab,
@@ -508,6 +439,9 @@ enum Command {
     Trash,
     ChildDoc,
     ChildFolder,
+    /// Link tags or collections from a folder (`Add others` of `0.27.5`).
+    AddTags,
+    AddCollections,
     DeleteFolder,
     DeleteGroup,
 }
@@ -536,6 +470,8 @@ impl Command {
             Self::Trash => ("Move to trash", TRASH_ICON_SVG),
             Self::ChildDoc => ("New doc", PLUS_ICON_SVG),
             Self::ChildFolder => ("New folder", FOLDER_ICON_SVG),
+            Self::AddTags => ("Add tags", icons::TAG.svg.as_bytes()),
+            Self::AddCollections => ("Add collections", crate::COLLECTION_ICON_SVG),
             Self::DeleteFolder => ("Delete folder", TRASH_ICON_SVG),
             Self::DeleteGroup => ("Delete", TRASH_ICON_SVG),
         }
@@ -576,10 +512,10 @@ impl Command {
         #[cfg(target_arch = "wasm32")]
         if matches!(self, Self::OpenTab)
             && shell.state.web_chrome
-            && let Some((key, id)) = match target {
-                TreeTarget::Doc { id, .. } => Some(("doc", id)),
-                TreeTarget::Group(DesktopRoute::Tag(id)) => Some(("tag", id)),
-                TreeTarget::Group(DesktopRoute::Collection(id)) => Some(("collection", id)),
+            && let Some((key, id)) = match (target, target.group_route()) {
+                (TreeTarget::Doc { id, .. }, _) => Some(("doc", id)),
+                (_, Some(DesktopRoute::Tag(id))) => Some(("tag", id)),
+                (_, Some(DesktopRoute::Collection(id))) => Some(("collection", id)),
                 _ => None,
             }
         {
@@ -606,7 +542,7 @@ impl Command {
                 shell.state.open_collection_editor(id, rules);
                 close_drawer(&mut shell.state.sidebar, window);
             }
-            (Self::OpenGroup, TreeTarget::Group(route)) => {
+            (Self::OpenGroup, TreeTarget::Group(route) | TreeTarget::FolderLink { route, .. }) => {
                 shell.state.navigate_active_pane(route.clone());
                 close_drawer(&mut shell.state.sidebar, window);
             }
@@ -622,7 +558,10 @@ impl Command {
                     close_drawer(&mut shell.state.sidebar, window);
                 }
             }
-            (Self::OpenTab | Self::OpenSplit, TreeTarget::Group(route)) => {
+            (
+                Self::OpenTab | Self::OpenSplit,
+                TreeTarget::Group(route) | TreeTarget::FolderLink { route, .. },
+            ) => {
                 shell.sync_editors(cx);
                 let split = &mut shell.state.split;
                 let Some(scope) = split
@@ -658,6 +597,20 @@ impl Command {
                 if let Some(folder) = folder_id {
                     shell.state.store.remove_doc_from_folder(id, folder);
                 }
+            }
+            (Self::RemovePlacement, TreeTarget::FolderLink { link_id, .. }) => {
+                shell.state.store.remove_folder_link(link_id);
+            }
+            (Self::AddTags | Self::AddCollections, TreeTarget::Folder(id)) => {
+                let kind = match self {
+                    Self::AddTags => LinkKind::Tag,
+                    _ => LinkKind::Collection,
+                };
+                shell.state.sidebar.popup = Some(Popup::LinkPicker(LinkPicker::new(
+                    id.clone(),
+                    kind,
+                    position,
+                )));
             }
             (Self::ViewInfo | Self::Trash, TreeTarget::Doc { id, .. }) => {
                 close_drawer(&mut shell.state.sidebar, window);
