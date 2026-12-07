@@ -28,10 +28,11 @@ export async function saveBlobWithFileSaver(
       );
       await plugin.append({ id, data });
     }
+    await plugin.save({ id });
   } catch (error) {
+    // The native side deletes the file once `save` settles; this covers
+    // the calls that never got that far.
     await plugin.discard({ id }).catch(console.error);
     throw error;
   }
-
-  await plugin.save({ id });
 }

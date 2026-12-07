@@ -68,7 +68,14 @@ class FileSaverPlugin : Plugin() {
             type = staged.mimeType
             putExtra(Intent.EXTRA_TITLE, staged.name)
         }
-        startActivityForResult(call, intent, "onSaveLocationPicked")
+        try {
+            startActivityForResult(call, intent, "onSaveLocationPicked")
+        } catch (e: Exception) {
+            // No app handles ACTION_CREATE_DOCUMENT on this device.
+            Timber.e(e, "Failed to open the save dialog.")
+            staging.discard(staged.id)
+            call.reject("Failed to open the save dialog.", null, e)
+        }
     }
 
     @PluginMethod

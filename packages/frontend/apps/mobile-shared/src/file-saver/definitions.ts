@@ -14,6 +14,6 @@ export interface FileSaverPlugin {
    * `saved` is false when the user dismissed the UI.
    */
   save(options: { id: string }): Promise<{ saved: boolean }>;
-  /** Deletes a staged file that will not be saved. */
+  /** Deletes a staged file that will not be saved. Unknown ids are ignored. */
   discard(options: { id: string }): Promise<void>;
 }

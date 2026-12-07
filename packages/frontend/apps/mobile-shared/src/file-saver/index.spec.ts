@@ -84,4 +84,18 @@ describe('saveBlobWithFileSaver', () => {
     expect(plugin.discard).toHaveBeenCalledWith({ id: 'staged' });
     expect(plugin.save).not.toHaveBeenCalled();
   });
+
+  it('discards the staged file when the native UI fails', async () => {
+    const { plugin } = createPlugin({
+      save: vi.fn(async () => {
+        throw new Error('no activity');
+      }),
+    });
+
+    await expect(
+      saveBlobWithFileSaver(plugin, new Blob(['data']), 'a.txt')
+    ).rejects.toThrow('no activity');
+
+    expect(plugin.discard).toHaveBeenCalledWith({ id: 'staged' });
+  });
 });

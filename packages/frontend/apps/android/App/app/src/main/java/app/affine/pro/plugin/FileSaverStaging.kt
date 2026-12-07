@@ -6,7 +6,7 @@ import java.io.IOException
 import java.util.UUID
 
 /** A file staged by [FileSaverPlugin] until the user picks where to save it. */
-class StagedFile(val file: File, val name: String, val mimeType: String)
+class StagedFile(val id: String, val file: File, val name: String, val mimeType: String)
 
 /**
  * Keeps staged files in [root]. The web layer sends a file in chunks, so a
@@ -27,6 +27,7 @@ class FileSaverStaging(private val root: File) {
         val file = File(root, id)
         if (!file.createNewFile()) throw IOException("Failed to create ${file.path}")
         files[id] = StagedFile(
+            id = id,
             file = file,
             name = name.trim().ifEmpty { "file" },
             mimeType = mimeType.ifBlank { "application/octet-stream" },

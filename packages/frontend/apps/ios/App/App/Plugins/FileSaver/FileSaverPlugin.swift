@@ -84,16 +84,16 @@ public class FileSaverPlugin: CAPPlugin, CAPBridgedPlugin {
 
   @objc func save(_ call: CAPPluginCall) {
     queue.async {
-      guard let id = call.getString("id"),
-            let url = self.stagedFiles.removeValue(forKey: id)
-      else {
+      // The entry stays until the sheet is done, so a concurrent `begin`
+      // does not clear the file that is being shared.
+      guard let id = call.getString("id"), let url = self.stagedFiles[id] else {
         call.reject("Unknown file.")
         return
       }
 
       DispatchQueue.main.async {
         guard let presenter = self.topViewController() else {
-          self.removeStagedFile(at: url)
+          self.removeStagedFile(id: id)
           call.reject("No view controller available.")
           return
         }
@@ -106,7 +106,7 @@ public class FileSaverPlugin: CAPPlugin, CAPBridgedPlugin {
         activity.completionWithItemsHandler = { [weak self] _, completed, _, _ in
           guard !finished else { return }
           finished = true
-          self?.removeStagedFile(at: url)
+          self?.removeStagedFile(id: id)
           call.resolve(["saved": completed])
         }
         // iPad presents the share sheet as a popover, which needs an anchor.
@@ -126,12 +126,10 @@ public class FileSaverPlugin: CAPPlugin, CAPBridgedPlugin {
   }
 
   @objc func discard(_ call: CAPPluginCall) {
-    queue.async {
-      if let id = call.getString("id"), let url = self.stagedFiles.removeValue(forKey: id) {
-        self.removeStagedFile(at: url)
-      }
-      call.resolve()
+    if let id = call.getString("id") {
+      removeStagedFile(id: id)
     }
+    call.resolve()
   }
 
   private func topViewController() -> UIViewController? {
@@ -142,9 +140,11 @@ public class FileSaverPlugin: CAPPlugin, CAPBridgedPlugin {
     return controller
   }
 
-  private func removeStagedFile(at url: URL) {
+  private func removeStagedFile(id: String) {
     queue.async {
-      try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+      if let url = self.stagedFiles.removeValue(forKey: id) {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+      }
     }
   }
 
