@@ -30,6 +30,7 @@ import {
 } from './components/image-block-fallback';
 import type { ImageBlockComponent } from './image-block';
 import type { ImageEdgelessBlockComponent } from './image-edgeless-block';
+import { normalizeImageFiles } from './image-files';
 
 const DEFAULT_ATTACHMENT_NAME = 'affine-attachment';
 
@@ -248,7 +249,7 @@ export async function addSiblingImageBlocks(
   targetModel: BlockModel,
   placement: 'after' | 'before' = 'after'
 ) {
-  files = files.filter(file => file.type.startsWith('image/'));
+  files = await normalizeImageFiles(files);
   if (!files.length) return [];
 
   if (hasExceeded(std, files)) return [];
@@ -274,7 +275,7 @@ export async function addImageBlocks(
   parent?: BlockModel | string | null,
   parentIndex?: number
 ) {
-  files = files.filter(file => file.type.startsWith('image/'));
+  files = await normalizeImageFiles(files);
   if (!files.length) return [];
 
   if (hasExceeded(std, files)) return [];
@@ -301,7 +302,7 @@ export async function addImages(
     shouldTransformPoint?: boolean; // determines whether we should use `toModelCoord` to convert the point
   }
 ): Promise<string[]> {
-  files = files.filter(file => file.type.startsWith('image/'));
+  files = await normalizeImageFiles(files);
   if (!files.length) return [];
 
   if (hasExceeded(std, files)) return [];
