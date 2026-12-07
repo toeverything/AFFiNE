@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Saves files the web layer hands over. The WebView ignores `<a download>`,
@@ -24,6 +25,10 @@ import java.io.IOException
 class FileSaverPlugin : Plugin() {
 
     private val staging by lazy { FileSaverStaging(File(context.cacheDir, "file-saver")) }
+
+    // Capacitor keeps one pending call per activity result, so a second
+    // picker would take over the first save's call.
+    private val saveInProgress = AtomicBoolean(false)
 
     @PluginMethod
     fun begin(call: PluginCall) {
@@ -63,6 +68,12 @@ class FileSaverPlugin : Plugin() {
             return
         }
 
+        if (!saveInProgress.compareAndSet(false, true)) {
+            staging.discard(staged.id)
+            call.reject("Another file is being saved.")
+            return
+        }
+
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = staged.mimeType
@@ -72,6 +83,7 @@ class FileSaverPlugin : Plugin() {
             startActivityForResult(call, intent, "onSaveLocationPicked")
         } catch (e: Exception) {
             // No app handles ACTION_CREATE_DOCUMENT on this device.
+            saveInProgress.set(false)
             Timber.e(e, "Failed to open the save dialog.")
             staging.discard(staged.id)
             call.reject("Failed to open the save dialog.", null, e)
@@ -86,6 +98,7 @@ class FileSaverPlugin : Plugin() {
 
     @ActivityCallback
     private fun onSaveLocationPicked(call: PluginCall?, result: ActivityResult) {
+        saveInProgress.set(false)
         if (call == null) return
         // The entry stays staged until the copy is done, so a concurrent
         // `begin` does not clear the file that is being copied.
