@@ -24,6 +24,18 @@ impl DesktopShellView {
         now_ms: i64,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        self.append_local_workspace_inner(workspace, docs, blobs, now_ms)?;
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn append_local_workspace_inner(
+        &mut self,
+        workspace: DesktopWorkspace,
+        docs: &StoredDocs,
+        blobs: &StoredBlobs,
+        now_ms: i64,
+    ) -> Result<()> {
         let local = self
             .local
             .as_ref()
@@ -65,7 +77,6 @@ impl DesktopShellView {
             .sessions
             .borrow_mut()
             .insert(id, LocalSession::new(session, blobs.clone()));
-        cx.notify();
         Ok(())
     }
 }

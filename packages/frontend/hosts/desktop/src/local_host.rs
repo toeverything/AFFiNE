@@ -65,6 +65,15 @@ enum Write {
     },
 }
 
+pub(crate) enum Change {
+    Doc(String),
+    DeletedDoc(String),
+    Blob(String),
+    Registry,
+}
+
+type OnChange = Box<dyn Fn(Option<u64>, &str, Change)>;
+
 /// The [`LocalDocStore`] of the native desktop app.
 pub struct SqliteLocalStore {
     data_dir: PathBuf,
@@ -75,7 +84,8 @@ pub struct SqliteLocalStore {
     /// The index that a failed write did not put on disk yet.
     pending_index: RefCell<Option<LocalIndex>>,
     stores: RefCell<BTreeMap<String, Arc<SqliteWorkspaceStore>>>,
-    queue: RefCell<VecDeque<Write>>,
+    queue: RefCell<VecDeque<(Option<u64>, Write)>>,
+    on_change: Option<OnChange>,
     error: RefCell<Option<String>>,
     quarantined: RefCell<BTreeMap<String, String>>,
 }
@@ -103,6 +113,7 @@ impl SqliteLocalStore {
             pending_index: RefCell::default(),
             stores: RefCell::default(),
             queue: RefCell::default(),
+            on_change: None,
             error: RefCell::default(),
             quarantined: RefCell::default(),
         })
@@ -135,7 +146,7 @@ impl SqliteLocalStore {
         Ok(stored)
     }
 
-    fn read_workspace(&self, workspace: &str) -> Result<StoredDocs> {
+    pub(crate) fn read_workspace(&self, workspace: &str) -> Result<StoredDocs> {
         let path = workspace_path(&self.data_dir, workspace)?;
         ensure!(
             fs::metadata(&path)?.is_file(),
@@ -147,6 +158,33 @@ impl SqliteLocalStore {
             storage.close().await;
             docs.with_context(|| format!("read {}", path.display()))
         })
+    }
+
+    pub(crate) fn read_doc(&self, workspace: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        let store = self.store(workspace)?;
+        Ok(self
+            .runtime
+            .block_on(store.storage().get_doc_readonly(id))?
+            .map(|doc| doc.bin))
+    }
+
+    pub(crate) fn read_blob(&self, workspace: &str, id: &str) -> Result<Option<Arc<Vec<u8>>>> {
+        let store = self.store(workspace)?;
+        Ok(self
+            .runtime
+            .block_on(store.storage().get_blob(id))?
+            .map(|blob| Arc::new(blob.data)))
+    }
+
+    pub(crate) fn registry(&self, include_pending: bool) -> Result<Vec<Value>> {
+        if include_pending {
+            return self.latest(|index| read_registry(index.registry.get(REGISTRY_DOC)));
+        }
+        read_registry(self.index.borrow().registry.get(REGISTRY_DOC))
+    }
+
+    pub(crate) fn on_change(&mut self, callback: OnChange) {
+        self.on_change = Some(callback);
     }
 
     fn load_registry(
@@ -230,7 +268,7 @@ impl SqliteLocalStore {
             .insert(workspace.to_owned(), message);
         self.queue
             .borrow_mut()
-            .retain(|write| write.workspace() != workspace);
+            .retain(|(_, write)| write.workspace() != workspace);
     }
 
     /// The app tabs that the store kept, as JSON by workspace ID.
@@ -379,8 +417,16 @@ impl SqliteLocalStore {
         })();
         match written {
             Ok(()) => {
-                *self.index.borrow_mut() = next;
+                let registry_changed = {
+                    let mut index = self.index.borrow_mut();
+                    let changed = next.registry != index.registry || next.deleted != index.deleted;
+                    *index = next;
+                    changed
+                };
                 self.pending_index.take();
+                if registry_changed && let Some(notify) = &self.on_change {
+                    notify(None, LOCAL_REGISTRY_WORKSPACE_ID, Change::Registry);
+                }
                 Ok(())
             }
             Err(error) => {
@@ -443,19 +489,64 @@ impl SqliteLocalStore {
         loop {
             let result = {
                 let queue = self.queue.borrow();
-                let Some(write) = queue.front() else { return };
+                let Some((_, write)) = queue.front() else {
+                    return;
+                };
                 self.run(write)
             };
             if let Err(error) = result {
                 self.report(Err(error));
                 return;
             }
-            self.queue.borrow_mut().pop_front();
+            let committed = self.queue.borrow_mut().pop_front();
+            if let Some((source, write)) = committed
+                && let Some(notify) = &self.on_change
+            {
+                match write {
+                    Write::Update { workspace, doc, .. } => {
+                        notify(source, &workspace, Change::Doc(doc))
+                    }
+                    Write::Delete { workspace, doc } => {
+                        self.queue
+                            .borrow_mut()
+                            .retain(|(_, pending)| match pending {
+                                Write::Update {
+                                    workspace: pending_ws,
+                                    doc: pending_doc,
+                                    ..
+                                } => *pending_ws != workspace || *pending_doc != doc,
+                                _ => true,
+                            });
+                        notify(source, &workspace, Change::DeletedDoc(doc));
+                    }
+                }
+            }
         }
     }
 
-    fn enqueue(&self, write: Write) {
-        self.queue.borrow_mut().push_back(write);
+    pub(crate) fn write_doc(
+        &self,
+        source: Option<u64>,
+        workspace: &str,
+        doc: &str,
+        update: Option<Vec<u8>>,
+    ) {
+        if self.is_quarantined(workspace) || self.is_deleted(workspace) {
+            return;
+        }
+        let write = match update {
+            Some(update) => Write::Update {
+                workspace: workspace.to_owned(),
+                doc: doc.to_owned(),
+                update,
+            },
+            None if self.allows(workspace) => Write::Delete {
+                workspace: workspace.to_owned(),
+                doc: doc.to_owned(),
+            },
+            None => return,
+        };
+        self.queue.borrow_mut().push_back((source, write));
         self.drain();
     }
 }
@@ -477,24 +568,11 @@ impl LocalDocStore for SqliteLocalStore {
             self.report(result);
             return;
         }
-        if self.is_quarantined(workspace_id) {
-            return;
-        }
-        self.enqueue(Write::Update {
-            workspace: workspace_id.to_owned(),
-            doc: doc_id.to_owned(),
-            update,
-        });
+        self.write_doc(None, workspace_id, doc_id, Some(update));
     }
 
     fn delete_doc(&self, workspace_id: &str, doc_id: &str) {
-        if !self.allows(workspace_id) || self.is_quarantined(workspace_id) {
-            return;
-        }
-        self.enqueue(Write::Delete {
-            workspace: workspace_id.to_owned(),
-            doc: doc_id.to_owned(),
-        });
+        self.write_doc(None, workspace_id, doc_id, None);
     }
 
     fn set_route(&self, workspace_id: &str, doc_id: Option<&str>) {
@@ -573,7 +651,7 @@ impl LocalDocStore for SqliteLocalStore {
         }
         self.queue
             .borrow_mut()
-            .retain(|write| write.workspace() != workspace_id);
+            .retain(|(_, write)| write.workspace() != workspace_id);
         if let Some(store) = self.stores.borrow_mut().remove(workspace_id) {
             let closed = self.runtime.block_on(async {
                 let result = checkpoint(&store).await;
@@ -584,6 +662,16 @@ impl LocalDocStore for SqliteLocalStore {
         }
         let result = self.edit_index(|index| {
             index.workspaces.retain(|id| id != workspace_id);
+            if let Some(encoded) = index.registry.get(REGISTRY_DOC)
+                && let Ok(mut entries) = read_registry(Some(encoded))
+            {
+                entries.retain(|entry| entry["id"] != workspace_id);
+                if let Ok(bytes) = serde_json::to_vec(&entries) {
+                    index
+                        .registry
+                        .insert(REGISTRY_DOC.to_owned(), STANDARD.encode(bytes));
+                }
+            }
             if !index.deleted.iter().any(|id| id == workspace_id) {
                 index.deleted.push(workspace_id.to_owned());
             }
@@ -740,6 +828,21 @@ mod tests {
         ids
     }
 
+    fn replace_database_with_damage(path: &Path) {
+        fs::remove_file(path).unwrap();
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            match fs::remove_file(sidecar) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+        fs::write(path, b"damaged").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"damaged");
+    }
+
     #[test]
     fn isolated_workspace_writes_do_not_block_healthy_workspaces() {
         for pending in [false, true] {
@@ -748,7 +851,7 @@ mod tests {
             store.push_update("healthy", "original", page("original"));
             store.close().unwrap();
             drop(store);
-            fs::write(workspace_path(&dir, "isolated").unwrap(), b"damaged").unwrap();
+            replace_database_with_damage(&workspace_path(&dir, "isolated").unwrap());
 
             let store = SqliteLocalStore::open(&dir, clock()).unwrap();
             if pending {
@@ -787,7 +890,7 @@ mod tests {
 
         let path = workspace_path(&dir, "isolated").unwrap();
         let backup = fs::read(&path).unwrap();
-        fs::write(&path, b"damaged").unwrap();
+        replace_database_with_damage(&path);
         let store = SqliteLocalStore::open(&dir, clock()).unwrap();
         assert!(!store.load().unwrap().contains_key("isolated"));
         assert!(store.quarantined_workspaces().contains_key("isolated"));

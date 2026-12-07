@@ -10,15 +10,15 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, Weak as WeakBytes},
 };
 
 use affine_desktop::{
     DesktopShellView, DesktopWorkspace, LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore,
-    LocalWorkspaces, WorkspaceKind, cloud::DesktopInstanceLock,
+    LocalWorkspaces, StoredDocs, WorkspaceKind, cloud::DesktopInstanceLock,
 };
 use anyhow::{Context as _, Result};
 use serde_json::Value;
@@ -28,10 +28,13 @@ use crate::{
     compat_electron_storage::{IMPORTED_NAME, Import},
     deep_link::WorkspaceTarget,
     launch::open_target,
-    local_host::{HostClock, SqliteLocalStore},
+    local_host::{Change, HostClock, SqliteLocalStore},
 };
 
 const LOCK_FILE: &str = "affine-desktop.lock";
+
+type StoredBlobs = BTreeMap<String, Arc<Vec<u8>>>;
+type CachedBlobs = BTreeMap<(String, String), WeakBytes<Vec<u8>>>;
 
 /// The open windows and the store of the local workspaces. It holds the data directory lock.
 pub struct WorkspaceSessionPool {
@@ -41,23 +44,34 @@ pub struct WorkspaceSessionPool {
     pub(crate) electron_dirs: RefCell<Vec<PathBuf>>,
     windows: RefCell<Vec<PoolWindow>>,
     outbox: RefCell<VecDeque<Shared>>,
+    delivery_pending: Cell<bool>,
+    registry_dirty: Cell<bool>,
+    blobs: RefCell<CachedBlobs>,
+    deleted_docs: RefCell<BTreeMap<String, BTreeSet<String>>>,
     next_window: Cell<u64>,
     wake: RefCell<Option<Box<dyn Fn()>>>,
 }
 
+#[derive(Clone)]
 struct PoolWindow {
     id: u64,
     shell: WeakEntity<DesktopShellView>,
     workspaces: Rc<LocalWorkspaces>,
     pending_link: Rc<RefCell<Option<WorkspaceTarget>>>,
+    store: Rc<WindowStore>,
 }
 
-/// A document update that one window wrote, for the other windows.
+/// A committed change for the other windows.
 struct Shared {
-    from: u64,
+    from: Option<u64>,
     workspace: String,
-    doc: String,
-    update: Vec<u8>,
+    change: Change,
+}
+
+#[derive(Default)]
+struct DirtyWorkspace {
+    docs: BTreeMap<String, bool>,
+    blobs: BTreeSet<String>,
 }
 
 impl WorkspaceSessionPool {
@@ -67,16 +81,29 @@ impl WorkspaceSessionPool {
             .with_context(|| format!("create {}", data_dir.display()))?;
         let lock = DesktopInstanceLock::try_acquire(&data_dir.join(LOCK_FILE))
             .with_context(|| format!("another AFFiNE process uses {}", data_dir.display()))?;
-        let store = Rc::new(SqliteLocalStore::open(data_dir, clock.clone())?);
-        Ok(Rc::new(Self {
-            _lock: lock,
-            store,
-            clock,
-            electron_dirs: RefCell::new(electron_dirs.to_vec()),
-            windows: RefCell::default(),
-            outbox: RefCell::default(),
-            next_window: Cell::new(1),
-            wake: RefCell::default(),
+        let store = SqliteLocalStore::open(data_dir, clock.clone())?;
+        Ok(Rc::new_cyclic(|pool: &Weak<Self>| {
+            let pool = pool.clone();
+            let mut store = store;
+            store.on_change(Box::new(move |from, workspace, change| {
+                if let Some(pool) = pool.upgrade() {
+                    pool.publish(from, workspace, change);
+                }
+            }));
+            Self {
+                _lock: lock,
+                store: Rc::new(store),
+                clock,
+                electron_dirs: RefCell::new(electron_dirs.to_vec()),
+                windows: RefCell::default(),
+                outbox: RefCell::default(),
+                delivery_pending: Cell::default(),
+                registry_dirty: Cell::default(),
+                blobs: RefCell::default(),
+                deleted_docs: RefCell::default(),
+                next_window: Cell::new(1),
+                wake: RefCell::default(),
+            }
         }))
     }
 
@@ -90,14 +117,14 @@ impl WorkspaceSessionPool {
             name: IMPORTED_NAME.to_owned(),
             kind: WorkspaceKind::Local,
         };
-        let targets: Vec<_> = self
-            .windows
-            .borrow()
-            .iter()
-            .map(|window| (window.shell.clone(), window.pending_link.clone()))
-            .collect();
-        for (shell, pending_link) in targets {
-            if let Ok(Err(error)) = shell.update(cx, |shell, cx| {
+        let registered = self
+            .store
+            .registry(true)?
+            .into_iter()
+            .find(|entry| entry["id"] == workspace.id);
+        let windows = self.windows.borrow().clone();
+        for window in windows {
+            if let Ok(Err(error)) = window.shell.update(cx, |shell, cx| {
                 shell.append_local_workspace(
                     workspace.clone(),
                     &import.docs,
@@ -105,11 +132,23 @@ impl WorkspaceSessionPool {
                     now_ms,
                     cx,
                 )?;
-                let link = pending_link.borrow().clone();
+                if let Some(mut entry) = registered.clone()
+                    && let Some(shown) = shell
+                        .state
+                        .store
+                        .workspaces
+                        .iter()
+                        .find(|shown| shown.id == workspace.id)
+                {
+                    // Record the name this window saw. Keep its baseline for other workspaces.
+                    entry["name"] = Value::String(shown.name.clone());
+                    window.store.remember_registry_entry(entry);
+                }
+                let link = window.pending_link.borrow().clone();
                 if link.as_ref().is_some_and(|target| {
                     target.workspace_id == workspace.id && open_target(shell, target)
                 }) {
-                    pending_link.borrow_mut().take();
+                    window.pending_link.borrow_mut().take();
                     shell.sync_editors(cx);
                     cx.notify();
                 }
@@ -150,12 +189,14 @@ impl WorkspaceSessionPool {
     }
 
     /// The ID and the store of a new window.
-    pub(crate) fn window_store(self: &Rc<Self>) -> (u64, Rc<dyn LocalDocStore>) {
+    pub(crate) fn window_store(self: &Rc<Self>) -> (u64, Rc<WindowStore>) {
         let id = self.next_window.get();
         self.next_window.set(id + 1);
         let store = WindowStore {
             pool: Rc::downgrade(self),
             window: id,
+            dirty: RefCell::default(),
+            registry: RefCell::new(self.store.registry(true).unwrap_or_default()),
         };
         (id, Rc::new(store))
     }
@@ -166,12 +207,14 @@ impl WorkspaceSessionPool {
         shell: WeakEntity<DesktopShellView>,
         workspaces: Rc<LocalWorkspaces>,
         pending_link: Option<WorkspaceTarget>,
+        store: Rc<WindowStore>,
     ) {
         self.windows.borrow_mut().push(PoolWindow {
             id,
             shell,
             workspaces,
             pending_link: Rc::new(RefCell::new(pending_link)),
+            store,
         });
     }
 
@@ -205,38 +248,151 @@ impl WorkspaceSessionPool {
         self.store.close()
     }
 
-    /// Give each update that a window wrote to the shell of every other window that shows
-    /// its workspace.
-    pub fn deliver(&self, cx: &mut App) {
-        loop {
-            let Some(shared) = self.outbox.borrow_mut().pop_front() else {
-                return;
-            };
-            if self.store.is_quarantined(&shared.workspace) {
+    fn publish(&self, from: Option<u64>, workspace: &str, change: Change) {
+        if let Change::DeletedDoc(id) = &change {
+            self.deleted_docs
+                .borrow_mut()
+                .entry(workspace.to_owned())
+                .or_default()
+                .insert(id.clone());
+        }
+        self.outbox.borrow_mut().push_back(Shared {
+            from,
+            workspace: workspace.into(),
+            change,
+        });
+        if let Some(wake) = &*self.wake.borrow() {
+            wake();
+        }
+    }
+
+    fn drain_outbox(&self) {
+        let changes = self.outbox.take();
+        if changes.is_empty() {
+            return;
+        }
+        self.delivery_pending.set(true);
+        let windows = self.windows.borrow();
+        for Shared {
+            from,
+            workspace,
+            change,
+        } in changes
+        {
+            if matches!(change, Change::Registry) {
+                self.registry_dirty.set(true);
                 continue;
             }
-            let targets: Vec<_> = self
-                .windows
-                .borrow()
-                .iter()
-                .filter(|window| window.id != shared.from)
-                .map(|window| window.shell.clone())
-                .collect();
-            for shell in targets {
-                let _ = shell.update(cx, |shell, cx| {
-                    let store = &mut shell.state.store;
-                    if store.active_workspace().id == shared.workspace
-                        && store.apply_stored_doc_update(&shared.doc, &shared.update)
-                    {
-                        shell.sync_editors(cx);
-                        cx.notify();
+            if self.store.is_deleted(&workspace) || self.store.is_quarantined(&workspace) {
+                continue;
+            }
+            if let Change::Blob(id) = &change {
+                self.blobs
+                    .borrow_mut()
+                    .remove(&(workspace.clone(), id.clone()));
+            }
+            if matches!(&change, Change::Doc(id) if id == &workspace) {
+                self.registry_dirty.set(true);
+            }
+            for window in windows.iter().filter(|window| from != Some(window.id)) {
+                let mut dirty = window.store.dirty.borrow_mut();
+                let dirty = dirty.entry(workspace.clone()).or_default();
+                match &change {
+                    Change::Doc(id) => {
+                        dirty.docs.insert(id.clone(), false);
                     }
-                });
+                    Change::DeletedDoc(id) => {
+                        dirty.docs.insert(id.clone(), true);
+                    }
+                    Change::Blob(id) => {
+                        dirty.blobs.insert(id.clone());
+                    }
+                    Change::Registry => {}
+                }
             }
         }
     }
 
-    /// The number of updates that wait for [`Self::deliver`].
+    /// Refresh the registry and active workspaces after a committed change.
+    pub fn deliver(&self, cx: &mut App) {
+        self.drain_outbox();
+        if !self.delivery_pending.replace(false) {
+            return;
+        }
+        let windows = self.windows.borrow().clone();
+        let registry = self
+            .registry_dirty
+            .replace(false)
+            .then(|| self.store.registry(false).ok())
+            .flatten();
+        let mut new_workspaces = BTreeMap::new();
+        for window in &*windows {
+            let _ = window.shell.update(cx, |shell, cx| {
+                if let Some(entries) = &registry {
+                    self.sync_registry(shell, entries, &mut new_workspaces, cx);
+                    *window.store.registry.borrow_mut() = entries.clone();
+                    window
+                        .store
+                        .dirty
+                        .borrow_mut()
+                        .retain(|id, _| !self.store.is_deleted(id));
+                }
+                shell.refresh_stored_workspace(cx);
+            });
+        }
+    }
+
+    fn sync_registry(
+        &self,
+        shell: &mut DesktopShellView,
+        entries: &[Value],
+        new_workspaces: &mut BTreeMap<String, affine_desktop::StoredDocs>,
+        cx: &mut ui::Context<DesktopShellView>,
+    ) {
+        for entry in entries {
+            let (Some(id), Some(name)) = (entry["id"].as_str(), entry["name"].as_str()) else {
+                continue;
+            };
+            if self.store.is_deleted(id) || self.store.is_quarantined(id) {
+                continue;
+            }
+            if shell.rename_stored_workspace(id, name, cx) {
+                continue;
+            }
+            if !self.store.allows(id) {
+                continue;
+            }
+            let docs = new_workspaces
+                .entry(id.to_owned())
+                .or_insert_with(|| self.store.read_workspace(id).unwrap_or_default());
+            if !docs.contains_key(id) {
+                continue;
+            }
+            let workspace = DesktopWorkspace {
+                id: id.into(),
+                name: name.into(),
+                kind: WorkspaceKind::Local,
+            };
+            if let Err(error) =
+                shell.append_local_workspace(workspace, docs, &BTreeMap::new(), (self.clock)(), cx)
+            {
+                eprintln!("AFFiNE could not show workspace `{id}`: {error:#}");
+            }
+        }
+        let deleted: Vec<_> = shell
+            .state
+            .store
+            .workspaces
+            .iter()
+            .filter(|workspace| self.store.is_deleted(&workspace.id))
+            .map(|workspace| workspace.id.clone())
+            .collect();
+        for id in deleted {
+            shell.revoke_stored_workspace(&id, cx);
+        }
+    }
+
+    /// The number of committed changes that wait for distribution.
     pub fn undelivered(&self) -> usize {
         self.outbox.borrow().len()
     }
@@ -259,12 +415,20 @@ impl WorkspaceSessionPool {
 }
 
 /// The [`LocalDocStore`] of one window: the shared store, and the updates for the others.
-struct WindowStore {
+pub(crate) struct WindowStore {
     pool: Weak<WorkspaceSessionPool>,
     window: u64,
+    dirty: RefCell<BTreeMap<String, DirtyWorkspace>>,
+    registry: RefCell<Vec<Value>>,
 }
 
 impl WindowStore {
+    fn remember_registry_entry(&self, entry: Value) {
+        let mut baseline = self.registry.borrow_mut();
+        baseline.retain(|saved| saved["id"] != entry["id"]);
+        baseline.push(entry);
+    }
+
     /// Run `act` on the pool unless the app closed it or the user deleted `workspace`.
     fn live<R: Default>(&self, workspace: &str, act: impl FnOnce(&WorkspaceSessionPool) -> R) -> R {
         match self.pool.upgrade() {
@@ -278,29 +442,134 @@ impl LocalDocStore for WindowStore {
     fn push_update(&self, workspace_id: &str, doc_id: &str, update: Vec<u8>) {
         self.live(workspace_id, |pool| {
             if workspace_id == LOCAL_REGISTRY_WORKSPACE_ID {
-                let update = without_deleted(&pool.store, update);
-                pool.store.push_update(workspace_id, doc_id, update);
+                if let Ok(incoming) = serde_json::from_slice::<Vec<Value>>(&update) {
+                    let previous = self.registry.replace(incoming.clone());
+                    if let Ok(mut current) = pool.store.registry(true) {
+                        let mut changed = false;
+                        for entry in incoming {
+                            let Some(id) = entry["id"].as_str() else {
+                                continue;
+                            };
+                            if pool.store.is_deleted(id)
+                                || pool.store.is_quarantined(id)
+                                || previous.contains(&entry)
+                            {
+                                continue;
+                            }
+                            if let Some(existing) = current.iter_mut().find(|item| item["id"] == id)
+                            {
+                                if *existing != entry {
+                                    *existing = entry;
+                                    changed = true;
+                                }
+                            } else {
+                                current.push(entry);
+                                changed = true;
+                            }
+                        }
+                        if changed && let Ok(update) = serde_json::to_vec(&current) {
+                            pool.store.push_update(workspace_id, doc_id, update);
+                        }
+                    }
+                }
                 return;
             }
-            if pool.store.is_quarantined(workspace_id) {
-                return;
-            }
-            pool.store.push_update(workspace_id, doc_id, update.clone());
-            pool.outbox.borrow_mut().push_back(Shared {
-                from: self.window,
-                workspace: workspace_id.to_owned(),
-                doc: doc_id.to_owned(),
-                update,
-            });
-            if let Some(wake) = &*pool.wake.borrow() {
-                wake();
+            if !pool
+                .deleted_docs
+                .borrow()
+                .get(workspace_id)
+                .is_some_and(|docs| docs.contains(doc_id))
+            {
+                pool.store
+                    .write_doc(Some(self.window), workspace_id, doc_id, Some(update));
             }
         });
     }
 
     fn delete_doc(&self, workspace_id: &str, doc_id: &str) {
         self.live(workspace_id, |pool| {
-            pool.store.delete_doc(workspace_id, doc_id);
+            pool.store
+                .write_doc(Some(self.window), workspace_id, doc_id, None)
+        });
+    }
+
+    fn load_stored_workspace(
+        &self,
+        workspace: &str,
+    ) -> Option<(String, StoredDocs, StoredBlobs, i64)> {
+        self.live(workspace, |pool| {
+            pool.drain_outbox();
+            if pool.store.is_quarantined(workspace) || !pool.store.allows(workspace) {
+                return None;
+            }
+            let entry = pool
+                .store
+                .registry(false)
+                .ok()?
+                .into_iter()
+                .find(|entry| entry["id"] == workspace)?;
+            let name = entry["name"].as_str()?.to_owned();
+            let docs = pool.store.read_workspace(workspace).ok()?;
+            if !docs.contains_key(workspace) {
+                return None;
+            }
+            let blobs = pool.store.load_blobs(workspace);
+            self.dirty.borrow_mut().remove(workspace);
+            self.remember_registry_entry(entry);
+            Some((name, docs, blobs, (pool.clock)()))
+        })
+    }
+
+    fn take_stored_changes(
+        &self,
+        workspace: &str,
+        docs: &mut BTreeMap<String, Option<Vec<u8>>>,
+        blobs: &mut BTreeMap<String, Arc<Vec<u8>>>,
+    ) {
+        self.live(workspace, |pool| {
+            pool.drain_outbox();
+            let Some(mut dirty) = self.dirty.borrow_mut().remove(workspace) else {
+                return;
+            };
+            dirty.docs.retain(|id, deleted| {
+                if *deleted {
+                    docs.insert(id.clone(), None);
+                    return false;
+                }
+                match pool.store.read_doc(workspace, id) {
+                    Ok(Some(update)) => {
+                        docs.insert(id.clone(), Some(update));
+                        false
+                    }
+                    Ok(None) => false,
+                    Err(error) => {
+                        eprintln!("AFFiNE could not read document `{id}`: {error:#}");
+                        true
+                    }
+                }
+            });
+            dirty.blobs.retain(|id| {
+                let key = (workspace.to_owned(), id.clone());
+                let cached = pool.blobs.borrow().get(&key).and_then(WeakBytes::upgrade);
+                match cached.map_or_else(
+                    || pool.store.read_blob(workspace, id),
+                    |bytes| Ok(Some(bytes)),
+                ) {
+                    Ok(Some(bytes)) => {
+                        pool.blobs.borrow_mut().insert(key, Arc::downgrade(&bytes));
+                        blobs.insert(id.clone(), bytes);
+                        false
+                    }
+                    Ok(None) => false,
+                    Err(error) => {
+                        eprintln!("AFFiNE could not read blob `{id}`: {error:#}");
+                        true
+                    }
+                }
+            });
+            if !dirty.docs.is_empty() || !dirty.blobs.is_empty() {
+                self.dirty.borrow_mut().insert(workspace.to_owned(), dirty);
+            }
         });
     }
 
@@ -317,7 +586,13 @@ impl LocalDocStore for WindowStore {
     /// A deleted workspace takes the blob as written, so the shell does not wait for it.
     fn put_blob(&self, workspace_id: &str, blob_id: &str, bytes: &[u8]) -> Result<()> {
         self.live(workspace_id, |pool| {
-            Some(pool.store.put_blob(workspace_id, blob_id, bytes))
+            Some(pool.store.put_blob(workspace_id, blob_id, bytes).map(|()| {
+                pool.publish(
+                    Some(self.window),
+                    workspace_id,
+                    Change::Blob(blob_id.to_owned()),
+                );
+            }))
         })
         .unwrap_or(Ok(()))
     }
@@ -345,26 +620,14 @@ impl LocalDocStore for WindowStore {
             if pool.store.is_quarantined(workspace_id) {
                 return;
             }
-            pool.outbox
-                .borrow_mut()
-                .retain(|shared| shared.workspace != workspace_id);
             pool.store.clear_workspace_blobs(workspace_id);
+            pool.blobs
+                .borrow_mut()
+                .retain(|(workspace, _), _| workspace != workspace_id);
+            pool.deleted_docs.borrow_mut().remove(workspace_id);
+            pool.publish(None, LOCAL_REGISTRY_WORKSPACE_ID, Change::Registry);
         });
     }
-}
-
-/// The workspace registry `update` (a JSON list of `{ id, name, cloud }`) without the
-/// workspaces that the user deleted.
-fn without_deleted(store: &SqliteLocalStore, update: Vec<u8>) -> Vec<u8> {
-    let Ok(Value::Array(mut entries)) = serde_json::from_slice::<Value>(&update) else {
-        return update;
-    };
-    let before = entries.len();
-    entries.retain(|entry| !entry["id"].as_str().is_some_and(|id| store.is_deleted(id)));
-    if entries.len() == before {
-        return update;
-    }
-    serde_json::to_vec(&entries).unwrap_or(update)
 }
 
 #[cfg(test)]
@@ -378,6 +641,205 @@ mod tests {
         blocksuite_playground_doc::session::PageDocSession::new(id, 7)
             .and_then(|doc| doc.encode_update_v1())
             .unwrap()
+    }
+
+    #[test]
+    fn windows_receive_workspace_names_and_shared_blobs_and_leave_deleted_workspaces() {
+        use affine_store::workspace_db::{LOCAL_USER_ID, WorkspaceDb};
+        use ui::{AppContext as _, Application, HeadlessPlatform};
+        use ui_tokens::ThemeMode;
+
+        let dir = std::env::temp_dir().join(format!("affine-pool-registry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pool = WorkspaceSessionPool::open(&dir, &[], Rc::new(|| NOW_MS)).unwrap();
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let mount = || {
+            let boot = pool.boot(None, ThemeMode::Light).unwrap();
+            app.update(|cx| cx.new(|cx| boot.mount(cx).0))
+        };
+        let a = mount();
+        let b = mount();
+        let c = mount();
+        let first = pool.windows.borrow()[0].store.clone();
+        let write_registry = |entries: Vec<Value>| {
+            first.push_update(
+                LOCAL_REGISTRY_WORKSPACE_ID,
+                "workspaces",
+                serde_json::to_vec(&entries).unwrap(),
+            );
+            app.update(|cx| pool.deliver(cx));
+        };
+
+        let mut db = WorkspaceDb::new("new-space", LOCAL_USER_ID, 11);
+        db.initialize_meta().unwrap();
+        first.push_update(
+            "new-space",
+            "new-space",
+            db.root().encode_update_v1().unwrap(),
+        );
+        let mut entries = pool.store.registry(false).unwrap();
+        entries.push(serde_json::json!({"id": "new-space", "name": "First name", "cloud": false}));
+        write_registry(entries.clone());
+
+        let switch = |shell: &mut DesktopShellView| {
+            let index = shell
+                .state
+                .store
+                .workspaces
+                .iter()
+                .position(|ws| ws.id == "new-space")
+                .unwrap();
+            assert_eq!(shell.state.store.workspaces[index].name, "First name");
+            shell.state.switch_workspace(index);
+        };
+        app.update(|cx| {
+            for shell in [&a, &b, &c] {
+                shell.update(cx, |shell, _| switch(shell));
+            }
+        });
+        entries.last_mut().unwrap()["name"] = "New name".into();
+        write_registry(entries);
+        app.update(|cx| assert_eq!(b.read(cx).state.store.active_workspace().name, "New name"));
+
+        let key = ("new-space".to_owned(), "image".to_owned());
+        first.put_blob(&key.0, &key.1, b"image bytes").unwrap();
+        assert!(
+            matches!(pool.outbox.borrow().back().map(|event| &event.change), Some(Change::Blob(id)) if id == &key.1)
+        );
+        app.update(|cx| pool.deliver(cx));
+        let received = pool.blobs.borrow()[&key].upgrade().unwrap();
+        assert_eq!(&**received, b"image bytes");
+        assert_eq!(
+            Arc::strong_count(&received),
+            3,
+            "both receivers share one buffer"
+        );
+
+        first.clear_workspace_blobs("new-space");
+        assert!(pool.store.is_deleted("new-space"));
+        let second = pool.windows.borrow()[1].store.clone();
+        second.push_update("new-space", "too-late", page("too-late"));
+        app.update(|cx| {
+            pool.deliver(cx);
+            for shell in [&b, &c] {
+                let shell = shell.read(cx);
+                assert_ne!(shell.state.store.active_workspace().id, "new-space");
+                assert!(
+                    !shell
+                        .state
+                        .store
+                        .workspaces
+                        .iter()
+                        .any(|entry| entry.id == "new-space")
+                );
+            }
+        });
+        assert!(!pool.store.load().unwrap().contains_key("new-space"));
+        pool.close().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_first_registry_write_preserves_peer_renames_after_open_or_import() {
+        use affine_store::{
+            sqlite::SqliteDocStorage,
+            workspace_db::{LOCAL_USER_ID, WorkspaceDb},
+        };
+        use futures::{StreamExt as _, channel::mpsc};
+        use ui::{AppContext as _, Application, HeadlessPlatform};
+        use ui_tokens::ThemeMode;
+
+        for import in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "affine-pool-first-registry-{import}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            let data = dir.join("native");
+            let pool = WorkspaceSessionPool::open(&data, &[], Rc::new(|| NOW_MS)).unwrap();
+            let app = Application::with_platform(HeadlessPlatform::new(900, 600, 1.0))
+                .run_embedded(|_| {});
+            let mount = || {
+                let boot = pool.boot(None, ThemeMode::Light).unwrap();
+                app.update(|cx| cx.new(|cx| boot.mount(cx).0))
+            };
+            let _a = mount();
+            let first = pool.windows.borrow()[0].store.clone();
+            let (_b, second, rename_id) = if import {
+                let b = mount();
+                let second = pool.windows.borrow()[1].store.clone();
+                let id = "imported";
+                let electron = dir.join("electron");
+                let source = electron.join(format!("workspaces/local/{id}/storage.db"));
+                fs::create_dir_all(source.parent().unwrap()).unwrap();
+                let prepared = pool.store.runtime_handle().block_on(async {
+                    let storage = SqliteDocStorage::new(source.to_string_lossy());
+                    storage.connect().await.unwrap();
+                    storage.set_space_id(id).await.unwrap();
+                    let mut db = WorkspaceDb::new(id, LOCAL_USER_ID, 17);
+                    db.initialize_meta().unwrap();
+                    storage
+                        .push_update(id, db.root().encode_update_v1().unwrap(), NOW_MS)
+                        .await
+                        .unwrap();
+                    storage.checkpoint().await.unwrap();
+                    storage.close().await;
+                    let (send, mut receive) = mpsc::channel(1);
+                    crate::compat_electron_storage::prepare_all(
+                        data,
+                        vec![electron],
+                        pool.store.known_workspaces(),
+                        NOW_MS,
+                        send,
+                    )
+                    .await;
+                    receive.next().await.unwrap().unwrap()
+                });
+                app.update(|cx| pool.publish_import(prepared, cx).unwrap());
+                assert!(app.update(|cx| {
+                    b.read(cx)
+                        .state
+                        .store
+                        .workspaces
+                        .iter()
+                        .any(|ws| ws.id == id)
+                }));
+                (Some(b), second, id.to_owned())
+            } else {
+                let (_, second) = pool.window_store();
+                let id = pool.store.registry(true).unwrap()[0]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                (None, second, id)
+            };
+            let old = pool.store.registry(true).unwrap();
+            let mut renamed = old.clone();
+            renamed
+                .iter_mut()
+                .find(|entry| entry["id"] == rename_id)
+                .unwrap()["name"] = "Renamed by A".into();
+            let write = |store: &WindowStore, entries: &[Value]| {
+                store.push_update(
+                    LOCAL_REGISTRY_WORKSPACE_ID,
+                    "workspaces",
+                    serde_json::to_vec(entries).unwrap(),
+                );
+            };
+            write(&first, &renamed);
+            let mut new = old;
+            new.push(serde_json::json!({"id":"created-by-b","name":"Created by B","cloud":false}));
+            write(&second, &new);
+            let saved = pool.store.registry(true).unwrap();
+            assert_eq!(
+                saved.iter().find(|entry| entry["id"] == rename_id).unwrap()["name"],
+                "Renamed by A"
+            );
+            assert!(saved.iter().any(|entry| entry["id"] == "created-by-b"));
+            pool.close().unwrap();
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
@@ -404,7 +866,6 @@ mod tests {
         second.set_tabs("gone", "{\"tabs\":1}");
         second.set_explorer_prefs("gone", "{\"prefs\":1}");
         assert!(second.load_blobs("gone").is_empty() && second.tabs("gone").is_none());
-        assert_eq!(pool.undelivered(), 1);
         pool.close().unwrap();
         assert_eq!(
             fs::read(&db).unwrap(),

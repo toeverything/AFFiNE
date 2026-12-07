@@ -11,18 +11,16 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
-use affine_client::{HostKind, WorkspaceSession};
-use affine_store::workspace_db::{
-    LOCAL_USER_ID, PendingDocUpdate, UserdataTableName, WorkspaceDb, WorkspaceDbTableName,
-};
+use affine_client::WorkspaceSession;
+use affine_store::workspace_db::PendingDocUpdate;
 use anyhow::{Context as _, Result, anyhow};
-use blocksuite_playground_doc::{session::PageDocSession, try_random_client_id};
+
 use ui::{Context, Entity};
 use ui_tokens::ThemeMode;
 
@@ -32,8 +30,8 @@ mod deferred;
 use super::{DesktopAppState, DesktopShellView, registry, topbar::SavedTabs};
 use crate::{
     doc_store::{
-        DesktopDocStore, ExplorerPrefsStore, LoadedWorkspace, PendingUpdates, SessionWriter,
-        load_workspace, merge_pending_updates,
+        DesktopDocStore, ExplorerPrefsStore, PendingUpdates, SessionWriter, WorkspaceKind,
+        merge_pending_updates,
     },
     split_view::DesktopRoute,
 };
@@ -44,15 +42,6 @@ pub type StoredDocs = BTreeMap<String, Vec<Vec<u8>>>;
 
 /// Stored documents of each local workspace, by workspace ID.
 pub type StoredWorkspaces = BTreeMap<String, StoredDocs>;
-
-const USERDATA: [UserdataTableName; 2] = [UserdataTableName::Settings, UserdataTableName::Favorite];
-
-const TABLES: [WorkspaceDbTableName; 4] = [
-    WorkspaceDbTableName::Folders,
-    WorkspaceDbTableName::DocProperties,
-    WorkspaceDbTableName::DocCustomPropertyInfo,
-    WorkspaceDbTableName::PinnedCollections,
-];
 
 /// Blob payloads keyed by source ID within one workspace.
 pub type StoredBlobs = BTreeMap<String, Arc<Vec<u8>>>;
@@ -75,6 +64,23 @@ pub trait LocalDocStore {
     /// Read the media already stored for this workspace.
     fn load_blobs(&self, _workspace_id: &str) -> StoredBlobs {
         StoredBlobs::new()
+    }
+
+    /// Read a workspace that another window added.
+    fn load_stored_workspace(
+        &self,
+        _workspace: &str,
+    ) -> Option<(String, StoredDocs, StoredBlobs, i64)> {
+        None
+    }
+
+    /// Read merged document updates and media changed by other windows. `None` marks a deletion.
+    fn take_stored_changes(
+        &self,
+        _workspace: &str,
+        _docs: &mut BTreeMap<String, Option<Vec<u8>>>,
+        _blobs: &mut StoredBlobs,
+    ) {
     }
 
     /// Save a blob or queue it in a host that confirms writes asynchronously.
@@ -107,6 +113,7 @@ pub(super) struct LocalSession {
     pub(super) session: Arc<Mutex<WorkspaceSession>>,
     pub(super) pending: PendingUpdates,
     pub(super) blobs: RefCell<LocalBlobs>,
+    deleted_elsewhere: RefCell<BTreeSet<String>>,
     // Document writes that wait for the media writes of the workspace, one entry per
     // document in the order of its first write.
     deferred: RefCell<Vec<DeferredDoc>>,
@@ -126,6 +133,7 @@ impl LocalSession {
                 paused: false,
             }),
             deferred: RefCell::default(),
+            deleted_elsewhere: RefCell::default(),
         }
     }
 }
@@ -280,189 +288,12 @@ fn merge_frames<T: AsRef<[u8]>>(frames: &[T]) -> Result<Vec<u8>> {
     }
 }
 
-/// The documents of one workspace, merged: the root, the `db$*` tables, and the pages.
-struct MergedWorkspace {
-    root: Vec<u8>,
-    tables: Vec<(WorkspaceDbTableName, Vec<u8>)>,
-    userdata: Vec<(UserdataTableName, String, Vec<u8>)>,
-    pages: BTreeMap<String, Vec<u8>>,
-}
-
-impl MergedWorkspace {
-    fn decode(space_id: &str, stored: &StoredDocs) -> Result<Self> {
-        let mut merged = BTreeMap::new();
-        for (doc_id, frames) in stored {
-            let bytes = merge_frames(frames)
-                .with_context(|| format!("failed to merge stored updates of `{doc_id}`"))?;
-            merged.insert(doc_id.clone(), bytes);
-        }
-        let root = merged
-            .remove(space_id)
-            .ok_or_else(|| anyhow!("stored workspace has no root document `{space_id}`"))?;
-        let tables = TABLES
-            .into_iter()
-            .filter_map(|table| merged.remove(&table.local_doc_id()).map(|b| (table, b)))
-            .collect();
-        // User tables of this shell come first, then those of a `0.27.5` local workspace.
-        let mut users: BTreeMap<_, _> = merged
-            .extract_if(.., |id, _| id.starts_with("userdata$"))
-            .collect();
-        let userdata = USERDATA
-            .into_iter()
-            .filter_map(|table| {
-                let ids = [LOCAL_USER_ID, "local-user"].map(|u| table.local_doc_id(u));
-                let suffix = format!("${}", table.as_str());
-                let key = ids
-                    .into_iter()
-                    .find(|id| users.contains_key(id))
-                    .or_else(|| {
-                        if table == UserdataTableName::Favorite {
-                            return None;
-                        }
-                        users.keys().find(|id| id.ends_with(&suffix)).cloned()
-                    })?;
-                users.remove(&key).map(|bytes| (table, key, bytes))
-            })
-            .collect();
-        Ok(Self {
-            root,
-            tables,
-            userdata,
-            pages: merged,
-        })
-    }
-
-    /// The whole state of the active workspace of `store`: its root, `db$*` tables, and pages.
-    fn encode(store: &DesktopDocStore) -> Result<Self> {
-        let db = store.directory.db();
-        let root = db.root().encode_update_v1()?;
-        let mut tables = Vec::new();
-        for table in TABLES {
-            if let Some(doc) = db.db_table(table) {
-                tables.push((table, doc.encode_update_v1()?));
-            }
-        }
-        let mut userdata = Vec::new();
-        for table in USERDATA {
-            if let Some(doc) = db.userdata_table(table) {
-                userdata.push((
-                    table,
-                    table.local_doc_id(LOCAL_USER_ID),
-                    doc.encode_update_v1()?,
-                ));
-            }
-        }
-        let mut pages = BTreeMap::new();
-        for (id, entry) in &store.docs {
-            pages.insert(id.clone(), entry.session.encode_update_v1()?);
-        }
-        Ok(Self {
-            root,
-            tables,
-            userdata,
-            pages,
-        })
-    }
-
-    fn workspace_db(&self, space_id: &str, client_id: u64) -> Result<WorkspaceDb> {
-        let tables: Vec<_> = self
-            .tables
-            .iter()
-            .map(|(table, bytes)| (*table, bytes.as_slice()))
-            .collect();
-        let mut db = WorkspaceDb::from_root_update_v1(
-            space_id,
-            LOCAL_USER_ID,
-            client_id,
-            &self.root,
-            &tables,
-        )
-        .with_context(|| format!("failed to decode workspace root `{space_id}`"))?;
-        for (table, doc_id, bytes) in &self.userdata {
-            if *table == UserdataTableName::Favorite {
-                db.load_favorite_table(doc_id, bytes)?;
-            } else {
-                db.load_userdata_table(*table, bytes)?;
-            }
-        }
-        Ok(db)
-    }
-
-    /// A session that holds the root, the tables, and every page.
-    fn session(&self, space_id: &str, now_ms: i64) -> Result<WorkspaceSession> {
-        let client_id = try_random_client_id()?;
-        let db = self.workspace_db(space_id, client_id)?;
-        let mut session =
-            WorkspaceSession::from_local_workspace_db(db, client_id, HostKind::Web, now_ms)?;
-        for (id, bytes) in &self.pages {
-            let mut page = PageDocSession::new(id, client_id)?;
-            page.apply_remote_update_v1(bytes)?;
-            session.register_loaded_doc(id.clone(), page);
-        }
-        Ok(session)
-    }
-
-    /// Every document as one update, for a store that holds nothing of the workspace yet.
-    fn updates(self, space_id: &str) -> Vec<PendingDocUpdate> {
-        let doc = |doc_id: String, update| PendingDocUpdate { doc_id, update };
-        let mut out = vec![doc(space_id.to_owned(), self.root)];
-        out.extend(
-            self.tables
-                .into_iter()
-                .map(|(t, b)| doc(t.local_doc_id(), b)),
-        );
-        out.extend(
-            self.userdata
-                .into_iter()
-                .map(|(_, id, bytes)| doc(id, bytes)),
-        );
-        out.extend(self.pages.into_iter().map(|(id, b)| doc(id, b)));
-        out
-    }
-}
-
-/// Load the active workspace of `store` from `stored`, or queue its current content for the
-/// store when `stored` holds none. Returns the session that writes the workspace.
 fn open_active_workspace(
     store: &mut DesktopDocStore,
     stored: Option<&StoredDocs>,
     now_ms: i64,
 ) -> Result<WorkspaceSession> {
-    let space_id = store.active_workspace().id.clone();
-    let Some(stored) = stored.filter(|docs| !docs.is_empty()) else {
-        let merged = MergedWorkspace::encode(store)?;
-        let mut session = merged.session(&space_id, now_ms)?;
-        session.enqueue_pending_persist_updates(merged.updates(&space_id));
-        for row in &store.folder_rows {
-            session.upsert_folder_row(row, now_ms)?;
-        }
-        for entry in store.docs.values() {
-            if let Some(date) = &entry.meta.journal_date {
-                session.set_doc_journal_date(&entry.meta.id, date.as_str(), now_ms)?;
-            }
-            session.set_document_tags(&entry.meta.id, &entry.meta.tags, now_ms)?;
-        }
-        return Ok(session);
-    };
-    let merged = MergedWorkspace::decode(&space_id, stored)?;
-    let client_id = try_random_client_id()?;
-    let LoadedWorkspace {
-        directory,
-        docs,
-        folder_rows,
-    } = load_workspace(merged.workspace_db(&space_id, client_id)?, client_id)?;
-    store.directory = directory;
-    store.docs = docs;
-    store.folder_rows = folder_rows;
-    for (id, bytes) in &merged.pages {
-        if store.docs.contains_key(id) {
-            store
-                .hydrate_doc(id, Some(bytes.clone()))
-                .map_err(|err| anyhow!(err))?;
-        }
-    }
-    store.reindex_all();
-    merged.session(&space_id, now_ms)
+    store.open_local_session(stored, now_ms, merge_frames)
 }
 
 impl DesktopAppState {
@@ -615,6 +446,170 @@ impl DesktopShellView {
         Ok(())
     }
 
+    /// Open a committed local workspace that the shell has not received yet.
+    pub fn ensure_stored_workspace(&mut self, id: &str) -> bool {
+        if self
+            .state
+            .store
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == id)
+        {
+            return true;
+        }
+        let Some((name, docs, blobs, now_ms)) = self
+            .local
+            .as_ref()
+            .and_then(|local| local.workspaces.store.load_stored_workspace(id))
+        else {
+            return false;
+        };
+        let workspace = crate::DesktopWorkspace {
+            id: id.to_owned(),
+            name,
+            kind: WorkspaceKind::Local,
+        };
+        self.append_local_workspace_inner(workspace, &docs, &blobs, now_ms)
+            .is_ok()
+    }
+
+    /// Apply changes from other windows before reading or editing the active workspace.
+    pub fn apply_active_stored_changes(&mut self) -> bool {
+        let Some(local) = &self.local else {
+            return false;
+        };
+        let store = &mut self.state.store;
+        let workspace = store.active_workspace().id.clone();
+        let sessions = local.workspaces.sessions.borrow();
+        let Some(local_session) = sessions.get(&workspace) else {
+            return false;
+        };
+        let mut docs = BTreeMap::new();
+        let mut blobs = StoredBlobs::new();
+        local
+            .workspaces
+            .store
+            .take_stored_changes(&workspace, &mut docs, &mut blobs);
+        if !blobs.is_empty() {
+            let mut state = local_session.blobs.borrow_mut();
+            blobs.retain(|id, bytes| {
+                if state.pending.contains_key(id) {
+                    return false;
+                }
+                state.submitted.insert(id.clone(), Arc::downgrade(bytes));
+                true
+            });
+            self.editor_host.seed_workspace_blobs(&workspace, &blobs);
+        }
+        let changed = !docs.is_empty()
+            && store.merge_stored_workspace(
+                &mut local_session
+                    .session
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
+                docs,
+                &mut local_session.deleted_elsewhere.borrow_mut(),
+            );
+        drop(sessions);
+        if changed {
+            self.state.reconcile_doc_routes();
+        }
+        changed || !blobs.is_empty()
+    }
+
+    /// Show committed updates from other windows in the active workspace.
+    pub fn refresh_stored_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.apply_active_stored_changes() {
+            self.sync_editors(cx);
+            cx.notify();
+        }
+    }
+
+    /// Show the name from the local registry when the shell already has the workspace.
+    pub fn rename_stored_workspace(
+        &mut self,
+        id: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(workspace) = self
+            .state
+            .store
+            .workspaces
+            .iter_mut()
+            .find(|workspace| workspace.id == id)
+        else {
+            return false;
+        };
+        if workspace.kind == WorkspaceKind::Local && workspace.name != name {
+            workspace.name = name.to_owned();
+            cx.notify();
+        }
+        true
+    }
+
+    /// Remove the local writer and leave the workspace when another window deletes it.
+    pub fn revoke_stored_workspace(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .state
+            .store
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.id == id)
+        else {
+            return;
+        };
+        if !self.forget_stored_local_session(id) {
+            return;
+        }
+        if self.state.store.active_workspace_idx == index {
+            let Some(next) = self
+                .state
+                .store
+                .workspaces
+                .iter()
+                .position(|workspace| workspace.id != id)
+            else {
+                self.state.store.set_workspace_frozen(Some(id.to_owned()));
+                cx.notify();
+                return;
+            };
+            self.state.switch_workspace(next);
+            if self.state.store.active_workspace_idx == index {
+                self.state.store.set_workspace_frozen(Some(id.to_owned()));
+                cx.notify();
+                return;
+            }
+            self.apply_active_stored_changes();
+        }
+        self.state.parked_layouts.remove(id);
+        let store = &mut self.state.store;
+        store.workspaces.remove(index);
+        store.workspace_buckets = std::mem::take(&mut store.workspace_buckets)
+            .into_iter()
+            .filter_map(|(key, bucket)| {
+                (key != index).then_some((key - usize::from(key > index), bucket))
+            })
+            .collect();
+        store.active_workspace_idx -= usize::from(store.active_workspace_idx > index);
+        store.folders_changed();
+        self.sync_editors(cx);
+        cx.notify();
+    }
+
+    fn forget_stored_local_session(&mut self, id: &str) -> bool {
+        let Some(local) = &mut self.local else {
+            return false;
+        };
+        local.workspaces.sessions.borrow_mut().remove(id);
+        if local.bound.as_deref() == Some(id) {
+            self.state.store.unbind_writer();
+            local.bound = None;
+        }
+        self.editor_host.clear_workspace_blobs(id);
+        true
+    }
+
     /// Bind the session of the active workspace as its writer, write every queued update
     /// and deletion to the store, and remember the open document.
     pub(crate) fn save_local_workspaces(&mut self) {
@@ -622,6 +617,7 @@ impl DesktopShellView {
     }
 
     fn save_local_workspaces_with(&mut self, flush: bool) {
+        self.apply_active_stored_changes();
         let Some(local) = &mut self.local else {
             return;
         };
@@ -685,6 +681,7 @@ impl DesktopShellView {
     /// Save at once when the active workspace, its document list, or the active route
     /// changed since the last save.
     pub(super) fn save_local_workspaces_if_changed(&mut self) {
+        self.apply_active_stored_changes();
         let Some(local) = &mut self.local else {
             return;
         };
@@ -782,6 +779,8 @@ impl DesktopShellView {
 
 #[cfg(test)]
 mod tests {
+    use affine_store::workspace_db::{LOCAL_USER_ID, UserdataTableName, WorkspaceDb};
+
     use std::cell::{Cell, RefCell};
 
     use affine_store::directory::DocMode;
@@ -1239,10 +1238,10 @@ mod tests {
 
         let local = Rc::new(MemoryStore::default());
         let seed = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
-        let merged = MergedWorkspace::encode(&seed.store).unwrap();
+        let updates = seed.store.encode_local_workspace().unwrap();
         let table = UserdataTableName::Favorite;
         let own_id = table.local_doc_id(LOCAL_USER_ID);
-        for update in merged.updates(SHOWCASE_WORKSPACE_ID) {
+        for update in updates {
             if update.doc_id != own_id {
                 local.push_update(SHOWCASE_WORKSPACE_ID, &update.doc_id, update.update);
             }
@@ -1934,7 +1933,13 @@ mod tests {
             storage.connect().await.unwrap();
             storage.set_space_id(SHOWCASE_WORKSPACE_ID).await.unwrap();
             let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-01");
-            let root = MergedWorkspace::encode(&state.store).unwrap().root;
+            let root = state
+                .store
+                .directory
+                .db()
+                .root()
+                .encode_update_v1()
+                .unwrap();
             storage
                 .push_update(SHOWCASE_WORKSPACE_ID, &root, NOW_MS)
                 .await

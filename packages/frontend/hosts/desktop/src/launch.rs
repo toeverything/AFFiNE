@@ -201,13 +201,14 @@ impl WorkspaceSessionPool {
 
 impl Boot {
     /// Build the shell, make the pool write its workspaces, and open the link.
-    pub fn mount(self, cx: &mut ui::Context<DesktopShellView>) -> (DesktopShellView, Running) {
+    pub fn mount(mut self, cx: &mut ui::Context<DesktopShellView>) -> (DesktopShellView, Running) {
+        self.state.store.start_local_workspace_ids();
         let mut shell = self.options.mount_shell(self.state, cx);
         let (window, store) = self.pool.window_store();
-        let workspaces = shell.bind_local_workspaces(self.sessions, store, self.now_ms, cx);
+        let workspaces = shell.bind_local_workspaces(self.sessions, store.clone(), self.now_ms, cx);
         let pending_link = self.link.filter(|target| !open_target(&mut shell, target));
         self.pool
-            .add_window(window, cx.weak_entity(), workspaces, pending_link);
+            .add_window(window, cx.weak_entity(), workspaces, pending_link, store);
         self.pool.start_electron_import(cx);
         if !self.pool.store.quarantined_workspaces().is_empty() {
             shell.show_local_workspace_read_error(cx);
@@ -234,8 +235,11 @@ impl Running {
 }
 
 /// Show the route of `target` in the shell, at start and for a link that comes later.
-/// Returns `false` for a workspace that the app does not have.
+/// Returns `false` when the workspace or document is missing.
 pub fn open_target(shell: &mut DesktopShellView, target: &WorkspaceTarget) -> bool {
+    if !shell.ensure_stored_workspace(&target.workspace_id) {
+        return false;
+    }
     let state = shell.state_mut();
     let Some(index) = state
         .store
@@ -246,6 +250,8 @@ pub fn open_target(shell: &mut DesktopShellView, target: &WorkspaceTarget) -> bo
         return false;
     };
     state.switch_workspace(index);
+    shell.apply_active_stored_changes();
+    let state = shell.state_mut();
     let doc = match &target.route {
         LinkRoute::Workspace => return true,
         LinkRoute::AllDocs => {
@@ -260,7 +266,8 @@ pub fn open_target(shell: &mut DesktopShellView, target: &WorkspaceTarget) -> bo
             state.navigate_active_pane(DesktopRoute::Tag(id.clone()));
             return true;
         }
-        LinkRoute::Doc(doc) => doc,
+        LinkRoute::Doc(doc) if state.store.get_doc(doc).is_some() => doc,
+        LinkRoute::Doc(_) => return false,
     };
     let edgeless = target.mode == Some(DocMode::Edgeless);
     let selects = !target.block_ids.is_empty() || (edgeless && !target.element_ids.is_empty());
@@ -473,27 +480,34 @@ mod tests {
         })
     }
 
+    fn mount(app: &ui::ApplicationHandle, boot: Boot) -> (Entity<DesktopShellView>, Running) {
+        app.update(|cx| {
+            let mut running = None;
+            let shell = cx.new(|cx| {
+                let (shell, mounted) = boot.mount(cx);
+                running = Some(mounted);
+                shell
+            });
+            (shell, running.unwrap())
+        })
+    }
+
     #[test]
-    fn two_windows_merge_concurrent_edits_once_and_close_one_at_a_time() {
+    fn two_open_windows_receive_new_pages_and_merge_concurrent_edits_once() {
         let dir = fresh_dir("windows");
         let pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
         let app = headless();
-        let mount = |boot: Boot| {
-            app.update(|cx| {
-                let mut running = None;
-                let shell = cx.new(|cx| {
-                    let (shell, mounted) = boot.mount(cx);
-                    running = Some(mounted);
-                    shell
-                });
-                (shell, running.unwrap())
-            })
-        };
-        let (a, first) = mount(pool.boot(None, ThemeMode::Light).unwrap());
-        let (workspace, doc_id) = app.update(|cx| a.update(cx, |shell, _| edit_new_page(shell)));
-        // The second window reads what the first one wrote.
-        let (b, second) = mount(pool.boot(None, ThemeMode::Light).unwrap());
+        let (a, first) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let (b, second) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
         assert_eq!(pool.window_count(), 2);
+        app.update(|cx| pool.deliver(cx));
+        let (workspace, doc_id) = app.update(|cx| a.update(cx, |shell, _| edit_new_page(shell)));
+        app.update(|cx| assert!(b.read(cx).state.store.get_doc(&doc_id).is_none()));
+        pool.save_window(first.window).unwrap();
+        let created_rows = update_rows(&dir, &workspace);
+        app.update(|cx| pool.deliver(cx));
+        pool.save_window(second.window).unwrap();
+        assert_eq!(update_rows(&dir, &workspace), created_rows);
         let shown = |cx: &App, shell: &Entity<DesktopShellView>| {
             let title = shell
                 .read(cx)
@@ -554,12 +568,282 @@ mod tests {
         second.close().unwrap();
         drop((second, pool));
 
+        let final_rows = update_rows(&dir, &workspace);
         let reopened = boot(&dir, None, ThemeMode::Light, clock()).unwrap();
-        let (c, _third) = mount(reopened);
+        let (c, third) = mount(&app, reopened);
         app.update(|cx| {
             let expected = ("After A closed".to_owned(), merged.1.clone());
             assert_eq!(shown(cx, &c), expected);
         });
+        third.close().unwrap();
+        assert_eq!(update_rows(&dir, &workspace), final_rows);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn permanent_deletes_close_active_documents_and_inactive_workspaces_catch_up_on_switch() {
+        let dir = fresh_dir("inactive");
+        let pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
+        let app = headless();
+        let (a, first) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let (b, second) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let (workspace, old) = app.update(|cx| a.update(cx, |shell, _| edit_new_page(shell)));
+        first.save().unwrap();
+        app.update(|cx| {
+            pool.deliver(cx);
+            b.update(cx, |shell, _| shell.state.open_doc_in_active_pane(&old));
+        });
+        let delete = |shell: &mut DesktopShellView, id: &str| {
+            let now = shell.state.logical_clock_ms + 10;
+            assert!(shell.state.store.trash_doc(id, now));
+            assert!(shell.state.store.permanently_delete_doc(id));
+        };
+        app.update(|cx| a.update(cx, |shell, _| delete(shell, &old)));
+        first.save().unwrap();
+        app.update(|cx| {
+            pool.deliver(cx);
+            let shell = b.read(cx);
+            assert!(shell.state.store.get_doc(&old).is_none());
+            assert_ne!(
+                shell.state.split.active().active_route().doc_id(),
+                Some(old.as_str())
+            );
+        });
+        let (_, removed_while_away) =
+            app.update(|cx| a.update(cx, |shell, _| edit_new_page(shell)));
+        first.save().unwrap();
+        app.update(|cx| {
+            pool.deliver(cx);
+            b.update(cx, |shell, _| {
+                assert!(shell.state.store.get_doc(&removed_while_away).is_some());
+                shell.state.switch_workspace(1);
+                assert_ne!(shell.state.store.active_workspace().id, workspace);
+            });
+        });
+        let (_, new) = app.update(|cx| {
+            a.update(cx, |shell, _| {
+                delete(shell, &removed_while_away);
+                edit_new_page(shell)
+            })
+        });
+        first.save().unwrap();
+        app.update(|cx| {
+            pool.deliver(cx);
+            b.update(cx, |shell, _| {
+                assert!(shell.state.store.get_doc(&new).is_none());
+                assert!(open_target(
+                    shell,
+                    &WorkspaceTarget {
+                        workspace_id: workspace.clone(),
+                        route: LinkRoute::Doc(new.clone()),
+                        mode: None,
+                        block_ids: Vec::new(),
+                        element_ids: Vec::new(),
+                    }
+                ));
+                assert!(shell.state.store.get_doc(&removed_while_away).is_none());
+                assert_eq!(paragraphs(shell, &new), [BODY]);
+                assert_eq!(
+                    shell.state.split.active().active_route().doc_id(),
+                    Some(new.as_str())
+                );
+            });
+        });
+        let rows = update_rows(&dir, &workspace);
+        second.close().unwrap();
+        assert_eq!(update_rows(&dir, &workspace), rows);
+        drop((first, second, pool));
+        assert_page_reopens(&dir, &workspace, &new);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deep_link_opens_a_committed_page_before_the_next_delivery() {
+        let dir = fresh_dir("committed-link");
+        let pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
+        let app = headless();
+        let (a, first) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let (b, second) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let (c, third) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let workspace = app.update(|cx| {
+            pool.deliver(cx);
+            let workspace = a.read(cx).state.store.active_workspace().id.clone();
+            b.update(cx, |shell, _| {
+                shell.state.switch_workspace(1);
+                assert_ne!(shell.state.store.active_workspace().id, workspace);
+            });
+            workspace
+        });
+        let (_, id) = app.update(|cx| a.update(cx, |shell, _| edit_new_page(shell)));
+        pool.save_window(first.window).unwrap();
+        assert!(pool.undelivered() > 0);
+        let rows = update_rows(&dir, &workspace);
+        let check_page = |shell: &DesktopShellView| {
+            assert_eq!(
+                shell.state.split.active().active_route().doc_id(),
+                Some(id.as_str())
+            );
+            assert_eq!(paragraphs(shell, &id), [BODY]);
+        };
+        app.update(|cx| {
+            let target = WorkspaceTarget {
+                workspace_id: workspace.clone(),
+                route: LinkRoute::Doc(id.clone()),
+                mode: None,
+                block_ids: Vec::new(),
+                element_ids: Vec::new(),
+            };
+            b.update(cx, |shell, _| {
+                assert!(open_target(shell, &target));
+                check_page(shell);
+                let missing_doc = WorkspaceTarget {
+                    route: LinkRoute::Doc("missing-page".into()),
+                    block_ids: vec!["missing-block".into()],
+                    ..target.clone()
+                };
+                assert!(!open_target(shell, &missing_doc));
+                let missing_workspace = WorkspaceTarget {
+                    workspace_id: "missing-workspace".into(),
+                    ..target
+                };
+                assert!(!open_target(shell, &missing_workspace));
+                check_page(shell);
+            });
+            assert_eq!(pool.undelivered(), 0);
+            assert!(c.read(cx).state.store.get_doc(&id).is_none());
+            pool.deliver(cx);
+            check_page(b.read(cx));
+            assert_eq!(paragraphs(c.read(cx), &id), [BODY]);
+        });
+        third.close().unwrap();
+        assert_eq!(update_rows(&dir, &workspace), rows);
+        drop((first, second, third, pool));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deep_link_opens_a_page_in_a_new_workspace_before_delivery() {
+        use ui::{Bounds, WindowBounds, WindowOptions, point, px, size};
+
+        let dir = fresh_dir("new-workspace-link");
+        let pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
+        let platform = HeadlessPlatform::new(1200, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let boot = pool.boot(None, ThemeMode::Light).unwrap();
+        let (a, first) = app.update(|cx| {
+            affine_desktop::register_desktop_fonts(cx).unwrap();
+            let mut running = None;
+            let a = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1200.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| {
+                            let (shell, mounted) = boot.mount(cx);
+                            running = Some(mounted);
+                            shell
+                        })
+                    },
+                )
+                .unwrap();
+            (a, running.unwrap())
+        });
+        let (b, second) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let (c, third) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        app.update(|cx| pool.deliver(cx));
+
+        let window = platform.windows().into_iter().next().unwrap();
+        let click = |id: &str| {
+            window.request_frame();
+            platform.run_until_parked();
+            let center = app.update(|cx| {
+                a.update(cx, |_, window, _| {
+                    let bounds = window.frame_snapshot().elements[id].bounds;
+                    point(
+                        px(bounds.x + bounds.width / 2.0),
+                        px(bounds.y + bounds.height / 2.0),
+                    )
+                })
+                .unwrap()
+            });
+            window.simulate_click(center);
+            platform.run_until_parked();
+        };
+        click("desktop.sidebar.workspace_switcher");
+        click("desktop.sidebar.create_workspace");
+        let (workspace, id) =
+            app.update(|cx| a.update(cx, |shell, _, _| edit_new_page(shell)).unwrap());
+        pool.save_window(first.window).unwrap();
+        let rows = update_rows(&dir, &workspace);
+        let workspace_count = |shell: &DesktopShellView| {
+            shell
+                .state
+                .store
+                .workspaces
+                .iter()
+                .filter(|ws| ws.id == workspace)
+                .count()
+        };
+        let check_route = |shell: &DesktopShellView| {
+            assert_eq!(shell.state.store.active_workspace().id, workspace);
+            assert_eq!(
+                shell.state.split.active().active_route().doc_id(),
+                Some(id.as_str())
+            );
+            assert_eq!(paragraphs(shell, &id), [BODY]);
+            assert_eq!(workspace_count(shell), 1);
+        };
+        app.update(|cx| {
+            assert_eq!(workspace_count(b.read(cx)), 0);
+            assert_eq!(workspace_count(c.read(cx)), 0);
+            b.update(cx, |shell, _| {
+                let target = WorkspaceTarget {
+                    workspace_id: workspace.clone(),
+                    route: LinkRoute::Doc(id.clone()),
+                    mode: None,
+                    block_ids: Vec::new(),
+                    element_ids: Vec::new(),
+                };
+                assert!(open_target(shell, &target));
+                check_route(shell);
+                for missing in [
+                    WorkspaceTarget {
+                        workspace_id: "missing-workspace".into(),
+                        ..target.clone()
+                    },
+                    WorkspaceTarget {
+                        route: LinkRoute::Doc("missing-page".into()),
+                        ..target
+                    },
+                ] {
+                    assert!(!open_target(shell, &missing));
+                }
+                check_route(shell);
+            });
+            assert_eq!(workspace_count(c.read(cx)), 0);
+            pool.deliver(cx);
+            check_route(b.read(cx));
+            c.update(cx, |shell, _| {
+                assert_eq!(workspace_count(shell), 1);
+                let index = shell
+                    .state
+                    .store
+                    .workspaces
+                    .iter()
+                    .position(|ws| ws.id == workspace)
+                    .unwrap();
+                shell.state.switch_workspace(index);
+                assert_eq!(paragraphs(shell, &id), [BODY]);
+            });
+        });
+        third.close().unwrap();
+        assert_eq!(update_rows(&dir, &workspace), rows);
+        drop((first, second, third, pool));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
