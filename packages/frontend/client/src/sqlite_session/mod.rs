@@ -3,6 +3,7 @@
 //! Opens `<base_dir>/<spaceId>.db` in place using `affine_store::sqlite::SqliteDocStorage`
 //! (5-step frozen `0.27.5` schema, WAL mode, `synchronous = FULL`, `foreign_keys = ON`).
 
+mod blobs;
 mod quarantine;
 
 use std::collections::BTreeMap;
@@ -400,6 +401,7 @@ impl SqliteWorkspaceStore {
         peer: Option<&str>,
         now_ms: i64,
     ) -> ClientResult<usize> {
+        self.persist_queued_blobs(session, peer).await?;
         struct FlushRollbackGuard<'a> {
             session: &'a mut WorkspaceSession,
             deleted: Vec<String>,

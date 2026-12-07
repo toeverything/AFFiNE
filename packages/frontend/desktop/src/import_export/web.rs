@@ -59,7 +59,13 @@ fn read_files(files: Array) -> Result<Vec<SourceFile>> {
         .collect()
 }
 
-pub(crate) fn deliver(format: ExportFormat, file: ExportFile, window: &mut Window, cx: &mut App) {
+pub(crate) fn deliver(
+    format: ExportFormat,
+    file: ExportFile,
+    _region: Option<(ui::Point<ui::Pixels>, ui::Size<ui::Pixels>)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let result = match format {
         ExportFormat::Print | ExportFormat::Pdf => print_document(&file.bytes),
         ExportFormat::Png => {

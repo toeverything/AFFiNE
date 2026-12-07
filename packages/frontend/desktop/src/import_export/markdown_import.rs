@@ -152,10 +152,7 @@ fn parse_list_item(lines: &[&str], indent: usize) -> Option<(SliceBlock, usize)>
 }
 
 fn parse_paragraphs(lines: &[&str]) -> Vec<SliceBlock> {
-    let lines: Vec<_> = lines
-        .iter()
-        .map(|line| markdown_inline::protect(line))
-        .collect();
+    let lines = protect_paragraphs(lines);
     let mut source = lines.first().cloned().unwrap_or_default();
     for (index, pair) in lines.windows(2).enumerate() {
         let [previous, next] = pair else { continue };
@@ -173,6 +170,124 @@ fn parse_paragraphs(lines: &[&str]) -> Vec<SliceBlock> {
         source.push_str(next);
     }
     read_protected(&source)
+}
+
+fn protect_paragraphs(lines: &[&str]) -> Vec<String> {
+    let protected: Vec<_> = lines
+        .iter()
+        .map(|line| markdown_inline::protect(line))
+        .collect();
+    if lines
+        .iter()
+        .filter(|line| line.contains('`'))
+        .take(2)
+        .count()
+        < 2
+    {
+        return protected;
+    }
+
+    let mut out = Vec::with_capacity(lines.len());
+    let mut index = 0;
+    while index < lines.len() {
+        let start = index;
+        if is_table_start(&protected[index..]) {
+            index += 2;
+            while index < lines.len() && protected[index].trim_start().starts_with('|') {
+                index += 1;
+            }
+            out.extend_from_slice(&protected[start..index]);
+        } else if !lines[index].trim().is_empty() && is_paragraph_line(&protected[index]) {
+            index += 1;
+            while index < lines.len()
+                && !lines[index].trim().is_empty()
+                && !is_table_start(&protected[index..])
+                && is_paragraph_line(&protected[index])
+            {
+                index += 1;
+            }
+            if index - start > 1 && lines[start..index].iter().any(|line| line.contains('`')) {
+                let paragraph = lines[start..index].join("\n");
+                out.extend(
+                    protect_multiline_code(&paragraph)
+                        .split('\n')
+                        .map(str::to_owned),
+                );
+            } else {
+                out.extend_from_slice(&protected[start..index]);
+            }
+        } else {
+            out.push(protected[index].clone());
+            index += 1;
+        }
+    }
+    out
+}
+
+fn protect_multiline_code(paragraph: &str) -> String {
+    use std::collections::HashMap;
+
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    while let Some(start) = paragraph[offset..].find('`').map(|start| offset + start) {
+        let width = paragraph[start..]
+            .bytes()
+            .take_while(|b| *b == b'`')
+            .count();
+        runs.push((start, width));
+        offset = start + width;
+    }
+    let mut next_run = HashMap::new();
+    let closes: Vec<_> = runs
+        .iter()
+        .rev()
+        .map(|&(start, width)| next_run.insert(width, start))
+        .collect();
+
+    let protect_lines = |text: &str| {
+        text.split('\n')
+            .map(markdown_inline::protect)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let literal_tick = markdown_inline::protect(r"\`");
+    let mut out = String::with_capacity(paragraph.len());
+    let mut written = 0;
+    let mut consumed = 0;
+    for ((start, width), close) in runs.into_iter().zip(closes.into_iter().rev()) {
+        if start < consumed {
+            continue;
+        }
+        let escapes = paragraph[..start]
+            .bytes()
+            .rev()
+            .take_while(|b| *b == b'\\')
+            .count();
+        if !escapes.is_multiple_of(2) {
+            continue;
+        }
+        let Some(close) = close else { continue };
+        let end = close + width;
+        consumed = end;
+        if !paragraph[start + width..close].contains('\n') {
+            continue;
+        }
+        out.push_str(&protect_lines(&paragraph[written..start]));
+        // The block parser reads one line at a time. Keep the code in one line until it builds
+        // the deltas, then restore the original line breaks and any backticks in the code text.
+        let span = markdown_inline::protect(&paragraph[start..end]);
+        let body = &span[width..span.len() - width];
+        out.push('`');
+        out.push_str(
+            &body
+                .replace('`', &literal_tick)
+                .replace('\n', markdown_inline::HARD_BREAK),
+        );
+        out.push('`');
+        written = end;
+    }
+    out.push_str(&protect_lines(&paragraph[written..]));
+    out
 }
 
 fn is_table_start(lines: &[String]) -> bool {
@@ -253,6 +368,60 @@ mod tests {
     use anyhow::{Context as _, Result};
 
     use super::parse;
+
+    #[test]
+    fn multiline_code_keeps_literal_content_and_ends_at_block_boundaries() -> Result<()> {
+        use y_octo::{Any, TextDeltaOp, TextInsert};
+
+        for (source, expected) in [
+            (
+                "Before `first\n[Span](Sub.md)` after",
+                "first\n[Span](Sub.md)",
+            ),
+            (
+                "Before ``first `tick`  \n\\[Span](Sub.md) <br />`` after",
+                "first `tick`  \n\\[Span](Sub.md) <br />",
+            ),
+        ] {
+            let blocks = parse(source)?.content;
+            let [paragraph] = blocks.as_slice() else {
+                anyhow::bail!("Expected one paragraph.");
+            };
+            let delta = paragraph.delta();
+            assert!(
+                delta.iter().any(|op| matches!(op,
+                    TextDeltaOp::Insert { insert: TextInsert::Text(text), format: Some(attrs) }
+                        if text == expected && attrs.len() == 1 && attrs.get("code") == Some(&Any::True)
+                )),
+                "{source:?}: {delta:?}"
+            );
+        }
+
+        for boundary in [
+            "",
+            "# Heading",
+            "> Quote",
+            "- Item",
+            "---",
+            "```\nfenced\n```",
+            "$$\nx\n$$",
+            "| Header |\n| --- |\n| Cell |",
+        ] {
+            let source =
+                format!("Before `first\n{boundary}\n[Outside](https://example.com)` after");
+            let blocks = parse(&source)?.content;
+            let last = blocks.last().context("Paragraph after the boundary")?;
+            assert_eq!(last.plain(), "Outside` after", "{boundary:?}");
+            assert!(
+                last.delta().iter().any(|op| matches!(op,
+                    TextDeltaOp::Insert { format: Some(attrs), .. }
+                        if attrs.get("link") == Some(&Any::String("https://example.com".into()))
+                )),
+                "{boundary:?}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn escaped_punctuation_stays_literal_in_block_math() -> Result<()> {

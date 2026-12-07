@@ -864,7 +864,8 @@ fn local_share_enable_cloud_flows_and_cancel_have_zero_side_effects() -> Result<
 }
 
 #[test]
-fn local_share_export_tab_hides_page_only_items_in_edgeless() -> Result<()> {
+fn local_share_export_tab_hides_page_only_items_in_edgeless_and_native_image_exports() -> Result<()>
+{
     for (mode, expect_page_only) in [(DocViewMode::Page, true), (DocViewMode::Edgeless, false)] {
         let desktop = Desktop::open(ThemeMode::Light, "doc-arch", mode)?;
         desktop.click(SHARE_BTN)?;
@@ -881,8 +882,11 @@ fn local_share_export_tab_hides_page_only_items_in_edgeless() -> Result<()> {
         ] {
             assert!(desktop.has(shared)?, "{mode:?} missing {shared}");
         }
+        // Native desktop hides the image exports, which capture only one rendered frame.
+        for hidden in ["desktop.header.export.png", "desktop.header.export.pdf"] {
+            assert!(!desktop.has(hidden)?, "{mode:?} shows {hidden}");
+        }
         for page_only in [
-            "desktop.header.export.png",
             "desktop.header.share.print_desc",
             "desktop.header.export.print",
         ] {

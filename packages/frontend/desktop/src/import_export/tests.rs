@@ -6,7 +6,7 @@ use blocksuite_playground_doc::{
 };
 use ui_tokens::ThemeMode;
 
-use super::*;
+use super::{zip_install::MediaTarget, *};
 use crate::{DesktopAppState, StoredWorkspaces, doc_store::SessionWriter};
 
 pub(super) const TIME: i64 = 1_764_500_000_000;
@@ -75,8 +75,12 @@ fn imported_markdown_html_and_snapshot_survive_a_cold_reopen() -> Result<()> {
     let root = snapshot.root.as_ref().context("Board root")?;
     let bytes = compat_bs_zip_v1::encode(&page, root, "Board", 1, &[], |_| None)?;
     let bundle = compat_bs_zip_v1::decode(&bytes, TIME)?;
-    let (board_id, _) =
-        super::zip_install::commit_validated_zip_import(&mut state.store, bundle, true, TIME)?;
+    let (board_id, _) = super::zip_install::commit_validated_zip_import(
+        &mut state.store,
+        bundle,
+        MediaTarget::Local,
+        TIME,
+    )?;
 
     let mut stored = StoredWorkspaces::new();
     let docs = stored.entry(space.clone()).or_default();
@@ -207,12 +211,8 @@ fn visual_exports_embed_uncaptioned_images_with_the_original_pixels() -> Result<
     let mut images = playground::room_client::BlobMap::default();
     images.insert("swatch-png".into(), Arc::new(png));
     let space = &store.active_workspace().id;
-    for format in [
-        ExportFormat::Html,
-        ExportFormat::Png,
-        ExportFormat::Print,
-        ExportFormat::Pdf,
-    ] {
+    // Native PNG and PDF render the editor; the HTML formats carry the image bytes.
+    for format in [ExportFormat::Html, ExportFormat::Print] {
         let output = export(
             entry,
             format,
@@ -310,12 +310,7 @@ fn visual_exports_embed_avif_and_report_unsupported_images() -> Result<()> {
     }
     let mut images = playground::room_client::BlobMap::default();
     let vector_image = concat!("<", "svg xmlns='http://www.w3.org/2000/svg'/>");
-    for (name, format) in [
-        ("HTML", ExportFormat::Html),
-        ("PNG", ExportFormat::Png),
-        ("Print", ExportFormat::Print),
-        ("PDF", ExportFormat::Pdf),
-    ] {
+    for (name, format) in [("HTML", ExportFormat::Html), ("Print", ExportFormat::Print)] {
         let render = |images: &playground::room_client::BlobMap| {
             export(
                 entry,
@@ -648,7 +643,7 @@ fn connected_workspace_rejects_snapshot_assets_before_writing() -> Result<()> {
     let error = match super::zip_install::commit_validated_zip_import(
         &mut state.store,
         bundle,
-        false,
+        MediaTarget::Rejected,
         TIME,
     ) {
         Ok(_) => bail!("Import accepted attachments without a storage port."),
@@ -733,11 +728,19 @@ fn repeated_local_zip_import_keeps_both_document_groups_and_reuses_asset_keys() 
         .join("../templates/onboarding/onboarding.zip");
     let bytes = std::fs::read(path)?;
     let input = compat_bs_zip_v1::decode(&bytes, TIME)?;
-    let first =
-        super::zip_install::commit_validated_zip_import(&mut state.store, input, true, TIME)?;
+    let first = super::zip_install::commit_validated_zip_import(
+        &mut state.store,
+        input,
+        MediaTarget::Local,
+        TIME,
+    )?;
     let input = compat_bs_zip_v1::decode(&bytes, TIME)?;
-    let second =
-        super::zip_install::commit_validated_zip_import(&mut state.store, input, true, TIME)?;
+    let second = super::zip_install::commit_validated_zip_import(
+        &mut state.store,
+        input,
+        MediaTarget::Local,
+        TIME,
+    )?;
 
     assert_ne!(first.0, second.0);
     assert!(state.store.get_doc(&first.0).is_some());

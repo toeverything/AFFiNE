@@ -1,4 +1,4 @@
-use std::fmt::Write;
+use std::{cell::RefCell, collections::BTreeMap, fmt::Write};
 
 use anyhow::{Context as _, Result};
 
@@ -17,7 +17,7 @@ use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use crate::doc_store::{DesktopDocStore, LiveDocEntry};
 
-use super::{base64, image_mime, markdown_escape};
+use super::{base64, bundle, image_mime, markdown_escape};
 use playground::room_client::BlobMap;
 
 #[derive(Clone, Copy)]
@@ -29,13 +29,19 @@ struct Document<'a> {
     origin: &'a str,
     workspace: &'a str,
     images: Option<&'a BlobMap>,
+    /// Markdown with linked files: the ZIP path of each written asset and its blob ID.
+    assets: Option<&'a RefCell<BTreeMap<String, String>>>,
 }
 
+/// With `assets`, images and attachments link `assets/*` files, and `assets` receives the ZIP
+/// path and blob ID of each one.
 pub(super) fn markdown(
     entry: &LiveDocEntry,
     store: &DesktopDocStore,
     origin: &str,
     workspace: &str,
+    images: Option<&BlobMap>,
+    assets: Option<&RefCell<BTreeMap<String, String>>>,
 ) -> Result<String> {
     let mut out = format!(
         "# {}\n\n",
@@ -48,7 +54,8 @@ pub(super) fn markdown(
         embed_depth: 0,
         origin,
         workspace,
-        images: None,
+        images,
+        assets,
     }
     .write_body(entry, &mut out)?;
     Ok(out)
@@ -85,6 +92,7 @@ figure{{margin:1em 0;break-inside:avoid}} img{{display:block;max-width:100%;heig
         origin,
         workspace,
         images,
+        assets: None,
     }
     .write_body(entry, &mut out)?;
     out.push_str("</main></body></html>\n");
@@ -294,6 +302,15 @@ impl<'a> Document<'a> {
                 }
             }
             BlockContent::Image {
+                source_id, caption, ..
+            } if !self.html && self.assets.is_some() && !source_id.is_empty() => {
+                let data = self.blob(source_id)?;
+                let extension = image_mime::sniff(data)
+                    .and_then(|mime| mime.strip_prefix("image/"))
+                    .context("Cannot export this document because it contains an unsupported image format.")?;
+                self.asset_link(true, caption, source_id, extension, out);
+            }
+            BlockContent::Image {
                 source_id,
                 width,
                 height,
@@ -342,11 +359,40 @@ impl<'a> Document<'a> {
                 }
                 return Ok(());
             }
+            BlockContent::Attachment {
+                name, source_id, ..
+            } if !self.html && self.assets.is_some() && !source_id.is_empty() => {
+                self.blob(source_id)?;
+                let extension = name
+                    .rsplit_once('.')
+                    .map(|(_, ext)| ext.to_ascii_lowercase())
+                    .filter(|ext| {
+                        (1..=10).contains(&ext.len())
+                            && ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    })
+                    .unwrap_or_else(|| "bin".into());
+                self.asset_link(false, name, source_id, &extension, out);
+            }
             BlockContent::SurfaceRef { caption, .. }
             | BlockContent::Attachment { name: caption, .. } => self.caption(caption, out),
             _ => {}
         }
         self.write_blocks(&block.children, out)
+    }
+
+    fn blob(self, source_id: &str) -> Result<&'a [u8]> {
+        self.images
+            .and_then(|blobs| blobs.get(source_id))
+            .map(|bytes| bytes.as_slice())
+            .context("Cannot export this document because an attachment is not loaded.")
+    }
+
+    fn asset_link(self, image: bool, label: &str, source: &str, ext: &str, out: &mut String) {
+        let path = bundle::asset_path(source, ext);
+        out.push_str(&bundle::asset_line(image, label, &path));
+        if let Some(assets) = self.assets {
+            assets.borrow_mut().insert(path, source.to_owned());
+        }
     }
 
     fn document_title(self, id: &str) -> Option<&'a str> {
@@ -776,6 +822,7 @@ mod tests {
                 origin: "",
                 workspace: "",
                 images: None,
+                assets: None,
             };
             let mut output = String::new();
             export.table(export.database_rows(&data), &mut output);

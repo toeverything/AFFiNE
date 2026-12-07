@@ -47,11 +47,26 @@ struct Meta {
     tags: Vec<String>,
 }
 
+#[cfg(test)]
 pub(super) fn decode(bytes: &[u8], now_ms: i64) -> Result<PortableDocBundle> {
+    decode_entries(
+        mini_zip::read(bytes)?
+            .into_iter()
+            .map(|(path, bytes)| (path.to_owned(), bytes))
+            .collect(),
+        now_ms,
+    )
+}
+
+pub(super) fn decode_entries(
+    entries: Vec<(String, Vec<u8>)>,
+    now_ms: i64,
+) -> Result<PortableDocBundle> {
     let mut snapshots = Vec::new();
     let mut aliases = HashMap::new();
     let mut blobs = BTreeMap::new();
-    for (path, bytes) in mini_zip::read(bytes)? {
+    for (path, bytes) in entries {
+        let path = path.as_str();
         if path.ends_with('/')
             || path.starts_with("__MACOSX/")
             || path.rsplit('/').next() == Some(".DS_Store")
@@ -67,7 +82,7 @@ pub(super) fn decode(bytes: &[u8], now_ms: i64) -> Result<PortableDocBundle> {
             ensure!(!id.is_empty(), "The snapshot asset has no ID.");
             let key = compute_blob_key(&bytes);
             ensure!(
-                aliases.insert(id, key.clone()).is_none(),
+                aliases.insert(id.to_owned(), key.clone()).is_none(),
                 "The snapshot contains a duplicate asset ID."
             );
             blobs.entry(key).or_insert(PortableBlob { bytes });
@@ -160,7 +175,7 @@ fn import_block(
     block: &mut BlockSnapshot,
     parent: Option<&str>,
     ids: &HashMap<String, String>,
-    aliases: &HashMap<&str, String>,
+    aliases: &HashMap<String, String>,
     now: u64,
 ) -> Result<()> {
     ensure!(
@@ -209,7 +224,7 @@ fn rewrite_references(
     key: &str,
     value: &mut Value,
     ids: &HashMap<String, String>,
-    aliases: &HashMap<&str, String>,
+    aliases: &HashMap<String, String>,
 ) -> Result<()> {
     // The archive has document IDs but no source workspace. Keep URLs as written.
     match value {

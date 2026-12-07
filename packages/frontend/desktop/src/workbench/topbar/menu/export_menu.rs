@@ -19,8 +19,6 @@ pub(super) struct ExportSubmenu {
     scroll: OverlayScroll,
 }
 
-const ENABLE_PDFMAKE_EXPORT: bool = false;
-
 const ACTIONS: &[(ExportFormat, &str, &str, icons::IconDef)] = &[
     (
         ExportFormat::Html,
@@ -63,8 +61,13 @@ fn available(
         .iter()
         .copied()
         .filter(move |(format, ..)| match format {
-            ExportFormat::Png | ExportFormat::Print => is_page,
-            ExportFormat::Pdf => is_page && ENABLE_PDFMAKE_EXPORT,
+            // Native PNG and PDF capture one rendered frame, so they would cut a document that
+            // is taller than the window. They stay hidden until a full-height capture exists.
+            #[cfg(not(target_arch = "wasm32"))]
+            ExportFormat::Png | ExportFormat::Pdf => false,
+            #[cfg(target_arch = "wasm32")]
+            ExportFormat::Png | ExportFormat::Pdf => is_page,
+            ExportFormat::Print => is_page,
             _ => true,
         })
 }
@@ -423,6 +426,9 @@ fn run(
         .cloned()
         .unwrap_or_else(playground::default_block_link_origin);
     let editor = shell.editor_host.pane_entity(target.pane);
+    let region = editor
+        .as_ref()
+        .map(|entity| entity.read(cx).canvas_rect(window));
     let blobs = editor
         .as_ref()
         .map(|entity| &entity.read(cx).document().blobs);
@@ -440,7 +446,7 @@ fn run(
             Ok(text) => cx.write_to_clipboard(ui::ClipboardItem::new_string(text)),
             Err(error) => show_error("Export failed", error.into(), window, cx),
         },
-        Ok(file) => deliver(format, file, window, cx),
+        Ok(file) => deliver(format, file, region, window, cx),
         Err(error) => show_error("Export failed", error, window, cx),
     }
 }
@@ -450,21 +456,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn export_menu_matches_web_items_icons_and_pdf_flag() {
+    fn export_menu_matches_web_items_and_icons() {
         let page: Vec<_> = available(true)
             .map(|(_, id, label, icon)| (id, label, icon.name))
             .collect();
-        assert_eq!(
-            page,
-            [
-                ("html", "Export to HTML", "ExportToHtmlIcon"),
-                ("png", "Export to PNG", "ExportToPngIcon"),
-                ("markdown", "Export to Markdown", "ExportToMarkdownIcon"),
-                ("copy_markdown", "Copy as Markdown", "ExportToMarkdownIcon"),
-                ("snapshot", "Export to Snapshot", "PageIcon"),
-                ("print", "Print", "PrinterIcon"),
-            ]
-        );
+        let web = cfg!(target_arch = "wasm32");
+        let expected: Vec<_> = [
+            ("html", "Export to HTML", "ExportToHtmlIcon", true),
+            ("png", "Export to PNG", "ExportToPngIcon", web),
+            (
+                "markdown",
+                "Export to Markdown",
+                "ExportToMarkdownIcon",
+                true,
+            ),
+            (
+                "copy_markdown",
+                "Copy as Markdown",
+                "ExportToMarkdownIcon",
+                true,
+            ),
+            ("pdf", "Export to PDF", "PrinterIcon", web),
+            ("snapshot", "Export to Snapshot", "PageIcon", true),
+            ("print", "Print", "PrinterIcon", true),
+        ]
+        .into_iter()
+        .filter(|item| item.3)
+        .map(|(id, label, icon, _)| (id, label, icon))
+        .collect();
+        assert_eq!(page, expected);
 
         let edgeless: Vec<_> = available(false)
             .map(|(_, id, label, icon)| (id, label, icon.name))

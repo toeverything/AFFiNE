@@ -4,8 +4,8 @@ use affine_client::ClientError;
 use anyhow::{Context as _, Result, ensure};
 
 use super::{
-    ImportFormat, ImportedDoc, PortableDocBundle, SnapshotKind, SourceFile, compat_bs_zip_v1,
-    snapshot_kind,
+    ImportFormat, ImportedDoc, PortableDocBundle, SnapshotKind, SourceFile, bundle,
+    compat_bs_zip_v1, compat_notion_import, image_mime, mini_zip, snapshot_kind,
 };
 use crate::{
     DesktopDocStore, DesktopShellView, WorkspaceKind,
@@ -27,7 +27,8 @@ impl DesktopShellView {
         ImportedDoc::read(format, file, now_ms)?.install(&mut self.state.store, now_ms)
     }
 
-    /// Import a BlockSuite ZIP snapshot into the active workspace.
+    /// Import a ZIP into the active workspace: BlockSuite snapshots, a Notion export, or
+    /// Markdown files with the `assets/*` files that they link.
     pub fn import_document_snapshot(
         &mut self,
         bytes: &[u8],
@@ -42,15 +43,33 @@ impl DesktopShellView {
             SnapshotKind::Unsupported => anyhow::bail!("Select a BlockSuite ZIP snapshot."),
             SnapshotKind::Zip => {}
         }
-        let bundle = compat_bs_zip_v1::decode(bytes, now_ms)?;
+        let entries: Vec<_> = mini_zip::read(bytes)?
+            .into_iter()
+            .map(|(path, bytes)| (path.to_owned(), bytes))
+            .collect();
+        let package = if entries
+            .iter()
+            .any(|(path, _)| path.ends_with(".snapshot.json"))
+        {
+            compat_bs_zip_v1::decode_entries(entries, now_ms)?
+        } else if compat_notion_import::detect(&entries) {
+            compat_notion_import::decode(entries, now_ms)?
+        } else {
+            bundle::decode_markdown_zip(entries, now_ms)?
+        };
         let store = &mut self.state.store;
-        // The existing local media queue publishes after every document has passed the writer.
-        // The durable import port can commit documents and blobs in the same transaction.
-        let media_available = store.active_workspace().kind == WorkspaceKind::Local
-            && (local.is_some() || !store.saves_active_workspace());
-        let (first, blobs) = commit_validated_zip_import(store, bundle, media_available, now_ms)?;
+        // The local media queue publishes after every document has passed the writer. A cloud
+        // workspace queues the uploads in the session write that commits the documents.
+        let media = match store.active_workspace().kind {
+            WorkspaceKind::Cloud => MediaTarget::Cloud,
+            WorkspaceKind::Local if local.is_some() || !store.saves_active_workspace() => {
+                MediaTarget::Local
+            }
+            _ => MediaTarget::Rejected,
+        };
+        let (first, blobs) = commit_validated_zip_import(store, package, media, now_ms)?;
         let space = &store.active_workspace().id;
-        if let Some(local) = local {
+        if let Some(local) = local.filter(|_| media == MediaTarget::Local) {
             for (key, bytes) in &blobs {
                 local.record_blob(space, key.clone(), bytes.clone());
             }
@@ -88,16 +107,35 @@ impl DesktopShellView {
     }
 }
 
+/// Where the blobs of an imported ZIP go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MediaTarget {
+    /// The workspace cannot store blobs, so a ZIP with blobs is refused.
+    Rejected,
+    /// The caller records the returned blobs in its local store.
+    Local,
+    /// The bound session queues each blob for upload in the same write as the documents.
+    Cloud,
+}
+
 pub(super) fn commit_validated_zip_import(
     store: &mut DesktopDocStore,
     bundle: PortableDocBundle,
-    media_available: bool,
+    media: MediaTarget,
     now_ms: i64,
 ) -> Result<(String, StoredBlobs)> {
     ensure!(!store.is_readonly_sqlite(), "This workspace is read-only.");
     ensure!(
-        media_available || bundle.blobs.is_empty(),
+        media != MediaTarget::Rejected || bundle.blobs.is_empty(),
         "This workspace cannot store imported attachments. Import this snapshot into a local workspace in Web Desktop."
+    );
+    // Check every upload before the first write, so that queueing cannot fail after it.
+    ensure!(
+        media != MediaTarget::Cloud
+            || bundle.blobs.iter().all(|(key, blob)| {
+                !blob.bytes.is_empty() && affine_store::blob::compute_blob_key(&blob.bytes) == *key
+            }),
+        "The ZIP contains an empty attachment or one whose key does not match its content."
     );
     let docs = bundle
         .docs
@@ -151,11 +189,22 @@ pub(super) fn commit_validated_zip_import(
                     .map_err(Into::into)
             },
         )
-        .map_err(|error| ClientError::Store(format!("{error:#}")))
+        .map_err(|error| ClientError::Store(format!("{error:#}")))?;
+        if media == MediaTarget::Cloud {
+            for (key, blob) in &bundle.blobs {
+                let mime = image_mime::sniff(&blob.bytes).unwrap_or("application/octet-stream");
+                session.queue_blob_upload(key, blob.bytes.clone(), mime, now_ms)?;
+            }
+        }
+        Ok(())
     }) {
         result?;
         true
     } else {
+        ensure!(
+            media != MediaTarget::Cloud || bundle.blobs.is_empty(),
+            "Open the connected cloud workspace before importing."
+        );
         false
     };
     for doc in docs {

@@ -221,3 +221,15 @@ Kinds:
 - Exit check: The product owner ends support for upgrades from the Electron desktop app.
 
 - Removal: Delete the module, its call in `WorkspaceSessionPool::open`, and the `pub(crate)` index access that only the module uses.
+
+### notion-zip-import
+
+- Kind: `client`.
+
+- Code: `packages/frontend/desktop/src/import_export/compat_notion_import.rs`.
+
+- Reason: Notion exports a workspace as Markdown, HTML, and CSV files in a ZIP. An outer ZIP holds the export parts. Each file and folder name ends with the page ID.
+
+- Exit check: The product owner ends support for Notion export files.
+
+- Removal: Remove the Notion adapter, its dispatch in `zip_install.rs`, and its tests. Keep the Markdown ZIP import.

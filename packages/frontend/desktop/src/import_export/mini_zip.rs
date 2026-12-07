@@ -7,8 +7,8 @@ pub(super) const LOCAL: &[u8; 4] = b"PK\x03\x04";
 const CENTRAL: &[u8; 4] = b"PK\x01\x02";
 const END: &[u8; 4] = b"PK\x05\x06";
 const DESCRIPTOR: &[u8; 4] = b"PK\x07\x08";
-const MAX_ENTRIES: usize = 2048;
-const MAX_TOTAL: usize = 128 * 1024 * 1024;
+pub(super) const MAX_ENTRIES: usize = 2048;
+pub(super) const MAX_TOTAL: usize = 128 * 1024 * 1024;
 const MAX_ENTRY: usize = super::MAX_FILE_BYTES;
 const UTF8: u16 = 1 << 11;
 const HAS_DESCRIPTOR: u16 = 1 << 3;
@@ -42,6 +42,15 @@ fn path_key(path: &str) -> Result<&str> {
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Vec<(&str, Vec<u8>)>> {
+    read_within(bytes, MAX_ENTRIES, MAX_TOTAL)
+}
+
+/// Read a ZIP of at most `max_entries` entries that expand to at most `max_total` bytes.
+pub(super) fn read_within(
+    bytes: &[u8],
+    max_entries: usize,
+    max_total: usize,
+) -> Result<Vec<(&str, Vec<u8>)>> {
     ensure!(bytes.len() <= MAX_ENTRY, "The ZIP file is too large.");
     let end = (bytes.len().saturating_sub(22 + usize::from(u16::MAX))
         ..=bytes.len().saturating_sub(22))
@@ -58,7 +67,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Vec<(&str, Vec<u8>)>> {
     ensure!(
         u32_at(end_record, 4)? == 0
             && usize::from(u16_at(end_record, 8)?) == count
-            && count <= MAX_ENTRIES
+            && count <= max_entries.min(MAX_ENTRIES)
             && start.checked_add(u32_at(end_record, 12)? as usize) == Some(end),
         "The ZIP central directory is invalid or exceeds its limits."
     );
@@ -67,7 +76,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Vec<(&str, Vec<u8>)>> {
     let mut paths = HashSet::new();
     let mut ranges = Vec::with_capacity(count);
     let mut entries = Vec::with_capacity(count);
-    let mut remaining = MAX_TOTAL;
+    let mut remaining = max_total.min(MAX_TOTAL);
     for _ in 0..count {
         ensure!(
             directory.starts_with(CENTRAL),

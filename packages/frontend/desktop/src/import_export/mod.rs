@@ -1,5 +1,7 @@
 mod base64;
+mod bundle;
 mod compat_bs_zip_v1;
+mod compat_notion_import;
 mod document;
 mod image_mime;
 mod markdown_escape;
@@ -8,6 +10,8 @@ mod markdown_inline;
 mod mini_zip;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(not(target_arch = "wasm32"))]
+mod pdf;
 mod portable;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -58,76 +62,96 @@ pub(crate) struct ImportedDoc {
     mode: DocMode,
 }
 
+pub(super) fn parse_body(format: ImportFormat, source: &str) -> Result<Vec<SliceBlock>> {
+    let source = source.trim_start_matches('\u{feff}');
+    let body = match format {
+        ImportFormat::Markdown => Some(markdown_import::parse(source)?),
+        ImportFormat::Html => {
+            let body = source
+                .to_ascii_lowercase()
+                .find("</head>")
+                .and_then(|end| source.get(end + "</head>".len()..))
+                .unwrap_or(source);
+            Slice::from_html(body)
+        }
+        ImportFormat::Snapshot => bail!("Select a BlockSuite ZIP snapshot."),
+    };
+    Ok(body.map_or_else(Vec::new, |mut body| {
+        sanitize_slice(&mut body);
+        body.unwrap_for_note_paste();
+        body.content
+    }))
+}
+
 impl ImportedDoc {
     pub(crate) fn read(format: ImportFormat, file: SourceFile, now_ms: i64) -> Result<Self> {
         ensure!(file.bytes.len() <= MAX_FILE_BYTES, "The file is too large.");
+        let source = std::str::from_utf8(&file.bytes).context("The file must use UTF-8 text.")?;
+        let body = parse_body(format, source)?;
+        let stem = file
+            .name
+            .rsplit_once('.')
+            .map_or(file.name.as_str(), |(stem, _)| stem);
         let client_id = try_random_client_id()?;
-        let mut page = PageDocSession::new(format!("doc-{client_id:x}"), client_id)?;
+        Self::build(format!("doc-{client_id:x}"), client_id, body, stem, now_ms)
+    }
+
+    /// Build a Page document from parsed blocks. A leading `h1` becomes the title.
+    fn build(
+        id: String,
+        client_id: u64,
+        mut body: Vec<SliceBlock>,
+        fallback_title: &str,
+        now_ms: i64,
+    ) -> Result<Self> {
+        let mut page = PageDocSession::new(id, client_id)?;
         let time = now_ms.max(0) as u64;
-        match format {
-            ImportFormat::Snapshot => bail!("Select a BlockSuite ZIP snapshot."),
-            ImportFormat::Markdown | ImportFormat::Html => {
-                let source = std::str::from_utf8(&file.bytes)
-                    .context("The file must use UTF-8 text.")?
-                    .trim_start_matches('\u{feff}');
-                let mut body = match format {
-                    ImportFormat::Markdown => Some(markdown_import::parse(source)?),
-                    _ => {
-                        let body = source
-                            .to_ascii_lowercase()
-                            .find("</head>")
-                            .and_then(|end| source.get(end + "</head>".len()..))
-                            .unwrap_or(source);
-                        Slice::from_html(body)
-                    }
-                }
-                .map_or_else(Vec::new, |mut body| {
-                    sanitize_slice(&mut body);
-                    body.unwrap_for_note_paste();
-                    body.content
-                });
-                let title = if body.first().is_some_and(|block| {
-                    block.flavour == "affine:paragraph"
-                        && block.props.get("type").and_then(serde_json::Value::as_str) == Some("h1")
-                        && !block.plain().trim().is_empty()
-                }) {
-                    let heading = body.remove(0);
-                    let title = heading.plain();
-                    body.splice(0..0, heading.children);
-                    title
-                } else {
-                    let stem = file
-                        .name
-                        .rsplit_once('.')
-                        .map_or(file.name.as_str(), |(stem, _)| stem);
-                    if stem.trim().is_empty() {
-                        "Untitled".into()
-                    } else {
-                        stem.into()
-                    }
-                };
-                page.add_block("root", BlockSpec::Page { title }, None, None, time)?;
-                page.add_block("surface", BlockSpec::Surface, Some("root"), None, time)?;
-                page.add_block(
-                    "note",
-                    BlockSpec::Note { xywh: None },
-                    Some("root"),
-                    None,
-                    time,
-                )?;
-                if body.is_empty() {
-                    body.push(SliceBlock::plain_block("", 0));
-                }
-                let mut ids = std::collections::HashMap::new();
-                assign_block_ids(&mut body, &mut ids, &mut 0, 0)?;
-                for block in &body {
-                    insert_block(&mut page, block, &ids, "note", time)?;
-                }
-            }
+        let title = if body.first().is_some_and(|block| {
+            block.flavour == "affine:paragraph"
+                && block.props.get("type").and_then(serde_json::Value::as_str) == Some("h1")
+                && !block.plain().trim().is_empty()
+        }) {
+            let heading = body.remove(0);
+            let title = heading.plain();
+            body.splice(0..0, heading.children);
+            title
+        } else if fallback_title.trim().is_empty() {
+            "Untitled".into()
+        } else {
+            fallback_title.into()
+        };
+        page.add_block("root", BlockSpec::Page { title }, None, None, time)?;
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, time)?;
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            time,
+        )?;
+        if body.is_empty() {
+            body.push(SliceBlock::plain_block("", 0));
+        }
+        let mut ids = std::collections::HashMap::new();
+        assign_block_ids(&mut body, &mut ids, &mut 0, 0)?;
+        for block in &body {
+            insert_block(&mut page, block, &ids, "note", time)?;
         }
         Ok(Self {
             page,
             mode: DocMode::Page,
+        })
+    }
+
+    /// Encode the document for the atomic ZIP import path.
+    fn into_portable(self, now_ms: i64) -> Result<PortableDoc> {
+        Ok(PortableDoc {
+            id: self.page.guid().to_owned(),
+            client: self.page.client_id(),
+            update_v1: self.page.encode_update_v1()?,
+            mode: self.mode,
+            create_date_ms: now_ms,
+            tags: Vec::new(),
         })
     }
 
@@ -337,26 +361,48 @@ pub(crate) fn export(
                 .is_some_and(|active| std::ptr::eq(active, entry)),
         "This document is no longer open in an accessible workspace."
     );
+    let stem = file_stem(&entry.meta.title);
+    let html = || document::html(entry, store, origin, workspace, images).map(String::into_bytes);
     let (suffix, _mime, bytes) = match format {
         ExportFormat::Snapshot => (
             ".bs.zip",
             "application/zip",
             store.export_document_snapshot(&entry.meta.id, images)?,
         ),
-        ExportFormat::Markdown | ExportFormat::CopyMarkdown => (
+        ExportFormat::CopyMarkdown => (
             ".md",
             "text/markdown;charset=utf-8",
-            document::markdown(entry, store, origin, workspace)?.into_bytes(),
+            document::markdown(entry, store, origin, workspace, None, None)?.into_bytes(),
         ),
-        ExportFormat::Html | ExportFormat::Pdf | ExportFormat::Print | ExportFormat::Png => (
-            ".html",
-            "text/html;charset=utf-8",
-            document::html(entry, store, origin, workspace, images)?.into_bytes(),
-        ),
+        ExportFormat::Markdown => {
+            let assets = std::cell::RefCell::default();
+            let text = document::markdown(entry, store, origin, workspace, images, Some(&assets))?;
+            let assets = assets.into_inner();
+            if assets.is_empty() {
+                (".md", "text/markdown;charset=utf-8", text.into_bytes())
+            } else {
+                let zip = bundle::encode(vec![(stem.clone(), text)], assets, images)?;
+                (".zip", "application/zip", zip)
+            }
+        }
+        // Native PNG and PDF render the editor, so they need only the file name.
+        #[cfg(not(target_arch = "wasm32"))]
+        ExportFormat::Pdf | ExportFormat::Png => (".html", "text/html;charset=utf-8", Vec::new()),
+        #[cfg(target_arch = "wasm32")]
+        ExportFormat::Pdf | ExportFormat::Png => (".html", "text/html;charset=utf-8", html()?),
+        ExportFormat::Html | ExportFormat::Print => (".html", "text/html;charset=utf-8", html()?),
     };
-    let stem: String = entry
-        .meta
-        .title
+    Ok(ExportFile {
+        name: format!("{stem}{suffix}"),
+        #[cfg(target_arch = "wasm32")]
+        mime: _mime,
+        bytes,
+    })
+}
+
+/// A file name stem for a document title.
+fn file_stem(title: &str) -> String {
+    let stem: String = title
         .chars()
         .take(96)
         .map(|ch| {
@@ -368,16 +414,36 @@ pub(crate) fn export(
         })
         .collect();
     let stem = stem.trim_matches(|ch: char| ch == '.' || ch.is_whitespace());
-    let stem = if stem.is_empty() { "Untitled" } else { stem };
-    Ok(ExportFile {
-        name: format!("{stem}{suffix}"),
-        #[cfg(target_arch = "wasm32")]
-        mime: _mime,
-        bytes,
-    })
+    if stem.is_empty() {
+        "Untitled".into()
+    } else {
+        stem.into()
+    }
 }
 
 impl DesktopDocStore {
+    /// Export documents of the active workspace as one ZIP of Markdown files and the `assets/*`
+    /// files that they link.
+    pub fn export_markdown_bundle(
+        &self,
+        ids: &[&str],
+        origin: &str,
+        images: Option<&playground::room_client::BlobMap>,
+    ) -> Result<Vec<u8>> {
+        let workspace = &self.active_workspace().id;
+        let assets = std::cell::RefCell::default();
+        let docs = ids
+            .iter()
+            .map(|id| {
+                let entry = self.get_doc(id).context("The document is unavailable.")?;
+                let text =
+                    document::markdown(entry, self, origin, workspace, images, Some(&assets))?;
+                Ok((file_stem(&entry.meta.title), text))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        bundle::encode(docs, assets.into_inner(), images)
+    }
+
     /// Export a document in the active workspace as a BlockSuite ZIP snapshot.
     pub fn export_document_snapshot(
         &self,
@@ -434,6 +500,8 @@ fn check_file_count(count: usize) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod bundle_tests;
 #[cfg(test)]
 mod cloud_tests;
 #[cfg(test)]

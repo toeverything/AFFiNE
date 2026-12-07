@@ -33,7 +33,7 @@ use crate::{
     ClientError, ClientResult,
     auth::AuthController,
     blob_ingest::{
-        BlobUploadState, IngestedBlobRecord, InsertedMediaBlock, PickedMediaInput,
+        BlobUploadState, IngestedBlobRecord, InsertedMediaBlock, PickedMediaInput, PickedMediaKind,
         ingest_generated_media_into_doc_session,
     },
     doc_directory::StoreBackedDocDirectory,
@@ -143,6 +143,8 @@ pub struct WorkspaceSession {
     pub(crate) evicted_remote_doc_ids: VecDeque<String>,
     pub(crate) active_doc_id: Option<String>,
     pub(crate) blobs: BTreeMap<String, (IngestedBlobRecord, Vec<u8>)>,
+    /// Keys of queued blobs that no SQLite flush has stored yet.
+    pub(crate) unpersisted_blobs: std::collections::BTreeSet<String>,
     pub(crate) pending_persist_updates: Vec<(PendingDocUpdate, RowStamp)>,
     pub(crate) pending_deleted_docs: Vec<String>,
     pub(crate) doc_sync: DocSyncCoordinator,
@@ -243,6 +245,7 @@ impl WorkspaceSession {
             evicted_remote_doc_ids: VecDeque::new(),
             active_doc_id: None,
             blobs: BTreeMap::new(),
+            unpersisted_blobs: Default::default(),
             pending_persist_updates: Vec::new(),
             pending_deleted_docs: Vec::new(),
             doc_sync: DocSyncCoordinator::new(),
@@ -680,11 +683,101 @@ impl WorkspaceSession {
         false
     }
 
+    /// Queue the bytes of an existing blob reference for upload without inserting a block.
+    /// The key must be the SHA-256 key of the bytes. A key that is already queued keeps its state.
+    /// The next `SqliteWorkspaceStore` flush stores a new blob before the documents.
+    pub fn queue_blob_upload(
+        &mut self,
+        key: &str,
+        bytes: Vec<u8>,
+        mime_type: &str,
+        now_ms: i64,
+    ) -> ClientResult<()> {
+        if bytes.is_empty() || affine_store::blob::compute_blob_key(&bytes) != key {
+            return Err(ClientError::Store(
+                "The blob key does not match its content.".into(),
+            ));
+        }
+        let mime_type = mime_type.trim().to_ascii_lowercase();
+        let kind = if mime_type.starts_with("image/") && mime_type != "image/svg+xml" {
+            PickedMediaKind::Image
+        } else {
+            PickedMediaKind::Attachment
+        };
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.blobs.entry(key.to_owned())
+        {
+            entry.insert((
+                IngestedBlobRecord {
+                    key: key.to_owned(),
+                    filename: key.to_owned(),
+                    mime_type,
+                    byte_size: bytes.len(),
+                    dimensions: None,
+                    kind,
+                    upload_state: BlobUploadState::Queued,
+                    created_at_ms: now_ms,
+                },
+                bytes,
+            ));
+            self.unpersisted_blobs.insert(key.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Keys of queued blobs that no SQLite flush has stored yet.
+    pub fn unpersisted_blob_keys(&self) -> impl Iterator<Item = &str> {
+        self.unpersisted_blobs.iter().map(String::as_str)
+    }
+
     pub fn blob_record(&self, key: &str) -> Option<&IngestedBlobRecord> {
         self.blobs.get(key).map(|(rec, _)| rec)
     }
 
     pub fn blob_bytes(&self, key: &str) -> Option<&[u8]> {
         self.blobs.get(key).map(|(_, bytes)| bytes.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_blob_upload_checks_the_content_key_and_keeps_an_existing_record() {
+        let mut session = WorkspaceSession::new(
+            "ws-blobs",
+            "u-1",
+            7,
+            HostKind::Native,
+            "affine-cloud",
+            "https://app.affine.pro",
+            1_000,
+        )
+        .expect("open session");
+        let bytes = b"blob".to_vec();
+        let key = affine_store::blob::compute_blob_key(&bytes);
+        for (key, bytes) in [("wrong", bytes.clone()), (key.as_str(), Vec::new())] {
+            assert!(
+                session
+                    .queue_blob_upload(key, bytes, "image/png", 1)
+                    .is_err()
+            );
+        }
+        assert!(session.blobs.is_empty());
+
+        session
+            .queue_blob_upload(&key, bytes.clone(), "image/png", 2)
+            .expect("queue blob");
+        session.mark_blob_uploaded(&key);
+        session
+            .queue_blob_upload(&key, bytes.clone(), "image/png", 3)
+            .expect("queue blob again");
+        let record = session.blob_record(&key).expect("blob record");
+        assert_eq!(
+            (record.kind, record.upload_state, record.created_at_ms),
+            (PickedMediaKind::Image, BlobUploadState::Uploaded, 2)
+        );
+        assert_eq!(session.blob_bytes(&key), Some(bytes.as_slice()));
+        assert_eq!(session.unpersisted_blobs, [key].into());
     }
 }
