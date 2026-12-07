@@ -44,10 +44,6 @@ class FileSaverStaging(private val root: File) {
     @Synchronized
     fun get(id: String): StagedFile? = files[id]
 
-    /** Removes the file from staging; the caller deletes it when done. */
-    @Synchronized
-    fun take(id: String): StagedFile? = files.remove(id)
-
     @Synchronized
     fun discard(id: String) {
         files.remove(id)?.file?.delete()

@@ -87,7 +87,9 @@ class FileSaverPlugin : Plugin() {
     @ActivityCallback
     private fun onSaveLocationPicked(call: PluginCall?, result: ActivityResult) {
         if (call == null) return
-        val staged = call.getString("id")?.let(staging::take)
+        // The entry stays staged until the copy is done, so a concurrent
+        // `begin` does not clear the file that is being copied.
+        val staged = call.getString("id")?.let(staging::get)
         if (staged == null) {
             call.reject("Unknown file.")
             return
@@ -95,7 +97,7 @@ class FileSaverPlugin : Plugin() {
 
         val uri = result.data?.data
         if (result.resultCode != Activity.RESULT_OK || uri == null) {
-            staged.file.delete()
+            staging.discard(staged.id)
             call.resolve(JSObject().apply { put("saved", false) })
             return
         }
@@ -110,7 +112,7 @@ class FileSaverPlugin : Plugin() {
                 Timber.e(e, "Failed to save the file.")
                 call.reject("Failed to save the file.", null, e)
             } finally {
-                staged.file.delete()
+                staging.discard(staged.id)
             }
         }
     }

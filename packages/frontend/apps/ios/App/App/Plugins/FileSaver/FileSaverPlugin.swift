@@ -92,9 +92,13 @@ public class FileSaverPlugin: CAPPlugin, CAPBridgedPlugin {
       }
 
       DispatchQueue.main.async {
-        guard let presenter = self.topViewController() else {
+        // UIKit refuses to present over a controller that is still being
+        // dismissed, and the completion handler would then never run.
+        guard let presenter = self.topViewController(),
+              presenter.presentedViewController == nil
+        else {
           self.removeStagedFile(id: id)
-          call.reject("No view controller available.")
+          call.reject("No view controller available to present the share sheet.")
           return
         }
 

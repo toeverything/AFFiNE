@@ -26,10 +26,12 @@ class FileSaverStagingTest {
         staging.append(id, byteArrayOf(1, 2))
         staging.append(id, byteArrayOf(3))
 
-        val staged = staging.take(id)!!
+        val staged = staging.get(id)!!
         assertEquals("report.pdf", staged.name)
         assertEquals("application/pdf", staged.mimeType)
         assertArrayEquals(byteArrayOf(1, 2, 3), staged.file.readBytes())
+
+        staging.discard(id)
         assertNull(staging.get(id))
     }
 

@@ -42,7 +42,8 @@ async function getImageBlob(model: ImageBlockModel) {
   let blob = await doc.blobSync.get(sourceId);
   if (!blob) return null;
 
-  if (!blob.type) {
+  // Blobs uploaded without a type come back from the server as octet-stream.
+  if (!blob.type || blob.type === 'application/octet-stream') {
     const buffer = await blob.arrayBuffer();
     const FileType = await import('file-type');
     const fileType = await FileType.fileTypeFromBuffer(buffer);
