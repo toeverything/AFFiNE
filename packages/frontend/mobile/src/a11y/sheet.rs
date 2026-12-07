@@ -50,6 +50,9 @@ pub(super) fn insert_sheet_a11y_nodes(
     let mut switch_rows = false;
     // Rows that do nothing now: no permission, or a request in flight.
     let mut disabled_rows: Vec<String> = Vec::new();
+    let doc_info_window = (state.active_sheet == MobileSheet::DocInfo)
+        .then(|| state.doc_info_backlink_window(viewport_height))
+        .flatten();
     match state.active_sheet {
         MobileSheet::LocationAndTrail => {
             let derivation = state.derive_breadcrumb();
@@ -381,7 +384,9 @@ pub(super) fn insert_sheet_a11y_nodes(
         }
         MobileSheet::DocInfo => {
             let mut navigation = Vec::new();
-            if let Some(info) = &state.page_session.doc_info {
+            if let Some(info) = &state.page_session.doc_info
+                && let Some((_, _, window)) = &doc_info_window
+            {
                 for crumb in &info.breadcrumb.crumbs {
                     let id = format!("mobile.sheet.doc_info.crumb.{}", crumb.id);
                     if crumb.action == affine_client::BreadcrumbAction::None {
@@ -402,12 +407,18 @@ pub(super) fn insert_sheet_a11y_nodes(
                         48.0,
                     ));
                 }
-                for (index, item) in info.backlinks.items.iter().enumerate() {
+                for index in window.visible_range.clone() {
+                    let item = &info.backlinks.items[index];
                     let title = state.doc_by_id(&item.source_doc_id).map_or_else(
                         || item.source_doc_id.clone(),
                         |doc| doc.display_title(state.locale()),
                     );
-                    navigation.push((format!("mobile.sheet.backlink.{index}"), title, false, 46.0));
+                    navigation.push((
+                        format!("mobile.sheet.backlink.{index}"),
+                        title,
+                        false,
+                        MobileAppState::BACKLINK_ROW_HEIGHT,
+                    ));
                 }
             }
             let doc_id = state.page_doc_id().unwrap_or_default().to_string();
@@ -477,6 +488,9 @@ pub(super) fn insert_sheet_a11y_nodes(
         cols.iter()
             .map(|c| 20.0 + c.iter().map(|(_, _, _, h)| *h).sum::<f32>())
             .fold(44.0_f32, f32::max)
+            + doc_info_window.as_ref().map_or(0.0, |(_, _, window)| {
+                window.leading_spacer + window.trailing_spacer
+            })
     };
     let max_panel_h = (viewport_height - 24.0).max(180.0);
     let panel_h = (header_block + max_col_h + pad).min(max_panel_h);
@@ -609,11 +623,31 @@ pub(super) fn insert_sheet_a11y_nodes(
         let mut y = content_top + 16.0;
         for (id, name, selected, h) in col {
             let is_switch = switch_rows || id.starts_with("mobile.sheet.doc_info.tag.");
-            let (row_y, row_h) = if scrolls {
-                (y - state.sheet_scroll_y, h)
+            let (row_x, row_w, row_y, row_h) = if let Some((top, viewport, _)) = &doc_info_window
+                && let Some(index) = id
+                    .strip_prefix("mobile.sheet.backlink.")
+                    .and_then(|index| index.parse::<usize>().ok())
+            {
+                let bottom = viewport_height - safe_bottom - pad;
+                let start = *top + index as f32 * h - state.sheet_scroll_y;
+                let clipped_start = start.max(0.0);
+                let clipped_end = (start + h).min(*viewport);
+                (
+                    col_x + 1.0,
+                    (col_w - 2.0).max(0.0),
+                    bottom - viewport + clipped_start,
+                    (clipped_end - clipped_start).max(0.0),
+                )
+            } else if scrolls {
+                (col_x, col_w, y - state.sheet_scroll_y, h)
             } else {
                 let clamped_y = y.min((panel_bottom - h).max(content_top));
-                (clamped_y, h.min(panel_bottom - clamped_y).max(1.0))
+                (
+                    col_x,
+                    col_w,
+                    clamped_y,
+                    h.min(panel_bottom - clamped_y).max(1.0),
+                )
             };
             nodes.insert(
                 id.clone(),
@@ -630,9 +664,9 @@ pub(super) fn insert_sheet_a11y_nodes(
                     },
                     focused: false,
                     bounds: AccessibilityBounds {
-                        x: col_x,
+                        x: row_x,
                         y: row_y,
-                        width: col_w,
+                        width: row_w,
                         height: row_h,
                     },
                     children: Vec::new(),

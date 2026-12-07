@@ -3685,51 +3685,153 @@ fn bridged_write_actions_reject_read_only_and_unknown_roles() {
 }
 
 #[test]
-fn doc_info_scrolling_updates_backlink_touch_bounds() {
-    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
-    let source = state.doc_by_id("doc-sync").unwrap().clone();
-    for index in 0..24 {
-        let mut doc = source.clone();
-        doc.id = format!("scroll-backlink-{index:02}");
-        for edge in &mut doc.outgoing_edges {
-            edge.source_doc_id.clone_from(&doc.id);
-        }
+fn doc_info_backlink_window_matches_touch_and_accessibility_at_scale() {
+    const ROW: &str = "mobile.sheet.backlink.";
+    const VIEWPORT: &str = "mobile.sheet.scroll_viewport";
+    const FORWARD: MobileA11yAction = MobileA11yAction::ScrollForward;
+    const DIALOG: &str = "app.sheet.dialog";
+
+    for count in [0, 2, 1_002] {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let source = state.doc_by_id("doc-sync").unwrap().clone();
         let workspace = state.active_workspace_mut();
-        workspace
-            .link_graph
-            .replace_edges(&doc.id, doc.outgoing_edges.clone(), doc.clock);
-        workspace.docs_mut().push(doc);
-    }
-    let t = TestApp::launch_with_state(390, 844, state);
-    t.click_id("mobile.home.doc.doc-arch");
-    t.click_id("mobile.page.more_btn");
-    t.click_id("mobile.sheet.doc_action.view_info");
-    let link = "mobile.sheet.backlink.20";
-    let bounds = || t.read(|v, _| v.published_a11y_tree().nodes[link].bounds);
-    assert_eq!(bounds().height, 0.0);
-    for _ in 0..10 {
-        if t.has_element(link) {
-            break;
+        if count == 0 {
+            for source_id in ["doc-sync", "doc-journal"] {
+                let doc = workspace.doc_mut(source_id).unwrap();
+                doc.outgoing_edges.clear();
+                let clock = doc.clock;
+                workspace
+                    .link_graph
+                    .replace_edges(source_id, Vec::new(), clock);
+            }
+        } else if count == 1_002 {
+            let extra_docs = 1_000 - workspace.docs().len();
+            for index in 0..extra_docs {
+                let mut doc = source.clone();
+                doc.id = format!("scroll-backlink-{index:04}");
+                doc.title = format!("Reference document {index:04}");
+                let edge = &mut doc.outgoing_edges[0];
+                edge.source_doc_id.clone_from(&doc.id);
+                if index == 0 {
+                    let edge = edge.clone();
+                    doc.outgoing_edges
+                        .extend((0..(count - 2 - extra_docs)).map(|block| {
+                            let mut edge = edge.clone();
+                            edge.source_block_id = format!("extra-block-{block}");
+                            edge
+                        }));
+                }
+                workspace
+                    .link_graph
+                    .replace_edges(&doc.id, doc.outgoing_edges.clone(), doc.clock);
+                workspace.docs_mut().push(doc);
+            }
+            assert_eq!(workspace.docs().len(), 1_000);
         }
-        assert!(recent_accessibility_action(
-            &t,
-            "app.sheet.dialog",
-            MobileA11yAction::ScrollForward
-        ));
+        let backlinks = state.backlinks_for("doc-arch");
+        assert_eq!(backlinks.items.len(), count);
+        let expected_source = backlinks
+            .items
+            .last()
+            .map(|item| item.source_doc_id.clone());
+
+        let t = TestApp::launch_with_state(390, 844, state);
+        t.click_id("mobile.home.doc.doc-arch");
+        let open_info = || {
+            t.click_id("mobile.page.more_btn");
+            t.click_id("mobile.sheet.doc_action.view_info");
+        };
+        open_info();
+
+        let check_window = || {
+            t.app
+                .update(|cx| {
+                    t.window_handle.update(cx, |view, window, _| {
+                        let snap = window.frame_snapshot();
+                        let viewport = snap.elements[VIEWPORT].bounds;
+                        let nodes = &view.published_a11y_tree().nodes;
+                        let semantic_rows = nodes
+                            .iter()
+                            .filter(|(id, _)| id.starts_with(ROW))
+                            .collect::<Vec<_>>();
+                        let budget = (viewport.height / 44.0).ceil() as usize + 1;
+                        assert!(semantic_rows.len() <= count.min(budget));
+                        for (id, node) in &semantic_rows {
+                            let bounds = node.bounds;
+                            assert!(bounds.y >= viewport.y - 0.5, "{id} {bounds:?}");
+                            assert!(
+                                bounds.y + bounds.height <= viewport.y + viewport.height + 0.5,
+                                "{id} {bounds:?}"
+                            );
+                            assert!(bounds.height > 0.0 && bounds.height <= 44.0);
+                        }
+                        let mut full_rows = 0;
+                        for (id, row) in snap.elements.iter().filter(|(id, _)| id.starts_with(ROW))
+                        {
+                            let visual = row.bounds;
+                            let semantic = nodes[id.as_str()].bounds;
+                            assert!(
+                                [
+                                    visual.x - semantic.x,
+                                    visual.y - semantic.y,
+                                    visual.width - semantic.width,
+                                    visual.height - semantic.height,
+                                ]
+                                .into_iter()
+                                .all(|delta| delta.abs() <= 0.5),
+                                "{id}: snapshot {visual:?}, accessibility {semantic:?}"
+                            );
+                            full_rows += 1;
+                        }
+                        assert!(full_rows <= semantic_rows.len());
+                        (full_rows, semantic_rows.len())
+                    })
+                })
+                .unwrap()
+        };
+
+        let (visible, semantic) = check_window();
+        if count <= 2 {
+            assert_eq!((visible, semantic), (count, count));
+        } else {
+            let last = format!("{ROW}{}", count - 1);
+            assert!(!t.read(|view, _| view.published_a11y_tree().nodes.contains_key(&last)));
+            let extent = t.read(|view, _| view.state.sheet_extent);
+            assert!(extent.content >= count as f32 * 44.0);
+            let steps = (extent.max_scroll() / (extent.viewport - 44.0)).ceil() as usize;
+            let scroll_to_end = || {
+                for index in 0..steps {
+                    assert!(recent_accessibility_action(&t, DIALOG, FORWARD));
+                    if index == steps / 2 {
+                        assert!(check_window().0 > 0);
+                    }
+                }
+                assert!(!recent_accessibility_action(&t, DIALOG, FORWARD));
+                assert!(t.has_element(&last));
+                assert!(check_window().0 > 0);
+            };
+            scroll_to_end();
+            assert!(recent_accessibility_action(
+                &t,
+                &last,
+                MobileA11yAction::Focus
+            ));
+            assert!(t.read(|view, _| view.published_a11y_tree().nodes[&last].focused));
+            assert!(recent_accessibility_action(
+                &t,
+                &last,
+                MobileA11yAction::Activate
+            ));
+            let expected_route = MobileRoute::Page(expected_source.unwrap());
+            assert_eq!(t.read(|view, _| view.state.route.clone()), expected_route);
+
+            t.click_id("mobile.page.back_btn");
+            open_info();
+            scroll_to_end();
+            t.click_id(&last);
+            assert_eq!(t.read(|view, _| view.state.route.clone()), expected_route);
+        }
     }
-    let (x, y, width, height) = element_bounds(&t, link).unwrap();
-    let measured = bounds();
-    assert!((measured.x - x).abs() <= 1.0 && (measured.y - y).abs() <= 1.0);
-    assert!((measured.width - width).abs() <= 1.0 && (measured.height - height).abs() <= 1.0);
-    t.headless_win.simulate_click(point(
-        px(measured.x + measured.width / 2.0),
-        px(measured.y + measured.height / 2.0),
-    ));
-    t.platform.run_until_parked();
-    assert_ne!(
-        t.read(|v, _| v.state.route.clone()),
-        MobileRoute::Page("doc-arch".into())
-    );
 }
 
 #[cfg(not(target_family = "wasm"))]

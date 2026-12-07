@@ -81,8 +81,8 @@ fn measure(work: impl FnOnce()) -> (f64, u64) {
 const SIZES: [usize; 3] = [10, 100, 1_000];
 const FRAMES: usize = 24;
 const SCALE_FOLDER: &str = "f-scale";
-/// Maximum Home document rows mounted at `390×844` (`ceil(724 / 72) + 1 + 2 * 2` overscan).
-const MAX_HOME_MOUNTED_ROWS: u64 = 16;
+/// Maximum Home document rows mounted at `390×844` with 44 pt rows and overscan.
+const MAX_HOME_MOUNTED_ROWS: u64 = 20;
 
 fn summary(samples: &[(f64, u64)]) -> Value {
     let mut ms: Vec<f64> = samples.iter().map(|s| s.0).collect();

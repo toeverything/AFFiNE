@@ -6,12 +6,48 @@ use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px, svg,
 };
-use ui_kit::LogicalStyled;
+use ui_kit::{LogicalStyled, VirtualList, VirtualWindow};
 use ui_tokens::{IconDef, icons};
 
 use crate::{a11y::a11y_bounds_probe_clipped, state::MobileAppState, strings::MobileStrings};
 
 use super::{A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, format_utc_ms, row_dir};
+
+const GAP: f32 = 10.0;
+const HEADING_H: f32 = 18.0;
+const BORDER: f32 = 1.0;
+
+impl MobileAppState {
+    pub(crate) const BACKLINK_ROW_HEIGHT: f32 = 44.0;
+
+    fn doc_info_viewport(&self, viewport_h: f32) -> f32 {
+        if self.sheet_extent.viewport > 0.0 {
+            self.sheet_extent.viewport
+        } else {
+            let chrome = if viewport_h < 460.0 { 108.0 } else { 120.0 };
+            (viewport_h - chrome).max(Self::BACKLINK_ROW_HEIGHT)
+        }
+    }
+
+    pub(crate) fn doc_info_backlink_window(
+        &self,
+        viewport_h: f32,
+    ) -> Option<(f32, f32, VirtualWindow)> {
+        let info = self.page_session.doc_info.as_ref()?;
+        let crumbs = &info.breadcrumb.crumbs;
+        let trail_rows = crumbs.len() + usize::from(!crumbs.iter().any(|crumb| crumb.is_switcher));
+        let top = 2.0 * HEADING_H
+            + 3.0 * GAP
+            + 3.0 * BORDER
+            + trail_rows as f32 * Self::BACKLINK_ROW_HEIGHT;
+        let viewport = self.doc_info_viewport(viewport_h);
+        let list = VirtualList::fixed(info.backlinks.items.len(), Self::BACKLINK_ROW_HEIGHT);
+        // Intersect the sheet viewport with the list before the list clamps its scroll offset.
+        let start = (self.sheet_scroll_y - top).clamp(0.0, list.total_height());
+        let end = (self.sheet_scroll_y + viewport - top).clamp(0.0, list.total_height());
+        Some((top, viewport, list.window(end - start, start, 0.0)))
+    }
+}
 
 /// One read-only `(id, icon, label, value)` row of the sheet.
 pub(crate) type InfoRow = (&'static str, IconDef, &'static str, String);
@@ -76,13 +112,13 @@ fn info_row(
     palette: MobilePalette,
     dir: Direction,
     published: bool,
-    a11y_bounds: &A11yBoundsMap,
+    a11y_bounds: Option<&A11yBoundsMap>,
 ) -> ui::Stateful<ui::Div> {
     row_dir(dir)
         .id(id.clone())
         .relative()
         .w_full()
-        .h(px(44.0))
+        .h(px(MobileAppState::BACKLINK_ROW_HEIGHT))
         .flex_shrink(0.0)
         .ps(px(14.0), dir)
         .pe(px(14.0), dir)
@@ -90,7 +126,9 @@ fn info_row(
         .when(published, |row| {
             row.snapshot(id.clone(), Some("mobile.sheet.panel"))
         })
-        .child(a11y_bounds_probe_clipped(id, a11y_bounds.clone()))
+        .when_some(a11y_bounds, |row, bounds| {
+            row.child(a11y_bounds_probe_clipped(id, bounds.clone()))
+        })
         .child(
             svg()
                 .data(icon.svg.as_bytes())
@@ -133,18 +171,8 @@ pub(super) fn render_doc_info_content(
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    const GAP: f32 = 10.0;
-    const HEADING_H: f32 = 18.0;
-    const ROW_H: f32 = 44.0;
-    const BORDER: f32 = 1.0;
-    let compact = viewport_h < 460.0;
-    let chrome = if compact { 108.0 } else { 120.0 };
-    let max_viewport = (viewport_h - chrome).max(44.0);
-    let viewport = if state.sheet_extent.viewport > 0.0 {
-        state.sheet_extent.viewport
-    } else {
-        max_viewport
-    };
+    const ROW_H: f32 = MobileAppState::BACKLINK_ROW_HEIGHT;
+    let viewport = state.doc_info_viewport(viewport_h);
     let scroll = state.sheet_scroll_y;
     let visible = |top: f32| top >= scroll - 0.5 && top + ROW_H <= scroll + viewport + 0.5;
     let ws_id = state.active_workspace_id().to_string();
@@ -168,7 +196,9 @@ pub(super) fn render_doc_info_content(
 
     let mut content = div().w_full().flex().flex_col().gap(px(GAP));
     let mut top = 0.0;
-    if let Some(info) = state.page_session.doc_info.as_ref() {
+    if let Some(info) = state.page_session.doc_info.as_ref()
+        && let Some((_, _, window)) = state.doc_info_backlink_window(viewport_h)
+    {
         content = content.child(heading(strings.current_trail_heading));
         top += HEADING_H + GAP + BORDER;
         let mut crumbs = group_box(palette);
@@ -182,7 +212,7 @@ pub(super) fn render_doc_info_content(
                 palette,
                 dir,
                 visible(top),
-                a11y_bounds,
+                Some(a11y_bounds),
             );
             if index > 0 {
                 row = row.border_t(px(BORDER)).border_color(palette.border);
@@ -205,7 +235,7 @@ pub(super) fn render_doc_info_content(
                 palette,
                 dir,
                 visible(top),
-                a11y_bounds,
+                Some(a11y_bounds),
             );
             if accepts_input {
                 row = row.on_click(cx.listener(move |this, _, _, cx| {
@@ -227,19 +257,25 @@ pub(super) fn render_doc_info_content(
         top += BORDER + GAP + HEADING_H + GAP + BORDER;
 
         let mut backlinks = group_box(palette);
-        for (index, backlink) in info.backlinks.items.iter().enumerate() {
+        if window.leading_spacer > 0.0 {
+            backlinks = backlinks.child(div().h(px(window.leading_spacer)).flex_shrink(0.0));
+        }
+        top += window.leading_spacer;
+        for index in window.visible_range {
+            let backlink = &info.backlinks.items[index];
             let title = state.doc_by_id(&backlink.source_doc_id).map_or_else(
                 || backlink.source_doc_id.clone(),
                 |doc| doc.display_title(state.locale()),
             );
+            let id = format!("mobile.sheet.backlink.{index}");
             let mut row = info_row(
-                format!("mobile.sheet.backlink.{index}"),
+                id.clone(),
                 (icons::LINKED_PAGE, &title, String::new()),
                 false,
                 palette,
                 dir,
-                visible(top),
-                a11y_bounds,
+                false,
+                None,
             );
             if index > 0 {
                 row = row.border_t(px(BORDER)).border_color(palette.border);
@@ -251,9 +287,25 @@ pub(super) fn render_doc_info_content(
                     cx.notify();
                 }));
             }
-            backlinks = backlinks.child(row);
+            // The separator is inside the row. Measure the full hit area, including its border.
+            backlinks = backlinks.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(ROW_H))
+                    .flex_shrink(0.0)
+                    .when(visible(top), |row| {
+                        row.snapshot(id.clone(), Some("mobile.sheet.panel"))
+                    })
+                    .child(row)
+                    .child(a11y_bounds_probe_clipped(id, a11y_bounds.clone())),
+            );
             top += ROW_H;
         }
+        if window.trailing_spacer > 0.0 {
+            backlinks = backlinks.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0));
+        }
+        top += window.trailing_spacer;
         if info.backlinks.items.is_empty()
             || info.backlinks.completeness != BacklinkCompleteness::Ready
         {
@@ -292,7 +344,7 @@ pub(super) fn render_doc_info_content(
                 palette,
                 dir,
                 visible(top),
-                a11y_bounds,
+                Some(a11y_bounds),
             );
             if index > 0 {
                 row = row.border_t(px(BORDER)).border_color(palette.border);
@@ -319,7 +371,7 @@ pub(super) fn render_doc_info_content(
             palette,
             dir,
             visible(top),
-            a11y_bounds,
+            Some(a11y_bounds),
         );
         if index > 0 {
             row = row.border_t(px(BORDER)).border_color(palette.border);
@@ -362,7 +414,7 @@ pub(super) fn render_doc_info_content(
             palette,
             dir,
             visible(top),
-            a11y_bounds,
+            Some(a11y_bounds),
         );
         if index > 0 {
             row = row.border_t(px(BORDER)).border_color(palette.border);
