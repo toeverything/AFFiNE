@@ -2,12 +2,12 @@
 //! Page Header expansion, overlays, and inline document tag toggling.
 
 use ui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::icons;
 
-use super::PageHeaderOverlay;
+use super::{PageHeaderOverlay, icon_picker::PickerSearch};
 use crate::{DesktopPalette, split_view::PaneId, workbench::DesktopShellView};
 
 impl DesktopShellView {
@@ -156,6 +156,14 @@ impl DesktopShellView {
         }
     }
 
+    pub(super) fn new_page_header_search(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> ui::Entity<PickerSearch> {
+        let owner = cx.entity_id();
+        cx.new(|_| PickerSearch::new(owner, self.page_header_focus.clone()))
+    }
+
     pub(crate) fn open_page_header_overlay(
         &mut self,
         overlay: PageHeaderOverlay,
@@ -223,16 +231,26 @@ impl DesktopShellView {
     }
 
     pub(crate) fn create_and_attach_doc_tag(&mut self, doc_id: &str, name: &str) -> bool {
-        if !self.can_edit_doc(doc_id) || !self.state.store.create_tag(name) {
+        if !self.can_edit_doc(doc_id) {
+            return false;
+        }
+        let folded = name.to_lowercase();
+        let existing = self.state.store.views().tags.iter().find_map(|tag| {
+            (tag.definition.name.to_lowercase() == folded).then(|| tag.definition.id.clone())
+        });
+        if let Some(id) = existing {
+            return self.toggle_doc_tag(doc_id, &id);
+        }
+        if !self.state.store.create_tag(name) {
             return false;
         }
         let created = self
             .state
             .store
-            .all_tags_with_counts()
-            .into_iter()
-            .map(|(id, _, _)| id)
-            .find(|id| self.state.store.views().tag_label(id) == name);
+            .views()
+            .tags
+            .iter()
+            .find_map(|tag| (tag.definition.name == name).then(|| tag.definition.id.clone()));
         created.is_some_and(|id| self.toggle_doc_tag(doc_id, &id))
     }
 

@@ -11,15 +11,18 @@ use std::{cell::Cell, rc::Rc};
 
 use affine_store::directory::DocMode;
 use ui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px,
+    svg,
 };
 use ui_tokens::icons;
 
 use super::DesktopShellView;
 use crate::{
-    DesktopFlexExt, DesktopPalette, doc_store::PageWidth, split_view::PaneId, theme_color,
-    theme_tokens_for,
+    DesktopFlexExt, DesktopPalette,
+    doc_store::{DesktopDocStore, PageWidth},
+    split_view::PaneId,
+    theme_color, theme_tokens_for,
 };
 
 pub(crate) const TEMPLATE_BANNER_HEIGHT: f32 = 40.0;
@@ -40,22 +43,24 @@ pub(crate) struct PageHeaderOverlay {
     pub(crate) doc_id: String,
     pub(crate) anchor_x: f32,
     pub(crate) anchor_y: f32,
-    pub(crate) kind: PageHeaderOverlayKind,
+    kind: PageHeaderOverlayKind,
+    search: Entity<icon_picker::PickerSearch>,
 }
 
-pub(crate) enum PageHeaderOverlayKind {
-    IconPicker { query: String },
-    TagPicker { query: String },
+enum PageHeaderOverlayKind {
+    Icon,
+    Tag,
 }
 
 impl PageHeaderOverlay {
-    pub(crate) fn icon_picker(
+    fn new(
+        kind: PageHeaderOverlayKind,
         workspace_id: String,
         pane_id: PaneId,
         tab_id: u64,
         doc_id: String,
-        anchor_x: f32,
-        anchor_y: f32,
+        (anchor_x, anchor_y): (f32, f32),
+        search: Entity<icon_picker::PickerSearch>,
     ) -> Self {
         Self {
             workspace_id,
@@ -64,30 +69,8 @@ impl PageHeaderOverlay {
             doc_id,
             anchor_x,
             anchor_y,
-            kind: PageHeaderOverlayKind::IconPicker {
-                query: String::new(),
-            },
-        }
-    }
-
-    pub(crate) fn tag_picker(
-        workspace_id: String,
-        pane_id: PaneId,
-        tab_id: u64,
-        doc_id: String,
-        anchor_x: f32,
-        anchor_y: f32,
-    ) -> Self {
-        Self {
-            workspace_id,
-            pane_id,
-            tab_id,
-            doc_id,
-            anchor_x,
-            anchor_y,
-            kind: PageHeaderOverlayKind::TagPicker {
-                query: String::new(),
-            },
+            kind,
+            search,
         }
     }
 
@@ -160,15 +143,17 @@ pub(crate) fn render_page_header(
     } else {
         props.pane_width.min(944.0)
     };
-    let snap_root = if props.pane_idx == 0 {
-        String::from("desktop.page_header")
-    } else {
-        format!("desktop.pane.{}.page_header", props.pane_idx)
+    let snap_root = || {
+        if props.pane_idx == 0 {
+            String::from("desktop.page_header")
+        } else {
+            format!("desktop.pane.{}.page_header", props.pane_idx)
+        }
     };
 
     let mut root = div()
         .id(("desktop.page_header", props.pane_id))
-        .snapshot(ui::snap_id!("{snap_root}"), Some("desktop.workbench"))
+        .snapshot(ui::snap_id!("{}", snap_root()), Some("desktop.workbench"))
         .w_full()
         .flex_shrink(0.0)
         .flex()
@@ -189,7 +174,7 @@ pub(crate) fn render_page_header(
         let use_btn = div()
             .id(("desktop.page_header.use_template", props.pane_id))
             .snapshot(
-                ui::snap_id!("{snap_root}.use_template"),
+                ui::snap_id!("{}.use_template", snap_root()),
                 Some("desktop.workbench"),
             )
             .snapshot_text("Use this template")
@@ -205,7 +190,8 @@ pub(crate) fn render_page_header(
             .text_color(ui::white())
             .when(!can_use, |el| el.opacity(0.45))
             .when(can_use, |el| {
-                el.cursor_pointer()
+                el.occlude()
+                    .cursor_pointer()
                     .hover(move |s| s.bg(palette.accent.opacity(0.88)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.use_template_doc(&tpl_doc_id, cx);
@@ -235,7 +221,7 @@ pub(crate) fn render_page_header(
             div()
                 .id(("desktop.page_header.template_banner", props.pane_id))
                 .snapshot(
-                    ui::snap_id!("{snap_root}.template_banner"),
+                    ui::snap_id!("{}.template_banner", snap_root()),
                     Some("desktop.workbench"),
                 )
                 .w_full()
@@ -281,7 +267,10 @@ pub(crate) fn render_page_header(
         let ay_probe = icon_anchor_y.clone();
         let mut icon_el = div()
             .id(("desktop.page_header.icon", pane_id))
-            .snapshot(ui::snap_id!("{snap_root}.icon"), Some("desktop.workbench"))
+            .snapshot(
+                ui::snap_id!("{}.icon", snap_root()),
+                Some("desktop.workbench"),
+            )
             .snapshot_text(glyph_text.clone())
             .relative()
             .h(px(26.0))
@@ -313,13 +302,14 @@ pub(crate) fn render_page_header(
                 .hover(move |s| s.bg(palette.bg_hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_page_header_overlay(
-                        PageHeaderOverlay::icon_picker(
+                        PageHeaderOverlay::new(
+                            PageHeaderOverlayKind::Icon,
                             ws.clone(),
                             pane_id,
                             tab_id,
                             doc.clone(),
-                            ax.get(),
-                            ay.get(),
+                            (ax.get(), ay.get()),
+                            this.new_page_header_search(cx),
                         ),
                         window,
                         cx,
@@ -340,7 +330,7 @@ pub(crate) fn render_page_header(
             div()
                 .id(("desktop.page_header.add_icon", pane_id))
                 .snapshot(
-                    ui::snap_id!("{snap_root}.add_icon"),
+                    ui::snap_id!("{}.add_icon", snap_root()),
                     Some("desktop.workbench"),
                 )
                 .snapshot_text("Add icon")
@@ -372,13 +362,14 @@ pub(crate) fn render_page_header(
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_page_header_overlay(
-                        PageHeaderOverlay::icon_picker(
+                        PageHeaderOverlay::new(
+                            PageHeaderOverlayKind::Icon,
                             ws.clone(),
                             pane_id,
                             tab_id,
                             doc.clone(),
-                            ax.get(),
-                            ay.get(),
+                            (ax.get(), ay.get()),
+                            this.new_page_header_search(cx),
                         ),
                         window,
                         cx,
@@ -397,7 +388,7 @@ pub(crate) fn render_page_header(
             .tag(tag_id)
             .map(|t| t.color(theme_tokens_for(theme)))
             .or_else(|| shell.state.store.tag_colors.get(tag_id).copied())
-            .unwrap_or(0x1E96EB);
+            .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB);
         let dot_color = ui::rgb(color_rgb);
         let mut pill = div()
             .id(SharedString::from(format!(
@@ -405,7 +396,7 @@ pub(crate) fn render_page_header(
                 props.pane_id
             )))
             .snapshot(
-                ui::snap_id!("{snap_root}.tag.{tag_id}"),
+                ui::snap_id!("{}.tag.{tag_id}", snap_root()),
                 Some("desktop.workbench"),
             )
             .h(px(24.0))
@@ -416,6 +407,7 @@ pub(crate) fn render_page_header(
             .flex()
             .items_center()
             .gap(px(4.0))
+            .occlude()
             .bg(palette.bg_pill)
             .text_size(px(11.0))
             .text_color(palette.text_primary)
@@ -439,7 +431,7 @@ pub(crate) fn render_page_header(
                         props.pane_id
                     )))
                     .snapshot(
-                        ui::snap_id!("{snap_root}.tag.remove.{tag_id}"),
+                        ui::snap_id!("{}.tag.remove.{tag_id}", snap_root()),
                         Some("desktop.workbench"),
                     )
                     .size(px(24.0))
@@ -447,6 +439,7 @@ pub(crate) fn render_page_header(
                     .flex()
                     .items_center()
                     .justify_center()
+                    .occlude()
                     .cursor_pointer()
                     .text_size(px(12.0))
                     .text_color(palette.text_secondary)
@@ -467,6 +460,8 @@ pub(crate) fn render_page_header(
     if total_tags > max_inline_tags {
         left_group = left_group.child(
             div()
+                .id(("desktop.page_header.tag_overflow", props.pane_id))
+                .occlude()
                 .h(px(22.0))
                 .px(px(6.0))
                 .rounded(px(11.0))
@@ -493,7 +488,7 @@ pub(crate) fn render_page_header(
             div()
                 .id(("desktop.page_header.add_tag", pane_id))
                 .snapshot(
-                    ui::snap_id!("{snap_root}.add_tag"),
+                    ui::snap_id!("{}.add_tag", snap_root()),
                     Some("desktop.workbench"),
                 )
                 .snapshot_text("+ Tag")
@@ -524,13 +519,14 @@ pub(crate) fn render_page_header(
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_page_header_overlay(
-                        PageHeaderOverlay::tag_picker(
+                        PageHeaderOverlay::new(
+                            PageHeaderOverlayKind::Tag,
                             ws.clone(),
                             pane_id,
                             tab_id,
                             doc.clone(),
-                            tag_ax.get(),
-                            tag_ay.get(),
+                            (tag_ax.get(), tag_ay.get()),
+                            this.new_page_header_search(cx),
                         ),
                         window,
                         cx,
@@ -546,7 +542,7 @@ pub(crate) fn render_page_header(
     let props_toggle = div()
         .id(("desktop.page_header.properties_toggle", props.pane_id))
         .snapshot(
-            ui::snap_id!("{snap_root}.properties_toggle"),
+            ui::snap_id!("{}.properties_toggle", snap_root()),
             Some("desktop.workbench"),
         )
         .h(px(24.0))
@@ -617,7 +613,7 @@ pub(crate) fn render_page_header(
         let width_chip = div()
             .id(("desktop.page_header.prop.width", props.pane_id))
             .snapshot(
-                ui::snap_id!("{snap_root}.prop.width"),
+                ui::snap_id!("{}.prop.width", snap_root()),
                 Some("desktop.workbench"),
             )
             .h(px(26.0))
@@ -629,7 +625,8 @@ pub(crate) fn render_page_header(
             .gap(px(6.0))
             .text_size(px(12.0))
             .when(!props.readonly, |el| {
-                el.cursor_pointer()
+                el.occlude()
+                    .cursor_pointer()
                     .hover(move |s| s.bg(palette.bg_hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.is_pane_readonly(width_pane, width_tab, &width_doc)
@@ -677,7 +674,7 @@ pub(crate) fn render_page_header(
             div()
                 .id(("desktop.page_header.properties_drawer", props.pane_id))
                 .snapshot(
-                    ui::snap_id!("{snap_root}.properties_drawer"),
+                    ui::snap_id!("{}.properties_drawer", snap_root()),
                     Some("desktop.workbench"),
                 )
                 .w_full()
@@ -725,12 +722,8 @@ pub(crate) fn render_page_header_overlay(
     if !overlay.is_current(shell) {
         return None;
     }
-    match &overlay.kind {
-        PageHeaderOverlayKind::IconPicker { query } => Some(icon_picker::render(
-            shell, overlay, query, viewport, palette, cx,
-        )),
-        PageHeaderOverlayKind::TagPicker { query } => Some(tag_picker::render(
-            shell, overlay, query, viewport, palette, cx,
-        )),
-    }
+    Some(match overlay.kind {
+        PageHeaderOverlayKind::Icon => icon_picker::render(shell, overlay, viewport, palette, cx),
+        PageHeaderOverlayKind::Tag => tag_picker::render(shell, overlay, viewport, palette, cx),
+    })
 }
