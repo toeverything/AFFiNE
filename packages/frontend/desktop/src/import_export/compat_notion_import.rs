@@ -19,23 +19,35 @@ fn strip_id(name: &str) -> Option<&str> {
     (id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(stem)
 }
 
-fn is_inner_zip(path: &str) -> bool {
-    path.to_ascii_lowercase().ends_with(".zip") && !path.contains('/')
+fn is_root_zip(path: &str) -> bool {
+    !path.contains('/') && path.to_ascii_lowercase().ends_with(".zip")
+}
+
+fn has_notion_id(path: &str) -> bool {
+    path.split('/')
+        .any(|part| strip_id(bundle::file_stem(part)).is_some())
+}
+
+fn all_non_ignored_are_root_zips(entries: &[(String, Vec<u8>)]) -> bool {
+    let mut non_ignored = entries
+        .iter()
+        .filter(|(path, _)| !bundle::is_ignored(path))
+        .peekable();
+    non_ignored.peek().is_some() && non_ignored.all(|(path, _)| is_root_zip(path))
 }
 
 /// True when the entries have the Notion export layout.
 pub(super) fn detect(entries: &[(String, Vec<u8>)]) -> bool {
-    entries.iter().any(|(path, _)| {
-        is_inner_zip(path)
-            || path
-                .split('/')
-                .any(|part| strip_id(bundle::file_stem(part)).is_some())
-    })
+    all_non_ignored_are_root_zips(entries)
+        || entries
+            .iter()
+            .any(|(path, _)| !bundle::is_ignored(path) && has_notion_id(path))
 }
 
 pub(super) fn decode(entries: Vec<(String, Vec<u8>)>, now_ms: i64) -> Result<PortableDocBundle> {
     // One budget covers every decoded byte and entry, the inner ZIPs included, so the parts
     // together stay within the limits of one ZIP.
+    let unpack_all_root_zips = all_non_ignored_are_root_zips(&entries);
     let mut flat = BTreeMap::new();
     let mut total = entries.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
     let mut count = entries.len();
@@ -47,7 +59,7 @@ pub(super) fn decode(entries: Vec<(String, Vec<u8>)>, now_ms: i64) -> Result<Por
         if bundle::is_ignored(&path) {
             continue;
         }
-        if !is_inner_zip(&path) {
+        if !unpack_all_root_zips {
             ensure!(
                 flat.insert(path, bytes).is_none(),
                 "The ZIP contains a duplicate path."
@@ -120,10 +132,38 @@ mod tests {
             assert_eq!(strip_id(name), stem, "{name}");
         }
         let entry = |path: &str| (path.to_owned(), Vec::new());
-        assert!(detect(&[entry("Export-1.zip")]));
-        assert!(detect(&[entry(
-            "Home 0123456789abcdef0123456789abcdef/a.png"
-        )]));
-        assert!(!detect(&[entry("notes.md"), entry("assets/a.png")]));
+        for (paths, expected) in [
+            (vec!["Export-1.zip"], true),
+            (
+                vec![
+                    "__MACOSX/._ExportBlock-1111-Part-1.zip",
+                    "ExportBlock-1111-Part-1.zip",
+                    "ExportBlock-1111-Part-2.zip",
+                ],
+                true,
+            ),
+            (vec!["Home 0123456789abcdef0123456789abcdef/a.png"], true),
+            (
+                vec!["Home 0123456789abcdef0123456789abcdef.md", "kit.zip"],
+                true,
+            ),
+            (
+                vec![
+                    "Home 0123456789abcdef0123456789abcdef.md",
+                    "ExportBlock-1111-Part-1.zip",
+                ],
+                true,
+            ),
+            (vec!["notes.md", "assets/a.png"], false),
+            (vec!["notes.md", "kit.zip"], false),
+            (vec!["notes.md", "ExportBlock-1111-Part-1.zip"], false),
+            (vec!["index.html", "kit.zip"], false),
+            (vec!["__MACOSX/._kit.zip", "notes.md", "kit.zip"], false),
+            (vec!["notes.md", "Export-1.zip"], false),
+            (vec![], false),
+        ] {
+            let entries: Vec<_> = paths.iter().map(|path| entry(path)).collect();
+            assert_eq!(detect(&entries), expected, "{paths:?}");
+        }
     }
 }

@@ -487,3 +487,304 @@ fn links_in_code_stay_literal_and_a_reference_keeps_its_paragraph_beside_media()
     }
     Ok(())
 }
+
+#[test]
+fn root_zip_attachment_imports_one_markdown_doc_and_keeps_zip_bytes() -> Result<()> {
+    use ui::{AppContext as _, Application, HeadlessPlatform};
+
+    use crate::DesktopShellView;
+
+    let kit_zip = zip(&[
+        ("inner.md", b"# Should Not Import\n"),
+        ("data.bin", b"kit-payload"),
+    ])?;
+    let kit_key = compute_blob_key(&kit_zip);
+    let markdown_zip = zip(&[
+        ("Notes.md", b"# Notes\n\nDownload [Kit](kit.zip)\n"),
+        ("kit.zip", &kit_zip),
+    ])?;
+    let mixed_md_zip = zip(&[
+        (
+            "Mixed.md",
+            b"# Mixed\n\nDownload [Part](ExportBlock-1111-Part-1.zip)\n",
+        ),
+        ("ExportBlock-1111-Part-1.zip", &kit_zip),
+    ])?;
+    let notion_with_zip = zip(&[
+        (
+            &format!("{TASKS}.md"),
+            b"# Tasks\n\n[Archive](ExportBlock-1111-Part-1.zip)\n",
+        ),
+        ("ExportBlock-1111-Part-1.zip", &kit_zip),
+    ])?;
+
+    let app = Application::with_platform(HeadlessPlatform::new(1, 1, 1.0)).run_embedded(|_| {});
+    app.update(|cx| {
+        let (state, _) =
+            DesktopAppState::open_local(&StoredWorkspaces::new(), ThemeMode::Light, TODAY, TIME)?;
+        let view = cx.new(|cx| DesktopShellView::new(state, cx));
+        view.update(cx, |shell, _| {
+            let space = shell.state.store.active_workspace().id.clone();
+            for (step, (archive, title, label, is_notion)) in [
+                (&markdown_zip, "Notes", "Kit", false),
+                (&mixed_md_zip, "Mixed", "Part", false),
+                (&notion_with_zip, "Tasks", "Archive", true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(compat_notion_import::detect(&entries(archive)?), is_notion);
+                let before = shell.state.store.visible_docs().len();
+                let first = shell.import_document_snapshot(archive, TIME + step as i64, None)?;
+                assert_eq!(shell.state.store.visible_docs().len(), before + 1);
+                let doc = doc_by_title(&shell.state.store, title)?;
+                assert_eq!(doc.meta.id, first);
+                let expected = format!("{kit_key} {label} application/zip {}", kit_zip.len());
+                assert_eq!(targets(doc), [("attachment", expected)]);
+                let blobs = shell.editor_host.workspace_blobs_snapshot(&space);
+                assert_eq!(
+                    blobs.get(&kit_key).map(Vec::as_slice),
+                    Some(kit_zip.as_slice())
+                );
+            }
+
+            // A real Notion multi-part export (even with __MACOSX metadata) unpacks and merges parts.
+            let pic = png([12, 34, 56])?;
+            let pic_key = compute_blob_key(&pic);
+            let part1 = zip(&[
+                (
+                    &format!("{HOME}.md"),
+                    format!(
+                        "# Home\n\n[Sub]({}/{}.md)\n",
+                        HOME.replace(' ', "%20"),
+                        SUB.replace(' ', "%20")
+                    )
+                    .as_bytes(),
+                ),
+                (&format!("{HOME}/pic.png"), &pic),
+            ])?;
+            let part2 = zip(&[(&format!("{HOME}/{SUB}.md"), b"# Sub\n\n![Pic](pic.png)\n")])?;
+            let notion_parts = zip(&[
+                ("__MACOSX/._ExportBlock-1111-Part-1.zip", b"meta"),
+                ("ExportBlock-1111-Part-1.zip", &part1),
+                ("ExportBlock-1111-Part-2.zip", &part2),
+            ])?;
+            let before_notion = shell.state.store.visible_docs().len();
+            shell.import_document_snapshot(&notion_parts, TIME + 10, None)?;
+            assert_eq!(shell.state.store.visible_docs().len(), before_notion + 2);
+            let home = doc_by_title(&shell.state.store, "Home")?;
+            let sub = doc_by_title(&shell.state.store, "Sub")?;
+            assert_eq!(targets(home), [("ref", sub.meta.id.clone())]);
+            assert_eq!(targets(sub), [("image", format!("{pic_key} Pic"))]);
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn markdown_and_html_rewrite_cases_survive_native_install_readback() -> Result<()> {
+    let image = png([44, 88, 132])?;
+    let key = compute_blob_key(&image);
+    let cases = [
+        ("md_heading", false, "# [Sub](Sub.md)\n", Some(("ref", ""))),
+        (
+            "md_tick_heading",
+            false,
+            "Open `tick\n# [Sub](Sub.md)\n",
+            Some(("ref", "")),
+        ),
+        (
+            "md_tick_list",
+            false,
+            "Open `tick\n- [Sub](Sub.md) `code`\n",
+            Some(("ref", "")),
+        ),
+        (
+            "md_tick_quote",
+            false,
+            "Open `tick\n> [Sub](Sub.md)\n",
+            Some(("ref", "")),
+        ),
+        (
+            "md_tick_divider",
+            false,
+            "Open `tick\n---\n[Sub](Sub.md) `code`\n",
+            Some(("ref", "")),
+        ),
+        (
+            "md_tick_math",
+            false,
+            "Open `tick\n$$\nx\n$$\n[Sub](Sub.md)\n",
+            Some(("ref", "")),
+        ),
+        (
+            "md_tick_table",
+            false,
+            "Open `tick\n| H |\n| --- |\n| C |\n[Sub](Sub.md)\n",
+            Some(("ref", "")),
+        ),
+        (
+            "md_inline_code",
+            false,
+            "Use `[Sub](Sub.md)` and `![Pic](assets/a.png)`.\n",
+            None,
+        ),
+        (
+            "md_fenced_code",
+            false,
+            "```markdown\n[Sub](Sub.md)\n![Pic](assets/a.png)\n```\n",
+            None,
+        ),
+        (
+            "html_img_indented_lf",
+            true,
+            "<p><img\n  src=\"assets/a.png\" alt=\"Indented\"></p>",
+            Some(("image", "Indented")),
+        ),
+        (
+            "html_img_bare_lf",
+            true,
+            "<p><img\nsrc=\"assets/a.png\" alt=\"BareLF\"></p>",
+            Some(("image", "BareLF")),
+        ),
+        (
+            "html_img_tab",
+            true,
+            "<p><img\tsrc=\"assets/a.png\" alt=\"Tab\"></p>",
+            Some(("image", "Tab")),
+        ),
+        (
+            "html_img_eq_spaces",
+            true,
+            "<p><img src = \"assets/a.png\" alt = 'EqSpace'></p>",
+            Some(("image", "EqSpace")),
+        ),
+        (
+            "html_img_gt_in_alt",
+            true,
+            "<p><img alt=\"a > b\" src=\"assets/a.png\"></p>",
+            Some(("image", "a > b")),
+        ),
+        (
+            "html_anchor_plain",
+            true,
+            "<p><a href=\"Sub.md\">Plain</a></p>",
+            Some(("ref", "")),
+        ),
+        (
+            "html_anchor_bare_lf",
+            true,
+            "<p><a\nhref=\"Sub.md\">LfLink</a></p>",
+            Some(("ref", "")),
+        ),
+        (
+            "html_anchor_tab_eq",
+            true,
+            "<p><a\thref = 'Sub.md'><span>TabLink</span></a></p>",
+            Some(("ref", "")),
+        ),
+        (
+            "html_utf8_pseudo_a_before_img",
+            true,
+            "<p><a中文><img src=\"assets/a.png\"></p>",
+            Some(("image", "")),
+        ),
+        (
+            "html_utf8_pseudo_img_before_a",
+            true,
+            "<p><img中文><a href=\"Sub.md\">After</a></p>",
+            Some(("ref", "")),
+        ),
+    ];
+
+    for (label, is_html, body, expected) in cases {
+        let (mut state, _) =
+            DesktopAppState::open_local(&StoredWorkspaces::new(), ThemeMode::Light, TODAY, TIME)?;
+        let (path, kind) = if is_html {
+            ("Doc.html", bundle::PageKind::Html)
+        } else {
+            ("Doc.md", bundle::PageKind::Markdown)
+        };
+        let bundle = bundle::Bundle {
+            pages: vec![
+                bundle::BundlePage {
+                    path: path.into(),
+                    title: "Doc".into(),
+                    kind,
+                    text: body.into(),
+                },
+                bundle::BundlePage {
+                    path: "Sub.md".into(),
+                    title: "Sub".into(),
+                    kind: bundle::PageKind::Markdown,
+                    text: "# Sub\n".into(),
+                },
+            ],
+            files: BTreeMap::from([("assets/a.png".into(), image.clone())]),
+        };
+        let package = bundle::import(bundle, TIME)?;
+        let (_, blobs) =
+            commit_validated_zip_import(&mut state.store, package, MediaTarget::Local, TIME)?;
+        let sub = doc_by_title(&state.store, "Sub")?.meta.id.clone();
+        let found = targets(doc_by_title(&state.store, "Doc")?);
+        match expected {
+            Some(("ref", _)) => assert_eq!(found, [("ref", sub)], "{label}"),
+            Some(("image", caption)) => {
+                assert_eq!(found, [("image", format!("{key} {caption}"))], "{label}");
+                assert_eq!(blobs[&key].as_slice(), image.as_slice(), "{label}");
+            }
+            None => assert!(found.is_empty(), "{label}: {found:?}"),
+            other => anyhow::bail!("Unknown expectation {other:?}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bundle_import_caches_repeated_paths_and_preserves_distinct_mime_types() -> Result<()> {
+    let (mut state, _) =
+        DesktopAppState::open_local(&StoredWorkspaces::new(), ThemeMode::Light, TODAY, TIME)?;
+    let spec = b"%PDF-1.4 shared spec".to_vec();
+    let spec_key = compute_blob_key(&spec);
+    let shared_text = b"name,value\nalpha,1\n".to_vec();
+    let shared_key = compute_blob_key(&shared_text);
+    let archive = zip(&[
+        (
+            "One.md",
+            b"# One\n\n[S1](assets/spec.pdf)\n\n[S2](assets/spec.pdf)\n\n[Plain](assets/same.txt)\n\n[Missing](assets/missing.png)\n",
+        ),
+        (
+            "Two.md",
+            b"# Two\n\n[S3](assets/spec.pdf)\n\n[Table](assets/same.csv)\n",
+        ),
+        ("assets/spec.pdf", &spec),
+        ("assets/same.txt", &shared_text),
+        ("assets/same.csv", &shared_text),
+    ])?;
+    let package = bundle::decode_markdown_zip(entries(&archive)?, TIME)?;
+    let (_, blobs) =
+        commit_validated_zip_import(&mut state.store, package, MediaTarget::Local, TIME)?;
+    assert_eq!(blobs.len(), 2);
+    assert_eq!(blobs[&spec_key].as_ref(), &spec);
+    assert_eq!(blobs[&shared_key].as_ref(), &shared_text);
+
+    let att = |k: &str, n: &str, m: &str, l: usize| ("attachment", format!("{k} {n} {m} {l}"));
+    let one = doc_by_title(&state.store, "One")?;
+    let two = doc_by_title(&state.store, "Two")?;
+    assert_eq!(
+        targets(one),
+        [
+            att(&spec_key, "S1", "application/pdf", spec.len()),
+            att(&spec_key, "S2", "application/pdf", spec.len()),
+            att(&shared_key, "Plain", "text/plain", shared_text.len()),
+        ]
+    );
+    assert_eq!(
+        targets(two),
+        [
+            att(&spec_key, "S3", "application/pdf", spec.len()),
+            att(&shared_key, "Table", "text/csv", shared_text.len()),
+        ]
+    );
+    Ok(())
+}

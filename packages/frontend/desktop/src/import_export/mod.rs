@@ -1,5 +1,6 @@
 mod base64;
 mod bundle;
+mod bundle_rewrite;
 mod compat_bs_zip_v1;
 mod compat_notion_import;
 mod document;

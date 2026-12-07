@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 use y_octo::{AHashMap, Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use super::{
-    ImportFormat, ImportedDoc, PortableBlob, PortableDocBundle, image_mime, markdown_escape,
-    mini_zip, parse_body,
+    ImportFormat, ImportedDoc, PortableBlob, PortableDocBundle,
+    bundle_rewrite::{rewrite_html, rewrite_markdown},
+    image_mime, markdown_escape, mini_zip, parse_body,
 };
 
-const OPEN: char = '\u{f8f0}';
+pub(super) const OPEN: char = '\u{f8f0}';
 const CLOSE: char = '\u{f8f1}';
 
 pub(super) enum PageKind {
@@ -37,14 +38,17 @@ pub(super) struct Bundle {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+#[derive(Clone)]
+struct CachedAsset {
+    key: String,
+    mime: &'static str,
+    size: usize,
+    image: bool,
+}
+
 enum Target {
     Doc(String),
-    Asset {
-        key: String,
-        mime: String,
-        size: usize,
-        image: bool,
-    },
+    Asset(CachedAsset),
 }
 
 struct Token {
@@ -110,6 +114,7 @@ pub(super) fn import(mut bundle: Bundle, now_ms: i64) -> Result<PortableDocBundl
         let client = try_random_client_id()?;
         ids.insert(page.path.clone(), (format!("doc-{client:x}"), client));
     }
+    let mut cached_assets: HashMap<String, CachedAsset> = HashMap::new();
     let mut blobs = BTreeMap::new();
     let mut docs = Vec::with_capacity(bundle.pages.len());
     for page in &bundle.pages {
@@ -123,19 +128,23 @@ pub(super) fn import(mut bundle: Bundle, now_ms: i64) -> Result<PortableDocBundl
             let path = resolve_path(base, dest)?;
             let target = if let Some((id, _)) = ids.get(&path) {
                 Target::Doc(id.clone())
+            } else if let Some(cached) = cached_assets.get(&path) {
+                Target::Asset(cached.clone())
             } else {
-                let bytes = bundle.files.get(&path)?;
-                let key = compute_blob_key(bytes);
-                blobs.entry(key.clone()).or_insert_with(|| PortableBlob {
-                    bytes: bytes.clone(),
-                });
-                let sniffed = image_mime::sniff(bytes);
-                Target::Asset {
+                let bytes = bundle.files.remove(&path)?;
+                let size = bytes.len();
+                let sniffed = image_mime::sniff(&bytes);
+                let key = compute_blob_key(&bytes);
+                blobs.entry(key.clone()).or_insert(PortableBlob { bytes });
+                let asset = CachedAsset {
                     key,
-                    mime: sniffed.map_or_else(|| file_mime(&path).to_owned(), str::to_owned),
-                    size: bytes.len(),
+                    mime: sniffed.unwrap_or_else(|| file_mime(&path)),
+                    size,
                     image: sniffed.is_some(),
-                }
+                };
+                let target = Target::Asset(asset.clone());
+                cached_assets.insert(path, asset);
+                target
             };
             tokens.push(Token {
                 label: unescape(label),
@@ -236,225 +245,6 @@ fn file_mime(path: &str) -> &'static str {
     }
 }
 
-/// Byte index of the closing delimiter on the same line, after the opening one.
-fn closing(text: &str, open: u8, close: u8) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut escaped = false;
-    for (index, byte) in text.bytes().enumerate() {
-        if escaped {
-            escaped = false;
-        } else if byte == b'\\' {
-            escaped = true;
-        } else if byte == b'\n' {
-            return None;
-        } else if byte == open {
-            depth += 1;
-        } else if byte == close {
-            if depth == 0 {
-                return Some(index);
-            }
-            depth -= 1;
-        }
-    }
-    None
-}
-
-/// Rewrite the links of Markdown text outside fenced code blocks and inline code spans. A code
-/// span can continue on the next line of its paragraph, so each paragraph is rewritten whole.
-fn rewrite_markdown(text: &str, resolve: &mut impl FnMut(&str, &str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut paragraph = String::new();
-    let mut fence: Option<(u8, usize)> = None;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start_matches(' ');
-        let marker = trimmed
-            .bytes()
-            .next()
-            .filter(|byte| matches!(byte, b'`' | b'~'));
-        let run = marker.map_or(0, |marker| {
-            trimmed.bytes().take_while(|byte| *byte == marker).count()
-        });
-        let info = &trimmed[run..];
-        match (fence, marker) {
-            (Some((open, width)), Some(marker))
-                if marker == open && run >= width && info.trim().is_empty() =>
-            {
-                fence = None;
-                out.push_str(line);
-            }
-            (Some(_), _) => out.push_str(line),
-            (None, Some(marker)) if run >= 3 && (marker == b'~' || !info.contains('`')) => {
-                out.push_str(&rewrite_inline(&std::mem::take(&mut paragraph), resolve));
-                fence = Some((marker, run));
-                out.push_str(line);
-            }
-            (None, _) if line.trim().is_empty() => {
-                out.push_str(&rewrite_inline(&std::mem::take(&mut paragraph), resolve));
-                out.push_str(line);
-            }
-            (None, _) => paragraph.push_str(line),
-        }
-    }
-    out.push_str(&rewrite_inline(&paragraph, resolve));
-    out
-}
-
-/// Rewrite the links of one paragraph and keep its code spans as written.
-fn rewrite_inline(line: &str, resolve: &mut impl FnMut(&str, &str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(start) = rest.find('`') {
-        let width = rest[start..]
-            .bytes()
-            .take_while(|byte| *byte == b'`')
-            .count();
-        let after = &rest[start + width..];
-        out.push_str(&rewrite_links(&rest[..start], resolve));
-        match backtick_run(after, width) {
-            Some(end) => {
-                out.push_str(&rest[start..start + width + end + width]);
-                rest = &after[end + width..];
-            }
-            None => {
-                out.push_str(&rest[start..start + width]);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(&rewrite_links(rest, resolve));
-    out
-}
-
-/// Byte index of the next run of exactly `width` backticks.
-fn backtick_run(text: &str, width: usize) -> Option<usize> {
-    let mut index = 0;
-    while let Some(offset) = text.get(index..)?.find('`') {
-        let start = index + offset;
-        let run = text[start..]
-            .bytes()
-            .take_while(|byte| *byte == b'`')
-            .count();
-        if run == width {
-            return Some(start);
-        }
-        index = start + run;
-    }
-    None
-}
-
-fn rewrite_links(text: &str, resolve: &mut impl FnMut(&str, &str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        let after = &rest[open + 1..];
-        let link = closing(after, b'[', b']').and_then(|close| {
-            let tail = after[close + 1..].strip_prefix('(')?;
-            let end = closing(tail, b'(', b')')?;
-            let token = resolve(&tail[..end], &after[..close])?;
-            Some((token, &tail[end + 1..]))
-        });
-        match link {
-            Some((token, tail)) => {
-                let start = if rest[..open].ends_with('!') {
-                    open - 1
-                } else {
-                    open
-                };
-                out.push_str(&rest[..start]);
-                out.push_str(&token);
-                rest = tail;
-            }
-            None => {
-                out.push_str(&rest[..=open]);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn attribute(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let start = lower.find(&format!(" {name}="))? + name.len() + 2;
-    let quoted = tag.get(start..)?;
-    let quote = quoted
-        .chars()
-        .next()
-        .filter(|ch| matches!(ch, '"' | '\''))?;
-    let value = quoted[1..].split(quote).next()?;
-    Some(value.replace("&amp;", "&"))
-}
-
-fn plain_html(html: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            ch if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&amp;", "&")
-}
-
-fn rewrite_html(text: &str, resolve: &mut impl FnMut(&str, &str) -> Option<String>) -> String {
-    let lower = text.to_ascii_lowercase();
-    let mut images = String::with_capacity(text.len());
-    let mut done = 0;
-    let mut at = 0;
-    while let Some(start) = lower[at..].find("<img").map(|offset| at + offset) {
-        let Some(end) = lower[start..].find('>').map(|offset| start + offset + 1) else {
-            break;
-        };
-        let tag = &text[start..end];
-        if let Some(token) = attribute(tag, "src")
-            .and_then(|src| resolve(&src, &attribute(tag, "alt").unwrap_or_default()))
-        {
-            images.push_str(&text[done..start]);
-            images.push_str(&token);
-            done = end;
-        }
-        at = end;
-    }
-    images.push_str(&text[done..]);
-
-    let lower = images.to_ascii_lowercase();
-    let mut out = String::with_capacity(images.len());
-    let (mut done, mut at) = (0, 0);
-    while let Some(start) = lower[at..].find("<a ").map(|offset| at + offset) {
-        let Some(open_end) = lower[start..].find('>').map(|offset| start + offset + 1) else {
-            break;
-        };
-        let Some(close) = lower[open_end..]
-            .find("</a>")
-            .map(|offset| open_end + offset)
-        else {
-            break;
-        };
-        let inner = &images[open_end..close];
-        let replacement = if inner.contains(OPEN) {
-            Some(inner.to_owned())
-        } else {
-            attribute(&images[start..open_end], "href")
-                .and_then(|href| resolve(&href, &plain_html(inner)))
-        };
-        if let Some(replacement) = replacement {
-            out.push_str(&images[done..start]);
-            out.push_str(&replacement);
-            done = close + "</a>".len();
-        }
-        at = close + "</a>".len();
-    }
-    out.push_str(&images[done..]);
-    out
-}
-
 fn csv_rows(text: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
@@ -553,17 +343,11 @@ fn token_parts(text: &str) -> Vec<std::result::Result<&str, usize>> {
 }
 
 fn asset_block(token: &Token) -> Option<SliceBlock> {
-    let Target::Asset {
-        key,
-        mime,
-        size,
-        image,
-    } = &token.target
-    else {
+    let Target::Asset(asset) = &token.target else {
         return None;
     };
-    let mut props = BTreeMap::from([("sourceId".to_owned(), json!(key))]);
-    let flavour = if *image {
+    let mut props = BTreeMap::from([("sourceId".to_owned(), json!(asset.key))]);
+    let flavour = if asset.image {
         if !token.label.is_empty() {
             props.insert("caption".into(), json!(token.label));
         }
@@ -575,14 +359,14 @@ fn asset_block(token: &Token) -> Option<SliceBlock> {
             &token.label
         };
         props.insert("name".into(), json!(name));
-        props.insert("size".into(), json!(size));
-        props.insert("type".into(), json!(mime));
+        props.insert("size".into(), json!(asset.size));
+        props.insert("type".into(), json!(asset.mime));
         props.insert("embed".into(), json!(false));
         "affine:attachment"
     };
     Some(SliceBlock {
         kind: "block".into(),
-        id: format!("asset-{key}"),
+        id: format!("asset-{}", asset.key),
         flavour: flavour.into(),
         version: Some(1),
         props,
@@ -654,7 +438,7 @@ fn resolve_tokens(blocks: Vec<SliceBlock>, tokens: &[Token]) -> Vec<SliceBlock> 
                                 )])),
                             });
                         }
-                        Some((token, Target::Asset { .. })) => assets.extend(asset_block(token)),
+                        Some((token, Target::Asset(_))) => assets.extend(asset_block(token)),
                         None => {}
                     }
                 }

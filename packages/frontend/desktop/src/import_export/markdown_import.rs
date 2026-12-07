@@ -89,7 +89,7 @@ fn parse_blocks(lines: &[&str], depth: usize) -> Result<Vec<SliceBlock>> {
     Ok(blocks)
 }
 
-fn list_prefix_len(line: &str) -> Option<usize> {
+pub(super) fn list_prefix_len(line: &str) -> Option<usize> {
     if matches!(line.as_bytes().get(..2), Some(b"- " | b"+ " | b"* ")) {
         let task = matches!(line.as_bytes().get(2..6), Some(b"[ ] " | b"[x] " | b"[X] "));
         return Some(if task { 6 } else { 2 });
@@ -290,7 +290,7 @@ fn protect_multiline_code(paragraph: &str) -> String {
     out
 }
 
-fn is_table_start(lines: &[String]) -> bool {
+pub(super) fn is_table_start(lines: &[String]) -> bool {
     let [first, second, ..] = lines else {
         return false;
     };
@@ -304,7 +304,7 @@ fn is_table_start(lines: &[String]) -> bool {
         })
 }
 
-fn is_paragraph_line(line: &str) -> bool {
+pub(super) fn is_paragraph_line(line: &str) -> bool {
     if line.trim().is_empty() {
         return line.ends_with("  ");
     }
@@ -328,14 +328,14 @@ fn read_protected(source: &str) -> Vec<SliceBlock> {
     blocks
 }
 
-struct Fence<'a> {
+pub(super) struct Fence<'a> {
     marker: u8,
     count: usize,
     language: &'a str,
 }
 
 impl<'a> Fence<'a> {
-    fn parse(line: &'a str) -> Option<Self> {
+    pub(super) fn parse(line: &'a str) -> Option<Self> {
         let marker = *line.as_bytes().first()?;
         if !matches!(marker, b'`' | b'~') {
             return None;
@@ -356,7 +356,7 @@ impl<'a> Fence<'a> {
         })
     }
 
-    fn closes(&self, line: &str) -> bool {
+    pub(super) fn closes(&self, line: &str) -> bool {
         let line = line.trim_start_matches(' ');
         let count = line.bytes().take_while(|byte| *byte == self.marker).count();
         count >= self.count && line[count..].trim().is_empty()
