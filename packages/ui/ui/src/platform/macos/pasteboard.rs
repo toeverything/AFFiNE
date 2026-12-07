@@ -1,249 +1,197 @@
-use std::ffi::CStr;
-use std::path::PathBuf;
+use std::{ffi::CStr, path::PathBuf, ptr::NonNull};
 
-use objc2::{Message, class, msg_send, rc::Retained};
-#[expect(
-    deprecated,
-    reason = "Preserve the existing file-copy pasteboard format"
-)]
+use objc2::{class, msg_send, rc::Retained};
+#[expect(deprecated, reason = "Preserve the file-copy pasteboard format")]
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
-    NSPasteboard, NSPasteboardNameFind, NSPasteboardTypePNG, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF,
+    NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeHTML as HTML,
+    NSPasteboardTypePNG as PNG_TYPE, NSPasteboardTypeString as TEXT, NSPasteboardTypeTIFF as TIFF,
 };
-use objc2_foundation::{NSArray, NSData, NSString};
-use smallvec::SmallVec;
+use objc2_foundation::{NSArray, NSData, NSString, ns_string};
 use strum::IntoEnumIterator as _;
 
 use crate::{
     ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
 };
 
-pub struct Pasteboard {
-    inner: Retained<NSPasteboard>,
-    text_hash_type: Retained<NSString>,
-    metadata_type: Retained<NSString>,
-}
+const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
+pub struct Pasteboard(Retained<NSPasteboard>);
 
 impl Pasteboard {
     pub fn general() -> Option<Self> {
-        let pasteboard: Option<Retained<NSPasteboard>> =
-            unsafe { msg_send![class!(NSPasteboard), generalPasteboard] };
-        pasteboard.map(Self::new)
+        let board = unsafe { msg_send![class!(NSPasteboard), generalPasteboard] };
+        Option::map(board, Self)
     }
 
     pub fn find() -> Option<Self> {
-        let pasteboard: Option<Retained<NSPasteboard>> =
+        let board =
             unsafe { msg_send![class!(NSPasteboard), pasteboardWithName: NSPasteboardNameFind] };
-        pasteboard.map(Self::new)
-    }
-
-    fn new(inner: Retained<NSPasteboard>) -> Self {
-        // These constructors return autoreleased objects, but a Pasteboard can
-        // outlive the autorelease pool in which it was created.
-        Self {
-            inner,
-            text_hash_type: NSString::from_str("zed-text-hash"),
-            metadata_type: NSString::from_str("zed-metadata"),
-        }
+        Option::map(board, Self)
     }
 
     pub fn read(&self) -> Option<ClipboardItem> {
-        unsafe {
-            // Check for file paths first
-            #[expect(
-                deprecated,
-                reason = "Preserve the existing file-copy pasteboard format"
-            )]
-            let filenames = self.inner.propertyListForType(NSFilenamesPboardType);
-            if let Some(filenames) = filenames
-                .as_ref()
-                .and_then(|filenames| filenames.downcast_ref::<NSArray>())
-            {
-                let mut paths = SmallVec::new();
-                for file in filenames {
-                    if let Some(file) = file.downcast_ref::<NSString>() {
-                        let path = file.UTF8String();
-                        if path.is_null() {
-                            continue;
-                        }
-                        let path = CStr::from_ptr(path).to_string_lossy().into_owned();
-                        paths.push(PathBuf::from(path));
-                    }
-                }
-                if !paths.is_empty() {
-                    let mut entries = vec![ClipboardEntry::ExternalPaths(ExternalPaths(paths))];
-
-                    // Also include the string representation so text editors can
-                    // paste the path as text.
-                    if let Some(string_item) = self.read_string_from_pasteboard() {
-                        entries.push(string_item);
-                    }
-
-                    return Some(ClipboardItem { entries });
-                }
-            }
-
-            // Rich text keeps its HTML. Otherwise an image comes before the string, because
-            // "Copy Image" also writes the file name or the URL of the image as a string.
-            let string = self.read_string_from_pasteboard();
-            let rich = matches!(&string, Some(ClipboardEntry::String(s)) if s.metadata.is_some());
-            let image = (!rich)
-                .then(|| ImageFormat::iter().find_map(|format| self.read_image(format)))
-                .flatten();
-            let entries: Vec<_> = image.into_iter().chain(string).collect();
-            (!entries.is_empty()).then_some(ClipboardItem { entries })
-        }
+        #[expect(deprecated, reason = "Preserve the file-copy pasteboard format")]
+        let files = unsafe { self.0.propertyListForType(NSFilenamesPboardType) };
+        let paths = files
+            .and_then(|files| files.downcast::<NSArray>().ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|file| {
+                let path = file.downcast_ref::<NSString>()?.UTF8String();
+                let path = NonNull::new(path.cast_mut())?;
+                let text = unsafe { CStr::from_ptr(path.as_ptr()) }.to_string_lossy();
+                Some(PathBuf::from(text.into_owned()))
+            })
+            .collect::<smallvec::SmallVec<_>>();
+        let (string, rich) = self.read_string();
+        let first = match paths.is_empty() {
+            false => Some(ClipboardEntry::ExternalPaths(ExternalPaths(paths))),
+            true if !rich => ImageFormat::iter().find_map(|format| self.read_image(format)),
+            _ => None,
+        };
+        let string = string.map(ClipboardEntry::String);
+        let entries: Vec<_> = first.into_iter().chain(string).collect();
+        (!entries.is_empty()).then_some(ClipboardItem { entries })
     }
 
     fn read_image(&self, format: ImageFormat) -> Option<ClipboardEntry> {
-        let ut_type = UTType::from(format);
-        if !self.inner.types()?.containsObject(ut_type.inner()) {
-            return None;
-        }
-        let bytes = self.data_for_type(ut_type.inner())?;
+        let kind = image_type(format);
+        self.0.types()?.containsObject(kind).then_some(())?;
+        let data = self.0.dataForType(kind)?;
+        let allowed = 1..=MAX_IMAGE_BYTES;
+        let bytes = allowed.contains(&data.len()).then(|| data.to_vec())?;
         let id = hash(&bytes);
         Some(ClipboardEntry::Image(Image { format, bytes, id }))
     }
 
-    fn read_string_from_pasteboard(&self) -> Option<ClipboardEntry> {
-        let html_type = NSString::from_str("public.html");
-        let html = self
-            .data_for_type(&html_type)
-            .and_then(|v| String::from_utf8(v).ok());
-        let bytes = self.data_for_type(&NSString::from_str("public.utf8-plain-text"));
+    fn read_string(&self) -> (Option<ClipboardString>, bool) {
+        let data = |kind| self.0.dataForType(kind).map(|data| data.to_vec());
+        let utf8 = |kind| String::from_utf8(data(kind)?).ok();
+        let html = utf8(unsafe { HTML });
+        let bytes = data(unsafe { TEXT });
         if bytes.is_none() && html.is_none() {
-            return None;
+            return (None, false);
         }
-        let text = String::from_utf8_lossy(bytes.as_deref().unwrap_or_default()).into_owned();
-        let metadata = self
-            .data_for_type(&self.text_hash_type)
-            .and_then(|hash_bytes| {
-                let hash_bytes = hash_bytes.as_slice().try_into().ok()?;
-                let hash = u64::from_be_bytes(hash_bytes);
-                let metadata = self.data_for_type(&self.metadata_type)?;
-
-                if hash == ClipboardString::text_hash(&text) {
-                    String::from_utf8(metadata).ok()
-                } else {
-                    None
-                }
-            })
-            .or_else(|| html.map(|html| serde_json::json!({"text/html":html}).to_string()));
-
-        Some(ClipboardEntry::String(ClipboardString { text, metadata }))
-    }
-
-    fn data_for_type(&self, kind: &NSString) -> Option<Vec<u8>> {
-        self.inner.dataForType(kind).map(|data| data.to_vec())
+        let text = String::from_utf8_lossy(bytes.as_deref().unwrap_or(&[])).into_owned();
+        let hash = ClipboardString::text_hash(&text).to_be_bytes();
+        let matching = data(ns_string!("zed-text-hash")).as_deref() == Some(hash.as_slice());
+        let metadata = matching.then(|| utf8(ns_string!("zed-metadata"))).flatten();
+        let rich = metadata.is_some() || html.as_deref().is_some_and(html_has_visible_text);
+        let json = |html| serde_json::json!({"text/html":html}).to_string();
+        let metadata = metadata.or_else(|| html.map(json));
+        (Some(ClipboardString { text, metadata }), rich)
     }
 
     pub fn write(&self, item: ClipboardItem) {
-        match item.entries.as_slice() {
-            [] => {
-                // Writing an empty list of entries just clears the clipboard.
-                self.inner.clearContents();
-            }
-            [ClipboardEntry::String(string)] => {
-                self.write_plaintext(string);
-            }
-            [ClipboardEntry::Image(image)] => {
-                self.write_image(image);
-            }
-            [ClipboardEntry::ExternalPaths(_)] => {}
+        let entries = item.entries;
+        if matches!(entries.as_slice(), [ClipboardEntry::ExternalPaths(_)]) {
+            return;
+        }
+        self.0.clearContents();
+        match entries.as_slice() {
+            [] => {}
+            [ClipboardEntry::String(string)] => self.write_plaintext(string),
+            [ClipboardEntry::Image(image)] => self.set_data(image_type(image.format), &image.bytes),
             _ => {
-                // Agus NB: We're currently only writing string entries to the clipboard when we have more than one.
-                //
-                // This was the existing behavior before I refactored the outer clipboard code:
-                // https://github.com/zed-industries/zed/blob/65f7412a0265552b06ce122655369d6cc7381dd6/crates/gpui/src/platform/mac/platform.rs#L1060-L1110
-                //
-                // Note how `any_images` is always `false`. We should fix that, but that's orthogonal to the refactor.
-
-                let mut combined = ClipboardString {
-                    text: String::new(),
-                    metadata: None,
-                };
-
-                for entry in item.entries {
-                    match entry {
-                        ClipboardEntry::String(text) => {
-                            combined.text.push_str(&text.text());
-                            if combined.metadata.is_none() {
-                                combined.metadata = text.metadata;
-                            }
-                        }
-                        _ => {}
+                let mut combined = ClipboardString::new(String::new());
+                for entry in entries {
+                    if let ClipboardEntry::String(text) = entry {
+                        combined.text.push_str(&text.text);
+                        combined.metadata = combined.metadata.or(text.metadata);
                     }
                 }
-
                 self.write_plaintext(&combined);
             }
         }
     }
 
+    fn set_data(&self, kind: &NSString, bytes: &[u8]) {
+        self.0
+            .setData_forType(Some(&NSData::with_bytes(bytes)), kind);
+    }
+
     fn write_plaintext(&self, string: &ClipboardString) {
-        unsafe {
-            self.inner.clearContents();
+        self.set_data(unsafe { TEXT }, string.text.as_bytes());
+        let Some(meta) = &string.metadata else { return };
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(meta)
+            && let Some(html) = value["text/html"].as_str()
+        {
+            self.set_data(unsafe { HTML }, html.as_bytes());
+        }
+        let hash = ClipboardString::text_hash(&string.text).to_be_bytes();
+        self.set_data(ns_string!("zed-text-hash"), &hash);
+        self.set_data(ns_string!("zed-metadata"), meta.as_bytes());
+    }
+}
 
-            let text_bytes = NSData::with_bytes(string.text.as_bytes());
-            self.inner
-                .setData_forType(Some(&text_bytes), NSPasteboardTypeString);
-
-            if let Some(metadata) = string.metadata.as_ref() {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(metadata)
-                    && let Some(html) = value["text/html"].as_str()
-                {
-                    self.inner.setData_forType(
-                        Some(&NSData::with_bytes(html.as_bytes())),
-                        &NSString::from_str("public.html"),
-                    );
-                }
-                let hash_bytes = ClipboardString::text_hash(&string.text).to_be_bytes();
-                let hash_bytes = NSData::with_bytes(&hash_bytes);
-                self.inner
-                    .setData_forType(Some(&hash_bytes), &self.text_hash_type);
-
-                let metadata_bytes = NSData::with_bytes(metadata.as_bytes());
-                self.inner
-                    .setData_forType(Some(&metadata_bytes), &self.metadata_type);
+fn html_has_visible_text(mut html: &str) -> bool {
+    let has_name = |tag: &str, name: &str| {
+        let prefix = tag.get(..name.len());
+        let next = tag.as_bytes().get(name.len());
+        let matches = prefix.is_some_and(|prefix| prefix.eq_ignore_ascii_case(name));
+        matches && next.is_none_or(|byte| b" \t\n\r\x0c/>".contains(byte))
+    };
+    loop {
+        html = html.trim_start();
+        if let Some(tail) = skip_space_entity(html) {
+            html = tail;
+            continue;
+        }
+        if let Some(comment) = html.strip_prefix("<!--") {
+            html = comment.split_once("-->").map_or("", |(_, tail)| tail);
+            continue;
+        }
+        let valid = |b: &u8| b.is_ascii_alphabetic() || b"/!".contains(b);
+        if !matches!(html.as_bytes(), [b'<', first, ..] if valid(first)) {
+            return !html.is_empty();
+        }
+        let tag = &html[1..];
+        let mut quote = None;
+        let end = tag.find(|ch| {
+            if matches!(ch, '\'' | '"') && quote.is_none_or(|open| ch == open) {
+                quote = quote.xor(Some(ch));
             }
+            ch == '>' && quote.is_none()
+        });
+        let Some(end) = end else { return false };
+        html = &tag[end + 1..];
+        let tag = &tag[..end];
+        let hidden = ["style", "script", "title"];
+        let name = hidden.into_iter().find(|name| has_name(tag, name));
+        if let Some(name) = name.filter(|_| !tag.ends_with('/')) {
+            let mut ends = html.match_indices("</");
+            let end = ends.find(|(i, _)| has_name(&html[i + 2..], name));
+            html = end.map_or("", |(i, _)| &html[i..]);
         }
     }
-
-    fn write_image(&self, image: &Image) {
-        self.inner.clearContents();
-
-        let bytes = NSData::with_bytes(&image.bytes);
-
-        self.inner
-            .setData_forType(Some(&bytes), UTType::from(image.format).inner());
-    }
 }
 
-// See https://developer.apple.com/documentation/uniformtypeidentifiers/uttype-swift.struct/
-pub struct UTType(Retained<NSString>);
-
-impl From<ImageFormat> for UTType {
-    fn from(value: ImageFormat) -> Self {
-        Self(match value {
-            // PNG and TIFF are the rare formats with a built-in NSPasteboardType.
-            ImageFormat::Png => unsafe { NSPasteboardTypePNG }.retain(),
-            ImageFormat::Tiff => unsafe { NSPasteboardTypeTIFF }.retain(),
-            ImageFormat::Jpeg => NSString::from_str("public.jpeg"),
-            ImageFormat::Gif => NSString::from_str("com.compuserve.gif"),
-            ImageFormat::Webp => NSString::from_str("org.webmproject.webp"),
-            ImageFormat::Bmp => NSString::from_str("com.microsoft.bmp"),
-            ImageFormat::Svg => NSString::from_str("public.svg-image"),
-            ImageFormat::Ico => NSString::from_str("com.microsoft.ico"),
-            // https://en.wikipedia.org/w/index.php?title=Netpbm&oldid=1336679433
-            ImageFormat::Pnm => NSString::from_str("public.pbm"),
-        })
-    }
+fn skip_space_entity(html: &str) -> Option<&str> {
+    let (entity, tail) = html.strip_prefix('&')?.split_once(';')?;
+    let named = ["nbsp", "ensp", "emsp", "thinsp", "Tab", "NewLine"];
+    let (digits, radix) = match entity.as_bytes() {
+        [b'#', b'x' | b'X', ..] => (&entity[2..], 16),
+        [b'#', ..] => (&entity[1..], 10),
+        _ => return named.contains(&entity).then_some(tail),
+    };
+    let code = u32::from_str_radix(digits, radix).ok()?;
+    let space = char::from_u32(code)?.is_whitespace();
+    (space && !digits.starts_with('+')).then_some(tail)
 }
 
-impl UTType {
-    fn inner(&self) -> &NSString {
-        &self.0
+fn image_type(format: ImageFormat) -> &'static NSString {
+    match format {
+        ImageFormat::Png => unsafe { PNG_TYPE },
+        ImageFormat::Tiff => unsafe { TIFF },
+        ImageFormat::Jpeg => ns_string!("public.jpeg"),
+        ImageFormat::Gif => ns_string!("com.compuserve.gif"),
+        ImageFormat::Webp => ns_string!("org.webmproject.webp"),
+        ImageFormat::Bmp => ns_string!("com.microsoft.bmp"),
+        ImageFormat::Svg => ns_string!("public.svg-image"),
+        ImageFormat::Ico => ns_string!("com.microsoft.ico"),
+        // https://en.wikipedia.org/w/index.php?title=Netpbm&oldid=1336679433
+        ImageFormat::Pnm => ns_string!("public.pbm"),
     }
 }
 
@@ -251,61 +199,88 @@ impl UTType {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_image_comes_before_its_name_and_rich_text_keeps_its_html() {
-        let board =
-            Pasteboard::new(unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] });
-        let png = UTType::from(ImageFormat::Png);
-        let html = NSString::from_str("public.html");
-        for (with_html, image_first) in [(false, true), (true, false)] {
-            board.inner.clearContents();
-            board
-                .inner
-                .setData_forType(Some(&NSData::with_bytes(b"png")), png.inner());
-            let text = NSData::with_bytes(b"photo.png");
-            board
-                .inner
-                .setData_forType(Some(&text), unsafe { NSPasteboardTypeString });
-            if with_html {
-                board
-                    .inner
-                    .setData_forType(Some(&NSData::with_bytes(b"<b>x</b>")), &html);
-            }
-            let item = board.read().unwrap();
-            let first_is_image = matches!(
-                item.entries(),
-                [ClipboardEntry::Image(image), ClipboardEntry::String(_)] if image.bytes == b"png"
-            );
-            assert_eq!(first_is_image, image_first, "html: {with_html}");
-            assert_eq!(item.text().as_deref(), Some("photo.png"));
-        }
-        unsafe {
-            let _: () = msg_send![&*board.inner, releaseGlobally];
-        }
+    // One white pixel.
+    const PNG: &[u8] =
+        b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\
+        \x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\x54\x78\x9c\x63\
+        \xf8\x0f\x00\x01\x01\x01\x00\xb1\x38\xf6\x14\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\
+        \x82";
+
+    fn private_board() -> Pasteboard {
+        Pasteboard(unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] })
+    }
+
+    fn release(board: Pasteboard) {
+        let () = unsafe { msg_send![&*board.0, releaseGlobally] };
     }
 
     #[test]
-    fn html_on_a_private_pasteboard_survives_plain_text_changes() {
-        let board =
-            Pasteboard::new(unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] });
-        let html = "<p><a href='https://example.org'>linked page</a></p>";
-        board.write(ClipboardItem::new_string_with_json_metadata(
-            "linked page".into(),
-            serde_json::json!({"text/html":html,"reference":"page-id"}),
-        ));
-        let ty = NSString::from_str("public.html");
-        assert_eq!(board.data_for_type(&ty).as_deref(), Some(html.as_bytes()));
-        let read_metadata = || -> serde_json::Value {
-            serde_json::from_str(board.read().unwrap().metadata().unwrap()).unwrap()
-        };
-        assert_eq!(read_metadata()["reference"], "page-id");
-        board.inner.clearContents();
-        board
-            .inner
-            .setData_forType(Some(&NSData::with_bytes(html.as_bytes())), &ty);
-        assert_eq!(read_metadata()["text/html"], html);
-        unsafe {
-            let _: () = msg_send![&*board.inner, releaseGlobally];
+    fn an_image_comes_before_its_name_and_rich_text_keeps_its_html() {
+        let url = "https://example.com/photo.png";
+        let payload = "A".repeat(1024 * 1024);
+        let large = format!(r#"<img src="data:image/png;base64,{payload}">"#);
+        #[rustfmt::skip]
+        let cases = [
+            ("", false, true), ("<b>x</b>", false, false),
+            (r#"<meta charset="utf-8"><style>img{max-width:100%}</style><!-- copied --><img src="https://example.com/photo.png">"#, false, true),
+            (r#"<p>Caption</p><img src="https://example.com/photo.png">"#, false, false),
+            ("<img>", true, false), (&large, false, true),
+            ("<title/>Hello", false, false), ("a < b", false, false), ("< 5", false, false),
+            (r#"<span class="Apple-converted-space">&nbsp;</span><img>"#, false, true),
+            ("<img>&#160;", false, true), ("\u{00a0}<img>", false, true), ("<img>&#xA0;", false, true),
+            ("<head><!-- </head> --><title>Photo</title></head><body><img></body>", false, true),
+            ("<head><title>Photo</title><body><b>Caption</b><img></body>", false, false),
+            ("&nbsp;Caption", false, false),
+            ("<head><title>Photo</title></head><body><b>Caption</b><img></body>", false, false),
+        ];
+        for (html, internal, image_first) in cases {
+            let board = private_board();
+            let mut value = serde_json::json!({"text/html":html});
+            board.set_data(unsafe { TEXT }, url.as_bytes());
+            if internal {
+                value["reference"] = "page-id".into();
+                let item = ClipboardItem::new_string_with_json_metadata(url.into(), &value);
+                board.write(item);
+            } else if !html.is_empty() {
+                board.set_data(unsafe { HTML }, html.as_bytes());
+            }
+            board.set_data(unsafe { PNG_TYPE }, PNG);
+            let item = board.read();
+            board.set_data(unsafe { TEXT }, b"updated");
+            let changed = board.read_string().0;
+            release(board);
+            let mut entries = item.unwrap().entries;
+            let ClipboardEntry::String(text) = entries.pop().unwrap() else {
+                panic!("missing text")
+            };
+            assert_eq!(entries.len(), usize::from(image_first));
+            assert!(entries.iter().all(is_png));
+            assert_eq!(text.text, url);
+            assert_eq!(text.metadata, (!html.is_empty()).then(|| value.to_string()));
+            if internal {
+                let fallback = serde_json::json!({"text/html":html}).to_string();
+                assert_eq!(changed.unwrap().metadata, Some(fallback));
+            }
+        }
+    }
+
+    fn is_png(entry: &ClipboardEntry) -> bool {
+        matches!(entry, ClipboardEntry::Image(i) if i.format == ImageFormat::Png && i.bytes == PNG)
+    }
+
+    #[test]
+    fn empty_and_oversized_tiffs_do_not_block_a_png() {
+        let tiff = unsafe { TIFF };
+        for size in [0, 33 * 1024 * 1024] {
+            let board = private_board();
+            board.set_data(tiff, &vec![0; size]);
+            board.set_data(unsafe { PNG_TYPE }, PNG);
+            let len = board.0.dataForType(tiff).map(|data| data.len());
+            let mut formats = [ImageFormat::Tiff, ImageFormat::Png].into_iter();
+            let image = formats.find_map(|format| board.read_image(format));
+            release(board);
+            assert_eq!(len, Some(size));
+            assert!(image.as_ref().is_some_and(is_png));
         }
     }
 }
