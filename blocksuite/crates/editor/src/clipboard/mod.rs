@@ -22,6 +22,7 @@ pub use html::{decode_html_snapshot, encode_html_snapshot};
 pub use table_html::table_area_html;
 
 pub const MAX_CLIPBOARD_BLOB_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_CLIPBOARD_TOTAL_BLOB_BYTES: usize = 32 * 1024 * 1024;
 pub type SliceBlobs = BTreeMap<String, Vec<u8>>;
 
 pub const SNAPSHOT_MIME: &str = "application/x-blocksuite-snapshot";
@@ -492,7 +493,7 @@ impl Slice {
 
     pub fn html(&self) -> String {
         compat_bs_slice_clipboard::wrap_html(
-            &compat_bs_slice_clipboard::envelope(self, |_| None).0,
+            &compat_bs_slice_clipboard::envelope(self, &mut |_| None).0,
             &blocks_html(&self.content),
         )
     }
@@ -501,8 +502,11 @@ impl Slice {
         self.item_with_blobs(|_| None)
     }
 
-    pub fn item_with_blobs<'a>(&self, lookup: impl Fn(&str) -> Option<&'a [u8]>) -> ClipboardItem {
-        let (envelope, _) = compat_bs_slice_clipboard::envelope(self, lookup);
+    pub fn item_with_blobs<'a>(
+        &self,
+        mut lookup: impl Fn(&str) -> Option<&'a [u8]>,
+    ) -> ClipboardItem {
+        let (envelope, _) = compat_bs_slice_clipboard::envelope(self, &mut lookup);
         compat_bs_slice_clipboard::item(self, &envelope)
     }
 
@@ -701,10 +705,10 @@ pub fn write_slice(slice: &Slice, _cx: &mut ui::App) {
 
 pub fn write_slice_with_blobs<'a>(
     slice: &Slice,
-    lookup: impl Fn(&str) -> Option<&'a [u8]>,
+    mut lookup: impl Fn(&str) -> Option<&'a [u8]>,
     _cx: &mut ui::App,
 ) -> usize {
-    let (envelope, skipped) = compat_bs_slice_clipboard::envelope(slice, lookup);
+    let (envelope, skipped) = compat_bs_slice_clipboard::envelope(slice, &mut lookup);
     #[cfg(target_family = "wasm")]
     browser::write(slice, &envelope);
     #[cfg(not(target_family = "wasm"))]
@@ -719,11 +723,24 @@ pub fn read_slice(item: &ClipboardItem) -> Option<(Slice, bool)> {
 }
 
 pub fn read_slice_with_blobs(item: &ClipboardItem) -> Option<(Slice, bool, SliceBlobs)> {
-    compat_bs_slice_clipboard::read_rich_with_blobs(item)
-        .map(|(slice, blobs)| (slice, true, blobs))
+    read_slice_with_blobs_within(
+        item,
+        MAX_CLIPBOARD_BLOB_BYTES,
+        MAX_CLIPBOARD_TOTAL_BLOB_BYTES,
+    )
+    .map(|(slice, rich, blobs, _)| (slice, rich, blobs))
+}
+
+pub fn read_slice_with_blobs_within(
+    item: &ClipboardItem,
+    max_blob_bytes: usize,
+    max_total_bytes: usize,
+) -> Option<(Slice, bool, SliceBlobs, usize)> {
+    compat_bs_slice_clipboard::read_rich_with_blobs_within(item, max_blob_bytes, max_total_bytes)
+        .map(|(slice, blobs, skipped)| (slice, true, blobs, skipped))
         .or_else(|| {
             item.text()
-                .map(|text| (Slice::from_plain(&text), false, SliceBlobs::new()))
+                .map(|text| (Slice::from_plain(&text), false, SliceBlobs::new(), 0))
         })
 }
 

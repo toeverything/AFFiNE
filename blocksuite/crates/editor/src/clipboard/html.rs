@@ -114,67 +114,327 @@ impl Width {
     }
 }
 
-/// LZ-String's URI component format uses UTF-16 symbols and writes code bits
-/// least-significant first into six-bit, most-significant-first characters.
-pub fn encode_html_snapshot(s: &str) -> String {
-    let mut out = String::new();
-    let mut pending = 0u8;
-    let mut used = 0;
-    let mut write = |count: usize, mut code: usize| {
-        for _ in 0..count {
-            pending = (pending << 1) | (code as u8 & 1);
-            code >>= 1;
-            used += 1;
-            if used == 6 {
-                out.push(URI_ALPHABET[pending as usize] as char);
-                used = 0;
-                pending = 0;
+struct LiteralTable {
+    ascii: [u32; 128],
+    // Open-addressed table for `u >= 128`. `code == 0` marks an empty slot.
+    extra: Vec<(u16, u32)>,
+    extra_len: usize,
+}
+
+impl LiteralTable {
+    fn new() -> Self {
+        Self {
+            ascii: [0; 128],
+            extra: Vec::new(),
+            extra_len: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn get_or_insert(&mut self, unit: u16, next: &mut u32) -> (u32, bool) {
+        if unit < 128 {
+            let slot = &mut self.ascii[unit as usize];
+            if *slot != 0 {
+                return (*slot, false);
             }
+            let code = *next;
+            *next += 1;
+            *slot = code;
+            return (code, true);
+        }
+        self.get_or_insert_non_ascii(unit, next)
+    }
+
+    #[cold]
+    fn get_or_insert_non_ascii(&mut self, unit: u16, next: &mut u32) -> (u32, bool) {
+        if self.extra.is_empty() {
+            self.extra.resize(64, (0, 0));
+        } else if (self.extra_len + 1) * 10 >= self.extra.len() * 7 {
+            let new_cap = self.extra.len() * 2;
+            let mut grown = vec![(0u16, 0u32); new_cap];
+            let mask = new_cap - 1;
+            for &(k, v) in &self.extra {
+                if v == 0 {
+                    continue;
+                }
+                let mut idx = (k as usize).wrapping_mul(0x9e37) & mask;
+                while grown[idx].1 != 0 {
+                    idx = (idx + 1) & mask;
+                }
+                grown[idx] = (k, v);
+            }
+            self.extra = grown;
+        }
+        let mask = self.extra.len() - 1;
+        let mut idx = (unit as usize).wrapping_mul(0x9e37) & mask;
+        loop {
+            let (k, v) = self.extra[idx];
+            if v == 0 {
+                let code = *next;
+                *next += 1;
+                self.extra[idx] = (unit, code);
+                self.extra_len += 1;
+                return (code, true);
+            }
+            if k == unit {
+                return (v, false);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+}
+
+trait CodeDict {
+    fn probe(&self, previous: u32, unit: u16) -> Result<u32, usize>;
+    fn insert_at(&mut self, idx: usize, previous: u32, unit: u16, code: u32);
+}
+
+#[inline(always)]
+fn hash_code_pair(previous: u32, unit: u16, shift: u32) -> usize {
+    let key = (u64::from(previous) << 16) | u64::from(unit);
+    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> shift) as usize
+}
+
+/// Compact 8-byte/slot open-addressed dictionary for inputs with `< 2^24` codes.
+/// Layout: `[previous: 24b | unit: 16b | code: 24b]`. `previous >= 3` makes `0` an empty sentinel.
+struct PackedCodeTable {
+    slots: Vec<u64>,
+    len: usize,
+    threshold: usize,
+    shift: u32,
+}
+
+impl PackedCodeTable {
+    const CODE_MASK: u64 = 0x00ff_ffff;
+    const KEY_MASK: u64 = !Self::CODE_MASK;
+
+    fn with_capacity(initial_cap: usize) -> Self {
+        let cap = initial_cap.max(64).next_power_of_two();
+        Self {
+            slots: vec![0; cap],
+            len: 0,
+            threshold: (cap * 7) / 10,
+            shift: 64 - cap.trailing_zeros(),
+        }
+    }
+
+    #[cold]
+    fn grow(&mut self) {
+        let new_cap = self.slots.len() * 2;
+        let new_shift = self.shift - 1;
+        let mask = new_cap - 1;
+        let mut grown = vec![0u64; new_cap];
+        for &slot in &self.slots {
+            if slot == 0 {
+                continue;
+            }
+            let key = slot >> 24;
+            let mut idx = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> new_shift) as usize;
+            while grown[idx] != 0 {
+                idx = (idx + 1) & mask;
+            }
+            grown[idx] = slot;
+        }
+        self.slots = grown;
+        self.shift = new_shift;
+        self.threshold = (new_cap * 7) / 10;
+    }
+}
+
+impl CodeDict for PackedCodeTable {
+    #[inline(always)]
+    fn probe(&self, previous: u32, unit: u16) -> Result<u32, usize> {
+        let key_bits = (u64::from(previous) << 40) | (u64::from(unit) << 24);
+        let mask = self.slots.len() - 1;
+        let mut idx = hash_code_pair(previous, unit, self.shift);
+        loop {
+            let slot = self.slots[idx];
+            if (slot & Self::KEY_MASK) == key_bits {
+                return Ok((slot & Self::CODE_MASK) as u32);
+            }
+            if slot == 0 {
+                return Err(idx);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    #[inline(always)]
+    fn insert_at(&mut self, idx: usize, previous: u32, unit: u16, code: u32) {
+        let key_bits = (u64::from(previous) << 40) | (u64::from(unit) << 24);
+        self.slots[idx] = key_bits | u64::from(code);
+        self.len += 1;
+        if self.len >= self.threshold {
+            self.grow();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WideCodeSlot {
+    key: u64,
+    code: u32,
+}
+
+struct WideCodeTable {
+    slots: Vec<WideCodeSlot>,
+    len: usize,
+    threshold: usize,
+    shift: u32,
+}
+
+impl WideCodeTable {
+    fn with_capacity(initial_cap: usize) -> Self {
+        let cap = initial_cap.max(64).next_power_of_two();
+        Self {
+            slots: vec![WideCodeSlot { key: 0, code: 0 }; cap],
+            len: 0,
+            threshold: (cap * 7) / 10,
+            shift: 64 - cap.trailing_zeros(),
+        }
+    }
+
+    #[cold]
+    fn grow(&mut self) {
+        let new_cap = self.slots.len() * 2;
+        let new_shift = self.shift - 1;
+        let mask = new_cap - 1;
+        let mut grown = vec![WideCodeSlot { key: 0, code: 0 }; new_cap];
+        for &slot in &self.slots {
+            if slot.key == 0 {
+                continue;
+            }
+            let mut idx = (slot.key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> new_shift) as usize;
+            while grown[idx].key != 0 {
+                idx = (idx + 1) & mask;
+            }
+            grown[idx] = slot;
+        }
+        self.slots = grown;
+        self.shift = new_shift;
+        self.threshold = (new_cap * 7) / 10;
+    }
+}
+
+impl CodeDict for WideCodeTable {
+    #[inline(always)]
+    fn probe(&self, previous: u32, unit: u16) -> Result<u32, usize> {
+        let key = (u64::from(previous) << 16) | u64::from(unit);
+        let mask = self.slots.len() - 1;
+        let mut idx = hash_code_pair(previous, unit, self.shift);
+        loop {
+            let slot = self.slots[idx];
+            if slot.key == key {
+                return Ok(slot.code);
+            }
+            if slot.key == 0 {
+                return Err(idx);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    #[inline(always)]
+    fn insert_at(&mut self, idx: usize, previous: u32, unit: u16, code: u32) {
+        let key = (u64::from(previous) << 16) | u64::from(unit);
+        self.slots[idx] = WideCodeSlot { key, code };
+        self.len += 1;
+        if self.len >= self.threshold {
+            self.grow();
+        }
+    }
+}
+
+fn encode_utf16_units(
+    units: impl Iterator<Item = u16>,
+    len_hint: usize,
+    mut codes: impl CodeDict,
+) -> String {
+    let mut out = String::with_capacity((len_hint / 8).clamp(16, 65536));
+    let mut bit_buf = 0u64;
+    let mut used = 0u32;
+    let mut write = |count: usize, code: usize| {
+        let count = count as u32;
+        let rev = (code as u32).reverse_bits().wrapping_shr(32 - count);
+        bit_buf = (bit_buf << count) | u64::from(rev);
+        used += count;
+        while used >= 6 {
+            used -= 6;
+            out.push(URI_ALPHABET[((bit_buf >> used) & 0x3f) as usize] as char);
         }
     };
     let mut width = Width { bits: 2, left: 2 };
-    let mut literals = BTreeMap::new();
-    let mut codes = BTreeMap::new();
-    let mut fresh = BTreeMap::new();
-    let mut next = 3usize;
-    let mut last = None;
-    let mut emit = |code, width: &mut Width, fresh: &mut BTreeMap<usize, u16>| {
-        if let Some(unit) = fresh.remove(&code) {
+    let mut literals = LiteralTable::new();
+    let mut next = 3u32;
+    let mut last: Option<u32> = None;
+    // A newly created literal cannot match any prior phrase, so it is always emitted on the next step or at EOF.
+    let mut pending_fresh: Option<(u32, u16)> = None;
+    let mut emit = |code: u32, width: &mut Width, pending_fresh: &mut Option<(u32, u16)>| {
+        if let Some((fresh_code, unit)) = *pending_fresh
+            && fresh_code == code
+        {
+            *pending_fresh = None;
             let wide = unit > 255;
             write(width.bits, usize::from(wide));
             write(if wide { 16 } else { 8 }, unit as usize);
             width.consume();
         } else {
-            write(width.bits, code);
+            write(width.bits, code as usize);
         }
         width.consume();
     };
-    for u in s.encode_utf16() {
-        let literal = *literals.entry(u).or_insert_with(|| {
-            let code = next;
-            next += 1;
-            fresh.insert(code, u);
-            code
-        });
+    for u in units {
+        let (literal, is_fresh) = literals.get_or_insert(u, &mut next);
         let Some(previous) = last else {
             last = Some(literal);
+            if is_fresh {
+                pending_fresh = Some((literal, u));
+            }
             continue;
         };
-        if let Some(&code) = codes.get(&(previous, u)) {
-            last = Some(code);
-            continue;
+        match codes.probe(previous, u) {
+            Ok(code) => {
+                last = Some(code);
+            }
+            Err(slot_idx) => {
+                emit(previous, &mut width, &mut pending_fresh);
+                codes.insert_at(slot_idx, previous, u, next);
+                next += 1;
+                last = Some(literal);
+                if is_fresh {
+                    pending_fresh = Some((literal, u));
+                }
+            }
         }
-        emit(previous, &mut width, &mut fresh);
-        codes.insert((previous, u), next);
-        next += 1;
-        last = Some(literal);
     }
     if let Some(code) = last {
-        emit(code, &mut width, &mut fresh);
+        emit(code, &mut width, &mut pending_fresh);
     }
     write(width.bits, 2);
     write(6, 0);
     out
+}
+
+fn encode_with_dict(s: &str, codes: impl CodeDict) -> String {
+    if s.is_ascii() {
+        encode_utf16_units(s.bytes().map(u16::from), s.len(), codes)
+    } else {
+        encode_utf16_units(s.encode_utf16(), s.len(), codes)
+    }
+}
+
+/// LZ-String's URI component format uses UTF-16 symbols and writes code bits
+/// least-significant first into six-bit, most-significant-first characters.
+pub fn encode_html_snapshot(s: &str) -> String {
+    if s.is_empty() {
+        return "Q".to_owned();
+    }
+    let init_cap = (s.len() / 16).clamp(64, 65536);
+    if s.len() <= 16_000_000 {
+        encode_with_dict(s, PackedCodeTable::with_capacity(init_cap))
+    } else {
+        encode_with_dict(s, WideCodeTable::with_capacity(init_cap))
+    }
 }
 
 pub fn decode_html_snapshot(s: &str) -> Option<String> {
@@ -528,6 +788,112 @@ mod tests {
         let golden = "DISwdg1gpgJgCgQwOZQASFo5Q4aasHwbg2vaA";
         assert_eq!(encode_html_snapshot(input), golden);
         assert_eq!(decode_html_snapshot(golden).as_deref(), Some(input));
+    }
+
+    fn encode_html_snapshot_reference(s: &str) -> String {
+        let mut out = String::new();
+        let mut pending = 0u8;
+        let mut used = 0;
+        let mut write = |count: usize, mut code: usize| {
+            for _ in 0..count {
+                pending = (pending << 1) | (code as u8 & 1);
+                code >>= 1;
+                used += 1;
+                if used == 6 {
+                    out.push(URI_ALPHABET[pending as usize] as char);
+                    used = 0;
+                    pending = 0;
+                }
+            }
+        };
+        let mut width = Width { bits: 2, left: 2 };
+        let mut literals = BTreeMap::new();
+        let mut codes = BTreeMap::new();
+        let mut fresh = BTreeMap::new();
+        let mut next = 3usize;
+        let mut last = None;
+        let mut emit = |code, width: &mut Width, fresh: &mut BTreeMap<usize, u16>| {
+            if let Some(unit) = fresh.remove(&code) {
+                let wide = unit > 255;
+                write(width.bits, usize::from(wide));
+                write(if wide { 16 } else { 8 }, unit as usize);
+                width.consume();
+            } else {
+                write(width.bits, code);
+            }
+            width.consume();
+        };
+        for u in s.encode_utf16() {
+            let literal = *literals.entry(u).or_insert_with(|| {
+                let code = next;
+                next += 1;
+                fresh.insert(code, u);
+                code
+            });
+            let Some(previous) = last else {
+                last = Some(literal);
+                continue;
+            };
+            if let Some(&code) = codes.get(&(previous, u)) {
+                last = Some(code);
+                continue;
+            }
+            emit(previous, &mut width, &mut fresh);
+            codes.insert((previous, u), next);
+            next += 1;
+            last = Some(literal);
+        }
+        if let Some(code) = last {
+            emit(code, &mut width, &mut fresh);
+        }
+        write(width.bits, 2);
+        write(6, 0);
+        out
+    }
+
+    #[test]
+    fn encode_html_snapshot_matches_reference_wire_and_roundtrips() {
+        let repetitive = "The quick brown fox jumps over the lazy dog. 0123456789 ".repeat(1200);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut mixed_entropy = String::with_capacity(4096);
+        let non_ascii = ['é', 'ü', '中', '文', 'α', '€', '🪶', '😀'];
+        for i in 0..4096 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            if i % 17 == 0 {
+                mixed_entropy.push(non_ascii[((state >> 32) as usize) % non_ascii.len()]);
+            } else {
+                let b = (0x20 + ((state >> 32) as u8 % 95)) as char;
+                mixed_entropy.push(b);
+            }
+        }
+        for sample in [
+            "",
+            "a",
+            "aa",
+            "ab",
+            "ababababa",
+            "éüñ©",
+            "LinkedPage 中文 🪶",
+            r#"{"BLOCKSUITE/SNAPSHOT":"{\"type\":\"slice\",\"content\":[]}"}"#,
+            repetitive.as_str(),
+            mixed_entropy.as_str(),
+        ] {
+            let expected = encode_html_snapshot_reference(sample);
+            let actual = encode_html_snapshot(sample);
+            assert_eq!(actual, expected, "wire mismatch for len={}", sample.len());
+            assert_eq!(decode_html_snapshot(&actual).as_deref(), Some(sample));
+        }
+    }
+
+    #[test]
+    fn wide_code_table_matches_reference_wire() {
+        let sample = "LinkedPage 中文 🪶 {\"type\":\"slice\",\"content\":[]} ".repeat(8);
+        assert_eq!(
+            encode_with_dict(&sample, WideCodeTable::with_capacity(64)),
+            encode_html_snapshot_reference(&sample)
+        );
     }
 
     #[test]

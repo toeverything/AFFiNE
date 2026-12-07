@@ -141,10 +141,12 @@ impl PlaygroundView {
             return false;
         };
         if let Some(commit) = commit {
-            if let Some((slice, _, blobs)) = crate::clipboard::read_slice_with_blobs(item)
-                && !blobs.is_empty()
-            {
-                self.store_clipboard_slice_blobs(&slice, blobs, cx);
+            if let Some((slice, _, blobs, skipped)) = crate::clipboard::read_slice_with_blobs_within(
+                item,
+                crate::clipboard::MAX_CLIPBOARD_BLOB_BYTES,
+                crate::clipboard::MAX_CLIPBOARD_TOTAL_BLOB_BYTES,
+            ) {
+                self.apply_clipboard_slice_blobs(&slice, blobs, skipped, cx);
             }
             self.send_page_update(&page_id, commit.update);
         }
@@ -757,6 +759,7 @@ pub(super) fn materialize_pasted_block_tree_with_offset(
 #[cfg(test)]
 mod tests {
     use super::extract_from_html_snapshot;
+    use blocksuite_playground_doc::read::BlockNode;
 
     #[test]
     fn html_snapshot_attribute_preserves_legacy_entity_like_url_parameters() {
@@ -767,5 +770,117 @@ mod tests {
             let snapshot = extract_from_html_snapshot(html).expect("HTML snapshot");
             assert_eq!(snapshot["url"], "https://example.com/?a=1&copy=2&notin=3");
         }
+    }
+
+    #[test]
+    fn edgeless_paste_shows_toast_on_partial_and_total_blob_budget_skips() {
+        const MIB: usize = 1024 * 1024;
+        let opts = crate::PlaygroundOptions {
+            mode: crate::PlaygroundMode::Edgeless,
+            ..Default::default()
+        };
+        let make_att =
+            |block_id: &str, source_id: &str, size: usize| crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: block_id.into(),
+                flavour: "affine:attachment".into(),
+                version: Some(1),
+                props: serde_json::from_value(serde_json::json!({
+                    "sourceId": source_id,
+                    "type": "application/octet-stream",
+                    "name": "big.bin",
+                    "size": size,
+                }))
+                .unwrap(),
+                children: Vec::new(),
+            };
+
+        // Case 1: body text + two valid 18 MiB attachments -> first stored, second skipped, toast shows 1 file.
+        let id1 = crate::overlays::sha256_base64url(&vec![b'A'; 18 * MIB]);
+        let id2 = crate::overlays::sha256_base64url(&vec![b'B'; 18 * MIB]);
+        let mut partial_slice =
+            crate::clipboard::Slice::from_html("<p>Edgeless partial body</p>").unwrap();
+        partial_slice
+            .content
+            .push(make_att("att-1", &id1, 18 * MIB));
+        partial_slice
+            .content
+            .push(make_att("att-2", &id2, 18 * MIB));
+        let partial_item = ui::ClipboardItem::new_string_with_json_metadata(
+            "plain fallback".into(),
+            serde_json::json!({
+                "blocksuite/x-c+w": serde_json::json!({
+                    "snapshot": partial_slice,
+                    "blobs": {
+                        (id1.clone()): {"name": "a.bin", "type": "application/octet-stream", "content": "QUFB".repeat(6 * MIB)},
+                        (id2.clone()): {"name": "b.bin", "type": "application/octet-stream", "content": "QkJC".repeat(6 * MIB)},
+                    }
+                }).to_string()
+            }),
+        );
+        let session = crate::tests::open(1000, 700, opts.clone());
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    assert!(view.paste_edgeless_clipboard_item(&partial_item, window, cx));
+                    let snap = view.page_snapshot().unwrap();
+                    assert!(snap.root.iter().flat_map(BlockNode::walk).any(|b| {
+                        crate::editor_session::text_content(b)
+                            .is_some_and(|t| t.contains("Edgeless partial body"))
+                    }));
+                    assert!(view.state.blobs.contains_key(&id1));
+                    assert!(!view.state.blobs.contains_key(&id2));
+                    assert_eq!(
+                        view.overlays.context_toast_message(),
+                        Some("Pasted. Skipped 1 file due to clipboard size limits.")
+                    );
+                })
+                .unwrap();
+        });
+
+        // Case 2: body text + two oversized 33 MiB attachments -> blobs map empty, text preserved, toast shows 2 files.
+        let mut all_over_slice =
+            crate::clipboard::Slice::from_html("<p>Edgeless overflow body</p>").unwrap();
+        all_over_slice
+            .content
+            .push(make_att("over-1", "big-1", 33 * MIB));
+        all_over_slice
+            .content
+            .push(make_att("over-2", "big-2", 33 * MIB));
+        let all_over_item = ui::ClipboardItem::new_string_with_json_metadata(
+            "plain fallback".into(),
+            serde_json::json!({
+                "blocksuite/x-c+w": serde_json::json!({
+                    "snapshot": all_over_slice,
+                    "blobs": {
+                        "big-1": {"name": "o1.bin", "type": "application/octet-stream", "content": "QUFB".repeat(11 * MIB)},
+                        "big-2": {"name": "o2.bin", "type": "application/octet-stream", "content": "QkJC".repeat(11 * MIB)},
+                    }
+                }).to_string()
+            }),
+        );
+        let session2 = crate::tests::open(1000, 700, opts);
+        session2.frame();
+        session2.app.update(|cx| {
+            session2
+                .window
+                .update(cx, |view, window, cx| {
+                    assert!(view.paste_edgeless_clipboard_item(&all_over_item, window, cx));
+                    let snap = view.page_snapshot().unwrap();
+                    assert!(snap.root.iter().flat_map(BlockNode::walk).any(|b| {
+                        crate::editor_session::text_content(b)
+                            .is_some_and(|t| t.contains("Edgeless overflow body"))
+                    }));
+                    assert!(!view.state.blobs.contains_key("big-1"));
+                    assert!(!view.state.blobs.contains_key("big-2"));
+                    assert_eq!(
+                        view.overlays.context_toast_message(),
+                        Some("Pasted. Skipped 2 files due to clipboard size limits.")
+                    );
+                })
+                .unwrap();
+        });
     }
 }

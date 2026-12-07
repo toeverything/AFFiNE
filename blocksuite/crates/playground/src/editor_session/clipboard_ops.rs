@@ -4,10 +4,15 @@ use blocksuite_playground_doc::{DocError, DocResult, read::BlockNode, session::s
 use y_octo::TextDeltaOp;
 
 use super::*;
-use crate::clipboard::{MAX_CLIPBOARD_BLOB_BYTES, Slice, SliceBlobs};
+use crate::clipboard::{
+    MAX_CLIPBOARD_BLOB_BYTES, MAX_CLIPBOARD_TOTAL_BLOB_BYTES, Slice, SliceBlobs,
+};
 
 enum PasteMedia {
-    Slice(SliceBlobs),
+    Slice {
+        blobs: SliceBlobs,
+        skipped: usize,
+    },
     Image {
         source: String,
         bytes: Arc<Vec<u8>>,
@@ -181,12 +186,25 @@ impl PlaygroundView {
         slice: &Slice,
         mut blobs: SliceBlobs,
         cx: &Context<Self>,
-    ) {
+    ) -> usize {
+        let mut stored_total = 0usize;
+        let mut size_skipped = 0usize;
         for (source, block) in slice.media_blocks() {
+            if self.state.blobs.contains_key(source) {
+                continue;
+            }
             let Some(bytes) = blobs.remove(source) else {
                 continue;
             };
-            if crate::overlays::sha256_base64url(&bytes) != source {
+            if bytes.len() > MAX_CLIPBOARD_BLOB_BYTES
+                || stored_total
+                    .checked_add(bytes.len())
+                    .is_none_or(|next| next > MAX_CLIPBOARD_TOTAL_BLOB_BYTES)
+            {
+                size_skipped += 1;
+                continue;
+            }
+            if bytes.is_empty() || crate::overlays::sha256_base64url(&bytes) != source {
                 continue;
             }
             let image = if block.flavour == "affine:image" {
@@ -197,7 +215,31 @@ impl PlaygroundView {
             } else {
                 None
             };
+            stored_total += bytes.len();
             self.store_clipboard_blob(source.to_owned(), Arc::new(bytes), image, cx);
+        }
+        size_skipped
+    }
+
+    pub(crate) fn apply_clipboard_slice_blobs(
+        &mut self,
+        slice: &Slice,
+        blobs: SliceBlobs,
+        skipped: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let extra_skipped = if blobs.is_empty() {
+            0
+        } else {
+            self.store_clipboard_slice_blobs(slice, blobs, cx)
+        };
+        let total_skipped = skipped + extra_skipped;
+        if total_skipped > 0 {
+            let item = if total_skipped == 1 { "file" } else { "files" };
+            self.show_timed_context_toast(
+                &format!("Pasted. Skipped {total_skipped} {item} due to clipboard size limits."),
+                cx,
+            );
         }
     }
 
@@ -211,8 +253,14 @@ impl PlaygroundView {
             .clipboard_image_slice(item)
             .map(|(slice, media)| (slice, true, media))
             .or_else(|| {
-                crate::clipboard::read_slice_with_blobs(item)
-                    .map(|(slice, rich, blobs)| (slice, rich, PasteMedia::Slice(blobs)))
+                crate::clipboard::read_slice_with_blobs_within(
+                    item,
+                    MAX_CLIPBOARD_BLOB_BYTES,
+                    MAX_CLIPBOARD_TOTAL_BLOB_BYTES,
+                )
+                .map(|(slice, rich, blobs, skipped)| {
+                    (slice, rich, PasteMedia::Slice { blobs, skipped })
+                })
             })
         else {
             return Ok(());
@@ -312,7 +360,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        self.paste_slice_with_blobs(slice, rich, SliceBlobs::new(), w, cx)
+        self.paste_slice_with_blobs(slice, rich, SliceBlobs::new(), 0, w, cx)
     }
 
     pub(super) fn paste_slice_with_blobs(
@@ -320,6 +368,7 @@ impl PlaygroundView {
         slice: Slice,
         rich: bool,
         blobs: SliceBlobs,
+        skipped: usize,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
@@ -327,7 +376,7 @@ impl PlaygroundView {
             slice,
             rich,
             PasteTarget::TextSelection,
-            PasteMedia::Slice(blobs),
+            PasteMedia::Slice { blobs, skipped },
             w,
             cx,
         )
@@ -638,15 +687,14 @@ impl PlaygroundView {
         }
         if commit.is_some() {
             match media {
-                PasteMedia::Slice(blobs) if !blobs.is_empty() => {
-                    self.store_clipboard_slice_blobs(&slice, blobs, cx)
+                PasteMedia::Slice { blobs, skipped } => {
+                    self.apply_clipboard_slice_blobs(&slice, blobs, skipped, cx);
                 }
                 PasteMedia::Image {
                     source,
                     bytes,
                     image,
                 } => self.store_clipboard_blob(source, bytes, Some(image), cx),
-                PasteMedia::Slice(_) => {}
             }
         }
         if is_block_paste {
@@ -918,5 +966,97 @@ mod tests {
             });
             session.frame();
         }
+    }
+
+    #[test]
+    fn paste_enforces_total_blob_budget_verifies_identity_and_keeps_text() {
+        const MIB: usize = 1024 * 1024;
+        let blob1 = vec![b'A'; 18 * MIB];
+        let blob2 = vec![b'B'; 18 * MIB];
+        let id1 = crate::overlays::sha256_base64url(&blob1);
+        let id2 = crate::overlays::sha256_base64url(&blob2);
+        let b64_1 = "QUFB".repeat(6 * MIB);
+        let b64_2 = "QkJC".repeat(6 * MIB);
+
+        let mut slice = Slice::from_html("<p>Preserved body text</p>").unwrap();
+        for (block_id, source_id) in [("att-1", id1.as_str()), ("att-2", id2.as_str())] {
+            slice.content.push(crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: block_id.into(),
+                flavour: "affine:attachment".into(),
+                version: Some(1),
+                props: serde_json::from_value(serde_json::json!({
+                    "sourceId": source_id,
+                    "type": "application/octet-stream",
+                    "name": "big.bin",
+                    "size": 18 * MIB,
+                }))
+                .unwrap(),
+                children: Vec::new(),
+            });
+        }
+        let envelope = serde_json::json!({
+            "snapshot": slice,
+            "blobs": {
+                (id1.clone()): {"name": "a.bin", "type": "application/octet-stream", "content": b64_1},
+                (id2.clone()): {"name": "b.bin", "type": "application/octet-stream", "content": b64_2},
+            }
+        });
+        let item = ui::ClipboardItem::new_string_with_json_metadata(
+            "plain fallback".into(),
+            serde_json::json!({"blocksuite/x-c+w": envelope.to_string()}),
+        );
+
+        let session = open(900, 600, PlaygroundOptions::default());
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    view.select_document_range(
+                        DocumentSelection::caret(DocPoint::new("showcase-intro", 0)),
+                        window,
+                        cx,
+                    );
+                    ui::EntityInputHandler::paste(view, item, window, cx);
+                    let snap = view.page_snapshot().unwrap();
+                    let note = snap
+                        .root
+                        .as_ref()
+                        .unwrap()
+                        .children
+                        .iter()
+                        .find(|n| n.flavour == "affine:note")
+                        .unwrap();
+                    assert!(note.children.iter().any(|b| {
+                        text_content(b).is_some_and(|t| t.contains("Preserved body text"))
+                    }));
+                    assert!(view.state.blobs.contains_key(&id1));
+                    assert!(!view.state.blobs.contains_key(&id2));
+
+                    // Spoofed identity must be rejected by store_clipboard_slice_blobs.
+                    let bogus = b"wrong-payload".to_vec();
+                    let spoof_id = crate::overlays::sha256_base64url(b"expected-payload");
+                    let spoof_slice = Slice::new(
+                        "ws",
+                        "page",
+                        vec![crate::clipboard::SliceBlock {
+                            kind: "block".into(),
+                            id: "sp1".into(),
+                            flavour: "affine:attachment".into(),
+                            version: Some(1),
+                            props: serde_json::from_value(
+                                serde_json::json!({"sourceId": spoof_id}),
+                            )
+                            .unwrap(),
+                            children: Vec::new(),
+                        }],
+                    );
+                    let spoof_blobs = BTreeMap::from([(spoof_id.clone(), bogus)]);
+                    view.store_clipboard_slice_blobs(&spoof_slice, spoof_blobs, cx);
+                    assert!(!view.state.blobs.contains_key(&spoof_id));
+                })
+                .unwrap();
+        });
     }
 }

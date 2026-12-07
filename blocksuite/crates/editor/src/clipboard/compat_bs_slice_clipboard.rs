@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use ui::{ClipboardEntry, ClipboardItem};
 
 use super::{
-    MAX_CLIPBOARD_BLOB_BYTES, SNAPSHOT_MIME, Slice, SliceBlobs, SliceBlock, decode_html_snapshot,
-    encode_html_snapshot, html::blocks_html,
+    SNAPSHOT_MIME, Slice, SliceBlobs, SliceBlock, decode_html_snapshot, encode_html_snapshot,
+    html::blocks_html,
 };
 
 pub(super) const SLICE_MIME: &str = "blocksuite/x-c+w";
@@ -91,27 +91,68 @@ pub(super) fn read_rich(item: &ClipboardItem) -> Option<Slice> {
     rich(item).map(|(slice, _)| slice)
 }
 
-pub(super) fn read_rich_with_blobs(item: &ClipboardItem) -> Option<(Slice, SliceBlobs)> {
+pub(super) fn read_rich_with_blobs_within(
+    item: &ClipboardItem,
+    max_blob_bytes: usize,
+    max_total_bytes: usize,
+) -> Option<(Slice, SliceBlobs, usize)> {
     let (slice, wire_blobs) = rich(item)?;
-    let blobs = slice
-        .media_blocks()
-        .into_keys()
-        .filter_map(|id| {
-            let data = wire_blobs.get(id)?.get("content")?.as_str()?;
-            Some((id.to_owned(), decode_base64(data)?))
-        })
-        .collect();
-    Some((slice, blobs))
+    let mut seen = BTreeSet::new();
+    let mut total = 0usize;
+    let mut skipped = 0usize;
+    let mut blobs = SliceBlobs::new();
+    for (id, _) in slice.media_block_refs() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(data) = wire_blobs
+            .get(id)
+            .and_then(|entry| entry.get("content"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(len) = decoded_base64_len(data) else {
+            continue;
+        };
+        if len > max_blob_bytes
+            || total
+                .checked_add(len)
+                .is_none_or(|next| next > max_total_bytes)
+        {
+            skipped += 1;
+            continue;
+        }
+        let Some(bytes) = decode_base64_within(data, max_blob_bytes) else {
+            continue;
+        };
+        total += bytes.len();
+        blobs.insert(id.to_owned(), bytes);
+    }
+    Some((slice, blobs, skipped))
 }
 
 pub(super) fn wrap_html(snapshot: &Value, body: &str) -> String {
-    let attr = encode_html_snapshot(&json!({(SNAPSHOT_KEY):snapshot.to_string()}).to_string());
-    format!("<div data-blocksuite-snapshot=\"{attr}\">{body}</div>")
+    let inner = snapshot.to_string();
+    let mut outer = Vec::with_capacity(inner.len() + 64);
+    outer.extend_from_slice(br#"{"BLOCKSUITE/SNAPSHOT":"#);
+    let _ = serde_json::to_writer(&mut outer, &inner);
+    outer.push(b'}');
+    let attr = std::str::from_utf8(&outer)
+        .map(encode_html_snapshot)
+        .unwrap_or_default();
+    let mut html = String::with_capacity(38 + attr.len() + body.len());
+    html.push_str("<div data-blocksuite-snapshot=\"");
+    html.push_str(&attr);
+    html.push_str("\">");
+    html.push_str(body);
+    html.push_str("</div>");
+    html
 }
 
 pub(super) fn envelope<'a>(
     slice: &Slice,
-    lookup: impl Fn(&str) -> Option<&'a [u8]>,
+    lookup: &mut dyn FnMut(&str) -> Option<&'a [u8]>,
 ) -> (Value, usize) {
     const MAX_COPY_BLOB_BYTES: usize = 4 * 1024 * 1024;
     const MAX_COPY_TOTAL_BYTES: usize = 6 * 1024 * 1024;
@@ -207,7 +248,7 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn decode_base64(data: &str) -> Option<Vec<u8>> {
+fn decoded_base64_len(data: &str) -> Option<usize> {
     let padding = data
         .bytes()
         .rev()
@@ -217,10 +258,15 @@ fn decode_base64(data: &str) -> Option<Vec<u8>> {
     if data.is_empty() || !data.len().is_multiple_of(4) || padding > 2 {
         return None;
     }
-    let len = data.len() / 4 * 3 - padding;
-    if len > MAX_CLIPBOARD_BLOB_BYTES {
+    (data.len() / 4).checked_mul(3)?.checked_sub(padding)
+}
+
+fn decode_base64_within(data: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    let len = decoded_base64_len(data)?;
+    if len > max_bytes {
         return None;
     }
+    let padding = (data.len() / 4) * 3 - len;
     let mut out = Vec::with_capacity(len);
     let mut acc = 0_u16;
     let mut bits = 0;
@@ -245,6 +291,7 @@ fn decode_base64(data: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MAX_CLIPBOARD_BLOB_BYTES;
     use super::*;
 
     #[test]
@@ -261,7 +308,7 @@ mod tests {
             assert!(has_snapshot(&item));
             assert_eq!(read_rich(&item), Some(slice.clone()));
         }
-        let (envelope, _) = envelope(&slice, |_| None);
+        let (envelope, _) = envelope(&slice, &mut |_| None);
         let item = item(&slice, &envelope);
         assert_eq!(metadata(&item).unwrap()[SLICE_MIME], envelope);
     }
@@ -292,7 +339,7 @@ mod tests {
                     })
                     .collect(),
             );
-            let (wire, count) = envelope(&slice, |id| {
+            let (wire, count) = envelope(&slice, &mut |id| {
                 let index = ids.iter().position(|candidate| *candidate == id)?;
                 Some(&bytes[..sizes[index] * MIB])
             });
@@ -325,10 +372,143 @@ mod tests {
             (b"foobar", "Zm9vYmFy"),
         ] {
             assert_eq!(encode_base64(plain), wire);
-            assert_eq!(decode_base64(wire).unwrap(), plain);
+            assert_eq!(
+                decode_base64_within(wire, MAX_CLIPBOARD_BLOB_BYTES).unwrap(),
+                plain
+            );
         }
         for invalid in ["Z===", "Zg=Z", "Zg=", "Zh==", "Zg-="] {
-            assert_eq!(decode_base64(invalid), None);
+            assert_eq!(
+                decode_base64_within(invalid, MAX_CLIPBOARD_BLOB_BYTES),
+                None
+            );
         }
+    }
+
+    #[test]
+    fn read_budget_enforces_total_limit_deduplicates_and_preserves_text_and_fallbacks() {
+        let make_block = |block_id: &str, source_id: &str| SliceBlock {
+            kind: "block".into(),
+            id: block_id.into(),
+            flavour: "affine:attachment".into(),
+            version: Some(1),
+            props: BTreeMap::from([("sourceId".into(), json!(source_id))]),
+            children: Vec::new(),
+        };
+        let b64_6 = encode_base64(b"aaaaaa");
+        let b64_8 = encode_base64(b"bbbbbbbb");
+        let b64_10 = encode_base64(b"cccccccccc");
+        let b64_12 = encode_base64(b"dddddddddddd");
+
+        // (a) Exact limit, over-budget skip with smaller tail fit, single-blob cap, and dedup.
+        let cases = [
+            (
+                vec![("b1", "a8"), ("b2", "b8")],
+                json!({"a8": {"content": b64_8}, "b8": {"content": b64_8}}),
+                10usize,
+                16usize,
+                vec!["a8", "b8"],
+                0usize,
+            ),
+            (
+                vec![("b1", "a10"), ("b2", "b10"), ("b3", "c6")],
+                json!({
+                    "a10": {"content": b64_10},
+                    "b10": {"content": b64_10},
+                    "c6": {"content": b64_6},
+                }),
+                10,
+                16,
+                vec!["a10", "c6"],
+                1,
+            ),
+            (
+                vec![("b1", "big12"), ("b2", "c6")],
+                json!({"big12": {"content": b64_12}, "c6": {"content": b64_6}}),
+                10,
+                16,
+                vec!["c6"],
+                1,
+            ),
+            (
+                vec![("b1", "dup10"), ("b2", "dup10"), ("b3", "dup10")],
+                json!({"dup10": {"content": b64_10}}),
+                10,
+                16,
+                vec!["dup10"],
+                0,
+            ),
+            (
+                vec![("b1", "dup12"), ("b2", "dup12")],
+                json!({"dup12": {"content": b64_12}}),
+                10,
+                16,
+                vec![],
+                1,
+            ),
+        ];
+
+        for (blocks, wire_blobs, max_blob, max_total, expected_keys, expected_skipped) in cases {
+            let mut content = vec![SliceBlock::plain_block("keep text", 0)];
+            content.extend(blocks.iter().map(|&(bid, sid)| make_block(bid, sid)));
+            let slice = Slice::new("ws", "page", content);
+            let env = json!({"snapshot": slice, "blobs": wire_blobs});
+            let html = wrap_html(&env, "<p>keep text</p>");
+            for meta in [
+                json!({(SLICE_MIME): env}),
+                json!({"text/html": html}),
+                json!({(SNAPSHOT_MIME): env}),
+            ] {
+                let item = ClipboardItem::new_string_with_json_metadata("plain".into(), meta);
+                let (parsed, blobs, skipped) =
+                    read_rich_with_blobs_within(&item, max_blob, max_total)
+                        .expect("rich slice must survive over-budget blobs");
+                assert_eq!(parsed.content[0].plain(), "keep text");
+                assert_eq!(parsed.content.len(), 1 + blocks.len());
+                assert_eq!(skipped, expected_skipped);
+                let keys: Vec<&str> = blobs.keys().map(String::as_str).collect();
+                let mut sorted_expected = expected_keys.clone();
+                sorted_expected.sort();
+                assert_eq!(keys, sorted_expected);
+            }
+        }
+
+        // (b) Invalid over-budget base64 is rejected by precheck without decoding.
+        let bad_over_limit = "@@@@".repeat(10);
+        let slice = Slice::new(
+            "ws",
+            "page",
+            vec![SliceBlock::plain_block("safe", 0), make_block("b1", "bad")],
+        );
+        let item = ClipboardItem::new_string_with_json_metadata(
+            "plain".into(),
+            json!({(SLICE_MIME): {"snapshot": slice, "blobs": {"bad": {"content": bad_over_limit}}}}),
+        );
+        let (parsed, blobs, skipped) = read_rich_with_blobs_within(&item, 10, 16).unwrap();
+        assert_eq!(parsed.content[0].plain(), "safe");
+        assert!(blobs.is_empty());
+        assert_eq!(skipped, 1);
+
+        // (c) HTML -> Markdown -> plain fallback chain stays intact.
+        let html_only = ClipboardItem::new_string_with_json_metadata(
+            "fallback".into(),
+            json!({"text/html": "<p>From HTML</p>"}),
+        );
+        let (s_html, b_html, skip_html) = read_rich_with_blobs_within(&html_only, 10, 16).unwrap();
+        assert_eq!(s_html.plain(), "From HTML");
+        assert!(b_html.is_empty());
+        assert_eq!(skip_html, 0);
+
+        let md_only = ClipboardItem::new_string_with_json_metadata(
+            "fallback".into(),
+            json!({"text/markdown": "# From MD"}),
+        );
+        let (s_md, _, skip_md) = read_rich_with_blobs_within(&md_only, 10, 16).unwrap();
+        assert_eq!(s_md.plain(), "From MD");
+        assert_eq!(skip_md, 0);
+
+        let plain_only =
+            ClipboardItem::new_string_with_json_metadata("Only plain".into(), json!({}));
+        assert!(read_rich_with_blobs_within(&plain_only, 10, 16).is_none());
     }
 }

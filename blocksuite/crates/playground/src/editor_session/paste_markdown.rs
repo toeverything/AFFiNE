@@ -146,7 +146,13 @@ impl PlaygroundView {
                 return;
             }
         }
-        if let Some((mut slice, mut rich, blobs)) = crate::clipboard::read_slice_with_blobs(item) {
+        if let Some((mut slice, mut rich, blobs, skipped)) =
+            crate::clipboard::read_slice_with_blobs_within(
+                item,
+                crate::clipboard::MAX_CLIPBOARD_BLOB_BYTES,
+                crate::clipboard::MAX_CLIPBOARD_TOTAL_BLOB_BYTES,
+            )
+        {
             if !rich
                 && self.selection_accepts_markdown_paste()
                 && let Some(raw) = item.text()
@@ -155,7 +161,7 @@ impl PlaygroundView {
                 slice = md_slice;
                 rich = md_rich;
             }
-            if let Err(e) = self.paste_slice_with_blobs(slice, rich, blobs, w, cx) {
+            if let Err(e) = self.paste_slice_with_blobs(slice, rich, blobs, skipped, w, cx) {
                 eprintln!("clipboard paste: {e}");
             }
         }
