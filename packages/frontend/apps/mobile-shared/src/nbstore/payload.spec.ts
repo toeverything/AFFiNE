@@ -40,73 +40,105 @@ describe('decodePayload', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('reads valid cache file tokens', async () => {
-    const expected = Uint8Array.from([1, 2, 3, 4]);
+  it.each([
+    [
+      'iOS device',
+      '/var/mobile/Containers/Data/Application/abc/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+      Uint8Array.from([1, 2, 3, 4]),
+    ],
+    [
+      'iOS device under /private',
+      '/private/var/mobile/Containers/Data/Application/abc/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+      Uint8Array.from([2, 3, 4, 5]),
+    ],
+    [
+      'iOS Simulator CoreSimulator',
+      '/Users/alice/Library/Developer/CoreSimulator/Devices/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+      Uint8Array.from([5, 6, 7, 8]),
+    ],
+    [
+      'iOS Simulator file URL with encoded space in user name',
+      'file:///Users/Jane%20Doe/Library/Developer/CoreSimulator/Devices/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+      Uint8Array.from([6, 7, 8, 9]),
+    ],
+    [
+      'iOS Simulator XCTestDevices',
+      '/Users/alice/Library/Developer/XCTestDevices/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+      Uint8Array.from([7, 8, 9, 10]),
+    ],
+    [
+      'iOS Simulator Xcode Previews',
+      '/Users/alice/Library/Developer/Xcode/UserData/Previews/Simulator Devices/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+      Uint8Array.from([8, 9, 10, 11]),
+    ],
+    [
+      'iOS Simulator tmp fallback',
+      '/Users/alice/Library/Developer/CoreSimulator/Devices/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/tmp/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+      Uint8Array.from([9, 10, 11, 12]),
+    ],
+    [
+      'Android',
+      '/data/user/0/com.affine.app/cache/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+      Uint8Array.from([4, 3, 2, 1]),
+    ],
+  ])('reads valid %s cache file tokens', async (_label, path, expected) => {
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
       arrayBuffer: async () => expected.buffer,
     } as Response);
 
-    const path =
-      '/var/mobile/Containers/Data/Application/abc/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob';
     const decoded = await decodePayload(
       `${MOBILE_BLOB_FILE_PREFIX}${path}`,
       MOBILE_BLOB_FILE_PREFIX
     );
 
+    const expectedFileUrl = path.startsWith('file://')
+      ? path
+      : `file://${path}`;
     expect(decoded).toEqual(expected);
-    expect(mockConvertFileSrc).toHaveBeenCalledWith(`file://${path}`);
+    expect(mockConvertFileSrc).toHaveBeenCalledWith(expectedFileUrl);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('reads valid android cache file tokens', async () => {
-    const expected = Uint8Array.from([4, 3, 2, 1]);
-    fetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      arrayBuffer: async () => expected.buffer,
-    } as Response);
-
-    const path =
-      '/data/user/0/com.affine.app/cache/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob';
-    const decoded = await decodePayload(
-      `${MOBILE_BLOB_FILE_PREFIX}${path}`,
-      MOBILE_BLOB_FILE_PREFIX
-    );
-
-    expect(decoded).toEqual(expected);
-    expect(mockConvertFileSrc).toHaveBeenCalledWith(`file://${path}`);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects suffix-only paths outside expected cache shape', async () => {
-    const path =
-      '/attacker/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob';
-    await expect(
-      decodePayload(
-        `${MOBILE_BLOB_FILE_PREFIX}${path}`,
-        MOBILE_BLOB_FILE_PREFIX
-      )
-    ).rejects.toThrow('Refusing to read mobile payload outside cache dir');
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('rejects random cache roots', async () => {
-    const path =
-      '/random/cache/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob';
-    await expect(
-      decodePayload(
-        `${MOBILE_BLOB_FILE_PREFIX}${path}`,
-        MOBILE_BLOB_FILE_PREFIX
-      )
-    ).rejects.toThrow('Refusing to read mobile payload outside cache dir');
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('rejects encoded traversal segments', async () => {
-    const path =
-      '/var/mobile/Containers/Data/Application/abc/Library/Caches/nbstore-blob-cache/%2E%2E/fedcba9876543210.blob';
+  it.each([
+    [
+      'suffix-only paths outside expected cache shape',
+      '/attacker/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+    ],
+    [
+      'random cache roots',
+      '/random/cache/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+    ],
+    [
+      'encoded traversal segments',
+      '/var/mobile/Containers/Data/Application/abc/Library/Caches/nbstore-blob-cache/%2E%2E/fedcba9876543210.blob',
+    ],
+    [
+      'arbitrary /Users cache paths outside simulator containers',
+      '/Users/alice/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+    ],
+    [
+      'simulator paths with non-UUID device id',
+      '/Users/alice/Library/Developer/CoreSimulator/Devices/not-a-uuid/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+    ],
+    [
+      'simulator paths with non-UUID container id',
+      '/Users/alice/Library/Developer/CoreSimulator/Devices/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/not-a-uuid/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+    ],
+    [
+      'simulator paths with extra container nesting',
+      '/Users/alice/Library/Developer/CoreSimulator/Devices/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/extra/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+    ],
+    [
+      'simulator paths under unknown Developer subdirectories',
+      '/Users/alice/Library/Developer/Other/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+    ],
+    [
+      'simulator paths with encoded traversal in user segment',
+      '/Users/%2E%2E/Library/Developer/CoreSimulator/Devices/11111111-1111-1111-1111-111111111111/data/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Library/Caches/nbstore-blob-cache/0123456789abcdef/fedcba9876543210.blob',
+    ],
+  ])('rejects %s', async (_label, path) => {
     await expect(
       decodePayload(
         `${MOBILE_BLOB_FILE_PREFIX}${path}`,
