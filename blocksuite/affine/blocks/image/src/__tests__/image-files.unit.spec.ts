@@ -40,6 +40,20 @@ describe('normalizeImageFiles', () => {
     expect(await normalizeImageFiles([untyped])).toEqual([]);
   });
 
+  it('drops an untyped file that cannot be read and keeps the rest', async () => {
+    const unreadable = new File([PNG_BYTES], 'gone.png');
+    unreadable.slice = () =>
+      ({
+        arrayBuffer: () =>
+          Promise.reject(new DOMException('gone', 'NotReadableError')),
+      }) as Blob;
+    const png = new File([PNG_BYTES], 'a.png', { type: 'image/png' });
+
+    const result = await normalizeImageFiles([unreadable, png]);
+
+    expect(result).toEqual([png]);
+  });
+
   it('keeps the order of the files', async () => {
     const first = new File([PNG_BYTES], 'first.png');
     const second = new File([PNG_BYTES], 'second.png', { type: 'image/png' });

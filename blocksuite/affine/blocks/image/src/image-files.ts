@@ -2,10 +2,16 @@
 const FILE_TYPE_SAMPLE_SIZE = 4100;
 
 async function detectImageType(file: File) {
-  const buffer = await file.slice(0, FILE_TYPE_SAMPLE_SIZE).arrayBuffer();
-  const FileType = await import('file-type');
-  const fileType = await FileType.fileTypeFromBuffer(buffer);
-  return fileType?.mime.startsWith('image/') ? fileType.mime : null;
+  try {
+    const buffer = await file.slice(0, FILE_TYPE_SAMPLE_SIZE).arrayBuffer();
+    const FileType = await import('file-type');
+    const fileType = await FileType.fileTypeFromBuffer(buffer);
+    return fileType?.mime.startsWith('image/') ? fileType.mime : null;
+  } catch (error) {
+    // Skip this file only, so the other files in the batch are still inserted.
+    console.error(`Failed to detect the type of ${file.name}`, error);
+    return null;
+  }
 }
 
 /**
