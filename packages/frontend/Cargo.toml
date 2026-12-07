@@ -209,7 +209,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = "0.3"
 web-time = "1.1.0"
 wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false }
-y-octo = { version = "0.4.0", default-features = false, features = ["session", "large_refs"] }
+y-octo = { version = "0.4.3", default-features = false, features = ["session", "large_refs"] }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "deny" }

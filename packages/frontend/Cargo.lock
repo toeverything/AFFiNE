@@ -7920,9 +7920,9 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "y-octo"
-version = "0.4.0"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1c249c160b09c4f0bd6cef90881200667c8e119feff6a9f7c07bb538760d574"
+checksum = "39f545545da7703535ab0fdce22d6006c91a1e4b159ba863f2f5d3edb90d4d98"
 dependencies = [
  "ahash 0.8.12",
  "arbitrary",
@@ -7937,7 +7937,14 @@ dependencies = [
  "serde_json",
  "smol_str",
  "thiserror 2.0.21",
+ "y-octo-core",
 ]
+
+[[package]]
+name = "y-octo-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f33df5bbde25f7e99f2fee94a7e94b5207f3837485a8562655368d24437d1da"
 
 [[package]]
 name = "yaml-rust"
