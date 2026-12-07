@@ -14,6 +14,7 @@ import {
   convertToPng,
   formatSize,
   getBlockProps,
+  getNativeFileSaver,
   isInsidePageEditor,
   readImageSize,
   transformModel,
@@ -41,7 +42,8 @@ async function getImageBlob(model: ImageBlockModel) {
   let blob = await doc.blobSync.get(sourceId);
   if (!blob) return null;
 
-  if (!blob.type) {
+  // Blobs uploaded without a type come back from the server as octet-stream.
+  if (!blob.type || blob.type === 'application/octet-stream') {
     const buffer = await blob.arrayBuffer();
     const FileType = await import('file-type');
     const fileType = await FileType.fileTypeFromBuffer(buffer);
@@ -58,6 +60,12 @@ export async function refreshData(
   block: ImageBlockComponent | ImageEdgelessBlockComponent
 ) {
   await block.resourceController.refreshUrlWith();
+}
+
+// Native save dialogs need an extension to recognise the file.
+function imageFileName(mime: string) {
+  const subtype = mime.split('/')[1]?.split(/[+;]/)[0]?.trim();
+  return subtype ? `image.${subtype === 'jpeg' ? 'jpg' : subtype}` : 'image';
 }
 
 export async function downloadImageBlob(
@@ -78,6 +86,22 @@ export async function downloadImageBlob(
   resourceController.updateState({ downloading: true });
 
   toast(host, 'Downloading image...');
+
+  const nativeFileSaver = getNativeFileSaver();
+  if (nativeFileSaver) {
+    // The mobile webviews ignore `<a download>`, so the app saves the file.
+    try {
+      const blob = await getImageBlob(block.model);
+      if (!blob) throw new Error('Image blob not found');
+      await nativeFileSaver(blob, imageFileName(blob.type));
+    } catch (error) {
+      console.error(error);
+      toast(host, 'Failed to download image!');
+    } finally {
+      resourceController.updateState({ downloading: false });
+    }
+    return;
+  }
 
   const tmpLink = document.createElement('a');
   const event = new MouseEvent('click');
