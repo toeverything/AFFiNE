@@ -964,3 +964,207 @@ mod match_identity {
         });
     }
 }
+
+#[cfg(test)]
+mod replacement_batches {
+    use super::*;
+
+    thread_local! {
+        pub(in super::super) static REPLACE_DELTA_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn page_replace_batches_rich_hits_and_undo_restores_the_original_delta() {
+        use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
+
+        let session = open(1280, 800, PlaygroundOptions::default());
+        let mut doc = fixture(1);
+        let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        let text = |s: &str, format| TextDeltaOp::Insert {
+            insert: TextInsert::Text(s.into()),
+            format,
+        };
+        let embed = TextDeltaOp::Insert {
+            insert: TextInsert::Embed(vec![Any::True]),
+            format: None,
+        };
+        let bold = Some(TextAttributes::from([("bold".into(), Any::True)]));
+        let italic = Some(TextAttributes::from([("italic".into(), Any::True)]));
+        let source = vec![
+            embed.clone(),
+            text("😀 hit hi", bold.clone()),
+            embed.clone(),
+            text("t hit ", italic.clone()),
+            text("hit", None),
+        ];
+        let key_name = "prop:text";
+        let id = "line-0";
+        let mut delta = vec![TextDeltaOp::Delete {
+            delete: "first marker".len() as u64,
+        }];
+        delta.extend(source.clone());
+        page.apply_text_delta(id, key_name, &delta, 1000).unwrap();
+        page.splice_table_cell_text("table", "row-0", "col-0", 0, 0, "hit ", 1000)
+            .unwrap();
+        session.view(|view, cx| view.set_document(doc, cx));
+        session.frame();
+        open_replace_shortcut(&session);
+        set_query(&session, "hit");
+        set_replacement(&session, "a hit b");
+        session.frame();
+
+        let revisions =
+            || session.view(|view, _| (view.doc_rev(), view.page().unwrap().revision()));
+        let (view_rev, page_rev) = revisions();
+        REPLACE_DELTA_CALLS.with(|calls| calls.set(0));
+        replace_all_shortcut(&session);
+        // One call on the private validation copy and one on the live document.
+        REPLACE_DELTA_CALLS.with(|calls| assert_eq!(calls.get(), 2));
+        assert_eq!(revisions(), (view_rev + 1, page_rev + 1));
+        assert_eq!(
+            session.frame().0.elements["overlay.page_find.replace_status"]
+                .text
+                .as_deref(),
+            Some("Replaced 3, skipped 2 formatted or unsupported matches")
+        );
+        let current_delta =
+            || session.view(|view, _| view.page().unwrap().read_editable_text(id).unwrap().0.delta);
+        assert_eq!(
+            current_delta(),
+            vec![
+                embed.clone(),
+                text("😀 a hit b hi", bold),
+                embed,
+                text("t a hit b ", italic),
+                text("a hit b", None),
+            ]
+        );
+        assert!(key(&session, "escape", Modifiers::default()));
+        let mut undo = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        if !session.app.update(|cx| undo.secondary(cx)) {
+            undo = Modifiers {
+                control: true,
+                ..Default::default()
+            };
+        }
+        assert!(key(&session, "z", undo));
+        assert_eq!(current_delta(), source);
+        assert_eq!(revisions(), (view_rev + 2, page_rev + 2));
+    }
+
+    #[test]
+    fn page_replace_checks_the_full_title_once_and_refreshes_the_only_edited_block() {
+        use crate::directory::*;
+        use std::{cell::RefCell, rc::Rc};
+
+        struct TitleDirectory {
+            calls: Rc<RefCell<Vec<String>>>,
+            accepts: bool,
+        }
+
+        impl WorkspaceDocDirectory for TitleDirectory {
+            fn query_linked_docs(
+                &self,
+                _: &DocQueryRequest,
+            ) -> Result<DocQueryPage, DirectoryError> {
+                Ok(DocQueryPage::default())
+            }
+
+            fn rename_doc_title(
+                &mut self,
+                id: &EditorDocId,
+                title: &str,
+            ) -> Result<EditorDocSummary, DirectoryError> {
+                self.calls.borrow_mut().push(title.into());
+                if self.accepts {
+                    Ok(EditorDocSummary {
+                        id: id.clone(),
+                        title: title.into(),
+                        mode: EditorDocMode::Page,
+                        updated_at_ms: 0,
+                    })
+                } else {
+                    Err(DirectoryError::Other("Title is read-only".into()))
+                }
+            }
+
+            fn create_linked_doc(
+                &mut self,
+                _: &str,
+                _: EditorDocMode,
+                _: Option<&str>,
+            ) -> Result<EditorDocSummary, DirectoryError> {
+                Err(DirectoryError::Other("Creation is disabled".into()))
+            }
+
+            fn has_create_intent(&self, _: &str) -> bool {
+                false
+            }
+
+            fn is_create_intent_linked(&self, _: &str) -> bool {
+                false
+            }
+
+            fn mark_create_intent_linked(&mut self, _: &str) {}
+            fn mark_doc_root_registered(&mut self, _: &EditorDocId) {}
+        }
+
+        for accepts in [true, false] {
+            let session = open(1280, 800, PlaygroundOptions::default());
+            let mut doc = fixture(usize::from(!accepts));
+            let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+            page.remove_text("root", "prop:title", 0, 12, 1000).unwrap();
+            page.insert_text("root", "prop:title", 0, "hit hit", 1000)
+                .unwrap();
+            if !accepts {
+                page.insert_text("line-0", "prop:text", 0, "hit hit ", 1000)
+                    .unwrap();
+            }
+            doc.workspace
+                .set_page_title(HOME_PAGE_ID, "hit hit")
+                .unwrap();
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            session.view(|view, cx| {
+                view.set_document(doc, cx);
+                view.set_doc_directory(Box::new(TitleDirectory {
+                    calls: calls.clone(),
+                    accepts,
+                }));
+            });
+            session.frame();
+            open_replace_shortcut(&session);
+            set_query(&session, "hit");
+            set_replacement(&session, "done");
+            session.frame();
+
+            replace_all_shortcut(&session);
+            let title = if accepts { "done done" } else { "hit hit" };
+            assert_eq!(calls.borrow().as_slice(), ["done done"]);
+            session.view(|view, _| {
+                assert_eq!(view.page_titles[HOME_PAGE_ID], title);
+                let page = view.page().unwrap();
+                assert_eq!(page.read_editable_text("root").unwrap().0.plain, title);
+                let dirty = if accepts { "\0title" } else { "line-0" };
+                assert_eq!(view.dirty_text, Some([dirty.into()].into()));
+                if !accepts {
+                    assert_eq!(view.block_text("line-0"), Some("done done first marker"));
+                }
+            });
+            assert_eq!(
+                session.frame().0.elements["overlay.page_find.replace_status"]
+                    .text
+                    .as_deref(),
+                Some(if accepts {
+                    "Replaced 2"
+                } else {
+                    "Replaced 2, skipped 2 formatted or unsupported matches"
+                })
+            );
+        }
+    }
+}
+
+pub(super) use replacement_batches::REPLACE_DELTA_CALLS;

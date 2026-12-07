@@ -102,32 +102,61 @@ impl<'a> TextReplacementSpans<'a> {
 
     /// Return a splice only when both endpoints bound full scalars in a single text run.
     pub fn splice(&self, range: Range<usize>, replacement: &str) -> Option<Vec<TextDeltaOp>> {
+        let mut delta = Vec::new();
+        let mut cursor = 0;
+        self.append_splice(&range, replacement, &mut cursor, &mut delta)
+            .then_some(delta)
+    }
+
+    /// Build one delta for ascending, non-overlapping UTF-16 ranges in the original text.
+    /// Keep only the ranges that the delta replaces.
+    pub fn splice_many(
+        &self,
+        ranges: &mut Vec<Range<usize>>,
+        replacement: &str,
+    ) -> Vec<TextDeltaOp> {
+        let mut delta = Vec::new();
+        let mut cursor = 0;
+        ranges.retain(|range| self.append_splice(range, replacement, &mut cursor, &mut delta));
+        delta
+    }
+
+    fn append_splice(
+        &self,
+        range: &Range<usize>,
+        replacement: &str,
+        cursor: &mut usize,
+        delta: &mut Vec<TextDeltaOp>,
+    ) -> bool {
         let index = self.spans.partition_point(|span| span.end <= range.start);
-        let span = self.spans.get(index)?;
-        if span.inline_object
+        let Some(span) = self.spans.get(index) else {
+            return false;
+        };
+        let start = span.live_offset(range.start);
+        if start < *cursor
+            || span.inline_object
             || range.is_empty()
             || range.end > span.end
             || self.surrogate_interiors.binary_search(&range.start).is_ok()
             || self.surrogate_interiors.binary_search(&range.end).is_ok()
         {
-            return None;
+            return false;
         }
-        let mut delta = vec![
-            TextDeltaOp::Retain {
-                retain: span.live_offset(range.start) as u64,
-                format: None,
-            },
-            TextDeltaOp::Delete {
-                delete: range.len() as u64,
-            },
-        ];
+        delta.push(TextDeltaOp::Retain {
+            retain: (start - *cursor) as u64,
+            format: None,
+        });
+        delta.push(TextDeltaOp::Delete {
+            delete: range.len() as u64,
+        });
         if !replacement.is_empty() {
             delta.push(TextDeltaOp::Insert {
                 insert: TextInsert::Text(replacement.into()),
                 format: span.format.clone(),
             });
         }
-        Some(delta)
+        *cursor = span.live_offset(range.end);
+        true
     }
 }
 
@@ -143,6 +172,49 @@ impl PageDocSession {
 mod tests {
     use super::*;
     use y_octo::Any;
+
+    #[test]
+    fn splice_many_emits_relative_retains_for_valid_original_ranges() {
+        let text = |s: &str, format| TextDeltaOp::Insert {
+            insert: TextInsert::Text(s.into()),
+            format,
+        };
+        let retain = |retain| TextDeltaOp::Retain {
+            retain,
+            format: None,
+        };
+        let bold = Some(TextAttributes::from([("bold".into(), Any::True)]));
+        let italic = Some(TextAttributes::from([("italic".into(), Any::True)]));
+        let embed = TextDeltaOp::Insert {
+            insert: TextInsert::Embed(vec![Any::True]),
+            format: None,
+        };
+        let source = [
+            embed.clone(),
+            text("😀ab", bold.clone()),
+            embed,
+            text("cd", italic.clone()),
+            text("\u{fffc}", None),
+            text("ef", None),
+        ];
+        let spans = TextReplacementSpans::new(&source, "😀abcd\u{fffc}ef").unwrap();
+        let mut ranges = vec![1..2, 2..3, 3..5, 5..6, 6..7, 7..9];
+        assert_eq!(
+            spans.splice_many(&mut ranges, "x"),
+            vec![
+                retain(3),
+                TextDeltaOp::Delete { delete: 1 },
+                text("x", bold),
+                retain(3),
+                TextDeltaOp::Delete { delete: 1 },
+                text("x", italic),
+                retain(1),
+                TextDeltaOp::Delete { delete: 2 },
+                text("x", None),
+            ]
+        );
+        assert_eq!(ranges, [2..3, 5..6, 7..9]);
+    }
 
     #[test]
     fn splice_preserves_marks_and_maps_offsets_around_inline_objects() {

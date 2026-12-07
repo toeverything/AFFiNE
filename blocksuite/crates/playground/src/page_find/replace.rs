@@ -140,50 +140,59 @@ impl PlaygroundView {
         let mut title = None;
         {
             let mut hits = find.matches.replacement_hits(layout, all).peekable();
+            let mut ranges = Vec::new();
             while let Some((block, range, cell)) = hits.next() {
                 let id = block.block_id.as_str();
-                let rich = (!cell && block.editable())
-                    .then(|| page.read_editable_text(id).ok())
-                    .flatten();
-                let spans = rich.as_ref().and_then(|(rich, _)| {
-                    TextReplacementSpans::new(&rich.delta, &block.body.plain)
-                });
-                let key = if block.is_title_block {
-                    "prop:title"
-                } else {
-                    "prop:text"
-                };
                 let mut hit = Some((range, cell));
+                let mut count = 0;
                 while let Some((range, cell)) = hit {
-                    if let Some(delta) = spans
-                        .as_ref()
-                        .filter(|_| !cell)
-                        .and_then(|spans| spans.splice(range.clone(), replacement))
-                    {
-                        if block.is_title_block {
-                            let next = title.get_or_insert_with(|| {
-                                block.body.plain.encode_utf16().collect::<Vec<_>>()
-                            });
-                            next.splice(range, replacement.encode_utf16());
-                        }
-                        edits.push((id, key, delta));
-                        report.replaced += 1;
-                    } else {
-                        report.skipped += 1;
+                    count += 1;
+                    if !cell {
+                        ranges.push(range);
                     }
                     hit = hits
                         .next_if(|(next, _, _)| next.block_id == id)
                         .map(|(_, range, cell)| (range, cell));
                 }
+
+                let rich = (!ranges.is_empty() && block.editable())
+                    .then(|| page.read_editable_text(id).ok())
+                    .flatten();
+                let spans = rich.as_ref().and_then(|(rich, _)| {
+                    TextReplacementSpans::new(&rich.delta, &block.body.plain)
+                });
+                if let Some(spans) = spans {
+                    // Find yields hits in reverse order. A delta reads the original text forward.
+                    ranges.reverse();
+                    let delta = spans.splice_many(&mut ranges, replacement);
+                    let replaced = ranges.len();
+                    if replaced > 0 {
+                        let key = if block.is_title_block {
+                            let mut next = block.body.plain.encode_utf16().collect::<Vec<_>>();
+                            for range in ranges.iter().rev() {
+                                next.splice(range.clone(), replacement.encode_utf16());
+                            }
+                            title = Some((String::from_utf16_lossy(&next), replaced));
+                            "prop:title"
+                        } else {
+                            "prop:text"
+                        };
+                        edits.push((id, key, delta));
+                    }
+                    report.replaced += replaced;
+                    report.skipped += count - replaced;
+                } else {
+                    report.skipped += count;
+                }
+                ranges.clear();
             }
         }
-        if let Some(title) = title
-            && !self.preflight_title_change(&String::from_utf16_lossy(&title))
+        if let Some((title, count)) = title
+            && !self.preflight_title_change(&title)
         {
-            let total = edits.len();
             edits.retain(|(_, key, _)| *key != "prop:title");
-            report.replaced = edits.len();
-            report.skipped += total - edits.len();
+            report.replaced -= count;
+            report.skipped += count;
         }
         if !edits.is_empty() {
             let now = self.now_ms(cx) as u64;
@@ -195,6 +204,8 @@ impl PlaygroundView {
             let page = self.page_mut()?;
             let commit = page.structural_edit(now, |page| {
                 for (id, key, delta) in &edits {
+                    #[cfg(test)]
+                    super::tests::REPLACE_DELTA_CALLS.with(|calls| calls.set(calls.get() + 1));
                     page.apply_text_delta(id, key, delta, now)?;
                 }
                 Ok(())
@@ -209,7 +220,11 @@ impl PlaygroundView {
                     });
                 }
                 self.editor.last_typing = None;
-                self.did_edit(commit, None, window, cx);
+                let dirty = match edits.as_slice() {
+                    [(id, _, _)] => Some(*id),
+                    _ => None,
+                };
+                self.did_edit(commit, dirty, window, cx);
                 self.editor.reveal = false;
             }
         }
