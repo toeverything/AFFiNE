@@ -1,4 +1,8 @@
-use std::{collections::HashMap, future::Future, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    sync::Arc,
+};
 
 use affine_store::AccountScope;
 use serde_json::Value;
@@ -328,6 +332,7 @@ async fn read_snapshot(
     size: u32,
 ) -> Option<RemoteResult<Vec<Comment>>> {
     let mut query = PageQuery::new(None, size);
+    let mut seen_cursors = HashSet::new();
     let mut comments = Vec::new();
     loop {
         let page = match request
@@ -343,7 +348,7 @@ async fn read_snapshot(
         }
         let next = page
             .end_cursor
-            .filter(|cursor| query.after() != Some(cursor.as_str()));
+            .filter(|cursor| seen_cursors.insert(cursor.clone()));
         let Some(cursor) = next else {
             return Some(Err(RemoteError::Protocol(
                 "Missing snapshot continuation".into(),
@@ -355,9 +360,262 @@ async fn read_snapshot(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::VecDeque,
+        future::poll_fn,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
     use serde_json::json;
 
     use super::*;
+
+    struct SnapshotPort {
+        pages: VecDeque<(Option<&'static str>, Page<Comment>)>,
+        pause_at: Option<&'static str>,
+    }
+
+    impl CommentsPort for SnapshotPort {
+        fn list_comments<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CommentTarget,
+            query: &'a PageQuery,
+        ) -> RemoteFuture<'a, Page<Comment>> {
+            let (after, page) = self.pages.pop_front().expect("Unexpected snapshot request");
+            assert_eq!(query.after(), after);
+            let mut pause = self.pause_at.is_some() && after == self.pause_at;
+            let mut page = Some(page);
+            Box::pin(poll_fn(move |_| {
+                if std::mem::take(&mut pause) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(page.take().expect("Page already read")))
+                }
+            }))
+        }
+
+        fn list_comment_changes<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CommentTarget,
+            query: &'a PageQuery,
+        ) -> RemoteFuture<'a, CommentChangePage> {
+            assert_eq!(query.after(), Some("committed-changes"));
+            Box::pin(async {
+                Ok(CommentChangePage::SnapshotRequired {
+                    resume_after: "new-changes".into(),
+                })
+            })
+        }
+
+        fn create_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CreateCommentInput,
+        ) -> RemoteFuture<'a, Comment> {
+            unreachable!()
+        }
+
+        fn update_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a Value,
+        ) -> RemoteFuture<'a, bool> {
+            unreachable!()
+        }
+
+        fn delete_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> RemoteFuture<'a, bool> {
+            unreachable!()
+        }
+
+        fn resolve_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: bool,
+        ) -> RemoteFuture<'a, bool> {
+            unreachable!()
+        }
+
+        fn create_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CreateReplyInput,
+        ) -> RemoteFuture<'a, Reply> {
+            unreachable!()
+        }
+
+        fn update_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a Value,
+        ) -> RemoteFuture<'a, bool> {
+            unreachable!()
+        }
+
+        fn delete_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> RemoteFuture<'a, bool> {
+            unreachable!()
+        }
+    }
+
+    fn snapshot_page(id: &str, end: Option<&str>, has_next_page: bool) -> Page<Comment> {
+        Page {
+            items: vec![Comment {
+                entry: CommentEntry {
+                    id: id.into(),
+                    author: None,
+                    content: Value::Null,
+                    created_at_ms: 0,
+                    updated_at_ms: 0,
+                },
+                resolved: false,
+                replies: vec![],
+            }],
+            start_cursor: None,
+            end_cursor: end.map(str::to_owned),
+            has_next_page,
+            total_count: 4,
+        }
+    }
+
+    fn open_committed_panel(
+        panel: &mut CommentPanelSession,
+        doc_id: &str,
+        changes_cursor: &str,
+        list_cursor: &str,
+    ) {
+        panel.open(
+            AccountScope {
+                origin: "https://example.com".parse().unwrap(),
+                user_id: "alice".into(),
+            },
+            CommentTarget {
+                workspace_id: "ws".into(),
+                doc_id: doc_id.into(),
+            },
+        );
+        let (request, _) = panel.request().unwrap();
+        let query = panel.list_query(10).unwrap();
+        let mut page = snapshot_page("current-thread", Some(list_cursor), true);
+        page.start_cursor = Some(changes_cursor.into());
+        assert!(panel.accept_list_page(&request, &query, &page));
+    }
+
+    #[test]
+    fn snapshot_recovery_requires_a_new_cursor_and_commits_only_the_complete_snapshot() {
+        for continuations in [
+            &[Some("A"), Some("B"), Some("A")][..],
+            &[Some("A"), Some("A")],
+            &[Some("A"), None],
+            &[Some("A"), Some("B"), Some("C"), None],
+        ] {
+            let complete = continuations.len() == 4;
+            let mut after = None;
+            let pages = continuations
+                .iter()
+                .enumerate()
+                .map(|(index, &end)| {
+                    let has_next_page = !complete || index + 1 < continuations.len();
+                    let page = snapshot_page(&index.to_string(), end, has_next_page);
+                    (std::mem::replace(&mut after, end), page)
+                })
+                .collect();
+            let mut port = SnapshotPort {
+                pages,
+                pause_at: None,
+            };
+            let mut panel = CommentPanelSession::default();
+            open_committed_panel(&mut panel, "doc", "committed-changes", "committed-list");
+
+            let Poll::Ready(Some(result)) = pin!(panel.sync_changes(&mut port, 10))
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("Expected a snapshot result");
+            };
+            assert!(port.pages.is_empty());
+            assert_eq!(
+                panel.changes_query(10).unwrap().after(),
+                Some("committed-changes")
+            );
+            assert_eq!(
+                panel.list_query(10).unwrap().after(),
+                Some("committed-list")
+            );
+
+            if complete {
+                let Some(CommentSync::Snapshot(threads)) =
+                    panel.accept_change_sync(result.ok().unwrap())
+                else {
+                    panic!("Expected a complete snapshot");
+                };
+                let ids: Vec<_> = threads
+                    .iter()
+                    .map(|thread| thread.entry.id.as_str())
+                    .collect();
+                assert_eq!(ids, ["0", "1", "2", "3"]);
+                assert_eq!(
+                    panel.changes_query(10).unwrap().after(),
+                    Some("new-changes")
+                );
+                assert!(panel.list_query(10).is_none());
+            } else {
+                assert!(matches!(result, Err(RemoteError::Protocol(message))
+                    if message == "Missing snapshot continuation"));
+            }
+        }
+    }
+
+    #[test]
+    fn switching_documents_during_snapshot_recovery_keeps_the_new_panel_cursors() {
+        let mut port = SnapshotPort {
+            pages: [
+                (None, snapshot_page("first", Some("A"), true)),
+                (Some("A"), snapshot_page("second", Some("B"), true)),
+            ]
+            .into(),
+            pause_at: Some("A"),
+        };
+        let mut panel = CommentPanelSession::default();
+        open_committed_panel(&mut panel, "first", "committed-changes", "committed-list");
+        {
+            let mut context = Context::from_waker(Waker::noop());
+            let mut recovery = pin!(panel.sync_changes(&mut port, 10));
+            assert!(recovery.as_mut().poll(&mut context).is_pending());
+            assert_eq!(
+                panel.changes_query(10).unwrap().after(),
+                Some("committed-changes")
+            );
+            assert_eq!(
+                panel.list_query(10).unwrap().after(),
+                Some("committed-list")
+            );
+
+            open_committed_panel(&mut panel, "second", "second-changes", "second-list");
+            assert!(matches!(
+                recovery.as_mut().poll(&mut context),
+                Poll::Ready(None)
+            ));
+            assert_eq!(
+                panel.changes_query(10).unwrap().after(),
+                Some("second-changes")
+            );
+            assert_eq!(panel.list_query(10).unwrap().after(), Some("second-list"));
+        }
+        assert!(port.pages.is_empty());
+    }
 
     #[test]
     fn drafts_follow_the_account_document_and_reply_target_across_reopens() {

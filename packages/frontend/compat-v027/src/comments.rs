@@ -211,7 +211,16 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
                 .await?;
             let ws = data.get_mut("workspace").filter(|ws| !ws.is_null());
             let ws = ws.ok_or(RemoteError::PermissionRevoked)?;
-            let page: WireCommentPage = decode_payload(ws.get_mut("comments"))?;
+            let payload = ws.get_mut("comments");
+            if payload
+                .as_deref()
+                .and_then(|page| page.get("edges"))
+                .and_then(Value::as_array)
+                .is_some_and(|edges| edges.len() > MAX_PAGE_SIZE as usize)
+            {
+                return Err(protocol("The response exceeds the page size limit"));
+            }
+            let page: WireCommentPage = decode_payload(payload)?;
             let items = page
                 .edges
                 .into_iter()
@@ -240,7 +249,16 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
                 .await?;
             let ws = data.get_mut("workspace").filter(|ws| !ws.is_null());
             let ws = ws.ok_or(RemoteError::PermissionRevoked)?;
-            let page: WireChangePage = decode_payload(ws.get_mut("commentChanges"))?;
+            let payload = ws.get_mut("commentChanges");
+            if payload
+                .as_deref()
+                .and_then(|page| page.get("edges"))
+                .and_then(Value::as_array)
+                .is_some_and(|edges| edges.len() > MAX_PAGE_SIZE as usize)
+            {
+                return Err(protocol("The response exceeds the page size limit"));
+            }
+            let page: WireChangePage = decode_payload(payload)?;
             let replies = page
                 .edges
                 .iter()

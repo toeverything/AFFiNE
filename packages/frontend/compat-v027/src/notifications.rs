@@ -1,6 +1,6 @@
 use affine_client::remote::{
-    Notification, NotificationKind, NotificationLevel, NotificationsPort, Page, PageQuery,
-    RemoteError, RemoteFuture, RemoteResult,
+    MAX_PAGE_SIZE, Notification, NotificationKind, NotificationLevel, NotificationsPort, Page,
+    PageQuery, RemoteError, RemoteFuture, RemoteResult,
 };
 use affine_store::AccountScope;
 use serde::Deserialize;
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     api_client::{WirePageInfo, decode_payload, pagination},
-    http::{CompatV027Adapter, RawHttpTransport},
+    http::{CompatV027Adapter, RawHttpTransport, protocol},
     members::parse_time_ms,
 };
 
@@ -95,7 +95,16 @@ impl<T: RawHttpTransport> NotificationsPort for CompatV027Adapter<T> {
                 .await?;
             let user = data.get_mut("currentUser").filter(|user| !user.is_null());
             let user = user.ok_or(RemoteError::SessionExpired)?;
-            let page: WireNotificationPage = decode_payload(user.get_mut("notifications"))?;
+            let payload = user.get_mut("notifications");
+            if payload
+                .as_deref()
+                .and_then(|page| page.get("edges"))
+                .and_then(Value::as_array)
+                .is_some_and(|edges| edges.len() > MAX_PAGE_SIZE as usize)
+            {
+                return Err(protocol("The response exceeds the page size limit"));
+            }
+            let page: WireNotificationPage = decode_payload(payload)?;
             let items = page
                 .edges
                 .into_iter()

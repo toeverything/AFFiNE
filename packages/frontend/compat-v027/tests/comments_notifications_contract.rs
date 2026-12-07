@@ -8,9 +8,10 @@ use std::{
 };
 
 use affine_client::remote::{
-    CommentChange, CommentDocMode, CommentPanelSession, CommentSync, CommentTarget, CommentsPort,
-    CreateCommentInput, CreateReplyInput, NotificationInboxSession, NotificationKind,
-    NotificationLevel, NotificationsPort, PageQuery, RemoteError, RemoteFuture,
+    CommentChange, CommentChangePage, CommentDocMode, CommentPanelSession, CommentSync,
+    CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput, MAX_PAGE_SIZE,
+    NotificationInboxSession, NotificationKind, NotificationLevel, NotificationsPort, PageQuery,
+    RemoteError, RemoteFuture,
 };
 use affine_compat_v027::{
     CompatV027Adapter,
@@ -406,6 +407,122 @@ fn comment_updates(count: u32) -> Vec<Value> {
             json!({ "id": id, "action": "update", "commentId": null, "item": item })
         })
         .collect()
+}
+
+#[tokio::test]
+async fn oversized_pages_fail_before_wire_decode_and_domain_conversion() {
+    let scope = scope("alice");
+    let target = target();
+    let query = PageQuery::new(None, MAX_PAGE_SIZE);
+    let rejected = RemoteError::Protocol("The response exceeds the page size limit".into());
+    let count = MAX_PAGE_SIZE as usize + 1;
+    let large = "x".repeat(16_384);
+
+    for invalid_time in [json!({ "invalid": large }), json!("invalid timestamp")] {
+        let mut notice = notification();
+        notice["createdAt"] = invalid_time.clone();
+        notice["body"] = json!({ "text": large });
+        let mut comment = thread("c1", vec![]);
+        comment["updatedAt"] = invalid_time;
+        comment["content"] = json!({ "text": large });
+        let change = json!({
+            "id": "c1", "action": "update", "commentId": null, "item": comment,
+        });
+        let mut changes = vec![change; count];
+        if comment["updatedAt"].is_object() {
+            changes[0]["action"] = json!({ "invalid": true });
+        }
+        let mut adapter = web(
+            &scope,
+            [
+                data(json!({ "currentUser": { "notifications": page(
+                    vec![notice; count], None, None, false
+                ) } })),
+                data(json!({ "workspace": { "comments": page(
+                    vec![comment; count], None, None, false
+                ) } })),
+                data(json!({ "workspace": { "commentChanges": page(
+                    changes, None, None, false
+                ) } })),
+            ],
+        );
+        assert_eq!(
+            adapter
+                .list_notifications(&scope, &query)
+                .await
+                .unwrap_err(),
+            rejected
+        );
+        assert_eq!(
+            adapter
+                .list_comments(&scope, &target, &query)
+                .await
+                .unwrap_err(),
+            rejected
+        );
+        assert_eq!(
+            adapter
+                .list_comment_changes(&scope, &target, &query)
+                .await
+                .unwrap_err(),
+            rejected
+        );
+        let tape = adapter.into_transport();
+        assert!(tape.responses.is_empty());
+        assert_eq!(tape.requests.len(), 3);
+    }
+}
+
+#[tokio::test]
+async fn full_comment_change_groups_require_a_new_cursor() {
+    let scope = scope("alice");
+    let target = target();
+    let query = PageQuery::new(Some(COMMENT_START.into()), MAX_PAGE_SIZE);
+    for (count, end, more) in [
+        (15, Some(CHANGE_END), false),
+        (15, Some(CHANGE_END), true),
+        (15, None, false),
+        (15, Some(COMMENT_START), true),
+        (14, Some(CHANGE_END), true),
+        (14, None, false),
+    ] {
+        let mut adapter = web(
+            &scope,
+            [data(json!({ "workspace": { "commentChanges": page(
+                comment_updates(count), None, end, more
+            ) } }))],
+        );
+        let result = adapter.list_comment_changes(&scope, &target, &query).await;
+        match (count, end) {
+            (15, Some(CHANGE_END)) => assert_eq!(
+                result.unwrap(),
+                CommentChangePage::SnapshotRequired {
+                    resume_after: CHANGE_END.into()
+                }
+            ),
+            (15, _) => assert_eq!(
+                result.unwrap_err(),
+                RemoteError::Protocol("Missing comment change continuation".into())
+            ),
+            _ => {
+                let CommentChangePage::Changes(page) = result.unwrap() else {
+                    panic!("Expected incremental changes");
+                };
+                assert_eq!(page.items.len(), count as usize);
+                assert_eq!(page.has_next_page, more);
+                assert_eq!(page.end_cursor.as_deref(), end);
+            }
+        }
+        verify_requests(
+            adapter,
+            &[(
+                "listCommentChanges",
+                document!("comment-change-list"),
+                json!({ "workspaceId": "ws", "docId": "doc",
+                        "pagination": { "first": 15, "after": COMMENT_START } }),
+            )],
+        );
+    }
 }
 
 async fn open_comment_snapshot(
