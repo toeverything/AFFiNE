@@ -6,7 +6,8 @@
 //! merges it into its copy of the document without writing it again. A workspace that one
 //! window deleted takes no more reads or writes from the others. Closing one window saves its
 //! changes and keeps the databases open for the other windows. The last window or a quit
-//! closes them.
+//! closes them. The pool also holds the cloud of the process, which gives each window its
+//! cloud accounts over one replica for each account workspace.
 
 use std::{
     cell::{Cell, RefCell},
@@ -25,6 +26,7 @@ use serde_json::Value;
 use ui::{App, WeakEntity};
 
 use crate::{
+    cloud::NativeCloud,
     compat_electron_storage::{IMPORTED_NAME, Import},
     deep_link::WorkspaceTarget,
     launch::open_target,
@@ -50,6 +52,7 @@ pub struct WorkspaceSessionPool {
     deleted_docs: RefCell<BTreeMap<String, BTreeSet<String>>>,
     next_window: Cell<u64>,
     wake: RefCell<Option<Box<dyn Fn()>>>,
+    cloud: RefCell<Option<Rc<NativeCloud>>>,
 }
 
 #[derive(Clone)]
@@ -103,6 +106,7 @@ impl WorkspaceSessionPool {
                 deleted_docs: RefCell::default(),
                 next_window: Cell::new(1),
                 wake: RefCell::default(),
+                cloud: RefCell::default(),
             }
         }))
     }
@@ -218,12 +222,19 @@ impl WorkspaceSessionPool {
         });
     }
 
-    /// Write the changes of every window and move them into the database files.
+    /// Write the changes of every window and move them into the database files, the edits of
+    /// the cloud replicas too. A quit asks before it drops a change that either write failed
+    /// to keep.
     pub fn save(&self) -> Result<()> {
         for workspaces in self.all_workspaces() {
             workspaces.save();
         }
-        self.store.flush()
+        let cloud = self.cloud().map(|cloud| cloud.save());
+        self.store.flush()?;
+        if let Some(saved) = cloud {
+            saved?;
+        }
+        Ok(())
     }
 
     /// Write the changes of window `id` and move them into the database files. The other
@@ -240,12 +251,26 @@ impl WorkspaceSessionPool {
         self.windows.borrow_mut().retain(|window| window.id != id);
     }
 
-    /// Write the changes of every window and close the databases.
+    /// Give every window that mounts from now on the cloud accounts of `cloud`.
+    pub fn set_cloud(&self, cloud: NativeCloud) {
+        self.cloud.replace(Some(Rc::new(cloud)));
+    }
+
+    pub(crate) fn cloud(&self) -> Option<Rc<NativeCloud>> {
+        self.cloud.borrow().clone()
+    }
+
+    /// Write the changes of every window and close the databases, the cloud replicas too.
     pub fn close(&self) -> Result<()> {
         for workspaces in self.all_workspaces() {
             workspaces.save();
         }
-        self.store.close()
+        let cloud = self.cloud().map(|cloud| cloud.close());
+        self.store.close()?;
+        if let Some(closed) = cloud {
+            closed?;
+        }
+        Ok(())
     }
 
     fn publish(&self, from: Option<u64>, workspace: &str, change: Change) {

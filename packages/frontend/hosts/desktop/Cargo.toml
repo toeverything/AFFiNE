@@ -15,21 +15,25 @@ workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 affine-client = { path = "../../client" }
+affine-compat-v027 = { path = "../../compat-v027" }
 affine-desktop = { path = "../../desktop" }
 affine-store = { path = "../../../common/store" }
 anyhow.workspace = true
 base64.workspace = true
+blocksuite-playground-doc = { path = "../../../../blocksuite/crates/doc", default-features = false }
 futures.workspace = true
 jiff.workspace = true
 percent-encoding = "2.3"
+reqwest = { version = "0.12", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio-tungstenite = "0.29"
 ui = { path = "../../../ui/ui" }
 ui-tokens = { path = "../../../ui/tokens" }
 url.workspace = true
+uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-blocksuite-playground-doc = { path = "../../../../blocksuite/crates/doc", default-features = false }
 sqlx.workspace = true
 ui = { path = "../../../ui/ui", features = ["harness"] }

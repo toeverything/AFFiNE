@@ -16,11 +16,11 @@ The workbench drives the connected session every second on the UI scheduler cloc
 
 ## Cloud accounts
 
-The desktop shell starts in a local workspace. The composition root attaches a `DesktopCloud` with semantic session, catalog, probe, and vault ports. It supplies the account-scoped workspace session and the same editor queue that it drains for sync. The shell runs account operations with the UI executor and reads sync status from the bound session. A revoked workspace leaves the workbench before the shell waits for host I/O.
+The desktop shell starts in a local workspace. The composition root attaches a `DesktopCloud` with semantic session, catalog, probe, and vault ports. It supplies the account-scoped workspace session and the same editor queue that it drains for sync. Every 250 ms on the UI scheduler clock (`start_web_cloud_clock`) the shell ticks the host replicas (`DesktopCloudHost::tick_web_workspace`), takes their account errors, and projects the bound replica into the workbench, on Web Desktop and on the native host. The shell runs account operations with the UI executor and reads sync status from the bound session. A revoked workspace leaves the workbench before the shell waits for host I/O.
 
 The host stores the workspace move snapshot before the create request. It applies a durable, idempotent workspace registry switch before the shell releases the source write fence. It stores a local copy before completing a sign-out that keeps unsynced changes.
 
-On native desktop the file vault serializes generation checks with one file lock. The host supplies a cipher backed by the system credential store. The vault keeps retired epochs apart from active ciphertext. The OAuth receiver accepts one loopback callback with the expected path, host and state.
+On native desktop the file vault serializes generation checks with one file lock. The host supplies the cipher of each record. The vault keeps retired epochs apart from active ciphertext. The OAuth receiver accepts one loopback callback with the expected path, host and state.
 
 ## Collaboration surfaces
 

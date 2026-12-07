@@ -34,7 +34,8 @@ pub trait DesktopCloudHost {
         None
     }
 
-    #[cfg(target_arch = "wasm32")]
+    /// Advance the replicas of the mounted cloud workspaces. `visible` names the bound
+    /// workspace and its shown documents. Return the account errors that the replicas met.
     fn tick_web_workspace(
         &mut self,
         _visible: Option<(&AccountScope, &str, &[String])>,
@@ -48,7 +49,7 @@ pub trait DesktopCloudHost {
         false
     }
 
-    #[cfg(target_arch = "wasm32")]
+    /// Close the replica of a workspace that the account left.
     fn close_web_workspace(&mut self, _scope: &AccountScope, _id: &str) {}
 
     #[cfg(target_arch = "wasm32")]
@@ -655,7 +656,6 @@ impl DesktopCloud {
         match error {
             RemoteError::SessionExpired => {
                 self.coordinator.on_session_expired(scope);
-                #[cfg(target_arch = "wasm32")]
                 self.host
                     .apply_account_effect(
                         AuthEffect::StopSync {

@@ -350,7 +350,6 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) {
         let key = (scope.clone(), remote_workspace_id.to_owned());
-        #[cfg(target_arch = "wasm32")]
         if let Some(cloud) = self.cloud_runtime.as_mut() {
             cloud.host.close_web_workspace(scope, remote_workspace_id);
         } else {

@@ -115,6 +115,7 @@ name = "affine-desktop-host"
 version = "0.1.0"
 dependencies = [
  "affine-client",
+ "affine-compat-v027",
  "affine-desktop",
  "affine-store",
  "anyhow",
@@ -123,13 +124,16 @@ dependencies = [
  "futures",
  "jiff",
  "percent-encoding",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-tungstenite",
  "ui",
  "ui-tokens",
  "url",
+ "uuid",
 ]
 
 [[package]]

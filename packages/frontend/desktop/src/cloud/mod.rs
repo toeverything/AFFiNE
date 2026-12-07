@@ -13,6 +13,7 @@ mod loopback;
 mod members_ops;
 mod migration;
 pub mod public_reader;
+mod replica_clock;
 mod share_ops;
 mod shell;
 mod sign_in_view;
@@ -76,14 +77,14 @@ pub struct DesktopCloudAccount {
 
 #[derive(Default)]
 pub struct DesktopCloudState {
-    #[cfg(target_arch = "wasm32")]
     pub(super) retry_web_catalog: bool,
     #[cfg(target_arch = "wasm32")]
     pub(super) web_storage_failed: bool,
     #[cfg(target_arch = "wasm32")]
     pub(super) web_sign_out_fence: Option<String>,
-    #[cfg(target_arch = "wasm32")]
     pub(super) web_closed_workspaces: Vec<(AccountScope, String)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) projected: replica_clock::ProjectedRevisions,
     pub(super) unbound_web_copies: std::collections::BTreeSet<String>,
     pub(crate) pending_errors: VecDeque<(AccountScope, Option<String>, RemoteError)>,
     pub(crate) native: bool,

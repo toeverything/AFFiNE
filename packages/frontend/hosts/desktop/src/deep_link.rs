@@ -8,6 +8,9 @@
 //! The parser rejects a link longer than [`MAX_LINK_BYTES`], an ID longer than
 //! [`MAX_ID_BYTES`], more than [`MAX_TARGET_IDS`] block or element IDs, and an ID with a
 //! control character, a path separator, or the value `.` or `..` after percent decoding.
+//!
+//! A sign-in callback keeps only the fields that the started sign-in checks: the OAuth code
+//! and state, or the magic link email and token. Its `Debug` output hides them.
 
 use affine_store::directory::DocMode;
 use percent_encoding::percent_decode_str;
@@ -28,16 +31,71 @@ pub const MAX_ID_BYTES: usize = 256;
 /// The most block or element IDs of one link.
 pub const MAX_TARGET_IDS: usize = 256;
 
+/// The longest field of a sign-in callback payload.
+const MAX_AUTH_FIELD_BYTES: usize = 4 * 1024;
+
 /// One parsed deep link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeepLink {
-    /// A sign-in callback. It keeps the method and the server, never the payload.
+    /// A sign-in callback for the sign-in that the shell started.
     Authentication {
-        method: String,
+        link: AuthLink,
         server: Option<String>,
     },
     /// A route in a workspace.
     Open(WorkspaceTarget),
+}
+
+/// The sign-in fields of an `affine://authentication` callback.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AuthLink {
+    OAuth {
+        code: String,
+        state: String,
+    },
+    MagicLink {
+        email: String,
+        token: String,
+    },
+    /// The `0.27.5` web page asks the app to open its own sign-in.
+    OpenAppSignIn,
+}
+
+impl std::fmt::Debug for AuthLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OAuth { .. } => "OAuth",
+            Self::MagicLink { .. } => "MagicLink",
+            Self::OpenAppSignIn => "OpenAppSignIn",
+        })
+    }
+}
+
+impl AuthLink {
+    fn parse(method: &str, payload: Option<&str>) -> Option<Self> {
+        if method == "open-app-signin" {
+            return Some(Self::OpenAppSignIn);
+        }
+        let payload: serde_json::Value = serde_json::from_str(payload?).ok()?;
+        let field = |name: &str| {
+            let value = payload.get(name)?.as_str()?;
+            (!value.is_empty()
+                && value.len() <= MAX_AUTH_FIELD_BYTES
+                && !value.chars().any(char::is_control))
+            .then(|| value.to_owned())
+        };
+        match method {
+            "oauth" => Some(Self::OAuth {
+                code: field("code")?,
+                state: field("state")?,
+            }),
+            "magic-link" => Some(Self::MagicLink {
+                email: field("email")?,
+                token: field("token")?,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// The page of a workspace that a link opens.
@@ -89,10 +147,12 @@ impl DeepLink {
                 .filter(|value| !value.is_empty())
         };
         if url.host_str() == Some("authentication") {
+            let single = |key: &str| url.query_pairs().filter(|(name, _)| name == key).count() <= 1;
+            if !single("method") || !single("payload") {
+                return None;
+            }
             return Some(Self::Authentication {
-                method: query("method").filter(|method| {
-                    matches!(method.as_str(), "magic-link" | "oauth" | "open-app-signin")
-                })?,
+                link: AuthLink::parse(&query("method")?, query("payload").as_deref())?,
                 server: query("server"),
             });
         }
@@ -200,12 +260,46 @@ mod tests {
                 open("ws", LinkRoute::Tag("t1".into())),
             ),
             (
-                "affine://authentication?method=oauth&payload=%7B%7D&server=https%3A%2F%2Fa.example",
+                "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22c+1%22%2C%22state%22%3A%22s%22%7D&server=https%3A%2F%2Fa.example",
                 Some(DeepLink::Authentication {
-                    method: "oauth".into(),
+                    link: AuthLink::OAuth {
+                        code: "c 1".into(),
+                        state: "s".into(),
+                    },
                     server: Some("https://a.example".into()),
                 }),
             ),
+            (
+                "affine-canary://authentication?method=magic-link&payload=%7B%22email%22%3A%22lin%40example.com%22%2C%22token%22%3A%22t%22%7D",
+                Some(DeepLink::Authentication {
+                    link: AuthLink::MagicLink {
+                        email: "lin@example.com".into(),
+                        token: "t".into(),
+                    },
+                    server: None,
+                }),
+            ),
+            (
+                "affine://authentication?method=open-app-signin&payload=x",
+                Some(DeepLink::Authentication {
+                    link: AuthLink::OpenAppSignIn,
+                    server: None,
+                }),
+            ),
+            ("affine://authentication?method=oauth&payload=%7B%7D", None),
+            (
+                "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22%22%2C%22state%22%3A%22s%22%7D",
+                None,
+            ),
+            (
+                "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22c%5Cn%22%2C%22state%22%3A%22s%22%7D",
+                None,
+            ),
+            (
+                "affine://authentication?method=oauth&method=oauth&payload=%7B%22code%22%3A%22c%22%2C%22state%22%3A%22s%22%7D",
+                None,
+            ),
+            ("affine://authentication?method=oauth&payload=%ZZ", None),
             ("affine://authentication?method=token&payload=x", None),
             ("affine://authentication?payload=x", None),
             ("affine://h/workspace", None),

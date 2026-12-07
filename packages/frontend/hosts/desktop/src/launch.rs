@@ -209,6 +209,11 @@ impl Boot {
         let pending_link = self.link.filter(|target| !open_target(&mut shell, target));
         self.pool
             .add_window(window, cx.weak_entity(), workspaces, pending_link, store);
+        if let Some(cloud) = self.pool.cloud()
+            && let Err(error) = cloud.attach(&mut shell, cx)
+        {
+            eprintln!("AFFiNE could not start its cloud accounts: {error:#}");
+        }
         self.pool.start_electron_import(cx);
         if !self.pool.store.quarantined_workspaces().is_empty() {
             shell.show_local_workspace_read_error(cx);

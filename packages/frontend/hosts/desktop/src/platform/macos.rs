@@ -3,6 +3,7 @@
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
 use affine_desktop::{DesktopShellView, ThemePreference};
@@ -17,18 +18,24 @@ use ui::{
 use ui_tokens::ThemeMode;
 
 use crate::{
+    cloud::{
+        NativeCloud, NativeCloudConfig,
+        plain::{PlainHttp, PlainSocket},
+        route_auth_link, shell_windows,
+        vault::BoundRecordCipher,
+    },
     compat_electron_storage,
     deep_link::DeepLink,
     launch::{Boot, LaunchArgs, Running, default_data_dir, open_target},
     local_host::HostClock,
     platform::unix_ms,
+    quit::{self, Quit},
     session_pool::WorkspaceSessionPool,
 };
 
 ui::actions!(
     affine_desktop,
     [
-        Quit,
         Settings,
         NewWindow,
         NewPage,
@@ -105,6 +112,18 @@ fn launch(
     cx: &mut App,
 ) -> Result<()> {
     affine_desktop::register_desktop_fonts(cx)?;
+    let app = cx.to_async();
+    let runtime = pool.store.runtime_handle();
+    pool.set_cloud(NativeCloud::new(NativeCloudConfig {
+        data_dir: pool.store.data_dir().to_owned(),
+        runtime: runtime.clone(),
+        http: Arc::new(PlainHttp::new(runtime.clone())?),
+        sockets: Arc::new(PlainSocket::new(runtime)),
+        cipher: Arc::new(BoundRecordCipher),
+        open_url: Rc::new(move |url| {
+            let _ = app.update(|cx| cx.open_url(url));
+        }),
+    })?);
     // An update that one window wrote goes to the other windows on the next turn of the loop.
     let (wake, mut woken) = mpsc::unbounded::<()>();
     pool.set_wake(move || {
@@ -136,9 +155,16 @@ fn launch(
     cx.spawn(async move |cx| {
         while let Some(urls) = received.next().await {
             for link in urls.iter().filter_map(|url| DeepLink::parse(url)) {
-                // Sign-in callbacks wait for cloud accounts in the native host.
-                let DeepLink::Open(target) = link else {
-                    continue;
+                let target = match link {
+                    DeepLink::Open(target) => target,
+                    DeepLink::Authentication { link, .. } => {
+                        // The window that started the sign-in takes it, also from the back.
+                        let _ = cx.update(|cx| {
+                            let windows = shell_windows(cx);
+                            route_auth_link(&link, &windows, cx)
+                        });
+                        continue;
+                    }
                 };
                 let _ = cx.update(|cx| {
                     let window = front_window(cx)?;
@@ -266,38 +292,26 @@ fn closed_or_asked(running: &OnceCell<Running>, window: &mut Window, cx: &mut Ap
     false
 }
 
-/// Save every window before a quit. When the save fails, ask in the front window.
-fn quit_or_ask(pool: &WorkspaceSessionPool, cx: &mut App) {
-    let Err(error) = pool.save() else {
-        cx.quit();
-        return;
-    };
-    let Some(window) = front_window(cx) else {
-        cx.quit();
-        return;
-    };
-    let _ = window.update(cx, |_, window, cx| {
-        let answer = window.prompt(
-            PromptLevel::Critical,
-            "AFFiNE could not save your changes.",
-            Some(&format!("{error:#}")),
-            &[KEEP_OPEN, QUIT_WITHOUT_SAVING],
-            cx,
-        );
-        cx.spawn(async move |_, cx| {
-            if answer.await == Ok(1) {
-                let _ = cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    });
-}
-
 /// The active window, else any window of the app.
 fn front_window(cx: &App) -> Option<WindowHandle<DesktopShellView>> {
-    cx.active_window()
-        .and_then(|window| window.downcast())
-        .or_else(|| cx.windows().iter().find_map(|window| window.downcast()))
+    quit::front_window(cx)
+}
+
+/// Ask whether to quit without the changes that the save could not write.
+fn ask_to_quit(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
+    let answer = window.prompt(
+        PromptLevel::Critical,
+        "AFFiNE could not save your changes.",
+        Some(&format!("{error:#}")),
+        &[KEEP_OPEN, QUIT_WITHOUT_SAVING],
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        if answer.await == Ok(1) {
+            let _ = cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
 }
 
 /// Run `act` on the front window after the current update, outside the window that dispatched
@@ -329,10 +343,14 @@ fn close_window(windows: &Windows, window: WindowHandle<DesktopShellView>, cx: &
 }
 
 fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
-    cx.on_action({
-        let pool = pool.clone();
-        move |_: &Quit, cx| quit_or_ask(&pool, cx)
-    });
+    quit::bind_quit::<DesktopShellView>(
+        cx,
+        {
+            let pool = pool.clone();
+            move || pool.save()
+        },
+        ask_to_quit,
+    );
     // Cmd+W closes the peek view, the split view, or the tab before the window.
     cx.on_action({
         let windows = windows.clone();
