@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 
 use affine_client::Scope;
+#[cfg(not(target_family = "wasm"))]
+use affine_client::search::BlockSearchHit;
 use affine_store::directory::DocMode;
 use ui::{Bounds, Context, Pixels, Point, Window};
 
@@ -96,6 +98,11 @@ pub enum QuickSearchItem {
         is_journal: bool,
         recent: bool,
     },
+    #[cfg(not(target_family = "wasm"))]
+    Block {
+        hit: BlockSearchHit,
+        title: String,
+    },
     Collection {
         collection_id: String,
         name: String,
@@ -114,9 +121,32 @@ impl QuickSearchItem {
         match self {
             Self::Doc { recent: true, .. } => "Recent",
             Self::Doc { .. } => "Docs",
+            #[cfg(not(target_family = "wasm"))]
+            Self::Block { .. } => "Docs",
             Self::Collection { .. } => "Collections",
             Self::Tag { .. } => "Tags",
             Self::Command(_) => "Actions",
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Doc { doc_id: a, .. }, Self::Doc { doc_id: b, .. }) => a == b,
+            (Self::Block { hit: a, .. }, Self::Block { hit: b, .. }) => {
+                a.doc_id == b.doc_id && a.block_id == b.block_id
+            }
+            (
+                Self::Collection {
+                    collection_id: a, ..
+                },
+                Self::Collection {
+                    collection_id: b, ..
+                },
+            ) => a == b,
+            (Self::Tag { tag_name: a, .. }, Self::Tag { tag_name: b, .. }) => a == b,
+            (Self::Command(a), Self::Command(b)) => a == b,
+            _ => false,
         }
     }
 
@@ -124,6 +154,8 @@ impl QuickSearchItem {
         match self {
             Self::Doc { recent: true, .. } => t.qs_group_recent,
             Self::Doc { .. } => t.qs_group_docs,
+            #[cfg(not(target_family = "wasm"))]
+            Self::Block { .. } => t.qs_group_docs,
             Self::Collection { .. } => t.qs_group_collections,
             Self::Tag { .. } => t.qs_group_tags,
             Self::Command(_) => t.qs_group_actions,
@@ -145,10 +177,14 @@ pub struct QuickSearchState {
     pub(crate) color_mode: ThemePreference,
     /// Resolved workbench locale for command matching and display.
     pub(crate) locale: Locale,
+    #[cfg(not(target_family = "wasm"))]
+    block_query: BlockQuery,
 }
 
 impl QuickSearchState {
     pub fn open(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.block_query.reset();
         self.open = true;
         self.query.clear();
         self.tag_filter_mode = false;
@@ -159,6 +195,8 @@ impl QuickSearchState {
     }
 
     pub fn close(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.block_query.reset();
         self.open = false;
         self.query.clear();
         self.tag_filter_mode = false;
@@ -169,6 +207,8 @@ impl QuickSearchState {
     }
 
     pub fn enter_tag_filter_mode(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.block_query.reset();
         self.tag_filter_mode = true;
         self.query.clear();
         self.last_pointer_pos = None;
@@ -177,6 +217,8 @@ impl QuickSearchState {
     }
 
     pub fn exit_tag_filter_mode(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.block_query.reset();
         self.tag_filter_mode = false;
         self.query.clear();
         self.last_pointer_pos = None;
@@ -185,9 +227,16 @@ impl QuickSearchState {
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
+        #[cfg(not(target_family = "wasm"))]
+        self.block_query.reset();
         self.query = query.into();
         self.selected_index = 0;
         self.scroll_y = 0.0;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn clear_block_matches(&mut self) {
+        self.block_query.reset();
     }
 
     /// Compute ordered document matches + matching quick commands.
@@ -324,6 +373,39 @@ impl QuickSearchState {
             return out;
         }
         out.extend(docs);
+        #[cfg(not(target_family = "wasm"))]
+        if self.block_query.workspace == store.active_workspace().id {
+            for hit in &self.block_query.hits {
+                let Some(entry) = store
+                    .get_doc(&hit.doc_id)
+                    .filter(|entry| !entry.meta.trashed)
+                else {
+                    continue;
+                };
+                let block = || QuickSearchItem::Block {
+                    hit: hit.clone(),
+                    title: entry.meta.title.clone(),
+                };
+                let existing = out.iter_mut().find(|item| match item {
+                    QuickSearchItem::Doc { doc_id, .. } => doc_id == &hit.doc_id,
+                    QuickSearchItem::Block { hit: shown, .. } => shown.doc_id == hit.doc_id,
+                    _ => false,
+                });
+                match existing {
+                    None => out.push(block()),
+                    Some(item @ QuickSearchItem::Doc { .. })
+                        if text_hits.iter().any(|doc| {
+                            doc.doc_id == hit.doc_id
+                                && doc.title_highlights.is_empty()
+                                && doc.matched_tags.is_empty()
+                        }) =>
+                    {
+                        *item = block();
+                    }
+                    _ => {}
+                }
+            }
+        }
         out.extend(collections);
         out.extend(tags);
         let q = query.to_lowercase();
@@ -351,8 +433,144 @@ impl QuickSearchState {
             self.selected_index = 0;
             return;
         }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.block_query.selection_moved = true;
+        }
         let cur = self.selected_index.min(total - 1) as isize;
         self.selected_index = (cur + delta).rem_euclid(total as isize) as usize;
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub type BlockSearchFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = affine_client::ClientResult<Vec<BlockSearchHit>>>>,
+>;
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type BlockSearch = std::rc::Rc<dyn Fn(&str, String) -> BlockSearchFuture>;
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BlockQuery {
+    generation: u64,
+    workspace: String,
+    hits: Vec<BlockSearchHit>,
+    selection_moved: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl BlockQuery {
+    fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.workspace.clear();
+        self.hits.clear();
+        self.selection_moved = false;
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl QuickSearchState {
+    fn apply_block_hits(
+        &mut self,
+        store: &DesktopDocStore,
+        split: &SplitLayout,
+        workspace: &str,
+        hits: Vec<BlockSearchHit>,
+    ) {
+        let selected = if self.block_query.selection_moved {
+            self.items_with_split(store, split)
+                .into_iter()
+                .nth(self.selected_index)
+        } else {
+            None
+        };
+        self.block_query.workspace.clear();
+        self.block_query.workspace.push_str(workspace);
+        self.block_query.hits = hits;
+        if self.block_query.selection_moved {
+            let items = self.items_with_split(store, split);
+            self.selected_index = selected
+                .and_then(|selected| items.iter().position(|item| item.same_target(&selected)))
+                .unwrap_or_else(|| self.selected_index.min(items.len().saturating_sub(1)));
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl DesktopShellView {
+    pub(crate) fn open_search_block(
+        &mut self,
+        doc_id: &str,
+        block_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let workspace = &self.state.store.active_workspace().id;
+        let origin = self
+            .editor_host
+            .workspace_origins
+            .get(workspace)
+            .cloned()
+            .unwrap_or_else(playground::default_block_link_origin);
+        let url = playground::BlockLink::document_url(
+            &origin,
+            workspace,
+            doc_id,
+            None,
+            &[block_id],
+            &[] as &[&str],
+            false,
+        );
+        playground::BlockLink::parse(&url)
+            .is_some_and(|target| self.open_document_block_link(target, cx))
+    }
+
+    pub(crate) fn query_search_blocks(&self, cx: &mut Context<Self>) {
+        let qs = &self.state.quick_search;
+        let query = qs.query.trim().to_owned();
+        if !qs.open || qs.tag_filter_mode || query.is_empty() {
+            return;
+        }
+        let Some(search) = self.block_search_source() else {
+            return;
+        };
+        let workspace = self.state.store.active_workspace().id.clone();
+        let generation = qs.block_query.generation;
+        let clock = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            clock.timer(std::time::Duration::from_millis(100)).await;
+            let is_current = |shell: &Self| {
+                let qs = &shell.state.quick_search;
+                qs.open
+                    && qs.block_query.generation == generation
+                    && shell.state.store.active_workspace().id == workspace
+                    && shell
+                        .block_search_source()
+                        .is_some_and(|active| std::rc::Rc::ptr_eq(&active, &search))
+            };
+            if !view
+                .update(cx, |shell, _| is_current(shell))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let Ok(hits) = search(&workspace, query).await else {
+                return;
+            };
+            let _ = view.update(cx, |shell, cx| {
+                if is_current(shell) {
+                    let state = &mut shell.state;
+                    state.quick_search.apply_block_hits(
+                        &state.store,
+                        &state.split,
+                        &workspace,
+                        hits,
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -839,6 +1057,30 @@ mod tests {
                     "locale={lang} query={query:?} missed ToggleSidebar"
                 );
             }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn block_hits_use_the_existing_docs_label_in_all_locales() {
+        let hit = QuickSearchItem::Block {
+            hit: BlockSearchHit {
+                doc_id: "doc".into(),
+                block_id: "block".into(),
+                snippet: Vec::new(),
+            },
+            title: "Document".into(),
+        };
+        for lang in [
+            "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt-BR", "ru", "pl", "uk",
+            "it", "ca", "da", "nb-NO", "sv-SE", "ar", "fa", "tr", "hi", "kk", "ur",
+        ] {
+            let strings = crate::i18n::workbench(lang);
+            assert_eq!(
+                hit.localized_group(strings),
+                strings.qs_group_docs,
+                "{lang}"
+            );
         }
     }
 

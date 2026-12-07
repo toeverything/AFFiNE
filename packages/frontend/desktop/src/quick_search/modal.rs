@@ -161,6 +161,22 @@ impl RenderOnce for QuickSearchModal {
                             .unwrap_or_default(),
                     )
                 }
+                #[cfg(not(target_family = "wasm"))]
+                QuickSearchItem::Block { hit, title } => {
+                    let id = format!("{}.{}", hit.doc_id, hit.block_id);
+                    (
+                        ElementId::from(ui::SharedString::from(format!("quick-search-block-{id}"))),
+                        ui::snap_id!("desktop.qs.block.{id}"),
+                        Leading::Svg(DOC_ICON_SVG),
+                        if title.is_empty() {
+                            t.untitled.into()
+                        } else {
+                            title.clone()
+                        },
+                        String::new(),
+                        String::new(),
+                    )
+                }
                 QuickSearchItem::Collection {
                     collection_id,
                     name,
@@ -205,6 +221,13 @@ impl RenderOnce for QuickSearchModal {
             };
             let title = highlighted(title, needle, palette);
             let subtitle = (!subtitle.is_empty()).then(|| highlighted(subtitle, needle, palette));
+            #[cfg(not(target_family = "wasm"))]
+            let subtitle = match &item {
+                QuickSearchItem::Block { hit, .. } => {
+                    Some(highlighted_snippet(&hit.snippet, palette))
+                }
+                _ => subtitle,
+            };
             let is_command = matches!(item, QuickSearchItem::Command(_));
             let hover_shell = self.shell.clone();
             let shell = self.shell.clone();
@@ -258,6 +281,10 @@ impl RenderOnce for QuickSearchModal {
                             if qs.last_pointer_pos != Some(event.position) {
                                 qs.last_pointer_pos = Some(event.position);
                                 if qs.selected_index != index {
+                                    #[cfg(not(target_family = "wasm"))]
+                                    {
+                                        qs.block_query.selection_moved = true;
+                                    }
                                     qs.selected_index = index;
                                     cx.notify();
                                 }
@@ -595,6 +622,34 @@ fn highlighted(text: String, query: &str, palette: DesktopPalette) -> StyledText
     StyledText::new(text).with_highlights(highlights)
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn highlighted_snippet(
+    parts: &[affine_client::search::SnippetPart],
+    palette: DesktopPalette,
+) -> StyledText {
+    let mut text = String::new();
+    let mut highlights = Vec::new();
+    for part in parts {
+        let start = text.len();
+        text.extend(
+            part.text
+                .chars()
+                .map(|c| if c.is_whitespace() { ' ' } else { c }),
+        );
+        if part.matched {
+            highlights.push((
+                start..text.len(),
+                HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    color: Some(palette.accent),
+                    ..HighlightStyle::default()
+                },
+            ));
+        }
+    }
+    StyledText::new(text).with_highlights(highlights)
+}
+
 #[cfg(test)]
 mod tests {
     use affine_store::{
@@ -759,6 +814,204 @@ mod tests {
             .next()
             .expect("headless window");
         (app, handle, window)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn quick_search_block_results_open_and_reveal_on_click_or_enter() {
+        use affine_client::search::{BlockSearchHit, SnippetPart};
+
+        for (click, stale) in [(true, false), (false, false), (false, true)] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            state.open_doc_in_active_pane("doc-sync");
+            let doc_id = state
+                .store
+                .create_doc("Observatory notes", DocMode::Page, None, 10);
+            for index in 0..28 {
+                let text = format!("Observation {}: Record sky conditions.", index + 1);
+                state
+                    .store
+                    .append_paragraph(&doc_id, &text, 11 + index)
+                    .unwrap();
+            }
+            let live_block = state
+                .store
+                .append_paragraph(&doc_id, "Observe the violet quasar tonight.", 39)
+                .unwrap();
+            state
+                .store
+                .append_paragraph(&doc_id, "Check the telescope before sunset.", 40)
+                .unwrap();
+            let block_id = if stale { "removed-block" } else { &live_block };
+            let (app, handle, window) = open_test_shell_with_state(state);
+            let evidence = |name| {
+                if click && let Some(dir) = std::env::var_os("AFFINE_P3_D3_EVIDENCE_DIR") {
+                    let dir = std::path::PathBuf::from(dir);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    app.update(|cx| {
+                        handle
+                            .update(cx, |_, window, _| {
+                                window
+                                    .render_to_image()
+                                    .unwrap()
+                                    .save(dir.join(name))
+                                    .unwrap();
+                            })
+                            .unwrap();
+                    });
+                }
+            };
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.open_search(window, cx);
+                        shell.state.quick_search.set_query("quasar");
+                    })
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            evidence("p3-d3-before.png");
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        let state = &mut shell.state;
+                        let qs = &mut state.quick_search;
+                        qs.block_query.workspace = state.store.active_workspace().id.clone();
+                        qs.block_query.hits = vec![BlockSearchHit {
+                            doc_id: doc_id.clone(),
+                            block_id: block_id.into(),
+                            snippet: [
+                                ("Observe the violet ", false),
+                                ("quasar", true),
+                                (" tonight.", false),
+                            ]
+                            .into_iter()
+                            .map(|(text, matched)| SnippetPart {
+                                text: text.into(),
+                                matched,
+                            })
+                            .collect(),
+                        }];
+                        cx.notify();
+                    })
+                    .expect("desktop view");
+            });
+            window.request_frame();
+            evidence("p3-d3-search.png");
+            let id = format!("desktop.qs.block.{doc_id}.{block_id}");
+            if click {
+                let point = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, _| {
+                            let b = window.frame_snapshot().elements[&id].bounds;
+                            point(px(b.x + b.width / 2.0), px(b.y + b.height / 2.0))
+                        })
+                        .expect("block result")
+                });
+                window.simulate_click(point);
+            } else {
+                app.update(|cx| {
+                    AnyWindowHandle::from(handle)
+                        .update(cx, |_, window, cx| {
+                            window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                        })
+                        .expect("desktop window");
+                });
+            }
+            window.request_frame();
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        let pane = shell.state.split.active();
+                        assert_eq!(pane.active_route().doc_id(), Some(doc_id.as_str()));
+                        assert!(!shell.state.quick_search.open);
+                        let editor = shell.editor_host().pane_entity(pane.id).unwrap();
+                        let editor = editor.read(cx);
+                        if stale {
+                            assert!(editor.block_selection().is_empty());
+                        } else {
+                            assert_eq!(editor.block_selection(), [live_block.as_str()]);
+                            assert!(editor.scroll_offset() > 0.0);
+                        }
+                    })
+                    .expect("desktop view");
+            });
+            evidence("p3-d3-reveal.png");
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn quick_search_keeps_keyboard_target_when_block_results_arrive() {
+        use affine_client::search::BlockSearchHit;
+
+        for has_hits in [false, true] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            state
+                .store
+                .create_doc("Radar notes", DocMode::Page, None, 10);
+            assert!(
+                state
+                    .store
+                    .rename_collection("col-rust-core", "Radar projects")
+            );
+            let (app, handle, window) = open_test_shell_with_state(state);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.open_search(window, cx);
+                        shell.state.quick_search.set_query("radar");
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            let key = |key| {
+                app.update(|cx| {
+                    AnyWindowHandle::from(handle)
+                        .update(cx, |_, window, cx| {
+                            window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                        })
+                        .unwrap();
+                });
+            };
+            key("down");
+            app.update(|cx| {
+                handle.update(cx, |shell, _, cx| {
+                    let state = &mut shell.state;
+                    let qs = &mut state.quick_search;
+                    let second = qs.selected_index;
+                    assert_eq!(second, 1);
+                    assert!(matches!(
+                        &qs.items_with_split(&state.store, &state.split)[second],
+                        QuickSearchItem::Collection { collection_id, .. } if collection_id == "col-rust-core"
+                    ));
+                    let scroll_y = qs.scroll_y;
+                    let hits = has_hits.then(|| BlockSearchHit {
+                        doc_id: "doc-arch".into(),
+                        block_id: "p-1".into(),
+                        snippet: Vec::new(),
+                    }).into_iter().collect();
+                    qs.apply_block_hits(&state.store, &state.split, &state.store.active_workspace().id, hits);
+                    assert_eq!(qs.selected_index, second + usize::from(has_hits));
+                    assert_eq!(qs.scroll_y, scroll_y);
+                    cx.notify();
+                }).unwrap();
+            });
+            window.request_frame();
+            key("enter");
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        assert_eq!(
+                            shell.state.split.active().active_route(),
+                            &DesktopRoute::Collection("col-rust-core".into())
+                        );
+                        assert!(!shell.state.quick_search.open);
+                    })
+                    .unwrap();
+            });
+        }
     }
 
     #[test]

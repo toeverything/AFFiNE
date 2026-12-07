@@ -4,6 +4,7 @@
 //! (5-step frozen `0.27.5` schema, WAL mode, `synchronous = FULL`, `foreign_keys = ON`).
 
 mod blobs;
+mod fts;
 mod quarantine;
 
 use std::collections::BTreeMap;
@@ -43,6 +44,7 @@ const UNPUSHED_SUBDOC_BATCH: usize = 16;
 pub struct SqliteWorkspaceStore {
     space_id: String,
     storage: SqliteDocStorage,
+    block_index: tokio::sync::Mutex<fts::BlockIndex>,
 }
 
 impl SqliteWorkspaceStore {
@@ -65,6 +67,7 @@ impl SqliteWorkspaceStore {
         Ok(Self {
             space_id: space_id.to_string(),
             storage,
+            block_index: Default::default(),
         })
     }
 
@@ -74,7 +77,11 @@ impl SqliteWorkspaceStore {
         let space_id = storage.get_space_id().await?.ok_or_else(|| {
             ClientError::Store("workspace SQLite file has no stored space_id".into())
         })?;
-        Ok(Self { space_id, storage })
+        Ok(Self {
+            space_id,
+            storage,
+            block_index: Default::default(),
+        })
     }
 
     /// Open a standalone static `.affine` / `.db` backup archive with `immutable(true)` and zero
@@ -85,7 +92,11 @@ impl SqliteWorkspaceStore {
         let space_id = storage.get_space_id().await?.ok_or_else(|| {
             ClientError::Store("workspace SQLite file has no stored space_id".into())
         })?;
-        Ok(Self { space_id, storage })
+        Ok(Self {
+            space_id,
+            storage,
+            block_index: Default::default(),
+        })
     }
 
     /// Open an isolated in-memory SQLite store for deterministic tests.
@@ -96,6 +107,7 @@ impl SqliteWorkspaceStore {
         Ok(Self {
             space_id: space_id.to_string(),
             storage,
+            block_index: Default::default(),
         })
     }
 
@@ -553,6 +565,14 @@ impl SqliteWorkspaceStore {
             held_doc_ids: &rollback.server_held_docs,
             acked_seq_prefixes: &acked_seq_prefixes,
         });
+        let mut index = self.block_index.lock().await;
+        index.queue(
+            &self.space_id,
+            updates
+                .iter()
+                .map(|update| update.doc_id.as_str())
+                .chain(rollback.deleted.iter().map(String::as_str)),
+        );
         let commit = self
             .storage
             .apply_session_mutations_atomic(
@@ -599,6 +619,10 @@ impl SqliteWorkspaceStore {
                 });
         }
         session.seed_disk_baseline_docs(updates.into_iter().map(|u| u.doc_id));
+        if !rollback.deleted.is_empty() || commit.rows.iter().any(Option::is_some) {
+            let _ = self.refresh_block_index(&mut index, false).await;
+        }
+        drop(index);
         let held_behind: Vec<String> = commit
             .behind_doc_ids
             .into_iter()
@@ -667,31 +691,6 @@ impl SqliteWorkspaceStore {
             session.seed_unpushed_subdoc_baseline(doc_id.clone(), page);
             session.ensure_loaded_doc_synced(&doc_id, now_ms);
         }
-        Ok(())
-    }
-
-    /// Persist a batch of pending CRDT updates in one `BEGIN IMMEDIATE` WAL transaction.
-    pub async fn persist_pending_updates(
-        &self,
-        updates: &[PendingDocUpdate],
-        peer: Option<&str>,
-        now_ms: i64,
-    ) -> ClientResult<usize> {
-        Ok(self
-            .storage
-            .push_updates_batch(updates, peer, now_ms)
-            .await?
-            .len())
-    }
-
-    /// Persist a single incremental CRDT update for `doc_id`.
-    pub async fn persist_doc_update(
-        &self,
-        doc_id: &str,
-        update_v1: &[u8],
-        now_ms: i64,
-    ) -> ClientResult<()> {
-        self.storage.push_update(doc_id, update_v1, now_ms).await?;
         Ok(())
     }
 

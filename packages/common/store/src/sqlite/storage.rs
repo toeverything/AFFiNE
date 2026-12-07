@@ -272,6 +272,15 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn bundled_sqlite_supports_fts5() {
+        let storage = SqliteDocStorage::new(":memory:");
+        sqlx::query("CREATE VIRTUAL TABLE temp.fts_probe USING fts5(text)")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn upgrades_0274_db_with_legacy_migration_3_checksum_and_preserves_data() {
         let temp_path = std::env::temp_dir().join(format!(
             "affine-store-upgrade-test-{}.db",

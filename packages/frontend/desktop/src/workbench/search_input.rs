@@ -199,6 +199,8 @@ impl DesktopShellView {
         let text = self.search_input.display_text();
         if text != self.state.quick_search.query {
             self.state.quick_search.set_query(text);
+            #[cfg(not(target_family = "wasm"))]
+            self.query_search_blocks(cx);
             window.notify_text_input_changed(&self.quick_search_focus);
         }
         window.notify_text_selection_changed(&self.quick_search_focus);
@@ -363,6 +365,14 @@ impl DesktopShellView {
                     }
                     self.modal_return_focus = Some(self.focus_handle.clone());
                     self.dismiss_modal(window, cx);
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            QuickSearchItem::Block { hit, .. } => {
+                if self.open_search_block(&hit.doc_id, &hit.block_id, cx) {
+                    self.finish_search(true, window, cx);
+                } else {
+                    self.open_search_result(&hit.doc_id, false, window, cx);
                 }
             }
             QuickSearchItem::Command(command) => self.submit_search_command(command, window, cx),

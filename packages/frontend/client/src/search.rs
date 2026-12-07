@@ -264,9 +264,146 @@ impl PartialEq for Candidate<'_> {
 
 impl Eq for Candidate<'_> {}
 
+#[cfg(not(target_family = "wasm"))]
+pub use affine_store::sqlite::fts::{BLOCK_SEARCH_LIMIT, BlockSearchHit, SnippetPart};
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn searchable_blocks(
+    page: &blocksuite_playground_doc::session::PageDocSession,
+) -> crate::ClientResult<Vec<(String, String)>> {
+    use blocksuite_playground_doc::read::{BlockContent, BlockNode};
+
+    let snapshot = page
+        .read_page_snapshot()
+        .map_err(|error| crate::ClientError::Store(error.to_string()))?;
+    let blocks = snapshot
+        .root
+        .iter()
+        .flat_map(BlockNode::walk)
+        .filter_map(|block| {
+            let text = match &block.content {
+                BlockContent::Paragraph { text, .. }
+                | BlockContent::List { text, .. }
+                | BlockContent::Callout { text, .. } => text.plain.clone(),
+                BlockContent::Code { text, .. } => text.clone(),
+                BlockContent::Table(table) => {
+                    use std::collections::HashSet;
+
+                    let rows: HashSet<_> = table.rows.iter().map(|row| &row.row_id).collect();
+                    let columns: HashSet<_> = table
+                        .columns
+                        .iter()
+                        .map(|column| &column.column_id)
+                        .collect();
+                    table
+                        .cells
+                        .iter()
+                        .filter(|((row, column), _)| rows.contains(row) && columns.contains(column))
+                        .map(|(_, cell)| cell.text.plain.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+                _ => return None,
+            };
+            (!text.trim().is_empty()).then(|| (block.id.clone(), text))
+        })
+        .collect();
+    Ok(blocks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn block_search_extracts_plain_text_from_supported_body_blocks() {
+        use blocksuite_playground_doc::{
+            schema::{BlockSpec, ListType, ParagraphType},
+            session::PageDocSession,
+        };
+
+        let mut page = PageDocSession::new("doc", 1).unwrap();
+        page.add_block(
+            "page",
+            BlockSpec::Page {
+                title: "Title".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("page"),
+            None,
+            2,
+        )
+        .unwrap();
+        let blocks = [
+            (
+                "paragraph",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Paragraph text".into(),
+                },
+                "Paragraph text",
+            ),
+            (
+                "heading",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::H1,
+                    text: "Heading text".into(),
+                },
+                "Heading text",
+            ),
+            (
+                "quote",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Quote,
+                    text: "Quoted text".into(),
+                },
+                "Quoted text",
+            ),
+            (
+                "list",
+                BlockSpec::List {
+                    list_type: ListType::Bulleted,
+                    text: "List text".into(),
+                    checked: false,
+                    order: None,
+                },
+                "List text",
+            ),
+            (
+                "code",
+                BlockSpec::Code {
+                    text: "Code text".into(),
+                    language: Some("rust".into()),
+                    caption: "Caption".into(),
+                },
+                "Code text",
+            ),
+            (
+                "table",
+                BlockSpec::Table {
+                    rows: vec![vec!["Cell text".into()]],
+                },
+                "Cell text",
+            ),
+        ];
+        let expected: Vec<_> = blocks
+            .iter()
+            .map(|(id, _, text)| (id.to_string(), text.to_string()))
+            .collect();
+        for (index, (id, spec, _)) in blocks.into_iter().enumerate() {
+            page.add_block(id, spec, Some("note"), None, 3 + index as u64)
+                .unwrap();
+        }
+        assert_eq!(searchable_blocks(&page).unwrap(), expected);
+    }
 
     #[test]
     fn weighted_search_preserves_unicode_field_scores_and_highlights() {

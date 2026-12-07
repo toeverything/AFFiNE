@@ -1,14 +1,20 @@
 //! Connected workspace lifecycle of the desktop workbench.
 
 use super::DesktopShellView;
-use crate::doc_store::{PendingUpdates, SessionWriter, merge_pending_updates};
-use affine_client::{ClientError, ClientResult, SqliteSyncHost, WorkspaceSession};
+use crate::{
+    doc_store::{PendingUpdates, SessionWriter, merge_pending_updates},
+    quick_search::BlockSearch,
+};
+use affine_client::{
+    ClientError, ClientResult, SqliteSyncHost, WorkspaceSession, search::BLOCK_SEARCH_LIMIT,
+};
 use affine_store::PeerSyncEvent;
 use std::{
     cell::RefCell,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::PathBuf,
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -22,6 +28,7 @@ pub(super) struct ConnectedWorkspace {
     pub(super) workspace_id: String,
     save: Box<dyn Fn() -> ClientResult<()>>,
     explorer_prefs: Option<RefCell<ExplorerPrefsFile>>,
+    search: BlockSearch,
     _timer: ui::Task<()>,
 }
 
@@ -146,10 +153,26 @@ impl DesktopShellView {
             pending.clone(),
             now_ms,
         ));
+        let search: BlockSearch = {
+            let host = host.clone();
+            let session = session.clone();
+            Rc::new(move |_, query| {
+                let host = host.clone();
+                let session = session.clone();
+                Box::pin(async move {
+                    host.run_local(session, move |_, runtime, store| {
+                        runtime.block_on(store.search_blocks(&query, BLOCK_SEARCH_LIMIT))
+                    })
+                    .await
+                })
+            })
+        };
+        self.state.quick_search.clear_block_matches();
         self.connection = Some(ConnectedWorkspace {
             workspace_id,
             save,
             explorer_prefs,
+            search,
             _timer: cx.spawn(async move |view, _cx| {
                 loop {
                     clock.timer(SqliteSyncHost::INTERVAL).await;
@@ -178,6 +201,12 @@ impl DesktopShellView {
         Ok(())
     }
 
+    pub(crate) fn block_search_source(&self) -> Option<BlockSearch> {
+        let connection = self.connection.as_ref()?;
+        (connection.workspace_id == self.state.store.active_workspace().id)
+            .then(|| connection.search.clone())
+    }
+
     pub(super) fn save_connected_workspace(&self) -> ClientResult<()> {
         if let Some(connection) = &self.connection {
             (connection.save)()?;
@@ -203,6 +232,7 @@ impl DesktopShellView {
         self.save_connected_workspace()?;
         self.state.store.unbind_writer();
         self.connection = None;
+        self.state.quick_search.clear_block_matches();
         Ok(())
     }
 }

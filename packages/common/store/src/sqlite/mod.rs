@@ -1,5 +1,6 @@
 pub mod blob;
 pub mod doc;
+pub mod fts;
 pub mod migrations;
 pub mod paths;
 pub mod pushed_clock;
