@@ -524,7 +524,7 @@ pub(super) fn render_display_menu(
                 ),
         );
 
-    let mut menu = div()
+    div()
         .id("desktop.explorer.menu")
         .snapshot("desktop.explorer.menu", Some("desktop.workbench"))
         .occlude()
@@ -571,15 +571,5 @@ pub(super) fn render_display_menu(
                 app.stop_propagation();
             }
         })
-        .child(scroll_viewport);
-
-    let state_out = controls.state.clone();
-    menu.interactivity().on_mouse_down_out(move |_, _, app| {
-        state_out.update(app, |state, cx| {
-            state.popup = None;
-            cx.notify();
-        });
-    });
-
-    menu
+        .child(scroll_viewport)
 }

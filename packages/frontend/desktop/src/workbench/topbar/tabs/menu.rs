@@ -3,14 +3,14 @@
 use ui::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseDownEvent,
     ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, point, px,
+    div, point, prelude::FluentBuilder as _, px,
 };
 
 use super::{DesktopPalette, DesktopShellView, SPLIT_BREAKPOINT, TabStripScroll};
+use crate::motion::anchored_overlay::AnchoredOverlay;
 
 const MENU_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 28.0;
-const SEPARATOR_HEIGHT: f32 = 9.0;
 const PADDING: f32 = 4.0;
 
 /// An open tab menu: the tab and the view that the pointer opened it on.
@@ -136,14 +136,9 @@ pub(super) fn render_tab_menu(
     let stored = state.read(cx);
     let menu = stored.menu.as_ref()?;
     let (tab, view, position, focus) = (menu.tab, menu.view, menu.position, menu.focus.clone());
+    let accepts_input = true;
     let viewport = window.viewport_size();
-    let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-    let groups = groups(shell, tab, width >= SPLIT_BREAKPOINT)?;
-    let rows: usize = groups.iter().map(Vec::len).sum();
-    let menu_height = 2.0 * PADDING
-        + 2.0
-        + rows as f32 * ROW_HEIGHT
-        + (groups.len() - 1) as f32 * SEPARATOR_HEIGHT;
+    let groups = groups(shell, tab, f32::from(viewport.width) >= SPLIT_BREAKPOINT)?;
     let shell_entity = cx.entity();
     let mut panel = div()
         .id("desktop.app_tabs.menu")
@@ -152,13 +147,6 @@ pub(super) fn render_tab_menu(
             Some("desktop.shell.root"),
         )
         .track_focus(&focus)
-        .absolute()
-        .left(px(f32::from(position.x)
-            .min(width - MENU_WIDTH - 8.0)
-            .max(8.0)))
-        .top(px(f32::from(position.y)
-            .min(height - menu_height - 8.0)
-            .max(8.0)))
         .w(px(MENU_WIDTH))
         .flex()
         .flex_col()
@@ -211,7 +199,7 @@ pub(super) fn render_tab_menu(
                     .text_size(px(14.0))
                     .text_color(palette.text_primary)
                     .cursor_pointer()
-                    .tab_index(0)
+                    .when(accepts_input, |el| el.tab_index(0))
                     .hover(move |style| style.bg(palette.hover_color))
                     .focus_visible(move |style| style.bg(palette.hover_color))
                     .on_click(move |_, window, app| {
@@ -228,30 +216,37 @@ pub(super) fn render_tab_menu(
     }
     let dismiss = state;
     Some(
-        deferred(
-            anchored().position(point(px(0.0), px(0.0))).child(
-                div()
-                    .w(viewport.width)
-                    .h(viewport.height)
-                    .child(
-                        div()
-                            .id("desktop.app_tabs.menu.dismiss")
-                            .snapshot(
-                                ui::snap_id!("desktop.app_tabs.menu.dismiss"),
-                                Some("desktop.shell.root"),
-                            )
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .on_any_mouse_down(move |_, window, app| {
-                                close_menu(&dismiss, &shell_entity, window, app);
-                                app.stop_propagation();
-                            }),
-                    )
-                    .child(panel),
-            ),
-        )
-        .priority(1)
-        .into_any_element(),
+        div()
+            .absolute()
+            .size(px(0.0))
+            .child(
+                deferred(
+                    anchored().position(point(px(0.0), px(0.0))).child(
+                        div().w(viewport.width).h(viewport.height).child(
+                            div()
+                                .id("desktop.app_tabs.menu.dismiss")
+                                .snapshot(
+                                    ui::snap_id!("desktop.app_tabs.menu.dismiss"),
+                                    Some("desktop.shell.root"),
+                                )
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .on_any_mouse_down(move |_, window, app| {
+                                    close_menu(&dismiss, &shell_entity, window, app);
+                                    app.stop_propagation();
+                                }),
+                        ),
+                    ),
+                )
+                .priority(1),
+            )
+            .child(
+                AnchoredOverlay::at_point(position, panel)
+                    .margin(px(8.0))
+                    .priority(1)
+                    .enter_key("desktop.app_tabs.menu"),
+            )
+            .into_any_element(),
     )
 }

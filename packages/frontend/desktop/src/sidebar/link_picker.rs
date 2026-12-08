@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use affine_client::organize::LinkKind;
 use ui::{
     App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::icons;
@@ -15,7 +15,7 @@ use ui_tokens::icons;
 use super::{Popup, SidebarState, controls::popup_panel};
 use crate::{
     COLLECTION_ICON_SVG, DesktopFlexExt as _, DesktopPalette, doc_store::DesktopDocStore,
-    i18n::WorkbenchStrings, workbench::DesktopShellView,
+    i18n::WorkbenchStrings, motion::anchored_overlay::AnchoredOverlay, workbench::DesktopShellView,
 };
 
 const ROW_HEIGHT: f32 = 30.0;
@@ -242,6 +242,76 @@ impl RenderOnce for LinkPickerView {
             );
         }
         let panel = self.panel.child(self.rows_box.child(rows));
-        deferred(anchored().position(self.position).child(panel))
+        AnchoredOverlay::at_point(self.position, panel)
+            .margin(px(8.0))
+            .enter_key("desktop.sidebar.link_picker")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
+        size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{DesktopAppState, register_desktop_fonts};
+
+    #[test]
+    fn link_picker_clamps_inside_bottom_viewport_edge() {
+        let platform = HeadlessPlatform::new(1024, 520, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            register_desktop_fonts(cx).expect("fonts");
+        });
+        let window = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1024.0), px(520.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-07");
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("open desktop shell")
+        });
+        let headless = platform.windows().pop().expect("headless window");
+        headless.request_frame();
+
+        app.update(|cx| {
+            window
+                .update(cx, |view, _, cx| {
+                    let picker = LinkPicker::new(
+                        "folder-1".into(),
+                        LinkKind::Tag,
+                        point(px(120.0), px(495.0)),
+                    );
+                    view.state.sidebar.popup = Some(Popup::LinkPicker(picker));
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        headless.request_frame();
+        let bounds = app.update(|cx| {
+            window
+                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .unwrap()
+                .elements["desktop.sidebar.link_picker"]
+                .bounds
+        });
+        assert!(
+            bounds.y >= 0.0 && bounds.y + bounds.height <= 520.0,
+            "link_picker overflowed viewport bottom: y={} h={}",
+            bounds.y,
+            bounds.height
+        );
     }
 }

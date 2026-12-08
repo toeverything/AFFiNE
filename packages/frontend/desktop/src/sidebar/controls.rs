@@ -1,12 +1,9 @@
 //! Workspace selector and document creation controls.
 
-use std::{cell::Cell, rc::Rc};
-
 use affine_store::directory::DocMode;
 use ui::{
-    Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Stateful,
-    StatefulInteractiveElement, Styled, anchored, canvas, deferred, div,
-    prelude::FluentBuilder as _, px, svg,
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::ThemeMode;
 
@@ -16,6 +13,7 @@ use crate::{
     PLUS_ICON_SVG, SEARCH_ICON_SVG, SIDEBAR_TOGGLE_SVG,
     doc_store::DesktopDocStore,
     i18n::WorkbenchStrings,
+    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
     settings_modal::{WorkspaceAvatar, workspace_avatar_for_id},
     sidebar_tree::nav_row,
     workbench::DesktopShellView,
@@ -58,17 +56,21 @@ pub(super) fn workspace_header(
     .snapshot("desktop.sidebar.workspace_switcher", None)
     .when_some(trigger_bounds.clone(), |el, bounds| {
         el.relative()
-            .child(trigger_hit_area(bounds))
-            .child(dropdown(user_info::workspace_list(
-                store,
-                cloud,
-                prefs_path,
-                t,
-                language,
-                palette,
-                trigger_bounds,
-                cx,
-            )))
+            .child(trigger_hit_area(bounds.clone()))
+            .child(dropdown_for_trigger(
+                "desktop.sidebar.workspace_dropdown",
+                bounds,
+                user_info::workspace_list(
+                    store,
+                    cloud,
+                    prefs_path,
+                    t,
+                    language,
+                    palette,
+                    trigger_bounds,
+                    cx,
+                ),
+            ))
     })
     .on_click(cx.listener(|this, _, _, cx| {
         this.cloud.notifications.visible = false;
@@ -176,9 +178,16 @@ pub(super) fn quick_actions(
                     cx.notify();
                 }))
             })
-            .when(menu_open, |el| {
-                el.child(dropdown(new_doc_menu(t, palette, trigger_bounds, cx)))
-            }),
+            .when_some(
+                menu_open.then(|| trigger_bounds.clone()).flatten(),
+                |el, bounds| {
+                    el.child(dropdown_for_trigger(
+                        "desktop.sidebar.new_doc_dropdown",
+                        bounds,
+                        new_doc_menu(t, palette, trigger_bounds, cx),
+                    ))
+                },
+            ),
         );
     div()
         .h(px(36.0))
@@ -254,12 +263,27 @@ fn new_doc_menu(
 }
 
 pub(super) fn dropdown(panel: impl IntoElement) -> impl IntoElement {
+    let bounds = PopupTriggerBounds::default();
     div()
         .absolute()
-        .top(ui::relative(1.0))
-        .left(px(0.0))
-        .mt(px(4.0))
-        .child(deferred(anchored().child(panel)))
+        .inset_0()
+        .child(trigger_hit_area(bounds.clone()))
+        .child(dropdown_for_trigger(
+            "desktop.sidebar.user_dropdown",
+            bounds,
+            panel,
+        ))
+}
+
+fn dropdown_for_trigger(
+    key: &'static str,
+    bounds: PopupTriggerBounds,
+    panel: impl IntoElement,
+) -> impl IntoElement {
+    AnchoredOverlay::for_trigger(bounds, OverlayPlacement::Start, div().id(key).child(panel))
+        .gap(px(4.0))
+        .margin(px(8.0))
+        .enter_key(key)
 }
 
 fn button(
@@ -288,7 +312,7 @@ fn button(
         )
 }
 
-pub(super) type PopupTriggerBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+pub(super) type PopupTriggerBounds = TriggerBounds;
 
 pub(super) fn trigger_hit_area(bounds: PopupTriggerBounds) -> impl IntoElement {
     canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})

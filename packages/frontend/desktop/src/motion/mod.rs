@@ -1,5 +1,7 @@
 //! Motion policy and frame scheduling for the desktop shell.
 
+pub(crate) mod anchored_overlay;
+
 use ui::{
     AnyElement, App, Bounds, ContentMask, Context, Element, ElementId, Empty, Entity, Global,
     GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, RenderOnce, ScaledPixels,

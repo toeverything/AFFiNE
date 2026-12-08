@@ -14,7 +14,9 @@ use affine_store::workspace_db::CollectionFilter;
 use super::{
     FILTERS, FilterCx, FilterEdits as _, FilterMenu, ValueKind, choice_label, definition, has_value,
 };
-use crate::{DesktopFlexExt as _, doc_store::DesktopDocStore};
+use crate::{
+    DesktopFlexExt as _, doc_store::DesktopDocStore, motion::anchored_overlay::AnchoredOverlay,
+};
 
 /// The height of one menu row.
 const ROW_HEIGHT: f32 = 32.0;
@@ -249,8 +251,7 @@ pub(crate) fn render(
         .bg(palette.bg_elevated)
         .text_color(palette.text_primary)
         .shadow(crate::theme_shadow(fcx.theme, "--affine-menu-shadow"))
-        .on_click(|_, _, app| app.stop_propagation())
-        .on_mouse_down_out(move |_, _, app| close.set_menu(app, None));
+        .on_click(|_, _, app| app.stop_propagation());
     if let Some(title) = title {
         panel = panel
             .child(
@@ -341,8 +342,11 @@ pub(crate) fn render(
             .child(list),
     );
     Some(
-        ui::deferred(ui::anchored().position(position).child(panel))
+        AnchoredOverlay::at_point(position, panel)
+            .margin(px(WINDOW_MARGIN))
             .priority(2)
+            .enter_key("desktop.explorer.filters.menu")
+            .on_dismiss(move |_, app| close.set_menu(app, None))
             .into_any_element(),
     )
 }

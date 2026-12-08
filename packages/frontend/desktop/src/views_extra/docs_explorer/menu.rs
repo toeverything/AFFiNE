@@ -29,7 +29,6 @@ pub(super) fn render_menu(
     let language = &controls.shell.read(app).state.display_language;
     let locale = crate::i18n::Locale::parse(language);
     let t = crate::i18n::workbench(language);
-    let state = controls.state.clone();
     let mut menu = div()
         .id("desktop.explorer.menu")
         .snapshot(
@@ -48,12 +47,6 @@ pub(super) fn render_menu(
         .text_color(palette.text_primary)
         .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"));
     menu.style().max_size.height = Some(max_height.into());
-    menu.interactivity().on_mouse_down_out(move |_, _, app| {
-        state.update(app, |state, cx| {
-            state.popup = None;
-            cx.notify();
-        });
-    });
     let item =
         |id: &'static str, label: &'static str, icon: &'static [u8], enabled: bool| {
             let color = if id == "trash" && enabled {

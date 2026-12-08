@@ -7,8 +7,8 @@ use affine_store::{
 };
 use ui::{
     App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, prelude::FluentBuilder as _, px, svg,
+    Point, RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, svg,
 };
 
 use ui_tokens::icons;
@@ -24,6 +24,7 @@ use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, FOLDER_ICON_SVG, INFO_ICON_SVG, PLUS_ICON_SVG,
     TRASH_ICON_SVG,
     i18n::{WorkbenchStrings, tree_menu_label},
+    motion::anchored_overlay::AnchoredOverlay,
     sidebar_tree::{DocPath, TreeGroup},
     split_view::{DesktopRoute, DocViewMode},
     workbench::DesktopShellView,
@@ -287,26 +288,20 @@ pub(super) fn tree_popup(
     }
     Some(ui::ViewElement::new(TreePopup {
         panel,
-        target: tree.target.clone(),
-        favorite: tree.favorite,
+        tree: tree.clone(),
         commands,
-        position: tree.position,
         t,
         palette,
-        scroll_y: tree.scroll_y,
         shell: cx.entity(),
     }))
 }
 
 struct TreePopup {
     panel: Stateful<Div>,
-    target: TreeTarget,
-    favorite: bool,
+    tree: TreeMenu,
     commands: Vec<Command>,
-    position: Point<Pixels>,
     t: &'static WorkbenchStrings,
     palette: DesktopPalette,
-    scroll_y: Pixels,
     shell: Entity<DesktopShellView>,
 }
 
@@ -314,9 +309,9 @@ impl RenderOnce for TreePopup {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let readonly = self.shell.read(app).is_workspace_readonly();
         let viewport = window.viewport_size();
+        let max_h = (viewport.height - px(16.0)).max(px(0.0));
         let mut panel = self.panel;
-        panel.style().max_size.width = Some(viewport.width.into());
-        panel.style().max_size.height = Some(viewport.height.into());
+        panel.style().max_size.height = Some(max_h.into());
 
         let mut content = div().w_full().flex().flex_col().flex_shrink(0.0);
         let mut height = px(0.0);
@@ -334,9 +329,9 @@ impl RenderOnce for TreePopup {
                         .bg(self.palette.border),
                 );
             }
-            let (key, icon) = command.presentation(self.favorite);
+            let (key, icon) = command.presentation(self.tree.favorite);
             let label = tree_menu_label(key, self.t);
-            let target = self.target.clone();
+            let target = self.tree.target.clone();
             let enabled = !readonly || !command.writes();
             let shell = self.shell.clone();
             let row = tree_menu_row(key, label, icon, self.palette, enabled, command.dangerous())
@@ -355,13 +350,14 @@ impl RenderOnce for TreePopup {
         }
 
         if height > px(0.0) {
-            let max_scroll = (height + MENU_PADDING_AND_BORDER - viewport.height).max(px(0.0));
-            panel = panel.child(content.relative().top(-self.scroll_y.min(max_scroll)));
+            let max_scroll = (height + MENU_PADDING_AND_BORDER - max_h).max(px(0.0));
+            let scroll_y = self.tree.scroll_y.min(max_scroll);
+            panel = panel.child(content.relative().top(-scroll_y));
             if max_scroll > px(0.0) {
                 let shell = self.shell;
                 panel = panel
                     .snapshot_scroll_range(
-                        ui::point(px(0.0), self.scroll_y.min(max_scroll)),
+                        ui::point(px(0.0), scroll_y),
                         ui::point(px(0.0), max_scroll),
                     )
                     .overflow_hidden()
@@ -377,7 +373,9 @@ impl RenderOnce for TreePopup {
                     });
             }
         }
-        deferred(anchored().position(self.position).child(panel))
+        AnchoredOverlay::at_point(self.tree.position, panel)
+            .margin(px(8.0))
+            .enter_key("desktop.sidebar.tree_menu")
     }
 }
 
@@ -465,14 +463,12 @@ impl Command {
             Self::ViewInfo => ("View Info", INFO_ICON_SVG),
             Self::OpenTab => ("Open in new tab", icons::OPEN_IN_NEW.svg.as_bytes()),
             Self::OpenSplit => ("Open in split view", icons::SPLIT_VIEW.svg.as_bytes()),
-            Self::ToggleFavorite if favorite => {
+            Self::ToggleFavorite | Self::FavoriteFolder if favorite => {
                 ("Remove from favorites", icons::FAVORITED.svg.as_bytes())
             }
-            Self::ToggleFavorite => ("Add to favorites", icons::FAVORITE.svg.as_bytes()),
-            Self::FavoriteFolder if favorite => {
-                ("Remove from favorites", icons::FAVORITED.svg.as_bytes())
+            Self::ToggleFavorite | Self::FavoriteFolder => {
+                ("Add to favorites", icons::FAVORITE.svg.as_bytes())
             }
-            Self::FavoriteFolder => ("Add to favorites", icons::FAVORITE.svg.as_bytes()),
             Self::AddLinkedPage => ("Add linked doc", icons::LINKED_PAGE.svg.as_bytes()),
             Self::Duplicate => ("Duplicate", icons::DUPLICATE.svg.as_bytes()),
             Self::Rename => ("Rename", icons::EDIT.svg.as_bytes()),
@@ -674,8 +670,8 @@ fn begin_rename(
         TreeTarget::Folder(id) => store
             .folder_rows
             .iter()
-            .find(|row| &row.id == id)
-            .map(|row| row.data.clone()),
+            .find(|r| &r.id == id)
+            .map(|r| r.data.clone()),
         TreeTarget::Group(DesktopRoute::Tag(id)) => Some(store.tag_label(id)),
         TreeTarget::Group(DesktopRoute::Collection(id)) => store
             .collections
@@ -690,10 +686,8 @@ fn begin_rename(
         focus.focus(window, cx);
         window.request_virtual_keyboard();
         tree.scroll_y = px(0.0);
-        let (palette, lang) = (
-            crate::palette_for(shell.state.theme),
-            &shell.state.display_language,
-        );
+        let palette = crate::palette_for(shell.state.theme);
+        let lang = &shell.state.display_language;
         tree.rename = Some(cx.new(|_| NameInput::new(value, focus, palette, lang)));
     }
 }
@@ -722,10 +716,8 @@ fn edit_name(
                 match &target {
                     TreeTarget::Doc { id, .. } => {
                         shell.state.logical_clock_ms += 10;
-                        shell
-                            .state
-                            .store
-                            .rename_doc(id, &name, shell.state.logical_clock_ms);
+                        let ts = shell.state.logical_clock_ms;
+                        shell.state.store.rename_doc(id, &name, ts);
                     }
                     TreeTarget::Folder(id) => {
                         shell.state.store.rename_folder(id, &name);
