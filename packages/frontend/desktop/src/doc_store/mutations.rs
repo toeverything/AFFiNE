@@ -23,7 +23,7 @@ use super::template::clone_template_body;
 pub(super) use super::template::{read_root_workspace_name, write_root_workspace_name};
 use super::{
     DesktopDocMeta, DesktopDocStore, DocHydrationState, LiveDocEntry, OutlineHeading,
-    build_basic_doc_session, populate_note_and_surface_ids,
+    WorkspaceKind, build_basic_doc_session, populate_note_and_surface_ids,
 };
 
 const NEW_DOC_SUMMARY: &str = "New document ready for collaborative Page and Edgeless editing.";
@@ -656,7 +656,11 @@ impl DesktopDocStore {
             let trimmed = name.trim();
             if !trimmed.is_empty() {
                 self.workspaces[self.active_workspace_idx].name = trimmed.to_owned();
+                return;
             }
+        }
+        if self.workspaces[self.active_workspace_idx].kind == WorkspaceKind::Cloud {
+            self.workspaces[self.active_workspace_idx].name = "Untitled".to_owned();
         }
     }
 
@@ -675,7 +679,6 @@ impl DesktopDocStore {
         {
             return false;
         }
-        let space_id = self.active_workspace().id.clone();
         let now = self.writer_now();
         let session_diff = self.with_session(now, |session| {
             let diff = {
@@ -689,9 +692,10 @@ impl DesktopDocStore {
                 diff
             };
             if let Some(bytes) = &diff {
-                session.queue_doc_update(&space_id, bytes.clone(), now)?;
+                let root_doc_id = session.space_id().to_owned();
+                session.queue_doc_update(&root_doc_id, bytes.clone(), now)?;
                 session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
-                    doc_id: space_id.clone(),
+                    doc_id: root_doc_id,
                     update: bytes.clone(),
                 }]);
             }

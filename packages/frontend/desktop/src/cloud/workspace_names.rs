@@ -1,6 +1,9 @@
 //! Resolve, cache, and synchronize cloud workspace display names from root documents (`meta.name`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+};
 
 use affine_client::AccountAccess;
 use affine_store::{AccountScope, workspace_db::WorkspaceRootDoc};
@@ -31,6 +34,8 @@ pub(crate) struct WorkspaceNameCache {
     in_flight: BTreeMap<(AccountScope, String), u64>,
     fetched: BTreeSet<(AccountScope, String)>,
     failed: BTreeSet<(AccountScope, String)>,
+    state_epoch: u64,
+    last_synced_signature: Option<u64>,
 }
 
 impl WorkspaceNameCache {
@@ -50,11 +55,18 @@ impl WorkspaceNameCache {
             .retain(|(entry_scope, _), _| entry_scope != scope);
         self.fetched.retain(|(entry_scope, _)| entry_scope != scope);
         self.failed.retain(|(entry_scope, _)| entry_scope != scope);
+        self.bump_state_epoch();
     }
 
     pub(crate) fn reset_fetches(&mut self) {
         self.fetched.clear();
         self.failed.clear();
+        self.bump_state_epoch();
+    }
+
+    fn bump_state_epoch(&mut self) {
+        self.state_epoch = self.state_epoch.wrapping_add(1);
+        self.last_synced_signature = None;
     }
 
     fn allocate_request_id(&mut self) -> u64 {
@@ -203,6 +215,7 @@ impl DesktopShellView {
                 .workspace_names
                 .names
                 .insert(key, trimmed.clone());
+            self.cloud.workspace_names.bump_state_epoch();
             if let Some(store) = self.collab_runtime.workspace_name_store.as_mut() {
                 store.save_name(scope, workspace_id, &trimmed);
             }
@@ -251,8 +264,11 @@ impl DesktopShellView {
         let key = (scope.clone(), workspace_id.to_owned());
         let cache_changed = self.cloud.workspace_names.names.remove(&key).is_some();
         let mut changed = cache_changed;
-        if cache_changed && let Some(store) = self.collab_runtime.workspace_name_store.as_mut() {
-            store.remove_name(scope, workspace_id);
+        if cache_changed {
+            self.cloud.workspace_names.bump_state_epoch();
+            if let Some(store) = self.collab_runtime.workspace_name_store.as_mut() {
+                store.remove_name(scope, workspace_id);
+            }
         }
         if let Some(account) = self.cloud.accounts.get_mut(scope)
             && let Some(workspace) = account
@@ -300,7 +316,77 @@ impl DesktopShellView {
         }
     }
 
+    fn workspace_names_sync_signature(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.cloud.workspace_names.state_epoch.hash(&mut hasher);
+        self.collab_runtime
+            .catalog_ports
+            .is_some()
+            .hash(&mut hasher);
+        self.collab_runtime
+            .workspace_name_store
+            .is_some()
+            .hash(&mut hasher);
+        self.cloud.accounts.len().hash(&mut hasher);
+        for (scope, account) in &self.cloud.accounts {
+            scope.origin.as_str().hash(&mut hasher);
+            scope.user_id.as_str().hash(&mut hasher);
+            std::mem::discriminant(&self.cloud.access(scope)).hash(&mut hasher);
+            self.cloud
+                .auth_generations
+                .get(scope)
+                .copied()
+                .hash(&mut hasher);
+            account.workspaces.len().hash(&mut hasher);
+            for workspace in &account.workspaces {
+                workspace.id.as_str().hash(&mut hasher);
+                workspace.name.as_str().hash(&mut hasher);
+            }
+        }
+        if let Some(runtime) = self.cloud_runtime.as_ref() {
+            true.hash(&mut hasher);
+            runtime.accounts.len().hash(&mut hasher);
+            for (scope, account) in &runtime.accounts {
+                scope.origin.as_str().hash(&mut hasher);
+                scope.user_id.as_str().hash(&mut hasher);
+                account.workspaces.len().hash(&mut hasher);
+                for workspace in &account.workspaces {
+                    workspace.id.as_str().hash(&mut hasher);
+                    workspace.name.as_str().hash(&mut hasher);
+                }
+            }
+        } else {
+            false.hash(&mut hasher);
+        }
+        let active = self.state.store.active_workspace();
+        active.id.as_str().hash(&mut hasher);
+        active.name.as_str().hash(&mut hasher);
+        if let Some(binding) = self.cloud.binding.as_ref() {
+            true.hash(&mut hasher);
+            binding.scope.origin.as_str().hash(&mut hasher);
+            binding.scope.user_id.as_str().hash(&mut hasher);
+            binding.remote_id.as_str().hash(&mut hasher);
+            binding.shell_id.as_str().hash(&mut hasher);
+        } else {
+            false.hash(&mut hasher);
+        }
+        self.cloud.workspace_names.names.len().hash(&mut hasher);
+        self.cloud.workspace_names.in_flight.len().hash(&mut hasher);
+        self.cloud.workspace_names.fetched.len().hash(&mut hasher);
+        self.cloud.workspace_names.failed.len().hash(&mut hasher);
+        self.cloud
+            .workspace_names
+            .loaded_stores
+            .len()
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
     pub(crate) fn sync_cloud_workspace_names(&mut self, cx: &mut Context<Self>) {
+        let signature = self.workspace_names_sync_signature();
+        if self.cloud.workspace_names.last_synced_signature == Some(signature) {
+            return;
+        }
         self.apply_cached_workspace_names();
         self.sync_active_cloud_workspace_name();
         for scope in self.cloud.accounts.keys() {
@@ -314,22 +400,38 @@ impl DesktopShellView {
                     .workspace_names
                     .failed
                     .retain(|(entry_scope, _)| entry_scope != scope);
+                self.cloud.workspace_names.bump_state_epoch();
             }
         }
         let Some(factory) = self.collab_runtime.catalog_ports.clone() else {
+            self.cloud.workspace_names.last_synced_signature =
+                Some(self.workspace_names_sync_signature());
             return;
         };
         let available_slots =
             MAX_CONCURRENT_NAME_FETCHES.saturating_sub(self.cloud.workspace_names.in_flight.len());
         if available_slots == 0 {
+            self.cloud.workspace_names.last_synced_signature =
+                Some(self.workspace_names_sync_signature());
             return;
         }
+        let active_mounted = self
+            .active_cloud_workspace()
+            .map(|(scope, remote_id, _, _)| (scope, remote_id));
         let mut to_fetch = Vec::new();
         for (scope, account) in &self.cloud.accounts {
             if self.cloud.access(scope) != AccountAccess::Active {
                 continue;
             }
             for workspace in &account.workspaces {
+                if active_mounted
+                    .as_ref()
+                    .is_some_and(|(active_scope, active_id)| {
+                        active_scope == scope && active_id == &workspace.id
+                    })
+                {
+                    continue;
+                }
                 let key = (scope.clone(), workspace.id.clone());
                 if self.cloud.workspace_names.in_flight.contains_key(&key)
                     || self.cloud.workspace_names.fetched.contains(&key)
@@ -361,6 +463,7 @@ impl DesktopShellView {
                     if this.cloud.workspace_names.in_flight.get(&key) == Some(&request_id) {
                         this.cloud.workspace_names.in_flight.remove(&key);
                     }
+                    this.cloud.workspace_names.bump_state_epoch();
                     let still_current = this.cloud.access(&scope) == AccountAccess::Active
                         && this.cloud.auth_generations.get(&scope).copied() == auth_epoch
                         && this.cloud.accounts.get(&scope).is_some_and(|account| {
@@ -369,13 +472,19 @@ impl DesktopShellView {
                                 .iter()
                                 .any(|workspace| workspace.id == workspace_id)
                         });
+                    let is_active_mounted = this.active_cloud_workspace().is_some_and(
+                        |(active_scope, active_id, _, _)| {
+                            active_scope == scope && active_id == workspace_id
+                        },
+                    );
                     let mut changed = false;
                     if still_current {
                         match snapshot {
                             Ok(maybe_bytes) => {
                                 this.cloud.workspace_names.failed.remove(&key);
                                 this.cloud.workspace_names.fetched.insert(key);
-                                if let Some(bytes) = maybe_bytes
+                                if !is_active_mounted
+                                    && let Some(bytes) = maybe_bytes
                                     && !bytes.is_empty()
                                     && bytes != [0, 0]
                                     && let Ok(root) =
@@ -414,6 +523,8 @@ impl DesktopShellView {
             })
             .detach();
         }
+        self.cloud.workspace_names.last_synced_signature =
+            Some(self.workspace_names_sync_signature());
     }
 }
 
@@ -1447,7 +1558,7 @@ mod tests {
     }
 
     #[test]
-    fn active_workspace_snapshot_failures_retry_only_after_refresh_or_auth_change() {
+    fn workspace_snapshot_failures_retry_only_after_refresh_or_auth_change() {
         for name in [UNTITLED_WORKSPACE_NAME, "Named Workspace"] {
             let first = Rc::new(Gate::default());
             let refreshed = Rc::new(Gate::default());
@@ -1457,14 +1568,13 @@ mod tests {
                 snapshot_gate: Some(Rc::new(Gate::default())),
                 ..Default::default()
             });
-            let ws_id = "ws-active-retry";
+            let ws_id = "ws-retry";
             let key = (scope(), ws_id.to_owned());
             *backend.workspaces.borrow_mut() = vec![RemoteWorkspace {
                 id: ws_id.into(),
                 name: name.into(),
                 read_only: false,
             }];
-            *backend.open_result.borrow_mut() = Some(Ok(root_update_with_name(ws_id, name)));
             backend
                 .root_snapshots
                 .borrow_mut()
@@ -1479,14 +1589,6 @@ mod tests {
             let requests = || backend.snapshot_counts.borrow().get(ws_id).copied();
 
             update(&mut |view, cx| {
-                view.select_cloud_workspace(scope(), ws_id.into(), name.into(), cx);
-            });
-            update(&mut |view, cx| {
-                let (active_scope, active_id, _, active_name) = view
-                    .active_cloud_workspace()
-                    .expect("active cloud workspace");
-                assert_eq!((active_scope, active_id), key);
-                assert_eq!(active_name, name);
                 view.sync_cloud_workspace_names(cx);
             });
             assert_eq!(requests(), Some(1), "{name}: first request");
@@ -1761,5 +1863,262 @@ mod tests {
                 })
                 .expect("view")
         });
+    }
+
+    #[test]
+    fn cloud_workspace_rename_queues_remote_id_survives_cold_reopen_without_ghost_page() {
+        let backend = Rc::new(FakeBackend::default());
+        let remote_id = "ws-rename-remote";
+        *backend.workspaces.borrow_mut() = vec![RemoteWorkspace {
+            id: remote_id.into(),
+            name: remote_id.into(),
+            read_only: false,
+        }];
+        let initial_root = root_update_with_name(remote_id, "Alpha");
+        *backend.open_result.borrow_mut() = Some(Ok(initial_root.clone()));
+
+        let (platform, app, handle, _window) = open_signed_in_shell(backend);
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.select_cloud_workspace(scope(), remote_id.into(), "Alpha".into(), cx);
+                })
+                .expect("view")
+        });
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, _| {
+                    let shell_id = cloud_shell_workspace_id(&scope(), remote_id);
+                    assert_eq!(view.state.store.active_workspace().id, shell_id);
+                    assert_ne!(shell_id, remote_id);
+
+                    assert!(view.state.store.rename_workspace("Beta"));
+                    let binding = view.cloud.binding.as_ref().expect("cloud binding");
+                    let mut session = binding.session.lock().expect("session lock");
+                    let pending_push = session.pending_push_doc_ids();
+                    assert!(pending_push.iter().any(|id| id == remote_id));
+                    assert!(!pending_push.iter().any(|id| id == &shell_id));
+
+                    let updates = session.drain_persist_updates();
+                    assert!(!updates.is_empty());
+                    let root_updates: Vec<Vec<u8>> = updates
+                        .iter()
+                        .filter(|u| u.doc_id == remote_id)
+                        .map(|u| u.update.clone())
+                        .collect();
+                    assert!(!root_updates.is_empty());
+                    assert!(updates.iter().all(|u| u.doc_id != shell_id));
+
+                    let mut root_frames = vec![initial_root.clone()];
+                    root_frames.extend(root_updates);
+                    let frames = StoredDocs::from([(remote_id.to_owned(), root_frames)]);
+                    let cold = web_cloud_workspace(&scope(), remote_id, frames, [], [], 20)
+                        .expect("cold reopen");
+                    assert_eq!(
+                        read_root_workspace_name(cold.bucket.directory.db().root()).as_deref(),
+                        Some("Beta")
+                    );
+                    assert!(!cold.bucket.docs.contains_key(&shell_id));
+                })
+                .expect("view")
+        });
+    }
+
+    #[test]
+    fn lagging_rest_snapshot_does_not_overwrite_mounted_active_cloud_workspace() {
+        let gate = Rc::new(Gate::default());
+        let backend = FakeBackend::default();
+        *backend.workspaces.borrow_mut() = vec![RemoteWorkspace {
+            id: "ws-a".into(),
+            name: "ws-a".into(),
+            read_only: false,
+        }];
+        backend.root_snapshots.borrow_mut().insert(
+            "ws-a".into(),
+            Ok(Some(root_update_with_name("ws-a", "Alpha"))),
+        );
+        backend.snapshot_gates.borrow_mut().push(gate.clone());
+        *backend.open_result.borrow_mut() = Some(Ok(root_update_with_name("ws-a", "Alpha")));
+        let backend = Rc::new(backend);
+
+        let (platform, app, handle, _window) = open_signed_in_shell(backend.clone());
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.sync_cloud_workspace_names(cx);
+                    assert_eq!(view.cloud.workspace_names.in_flight.len(), 1);
+                    view.select_cloud_workspace(scope(), "ws-a".into(), "Alpha".into(), cx);
+                })
+                .expect("view")
+        });
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, _| {
+                    assert!(view.state.store.rename_workspace("Beta"));
+                    assert!(view.sync_active_cloud_workspace_name());
+                })
+                .expect("view")
+        });
+
+        gate.release();
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    assert_eq!(view.state.store.active_workspace().name, "Beta");
+                    assert_eq!(view.cloud.accounts[&scope()].workspaces[0].name, "Beta");
+                    assert_eq!(
+                        backend
+                            .cached_store
+                            .borrow()
+                            .get(&(scope(), "ws-a".into()))
+                            .map(String::as_str),
+                        Some("Beta")
+                    );
+
+                    // Resetting fetches while mounted must not dispatch a REST snapshot for the active workspace.
+                    view.cloud.workspace_names.reset_fetches();
+                    view.sync_cloud_workspace_names(cx);
+                })
+                .expect("view")
+        });
+        platform.run_until_parked();
+        assert_eq!(
+            backend.snapshot_counts.borrow().get("ws-a").copied(),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn remote_cleared_meta_name_resets_active_cloud_workspace_to_untitled_and_clears_cache() {
+        let backend = Rc::new(FakeBackend::default());
+        let remote_id = "ws-remote-clear";
+        *backend.workspaces.borrow_mut() = vec![RemoteWorkspace {
+            id: remote_id.into(),
+            name: remote_id.into(),
+            read_only: false,
+        }];
+        let initial_root = root_update_with_name(remote_id, "Alpha");
+        *backend.open_result.borrow_mut() = Some(Ok(initial_root.clone()));
+
+        let (platform, app, handle, _window) = open_signed_in_shell(backend.clone());
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.select_cloud_workspace(scope(), remote_id.into(), "Alpha".into(), cx);
+                })
+                .expect("view")
+        });
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, _| {
+                    let mut clear_doc = DocSession::<()>::with_config(
+                        DocOptions::from_identity(99, remote_id.to_owned()),
+                        SessionConfig {
+                            undo: SessionUndoConfig::Disabled,
+                        },
+                    );
+                    clear_doc.apply_update_v1(&initial_root).expect("seed");
+                    let meta = clear_doc.ensure_root("meta", YTypeKind::Map).expect("meta");
+                    clear_doc.begin_tx(SessionTxOrigin::Untracked).expect("tx");
+                    clear_doc
+                        .map_remove(&TypeTarget::from(meta), "name")
+                        .expect("remove name");
+                    clear_doc.commit_tx().expect("commit");
+                    let clear_update = clear_doc.encode_update_v1().expect("encode");
+                    view.state
+                        .store
+                        .directory
+                        .db_mut()
+                        .apply_remote_root_update(&clear_update)
+                        .expect("apply clear");
+                    view.state.store.sync_active_workspace_name_from_root();
+                    assert!(view.sync_active_cloud_workspace_name());
+                    assert_eq!(
+                        view.state.store.active_workspace().name,
+                        UNTITLED_WORKSPACE_NAME
+                    );
+                    assert_eq!(
+                        view.cloud.accounts[&scope()].workspaces[0].name,
+                        UNTITLED_WORKSPACE_NAME
+                    );
+                    assert!(
+                        view.cloud
+                            .workspace_names
+                            .get(&scope(), remote_id)
+                            .is_none()
+                    );
+                    assert!(
+                        !backend
+                            .cached_store
+                            .borrow()
+                            .contains_key(&(scope(), remote_id.into()))
+                    );
+                })
+                .expect("view")
+        });
+    }
+
+    #[test]
+    fn steady_state_sync_cloud_workspace_names_short_circuits_without_redispatch() {
+        let backend = Rc::new(FakeBackend::default());
+        *backend.workspaces.borrow_mut() = vec![
+            RemoteWorkspace {
+                id: "ws-a".into(),
+                name: "ws-a".into(),
+                read_only: false,
+            },
+            RemoteWorkspace {
+                id: "ws-b".into(),
+                name: "ws-b".into(),
+                read_only: false,
+            },
+        ];
+        backend.root_snapshots.borrow_mut().insert(
+            "ws-a".into(),
+            Ok(Some(root_update_with_name("ws-a", "Alpha"))),
+        );
+        backend.root_snapshots.borrow_mut().insert(
+            "ws-b".into(),
+            Ok(Some(root_update_with_name("ws-b", "Beta"))),
+        );
+
+        let (platform, app, handle, _window) = open_signed_in_shell(backend.clone());
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.sync_cloud_workspace_names(cx);
+                })
+                .expect("view")
+        });
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    let sig = view.cloud.workspace_names.last_synced_signature;
+                    assert!(sig.is_some());
+                    for _ in 0..10 {
+                        view.sync_cloud_workspace_names(cx);
+                        assert_eq!(view.cloud.workspace_names.last_synced_signature, sig);
+                    }
+                })
+                .expect("view")
+        });
+        assert_eq!(
+            backend.snapshot_counts.borrow().get("ws-a").copied(),
+            Some(1)
+        );
+        assert_eq!(
+            backend.snapshot_counts.borrow().get("ws-b").copied(),
+            Some(1)
+        );
     }
 }
