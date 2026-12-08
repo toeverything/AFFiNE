@@ -18,7 +18,7 @@ use crate::{
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
     doc_info_properties::{BORDER, GAP, HEADING_H},
-    format_utc_ms, row_dir,
+    format_local_ms, row_dir,
 };
 
 impl MobileAppState {
@@ -66,12 +66,6 @@ impl MobileAppState {
 
 /// One read-only `(id, icon, label, value)` row of the sheet.
 pub(crate) type InfoRow = (&'static str, IconDef, &'static str, String);
-
-/// Format Unix milliseconds using the host UTC offset in minutes.
-fn format_local_ms(ms: i64, utc_offset_minutes: i32) -> String {
-    let offset_ms = i64::from(utc_offset_minutes).saturating_mul(60_000);
-    format_utc_ms(ms.saturating_add(offset_ms))
-}
 
 /// Time rows of the document info of `doc_id`, in display order.
 pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRow> {

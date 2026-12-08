@@ -2,12 +2,15 @@
 
 use affine_client::{AccountAccess, SignOutChoice, SignOutGuard};
 use ui::{
-    Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px,
+    Context, Direction, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
+    px,
 };
 use ui_kit::LogicalStyled;
 
-use crate::{state::MobileAppState, strings::MobileStrings};
+use crate::{
+    state::{MobileAccountInfo, MobileAppState, device_sign_out_btn_id, is_current_device_session},
+    strings::MobileStrings,
+};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -32,9 +35,22 @@ pub(super) fn sheet_pill_button(
     border: ui::Hsla,
     a11y_bounds: &A11yBoundsMap,
 ) -> ui::Stateful<ui::Div> {
+    sheet_pill_button_opts(id, label, fg, bg, bordered, border, a11y_bounds, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sheet_pill_button_opts(
+    id: &'static str,
+    label: &str,
+    fg: ui::Hsla,
+    bg: ui::Hsla,
+    bordered: bool,
+    border: ui::Hsla,
+    a11y_bounds: &A11yBoundsMap,
+    with_snapshot: bool,
+) -> ui::Stateful<ui::Div> {
     let mut btn = div()
         .id(id)
-        .snapshot(id, Some("mobile.sheet.panel"))
         .relative()
         .w_full()
         .h(px(44.0))
@@ -57,6 +73,9 @@ pub(super) fn sheet_pill_button(
                 .text_color(fg)
                 .child(label.to_string()),
         );
+    if with_snapshot {
+        btn = btn.snapshot(id, Some("mobile.sheet.panel"));
+    }
     if bordered {
         btn = btn.border_1().border_color(border);
     }
@@ -67,6 +86,7 @@ pub(super) fn sheet_pill_button(
 pub(super) fn render_account_content(
     state: &MobileAppState,
     compact: bool,
+    viewport_h: f32,
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
@@ -218,10 +238,35 @@ pub(super) fn render_account_content(
         )
         .child(status_row);
 
+    let sessions = state
+        .cloud
+        .active_sessions
+        .get(&info.scope)
+        .filter(|sessions| !sessions.is_empty());
+    let has_reauth = access == AccountAccess::ReauthRequired;
+    let has_enable = !state.active_workspace().summary.is_cloud && access == AccountAccess::Active;
+    let action_count = 1 + usize::from(has_reauth) + usize::from(has_enable);
+    let devices_h = sessions.map_or(0.0, |list| {
+        30.0 + (list.len() as f32) * 45.0
+            + if state.cloud.pending_device_revoke_for(&info.scope).is_some() {
+                54.0
+            } else {
+                0.0
+            }
+    });
+    let err_h = if state.cloud.sign_out_error.is_some() {
+        48.0
+    } else {
+        0.0
+    };
+    let est_content_h = 132.0 + devices_h + err_h + (action_count as f32) * 54.0;
+    let snapshot_actions = compact
+        || est_content_h <= state.sheet_scroll_y + state.sheet_list_viewport(viewport_h) - 8.0;
+
     let mut actions = div().w_full().flex().flex_col().gap(px(10.0));
-    if access == AccountAccess::ReauthRequired {
+    if has_reauth {
         let scope_for_reauth = info.scope.clone();
-        let mut reauth_btn = sheet_pill_button(
+        let mut reauth_btn = sheet_pill_button_opts(
             "mobile.sheet.account.reauth_btn",
             strings.sign_in_to_resume,
             ui::white(),
@@ -229,6 +274,7 @@ pub(super) fn render_account_content(
             false,
             palette.border,
             a11y_bounds,
+            snapshot_actions,
         );
         if accepts_input {
             reauth_btn = reauth_btn.on_click(cx.listener(move |this, _, _, cx| {
@@ -246,9 +292,9 @@ pub(super) fn render_account_content(
     }
 
     let ws = state.active_workspace();
-    if !ws.summary.is_cloud && access == AccountAccess::Active {
+    if has_enable {
         let ws_id = ws.summary.id.clone();
-        let mut enable_btn = sheet_pill_button(
+        let mut enable_btn = sheet_pill_button_opts(
             "mobile.sheet.account.enable_cloud_btn",
             strings.enable_cloud_start,
             palette.accent,
@@ -256,6 +302,7 @@ pub(super) fn render_account_content(
             false,
             palette.border,
             a11y_bounds,
+            snapshot_actions,
         );
         if accepts_input {
             enable_btn = enable_btn.on_click(cx.listener(move |this, _, _, cx| {
@@ -273,7 +320,7 @@ pub(super) fn render_account_content(
 
     let pending_count = state.pending_updates_for_scope(&info.scope);
     let sign_out_scope = info.scope.clone();
-    let mut sign_out_btn = sheet_pill_button(
+    let mut sign_out_btn = sheet_pill_button_opts(
         "mobile.sheet.account.sign_out_btn",
         strings.sign_out_label,
         palette.danger,
@@ -281,6 +328,7 @@ pub(super) fn render_account_content(
         false,
         palette.border,
         a11y_bounds,
+        snapshot_actions,
     );
     if accepts_input {
         sign_out_btn = sign_out_btn.on_click(cx.listener(move |this, _, _, cx| {
@@ -290,93 +338,19 @@ pub(super) fn render_account_content(
     }
     actions = actions.child(sign_out_btn);
 
-    let devices_card = state
-        .cloud
-        .active_sessions
-        .get(&info.scope)
-        .filter(|sessions| !sessions.is_empty())
-        .map(|sessions| {
-            let mut card = div()
-                .w_full()
-                .rounded(px(12.0))
-                .bg(palette.bg_canvas)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(
-                    row_dir(dir)
-                        .w_full()
-                        .h(px(32.0))
-                        .ps(px(12.0), dir)
-                        .pe(px(12.0), dir)
-                        .items_center()
-                        .border_b_1()
-                        .border_color(palette.border)
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(ui::FontWeight::SEMIBOLD)
-                                .text_color(palette.text_secondary)
-                                .child(strings.devices_heading),
-                        ),
-                );
-            for (idx, sess) in sessions.iter().enumerate() {
-                let device_name = sess
-                    .device_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(strings.device_fallback_name);
-                let trailing: ui::AnyElement = if let Some(exp_ms) = sess.expires_at_ms {
-                    div()
-                        .flex_shrink(0.0)
-                        .text_size(px(12.0))
-                        .text_color(palette.text_secondary)
-                        .child(super::format_utc_ms(exp_ms))
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex_shrink(0.0)
-                        .px(px(7.0))
-                        .py(px(2.0))
-                        .rounded(px(6.0))
-                        .bg(palette.accent_soft)
-                        .text_size(px(11.0))
-                        .font_weight(ui::FontWeight::MEDIUM)
-                        .text_color(palette.accent)
-                        .child(strings.device_current_label)
-                        .into_any_element()
-                };
-                let mut row = row_dir(dir)
-                    .w_full()
-                    .h(px(44.0))
-                    .flex_shrink(0.0)
-                    .ps(px(12.0), dir)
-                    .pe(px(12.0), dir)
-                    .justify_between()
-                    .gap(px(8.0))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_size(px(13.0))
-                            .font_weight(ui::FontWeight::MEDIUM)
-                            .text_color(palette.text_primary)
-                            .align_start_for(dir)
-                            .child(device_name.to_string()),
-                    )
-                    .child(trailing);
-                if idx > 0 {
-                    row = row.border_t(px(1.0)).border_color(palette.border);
-                }
-                card = card.child(row);
-            }
-            card
-        });
+    let devices_card = sessions.map(|sessions| {
+        render_devices_card(
+            state,
+            &info,
+            sessions,
+            accepts_input,
+            palette,
+            dir,
+            strings,
+            a11y_bounds,
+            cx,
+        )
+    });
 
     let err_banner = state.cloud.sign_out_error.as_ref().map(|err| {
         div()
@@ -522,4 +496,237 @@ pub(super) fn render_confirm_sign_out_content(
     }
 
     root.pb(px(8.0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_devices_card(
+    state: &MobileAppState,
+    info: &MobileAccountInfo,
+    sessions: &[affine_client::remote::SessionInfo],
+    accepts_input: bool,
+    palette: MobilePalette,
+    dir: Direction,
+    strings: &'static MobileStrings,
+    a11y_bounds: &A11yBoundsMap,
+    cx: &mut Context<MobileShellView>,
+) -> ui::Div {
+    let locale = state.locale();
+    let current_sid = state.cloud.auth.session_id(&info.scope);
+    let can_interact = accepts_input && !state.cloud.cloud_request_in_flight;
+    let mut card = div()
+        .w_full()
+        .rounded(px(12.0))
+        .bg(palette.bg_canvas)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(
+            row_dir(dir)
+                .w_full()
+                .h(px(28.0))
+                .ps(px(12.0), dir)
+                .pe(px(12.0), dir)
+                .items_center()
+                .border_b_1()
+                .border_color(palette.border)
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(ui::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_secondary)
+                        .child(strings.devices_heading),
+                ),
+        );
+    for (idx, sess) in sessions.iter().enumerate() {
+        let device_name = sess
+            .device_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(strings.device_fallback_name);
+        let is_current = is_current_device_session(sess, current_sid);
+        let subtitle = sess
+            .expires_at_ms
+            .map(|ms| {
+                strings.device_expires_label(
+                    locale,
+                    &super::format_local_ms(ms, state.utc_offset_minutes),
+                )
+            })
+            .unwrap_or_else(|| strings.account_status_active.to_string());
+        let mut line1 = row_dir(dir)
+            .w_full()
+            .min_w(px(0.0))
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(13.0))
+                    .font_weight(ui::FontWeight::MEDIUM)
+                    .text_color(palette.text_primary)
+                    .align_start_for(dir)
+                    .child(device_name.to_string()),
+            );
+        if is_current {
+            line1 = line1.child(
+                div()
+                    .flex_shrink(0.0)
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(palette.bg_pill)
+                    .text_size(px(11.0))
+                    .font_weight(ui::FontWeight::MEDIUM)
+                    .text_color(palette.text_secondary)
+                    .child(strings.device_current_label),
+            );
+        }
+        let info_col = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .child(line1)
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(palette.text_secondary)
+                    .align_start_for(dir)
+                    .child(subtitle),
+            );
+        let mut row = row_dir(dir)
+            .w_full()
+            .min_h(px(44.0))
+            .flex_shrink(0.0)
+            .ps(px(12.0), dir)
+            .pe(px(12.0), dir)
+            .py(px(4.0))
+            .justify_between()
+            .items_center()
+            .gap(px(8.0))
+            .overflow_hidden()
+            .child(info_col);
+        if is_current || state.cloud.device_revoke_supported {
+            let btn_id = device_sign_out_btn_id(idx);
+            let mut btn = div()
+                .id(btn_id.clone())
+                .flex_shrink(0.0)
+                .min_h(px(36.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .bg(palette.bg_surface)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.0))
+                .font_weight(ui::FontWeight::MEDIUM)
+                .text_color(palette.text_secondary)
+                .child(a11y_bounds_probe(btn_id, a11y_bounds.clone()))
+                .child(strings.device_sign_out_label);
+            if can_interact {
+                btn = btn.on_click(cx.listener(move |this, _, _, cx| {
+                    if this.trigger_device_sign_out_by_index(idx, cx) {
+                        cx.notify();
+                    }
+                }));
+            }
+            row = row.child(btn);
+        }
+        if idx > 0 {
+            row = row.border_t(px(1.0)).border_color(palette.border);
+        }
+        card = card.child(row);
+    }
+    if let Some(pending) = state.cloud.pending_device_revoke_for(&info.scope) {
+        let prompt = strings.device_confirm_title(locale, &pending.device_name);
+        let mut cancel_btn = div()
+            .id("mobile.sheet.account.device_revoke_cancel")
+            .min_h(px(36.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(palette.bg_canvas)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.0))
+            .font_weight(ui::FontWeight::MEDIUM)
+            .text_color(palette.text_primary)
+            .child(a11y_bounds_probe(
+                "mobile.sheet.account.device_revoke_cancel",
+                a11y_bounds.clone(),
+            ))
+            .child(strings.cancel_label);
+        let mut confirm_btn = div()
+            .id("mobile.sheet.account.device_revoke_confirm")
+            .min_h(px(36.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(palette.danger)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.0))
+            .font_weight(ui::FontWeight::SEMIBOLD)
+            .text_color(ui::white())
+            .child(a11y_bounds_probe(
+                "mobile.sheet.account.device_revoke_confirm",
+                a11y_bounds.clone(),
+            ))
+            .child(strings.device_sign_out_label);
+        if can_interact {
+            cancel_btn = cancel_btn.on_click(cx.listener(|this, _, _, cx| {
+                this.state.cloud.pending_device_revoke = None;
+                cx.notify();
+            }));
+            confirm_btn = confirm_btn.on_click(cx.listener(|this, _, _, cx| {
+                if this.confirm_device_revoke_action(cx) {
+                    cx.notify();
+                }
+            }));
+        }
+        card = card.child(
+            row_dir(dir)
+                .w_full()
+                .min_h(px(48.0))
+                .ps(px(12.0), dir)
+                .pe(px(12.0), dir)
+                .py(px(6.0))
+                .gap(px(8.0))
+                .items_center()
+                .justify_between()
+                .border_t(px(1.0))
+                .border_color(palette.border)
+                .bg(palette.bg_surface)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(12.0))
+                        .text_color(palette.text_primary)
+                        .align_start_for(dir)
+                        .child(prompt),
+                )
+                .child(
+                    row_dir(dir)
+                        .gap(px(8.0))
+                        .child(cancel_btn)
+                        .child(confirm_btn),
+                ),
+        );
+    }
+    card
 }

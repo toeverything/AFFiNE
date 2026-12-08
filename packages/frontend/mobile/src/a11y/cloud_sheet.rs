@@ -212,6 +212,42 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
         MobileSheet::Account => {
             let mut rows = Vec::new();
             if let Some(info) = state.cloud.active_account_info() {
+                if let Some(sessions) = state
+                    .cloud
+                    .active_sessions
+                    .get(&info.scope)
+                    .filter(|s| !s.is_empty())
+                {
+                    let current_sid = state.cloud.auth.session_id(&info.scope);
+                    for (idx, sess) in sessions.iter().enumerate() {
+                        let is_curr = crate::state::is_current_device_session(sess, current_sid);
+                        if is_curr || state.cloud.device_revoke_supported {
+                            let id = crate::state::device_sign_out_btn_id(idx);
+                            if state.cloud.cloud_request_in_flight {
+                                disabled.push(id.clone());
+                            }
+                            rows.push((id, strings.device_sign_out_label.to_string(), false, 44.0));
+                        }
+                    }
+                    if state.cloud.pending_device_revoke_for(&info.scope).is_some() {
+                        for (id, label) in [
+                            (
+                                "mobile.sheet.account.device_revoke_cancel",
+                                strings.cancel_label,
+                            ),
+                            (
+                                "mobile.sheet.account.device_revoke_confirm",
+                                strings.device_sign_out_label,
+                            ),
+                        ] {
+                            let id = id.to_string();
+                            if state.cloud.cloud_request_in_flight {
+                                disabled.push(id.clone());
+                            }
+                            rows.push((id, label.to_string(), false, 44.0));
+                        }
+                    }
+                }
                 if state.cloud.effective_access(&info.scope)
                     == affine_client::AccountAccess::ReauthRequired
                 {

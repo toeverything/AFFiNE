@@ -53,8 +53,8 @@ pub(crate) use doc_info_sheet::{
 };
 pub(crate) use journals::{
     DAY_CELL_H, DAY_TARGET_H, JOURNAL_MONTH_VIEWPORT, JOURNALS_WEEK_STRIP, day_target_inset,
-    format_utc_ms, journal_day_start_ms, journal_month_viewport_height, month_weeks,
-    shift_iso_date, shift_iso_month, week_days_for_date,
+    format_local_ms, format_utc_ms, journal_day_start_ms, journal_month_viewport_height,
+    month_weeks, shift_iso_date, shift_iso_month, week_days_for_date,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use native_media::MAX_PICKED_MEDIA_BYTES;
@@ -153,8 +153,8 @@ pub struct MobileShellView {
     /// `PlaygroundView::keyboard_toolbar_notify_state` of the page editor at its last change.
     keyboard_toolbar_state: u8,
     pub(super) card_swipe: Option<(String, String, ui::Pixels)>,
-    /// Start of a horizontal pan on the week strip of `Journals`.
-    pub(super) journal_swipe: Option<ui::Pixels>,
+    /// Start of a horizontal swipe or pointer drag on the week strip of `Journals`.
+    pub(in crate::views) journal_swipe: journals::JournalSwipe,
     sheet_gesture: sheet_motion::SheetGesture,
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
     #[cfg(not(target_family = "wasm"))]
@@ -215,7 +215,7 @@ impl MobileShellView {
             page_editor: page_editor::EmbeddedPageEditor::default(),
             keyboard_toolbar_state: 0,
             card_swipe: None,
-            journal_swipe: None,
+            journal_swipe: journals::JournalSwipe::default(),
             sheet_gesture: sheet_motion::SheetGesture::default(),
             public_reader: None,
             #[cfg(not(target_family = "wasm"))]
@@ -434,7 +434,10 @@ impl MobileShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key == "escape" && self.state.cancel_discussion_confirm() {
+        if event.keystroke.key == "escape"
+            && (self.state.cancel_discussion_confirm()
+                || self.state.cloud.pending_device_revoke.take().is_some())
+        {
             return cx.notify();
         }
         let rtl = self.state.locale().direction().is_rtl();

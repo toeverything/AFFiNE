@@ -4262,3 +4262,159 @@ fn page_ime_text(t: &TestApp, insert: Option<&str>, len: usize) -> Option<String
     t.headless_win.request_frame();
     result
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn journals_week_strip_touch_swipe_switches_weeks_in_ltr_and_rtl() {
+    use affine_mobile::MobileTab;
+
+    for (locale, swipe_right_date, swipe_left_date) in [
+        (MobileLocale::En, "2026-11-18", "2026-12-02"),
+        (MobileLocale::Ar, "2026-12-02", "2026-11-18"),
+    ] {
+        let mut state = seed_showcase_state(locale, ThemeMode::Light, "2026-11-25");
+        state.switch_tab(MobileTab::Journals, 0.0);
+        let t = TestApp::launch_with_state(390, 844, state);
+        t.headless_win.request_frame();
+        let strip =
+            t.read(|v, _| v.published_a11y_tree().nodes["mobile.journals.week_strip"].bounds);
+        let start_x = strip.x + strip.width * 0.5;
+        let y = strip.y + strip.height * 0.6;
+
+        let dispatch_touch = |touch_id: u64, dx_steps: &[f32]| {
+            for (idx, dx) in dx_steps.iter().enumerate() {
+                let phase = if idx == 0 {
+                    ui::TouchPhase::Started
+                } else if idx + 1 == dx_steps.len() {
+                    ui::TouchPhase::Ended
+                } else {
+                    ui::TouchPhase::Moved
+                };
+                t.headless_win
+                    .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
+                        id: ui::TouchId(touch_id),
+                        phase,
+                        position: point(px(start_x + dx), px(y)),
+                        predicted_position: None,
+                        force: None,
+                    }));
+                t.platform.run_until_parked();
+                t.headless_win.request_frame();
+            }
+        };
+
+        // Short swipe stays on the current week.
+        dispatch_touch(51, &[0.0, -15.0, -30.0, -30.0]);
+        assert_eq!(
+            t.read(|v, _| v.state.selected_journal_date.clone()),
+            "2026-11-25"
+        );
+
+        // Horizontal swipe right moves one week toward reading-start (earlier LTR, later RTL).
+        dispatch_touch(52, &[0.0, 40.0, 90.0, 90.0]);
+        assert_eq!(
+            t.read(|v, _| v.state.selected_journal_date.clone()),
+            swipe_right_date
+        );
+
+        // Two swipes left go back to 2026-11-25, then +1 week in the opposite direction.
+        dispatch_touch(53, &[0.0, -40.0, -90.0, -90.0]);
+        assert_eq!(
+            t.read(|v, _| v.state.selected_journal_date.clone()),
+            "2026-11-25"
+        );
+        dispatch_touch(54, &[0.0, -40.0, -90.0, -90.0]);
+        assert_eq!(
+            t.read(|v, _| v.state.selected_journal_date.clone()),
+            swipe_left_date
+        );
+    }
+
+    // Stored CRDT/doc journal title remains canonical ISO while UI copy localizes by date.
+    let state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    let today_doc = state
+        .active_workspace()
+        .docs()
+        .iter()
+        .find(|d| d.journal_date.as_deref() == Some("2026-11-25"));
+    assert_eq!(
+        today_doc.map(|d| d.title.as_str()),
+        Some("Journal 2026-11-25")
+    );
+    assert_eq!(
+        MobileLocale::En
+            .strings()
+            .journal_day_title(MobileLocale::En, "2026-12-05"),
+        "Dec 5, 2026"
+    );
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn journals_week_strip_pointer_drag_switches_week_without_selecting_day() {
+    use affine_mobile::MobileTab;
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    state.switch_tab(MobileTab::Journals, 0.0);
+    // Tablet width gives wide day cells (~138 px) so a 90 px drag ends inside the starting cell.
+    let t = TestApp::launch_with_state(1024, 768, state);
+    t.headless_win.request_frame();
+    let day = t.read(|v, _| v.published_a11y_tree().nodes["mobile.journals.day.2026-11-25"].bounds);
+    let down_x = day.x + day.width * 0.85;
+    let up_x = down_x - 90.0;
+    let y = day.y + day.height * 0.5;
+
+    t.headless_win
+        .dispatch_input(PlatformInput::MouseDown(ui::MouseDownEvent {
+            button: ui::MouseButton::Left,
+            position: point(px(down_x), px(y)),
+            modifiers: ui::Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+    t.headless_win
+        .dispatch_input(PlatformInput::MouseMove(ui::MouseMoveEvent {
+            position: point(px(up_x), px(y)),
+            pressed_button: Some(ui::MouseButton::Left),
+            modifiers: ui::Modifiers::default(),
+        }));
+    t.headless_win
+        .dispatch_input(PlatformInput::MouseUp(ui::MouseUpEvent {
+            button: ui::MouseButton::Left,
+            position: point(px(up_x), px(y)),
+            modifiers: ui::Modifiers::default(),
+            click_count: 1,
+        }));
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+    assert_eq!(
+        t.read(|v, _| v.state.selected_journal_date.clone()),
+        "2026-12-02"
+    );
+
+    // A normal tap/click on a day cell selects that day rather than shifting weeks.
+    let target =
+        t.read(|v, _| v.published_a11y_tree().nodes["mobile.journals.day.2026-12-04"].bounds);
+    let cx = target.x + target.width * 0.5;
+    let cy = target.y + target.height * 0.5;
+    t.headless_win
+        .dispatch_input(PlatformInput::MouseDown(ui::MouseDownEvent {
+            button: ui::MouseButton::Left,
+            position: point(px(cx), px(cy)),
+            modifiers: ui::Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+    t.headless_win
+        .dispatch_input(PlatformInput::MouseUp(ui::MouseUpEvent {
+            button: ui::MouseButton::Left,
+            position: point(px(cx + 2.0), px(cy)),
+            modifiers: ui::Modifiers::default(),
+            click_count: 1,
+        }));
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+    assert_eq!(
+        t.read(|v, _| v.state.selected_journal_date.clone()),
+        "2026-12-04"
+    );
+}

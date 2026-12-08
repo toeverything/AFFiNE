@@ -135,6 +135,15 @@ impl MobileAppState {
         {
             info.access = AccountAccess::Sealed;
         }
+        if workspace_id.is_none()
+            && self
+                .cloud
+                .pending_device_revoke
+                .as_ref()
+                .is_some_and(|p| p.scope == *scope)
+        {
+            self.cloud.pending_device_revoke = None;
+        }
         let active_revoked = workspace_account_scope(self.active_workspace()).as_ref()
             == Some(scope)
             && workspace_id.is_none_or(|id| id == self.active_workspace().summary.id);
@@ -348,6 +357,14 @@ impl MobileAppState {
         self.cloud.accounts.remove(scope);
         self.cloud.active_sessions.remove(scope);
         self.cloud.sign_out_error = None;
+        if self
+            .cloud
+            .pending_device_revoke
+            .as_ref()
+            .is_some_and(|p| p.scope == *scope)
+        {
+            self.cloud.pending_device_revoke = None;
+        }
         if self.cloud.active_account.as_ref() == Some(scope) {
             self.cloud.active_account = self
                 .cloud

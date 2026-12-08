@@ -96,12 +96,20 @@ impl MobileShellView {
                 true
             }
             (MobileSheet::Account, "mobile.sheet.account.sign_out_btn") => {
+                self.state.cloud.pending_device_revoke = None;
                 if let Some(info) = self.state.cloud.active_account_info().cloned() {
                     let pending = self.state.pending_updates_for_scope(&info.scope);
                     self.request_sign_out_action(&info.scope, pending, cx);
                     return true;
                 }
                 false
+            }
+            (MobileSheet::Account, id)
+                if id == "mobile.sheet.account.device_revoke_cancel"
+                    || id == "mobile.sheet.account.device_revoke_confirm"
+                    || id.starts_with("mobile.sheet.account.device_sign_out.") =>
+            {
+                self.perform_device_a11y_action(id, now_ms, cx)
             }
             (MobileSheet::ConfirmSignOut, "mobile.sheet.sign_out.wait_btn") => {
                 self.resolve_sign_out_choice_action(SignOutChoice::WaitUntilSynced, cx);
@@ -159,6 +167,7 @@ impl MobileShellView {
         pending_count: usize,
         cx: &mut ui::Context<Self>,
     ) {
+        self.state.cloud.pending_device_revoke = None;
         let now_ms = self.now_ms(cx);
         let access = self.state.cloud.effective_access(scope);
         if pending_count == 0

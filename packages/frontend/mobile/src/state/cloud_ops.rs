@@ -615,6 +615,7 @@ impl MobileAppState {
         if !is_sealed {
             if finish_sign_in {
                 self.cloud.active_account = Some(scope.clone());
+                self.cloud.pending_device_revoke = None;
             }
             for ws in &mut self.workspace_store {
                 if workspace_account_scope(ws).as_ref() == Some(&scope) && ws.summary.is_cloud {
@@ -665,6 +666,7 @@ impl MobileAppState {
         pending_count: usize,
         now_ms: f64,
     ) {
+        self.cloud.pending_device_revoke = None;
         self.cloud.sign_out_error = None;
         match affine_client::AuthCoordinator::sign_out_guard(pending_count) {
             SignOutGuard::Clear => {

@@ -551,6 +551,7 @@ pub(super) fn render_active_sheet(
             content = content.child(super::cloud_sheets::render_account_content(
                 state,
                 compact,
+                viewport_h,
                 accepts_input,
                 palette,
                 dir,

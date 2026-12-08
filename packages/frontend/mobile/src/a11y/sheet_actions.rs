@@ -452,6 +452,7 @@ pub(super) fn perform_sheet_a11y_action(
                 true
             }
             "mobile.sheet.account.sign_out_btn" => {
+                state.cloud.pending_device_revoke = None;
                 if let Some(info) = state.cloud.active_account_info().cloned() {
                     let pending = state.pending_updates_for_scope(&info.scope);
                     state.request_sign_out(&info.scope, pending, now_ms);
@@ -459,6 +460,55 @@ pub(super) fn perform_sheet_a11y_action(
                 } else {
                     false
                 }
+            }
+            "mobile.sheet.account.device_revoke_cancel" => {
+                if state.cloud.cloud_request_in_flight {
+                    return false;
+                }
+                state.cloud.pending_device_revoke.take().is_some()
+            }
+            "mobile.sheet.account.device_revoke_confirm" => {
+                if state.cloud.cloud_request_in_flight {
+                    return false;
+                }
+                let Some(pending) = state.cloud.pending_device_revoke.take() else {
+                    return false;
+                };
+                let Some(info) = state.cloud.active_account_info().cloned() else {
+                    return false;
+                };
+                if pending.scope != info.scope {
+                    return false;
+                }
+                let Some(sess) = state
+                    .cloud
+                    .active_sessions
+                    .get(&info.scope)
+                    .and_then(|list| list.iter().find(|s| s.id == pending.session_id))
+                    .cloned()
+                else {
+                    return false;
+                };
+                if crate::state::is_current_device_session(
+                    &sess,
+                    state.cloud.auth.session_id(&info.scope),
+                ) {
+                    let pending_count = state.pending_updates_for_scope(&info.scope);
+                    state.request_sign_out(&info.scope, pending_count, now_ms);
+                    true
+                } else {
+                    false
+                }
+            }
+            id if id.starts_with("mobile.sheet.account.device_sign_out.") => {
+                let Some(idx) = id
+                    .strip_prefix("mobile.sheet.account.device_sign_out.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                else {
+                    return false;
+                };
+                let fallback = state.locale().strings().device_fallback_name;
+                state.cloud.trigger_device_sign_out_row(idx, fallback)
             }
             _ => false,
         },

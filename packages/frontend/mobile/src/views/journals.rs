@@ -3,15 +3,16 @@
 //! Gregorian calendar week derivation.
 
 use ui::{
-    Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px, svg,
+    ClickEvent, Context, Direction, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled,
+    div, px, svg,
 };
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
-    state::{MobileAppState, MobileSheet},
-    strings::MobileStrings,
+    state::{MobileAppState, MobileDocRecord, MobileSheet},
+    strings::{MobileLocale, MobileStrings},
 };
 
 use super::{
@@ -31,6 +32,54 @@ pub(crate) fn day_target_inset(width: f32) -> f32 {
     ((width - 7.0 * DAY_TARGET_H) / 2.0).clamp(0.0, 14.0)
 }
 pub(crate) const JOURNALS_WEEK_STRIP: &str = "mobile.journals.week_strip";
+
+/// Pointer/touch swipe state on the `Journals` week strip.
+#[derive(Default)]
+pub(super) struct JournalSwipe {
+    pub(super) touch_start_x: Option<Pixels>,
+    pub(super) pointer_start: Option<Point<Pixels>>,
+}
+
+/// Minimum pointer distance inside a day cell treated as a drag rather than a tap/click.
+const CLICK_DRAG_SLOP_PX: f32 = 10.0;
+
+/// Selected journal day dot color: high-contrast white on the primary-blue selected pill, primary
+/// blue on unselected days (`DayCell` `--affine-v2-button-pureWhiteText` / `--affine-v2-button-primary`).
+pub(crate) fn journal_day_dot_color(is_selected: bool, palette: MobilePalette) -> Hsla {
+    if is_selected {
+        ui::white()
+    } else {
+        palette.button_primary
+    }
+}
+
+fn is_default_journal_title(title: &str, date: &str) -> bool {
+    title.trim().is_empty()
+        || [MobileLocale::En, MobileLocale::ZhHans, MobileLocale::Ar]
+            .iter()
+            .any(|locale| title == locale.strings().journal_title(*locale, date))
+}
+
+/// Localized eyebrow and title for the `Journals` card without altering stored CRDT doc titles.
+pub(crate) fn journal_card_copy(
+    selected_date: &str,
+    today_date: &str,
+    selected_doc: Option<&MobileDocRecord>,
+    locale: MobileLocale,
+    strings: &'static MobileStrings,
+) -> (String, String) {
+    let day_label = strings.journal_day_title(locale, selected_date);
+    let eyebrow = if selected_date == today_date {
+        strings.today_journal.to_string()
+    } else {
+        day_label.clone()
+    };
+    let title = selected_doc
+        .filter(|d| !is_default_journal_title(&d.title, selected_date))
+        .map(|d| d.title.clone())
+        .unwrap_or_else(|| strings.journal_title(locale, &day_label));
+    (eyebrow, title)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_journals(
@@ -158,7 +207,7 @@ pub(super) fn render_journals(
                         div()
                             .size(px(3.0))
                             .rounded(px(1.5))
-                            .bg(palette.button_primary),
+                            .bg(journal_day_dot_color(is_selected, palette)),
                     ),
             );
         }
@@ -177,7 +226,14 @@ pub(super) fn render_journals(
                 .justify_center()
                 .child(a11y_bounds_probe(day_id, a11y_bounds.clone()))
                 .child(cell)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if let ClickEvent::Mouse(mouse) = event {
+                        let dx = f32::from(mouse.up.position.x - mouse.down.position.x);
+                        let dy = f32::from(mouse.up.position.y - mouse.down.position.y);
+                        if dx.hypot(dy) > CLICK_DRAG_SLOP_PX {
+                            return;
+                        }
+                    }
                     this.state.select_journal_date(&click_date);
                     cx.notify();
                 })),
@@ -196,6 +252,28 @@ pub(super) fn render_journals(
         .flex()
         .flex_col()
         .gap(px(4.0))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, _, _| {
+                this.journal_swipe.pointer_start = Some(event.position);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                if this.finish_journal_pointer_swipe(event.position) {
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                if this.finish_journal_pointer_swipe(event.position) {
+                    cx.notify();
+                }
+            }),
+        )
         .child(a11y_bounds_probe(JOURNALS_WEEK_STRIP, a11y_bounds.clone()))
         .child(weekdays)
         .child(days);
@@ -206,14 +284,13 @@ pub(super) fn render_journals(
         .iter()
         .find(|d| !d.trashed && d.journal_date.as_deref() == Some(selected_date.as_str()));
     let has_entry = selected_doc.is_some();
-    let card_eyebrow = if selected_date == state.today_date {
-        strings.today_journal.to_string()
-    } else {
-        selected_date.clone()
-    };
-    let card_title = selected_doc
-        .map(|d| d.title.clone())
-        .unwrap_or_else(|| strings.journal_title(locale, &selected_date));
+    let (card_eyebrow, card_title) = journal_card_copy(
+        &selected_date,
+        &state.today_date,
+        selected_doc,
+        locale,
+        strings,
+    );
     let card_preview = selected_doc
         .map(|d| d.body_preview.clone())
         .unwrap_or_else(|| strings.no_journal_for_date.to_string());
@@ -375,6 +452,34 @@ pub(super) fn render_journals(
 }
 
 impl MobileShellView {
+    fn apply_journal_swipe_delta(&mut self, delta_x: f32) -> bool {
+        if delta_x.abs() <= WEEK_SWIPE_PX {
+            return false;
+        }
+        let rtl = self.state.locale().direction().is_rtl();
+        let toward_start = (delta_x > 0.0) != rtl;
+        let date = shift_iso_date(
+            &self.state.selected_journal_date,
+            if toward_start { -7 } else { 7 },
+        );
+        self.state.select_journal_date(&date);
+        true
+    }
+
+    fn finish_journal_pointer_swipe(&mut self, end: Point<Pixels>) -> bool {
+        let Some(start) = self.journal_swipe.pointer_start.take() else {
+            return false;
+        };
+        if self.state.route != crate::state::MobileRoute::Journals
+            || self.state.active_sheet != MobileSheet::None
+        {
+            return false;
+        }
+        let dx = f32::from(end.x - start.x);
+        let dy = f32::from(end.y - start.y);
+        dx.abs() >= dy.abs() && self.apply_journal_swipe_delta(dx)
+    }
+
     /// A horizontal swipe on the week strip of `Journals` longer than [`WEEK_SWIPE_PX`] selects
     /// the day a week earlier (toward the reading end) or later (toward the reading start).
     pub(super) fn update_journal_swipe(&mut self, window: &mut ui::Window) {
@@ -382,14 +487,13 @@ impl MobileShellView {
         if self.state.route != crate::state::MobileRoute::Journals
             || self.state.active_sheet != MobileSheet::None
         {
-            self.journal_swipe = None;
+            self.journal_swipe = JournalSwipe::default();
             return;
         }
         let Some(strip) = self.published_a11y_tree.nodes.get(JOURNALS_WEEK_STRIP) else {
             return;
         };
         let bounds = strip.bounds;
-        let rtl = self.state.locale().direction().is_rtl();
         for gesture in window.take_touch_gestures() {
             match gesture {
                 TouchGesture::PanStart {
@@ -401,28 +505,21 @@ impl MobileShellView {
                         && x <= bounds.x + bounds.width
                         && y >= bounds.y
                         && y <= bounds.y + bounds.height;
-                    self.journal_swipe = inside.then_some(origin.x);
+                    self.journal_swipe.touch_start_x = inside.then_some(origin.x);
                 }
                 TouchGesture::PanEnd {
                     position,
                     cancelled,
                     ..
                 } => {
-                    let Some(start) = self.journal_swipe.take() else {
+                    let Some(start) = self.journal_swipe.touch_start_x.take() else {
                         continue;
                     };
-                    let delta = f32::from(position.x - start);
-                    if cancelled || delta.abs() <= WEEK_SWIPE_PX {
-                        continue;
+                    if !cancelled {
+                        self.apply_journal_swipe_delta(f32::from(position.x - start));
                     }
-                    let toward_start = (delta > 0.0) != rtl;
-                    let date = shift_iso_date(
-                        &self.state.selected_journal_date,
-                        if toward_start { -7 } else { 7 },
-                    );
-                    self.state.select_journal_date(&date);
                 }
-                TouchGesture::PinchStart { .. } => self.journal_swipe = None,
+                TouchGesture::PinchStart { .. } => self.journal_swipe.touch_start_x = None,
                 _ => {}
             }
         }
@@ -512,6 +609,12 @@ pub(crate) fn journal_day_start_ms(date: &str) -> i64 {
     })
 }
 
+/// Format Unix milliseconds using the host UTC offset in minutes.
+pub(crate) fn format_local_ms(ms: i64, utc_offset_minutes: i32) -> String {
+    let offset_ms = i64::from(utc_offset_minutes).saturating_mul(60_000);
+    format_utc_ms(ms.saturating_add(offset_ms))
+}
+
 /// Format Unix milliseconds as a UTC `YYYY-MM-DD HH:MM` date and time.
 pub(crate) fn format_utc_ms(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
@@ -589,5 +692,96 @@ mod tests {
         ] {
             assert_eq!(format_utc_ms(ms), text, "{ms}");
         }
+    }
+
+    #[test]
+    fn selected_day_dot_contrasts_with_selected_pill_in_light_and_dark_themes() {
+        use crate::views::palette_for;
+        use ui_tokens::ThemeMode;
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = palette_for(mode);
+            let selected = journal_day_dot_color(true, palette);
+            let unselected = journal_day_dot_color(false, palette);
+            assert_eq!(selected, ui::white(), "{mode:?}");
+            assert_eq!(unselected, palette.button_primary, "{mode:?}");
+            assert_ne!(selected, palette.button_primary, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn journal_card_copy_localizes_default_titles_and_preserves_custom_titles() {
+        use crate::state::{DocMode, MobileDocRecord};
+        let default_en = MobileDocRecord {
+            id: "j1".into(),
+            title: "Journal 2026-12-05".into(),
+            body_preview: String::new(),
+            tags: Vec::new(),
+            updated_at_ms: 0,
+            is_favorite: false,
+            trashed: false,
+            journal_date: Some("2026-12-05".into()),
+            primary_mode: DocMode::Page,
+            clock: 0,
+            outgoing_edges: Vec::new(),
+            blocks: Vec::new(),
+        };
+        let custom = MobileDocRecord {
+            title: "Architecture Sync".into(),
+            ..default_en.clone()
+        };
+        assert_eq!(
+            journal_card_copy(
+                "2026-12-05",
+                "2026-11-25",
+                Some(&default_en),
+                MobileLocale::En,
+                MobileLocale::En.strings(),
+            ),
+            ("Dec 5, 2026".into(), "Journal Dec 5, 2026".into())
+        );
+        assert_eq!(
+            journal_card_copy(
+                "2026-12-05",
+                "2026-11-25",
+                None,
+                MobileLocale::ZhHans,
+                MobileLocale::ZhHans.strings(),
+            ),
+            ("2026年12月5日".into(), "日记 2026年12月5日".into())
+        );
+        assert_eq!(
+            journal_card_copy(
+                "2026-12-05",
+                "2026-11-25",
+                Some(&default_en),
+                MobileLocale::Ar,
+                MobileLocale::Ar.strings(),
+            ),
+            ("٥ ديسمبر ٢٠٢٦".into(), "يومية ٥ ديسمبر ٢٠٢٦".into())
+        );
+        let blank = MobileDocRecord {
+            title: "   ".into(),
+            ..default_en.clone()
+        };
+        assert_eq!(
+            journal_card_copy(
+                "2026-12-05",
+                "2026-11-25",
+                Some(&blank),
+                MobileLocale::En,
+                MobileLocale::En.strings(),
+            ),
+            ("Dec 5, 2026".into(), "Journal Dec 5, 2026".into())
+        );
+        assert_eq!(
+            journal_card_copy(
+                "2026-12-05",
+                "2026-11-25",
+                Some(&custom),
+                MobileLocale::En,
+                MobileLocale::En.strings(),
+            ),
+            ("Dec 5, 2026".into(), "Architecture Sync".into())
+        );
     }
 }

@@ -195,6 +195,7 @@ pub(super) fn seed_signed_in_alice(state: &mut MobileAppState) -> AccountScope {
         user_id: "alice".to_string(),
     };
     state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+    state.cloud.device_revoke_supported = true;
     state.cloud.active_sessions.insert(
         scope.clone(),
         vec![affine_client::remote::SessionInfo {
@@ -316,6 +317,7 @@ pub(super) fn setup_account_sheet(state: &mut MobileAppState) {
         ("sess-alice-mac", "MacBook Pro", Some(1_767_312_000_000)),
         ("sess-alice-android", "Pixel 9", Some(1_767_398_400_000)),
     ];
+    state.cloud.device_revoke_supported = true;
     state.cloud.active_sessions.insert(
         scope,
         devices

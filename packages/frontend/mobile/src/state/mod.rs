@@ -4,6 +4,7 @@
 mod block_search;
 mod cloud;
 mod cloud_accounts;
+mod cloud_devices;
 mod cloud_migration;
 mod cloud_ops;
 mod collab;
@@ -29,8 +30,7 @@ use ui_tokens::ThemeMode;
 
 pub use affine_store::directory::DocMode;
 pub(crate) use cloud::{
-    CLOUD_FIELD_TEXT_SIZE, avatar_initials, enable_cloud_phase_step, format_auth_error,
-    format_client_error,
+    CLOUD_FIELD_TEXT_SIZE, avatar_initials, format_auth_error, format_client_error,
 };
 pub use cloud::{
     CloudShellState, CollaboratorBadge, HostFuture, MobileAccountInfo, MobileCloudHost,
@@ -38,13 +38,14 @@ pub use cloud::{
     is_supported_server_version, official_cloud_url, workspace_account_scope,
 };
 pub(crate) use cloud_accounts::workspace_pending_updates;
+pub use cloud_devices::{PendingDeviceRevoke, device_sign_out_btn_id, is_current_device_session};
 pub use cloud_migration::{
     LocalWorkspaceCopySource, StoredWorkspace, advance_enable_cloud_prepare,
 };
 pub(crate) use cloud_migration::{
     apply_enable_cloud_prepare_outcome, build_copy_source,
     complete_saving_local_copy_sign_out_on_host, create_remote_workspace_with_port,
-    drive_enable_cloud_fenced_switch, drive_enable_cloud_initial_copy,
+    drive_enable_cloud_fenced_switch, drive_enable_cloud_initial_copy, enable_cloud_phase_step,
     poll_enable_cloud_switch_step, prepare_and_create_on_host,
 };
 pub use collab::{
@@ -500,6 +501,7 @@ impl MobileAppState {
         if self.active_sheet == MobileSheet::Export || sheet == MobileSheet::Export {
             self.export.reset();
         }
+        self.cloud.pending_device_revoke = None;
         self.active_sheet = sheet;
         self.closing_sheet = None;
         self.sheet_scroll_y = 0.0;
@@ -520,6 +522,7 @@ impl MobileAppState {
                 self.export.reset();
             }
             self.pending_delete_target = None;
+            self.cloud.pending_device_revoke = None;
             self.focused_a11y_id = self.sheet_trigger_a11y_id.take();
             self.sheet_motion.close(now_ms);
         }

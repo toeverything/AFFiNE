@@ -4820,3 +4820,784 @@ fn set_platform_and_channel_invalidates_server_versions_and_sign_in_session() {
     })
     .unwrap();
 }
+
+#[test]
+fn account_devices_current_badge_and_revoke_flows() {
+    use affine_mobile::state::{PendingDeviceRevoke, is_current_device_session};
+
+    assert_eq!(MobileLocale::En.strings().device_current_label, "Current");
+    assert_eq!(MobileLocale::ZhHans.strings().devices_heading, "设备");
+    assert_eq!(MobileLocale::ZhHans.strings().device_current_label, "当前");
+    assert_eq!(MobileLocale::Ar.strings().device_current_label, "الحالي");
+
+    #[derive(Default)]
+    struct SharedDevicePortState {
+        sessions: Vec<SessionInfo>,
+        revoked: Vec<String>,
+        vault: MemoryVault,
+        fail_next_sign_out: bool,
+    }
+
+    struct LiveDevicePort(Arc<Mutex<SharedDevicePortState>>);
+
+    impl SessionPort for LiveDevicePort {
+        fn preflight<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: &'a str,
+            _: Option<CaptchaProof>,
+        ) -> RemoteFuture<'a, LoginPreflight> {
+            Box::pin(ready(Err(RemoteError::TransientNetwork)))
+        }
+        fn send_verification_code<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: &'a str,
+            _: Option<CaptchaProof>,
+        ) -> RemoteFuture<'a, String> {
+            Box::pin(ready(Err(RemoteError::TransientNetwork)))
+        }
+        fn send_magic_link<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: &'a str,
+            _: Option<&'a str>,
+            _: Option<CaptchaProof>,
+        ) -> RemoteFuture<'a, ()> {
+            Box::pin(ready(Ok(())))
+        }
+        fn start_oauth<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: &'a str,
+            _: &'a str,
+        ) -> RemoteFuture<'a, OAuthStart> {
+            Box::pin(ready(Err(RemoteError::TransientNetwork)))
+        }
+        fn exchange<'a>(
+            &'a mut self,
+            _: &'a CanonicalOrigin,
+            _: LoginExchange,
+        ) -> RemoteFuture<'a, SessionGrant> {
+            Box::pin(ready(Err(RemoteError::TransientNetwork)))
+        }
+        fn refresh<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: RefreshAttempt,
+        ) -> RemoteFuture<'a, SessionGrant> {
+            Box::pin(ready(Err(RemoteError::SessionExpired)))
+        }
+        fn sign_out<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            session_id: &'a str,
+        ) -> RemoteFuture<'a, ()> {
+            let mut st = self.0.lock().unwrap();
+            if st.fail_next_sign_out {
+                st.fail_next_sign_out = false;
+                return Box::pin(ready(Err(RemoteError::TransientNetwork)));
+            }
+            st.revoked.push(session_id.to_string());
+            st.sessions.retain(|s| s.id != session_id);
+            Box::pin(ready(Ok(())))
+        }
+        fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
+            let list = self.0.lock().unwrap().sessions.clone();
+            Box::pin(ready(Ok(list)))
+        }
+    }
+
+    struct LiveVault(Arc<Mutex<SharedDevicePortState>>);
+
+    impl CredentialVault for LiveVault {
+        fn accounts(&mut self) -> VaultFuture<'_, Vec<AccountScope>> {
+            let keys = self
+                .0
+                .lock()
+                .unwrap()
+                .vault
+                .records
+                .keys()
+                .cloned()
+                .collect();
+            Box::pin(ready(Ok(keys)))
+        }
+        fn load(&mut self, scope: &AccountScope) -> VaultFuture<'_, AccountCredentials> {
+            let res = self
+                .0
+                .lock()
+                .unwrap()
+                .vault
+                .records
+                .get(scope)
+                .cloned()
+                .ok_or(VaultError::NotFound);
+            Box::pin(ready(res))
+        }
+        fn compare_and_swap(
+            &mut self,
+            expected_generation: Option<u64>,
+            next: AccountCredentials,
+        ) -> VaultFuture<'_, ()> {
+            let mut st = self.0.lock().unwrap();
+            let current = st.vault.records.get(&next.scope).map(|r| r.generation);
+            if current != expected_generation {
+                return Box::pin(ready(Err(VaultError::GenerationConflict { current })));
+            }
+            st.vault.records.insert(next.scope.clone(), next);
+            Box::pin(ready(Ok(())))
+        }
+        fn remove<'a>(
+            &'a mut self,
+            scope: &'a AccountScope,
+            expected_generation: u64,
+        ) -> VaultFuture<'a, ()> {
+            let mut st = self.0.lock().unwrap();
+            let current = st.vault.records.get(scope).map(|r| r.generation);
+            if current != Some(expected_generation) {
+                return Box::pin(ready(Err(VaultError::GenerationConflict { current })));
+            }
+            st.vault.records.remove(scope);
+            Box::pin(ready(Ok(())))
+        }
+    }
+
+    struct LiveDeviceHost {
+        port: LiveDevicePort,
+        vault: LiveVault,
+    }
+
+    impl MobileCloudHost for LiveDeviceHost {
+        fn session_port(&mut self) -> Option<&mut dyn SessionPort> {
+            Some(&mut self.port)
+        }
+        fn session_and_vault(
+            &mut self,
+        ) -> Option<(&mut dyn SessionPort, &mut dyn CredentialVault)> {
+            Some((&mut self.port, &mut self.vault))
+        }
+    }
+
+    struct ReadOnlySessionsHost;
+    impl MobileCloudHost for ReadOnlySessionsHost {}
+
+    let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
+    let scope = AccountScope {
+        origin,
+        user_id: "alice".to_string(),
+    };
+    let sessions = vec![
+        SessionInfo {
+            id: "sess-ios".into(),
+            device_name: Some("iPhone 16 Pro".into()),
+            expires_at_ms: Some(1_767_200_000_000),
+        },
+        SessionInfo {
+            id: "sess-ipad".into(),
+            device_name: Some("iPad Air".into()),
+            expires_at_ms: Some(1_767_225_600_000),
+        },
+        SessionInfo {
+            id: "sess-mac".into(),
+            device_name: Some("MacBook Pro".into()),
+            expires_at_ms: None,
+        },
+    ];
+    // Session ID match overrides `expires_at_ms == None` fallback.
+    assert!(is_current_device_session(&sessions[0], Some("sess-ios")));
+    assert!(!is_current_device_session(&sessions[2], Some("sess-ios")));
+    assert!(!is_current_device_session(&sessions[0], None));
+    assert!(is_current_device_session(&sessions[2], None));
+
+    let shared = Arc::new(Mutex::new(SharedDevicePortState {
+        sessions: sessions.clone(),
+        revoked: Vec::new(),
+        vault: MemoryVault::default(),
+        fail_next_sign_out: false,
+    }));
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    block_on(state.complete_sign_in_grant(
+        &mut LiveVault(Arc::clone(&shared)),
+        SessionGrant {
+            scope: scope.clone(),
+            session: sessions[0].clone(),
+            credentials: SessionCredentials::Tokens {
+                access_token: "tok".into(),
+                refresh_token: "ref".into(),
+                access_expires_at_ms: Some(1_900_000_000_000),
+            },
+        },
+        0.0,
+    ))
+    .unwrap();
+    state.register_signed_in_account(scope.clone(), "alice@example.com", "Alice", 0.0);
+    state.cloud.active_sessions.insert(scope.clone(), sessions);
+    state.open_settings();
+    state.open_sheet_from(
+        MobileSheet::Account,
+        Some("mobile.settings.row.account"),
+        0.0,
+    );
+    state.settle_animations(500.0);
+
+    let platform = HeadlessPlatform::new(390, 844, 1.0);
+    let handle_cell: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> =
+        Rc::new(RefCell::new(None));
+    let handle_out = handle_cell.clone();
+    let host_state = Arc::clone(&shared);
+    let app = Rc::new(
+        Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            register_mobile_fonts(cx).expect("fonts");
+            let win = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(390.0), px(844.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    move |_, cx| {
+                        cx.new(|cx| {
+                            let mut view = MobileShellView::new(state, cx);
+                            view.set_cloud_host(Box::new(LiveDeviceHost {
+                                port: LiveDevicePort(Arc::clone(&host_state)),
+                                vault: LiveVault(Arc::clone(&host_state)),
+                            }));
+                            view
+                        })
+                    },
+                )
+                .unwrap();
+            *handle_out.borrow_mut() = Some(win);
+        }),
+    );
+    let view = handle_cell.borrow_mut().take().unwrap();
+    let win = platform.windows().into_iter().next().unwrap();
+    platform.advance_clock(Duration::from_millis(400));
+    platform.run_until_parked();
+    win.request_frame();
+
+    let activate = |node_id: &str| {
+        app.update(|cx| {
+            view.update(cx, |v, _, cx| {
+                assert!(
+                    v.perform_a11y_action(node_id, MobileA11yAction::Activate, cx),
+                    "expected action for {node_id}"
+                );
+            })
+        })
+        .unwrap();
+        platform.run_until_parked();
+        win.request_frame();
+    };
+
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert!(v.state.cloud.device_revoke_supported);
+            assert!(
+                !v.published_a11y_tree()
+                    .nodes
+                    .contains_key("mobile.sheet.account.devices_sign_out_all")
+            );
+        })
+    })
+    .unwrap();
+
+    // Cancel flow keeps session intact.
+    activate("mobile.sheet.account.device_sign_out.1");
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert_eq!(
+                v.state.cloud.pending_device_revoke,
+                Some(PendingDeviceRevoke {
+                    scope: scope.clone(),
+                    session_id: "sess-ipad".into(),
+                    device_name: "iPad Air".into(),
+                })
+            );
+        })
+    })
+    .unwrap();
+    activate("mobile.sheet.account.device_revoke_cancel");
+    assert!(shared.lock().unwrap().revoked.is_empty());
+
+    // Failed server revocation keeps the session row intact, surfaces an error, and allows retry.
+    shared.lock().unwrap().fail_next_sign_out = true;
+    activate("mobile.sheet.account.device_sign_out.1");
+    activate("mobile.sheet.account.device_revoke_confirm");
+    assert!(shared.lock().unwrap().revoked.is_empty());
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            let ids: Vec<_> = v.state.cloud.active_sessions[&scope]
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect();
+            assert_eq!(ids, vec!["sess-ios", "sess-ipad", "sess-mac"]);
+            assert!(v.state.cloud.sign_out_error.is_some());
+        })
+    })
+    .unwrap();
+
+    // Confirm revoking a remote device removes it via `SessionPort::sign_out` and clears error.
+    activate("mobile.sheet.account.device_sign_out.1");
+    activate("mobile.sheet.account.device_revoke_confirm");
+    assert_eq!(shared.lock().unwrap().revoked, vec!["sess-ipad"]);
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            let ids: Vec<_> = v.state.cloud.active_sessions[&scope]
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect();
+            assert_eq!(ids, vec!["sess-ios", "sess-mac"]);
+            assert!(v.state.cloud.sign_out_error.is_none());
+        })
+    })
+    .unwrap();
+
+    // Current device row also opens inline confirmation rather than immediately signing out.
+    activate("mobile.sheet.account.device_sign_out.0");
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert!(v.state.cloud.accounts.contains_key(&scope));
+            assert_eq!(
+                v.state.cloud.pending_device_revoke,
+                Some(PendingDeviceRevoke {
+                    scope: scope.clone(),
+                    session_id: "sess-ios".into(),
+                    device_name: "iPhone 16 Pro".into(),
+                })
+            );
+        })
+    })
+    .unwrap();
+    activate("mobile.sheet.account.device_revoke_confirm");
+    assert_eq!(
+        shared.lock().unwrap().revoked,
+        vec!["sess-ipad", "sess-ios"]
+    );
+    app.update(|cx| {
+        view.update(cx, |v, _, _| {
+            assert!(!v.state.cloud.accounts.contains_key(&scope));
+            assert_eq!(v.state.active_sheet, MobileSheet::None);
+            v.set_cloud_host(Box::new(ReadOnlySessionsHost));
+            assert!(!v.state.cloud.device_revoke_supported);
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn device_revoke_pending_state_clears_across_sheet_account_signout_and_scope_mismatch() {
+    use affine_mobile::state::PendingDeviceRevoke;
+
+    let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
+    let scope_a = AccountScope {
+        origin: origin.clone(),
+        user_id: "alice".to_string(),
+    };
+    let scope_b = AccountScope {
+        origin,
+        user_id: "bob".to_string(),
+    };
+    let sessions_a = vec![
+        SessionInfo {
+            id: "sess-a1".into(),
+            device_name: Some("iPhone 16".into()),
+            expires_at_ms: None,
+        },
+        SessionInfo {
+            id: "sess-a2".into(),
+            device_name: Some("iPad Pro".into()),
+            expires_at_ms: Some(1_767_225_600_000),
+        },
+    ];
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    state.cloud.device_revoke_supported = true;
+    state.register_signed_in_account(scope_a.clone(), "alice@example.com", "Alice", 0.0);
+    state
+        .cloud
+        .active_sessions
+        .insert(scope_a.clone(), sessions_a.clone());
+    state.open_settings();
+    state.open_sheet_from(
+        MobileSheet::Account,
+        Some("mobile.settings.row.account"),
+        10.0,
+    );
+
+    // Trigger -> close_sheet clears pending confirmation -> confirm is rejected with 0 changes.
+    assert!(perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_sign_out.1",
+        MobileA11yAction::Activate,
+        20.0,
+    ));
+    assert!(state.cloud.pending_device_revoke.is_some());
+    state.close_sheet(30.0);
+    assert!(state.cloud.pending_device_revoke.is_none());
+    state.open_sheet_from(
+        MobileSheet::Account,
+        Some("mobile.settings.row.account"),
+        40.0,
+    );
+    assert!(!perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_revoke_confirm",
+        MobileA11yAction::Activate,
+        50.0,
+    ));
+    assert_eq!(state.cloud.active_sessions[&scope_a].len(), 2);
+
+    // Bottom Sign Out clears pending confirmation through `request_sign_out`.
+    assert!(perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_sign_out.1",
+        MobileA11yAction::Activate,
+        60.0,
+    ));
+    assert!(state.cloud.pending_device_revoke.is_some());
+    state.request_sign_out(&scope_a, 1, 70.0);
+    assert!(state.cloud.pending_device_revoke.is_none());
+    state.close_sheet(80.0);
+    state.open_sheet_from(
+        MobileSheet::Account,
+        Some("mobile.settings.row.account"),
+        90.0,
+    );
+
+    // Cross-account scope mismatch hides confirmation bar and rejects confirm activation.
+    state.cloud.pending_device_revoke = Some(PendingDeviceRevoke {
+        scope: scope_b.clone(),
+        session_id: "sess-a2".into(),
+        device_name: "Bob Tablet".into(),
+    });
+    assert!(state.cloud.pending_device_revoke_for(&scope_a).is_none());
+    let tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+    assert!(
+        !tree
+            .nodes
+            .contains_key("mobile.sheet.account.device_revoke_confirm")
+    );
+    assert!(!perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_revoke_confirm",
+        MobileA11yAction::Activate,
+        100.0,
+    ));
+    assert_eq!(state.cloud.active_sessions[&scope_a].len(), 2);
+
+    // Missing session ID inside same account rejects confirm and hides prompt.
+    state.cloud.pending_device_revoke = Some(PendingDeviceRevoke {
+        scope: scope_a.clone(),
+        session_id: "sess-deleted".into(),
+        device_name: "Gone".into(),
+    });
+    assert!(state.cloud.pending_device_revoke_for(&scope_a).is_none());
+    assert!(!perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_revoke_confirm",
+        MobileA11yAction::Activate,
+        110.0,
+    ));
+
+    // Switching active account via `complete_sign_in_grant` clears pending confirmation.
+    assert!(perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_sign_out.1",
+        MobileA11yAction::Activate,
+        120.0,
+    ));
+    assert!(state.cloud.pending_device_revoke.is_some());
+    let mut vault = MemoryVault::default();
+    block_on(state.complete_sign_in_grant(
+        &mut vault,
+        SessionGrant {
+            scope: scope_b.clone(),
+            session: SessionInfo {
+                id: "sess-b1".into(),
+                device_name: Some("Pixel 9".into()),
+                expires_at_ms: None,
+            },
+            credentials: SessionCredentials::Tokens {
+                access_token: "tok-b".into(),
+                refresh_token: "ref-b".into(),
+                access_expires_at_ms: Some(1_900_000_000_000),
+            },
+        },
+        130.0,
+    ))
+    .unwrap();
+    assert_eq!(state.cloud.active_account.as_ref(), Some(&scope_b));
+    assert!(state.cloud.pending_device_revoke.is_none());
+
+    // Account-level `revoke_access` clears pending confirmation for that scope.
+    state.cloud.pending_device_revoke = Some(PendingDeviceRevoke {
+        scope: scope_b.clone(),
+        session_id: "sess-b1".into(),
+        device_name: "Pixel 9".into(),
+    });
+    state.revoke_access(&scope_b, None, 140.0);
+    assert!(state.cloud.pending_device_revoke.is_none());
+
+    // Sign-out cleanup via `request_sign_out(..., 0)` removes account workspaces and clears revoke state.
+    state.cloud.pending_device_revoke = Some(PendingDeviceRevoke {
+        scope: scope_a.clone(),
+        session_id: "sess-a2".into(),
+        device_name: "iPad Pro".into(),
+    });
+    state.request_sign_out(&scope_a, 0, 150.0);
+    assert!(state.cloud.pending_device_revoke.is_none());
+}
+
+#[test]
+fn stale_logged_out_or_sealed_device_revoke_callback_and_in_flight_a11y_guards() {
+    let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
+    let scope = AccountScope {
+        origin,
+        user_id: "alice".to_string(),
+    };
+    let sessions = vec![
+        SessionInfo {
+            id: "sess-ios".into(),
+            device_name: Some("iPhone 16 Pro".into()),
+            expires_at_ms: None,
+        },
+        SessionInfo {
+            id: "sess-ipad".into(),
+            device_name: Some("iPad Air".into()),
+            expires_at_ms: Some(1_767_225_600_000),
+        },
+    ];
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    state.cloud.device_revoke_supported = true;
+    state.register_signed_in_account(scope.clone(), "alice@example.com", "Alice", 0.0);
+    state
+        .cloud
+        .active_sessions
+        .insert(scope.clone(), sessions.clone());
+    state.open_settings();
+    state.open_sheet_from(
+        MobileSheet::Account,
+        Some("mobile.settings.row.account"),
+        0.0,
+    );
+
+    // Visual top-to-bottom a11y order: device rows appear before bottom actions.
+    assert!(perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_sign_out.1",
+        MobileA11yAction::Activate,
+        5.0,
+    ));
+    let tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+    let children = &tree.nodes["app.sheet.dialog"].children;
+    let dev_pos = children
+        .iter()
+        .position(|id| id == "mobile.sheet.account.device_sign_out.1")
+        .unwrap();
+    let confirm_pos = children
+        .iter()
+        .position(|id| id == "mobile.sheet.account.device_revoke_confirm")
+        .unwrap();
+    let sign_out_pos = children
+        .iter()
+        .position(|id| id == "mobile.sheet.account.sign_out_btn")
+        .unwrap();
+    assert!(dev_pos < confirm_pos && confirm_pos < sign_out_pos);
+
+    // In-flight request disables device buttons in a11y tree and rejects actions.
+    let req_gen = state.cloud.begin_cloud_request().unwrap();
+    let busy_tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+    assert!(
+        busy_tree.nodes["mobile.sheet.account.device_sign_out.0"]
+            .state
+            .disabled
+    );
+    assert!(
+        busy_tree.nodes["mobile.sheet.account.device_revoke_cancel"]
+            .state
+            .disabled
+    );
+    assert!(
+        busy_tree.nodes["mobile.sheet.account.device_revoke_confirm"]
+            .state
+            .disabled
+    );
+    assert!(!perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_revoke_confirm",
+        MobileA11yAction::Activate,
+        10.0,
+    ));
+
+    // Stale generation never updates sessions or leaks errors.
+    state.cloud.bump_cloud_generation();
+    assert!(!state.cloud.finish_device_revoke_result(
+        &scope,
+        "sess-ipad",
+        req_gen,
+        true,
+        Some(vec![sessions[0].clone()]),
+        Some("stale network failure".into()),
+    ));
+    assert_eq!(state.cloud.active_sessions[&scope].len(), 2);
+    assert!(state.cloud.sign_out_error.is_none());
+
+    // Sealed account callback is ignored without updating sessions or error.
+    let gen2 = state.cloud.begin_cloud_request().unwrap();
+    state.revoke_access(&scope, None, 20.0);
+    assert!(!state.cloud.finish_device_revoke_result(
+        &scope,
+        "sess-ipad",
+        gen2,
+        false,
+        None,
+        Some("sealed failure".into()),
+    ));
+    assert_eq!(state.cloud.active_sessions[&scope].len(), 2);
+    assert!(state.cloud.sign_out_error.is_none());
+
+    // Signed-out account callback is also ignored cleanly.
+    state.request_sign_out(&scope, 0, 30.0);
+    let gen3 = state.cloud.begin_cloud_request().unwrap();
+    assert!(!state.cloud.finish_device_revoke_result(
+        &scope,
+        "sess-ipad",
+        gen3,
+        true,
+        Some(sessions),
+        Some("signed out failure".into()),
+    ));
+    assert!(!state.cloud.active_sessions.contains_key(&scope));
+    assert!(state.cloud.sign_out_error.is_none());
+}
+
+#[test]
+fn device_revoke_failure_keeps_session_for_retry_and_no_host_refuses_remote_revoke() {
+    let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
+    let scope = AccountScope {
+        origin,
+        user_id: "alice".to_string(),
+    };
+    let sessions = vec![
+        SessionInfo {
+            id: "sess-ios".into(),
+            device_name: Some("iPhone 16 Pro".into()),
+            expires_at_ms: None,
+        },
+        SessionInfo {
+            id: "sess-ipad".into(),
+            device_name: Some("iPad Air".into()),
+            expires_at_ms: Some(1_767_225_600_000),
+        },
+    ];
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    state.register_signed_in_account(scope.clone(), "alice@example.com", "Alice", 0.0);
+    state.cloud.device_revoke_supported = true;
+    state
+        .cloud
+        .active_sessions
+        .insert(scope.clone(), sessions.clone());
+    state.open_settings();
+    state.open_sheet_from(
+        MobileSheet::Account,
+        Some("mobile.settings.row.account"),
+        0.0,
+    );
+    state.settle_animations(500.0);
+
+    // Pure state a11y confirm cannot fake remote device revocation without a host port.
+    assert!(perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_sign_out.1",
+        MobileA11yAction::Activate,
+        10.0,
+    ));
+    assert!(!perform_a11y_action(
+        &mut state,
+        "mobile.sheet.account.device_revoke_confirm",
+        MobileA11yAction::Activate,
+        10.0,
+    ));
+    assert_eq!(state.cloud.active_sessions[&scope].len(), 2);
+
+    // Server revocation failure retains the target session and sets an error for retry.
+    let gen1 = state.cloud.begin_cloud_request().unwrap();
+    assert!(state.cloud.finish_device_revoke_result(
+        &scope,
+        "sess-ipad",
+        gen1,
+        false,
+        None,
+        Some("Network timeout".into()),
+    ));
+    let ids: Vec<_> = state.cloud.active_sessions[&scope]
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["sess-ios", "sess-ipad"]);
+    assert_eq!(
+        state.cloud.sign_out_error.as_deref(),
+        Some("Network timeout")
+    );
+
+    // Retrying and succeeding removes the target session and clears the previous error.
+    let gen2 = state.cloud.begin_cloud_request().unwrap();
+    assert!(state.cloud.finish_device_revoke_result(
+        &scope,
+        "sess-ipad",
+        gen2,
+        true,
+        Some(vec![sessions[0].clone()]),
+        None,
+    ));
+    let ids: Vec<_> = state.cloud.active_sessions[&scope]
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["sess-ios"]);
+    assert!(state.cloud.sign_out_error.is_none());
+}
+
+#[test]
+fn device_revoke_success_with_refresh_failure_removes_session_and_clears_error() {
+    let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
+    let scope = AccountScope {
+        origin,
+        user_id: "alice".to_string(),
+    };
+    let sessions = vec![
+        SessionInfo {
+            id: "sess-ios".into(),
+            device_name: Some("iPhone 16 Pro".into()),
+            expires_at_ms: None,
+        },
+        SessionInfo {
+            id: "sess-ipad".into(),
+            device_name: Some("iPad Air".into()),
+            expires_at_ms: Some(1_767_225_600_000),
+        },
+    ];
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+    state.register_signed_in_account(scope.clone(), "alice@example.com", "Alice", 0.0);
+    state.cloud.active_sessions.insert(scope.clone(), sessions);
+    state.cloud.sign_out_error = Some("Stale prior error".into());
+
+    let req_gen = state.cloud.begin_cloud_request().unwrap();
+    assert!(state.cloud.finish_device_revoke_result(
+        &scope,
+        "sess-ipad",
+        req_gen,
+        true,
+        None,
+        None,
+    ));
+    let ids: Vec<_> = state.cloud.active_sessions[&scope]
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["sess-ios"]);
+    assert!(state.cloud.sign_out_error.is_none());
+}

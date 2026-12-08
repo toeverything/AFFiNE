@@ -930,3 +930,35 @@ fn a_notification_target_drops_after_the_user_moves_on_and_a_sign_out_closes_com
     open_comments(&shell, DOC);
     assert!(shell.read(|v| v.state.discussion.comment_field.text.is_empty()));
 }
+
+#[test]
+fn signed_in_unavailable_notifications_never_fall_back_to_empty_inbox_state() {
+    let ports = Ports::default();
+    let unavailable = Shell::new(
+        cloud_state(),
+        Host {
+            ports: ports.clone(),
+            inbox: false,
+        },
+    );
+    unavailable.activate("mobile.home.notifications_btn");
+    assert_eq!(
+        unavailable.read(|v| v.state.active_sheet),
+        MobileSheet::Notifications
+    );
+    assert!(unavailable.read(|v| {
+        v.state.discussion.inbox.scope().is_some() && !v.state.discussion.inbox.available()
+    }));
+
+    ports.server().inbox_pages = VecDeque::from([vec![]]);
+    let loaded_empty = Shell::new(cloud_state(), Host { ports, inbox: true });
+    loaded_empty.activate("mobile.home.notifications_btn");
+    assert!(loaded_empty.read(|v| {
+        let inbox = &v.state.discussion.inbox;
+        inbox.scope().is_some() && inbox.available() && inbox.loaded && inbox.entries.is_empty()
+    }));
+    assert_eq!(
+        MobileLocale::En.strings().discussion.notifications_empty,
+        "No new notifications"
+    );
+}

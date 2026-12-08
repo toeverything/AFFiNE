@@ -109,6 +109,45 @@ fn notifications_sheet(view: &mut MobileShellView, _: &mut Context<MobileShellVi
     Ok(())
 }
 
+fn notifications_unavailable(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    cloud_view(view);
+    let state = &mut view.state;
+    state.discussion.inbox.supported = false;
+    state.follow_inbox_account();
+    state.open_sheet_from(
+        MobileSheet::Notifications,
+        Some("mobile.home.notifications_btn"),
+        0.0,
+    );
+    state.settle_animations(500.0);
+    Ok(())
+}
+
+fn notifications_empty(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> Result<()> {
+    cloud_view(view);
+    let state = &mut view.state;
+    state.discussion.inbox.supported = true;
+    state.follow_inbox_account();
+    let inbox = &mut state.discussion.inbox;
+    let request = inbox.session.request().context("inbox session")?;
+    let query = inbox.session.list_query(20).context("inbox query")?;
+    inbox
+        .session
+        .accept_list_page(&request, &query, &page(Vec::new()));
+    inbox.entries.clear();
+    inbox.loaded = true;
+    state.open_sheet_from(
+        MobileSheet::Notifications,
+        Some("mobile.home.notifications_btn"),
+        0.0,
+    );
+    state.settle_animations(500.0);
+    Ok(())
+}
+
 fn entry(id: &str, user: (&str, &str), text: &str, quote: Option<&str>, at: i64) -> CommentEntry {
     CommentEntry {
         id: id.into(),
@@ -198,8 +237,10 @@ fn comments_sheet(view: &mut MobileShellView, _: &mut Context<MobileShellView>) 
     Ok(())
 }
 
-pub(super) const SHOTS: [(&str, ViewSetup); 3] = [
+pub(super) const SHOTS: [(&str, ViewSetup); 5] = [
     ("home-notification-badge", home_badge),
     ("notifications-sheet", notifications_sheet),
+    ("notifications-unavailable", notifications_unavailable),
+    ("notifications-empty", notifications_empty),
     ("comments-sheet-reply-delete", comments_sheet),
 ];

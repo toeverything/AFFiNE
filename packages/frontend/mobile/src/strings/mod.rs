@@ -255,6 +255,7 @@ pub struct MobileStrings {
     pub devices_heading: &'static str,
     pub device_fallback_name: &'static str,
     pub device_current_label: &'static str,
+    pub device_sign_out_label: &'static str,
 }
 
 impl MobileStrings {
@@ -269,47 +270,50 @@ impl MobileStrings {
     /// Year and month of the ISO date `date`, as `Intl.DateTimeFormat` writes them with
     /// `{ year: 'numeric', month: 'short' }` (`i18nTime` with `accuracy: 'month'`).
     pub fn journal_month_title(&self, locale: MobileLocale, date: &str) -> String {
-        const EN: [&str; 12] = [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ];
-        const AR: [&str; 12] = [
-            "يناير",
-            "فبراير",
-            "مارس",
-            "أبريل",
-            "مايو",
-            "يونيو",
-            "يوليو",
-            "أغسطس",
-            "سبتمبر",
-            "أكتوبر",
-            "نوفمبر",
-            "ديسمبر",
-        ];
-        let mut parts = date.split('-');
-        let (Some(year), Some(month)) = (
-            parts.next().filter(|y| y.parse::<u32>().is_ok()),
-            parts.next().and_then(|m| m.parse::<usize>().ok()),
-        ) else {
+        let Some((year, month, _)) = parse_iso_date_parts(date, false) else {
             return date.to_owned();
         };
-        let Some(index) = month.checked_sub(1).filter(|i| *i < 12) else {
-            return date.to_owned();
-        };
+        let index = month - 1;
         match locale {
-            MobileLocale::En | MobileLocale::RtlFallback => format!("{} {year}", EN[index]),
+            MobileLocale::En | MobileLocale::RtlFallback => format!("{} {year}", EN_MONTHS[index]),
             MobileLocale::ZhHans => format!("{year}年{month}月"),
-            MobileLocale::Ar => {
-                let digits: String = year
-                    .chars()
-                    .map(|ch| {
-                        ch.to_digit(10)
-                            .and_then(|d| char::from_u32(0x0660 + d))
-                            .unwrap_or(ch)
-                    })
-                    .collect();
-                format!("{} {digits}", AR[index])
+            MobileLocale::Ar => format!("{} {}", AR_MONTHS[index], eastern_arabic_digits(year)),
+        }
+    }
+
+    /// Calendar day of the ISO date `date`, matching `i18nTime` with `{ absolute: { accuracy: 'day' } }`.
+    pub fn journal_day_title(&self, locale: MobileLocale, date: &str) -> String {
+        let Some((year, month, Some(day))) = parse_iso_date_parts(date, true) else {
+            return date.to_owned();
+        };
+        let index = month - 1;
+        match locale {
+            MobileLocale::En | MobileLocale::RtlFallback => {
+                format!("{} {day}, {year}", EN_MONTHS[index])
             }
+            MobileLocale::ZhHans => format!("{year}年{month}月{day}日"),
+            MobileLocale::Ar => format!(
+                "{} {} {}",
+                eastern_arabic_digits(&day.to_string()),
+                AR_MONTHS[index],
+                eastern_arabic_digits(year),
+            ),
+        }
+    }
+
+    pub fn device_expires_label(&self, locale: MobileLocale, formatted_utc: &str) -> String {
+        match locale {
+            MobileLocale::En | MobileLocale::RtlFallback => format!("Expires {formatted_utc}"),
+            MobileLocale::ZhHans => format!("过期时间 {formatted_utc}"),
+            MobileLocale::Ar => format!("تنتهي الصلاحية {formatted_utc}"),
+        }
+    }
+
+    pub fn device_confirm_title(&self, locale: MobileLocale, device_name: &str) -> String {
+        match locale {
+            MobileLocale::En | MobileLocale::RtlFallback => format!("Sign out {device_name}?"),
+            MobileLocale::ZhHans => format!("确认退出 {device_name}？"),
+            MobileLocale::Ar => format!("تسجيل الخروج من {device_name}؟"),
         }
     }
 
@@ -454,6 +458,56 @@ impl MobileStrings {
     }
 }
 
+const EN_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const AR_MONTHS: [&str; 12] = [
+    "يناير",
+    "فبراير",
+    "مارس",
+    "أبريل",
+    "مايو",
+    "يونيو",
+    "يوليو",
+    "أغسطس",
+    "سبتمبر",
+    "أكتوبر",
+    "نوفمبر",
+    "ديسمبر",
+];
+
+fn parse_iso_date_parts(date: &str, require_day: bool) -> Option<(&str, usize, Option<u32>)> {
+    let mut parts = date.split('-');
+    let year = parts.next().filter(|y| y.parse::<u32>().is_ok())?;
+    let month = parts
+        .next()
+        .and_then(|m| m.parse::<usize>().ok())
+        .filter(|m| (1..=12).contains(m))?;
+    if !require_day {
+        return Some((year, month, None));
+    }
+    let day = parts
+        .next()
+        .and_then(|d| d.parse::<u32>().ok())
+        .filter(|d| (1..=31).contains(d))?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((year, month, Some(day)))
+}
+
+fn eastern_arabic_digits(input: &str) -> String {
+    input
+        .chars()
+        .map(|ch| {
+            ch.to_digit(10)
+                .and_then(|d| char::from_u32(0x0660 + d))
+                .unwrap_or(ch)
+        })
+        .collect()
+}
+
 fn char_display_width(ch: char) -> usize {
     if ch.is_ascii() { 1 } else { 2 }
 }
@@ -493,6 +547,25 @@ mod tests {
         ] {
             assert_eq!(
                 locale.strings().journal_month_title(locale, date),
+                title,
+                "{locale:?} {date}"
+            );
+        }
+    }
+
+    #[test]
+    fn journal_day_title_follows_the_locale_day_format() {
+        for (locale, date, title) in [
+            (MobileLocale::En, "2026-11-27", "Nov 27, 2026"),
+            (MobileLocale::En, "2026-12-05", "Dec 5, 2026"),
+            (MobileLocale::RtlFallback, "2024-02-29", "Feb 29, 2024"),
+            (MobileLocale::ZhHans, "2026-11-27", "2026年11月27日"),
+            (MobileLocale::Ar, "2026-11-27", "٢٧ نوفمبر ٢٠٢٦"),
+            (MobileLocale::En, "2026-13-01", "2026-13-01"),
+            (MobileLocale::En, "2026-11-32", "2026-11-32"),
+        ] {
+            assert_eq!(
+                locale.strings().journal_day_title(locale, date),
                 title,
                 "{locale:?} {date}"
             );

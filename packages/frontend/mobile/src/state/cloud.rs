@@ -11,8 +11,8 @@ use std::{
 
 use affine_client::{
     AccountAccess, AuthCoordinator, AuthError, ClientError, CredentialVault,
-    DEFAULT_CLOUD_SERVER_ID, EnableCloud, EnableCloudPhase, PlatformKind, ServerEntry,
-    ServerRegistry, SignInFlow, SignInStep, SignOutGuard,
+    DEFAULT_CLOUD_SERVER_ID, EnableCloud, PlatformKind, ServerEntry, ServerRegistry, SignInFlow,
+    SignInStep, SignOutGuard,
     enable_cloud::{EnableCloudSnapshot, TargetView},
     remote::{
         BlobPort, CatalogPort, CommentsPort, DocHistoryPort, DocPublicationPort, DocumentPeer,
@@ -23,7 +23,9 @@ use affine_client::{
 };
 use affine_store::{AccountScope, CanonicalOrigin, LOCAL_USER_ID, PeerSyncEvent};
 
-use super::{FieldScroll, MobileSheet, TextFieldMut, WorkspaceData};
+use super::{
+    FieldScroll, MobileSheet, TextFieldMut, WorkspaceData, cloud_devices::PendingDeviceRevoke,
+};
 use crate::strings::MobileLocale;
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -41,6 +43,18 @@ pub trait MobileCloudHost: Send {
             self.session_port()
                 .ok_or(RemoteError::TransientNetwork)?
                 .sessions(scope)
+                .await
+        })
+    }
+    fn revoke_account_session<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        session_id: &'a str,
+    ) -> HostFuture<'a, Result<(), RemoteError>> {
+        Box::pin(async move {
+            self.session_port()
+                .ok_or(RemoteError::TransientNetwork)?
+                .sign_out(scope, session_id)
                 .await
         })
     }
@@ -268,6 +282,8 @@ pub struct CloudShellState {
     pub shadow_sealed: BTreeSet<(AccountScope, Option<String>)>,
     pub accounts: BTreeMap<AccountScope, MobileAccountInfo>,
     pub active_sessions: BTreeMap<AccountScope, Vec<SessionInfo>>,
+    pub device_revoke_supported: bool,
+    pub pending_device_revoke: Option<PendingDeviceRevoke>,
     pub active_account: Option<AccountScope>,
     pub selected_server_id: String,
     pub native_sign_in_step: Option<SignInStep>,
@@ -326,6 +342,8 @@ impl CloudShellState {
             shadow_sealed: BTreeSet::new(),
             accounts: BTreeMap::new(),
             active_sessions: BTreeMap::new(),
+            device_revoke_supported: false,
+            pending_device_revoke: None,
             active_account: None,
             selected_server_id: DEFAULT_CLOUD_SERVER_ID.to_string(),
             native_sign_in_step: None,
@@ -771,16 +789,5 @@ pub(crate) fn format_auth_error(err: &AuthError, now_ms: i64, locale: MobileLoca
             s.server_unsupported_version_error.to_string()
         }
         _ => err.to_string(),
-    }
-}
-
-pub(crate) const fn enable_cloud_phase_step(phase: &EnableCloudPhase) -> usize {
-    match phase {
-        EnableCloudPhase::Local => 0,
-        EnableCloudPhase::Preparing | EnableCloudPhase::PendingConfirmation => 1,
-        EnableCloudPhase::Copying => 2,
-        EnableCloudPhase::CatchingUp => 3,
-        EnableCloudPhase::Switching => 4,
-        EnableCloudPhase::Cloud => 5,
     }
 }

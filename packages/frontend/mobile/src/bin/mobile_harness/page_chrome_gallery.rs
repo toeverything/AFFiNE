@@ -183,6 +183,25 @@ fn show_chrome(view: &mut MobileShellView, _: &mut Context<MobileShellView>) -> 
     Ok(())
 }
 
+fn journals_selected_with_entry(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    view.state
+        .switch_tab(affine_mobile::MobileTab::Journals, 0.0);
+    Ok(())
+}
+
+fn journals_selected_empty(
+    view: &mut MobileShellView,
+    _: &mut Context<MobileShellView>,
+) -> Result<()> {
+    view.state
+        .switch_tab(affine_mobile::MobileTab::Journals, 0.0);
+    view.state.select_journal_date("2026-12-05");
+    Ok(())
+}
+
 /// `(name, width, height, showcase date, setup, step after the first frame)`.
 type Shot = (
     &'static str,
@@ -193,7 +212,7 @@ type Shot = (
     Option<ViewSetup>,
 );
 
-const SHOTS: [Shot; 7] = [
+const SHOTS: [Shot; 9] = [
     ("page-header-top", 390, 844, "2026-12-06", header_top, None),
     (
         "page-header-scrolled",
@@ -235,6 +254,22 @@ const SHOTS: [Shot; 7] = [
         "2026-12-06",
         immersive,
         Some(show_chrome),
+    ),
+    (
+        "journals-selected-with-entry",
+        390,
+        844,
+        "2026-12-06",
+        journals_selected_with_entry,
+        None,
+    ),
+    (
+        "journals-selected-empty",
+        390,
+        844,
+        "2026-12-06",
+        journals_selected_empty,
+        None,
     ),
 ];
 

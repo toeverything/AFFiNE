@@ -188,7 +188,8 @@ pub(super) const EN_STRINGS: MobileStrings = MobileStrings {
     collaborators_label: "Online collaborators",
     devices_heading: "Devices",
     device_fallback_name: "Mobile Device",
-    device_current_label: "Active",
+    device_current_label: "Current",
+    device_sign_out_label: "Sign out",
 };
 
 pub(super) const ZH_STRINGS: MobileStrings = MobileStrings {
@@ -377,9 +378,10 @@ pub(super) const ZH_STRINGS: MobileStrings = MobileStrings {
     sign_out_discard: "丢弃未同步修改",
     local_copy_suffix: "本地副本",
     collaborators_label: "在线协作者",
-    devices_heading: "已登录设备",
+    devices_heading: "设备",
     device_fallback_name: "移动设备",
     device_current_label: "当前",
+    device_sign_out_label: "退出登录",
 };
 
 pub(super) const AR_STRINGS: MobileStrings = MobileStrings {
@@ -570,5 +572,6 @@ pub(super) const AR_STRINGS: MobileStrings = MobileStrings {
     collaborators_label: "المتعاونون المتصلون",
     devices_heading: "الأجهزة",
     device_fallback_name: "جهاز محمول",
-    device_current_label: "نشط",
+    device_current_label: "الحالي",
+    device_sign_out_label: "تسجيل الخروج",
 };

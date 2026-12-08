@@ -665,3 +665,14 @@ impl MobileAppState {
         }
     }
 }
+
+pub(crate) const fn enable_cloud_phase_step(phase: &EnableCloudPhase) -> usize {
+    match phase {
+        EnableCloudPhase::Local => 0,
+        EnableCloudPhase::Preparing | EnableCloudPhase::PendingConfirmation => 1,
+        EnableCloudPhase::Copying => 2,
+        EnableCloudPhase::CatchingUp => 3,
+        EnableCloudPhase::Switching => 4,
+        EnableCloudPhase::Cloud => 5,
+    }
+}

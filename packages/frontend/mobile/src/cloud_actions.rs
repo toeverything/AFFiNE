@@ -68,6 +68,7 @@ fn selected_server_captcha(state: &crate::MobileAppState) -> bool {
 impl MobileShellView {
     pub fn set_cloud_host(&mut self, mut host: Box<dyn MobileCloudHost>) {
         self.native_auth.host_has_probe = host.probe_port().is_some();
+        self.state.cloud.device_revoke_supported = host.session_port().is_some();
         self.state.discussion.comments_supported = host.comments_port().is_some();
         self.state.discussion.inbox.supported = host.notifications_port().is_some();
         self.cloud_host = Some(Arc::new(Mutex::new(Some(host))));

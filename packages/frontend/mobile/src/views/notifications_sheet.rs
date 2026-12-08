@@ -36,7 +36,7 @@ pub(super) fn render_notifications_content(
         return div()
             .w_full()
             .py(px(16.0))
-            .child(note(d.notifications_empty, palette, dir))
+            .child(note(empty_inbox_message(inbox, strings), palette, dir))
             .into_any_element();
     }
     let unread = inbox.unread();
@@ -80,11 +80,7 @@ pub(super) fn render_notifications_content(
         ));
     }
     if inbox.entries.is_empty() {
-        let text = if inbox.loaded {
-            d.notifications_empty
-        } else {
-            strings.collab.reader_loading
-        };
+        let text = empty_inbox_message(inbox, strings);
         body = body.child(div().w_full().py(px(16.0)).child(note(text, palette, dir)));
     } else {
         let mut list = card(palette);
@@ -293,4 +289,57 @@ fn row(
         line = line.border_t(px(1.0)).border_color(palette.border);
     }
     line
+}
+
+fn empty_inbox_message(
+    inbox: &crate::state::NotificationInbox,
+    strings: &'static MobileStrings,
+) -> &'static str {
+    let d = strings.discussion;
+    if !inbox.available() {
+        d.notifications_unavailable
+    } else if inbox.loaded {
+        d.notifications_empty
+    } else {
+        strings.collab.reader_loading
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::empty_inbox_message;
+    use crate::{MobileLocale, state::NotificationInbox};
+
+    #[test]
+    fn empty_inbox_distinguishes_unavailable_from_loaded_empty_and_loading() {
+        use affine_store::{AccountScope, CanonicalOrigin};
+        let strings = MobileLocale::En.strings();
+        let mut inbox = NotificationInbox {
+            scope: Some(AccountScope {
+                origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+                user_id: "alice".into(),
+            }),
+            ..NotificationInbox::default()
+        };
+        assert_eq!(
+            empty_inbox_message(&inbox, strings),
+            strings.discussion.notifications_unavailable
+        );
+
+        inbox.supported = true;
+        assert_eq!(
+            empty_inbox_message(&inbox, strings),
+            strings.collab.reader_loading
+        );
+
+        inbox.loaded = true;
+        assert_eq!(
+            empty_inbox_message(&inbox, strings),
+            strings.discussion.notifications_empty
+        );
+        assert_eq!(
+            strings.discussion.notifications_empty,
+            "No new notifications"
+        );
+    }
 }

@@ -4,6 +4,7 @@
 //! action when no exact title matches.
 
 mod blocks;
+mod cache;
 mod highlight;
 
 use affine_client::{DirectKind, NavTarget, Origin};
@@ -27,116 +28,12 @@ use super::{
 
 use self::{
     blocks::{BLOCK_ROW_H, query_search_blocks, render_block_list},
+    cache::NavSearchItem,
     highlight::{render_highlighted_line, snippet_window_utf16},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct NavSearchItem {
-    id: ui::SharedString,
-    name: ui::SharedString,
-    row_id: ui::SharedString,
-}
-
-#[derive(Default)]
-pub(super) struct SearchFilterCache {
-    populated: bool,
-    workspace_id: String,
-    docs_rev: u64,
-    navigation_rev: u64,
-    collections: Vec<crate::state::MobileCollection>,
-    tags: Vec<(String, String)>,
-    query: String,
-    trimmed_empty: bool,
-    matched_collections: Vec<NavSearchItem>,
-    matched_tags: Vec<NavSearchItem>,
-    has_exact_title_hit: bool,
-    #[cfg(test)]
-    builds: u64,
-}
-
-impl SearchFilterCache {
-    fn resolve(&mut self, state: &MobileAppState, hits: &[affine_client::SearchHit]) {
-        let ws = state.active_workspace();
-        let docs_rev = ws.docs_revision();
-        if self.populated
-            && self.workspace_id == ws.scope.workspace_id
-            && self.docs_rev == docs_rev
-            && self.navigation_rev == ws.navigation_revision
-            && self.query == state.search_query
-            && self.collections == ws.collections
-            && self.tags == ws.tags
-        {
-            return;
-        }
-        #[cfg(test)]
-        {
-            self.builds += 1;
-        }
-        self.populated = true;
-        self.workspace_id.clone_from(&ws.scope.workspace_id);
-        self.docs_rev = docs_rev;
-        self.navigation_rev = ws.navigation_revision;
-        self.collections.clone_from(&ws.collections);
-        self.tags.clone_from(&ws.tags);
-        self.query.clone_from(&state.search_query);
-        let trimmed = state.search_query.trim();
-        self.trimmed_empty = trimmed.is_empty();
-        let (collections, tags) = search_nav_matches(ws, trimmed);
-        self.matched_collections = collections
-            .into_iter()
-            .map(|(id, name)| NavSearchItem {
-                row_id: ui::SharedString::from(format!("mobile.search.collection.{id}")),
-                id: ui::SharedString::from(id),
-                name: ui::SharedString::from(name),
-            })
-            .collect();
-        self.matched_tags = tags
-            .into_iter()
-            .map(|(id, name)| NavSearchItem {
-                row_id: ui::SharedString::from(format!("mobile.search.tag.{id}")),
-                id: ui::SharedString::from(id),
-                name: ui::SharedString::from(name),
-            })
-            .collect();
-        if trimmed.is_empty() {
-            self.has_exact_title_hit = false;
-            return;
-        }
-        let query_lower = trimmed.to_lowercase();
-        self.has_exact_title_hit = hits
-            .iter()
-            .any(|h| h.title.trim().to_lowercase() == query_lower);
-    }
-}
-
-/// The `(id, name)` of the collections and tags that `Search` lists for the trimmed query
-/// `trimmed`: up to 20 of each whose name holds the query, or, for an empty query, the `Recent`
-/// list of `0.27.5` (the first 3 collections and the 3 newest tags).
-pub(crate) fn search_nav_matches<'a>(
-    ws: &'a crate::state::WorkspaceData,
-    trimmed: &str,
-) -> (Vec<(&'a str, &'a str)>, Vec<(&'a str, &'a str)>) {
-    let collections = ws
-        .collections
-        .iter()
-        .map(|c| (c.id.as_str(), c.name.as_str()));
-    let tags = ws
-        .tags
-        .iter()
-        .map(|(id, name)| (id.as_str(), name.as_str()));
-    if trimmed.is_empty() {
-        return (collections.take(3).collect(), tags.rev().take(3).collect());
-    }
-    let query_lower = trimmed.to_lowercase();
-    let holds = |name: &str| name.to_lowercase().contains(&query_lower);
-    (
-        collections
-            .filter(|(_, name)| holds(name))
-            .take(20)
-            .collect(),
-        tags.filter(|(_, name)| holds(name)).take(20).collect(),
-    )
-}
+pub(in crate::views) use self::cache::SearchFilterCache;
+pub(crate) use self::cache::search_nav_matches;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::views) fn render_search(
@@ -791,131 +688,4 @@ fn render_create_doc_row(
         );
     }
     row
-}
-
-#[cfg(test)]
-mod tests {
-    use ui_tokens::ThemeMode;
-
-    use super::SearchFilterCache;
-    use crate::{
-        MobileCollection, MobileDocRecord, MobileLocale, seed_showcase_state,
-        state::{DocMode, NavigationTargets},
-    };
-
-    #[test]
-    fn search_filter_cache_invalidates_on_query_docs_collections_and_tags() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
-        let mut cache = SearchFilterCache::default();
-
-        state.search_query = "alpha".into();
-        let hits = state.search_route_hits();
-        cache.resolve(&state, &hits);
-        assert_eq!(cache.builds, 1);
-        assert!(!cache.has_exact_title_hit);
-
-        cache.resolve(&state, &hits);
-        assert_eq!(cache.builds, 1);
-
-        // Query change invalidates immediately.
-        state.search_query = "core".into();
-        let hits = state.search_route_hits();
-        cache.resolve(&state, &hits);
-        assert_eq!(cache.builds, 2);
-        assert_eq!(cache.matched_collections.len(), 1);
-
-        // Collection mutation invalidates even without query change.
-        let ws = state.active_workspace_mut();
-        let mut targets = NavigationTargets {
-            tags: ws.tags.clone(),
-            collections: ws.collections.clone(),
-            collection_rules: ws.collection_rules.clone(),
-            page_widths: ws.doc_page_widths.clone(),
-            doc_properties: ws.doc_properties.clone(),
-        };
-        targets.collections.push(MobileCollection {
-            id: "col-core-2".into(),
-            name: "Core Followup".into(),
-            doc_ids: Vec::new(),
-        });
-        ws.set_navigation_targets(targets);
-        cache.resolve(&state, &hits);
-        assert_eq!(cache.builds, 3);
-        assert_eq!(cache.matched_collections.len(), 2);
-
-        // Tag mutation invalidates immediately (including direct Vec push).
-        state
-            .active_workspace_mut()
-            .tags
-            .push(("tag-core-extra".into(), "Core Tag".into()));
-        cache.resolve(&state, &hits);
-        assert_eq!(cache.builds, 4);
-        assert!(
-            cache
-                .matched_tags
-                .iter()
-                .any(|item| item.id.as_ref() == "tag-core-extra")
-        );
-
-        // Document addition matching exact title invalidates `has_exact_title_hit`.
-        state
-            .active_workspace_mut()
-            .docs_mut()
-            .push(MobileDocRecord {
-                id: "doc-core-exact".into(),
-                title: "Core".into(),
-                body_preview: String::new(),
-                tags: Vec::new(),
-                updated_at_ms: 1,
-                is_favorite: false,
-                trashed: false,
-                journal_date: None,
-                primary_mode: DocMode::Page,
-                clock: 1,
-                outgoing_edges: Vec::new(),
-                blocks: Vec::new(),
-            });
-        let hits = state.search_route_hits();
-        cache.resolve(&state, &hits);
-        assert_eq!(cache.builds, 5);
-        assert!(cache.has_exact_title_hit);
-    }
-
-    #[test]
-    fn empty_query_lists_the_first_three_collections_and_the_three_newest_tags() {
-        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
-        let ws = state.active_workspace_mut();
-        ws.collections = (0..5)
-            .map(|i| MobileCollection {
-                id: format!("col-{i}"),
-                name: format!("Collection {i}"),
-                doc_ids: Vec::new(),
-            })
-            .collect();
-        ws.tags = (0..5)
-            .map(|i| (format!("tag-{i}"), format!("Tag {i}")))
-            .collect();
-        let ws = state.active_workspace();
-        for (query, collections, tags) in [
-            (
-                "",
-                vec!["col-0", "col-1", "col-2"],
-                vec!["tag-4", "tag-3", "tag-2"],
-            ),
-            (
-                "  ",
-                vec!["col-0", "col-1", "col-2"],
-                vec!["tag-4", "tag-3", "tag-2"],
-            ),
-            ("collection 4", vec!["col-4"], vec![]),
-            ("TAG 1", vec![], vec!["tag-1"]),
-        ] {
-            let (found_collections, found_tags) = super::search_nav_matches(ws, query.trim());
-            assert_eq!(ids(found_collections), collections, "{query:?}");
-            assert_eq!(ids(found_tags), tags, "{query:?}");
-        }
-        fn ids<'a>(rows: Vec<(&'a str, &'a str)>) -> Vec<&'a str> {
-            rows.into_iter().map(|(id, _)| id).collect()
-        }
-    }
 }
