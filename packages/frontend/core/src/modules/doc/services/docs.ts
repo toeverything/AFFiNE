@@ -191,37 +191,52 @@ export class DocsService extends Service {
 
   async addLinkedDoc(targetDocId: string, linkedDocId: string) {
     const { doc, release } = this.open(targetDocId);
-    const disposePriorityLoad = doc.addPriorityLoad(10);
-    await doc.waitForSyncReady();
-    disposePriorityLoad();
-    const text = new Text([
-      {
-        insert: ' ',
-        attributes: {
-          reference: {
-            type: 'LinkedPage',
-            pageId: linkedDocId,
+    try {
+      const disposePriorityLoad = doc.addPriorityLoad(10);
+      try {
+        await doc.waitForSyncReady();
+      } finally {
+        disposePriorityLoad();
+      }
+      const text = new Text([
+        {
+          insert: ' ',
+          attributes: {
+            reference: {
+              type: 'LinkedPage',
+              pageId: linkedDocId,
+            },
           },
         },
-      },
-    ] as DeltaInsert<AffineTextAttributes>[]);
-    const [frame] = doc.blockSuiteDoc.getBlocksByFlavour('affine:note');
-    frame &&
-      doc.blockSuiteDoc.addBlock(
-        'affine:paragraph' as never, // TODO(eyhn): fix type
-        { text },
-        frame.id
-      );
-    release();
+      ] as DeltaInsert<AffineTextAttributes>[]);
+      const [frame] = doc.blockSuiteDoc.getBlocksByFlavour('affine:note');
+      frame &&
+        doc.blockSuiteDoc.addBlock(
+          'affine:paragraph' as never, // TODO(eyhn): fix type
+          { text },
+          frame.id
+        );
+    } finally {
+      // waitForSyncReady rejects when the doc is removed while it is still
+      // loading; the reference must go back either way or the pooled doc is
+      // never disposed.
+      release();
+    }
   }
 
   async changeDocTitle(docId: string, newTitle: string) {
     const { doc, release } = this.open(docId);
-    const disposePriorityLoad = doc.addPriorityLoad(10);
-    await doc.waitForSyncReady();
-    disposePriorityLoad();
-    doc.changeDocTitle(newTitle);
-    release();
+    try {
+      const disposePriorityLoad = doc.addPriorityLoad(10);
+      try {
+        await doc.waitForSyncReady();
+      } finally {
+        disposePriorityLoad();
+      }
+      doc.changeDocTitle(newTitle);
+    } finally {
+      release();
+    }
   }
 
   async duplicate(sourceDocId: string, _targetDocId?: string) {
@@ -237,7 +252,15 @@ export class DocsService extends Service {
 
     const { release: sourceRelease, doc: sourceDoc } = this.open(sourceDocId);
     const { release: targetRelease, doc: targetDoc } = this.open(targetDocId);
-    await sourceDoc.waitForSyncReady();
+    try {
+      await sourceDoc.waitForSyncReady();
+    } catch (e) {
+      // the try/finally below only starts once the source doc is ready, so a
+      // failure while waiting has to give both references back here
+      sourceRelease();
+      targetRelease();
+      throw e;
+    }
 
     // duplicate doc content
     try {
@@ -331,7 +354,15 @@ export class DocsService extends Service {
 
     const { release: sourceRelease, doc: sourceDoc } = this.open(sourceDocId);
     const { release: targetRelease, doc: targetDoc } = this.open(targetDocId);
-    await sourceDoc.waitForSyncReady();
+    try {
+      await sourceDoc.waitForSyncReady();
+    } catch (e) {
+      // the try/finally below only starts once the source doc is ready, so a
+      // failure while waiting has to give both references back here
+      sourceRelease();
+      targetRelease();
+      throw e;
+    }
 
     // duplicate doc content
     try {
