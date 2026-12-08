@@ -19,7 +19,7 @@ pub use tables::{
     YjsTableDoc,
 };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -43,7 +43,7 @@ pub struct WorkspaceDb {
     root: WorkspaceRootDoc,
     db_tables: BTreeMap<WorkspaceDbTableName, YjsTableDoc>,
     userdata_tables: BTreeMap<UserdataTableName, YjsTableDoc>,
-    favorite_needs_snapshot: bool,
+    userdata_needs_snapshot: BTreeSet<UserdataTableName>,
     pending_updates: Vec<PendingDocUpdate>,
 }
 
@@ -60,7 +60,7 @@ impl WorkspaceDb {
             root,
             db_tables: BTreeMap::new(),
             userdata_tables: BTreeMap::new(),
-            favorite_needs_snapshot: false,
+            userdata_needs_snapshot: BTreeSet::new(),
             pending_updates: Vec::new(),
         }
     }
@@ -86,7 +86,7 @@ impl WorkspaceDb {
             root,
             db_tables: BTreeMap::new(),
             userdata_tables: BTreeMap::new(),
-            favorite_needs_snapshot: false,
+            userdata_needs_snapshot: BTreeSet::new(),
             pending_updates: Vec::new(),
         };
         for &(table, update) in initial_db_tables {
@@ -279,6 +279,49 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// Load or CRDT-merge a stored `userdata$` table document. If `source_doc_id` belongs to
+    /// another user, the first write emits a full snapshot under this user's document ID.
+    pub fn load_userdata_table_from(
+        &mut self,
+        table: UserdataTableName,
+        source_doc_id: &str,
+        update: &[u8],
+    ) -> StoreResult<()> {
+        self.load_userdata_table(table, update)?;
+        if source_doc_id != table.local_doc_id(&self.user_id) {
+            self.userdata_needs_snapshot.insert(table);
+        } else {
+            self.userdata_needs_snapshot.remove(&table);
+        }
+        Ok(())
+    }
+
+    /// Merge a remote update into the current user's `userdata$` table and return a snapshot if
+    /// this is the first write after loading a fallback document.
+    pub fn merge_remote_userdata_table(
+        &mut self,
+        table: UserdataTableName,
+        update: &[u8],
+    ) -> StoreResult<Option<Vec<u8>>> {
+        self.load_userdata_table(table, update)?;
+        self.take_userdata_snapshot(table)
+    }
+
+    pub(crate) fn take_userdata_snapshot(
+        &mut self,
+        table: UserdataTableName,
+    ) -> StoreResult<Option<Vec<u8>>> {
+        if !self.userdata_needs_snapshot.contains(&table) {
+            return Ok(None);
+        }
+        let Some(doc) = self.userdata_table(table) else {
+            return Ok(None);
+        };
+        let snapshot = doc.encode_update_v1()?;
+        self.userdata_needs_snapshot.remove(&table);
+        Ok(Some(snapshot))
+    }
+
     /// Upsert a row in a `db$` table and record the emitted update in `pending_updates`.
     pub fn upsert_db_row<T: Serialize>(
         &mut self,
@@ -337,8 +380,9 @@ impl WorkspaceDb {
     ) -> StoreResult<Vec<u8>> {
         let doc_id = table.local_doc_id(&self.user_id);
         let diff = self.userdata_table_mut(table).upsert_row(row)?;
-        self.record_update(doc_id, diff.clone());
-        Ok(diff)
+        let update = self.take_userdata_snapshot(table)?.unwrap_or(diff);
+        self.record_update(doc_id, update.clone());
+        Ok(update)
     }
 
     /// Partially patch fields on an existing non-deleted `userdata$` row and record any update.
@@ -349,13 +393,15 @@ impl WorkspaceDb {
         patches: &[(&str, Option<JsonValue>)],
     ) -> StoreResult<Option<Vec<u8>>> {
         let doc_id = table.local_doc_id(&self.user_id);
-        let diff = self
+        let Some(diff) = self
             .userdata_table_mut(table)
-            .patch_row_fields(primary_key, patches)?;
-        if let Some(ref bytes) = diff {
-            self.record_update(doc_id, bytes.clone());
-        }
-        Ok(diff)
+            .patch_row_fields(primary_key, patches)?
+        else {
+            return Ok(None);
+        };
+        let update = self.take_userdata_snapshot(table)?.unwrap_or(diff);
+        self.record_update(doc_id, update.clone());
+        Ok(Some(update))
     }
 
     /// Soft-delete a row in a `userdata$` table and record any emitted update.
@@ -365,11 +411,12 @@ impl WorkspaceDb {
         primary_key: &str,
     ) -> StoreResult<Option<Vec<u8>>> {
         let doc_id = table.local_doc_id(&self.user_id);
-        let diff = self.userdata_table_mut(table).soft_delete(primary_key)?;
-        if let Some(ref bytes) = diff {
-            self.record_update(doc_id, bytes.clone());
-        }
-        Ok(diff)
+        let Some(diff) = self.userdata_table_mut(table).soft_delete(primary_key)? else {
+            return Ok(None);
+        };
+        let update = self.take_userdata_snapshot(table)?.unwrap_or(diff);
+        self.record_update(doc_id, update.clone());
+        Ok(Some(update))
     }
 
     /// The table document `doc_id` names when it is a `db$` table or a `userdata$` table of
@@ -536,5 +583,206 @@ mod tests {
         let table = db.db_table(WorkspaceDbTableName::Folders).unwrap();
         assert!(table.get_raw_row("never-existed").is_none());
         assert!(table.is_soft_deleted("f1").unwrap());
+    }
+
+    #[test]
+    fn load_userdata_table_from_local_user_emits_full_snapshot_on_first_write() {
+        let mut local_db = WorkspaceDb::new("ws", LOCAL_USER_ID, 1);
+        local_db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "workspace:theme".into(),
+                    value: json!({"mode": "dark"}),
+                },
+            )
+            .unwrap();
+        local_db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "editor:template-docs".into(),
+                    value: json!({"enable": false}),
+                },
+            )
+            .unwrap();
+        let local_settings_bytes = local_db
+            .userdata_table(UserdataTableName::Settings)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+
+        let mut db = WorkspaceDb::new("ws", "u1", 2);
+        let local_source_id = UserdataTableName::Settings.local_doc_id(LOCAL_USER_ID);
+        db.load_userdata_table_from(
+            UserdataTableName::Settings,
+            &local_source_id,
+            &local_settings_bytes,
+        )
+        .unwrap();
+
+        // A no-op patch or delete must not consume the pending snapshot flag.
+        assert!(
+            db.patch_userdata_row_fields(
+                UserdataTableName::Settings,
+                "absent-key",
+                &[("value", Some(json!(1)))],
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            db.soft_delete_userdata_row(UserdataTableName::Settings, "absent-key")
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.pending_updates().is_empty());
+
+        // First real edit must emit a full snapshot under u1's doc ID preserving sibling keys.
+        let first_update = db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "editor:template-docs".into(),
+                    value: json!({"enable": true, "page": "tpl-1"}),
+                },
+            )
+            .unwrap();
+        let pending = db.drain_pending_updates();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].doc_id,
+            UserdataTableName::Settings.local_doc_id("u1")
+        );
+        assert_eq!(pending[0].update, first_update);
+
+        let mut cold = WorkspaceDb::new("ws", "u1", 3);
+        cold.load_userdata_table_from(
+            UserdataTableName::Settings,
+            &pending[0].doc_id,
+            &pending[0].update,
+        )
+        .unwrap();
+        let settings = cold.userdata_table(UserdataTableName::Settings).unwrap();
+        assert_eq!(
+            settings
+                .get_row::<SettingsRow>("workspace:theme")
+                .unwrap()
+                .unwrap()
+                .value,
+            json!({"mode": "dark"})
+        );
+        assert_eq!(
+            settings
+                .get_row::<SettingsRow>("editor:template-docs")
+                .unwrap()
+                .unwrap()
+                .value,
+            json!({"enable": true, "page": "tpl-1"})
+        );
+
+        // Subsequent edits emit incremental diffs instead of re-snapshotting borrowed rows.
+        let second_update = db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "editor:extra".into(),
+                    value: json!(42),
+                },
+            )
+            .unwrap();
+        let full_snapshot = db
+            .userdata_table(UserdataTableName::Settings)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+        assert!(second_update.len() < full_snapshot.len());
+        let mut isolated = WorkspaceDb::new("ws", "u1", 4);
+        isolated
+            .load_userdata_table(UserdataTableName::Settings, &second_update)
+            .unwrap();
+        assert!(
+            isolated
+                .userdata_table(UserdataTableName::Settings)
+                .unwrap()
+                .get_row::<SettingsRow>("workspace:theme")
+                .unwrap()
+                .is_none()
+        );
+        cold.load_userdata_table(UserdataTableName::Settings, &second_update)
+            .unwrap();
+        assert_eq!(
+            cold.userdata_table(UserdataTableName::Settings)
+                .unwrap()
+                .get_row::<SettingsRow>("editor:extra")
+                .unwrap()
+                .unwrap()
+                .value,
+            json!(42)
+        );
+    }
+
+    #[test]
+    fn merge_remote_userdata_table_snapshots_once_after_local_borrow() {
+        let mut local_db = WorkspaceDb::new("ws", LOCAL_USER_ID, 1);
+        local_db
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "local-ref".into(),
+                    integration_type: "readwise".into(),
+                    integration_id: "i-local".into(),
+                    ref_meta: json!({"origin": "local"}),
+                },
+            )
+            .unwrap();
+        let local_bytes = local_db
+            .userdata_table(UserdataTableName::DocIntegrationRef)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+
+        let mut remote_db = WorkspaceDb::new("ws", "u1", 2);
+        let remote_update = remote_db
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "remote-ref".into(),
+                    integration_type: "calendar".into(),
+                    integration_id: "i-remote".into(),
+                    ref_meta: json!({"origin": "remote"}),
+                },
+            )
+            .unwrap();
+
+        let mut db = WorkspaceDb::new("ws", "u1", 3);
+        let local_source_id = UserdataTableName::DocIntegrationRef.local_doc_id(LOCAL_USER_ID);
+        db.load_userdata_table_from(
+            UserdataTableName::DocIntegrationRef,
+            &local_source_id,
+            &local_bytes,
+        )
+        .unwrap();
+
+        let snapshot = db
+            .merge_remote_userdata_table(UserdataTableName::DocIntegrationRef, &remote_update)
+            .unwrap()
+            .expect("first remote merge after LOCAL_USER_ID borrow must emit snapshot");
+        assert!(
+            db.merge_remote_userdata_table(UserdataTableName::DocIntegrationRef, &remote_update)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut cold = WorkspaceDb::new("ws", "u1", 4);
+        cold.load_userdata_table(UserdataTableName::DocIntegrationRef, &snapshot)
+            .unwrap();
+        let rows = cold
+            .userdata_table(UserdataTableName::DocIntegrationRef)
+            .unwrap()
+            .list_rows::<DocIntegrationRefRow>()
+            .unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["local-ref", "remote-ref"]);
     }
 }

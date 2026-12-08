@@ -4,7 +4,7 @@
 #[cfg(any(feature = "cloud-sync", not(target_family = "wasm"), test))]
 use affine_store::workspace_db::PendingDocUpdate;
 #[cfg(any(feature = "cloud-sync", test))]
-use affine_store::workspace_db::{TableDocId, UserdataTableName};
+use affine_store::workspace_db::TableDocId;
 #[cfg(any(feature = "cloud-sync", test))]
 use blocksuite_editor::EditorDocId;
 
@@ -313,11 +313,11 @@ impl WorkspaceSession {
         now_ms: i64,
     ) -> ClientResult<bool> {
         let snapshot = match parse_table_doc_id(doc_id, &self.user_id) {
-            Some(TableDocId::Userdata(UserdataTableName::Favorite)) => self
+            Some(TableDocId::Userdata(table)) => self
                 .directory
                 .lock_directory()
                 .db_mut()
-                .merge_remote_favorites(update_v1)?,
+                .merge_remote_userdata_table(table, update_v1)?,
             Some(table) => {
                 self.directory
                     .lock_directory()

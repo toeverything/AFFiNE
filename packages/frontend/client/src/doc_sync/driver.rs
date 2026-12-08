@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "cloud-sync")]
 use affine_store::{
     PeerOperation, PeerSyncEvent, PeerSyncState, PushIntent,
-    workspace_db::{PendingDocUpdate, TableDocId, UserdataTableName, WORKSPACE_DB_TABLE_NAMES},
+    workspace_db::{PendingDocUpdate, TableDocId},
 };
 #[cfg(feature = "cloud-sync")]
 use blocksuite_playground_doc::session::PageDocSession;
@@ -240,12 +240,7 @@ impl WorkspaceSession {
         if !self.doc_sync.is_load_in_flight(&root_id) {
             self.dispatch_incremental_load(&root_id, now_ms);
         }
-        let tables = WORKSPACE_DB_TABLE_NAMES
-            .iter()
-            .map(|&table| TableDocId::Db(table))
-            .chain([TableDocId::Userdata(UserdataTableName::Favorite)]);
-        for table in tables {
-            let table_doc_id = table.local_doc_id(&self.user_id);
+        for table_doc_id in self.managed_workspace_table_ids() {
             if !self.doc_sync.is_load_in_flight(&table_doc_id)
                 && !self.doc_sync.is_synced(&table_doc_id)
             {

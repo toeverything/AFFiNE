@@ -21,7 +21,7 @@ use affine_store::{
         resolve_account_scope, resolve_peer_key, resolve_workspace_db_path,
     },
     workspace_db::{
-        PendingDocUpdate, UserdataTableName, WORKSPACE_DB_TABLE_NAMES, WorkspaceDb,
+        PendingDocUpdate, USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES, WorkspaceDb,
         WorkspaceDbTableName,
     },
 };
@@ -120,7 +120,7 @@ impl SqliteWorkspaceStore {
         resolve_peer_key(scope.as_ref(), explicit_peer, session.auth().server_id())
     }
 
-    /// Load or initialize a [`WorkspaceSession`] from persisted root, `db$*`, and user favorite
+    /// Load or initialize a [`WorkspaceSession`] from persisted root, `db$*`, and `userdata$*`
     /// documents. Subdocs hydrate lazily via [`Self::open_or_hydrate_document`].
     pub async fn load_workspace_session(
         &self,
@@ -152,11 +152,12 @@ impl SqliteWorkspaceStore {
                 &root_rec.bin,
                 &table_refs,
             )?;
-            let favorite = UserdataTableName::Favorite;
-            for doc_id in db.userdata_load_ids(favorite) {
-                if let Some(rec) = self.storage.get_doc(&doc_id).await? {
-                    db.load_favorite_table(&doc_id, &rec.bin)?;
-                    break;
+            for &table in USERDATA_TABLE_NAMES {
+                for doc_id in db.userdata_load_ids(table) {
+                    if let Some(rec) = self.storage.get_doc(&doc_id).await? {
+                        db.load_userdata_table_from(table, &doc_id, &rec.bin)?;
+                        break;
+                    }
                 }
             }
             db
@@ -919,6 +920,346 @@ mod tests {
             ["doc:doc-a", "tag:remote", "folder:f-1"]
         );
         cold.close().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn userdata_settings_and_integration_refs_survive_cold_reopen_and_local_migration() {
+        use affine_store::workspace_db::{DocIntegrationRefRow, SettingsRow, UserdataTableName};
+        use serde_json::json;
+
+        let dir = temp_dir("userdata-tables");
+        let store = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws-userdata")
+            .await
+            .unwrap();
+        let mut session = open_session(&store, 31).await;
+
+        let initial_updates = {
+            let mut dir_guard = session.directory().lock_directory();
+            let db = dir_guard.db_mut();
+            db.upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "editor:template-docs".into(),
+                    value: json!({"enable": true, "page": "tpl-page-1", "journal": "tpl-j-1"}),
+                },
+            )
+            .unwrap();
+            db.upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "workspace:prefs".into(),
+                    value: json!({"compact": true}),
+                },
+            )
+            .unwrap();
+            db.upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-1".into(),
+                    integration_type: "readwise".into(),
+                    integration_id: "int-1".into(),
+                    ref_meta: json!({"sync": true}),
+                },
+            )
+            .unwrap();
+            db.drain_pending_updates()
+        };
+        session.enqueue_pending_persist_updates(initial_updates);
+        store
+            .flush_session_mutations(&mut session, None, 1_100)
+            .await
+            .unwrap();
+        store.close().await;
+
+        // Cold reopen must restore both Settings and DocIntegrationRef tables.
+        let reopened_store = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws-userdata")
+            .await
+            .unwrap();
+        let reopened = open_session(&reopened_store, 32).await;
+        {
+            let dir_guard = reopened.directory().lock_directory();
+            let settings = dir_guard
+                .db()
+                .userdata_table(UserdataTableName::Settings)
+                .expect("Settings table must reload from SQLite");
+            assert_eq!(
+                settings
+                    .get_row::<SettingsRow>("editor:template-docs")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"enable": true, "page": "tpl-page-1", "journal": "tpl-j-1"})
+            );
+            assert_eq!(
+                settings
+                    .get_row::<SettingsRow>("workspace:prefs")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"compact": true})
+            );
+            let refs = dir_guard
+                .db()
+                .userdata_table(UserdataTableName::DocIntegrationRef)
+                .expect("DocIntegrationRef table must reload from SQLite");
+            assert_eq!(
+                refs.get_row::<DocIntegrationRefRow>("ref-1")
+                    .unwrap()
+                    .unwrap()
+                    .integration_id,
+                "int-1"
+            );
+        }
+
+        // Move persisted tables under LOCAL_USER_ID to simulate adopting a 0.27.5 local workspace.
+        let own_settings = UserdataTableName::Settings.local_doc_id("u-1");
+        let own_refs = UserdataTableName::DocIntegrationRef.local_doc_id("u-1");
+        let local_settings = UserdataTableName::Settings.local_doc_id(affine_store::LOCAL_USER_ID);
+        let local_refs =
+            UserdataTableName::DocIntegrationRef.local_doc_id(affine_store::LOCAL_USER_ID);
+        let settings_bin = reopened_store
+            .storage()
+            .get_doc(&own_settings)
+            .await
+            .unwrap()
+            .unwrap()
+            .bin;
+        let refs_bin = reopened_store
+            .storage()
+            .get_doc(&own_refs)
+            .await
+            .unwrap()
+            .unwrap()
+            .bin;
+        reopened_store
+            .storage()
+            .delete_doc(&own_settings)
+            .await
+            .unwrap();
+        reopened_store
+            .storage()
+            .delete_doc(&own_refs)
+            .await
+            .unwrap();
+        reopened_store
+            .storage()
+            .push_update(&local_settings, settings_bin, 1_200)
+            .await
+            .unwrap();
+        reopened_store
+            .storage()
+            .push_update(&local_refs, refs_bin, 1_200)
+            .await
+            .unwrap();
+
+        // Borrow from LOCAL_USER_ID, modify one key per table, flush, and cold reopen.
+        let mut adopted = open_session(&reopened_store, 33).await;
+        let migration_updates = {
+            let mut dir_guard = adopted.directory().lock_directory();
+            let db = dir_guard.db_mut();
+            assert_eq!(
+                db.userdata_table(UserdataTableName::Settings)
+                    .unwrap()
+                    .get_row::<SettingsRow>("workspace:prefs")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"compact": true})
+            );
+            db.upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "editor:template-docs".into(),
+                    value: json!({"enable": false, "page": "tpl-page-2"}),
+                },
+            )
+            .unwrap();
+            db.upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-2".into(),
+                    integration_type: "calendar".into(),
+                    integration_id: "int-2".into(),
+                    ref_meta: json!({"sync": false}),
+                },
+            )
+            .unwrap();
+            db.drain_pending_updates()
+        };
+        adopted.enqueue_pending_persist_updates(migration_updates);
+        reopened_store
+            .flush_session_mutations(&mut adopted, None, 1_300)
+            .await
+            .unwrap();
+        reopened_store.close().await;
+
+        let cold_store = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws-userdata")
+            .await
+            .unwrap();
+        assert!(
+            cold_store
+                .storage()
+                .get_doc(&own_settings)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            cold_store
+                .storage()
+                .get_doc(&own_refs)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let cold = open_session(&cold_store, 34).await;
+        {
+            let dir_guard = cold.directory().lock_directory();
+            let settings = dir_guard
+                .db()
+                .userdata_table(UserdataTableName::Settings)
+                .unwrap();
+            assert_eq!(
+                settings
+                    .get_row::<SettingsRow>("editor:template-docs")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"enable": false, "page": "tpl-page-2"})
+            );
+            assert_eq!(
+                settings
+                    .get_row::<SettingsRow>("workspace:prefs")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"compact": true}),
+                "migrating Settings on first edit must preserve untouched sibling keys"
+            );
+            let refs = dir_guard
+                .db()
+                .userdata_table(UserdataTableName::DocIntegrationRef)
+                .unwrap();
+            let ref_ids: Vec<String> = refs
+                .list_rows::<DocIntegrationRefRow>()
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(ref_ids, ["ref-1", "ref-2"]);
+        }
+
+        // Remote update arriving before any local edit after borrowing from LOCAL_USER_ID
+        // must also persist a full merged snapshot preserving both borrowed and remote rows.
+        cold_store
+            .storage()
+            .delete_doc(&own_settings)
+            .await
+            .unwrap();
+        cold_store.storage().delete_doc(&own_refs).await.unwrap();
+        let mut remote_first = open_session(&cold_store, 35).await;
+        let mut remote_db = WorkspaceDb::new("ws-userdata", "u-1", 36);
+        let remote_settings_update = remote_db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "remote:setting".into(),
+                    value: json!({"enabled": true}),
+                },
+            )
+            .unwrap();
+        let remote_refs_update = remote_db
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-remote".into(),
+                    integration_type: "notion".into(),
+                    integration_id: "int-remote".into(),
+                    ref_meta: json!({"remote": true}),
+                },
+            )
+            .unwrap();
+        assert!(
+            remote_first
+                .apply_remote_update_bytes(&own_settings, &remote_settings_update, 1_400)
+                .unwrap()
+        );
+        assert!(
+            remote_first
+                .apply_remote_update_bytes(&own_refs, &remote_refs_update, 1_400)
+                .unwrap()
+        );
+        cold_store
+            .flush_session_mutations(&mut remote_first, None, 1_500)
+            .await
+            .unwrap();
+        cold_store.close().await;
+
+        let remote_cold_store =
+            SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws-userdata")
+                .await
+                .unwrap();
+        assert!(
+            remote_cold_store
+                .storage()
+                .get_doc(&own_settings)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            remote_cold_store
+                .storage()
+                .get_doc(&own_refs)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let remote_cold = open_session(&remote_cold_store, 37).await;
+        {
+            let dir_guard = remote_cold.directory().lock_directory();
+            let settings = dir_guard
+                .db()
+                .userdata_table(UserdataTableName::Settings)
+                .unwrap();
+            assert_eq!(
+                settings
+                    .get_row::<SettingsRow>("editor:template-docs")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"enable": true, "page": "tpl-page-1", "journal": "tpl-j-1"})
+            );
+            assert_eq!(
+                settings
+                    .get_row::<SettingsRow>("workspace:prefs")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"compact": true})
+            );
+            assert_eq!(
+                settings
+                    .get_row::<SettingsRow>("remote:setting")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"enabled": true})
+            );
+            let refs = dir_guard
+                .db()
+                .userdata_table(UserdataTableName::DocIntegrationRef)
+                .unwrap();
+            let ref_ids: Vec<String> = refs
+                .list_rows::<DocIntegrationRefRow>()
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(ref_ids, ["ref-1", "ref-remote"]);
+        }
+        remote_cold_store.close().await;
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -2862,3 +2862,137 @@ async fn loading_remote_staged_deltas_isolate_corrupt_item_register_page_and_dis
     store.close().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn joined_syncs_userdata_settings_and_integration_refs_and_handles_missing_tables() {
+    use affine_store::workspace_db::{SettingsRow, UserdataTableName, WorkspaceDb};
+    use serde_json::json;
+
+    const WS: &str = "ws-userdata-sync";
+    let dir = temp_dir("userdata-sync");
+    let store = open_store(&dir, WS).await;
+    let mut session = open_session(&store, 811, 1_000).await;
+    let mut host = MemoryHostBridge::new(HostKind::Native, "inst-userdata");
+
+    let wire_settings = format!("userdata$u-sync-proto${WS}$settings");
+    let wire_refs = format!("userdata$u-sync-proto${WS}$docIntegrationRef");
+    let local_settings = UserdataTableName::Settings.local_doc_id("u-sync-proto");
+    let local_refs = UserdataTableName::DocIntegrationRef.local_doc_id("u-sync-proto");
+
+    let mut server_db = WorkspaceDb::new(WS, "u-sync-proto", 999);
+    let server_settings_bin = server_db
+        .upsert_userdata_row(
+            UserdataTableName::Settings,
+            &SettingsRow {
+                key: "editor:template-docs".into(),
+                value: json!({"enable": true, "page": "tpl-cloud"}),
+            },
+        )
+        .unwrap();
+    let server_settings_sv = server_db
+        .userdata_table(UserdataTableName::Settings)
+        .unwrap()
+        .encode_state_vector_v1()
+        .unwrap();
+
+    assert!(join_and_flush(&store, &mut session, &mut host, 1_100).await);
+    let mut t = 1_400;
+    let mut answered = BTreeSet::new();
+    pump(&mut session, &mut host, &mut answered, &mut t, &|f, id| {
+        if f.contains("space:join-batch") {
+            Some(join_ok(id))
+        } else if f.contains("\"space:load-doc\"") && f.contains(&wire_settings) {
+            Some(loaded_reply(
+                id,
+                &server_settings_bin,
+                &server_settings_sv,
+                1_500,
+            ))
+        } else if f.contains("\"space:load-doc\"") {
+            Some(not_found_reply(id))
+        } else {
+            None
+        }
+    });
+
+    let frames = sent_frames(&host);
+    assert_eq!(
+        count_naming(&frames, "space:load-doc", &wire_settings),
+        1,
+        "join must issue space:load-doc for Settings table"
+    );
+    assert_eq!(
+        count_naming(&frames, "space:load-doc", &wire_refs),
+        1,
+        "join must issue space:load-doc for DocIntegrationRef table"
+    );
+    assert!(
+        session.doc_sync().is_synced(&local_settings),
+        "Settings must transition to Synced after server reply"
+    );
+    assert!(
+        session.doc_sync().is_missing_on_server(&local_refs),
+        "absent remote DocIntegrationRef must cache MissingOnServer cleanly without error"
+    );
+
+    store
+        .flush_session_mutations(&mut session, None, 1_600)
+        .await
+        .unwrap();
+    store.close().await;
+
+    // Cold reopen and reconnect: persisted Settings must reload and send diff with stateVector.
+    let cold_store = open_store(&dir, WS).await;
+    let mut cold_session = open_session(&cold_store, 812, 2_000).await;
+    {
+        let dir_guard = cold_session.directory().lock_directory();
+        let settings = dir_guard
+            .db()
+            .userdata_table(UserdataTableName::Settings)
+            .expect("synced Settings must survive cold reopen");
+        assert_eq!(
+            settings
+                .get_row::<SettingsRow>("editor:template-docs")
+                .unwrap()
+                .unwrap()
+                .value,
+            json!({"enable": true, "page": "tpl-cloud"})
+        );
+    }
+
+    let mut host2 = MemoryHostBridge::new(HostKind::Native, "inst-userdata-2");
+    assert!(join_and_flush(&cold_store, &mut cold_session, &mut host2, 2_100).await);
+    let mut t2 = 2_400;
+    let mut answered2 = BTreeSet::new();
+    pump(
+        &mut cold_session,
+        &mut host2,
+        &mut answered2,
+        &mut t2,
+        &|f, id| {
+            if f.contains("space:join-batch") {
+                Some(join_ok(id))
+            } else {
+                None
+            }
+        },
+    );
+    let reconnect_frames = sent_frames(&host2);
+    assert!(
+        reconnect_frames.iter().any(|f| {
+            f.contains("\"space:load-doc\"")
+                && f.contains(&wire_settings)
+                && f.contains("\"stateVector\"")
+        }),
+        "reconnecting with persisted Settings must send diff with stateVector"
+    );
+    assert!(
+        reconnect_frames
+            .iter()
+            .any(|f| f.contains("\"space:load-doc\"") && f.contains(&wire_refs)),
+        "reconnecting must also request DocIntegrationRef"
+    );
+
+    cold_store.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

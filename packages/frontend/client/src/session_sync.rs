@@ -1,6 +1,9 @@
 //! Document peer binding for a workspace session.
 
-use affine_store::{DocAddress, PeerSyncEvent, PeerSyncState};
+use affine_store::{
+    DocAddress, PeerSyncEvent, PeerSyncState,
+    workspace_db::{TableDocId, USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES},
+};
 
 use crate::{
     ClientError, ClientResult, HostBridge, WsHandle,
@@ -26,6 +29,20 @@ impl WorkspaceSession {
         self.sync
             .as_ref()
             .is_some_and(|peer| peer.state() == PeerSyncState::Ready)
+    }
+
+    /// Return local document IDs for every managed workspace table (5 `db$` + 3 `userdata$`).
+    pub(crate) fn managed_workspace_table_ids(&self) -> Vec<String> {
+        WORKSPACE_DB_TABLE_NAMES
+            .iter()
+            .map(|&table| TableDocId::Db(table))
+            .chain(
+                USERDATA_TABLE_NAMES
+                    .iter()
+                    .map(|&table| TableDocId::Userdata(table)),
+            )
+            .map(|table| table.local_doc_id(&self.user_id))
+            .collect()
     }
 
     pub fn sync_status(&self) -> WorkspaceSyncStatus {
@@ -126,14 +143,7 @@ impl WorkspaceSession {
         }
         let root_id = self.space_id.clone();
         self.ensure_loaded_doc_synced(&root_id, now_ms);
-        for table in affine_store::workspace_db::WORKSPACE_DB_TABLE_NAMES
-            .iter()
-            .map(|&t| affine_store::workspace_db::TableDocId::Db(t))
-            .chain([affine_store::workspace_db::TableDocId::Userdata(
-                affine_store::workspace_db::UserdataTableName::Favorite,
-            )])
-        {
-            let table_id = table.local_doc_id(&self.user_id);
+        for table_id in self.managed_workspace_table_ids() {
             self.ensure_loaded_doc_synced(&table_id, now_ms);
         }
         if let Some(active) = self.active_doc_id.clone() {
@@ -478,6 +488,315 @@ mod tests {
         assert_eq!(
             session.on_ws_error(&mut host, url, "reset", 7),
             Ok(Vec::new())
+        );
+    }
+
+    #[derive(Default)]
+    struct RecordingPeer {
+        ready: bool,
+        loads: Vec<DocAddress>,
+        diffs: Vec<(DocAddress, Vec<u8>)>,
+        events: Vec<PeerSyncEvent>,
+    }
+
+    impl DocumentPeer for RecordingPeer {
+        fn state(&self) -> PeerSyncState {
+            if self.ready {
+                PeerSyncState::Ready
+            } else {
+                PeerSyncState::Connecting
+            }
+        }
+        fn pending_pushes(&self) -> usize {
+            0
+        }
+        fn load(&mut self, address: DocAddress, _: i64) -> RemoteResult<()> {
+            self.loads.push(address);
+            Ok(())
+        }
+        fn diff(&mut self, address: DocAddress, sv: Vec<u8>, _: i64) -> RemoteResult<()> {
+            self.diffs.push((address, sv));
+            Ok(())
+        }
+        fn push(&mut self, _: PushUpdate, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn discard(&mut self, _: &DocAddress) {}
+        fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+            std::mem::take(&mut self.events)
+        }
+        fn on_input(&mut self, input: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+            if matches!(input, PeerInput::Opened) {
+                self.ready = true;
+                self.events.push(PeerSyncEvent::Ready);
+            }
+            Ok(())
+        }
+        fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+            None
+        }
+    }
+
+    #[test]
+    fn joined_and_reset_sync_request_all_managed_userdata_tables_and_handle_missing_or_loaded() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_store::{
+            DocDiff,
+            workspace_db::{DocIntegrationRefRow, SettingsRow, UserdataTableName, WorkspaceDb},
+        };
+        use serde_json::json;
+
+        struct SharedPeer(Arc<Mutex<RecordingPeer>>);
+
+        impl DocumentPeer for SharedPeer {
+            fn state(&self) -> PeerSyncState {
+                self.0.lock().unwrap().state()
+            }
+            fn pending_pushes(&self) -> usize {
+                0
+            }
+            fn load(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().load(address, now_ms)
+            }
+            fn diff(&mut self, address: DocAddress, sv: Vec<u8>, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().diff(address, sv, now_ms)
+            }
+            fn push(&mut self, update: PushUpdate, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().push(update, now_ms)
+            }
+            fn subscribe(&mut self, addrs: &[DocAddress], now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().subscribe(addrs, now_ms)
+            }
+            fn unsubscribe(&mut self, addrs: &[DocAddress], now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().unsubscribe(addrs, now_ms)
+            }
+            fn delete(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().delete(address, now_ms)
+            }
+            fn discard(&mut self, address: &DocAddress) {
+                self.0.lock().unwrap().discard(address);
+            }
+            fn request_inventory(&mut self, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().request_inventory(now_ms)
+            }
+            fn request_awareness(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().request_awareness(address, now_ms)
+            }
+            fn publish_awareness(
+                &mut self,
+                address: DocAddress,
+                payload: Vec<u8>,
+                now_ms: i64,
+            ) -> RemoteResult<()> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .publish_awareness(address, payload, now_ms)
+            }
+            fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+                self.0.lock().unwrap().drain_events()
+            }
+            fn on_input(&mut self, input: PeerInput<'_>, now_ms: i64) -> RemoteResult<()> {
+                self.0.lock().unwrap().on_input(input, now_ms)
+            }
+            fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+                self.0.lock().unwrap().next_transport_action()
+            }
+        }
+
+        let url = "wss://app.affine.pro/socket";
+        let mut host = MemoryHostBridge::new(HostKind::Native, "device");
+        let mut session = WorkspaceSession::new(
+            "ws-sync",
+            "alice",
+            9,
+            HostKind::Native,
+            "affine-cloud",
+            "https://app.affine.pro",
+            0,
+        )
+        .unwrap();
+
+        // Seed Settings locally so join sends `diff` for Settings and `load` for DocIntegrationRef.
+        {
+            let mut dir = session.directory().lock_directory();
+            dir.db_mut()
+                .upsert_userdata_row(
+                    UserdataTableName::Settings,
+                    &SettingsRow {
+                        key: "editor:template-docs".into(),
+                        value: json!({"enable": true}),
+                    },
+                )
+                .unwrap();
+        }
+        let settings_id = UserdataTableName::Settings.local_doc_id("alice");
+        let refs_id = UserdataTableName::DocIntegrationRef.local_doc_id("alice");
+        let settings_addr = session.doc_address(&settings_id).unwrap();
+        let refs_addr = session.doc_address(&refs_id).unwrap();
+
+        let shared = Arc::new(Mutex::new(RecordingPeer::default()));
+        session
+            .bind_document_peer(Box::new(SharedPeer(Arc::clone(&shared))))
+            .unwrap();
+        session.on_ws_open(&mut host, url, 10).unwrap();
+
+        let requested: Vec<String> = {
+            let guard = shared.lock().unwrap();
+            assert!(
+                guard.diffs.iter().any(|(addr, _)| addr == &settings_addr),
+                "local Settings table must dispatch diff on join"
+            );
+            assert!(
+                guard.loads.contains(&refs_addr),
+                "absent DocIntegrationRef table must dispatch load on join"
+            );
+            guard
+                .loads
+                .iter()
+                .chain(guard.diffs.iter().map(|(addr, _)| addr))
+                .filter_map(|addr| session.local_peer_id(addr))
+                .collect()
+        };
+        for expected in session.managed_workspace_table_ids() {
+            assert!(
+                requested.contains(&expected),
+                "handle_joined must request managed table {expected}, got {requested:?}"
+            );
+        }
+
+        // Remote missing empty tables return Ok without error and cache MissingOnServer.
+        {
+            let mut guard = shared.lock().unwrap();
+            for table_id in session.managed_workspace_table_ids() {
+                if table_id != settings_id
+                    && let Some(address) = session.doc_address(&table_id)
+                {
+                    guard.events.push(PeerSyncEvent::Missing { address });
+                }
+            }
+        }
+        let mut remote_db = WorkspaceDb::new("ws-sync", "alice", 10);
+        let remote_settings = remote_db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "workspace:remote".into(),
+                    value: json!({"synced": true}),
+                },
+            )
+            .unwrap();
+        let remote_sv = remote_db
+            .userdata_table(UserdataTableName::Settings)
+            .unwrap()
+            .encode_state_vector_v1()
+            .unwrap();
+        shared.lock().unwrap().events.push(PeerSyncEvent::Loaded {
+            address: settings_addr.clone(),
+            diff: DocDiff {
+                update_v1: remote_settings,
+                state_vector_v1: remote_sv,
+            },
+            timestamp_ms: 20,
+        });
+        session.on_tick(&mut host, url, 20).unwrap();
+
+        assert!(session.doc_sync().is_missing_on_server(&refs_id));
+        assert!(session.doc_sync().is_synced(&settings_id));
+        {
+            let dir = session.directory().lock_directory();
+            let settings = dir
+                .db()
+                .userdata_table(UserdataTableName::Settings)
+                .unwrap();
+            assert_eq!(
+                settings
+                    .get_row::<SettingsRow>("workspace:remote")
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                json!({"synced": true})
+            );
+        }
+
+        // reset_sync must re-request every managed table (including Settings and DocIntegrationRef).
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.loads.clear();
+            guard.diffs.clear();
+        }
+        session.reset_sync(&[], 30).unwrap();
+        let after_reset: Vec<String> = {
+            let guard = shared.lock().unwrap();
+            guard
+                .loads
+                .iter()
+                .chain(guard.diffs.iter().map(|(addr, _)| addr))
+                .filter_map(|addr| session.local_peer_id(addr))
+                .collect()
+        };
+        for expected in session.managed_workspace_table_ids() {
+            assert!(
+                after_reset.contains(&expected),
+                "reset_sync must re-request managed table {expected}, got {after_reset:?}"
+            );
+        }
+
+        // Loading DocIntegrationRef remotely afterwards hydrates it cleanly.
+        let remote_ref = remote_db
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-cloud".into(),
+                    integration_type: "readwise".into(),
+                    integration_id: "i-cloud".into(),
+                    ref_meta: json!({"v": 1}),
+                },
+            )
+            .unwrap();
+        let remote_ref_sv = remote_db
+            .userdata_table(UserdataTableName::DocIntegrationRef)
+            .unwrap()
+            .encode_state_vector_v1()
+            .unwrap();
+        shared.lock().unwrap().events.push(PeerSyncEvent::Loaded {
+            address: refs_addr,
+            diff: DocDiff {
+                update_v1: remote_ref,
+                state_vector_v1: remote_ref_sv,
+            },
+            timestamp_ms: 40,
+        });
+        session.on_tick(&mut host, url, 40).unwrap();
+        let dir = session.directory().lock_directory();
+        assert_eq!(
+            dir.db()
+                .userdata_table(UserdataTableName::DocIntegrationRef)
+                .unwrap()
+                .get_row::<DocIntegrationRefRow>("ref-cloud")
+                .unwrap()
+                .unwrap()
+                .integration_id,
+            "i-cloud"
         );
     }
 }

@@ -94,28 +94,13 @@ impl WorkspaceDb {
     /// Load the selected stored favorite document. If it belongs to another user, the first
     /// edit must write a complete snapshot under this user's document ID.
     pub fn load_favorite_table(&mut self, source_doc_id: &str, update: &[u8]) -> StoreResult<()> {
-        self.load_userdata_table(TABLE, update)?;
-        self.favorite_needs_snapshot = source_doc_id != TABLE.local_doc_id(self.user_id());
-        Ok(())
+        self.load_userdata_table_from(TABLE, source_doc_id, update)
     }
 
     /// Merge an update from the current user's favorite document and return a snapshot
     /// if this is the first write after loading a fallback document.
     pub fn merge_remote_favorites(&mut self, update: &[u8]) -> StoreResult<Option<Vec<u8>>> {
-        self.load_userdata_table(TABLE, update)?;
-        self.take_favorite_snapshot()
-    }
-
-    fn take_favorite_snapshot(&mut self) -> StoreResult<Option<Vec<u8>>> {
-        if !self.favorite_needs_snapshot {
-            return Ok(None);
-        }
-        let Some(table) = self.userdata_table(TABLE) else {
-            return Ok(None);
-        };
-        let snapshot = table.encode_update_v1()?;
-        self.favorite_needs_snapshot = false;
-        Ok(Some(snapshot))
+        self.merge_remote_userdata_table(TABLE, update)
     }
 
     /// True when this database holds a `userdata$<uid>$favorite` table.
@@ -248,7 +233,9 @@ impl WorkspaceDb {
         legacy: Option<Vec<FavoriteRecord>>,
         edit: impl FnOnce(&mut YjsTableDoc) -> StoreResult<Option<Vec<u8>>>,
     ) -> StoreResult<Option<Vec<u8>>> {
-        self.favorite_needs_snapshot |= legacy.is_some();
+        if legacy.is_some() {
+            self.userdata_needs_snapshot.insert(TABLE);
+        }
         let doc_id = TABLE.local_doc_id(self.user_id());
         let table = self.userdata_table_mut(TABLE);
         for record in legacy.into_iter().flatten() {
@@ -260,7 +247,7 @@ impl WorkspaceDb {
         let Some(diff) = edit(table)? else {
             return Ok(None);
         };
-        let update = self.take_favorite_snapshot()?.unwrap_or(diff);
+        let update = self.take_userdata_snapshot(TABLE)?.unwrap_or(diff);
         self.enqueue_pending_update(super::PendingDocUpdate {
             doc_id,
             update: update.clone(),
