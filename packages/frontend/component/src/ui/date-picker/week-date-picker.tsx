@@ -1,3 +1,4 @@
+import { useI18n } from '@affine/i18n';
 import { ArrowLeftSmallIcon, ArrowRightSmallIcon } from '@blocksuite/icons/rc';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
@@ -31,9 +32,6 @@ export interface WeekDatePickerProps extends Omit<
   handleRef?: ForwardedRef<WeekDatePickerHandle>;
 }
 
-// TODO(catsjuice): i18n
-const weekDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-// const weekDays = ['日', '一', '二', '三', '四', '五', '六'];
 const format = 'YYYY-MM-DD';
 
 export const WeekDatePicker = memo(function WeekDatePicker({
@@ -44,6 +42,15 @@ export const WeekDatePicker = memo(function WeekDatePicker({
   ...attrs
 }: WeekDatePickerProps) {
   const weekRef = useRef<HTMLDivElement | null>(null);
+  const t = useI18n();
+  // Sunday-first, same labels as the calendar date picker
+  const weekDays = useMemo(
+    () =>
+      t['com.affine.calendar-date-picker.week-days']()
+        .split(/[,،]/)
+        .map(day => day.trim()),
+    [t]
+  );
 
   const [cursor, setCursor] = useState(dayjs(value));
   const [dense, setDense] = useState(false);
@@ -175,6 +182,7 @@ export const WeekDatePicker = memo(function WeekDatePicker({
             dense={dense}
             value={value}
             day={day}
+            label={weekDays[day.day()]}
             cursor={cursor}
             onClick={onDayClick}
           />
@@ -191,17 +199,15 @@ export const WeekDatePicker = memo(function WeekDatePicker({
 interface CellProps {
   dense: boolean;
   day: dayjs.Dayjs;
+  label: string;
   cursor: dayjs.Dayjs;
   value?: string;
   onClick: (day: dayjs.Dayjs) => void;
 }
-const Cell = ({ day, dense, value, cursor, onClick }: CellProps) => {
+const Cell = ({ day, label, dense, value, cursor, onClick }: CellProps) => {
   const isActive = day.format(format) === value;
   const isCurrentMonth = day.month() === cursor.month();
   const isToday = day.isSame(dayjs(), 'day');
-
-  const dayIndex = day.day();
-  const label = weekDays[dayIndex];
 
   return (
     <button
