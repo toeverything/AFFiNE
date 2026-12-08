@@ -12,7 +12,7 @@ use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, focus_stop_named},
     i18n::strings_for,
-    properties_page::{PropertiesPageState, VISIBILITIES, kind_meta},
+    properties_page::{PropertiesPageState, VISIBILITY_VALUES, can_write_properties, kind_meta},
     text_input::keyed_input,
 };
 use crate::{DesktopFlexExt, DesktopPalette};
@@ -33,7 +33,9 @@ impl SettingsModal {
     ) -> Div {
         let id = prop.id.clone();
         let id_hash = ui::hash(&id);
-        let t = strings_for(&self.shell.read(app).state().display_language);
+        let state = self.shell.read(app).state();
+        let t = strings_for(&state.display_language);
+        let workspace = state.store.active_workspace().id.clone();
         let (kind_label, icon) = kind_meta(&prop.property_type);
         let display_name = prop
             .name
@@ -96,6 +98,7 @@ impl SettingsModal {
                 app,
             );
             let save_rename: Rc<dyn Fn(&mut Window, &mut App)> = {
+                let workspace = workspace.clone();
                 let shell = self.shell.downgrade();
                 let page_state = page_state.clone();
                 let prop_id = id.clone();
@@ -104,12 +107,14 @@ impl SettingsModal {
                     let next = input.read(app).text().trim().to_owned();
                     if !next.is_empty() {
                         let _ = shell.update(app, |view, cx| {
-                            if view.state.store.edit_workspace_custom_property(
-                                &prop_id,
-                                Some(&next),
-                                None,
-                                false,
-                            ) {
+                            if can_write_properties(view, &workspace)
+                                && view.state.store.edit_workspace_custom_property(
+                                    &prop_id,
+                                    Some(&next),
+                                    None,
+                                    false,
+                                )
+                            {
                                 view.flush_persistence();
                                 cx.notify();
                             }
@@ -191,10 +196,17 @@ impl SettingsModal {
                 );
         }
 
-        let mut actions = div().flex().items_center().gap(px(6.0)).flex_shrink(0.0);
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .flex_shrink(0.0);
+        actions.style().max_size.width = Some(ui::relative(1.0).into());
         if !readonly {
             let mut vis_group = div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(2.0))
                 .p(px(2.0))
@@ -202,7 +214,12 @@ impl SettingsModal {
                 .bg(palette.bg_elevated)
                 .border_1()
                 .border_color(palette.border);
-            for (vis_idx, (vis_wire, vis_label)) in VISIBILITIES.iter().copied().enumerate() {
+            vis_group.style().max_size.width = Some(ui::relative(1.0).into());
+            for (vis_idx, (vis_wire, vis_label)) in VISIBILITY_VALUES
+                .into_iter()
+                .zip(t.property_visibility)
+                .enumerate()
+            {
                 let selected = current_show == vis_wire;
                 let vis_id = ElementId::from(("settings-prop-vis", ui::hash(&(id_hash, vis_idx))));
                 let vis_snap = ui::snap_id!("desktop.settings.properties.vis.{id}.{vis_wire}");
@@ -211,16 +228,19 @@ impl SettingsModal {
                 let keyboard = window.last_input_was_keyboard();
                 let click_focus = stop.handle.clone();
                 let apply_vis = {
+                    let workspace = workspace.clone();
                     let shell = self.shell.downgrade();
                     let prop_id = id.clone();
                     Rc::new(move |app: &mut App| {
                         let _ = shell.update(app, |view, cx| {
-                            if view.state.store.edit_workspace_custom_property(
-                                &prop_id,
-                                None,
-                                Some(vis_wire),
-                                false,
-                            ) {
+                            if can_write_properties(view, &workspace)
+                                && view.state.store.edit_workspace_custom_property(
+                                    &prop_id,
+                                    None,
+                                    Some(vis_wire),
+                                    false,
+                                )
+                            {
                                 view.flush_persistence();
                                 cx.notify();
                             }
@@ -233,6 +253,7 @@ impl SettingsModal {
                     div()
                         .id(vis_id)
                         .snapshot(vis_snap, Some(MODAL_ID))
+                        .snapshot_text(vis_label)
                         .snapshot_focused(focused)
                         .track_focus(&stop.handle)
                         .relative()
@@ -358,12 +379,14 @@ impl SettingsModal {
                     let shell = self.shell.downgrade();
                     let page_state = page_state.clone();
                     let prop_id = id.clone();
+                    let workspace = workspace.clone();
                     move |_, app| {
                         let _ = shell.update(app, |view, cx| {
-                            if view
-                                .state
-                                .store
-                                .edit_workspace_custom_property(&prop_id, None, None, true)
+                            if can_write_properties(view, &workspace)
+                                && view
+                                    .state
+                                    .store
+                                    .edit_workspace_custom_property(&prop_id, None, None, true)
                             {
                                 view.flush_persistence();
                                 cx.notify();

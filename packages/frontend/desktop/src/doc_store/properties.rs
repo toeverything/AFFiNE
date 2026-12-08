@@ -18,6 +18,46 @@ use super::{DesktopDocMeta, DesktopDocStore, PageWidth};
 const DOC_PROPERTIES: WorkspaceDbTableName = WorkspaceDbTableName::DocProperties;
 const TEMPLATE_DOC_SETTING_KEY: &str = "templateDoc";
 
+pub(crate) const SYSTEM_PROPERTIES: [(&str, &str, &str); 9] = [
+    ("tags", "a0000001", "always-show"),
+    ("docPrimaryMode", "a0000002", "always-hide"),
+    ("journal", "a0000003", "always-hide"),
+    ("template", "a00000031", "always-hide"),
+    ("createdAt", "a0000004", "always-show"),
+    ("updatedAt", "a0000005", "always-show"),
+    ("createdBy", "a0000006", "always-hide"),
+    ("edgelessTheme", "a0000007", "always-hide"),
+    ("pageWidth", "a0000008", "always-hide"),
+];
+
+const PROPERTY_DEFINITIONS: WorkspaceDbTableName = WorkspaceDbTableName::DocCustomPropertyInfo;
+
+fn insert_system_visibility(
+    db: &mut WorkspaceDb,
+    id: &str,
+    show: &str,
+) -> ClientResult<Option<Vec<u8>>> {
+    let Some(&(_, index, default)) = SYSTEM_PROPERTIES.iter().find(|(key, _, _)| *key == id) else {
+        return Ok(None);
+    };
+    if show == default || !matches!(show, "always-show" | "hide-when-empty" | "always-hide") {
+        return Ok(None);
+    }
+    let row = DocCustomPropertyInfoRow {
+        id: id.to_owned(),
+        name: None,
+        property_type: id.to_owned(),
+        show: Some(show.to_owned()),
+        index: Some(index.to_owned()),
+        icon: None,
+        additional_data: None,
+        is_deleted: None,
+    };
+    db.upsert_db_row(PROPERTY_DEFINITIONS, &row)
+        .map(Some)
+        .map_err(|err| affine_client::ClientError::Store(err.to_string()))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TemplateDocSettings {
@@ -91,8 +131,15 @@ impl DesktopDocStore {
     }
 
     pub fn workspace_custom_properties(&mut self) -> Vec<DocCustomPropertyInfoRow> {
+        self.workspace_property_definitions()
+            .into_iter()
+            .filter(|row| row.is_deleted != Some(true))
+            .collect()
+    }
+
+    pub(crate) fn workspace_property_definitions(&mut self) -> Vec<DocCustomPropertyInfoRow> {
         let now = self.writer_now();
-        let rows = match self.with_session(now, |session| {
+        match self.with_session(now, |session| {
             let directory = session.directory().lock_directory();
             Ok(WorkspaceSession::custom_property_definitions(
                 directory.db(),
@@ -100,10 +147,7 @@ impl DesktopDocStore {
         }) {
             Some(result) => result.unwrap_or_default(),
             None => WorkspaceSession::custom_property_definitions(self.directory.db()),
-        };
-        rows.into_iter()
-            .filter(|row| row.is_deleted != Some(true))
-            .collect()
+        }
     }
 
     pub fn workspace_property_doc_count(&mut self, id: &str) -> usize {
@@ -193,38 +237,58 @@ impl DesktopDocStore {
         if self.is_readonly_sqlite() {
             return false;
         }
+        let missing_system_visibility = |db: &WorkspaceDb| {
+            show.filter(|_| {
+                name.is_none()
+                    && !delete
+                    && db
+                        .db_table(PROPERTY_DEFINITIONS)
+                        .is_none_or(|table| table.get_raw_row(id).is_none())
+            })
+        };
         let now = self.writer_now();
         let (changed, table_sync) = match self.with_session(now, |session| {
-            let changed = session.edit_custom_property(id, name, show, delete, now)?;
+            let initial = missing_system_visibility(session.directory().lock_directory().db());
+            let changed = if let Some(show) = initial {
+                let diff = insert_system_visibility(
+                    session.directory().lock_directory().db_mut(),
+                    id,
+                    show,
+                )?;
+                if let Some(diff) = diff {
+                    session.queue_doc_update(&PROPERTY_DEFINITIONS.local_doc_id(), diff, now)?;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                session.edit_custom_property(id, name, show, delete, now)?
+            };
             let sync = session
                 .directory()
                 .lock_directory()
                 .db()
-                .db_table(WorkspaceDbTableName::DocCustomPropertyInfo)
-                .and_then(|t| t.encode_update_v1().ok());
+                .db_table(PROPERTY_DEFINITIONS)
+                .and_then(|table| table.encode_update_v1().ok());
             Ok((changed, sync))
         }) {
-            Some(Ok((changed, sync))) => (changed, sync),
+            Some(Ok(result)) => result,
             Some(Err(_)) => return false,
-            None => (
-                WorkspaceSession::edit_custom_property_in(
-                    self.directory.db_mut(),
-                    id,
-                    name,
-                    show,
-                    delete,
-                )
-                .ok()
-                .flatten()
-                .is_some(),
-                None,
-            ),
+            None => {
+                let db = self.directory.db_mut();
+                let change = if let Some(show) = missing_system_visibility(db) {
+                    insert_system_visibility(db, id, show)
+                } else {
+                    WorkspaceSession::edit_custom_property_in(db, id, name, show, delete)
+                };
+                (change.is_ok_and(|diff| diff.is_some()), None)
+            }
         };
         if let Some(bytes) = table_sync {
             let _ = self
                 .directory
                 .db_mut()
-                .load_db_table(WorkspaceDbTableName::DocCustomPropertyInfo, &bytes);
+                .load_db_table(PROPERTY_DEFINITIONS, &bytes);
         }
         if changed {
             self.touch_meta();
@@ -726,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_properties_preserve_js_values_and_tombstones_across_local_reopen() {
+    fn workspace_properties_preserve_visibility_values_and_tombstones_across_local_reopen() {
         const NOW: i64 = 1_764_301_000;
         const DOC: &str = "doc-arch";
         const CASES: [(&str, &str); 4] = [
@@ -736,6 +800,24 @@ mod tests {
             ("date", "2024-02-29"),
         ];
         let edit = |store: &mut DesktopDocStore| {
+            assert!(!store.edit_workspace_custom_property(
+                "tags",
+                None,
+                Some("always-show"),
+                false
+            ));
+            assert!(store.edit_workspace_custom_property(
+                "tags",
+                None,
+                Some("hide-when-empty"),
+                false
+            ));
+            assert!(!store.edit_workspace_custom_property(
+                "tags",
+                None,
+                Some("hide-when-empty"),
+                false
+            ));
             let ids = CASES.map(|(kind, value)| {
                 let id = store
                     .create_custom_property(DOC, kind, kind)
@@ -764,7 +846,15 @@ mod tests {
             ids
         };
         let verify = |store: &mut DesktopDocStore, ids: &[String; 4]| {
-            let rows = store.custom_property_rows(DOC);
+            let mut rows = store.custom_property_rows(DOC);
+            let builtin = rows
+                .iter()
+                .position(|(row, _)| row.id == "tags")
+                .expect("tags");
+            let (builtin, _) = rows.remove(builtin);
+            assert_eq!(builtin.property_type, "tags");
+            assert_eq!(builtin.index.as_deref(), Some("a0000001"));
+            assert_eq!(builtin.show.as_deref(), Some("hide-when-empty"));
             assert_eq!(rows.len(), 4);
             for (((row, value), id), (kind, expected)) in rows.iter().zip(ids).zip(CASES) {
                 assert_eq!(&row.id, id);

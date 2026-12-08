@@ -149,35 +149,89 @@ pub(super) fn shortcut_groups(t: &SettingsStrings) -> [(&'static str, &'static [
     ]
 }
 
-pub(super) fn shortcuts(mac: bool, t: &SettingsStrings, palette: DesktopPalette) -> Vec<Div> {
-    let shortcut = |&(label, mac_chord, other_chord): &Shortcut| {
-        let chord = if mac { mac_chord } else { other_chord };
+fn chord_keys(mut chord: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if chord.is_empty() {
+            return None;
+        }
+        for modifier in ["⌘", "⌥", "⌃", "⇧", "Ctrl+", "Alt+", "Shift+"] {
+            if let Some(rest) = chord.strip_prefix(modifier) {
+                chord = rest;
+                return Some(modifier.trim_end_matches('+'));
+            }
+        }
+        Some(std::mem::take(&mut chord))
+    })
+}
+
+pub(super) fn shortcuts(
+    mac: bool,
+    t: &SettingsStrings,
+    palette: DesktopPalette,
+    mode: ui_tokens::ThemeMode,
+) -> Vec<Div> {
+    let bg = crate::rgba_to_hsla(crate::theme_tokens_for(mode).background_tertiary);
+    let keycap = |label: &str| {
         div()
+            .min_w(px(24.0))
+            .h(px(20.0))
             .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(8.0))
-            .child(div().min_w_0().child(label.text(t)))
-            .child(
-                div()
-                    .flex_shrink(0.0)
-                    .rounded(px(4.0))
-                    .px(px(6.0))
-                    .bg(palette.bg_pill)
-                    .text_size(px(12.0))
-                    .child(SharedString::new_static(chord)),
-            )
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .px(px(6.0))
+            .bg(bg)
+            .text_size(px(12.0))
+            .line_height(px(20.0))
+            .child(SharedString::from(label.to_owned()))
     };
     shortcut_groups(t)
         .into_iter()
-        .map(|(title, rows)| section(Some(title), rows.iter().map(shortcut), palette))
+        .map(|(title, rows)| {
+            let rows = rows.iter().map(|&(label, mac_chord, other_chord)| {
+                let chord = if mac { mac_chord } else { other_chord };
+                let mut keys = div().flex().items_center().gap(px(2.0)).flex_shrink(0.0);
+                for (index, alternative) in chord.split(" / ").enumerate() {
+                    if index > 0 {
+                        keys = keys.child(div().px(px(3.0)).child("/"));
+                    }
+                    keys = keys.children(
+                        chord_keys(alternative)
+                            .flat_map(str::split_whitespace)
+                            .map(keycap),
+                    );
+                }
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .min_h(px(32.0))
+                    .gap(px(8.0))
+                    .child(div().min_w_0().child(label.text(t)))
+                    .child(keys)
+            });
+            section(Some(title), rows, palette)
+        })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut_groups;
+    use super::{chord_keys, shortcut_groups};
     use crate::settings_modal::i18n::strings_for;
+
+    #[test]
+    fn keycaps_keep_named_keys_and_literal_punctuation_together() {
+        for (chord, expected) in [
+            ("⌘⌥F", &["⌘", "⌥", "F"][..]),
+            ("⌃⇧Tab", &["⌃", "⇧", "Tab"][..]),
+            ("Ctrl++", &["Ctrl", "+"][..]),
+            ("Ctrl+/", &["Ctrl", "/"][..]),
+            ("⌘1–9", &["⌘", "1–9"][..]),
+        ] {
+            assert_eq!(chord_keys(chord).collect::<Vec<_>>(), expected);
+        }
+    }
 
     #[test]
     fn shortcuts_table_covers_four_groups_with_platform_modifiers() {

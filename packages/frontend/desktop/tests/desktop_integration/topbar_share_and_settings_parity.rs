@@ -64,15 +64,38 @@ fn storage_and_about_pages_pass_the_frame_audit() -> Result<()> {
             let title = desktop.bounds(&format!("{page}.title"))?;
             let modal = desktop.bounds("desktop.settings.modal")?;
             assert!(title.x >= modal.x && title.x + title.width <= modal.x + modal.width);
+            if page == "desktop.settings.about" {
+                let pane = desktop.bounds("desktop.settings.scroll")?;
+                desktop
+                    .window
+                    .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                        position: point(
+                            px(pane.x + pane.width / 2.0),
+                            px(pane.y + pane.height / 2.0),
+                        ),
+                        delta: ui::ScrollDelta::Pixels(point(px(0.0), px(-4000.0))),
+                        modifiers: ui::Modifiers::default(),
+                        touch_phase: ui::TouchPhase::Moved,
+                        source: ui::ScrollSource::Pointer,
+                    }));
+                desktop.frame();
+                for id in [
+                    "desktop.settings.about.privacy",
+                    "desktop.settings.about.terms",
+                ] {
+                    let link = desktop.bounds(id)?;
+                    assert!(link.y >= pane.y && link.y + link.height <= pane.y + pane.height);
+                }
+            }
             let violations = desktop.app.update(|cx| {
                 desktop.handle.update(cx, |_, window, _| {
                     ui::audit_frame_snapshot(window.frame_snapshot())
                         .into_iter()
                         .filter(|v| v.element_id.starts_with("desktop.settings."))
-                        .count()
+                        .collect::<Vec<_>>()
                 })
             })?;
-            assert_eq!(violations, 0, "{theme:?} {page}");
+            assert!(violations.is_empty(), "{theme:?} {page}: {violations:?}");
         }
     }
     Ok(())

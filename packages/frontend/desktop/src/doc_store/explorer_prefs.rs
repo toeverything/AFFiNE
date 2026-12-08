@@ -484,7 +484,12 @@ fn read_property_snapshot(db: &WorkspaceDb, visible_ids: &[String]) -> ExplorerP
     let custom_defs: Vec<DocCustomPropertyInfoRow> =
         WorkspaceSession::custom_property_definitions(db)
             .into_iter()
-            .filter(|def| def.is_deleted != Some(true))
+            .filter(|def| {
+                def.is_deleted != Some(true)
+                    && !super::SYSTEM_PROPERTIES
+                        .iter()
+                        .any(|(id, _, _)| *id == def.id)
+            })
             .collect();
     let mut custom_values = BTreeMap::new();
     if !custom_defs.is_empty()
@@ -686,6 +691,24 @@ mod tests {
                 .borrow_mut()
                 .insert(key.to_owned(), value.to_owned());
         }
+    }
+
+    #[test]
+    fn explorer_custom_fields_exclude_saved_system_properties() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-03");
+        let custom = store
+            .create_workspace_custom_property("Status", "text")
+            .expect("custom property");
+        for id in ["tags", "createdAt", "pageWidth"] {
+            assert!(store.edit_workspace_custom_property(id, None, Some("hide-when-empty"), false));
+        }
+        let snapshot = store.explorer_property_snapshot();
+        let ids: Vec<_> = snapshot
+            .custom_defs
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(ids, [custom.as_str()]);
     }
 
     #[test]

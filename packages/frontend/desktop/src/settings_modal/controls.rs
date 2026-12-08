@@ -335,18 +335,27 @@ pub(super) fn picker<T, C, F>(
 ) -> impl IntoElement + use<T, C, F>
 where
     T: Copy + PartialEq + 'static,
-    C: IntoIterator<Item = (&'static str, ui::SnapshotId, &'static str, T)>,
+    C: IntoIterator<
+        Item = (
+            &'static str,
+            ui::SnapshotId,
+            &'static str,
+            T,
+            Option<&'static str>,
+        ),
+    >,
     F: Fn(&mut DesktopAppState, T) + Copy + 'static,
 {
     let items = choices
         .into_iter()
-        .map(|(id, snap, label, value)| {
+        .map(|(id, snap, label, value, font_family)| {
             let focus = focus_stop(id, stops, window, app);
             let shell: WeakEntity<DesktopShellView> = shell.downgrade();
             SwitchItem {
                 id,
                 snap,
                 label,
+                font_family,
                 selected: selected == value,
                 focus: Some(focus),
                 activate: Some(Rc::new(move |app| {
@@ -405,6 +414,7 @@ pub(crate) fn page_width_picker(
             id,
             snap: ui::snap_id!("{id}"),
             label,
+            font_family: None,
             selected: (width == PageWidth::Full) == full_width,
             focus: None,
             activate,
@@ -548,6 +558,7 @@ struct SwitchItem {
     id: &'static str,
     snap: ui::SnapshotId,
     label: &'static str,
+    font_family: Option<&'static str>,
     selected: bool,
     focus: Option<FocusStop>,
     /// `None` renders the option read-only.
@@ -657,6 +668,9 @@ impl RenderOnce for SwitchGroup {
                     .font_weight(m.weight)
                     .whitespace_nowrap()
                     .child(item.label);
+                if let Some(family) = item.font_family {
+                    pill = pill.font_family(family);
+                }
                 if item.focus.is_some() {
                     pill = pill.border_1().border_color(if focus_ring {
                         accent

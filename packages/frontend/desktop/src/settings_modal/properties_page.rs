@@ -11,11 +11,12 @@ use ui_tokens::icons::{self, IconDef};
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, description_text, focus_stop, focus_stop_named, section},
+    editor_page::{date_format_menu_state, edgeless_dropdown::text_menu},
     i18n::{SettingsStrings, strings_for},
     property_row::small_action_button,
     text_input::keyed_input,
 };
-use crate::{DesktopFlexExt, DesktopPalette};
+use crate::{DesktopFlexExt, DesktopPalette, doc_store::SYSTEM_PROPERTIES};
 
 const ADD_PROPERTY_ID: &str = "desktop.settings.properties.add";
 const NEW_NAME_ID: &str = "desktop.settings.properties.new_name";
@@ -29,20 +30,11 @@ const KINDS: [(&str, &str, IconDef); 4] = [
     ("date", "Date", icons::TODAY),
 ];
 
-pub(super) const VISIBILITIES: [(&str, &str); 3] = [
-    ("always-show", "Show"),
-    ("hide-when-empty", "Collapse"),
-    ("always-hide", "Hide"),
-];
+pub(super) const VISIBILITY_VALUES: [&str; 3] = ["always-show", "hide-when-empty", "always-hide"];
 
-const SYSTEM_PROPERTIES: [(&str, &str, IconDef); 6] = [
-    ("Tags", "Multi-select", icons::TAG),
-    ("Created", "Date", icons::TODAY),
-    ("Updated", "Date", icons::DATE_TIME),
-    ("Page width", "Option", icons::PAGE_WIDTH),
-    ("Journal", "Date", icons::TODAY),
-    ("Template", "Toggle", icons::PAGE),
-];
+pub(super) fn can_write_properties(view: &crate::DesktopShellView, workspace: &str) -> bool {
+    !view.is_workspace_readonly() && view.state.store.active_workspace().id == workspace
+}
 
 #[derive(Clone, Default)]
 pub(super) struct PropertiesPageState {
@@ -78,23 +70,28 @@ impl SettingsModal {
         app: &mut App,
     ) -> Vec<Div> {
         let palette = self.palette;
-        let t = strings_for(&self.shell.read(app).state().display_language);
+        let state = self.shell.read(app).state();
+        let t = strings_for(&state.display_language);
+        let copy = crate::i18n::page_header(&state.display_language);
+        let mode = state.theme;
+        let workspace = state.store.active_workspace().id.clone();
         let page_state = PropertiesPageState::keyed(window, app);
         let snapshot = page_state.read(app).clone();
+        let menu = date_format_menu_state(window, app);
 
-        let (readonly, custom_props) = self.shell.update(app, |view, _| {
-            let readonly = view.state.store.is_readonly_sqlite();
-            let props: Vec<_> = view
-                .state
-                .store
-                .workspace_custom_properties()
-                .into_iter()
-                .map(|row| {
-                    let count = view.state.store.workspace_property_doc_count(&row.id);
-                    (row, count)
+        let (readonly, definitions, custom_props) = self.shell.update(app, |view, _| {
+            let readonly = view.is_workspace_readonly();
+            let store = &mut view.state.store;
+            let definitions = store.workspace_property_definitions();
+            let props: Vec<_> = definitions
+                .iter()
+                .filter(|row| {
+                    row.is_deleted != Some(true)
+                        && !SYSTEM_PROPERTIES.iter().any(|(id, _, _)| *id == row.id)
                 })
+                .map(|row| (row.clone(), store.workspace_property_doc_count(&row.id)))
                 .collect();
-            (readonly, props)
+            (readonly, definitions, props)
         });
 
         let add_bar = self.render_add_property_bar(
@@ -108,55 +105,118 @@ impl SettingsModal {
             app,
         );
 
-        let system_rows = SYSTEM_PROPERTIES.map(|(name, kind_label, icon)| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .px(px(8.0))
-                .h(px(34.0))
-                .rounded(px(6.0))
-                .child(
+        let system_rows = SYSTEM_PROPERTIES
+            .into_iter()
+            .filter_map(|(id, _, default)| {
+                let (name, icon) = match id {
+                    "tags" => (copy.tags, icons::TAG),
+                    "docPrimaryMode" => (copy.doc_mode, icons::FILE),
+                    "journal" => (copy.journal, icons::TODAY),
+                    "template" => (copy.template, icons::TEMPLATE),
+                    "createdAt" => (copy.created, icons::HISTORY),
+                    "updatedAt" => (copy.updated, icons::DATE_TIME),
+                    "pageWidth" => (copy.page_width, icons::PAGE_WIDTH),
+                    _ => return None,
+                };
+                let definition = definitions.iter().find(|row| row.id == id);
+                if definition.is_some_and(|row| row.is_deleted == Some(true)) {
+                    return None;
+                }
+                let name = definition
+                    .and_then(|row| row.name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| name.to_owned());
+                let show =
+                    definition.map_or(default, |row| row.show.as_deref().unwrap_or("always-show"));
+                let options = std::array::from_fn::<_, 3, _>(|index| {
+                    let value = VISIBILITY_VALUES[index];
+                    (
+                        ui::snap_id!("desktop.settings.properties.system.{id}.{value}"),
+                        t.property_visibility[index],
+                        value,
+                    )
+                });
+                let current = VISIBILITY_VALUES
+                    .iter()
+                    .position(|&value| value == show)
+                    .unwrap_or(0);
+                let show = VISIBILITY_VALUES[current];
+                let visibility = t.property_visibility[current];
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .min_h(px(30.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_w_0()
+                            .child(
+                                svg()
+                                    .data(icon.svg.as_bytes())
+                                    .size(px(16.0))
+                                    .flex_shrink(0.0)
+                                    .text_color(palette.text_secondary),
+                            )
+                            .child(div().min_w_0().truncate().child(name)),
+                    );
+                let detail = div().flex().items_center().gap(px(8.0)).child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(
-                            svg()
-                                .data(icon.svg.as_bytes())
-                                .size(px(16.0))
-                                .flex_shrink(0.0)
-                                .text_color(palette.text_secondary),
+                        .text_size(px(12.0))
+                        .text_color(palette.text_secondary)
+                        .snapshot(
+                            ui::snap_id!("desktop.settings.properties.system.{id}.visibility"),
+                            Some(MODAL_ID),
                         )
-                        .child(div().min_w_0().truncate().child(name)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .flex_shrink(0.0)
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(palette.text_secondary)
-                                .child(kind_label),
-                        )
-                        .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(palette.bg_pill)
-                                .text_size(px(11.0))
-                                .text_color(palette.text_muted)
-                                .child(t.system_badge),
-                        ),
-                )
-        });
-        let system_section = section(Some(t.system_properties_section), system_rows, palette);
+                        .snapshot_text(visibility)
+                        .child(visibility),
+                );
+                let detail = if readonly {
+                    detail
+                } else {
+                    let shell = self.shell.downgrade();
+                    let workspace = workspace.clone();
+                    detail.child(text_menu(
+                        id,
+                        ui::snap_id!("desktop.settings.properties.system.{id}.more"),
+                        &options,
+                        show,
+                        true,
+                        mode,
+                        palette,
+                        &menu,
+                        stops,
+                        window,
+                        app,
+                        move |value, app| {
+                            let _ = shell.update(app, |view, cx| {
+                                if can_write_properties(view, &workspace)
+                                    && view.state.store.edit_workspace_custom_property(
+                                        id,
+                                        None,
+                                        Some(value),
+                                        false,
+                                    )
+                                {
+                                    view.flush_persistence();
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    ))
+                };
+                Some(row.child(detail))
+            });
+        let system_section = section(
+            Some(t.system_properties_section),
+            [div().flex().flex_col().children(system_rows)],
+            palette,
+        );
 
         let mut custom_rows = Vec::new();
         if custom_props.is_empty() {
@@ -380,6 +440,14 @@ impl SettingsModal {
             );
 
             let create_action: Rc<dyn Fn(&mut Window, &mut App)> = {
+                let workspace = self
+                    .shell
+                    .read(app)
+                    .state()
+                    .store
+                    .active_workspace()
+                    .id
+                    .clone();
                 let shell = self.shell.downgrade();
                 let page_state = page_state.clone();
                 let input = name_input.clone();
@@ -390,6 +458,9 @@ impl SettingsModal {
                     }
                     let created = shell
                         .update(app, |view, cx| {
+                            if !can_write_properties(view, &workspace) {
+                                return false;
+                            }
                             let id = view
                                 .state
                                 .store

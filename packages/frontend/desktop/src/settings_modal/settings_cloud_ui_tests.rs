@@ -610,6 +610,52 @@ fn open_cloud_preference(session: &Session) {
 }
 
 #[test]
+fn open_system_property_menu_cannot_write_after_workspace_becomes_readonly() {
+    let (session, _) = signed_in_session(MockState::default());
+    open_cloud_preference(&session);
+    session.click(Page::Properties.id());
+    let more = "desktop.settings.properties.system.tags.more";
+    let choice = "desktop.settings.properties.system.tags.always-hide";
+    session.click(more);
+    let target = session.bounds(choice).center();
+
+    let snapshot = |session: &Session| {
+        session.shell(|view, _, _| {
+            let store = &mut view.state.store;
+            let rows = store.workspace_property_definitions();
+            let now = store.writer_now();
+            let pending = store
+                .with_session(now, |session| Ok(session.pending_persist_count()))
+                .expect("bound cloud workspace")
+                .expect("pending writes");
+            (rows, pending)
+        })
+    };
+    let before = snapshot(&session);
+    session.shell(|view, _, _| {
+        assert!(!view.is_workspace_readonly());
+        let account = view
+            .cloud
+            .accounts
+            .get_mut(&test_scope())
+            .expect("cloud account");
+        let workspace = account
+            .workspaces
+            .iter_mut()
+            .find(|ws| ws.id == "ws-cloud")
+            .expect("active cloud workspace");
+        workspace.read_only = true;
+        assert!(view.is_workspace_readonly() && !view.state.store.is_readonly_sqlite());
+    });
+
+    // The old frame still contains the option. The callback must read current permissions.
+    assert!(has(&session, choice));
+    session.click_point(target);
+    assert_eq!(snapshot(&session), before);
+    assert!(!has(&session, more));
+}
+
+#[test]
 fn workspace_quota_for_members_and_sharing_switches_for_the_owner() {
     let (session, _) = signed_in_session(MockState::default());
     open_cloud_preference(&session);

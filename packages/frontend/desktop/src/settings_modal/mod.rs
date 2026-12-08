@@ -195,6 +195,7 @@ impl RenderOnce for SettingsModal {
             .flex_shrink(0.0)
             .p(px(if compact { 16.0 } else { 24.0 }))
             .pt(px(if compact { 20.0 } else { 40.0 }))
+            .pb(px(44.0))
             .child(self.render_page(page, width < 800.0, &mut stops, window, app));
         let pane = scroll_area("desktop.settings.scroll", &page_scroll, body)
             .flex_1()
@@ -589,6 +590,19 @@ mod tests {
             self.window.request_frame();
         }
 
+        pub(super) fn scroll_page(&self, delta: f32) {
+            let position = self.bounds("desktop.settings.scroll").center();
+            self.window
+                .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
+                    position,
+                    delta: ui::ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                    modifiers: ui::Modifiers::default(),
+                    touch_phase: ui::TouchPhase::Moved,
+                    source: ui::ScrollSource::Pointer,
+                }));
+            self.window.request_frame();
+        }
+
         pub(super) fn press_key(&self, name: &'static str) -> bool {
             let consumed = self.app.update(|cx| {
                 ui::AnyWindowHandle::from(self.handle)
@@ -751,6 +765,9 @@ mod tests {
                     }
                 }
                 app.click(Page::Editor.id());
+                if width == 320 {
+                    app.scroll_page(-120.0);
+                }
                 app.shell(|view, _, _| {
                     assert_eq!(new_doc_default_mode(view.state()), DocMode::Page)
                 });
@@ -759,6 +776,7 @@ mod tests {
                     ("desktop.settings.mode.page", DocMode::Page),
                     ("desktop.settings.mode.edgeless", DocMode::Edgeless),
                 ] {
+                    app.click("desktop.settings.mode.trigger");
                     app.click(id);
                     app.shell(|view, _, _| assert_eq!(new_doc_default_mode(view.state()), mode));
                 }
@@ -1106,11 +1124,13 @@ mod tests {
         });
         let light = app.bounds("desktop.settings.theme.light");
         let system = app.bounds("desktop.settings.theme.system");
+        let dark = app.bounds("desktop.settings.theme.dark");
+        assert!(system.right() < light.left() && light.right() < dark.left());
         let language = app.bounds("desktop.settings.appearance.language");
         assert!(language.left() >= panel.left() && language.right() <= panel.right());
         assert!(language.top() > light.bottom());
         assert_eq!(language.size.width, px(250.0));
-        assert!((language.right() - (system.right() + px(2.0))).abs() <= px(0.5));
+        assert!((language.right() - (dark.right() + px(2.0))).abs() <= px(0.5));
 
         app.click(Page::Storage.id());
         app.shell(|_, window, _| {
@@ -1144,6 +1164,131 @@ mod tests {
                     [Some("AFFiNE\n0.27.5"), Some("Editor version\n0.27.5")]
                 );
             });
+        }
+    }
+
+    #[test]
+    fn system_property_menu_updates_live_definitions_and_omits_deleted_rows() {
+        let app = Session::new(1280, 800, ThemeMode::Light);
+        app.click(Page::Properties.id());
+        let system = "desktop.settings.properties.system.tags";
+        for (mode, label) in [
+            ("hide-when-empty", "Hide when empty"),
+            ("always-hide", "Always hide"),
+            ("always-show", "Always show"),
+        ] {
+            app.click(&format!("{system}.more"));
+            app.click(&format!("{system}.{mode}"));
+            app.shell(|view, window, _| {
+                let row = view
+                    .state
+                    .store
+                    .workspace_custom_properties()
+                    .into_iter()
+                    .find(|row| row.id == "tags")
+                    .expect("tags definition");
+                assert_eq!(row.property_type, "tags");
+                assert_eq!(row.index.as_deref(), Some("a0000001"));
+                assert_eq!(row.show.as_deref(), Some(mode));
+                let text = window.frame_snapshot().elements[&format!("{system}.visibility")]
+                    .text
+                    .as_deref();
+                assert_eq!(text, Some(label));
+            });
+        }
+        app.shell(|view, _, cx| {
+            assert!(
+                view.state
+                    .store
+                    .edit_workspace_custom_property("tags", None, None, true)
+            );
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.shell(|_, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key(&format!("{system}.more"))
+            );
+        });
+    }
+
+    #[test]
+    fn editor_settings_load_serif_for_the_font_picker_while_sans_is_selected() {
+        use playground::EditorFontStyle::{Mono, Sans, Serif};
+        use ui::{FontWeight, font};
+
+        let app = Session::new(1280, 800, ThemeMode::Dark);
+        app.click(Page::Editor.id());
+        app.shell(|view, _, cx| {
+            assert_eq!(view.state.editor_font.style, Sans);
+            let text = cx.text_system();
+            assert!(
+                text.all_font_names()
+                    .iter()
+                    .any(|name| name == Serif.family())
+            );
+            let resolve = |family| {
+                let mut face = font(family);
+                face.weight = FontWeight::SEMIBOLD;
+                text.resolve_font(&face)
+            };
+            let serif = resolve(Serif.family());
+            let mono = resolve(Mono.family());
+            assert_ne!(serif, resolve(Sans.family()));
+            assert_ne!(serif, mono);
+            let advance = |face, ch| {
+                text.advance(face, px(12.0), ch)
+                    .expect("glyph advance")
+                    .width
+            };
+            assert!(advance(serif, 'W') > advance(serif, 'i'));
+            assert_eq!(advance(mono, 'W'), advance(mono, 'i'));
+        });
+    }
+
+    #[test]
+    fn localizes_system_and_custom_property_visibility_in_simplified_chinese() {
+        let app = Session::new(1280, 800, ThemeMode::Light);
+        let custom = app.shell(|view, _, cx| {
+            view.state.display_language = "zh-Hans".to_owned();
+            cx.notify();
+            view.state
+                .store
+                .create_workspace_custom_property("状态", "text")
+                .expect("create property")
+        });
+        app.window.request_frame();
+        app.click(Page::Properties.id());
+        let system = "desktop.settings.properties.system.tags";
+        app.click(&format!("{system}.more"));
+        let choice = format!("{system}.hide-when-empty");
+        app.shell(|_, window, _| {
+            let rows = &window.frame_snapshot().elements;
+            assert_eq!(rows[&choice].text.as_deref(), Some("当属性为空时隐藏"));
+        });
+        app.click(&choice);
+        app.shell(|_, window, _| {
+            let rows = &window.frame_snapshot().elements;
+            assert_eq!(
+                rows[&format!("{system}.visibility")].text.as_deref(),
+                Some("当属性为空时隐藏")
+            );
+            assert_eq!(
+                rows[&format!("desktop.settings.properties.vis.{custom}.always-hide")]
+                    .text
+                    .as_deref(),
+                Some("始终隐藏")
+            );
+        });
+        if let Some(dir) =
+            std::env::var_os("AFFINE_SETTINGS_EVIDENCE").map(std::path::PathBuf::from)
+        {
+            std::fs::create_dir_all(&dir).expect("evidence folder");
+            app.click(&format!("{system}.more"));
+            app.capture(&dir.join("properties-light-zh-hans.png"));
         }
     }
 

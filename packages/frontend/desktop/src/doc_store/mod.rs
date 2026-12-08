@@ -39,6 +39,7 @@ pub(crate) use explorer_prefs::{
     ExplorerPropertySnapshot, ExplorerRouteScope, ExplorerViewMode, RouteExplorerState,
 };
 pub(crate) use load::{LoadedWorkspace, load_workspace};
+pub(crate) use properties::SYSTEM_PROPERTIES;
 pub use properties::TemplateDocSettings;
 pub(crate) use properties::{CustomPropertyRowsCache, CustomRows};
 pub(crate) use skeleton::{build_basic_doc_session, populate_note_and_surface_ids};

@@ -2,7 +2,7 @@
 
 mod edgeless;
 mod edgeless_controls;
-mod edgeless_dropdown;
+pub(super) mod edgeless_dropdown;
 mod edgeless_i18n;
 mod edgeless_mindmap_preview;
 mod edgeless_preview;
@@ -397,6 +397,11 @@ impl SettingsModal {
     ) -> Vec<Div> {
         use DocMode::{Edgeless, Page as PageMode};
 
+        #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+        window.use_keyed_state("settings-editor-serif-font", app, |_, cx| {
+            playground::PlaygroundView::register_editor_serif(cx);
+        });
+
         let palette = self.palette;
         let state = self.shell.read(app).state();
         let mode = state.theme;
@@ -417,35 +422,6 @@ impl SettingsModal {
         let auto_title_menu = menu.clone();
         let mut general_rows = vec![
             control_row(
-                t.new_doc_default_mode,
-                t.new_doc_default_mode_desc,
-                picker(
-                    &self.shell,
-                    palette,
-                    [
-                        (
-                            "settings-mode-page",
-                            ui::snap_id!("desktop.settings.mode.page"),
-                            t.mode_page,
-                            PageMode,
-                        ),
-                        (
-                            "settings-mode-edgeless",
-                            ui::snap_id!("desktop.settings.mode.edgeless"),
-                            t.mode_edgeless,
-                            Edgeless,
-                        ),
-                    ],
-                    default_mode,
-                    |state, mode| state.default_doc_mode = mode,
-                    stops,
-                    window,
-                    app,
-                ),
-                stacked,
-                palette,
-            ),
-            control_row(
                 t.font_style,
                 t.font_style_desc,
                 picker(
@@ -457,18 +433,21 @@ impl SettingsModal {
                             ui::snap_id!("desktop.settings.font.sans"),
                             t.rows.font_sans,
                             Sans,
+                            Some(Sans.family()),
                         ),
                         (
                             "settings-font-serif",
                             ui::snap_id!("desktop.settings.font.serif"),
                             t.rows.font_serif,
                             Serif,
+                            Some(Serif.family()),
                         ),
                         (
                             "settings-font-mono",
                             ui::snap_id!("desktop.settings.font.mono"),
                             t.rows.font_mono,
                             Mono,
+                            Some(Mono.family()),
                         ),
                     ],
                     font_style,
@@ -484,6 +463,48 @@ impl SettingsModal {
                 t.font_size,
                 t.font_size_desc,
                 super::font_size::slider(&self.shell, font_size, palette, stops, window, app),
+                stacked,
+                palette,
+            ),
+            control_row(
+                t.new_doc_default_mode,
+                t.new_doc_default_mode_desc,
+                edgeless_dropdown::text_menu(
+                    "settings-new-doc-mode",
+                    ui::snap_id!("desktop.settings.mode.trigger"),
+                    &[
+                        (
+                            ui::snap_id!("desktop.settings.mode.page"),
+                            t.mode_page,
+                            PageMode,
+                        ),
+                        (
+                            ui::snap_id!("desktop.settings.mode.edgeless"),
+                            t.mode_edgeless,
+                            Edgeless,
+                        ),
+                    ],
+                    default_mode,
+                    false,
+                    mode,
+                    palette,
+                    &menu,
+                    stops,
+                    window,
+                    app,
+                    {
+                        let shell = weak_shell.clone();
+                        move |value, app| {
+                            let _ = shell.update(app, |view, cx| {
+                                let before =
+                                    (view.state.default_doc_mode, view.state.theme_preference);
+                                view.state.default_doc_mode = value;
+                                view.save_preferences(before);
+                                cx.notify();
+                            });
+                        }
+                    },
+                ),
                 stacked,
                 palette,
             ),
@@ -578,12 +599,14 @@ impl SettingsModal {
                             ui::snap_id!("desktop.settings.page_width.standard"),
                             t.page_width_standard,
                             false,
+                            None,
                         ),
                         (
                             "settings-page-width-full",
                             ui::snap_id!("desktop.settings.page_width.full"),
                             t.page_width_full,
                             true,
+                            None,
                         ),
                     ],
                     full_width,

@@ -11,7 +11,7 @@ impl PlaygroundView {
         if style != self.editor_font_style() {
             #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
             if style == EditorFontStyle::Serif {
-                register_editor_serif(cx);
+                Self::register_editor_serif(cx);
             }
             self.editor_typography = EditorTypography::new(style, self.editor_font_size());
             self.layout = None;
@@ -50,25 +50,26 @@ impl PlaygroundView {
             cx.notify();
         }
     }
-}
 
-#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-fn register_editor_serif(cx: &ui::App) {
-    use std::borrow::Cow;
+    /// Load Source Serif 4 for the editor and its font picker.
+    #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+    pub fn register_editor_serif(cx: &ui::App) {
+        use std::borrow::Cow;
 
-    const UPRIGHT: &[u8] = include_bytes!(
-        "../../../../packages/frontend/component/src/fonts/source-serif-4/SourceSerif4-VariableFont_opsz,wght.ttf"
-    );
-    const ITALIC: &[u8] = include_bytes!(
-        "../../../../packages/frontend/component/src/fonts/source-serif-4/SourceSerif4-Italic-VariableFont_opsz,wght.ttf"
-    );
+        const UPRIGHT: &[u8] = include_bytes!(
+            "../../../../packages/frontend/component/src/fonts/source-serif-4/SourceSerif4-VariableFont_opsz,wght.ttf"
+        );
+        const ITALIC: &[u8] = include_bytes!(
+            "../../../../packages/frontend/component/src/fonts/source-serif-4/SourceSerif4-Italic-VariableFont_opsz,wght.ttf"
+        );
 
-    let text = cx.text_system();
-    let family = EditorFontStyle::Serif.family();
-    if !text.all_font_names().iter().any(|name| name == family)
-        && let Err(error) = text.add_fonts(vec![Cow::Borrowed(UPRIGHT), Cow::Borrowed(ITALIC)])
-    {
-        eprintln!("Could not register {family}: {error:#}");
+        let text = cx.text_system();
+        let family = EditorFontStyle::Serif.family();
+        if !text.all_font_names().iter().any(|name| name == family)
+            && let Err(error) = text.add_fonts(vec![Cow::Borrowed(UPRIGHT), Cow::Borrowed(ITALIC)])
+        {
+            eprintln!("Could not register {family}: {error:#}");
+        }
     }
 }
 

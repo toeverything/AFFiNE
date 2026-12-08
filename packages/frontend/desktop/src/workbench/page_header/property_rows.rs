@@ -129,6 +129,7 @@ pub(super) fn build_property_rows(
             let empty = match &value {
                 RowValue::Tags => meta.tags.is_empty(),
                 RowValue::Text(text) => text.is_empty(),
+                RowValue::Journal(date) => date.is_none(),
                 _ => false,
             };
             Some((
@@ -294,6 +295,27 @@ mod tests {
         assert_eq!(rows(&mut store).last(), Some(&(id.clone(), false)));
         assert!(store.edit_custom_property(DOC, &id, None, Some("always-hide"), false));
         assert_eq!(rows(&mut store).last(), Some(&(id, true)));
+    }
+
+    #[test]
+    fn an_empty_journal_follows_its_workspace_visibility() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-07");
+        for (mode, hidden) in [("always-show", false), ("hide-when-empty", true)] {
+            assert!(store.edit_workspace_custom_property("journal", None, Some(mode), false));
+            let (rows, _) = property_rows(
+                &store,
+                &mut CustomPropertyRowsCache::default(),
+                DOC,
+                "2026-12-07",
+                &|_| 0,
+            );
+            let row = rows
+                .iter()
+                .find(|row| row.id.as_ref() == "journal")
+                .expect("journal");
+            assert_eq!(row.value, RowValue::Journal(None));
+            assert_eq!(row.hidden, hidden);
+        }
     }
 
     const TOKYO: i32 = 9 * 60;

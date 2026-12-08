@@ -127,6 +127,7 @@ fn render_dropdown(
     snap: ui::SnapshotId,
     current_label: &'static str,
     current_dot: Option<(Hsla, bool)>,
+    more: bool,
     selected_idx: usize,
     entries: Vec<DropdownEntry>,
     mode: ThemeMode,
@@ -208,10 +209,11 @@ fn render_dropdown(
     let key_stop = stop.clone();
     let key_select = on_select.clone();
 
-    let mut wrapper = div().relative().w(px(CONTROL_WIDTH)).flex_shrink(0.0);
+    let trigger_width = if more { 24.0 } else { CONTROL_WIDTH };
+    let mut wrapper = div().relative().w(px(trigger_width)).flex_shrink(0.0);
     wrapper.style().max_size.width = Some(ui::relative(1.0).into());
 
-    let trigger = div()
+    let mut trigger = div()
         .id(id)
         .snapshot(snap.clone(), Some(MODAL_ID))
         .snapshot_focused(focused)
@@ -219,13 +221,19 @@ fn render_dropdown(
         .track_focus(&stop.handle)
         .relative()
         .w_full()
-        .h(px(32.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .bg(palette.bg_elevated)
+        .h(px(if more { 24.0 } else { 32.0 }))
+        .px(px(if more { 0.0 } else { 10.0 }))
+        .rounded(px(if more { 4.0 } else { 8.0 }))
+        .bg(if more {
+            ui::transparent_black()
+        } else {
+            palette.bg_elevated
+        })
         .border_1()
         .border_color(if is_open || (focused && keyboard) {
             palette.accent
+        } else if more {
+            ui::transparent_black()
         } else {
             palette.border
         })
@@ -308,27 +316,37 @@ fn render_dropdown(
             window.prevent_default();
             app.stop_propagation();
         })
-        .child(stop.probe())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .min_w_0()
-                .flex_1()
-                .children(current_dot.map(|(fill, transparent)| {
-                    color_point(fill, transparent, point_border, palette)
-                }))
-                .child(div().min_w_0().truncate().child(current_label)),
-        )
-        .child(
+        .child(stop.probe());
+
+    if more {
+        trigger = trigger.justify_center().child(
             svg()
-                .data(icons::ARROW_DOWN_SMALL.svg.as_bytes())
+                .data(icons::MORE_HORIZONTAL.svg.as_bytes())
                 .size(px(16.0))
-                .flex_shrink(0.0)
                 .text_color(palette.text_secondary),
         );
-
+    } else {
+        trigger = trigger
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .flex_1()
+                    .children(current_dot.map(|(fill, transparent)| {
+                        color_point(fill, transparent, point_border, palette)
+                    }))
+                    .child(div().min_w_0().truncate().child(current_label)),
+            )
+            .child(
+                svg()
+                    .data(icons::ARROW_DOWN_SMALL.svg.as_bytes())
+                    .size(px(16.0))
+                    .flex_shrink(0.0)
+                    .text_color(palette.text_secondary),
+            );
+    }
     wrapper = wrapper.child(trigger);
     if is_open {
         let bounds = stop.bounds.get();
@@ -415,7 +433,11 @@ fn render_dropdown(
             .id((id, 1000_usize))
             .snapshot(menu_snap, Some(MODAL_ID))
             .occlude()
-            .w(px(CONTROL_WIDTH))
+            .w(px(if more {
+                176.0
+            } else {
+                CONTROL_WIDTH.min(f32::from(bounds.size.width))
+            }))
             .flex()
             .flex_col()
             .rounded(px(8.0))
@@ -456,7 +478,19 @@ fn render_dropdown(
         wrapper = wrapper.child(
             deferred(
                 anchored()
-                    .attach(bounds, Anchor::BottomLeft)
+                    .anchor(if more {
+                        Anchor::TopRight
+                    } else {
+                        Anchor::TopLeft
+                    })
+                    .attach(
+                        bounds,
+                        if more {
+                            Anchor::BottomRight
+                        } else {
+                            Anchor::BottomLeft
+                        },
+                    )
                     .offset(point(px(0.0), px(4.0)))
                     .child(panel),
             )
@@ -465,6 +499,59 @@ fn render_dropdown(
     }
 
     wrapper
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::settings_modal) fn text_menu<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    snap: ui::SnapshotId,
+    options: &[(ui::SnapshotId, &'static str, T)],
+    current: T,
+    more: bool,
+    mode: ThemeMode,
+    palette: DesktopPalette,
+    menu: &Entity<DateFormatMenuState>,
+    stops: &mut FocusStops,
+    window: &mut Window,
+    app: &mut App,
+    select: impl Fn(T, &mut App) + 'static,
+) -> Div {
+    let selected_idx = options
+        .iter()
+        .position(|(_, _, value)| *value == current)
+        .unwrap_or(0);
+    let label = options.get(selected_idx).map_or("", |(_, label, _)| *label);
+    let entries = options
+        .iter()
+        .map(|(snap, label, value)| DropdownEntry {
+            snap: snap.clone(),
+            label,
+            selected: *value == current,
+            dot: None,
+        })
+        .collect();
+    let values: Vec<_> = options.iter().map(|(_, _, value)| *value).collect();
+    render_dropdown(
+        id,
+        snap,
+        label,
+        None,
+        more,
+        selected_idx,
+        entries,
+        mode,
+        palette,
+        menu,
+        None,
+        stops,
+        window,
+        app,
+        Rc::new(move |index, app| {
+            if let Some(&value) = values.get(index) {
+                select(value, app);
+            }
+        }),
+    )
 }
 
 /// 0.27.5 text-option `DropdownMenu` selector.
@@ -512,6 +599,7 @@ pub(super) fn dropdown_select<T: Copy + PartialEq + 'static>(
         snap,
         current_label,
         None,
+        false,
         selected_idx,
         entries,
         mode,
@@ -586,6 +674,7 @@ pub(super) fn color_dropdown(
         snap,
         current_label,
         current_dot,
+        false,
         selected_idx,
         entries,
         mode,

@@ -178,7 +178,12 @@ impl SettingsModal {
             Page::Shortcuts => (
                 t.shortcuts_title,
                 t.shortcuts_desc,
-                super::shortcuts_page::shortcuts(app.platform_info().is_mac(), t, palette),
+                super::shortcuts_page::shortcuts(
+                    app.platform_info().is_mac(),
+                    t,
+                    palette,
+                    self.shell.read(app).state().theme,
+                ),
             ),
             #[cfg(not(target_arch = "wasm32"))]
             Page::Backup => {
@@ -247,17 +252,14 @@ impl SettingsModal {
                 .snapshot(ui::snap_id!("{}.description", page.id()), Some(MODAL_ID))
                 .snapshot_text(description),
         );
-        let section_gap = if page == Page::About { 12.0 } else { 24.0 };
-        let mut content = content
+        content
             .text_size(px(14.0))
             .line_height(px(22.0))
             .flex()
             .flex_col()
-            .gap(px(section_gap));
-        if page == Page::Preference {
-            content = content.pb(px(32.0));
-        }
-        content.child(header).children(sections)
+            .gap(px(24.0))
+            .child(header)
+            .children(sections)
     }
 
     fn preference_sections(
@@ -323,22 +325,25 @@ impl SettingsModal {
         let mode = self.shell.read(app).state().theme;
         let scheme = [
             (
+                "settings-theme-system",
+                ui::snap_id!("desktop.settings.theme.system"),
+                t.theme_system,
+                System,
+                None,
+            ),
+            (
                 "settings-theme-light",
                 ui::snap_id!("desktop.settings.theme.light"),
                 t.theme_light,
                 Light,
+                None,
             ),
             (
                 "settings-theme-dark",
                 ui::snap_id!("desktop.settings.theme.dark"),
                 t.theme_dark,
                 Dark,
-            ),
-            (
-                "settings-theme-system",
-                ui::snap_id!("desktop.settings.theme.system"),
-                t.theme_system,
-                System,
+                None,
             ),
         ];
         let scheme = picker(
@@ -437,42 +442,26 @@ mod tests {
     use crate::settings_modal::tests::Session;
 
     #[test]
-    fn preference_bottom_padding_is_scoped_and_leaves_other_long_pages_unchanged() {
-        let app = Session::new(1280, 800, ThemeMode::Light);
-        let scroll_bottom = |app: &Session| {
-            let position = app.bounds("desktop.settings.scroll").center();
-            app.window
-                .dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
-                    position,
-                    delta: ui::ScrollDelta::Pixels(ui::point(px(0.0), px(-4000.0))),
-                    modifiers: ui::Modifiers::default(),
-                    touch_phase: ui::TouchPhase::Moved,
-                    source: ui::ScrollSource::Pointer,
-                }));
+    fn settings_pages_share_bottom_padding_after_scroll() {
+        let app = Session::new(1280, 600, ThemeMode::Light);
+        for (page, last_row) in [
+            (Page::About, "desktop.settings.about.terms"),
+            (
+                Page::Preference,
+                "desktop.settings.preference.delete_workspace",
+            ),
+        ] {
+            app.click(page.id());
             app.shell(|_, _, cx| cx.notify());
             app.window.request_frame();
-        };
-
-        app.click(Page::About.id());
-        app.shell(|_, _, cx| cx.notify());
-        app.window.request_frame();
-        let scroll = app.bounds("desktop.settings.scroll");
-        let about_terms_bottom = app.bounds("desktop.settings.about.terms").bottom();
-        assert!(
-            about_terms_bottom <= scroll.bottom(),
-            "About page should fit within viewport without extra Preference padding: terms={about_terms_bottom:?}, scroll={:?}",
-            scroll.bottom()
-        );
-
-        app.click(Page::Preference.id());
-        app.shell(|_, _, cx| cx.notify());
-        app.window.request_frame();
-        scroll_bottom(&app);
-        let delete_row = app.bounds("desktop.settings.preference.delete_workspace");
-        let pref_gap = scroll.bottom() - delete_row.bottom();
-        assert!(
-            pref_gap >= px(54.0),
-            "Preference page should include scoped 32px bottom padding (~56px), got {pref_gap:?}"
-        );
+            app.scroll_page(-4000.0);
+            let pane = app.bounds("desktop.settings.scroll");
+            let row = app.bounds(last_row);
+            assert!(row.top() >= pane.top(), "{last_row}");
+            assert!(
+                (pane.bottom() - row.bottom() - px(44.0)).abs() <= px(0.5),
+                "{last_row}"
+            );
+        }
     }
 }

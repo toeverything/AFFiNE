@@ -288,8 +288,8 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
     desktop.evidence("after-settings-focus-editor-light.png");
     desktop.key("enter");
 
-    // Tab across Shortcuts, Preference, Properties, Storage, About, Page, Edgeless, Sans -> Serif.
-    for _ in 0..9 {
+    // Tab across the remaining categories, then through Sans to Serif.
+    for _ in 0..7 {
         desktop.key("tab");
     }
     desktop.inspect(|_, window, _| {
@@ -441,7 +441,7 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
             0
         );
     });
-    for _ in 0..8 {
+    for _ in 0..6 {
         desktop.key("tab");
     }
     desktop.inspect(|_, window, _| {
@@ -463,12 +463,11 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
 #[test]
 fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_windows() {
     let editor_stops = [
-        ("desktop.settings.mode.page", None, true),
-        ("desktop.settings.mode.edgeless", None, true),
         ("desktop.settings.font.sans", None, true),
         ("desktop.settings.font.serif", None, true),
         ("desktop.settings.font.mono", None, true),
         ("desktop.settings.font.size", Some(4.0), true),
+        ("desktop.settings.mode.trigger", None, true),
         ("desktop.settings.editor.auto_title_new_doc", None, false),
         ("desktop.settings.editor.code_line_numbers", None, false),
         ("desktop.settings.page_width.standard", None, true),

@@ -436,6 +436,7 @@ fn workbench_shortcuts_and_sidebar_use_the_selected_default_mode() {
     app.shell(|view, window, cx| view.open_settings(window, cx));
     app.window.request_frame();
     app.click("desktop.settings.editor");
+    app.click("desktop.settings.mode.trigger");
     app.click("desktop.settings.mode.edgeless");
     app.click("desktop.settings.close");
 
