@@ -214,20 +214,3 @@ impl<'de> Deserialize<'de> for SharedString {
         SmolStr::deserialize(deserializer).map(SharedString)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn format_arguments_borrow_literals_and_render_values() {
-        let args = format_args!("a long static string for the literal path");
-        let literal = args.as_str().unwrap();
-        assert_eq!(SharedString::from(args).as_ptr(), literal.as_ptr());
-        let value = std::hint::black_box(42);
-        assert_eq!(
-            SharedString::from(format_args!("value {value}")),
-            "value 42"
-        );
-    }
-}

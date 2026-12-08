@@ -71,24 +71,3 @@ macro_rules! snap_id {
         $crate::SnapshotId::NONE
     }};
 }
-
-#[cfg(test)]
-mod tests {
-    use super::SnapshotId;
-    use crate::SharedString;
-
-    #[test]
-    fn snap_id_formats_literals_and_captures() {
-        let bar = "val";
-        let index = 3;
-        let cases: [(SnapshotId, &str); 4] = [
-            (crate::snap_id!("foo.bar"), "foo.bar"),
-            (crate::snap_id!("foo.{bar}"), "foo.val"),
-            (crate::snap_id!("foo.{}.{index}", bar), "foo.val.3"),
-            (crate::snap_id!("foo.{{bar}}"), "foo.{bar}"),
-        ];
-        for (id, expected) in cases {
-            assert_eq!(SharedString::from(id).as_ref(), expected);
-        }
-    }
-}

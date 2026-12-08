@@ -1479,7 +1479,7 @@ pub struct Div {
     // Kept out of line because builder methods move the `Div` by value on every call,
     // and `Interactivity` is over a kilobyte.
     interactivity: ArenaOrHeap<Interactivity>,
-    children: SmallVec<[StackSafe<AnyElement>; 2]>,
+    children: SmallVec<[StackSafe<AnyElement>; 4]>,
     prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
     image_cache: Option<Box<dyn ImageCacheProvider>>,
     prepaint_order_fn: Option<Box<dyn Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]>>>,
@@ -1744,8 +1744,6 @@ pub(crate) struct AriaProperties {
 pub struct Interactivity {
     /// The element ID of the element. In id is required to support a stateful subset of the interactivity such as on_click.
     pub element_id: Option<ElementId>,
-    /// Whether the element was clicked. This will only be present after layout.
-    pub active: Option<bool>,
     /// Whether the element was hovered. This will only be present after paint if an hitbox
     /// was created for the interactive element.
     pub hovered: Option<bool>,
@@ -1766,29 +1764,27 @@ pub struct Interactivity {
     pub(crate) focus_visible_style: Option<ArenaOrHeap<StyleRefinement>>,
     pub(crate) hover_style: Option<ArenaOrHeap<StyleRefinement>>,
     pub(crate) group_hover_style: Option<ArenaOrHeap<GroupStyle>>,
-    pub(crate) active_style: Option<ArenaOrHeap<StyleRefinement>>,
-    pub(crate) group_active_style: Option<ArenaOrHeap<GroupStyle>>,
     pub(crate) drag_over_styles: crate::fast::interactivity::LazyVec<(
         TypeId,
         Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> StyleRefinement>,
     )>,
     pub(crate) group_drag_over_styles: crate::fast::interactivity::LazyVec<(TypeId, GroupStyle)>,
-    pub(crate) mouse_down_listeners: crate::fast::interactivity::LazyVec<MouseDownListener>,
+    pub(crate) mouse_down_listeners: crate::fast::interactivity::OneOrMany<MouseDownListener>,
     pub(crate) mouse_up_listeners: crate::fast::interactivity::LazyVec<MouseUpListener>,
     pub(crate) mouse_pressure_listeners: crate::fast::interactivity::LazyVec<MousePressureListener>,
-    pub(crate) mouse_move_listeners: crate::fast::interactivity::LazyVec<MouseMoveListener>,
+    pub(crate) mouse_move_listeners: crate::fast::interactivity::OneOrMany<MouseMoveListener>,
     pub(crate) mouse_exit_listeners: crate::fast::interactivity::LazyVec<MouseExitListener>,
     pub(crate) file_drop_exit_listeners: crate::fast::interactivity::LazyVec<FileDropExitListener>,
-    pub(crate) scroll_listeners: crate::fast::interactivity::LazyVec<ScrollListener>,
+    pub(crate) scroll_listeners: crate::fast::interactivity::OneOrMany<ScrollListener>,
     pub(crate) pinch_listeners: crate::fast::interactivity::LazyVec<PinchListener>,
-    pub(crate) key_down_listeners: crate::fast::interactivity::LazyVec<KeyDownListener>,
+    pub(crate) key_down_listeners: crate::fast::interactivity::OneOrMany<KeyDownListener>,
     pub(crate) key_up_listeners: crate::fast::interactivity::LazyVec<KeyUpListener>,
     pub(crate) modifiers_changed_listeners:
         crate::fast::interactivity::LazyVec<ModifiersChangedListener>,
     pub(crate) action_listeners: crate::fast::interactivity::LazyVec<(TypeId, ActionListener)>,
     pub(crate) drop_listeners: crate::fast::interactivity::LazyVec<(TypeId, DropListener)>,
     pub(crate) can_drop_predicate: crate::fast::interactivity::Rare<CanDropPredicate>,
-    pub(crate) click_listeners: crate::fast::interactivity::LazyVec<ClickListener>,
+    pub(crate) click_listeners: crate::fast::interactivity::OneOrMany<ClickListener>,
     pub(crate) aux_click_listeners: crate::fast::interactivity::LazyVec<ClickListener>,
     pub(crate) drag_listener: crate::fast::interactivity::Rare<DragListener>,
     pub(crate) hover_listener:
@@ -1829,9 +1825,6 @@ impl Interactivity {
                 {
                     if let Some(pending_mouse_down) = element_state.pending_mouse_down.as_ref() {
                         *pending_mouse_down.borrow_mut() = None;
-                    }
-                    if let Some(clicked_state) = element_state.clicked_state.as_ref() {
-                        *clicked_state.borrow_mut() = ElementClickedState::default();
                     }
                 }
 
@@ -1903,10 +1896,6 @@ impl Interactivity {
                 let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
 
                 if let Some(element_state) = element_state.as_mut() {
-                    if let Some(clicked_state) = element_state.clicked_state.as_ref() {
-                        let clicked_state = clicked_state.borrow();
-                        self.active = Some(clicked_state.element);
-                    }
                     if self.hover_style.is_some() || self.group_hover_style.is_some() {
                         element_state
                             .hover_state
@@ -2177,7 +2166,7 @@ impl Interactivity {
                         }
                         _ => None,
                     };
-                    window.next_frame.element_snapshots.record(snap);
+                    window.next_frame.record_element_snapshot(snap);
                 }
 
                 self.paint_hover_group_handler(window, cx);
@@ -2482,58 +2471,45 @@ impl Interactivity {
             })
         }
 
+        // Only an element with a hover state has a hover to track.
         if self.hover_style.is_some()
-            || self.base_style.mouse_cursor.is_some()
-            || cx.active_drag.is_some() && !self.drag_over_styles.is_empty()
+            && let Some(hover_state) = element_state
+                .as_ref()
+                .and_then(|state| state.hover_state.clone())
         {
             let hitbox = hitbox.clone();
-            let hover_state = self.hover_style.as_ref().and_then(|_| {
-                element_state
-                    .as_ref()
-                    .and_then(|state| state.hover_state.as_ref())
-                    .cloned()
-            });
             let current_view = window.current_view();
             let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
 
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 let hovered = hitbox.is_hovered(window);
-                let was_hovered = hover_state
-                    .as_ref()
-                    .is_some_and(|state| state.borrow().element);
+                let was_hovered = hover_state.borrow().element;
                 if phase == DispatchPhase::Capture && hovered != was_hovered {
-                    if let Some(hover_state) = &hover_state {
-                        hover_state.borrow_mut().element = hovered;
-                        crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
-                        cx.notify(current_view);
-                    }
+                    hover_state.borrow_mut().element = hovered;
+                    crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
+                    cx.notify(current_view);
                 }
             });
         }
 
-        if let Some(group_hover) = self.group_hover_style.as_ref() {
-            if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
-                let hover_state = element_state
-                    .as_ref()
-                    .and_then(|element| element.hover_state.as_ref())
-                    .cloned();
-                let current_view = window.current_view();
-                let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
+        if let Some(group_hover) = self.group_hover_style.as_ref()
+            && let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx)
+            && let Some(hover_state) = element_state
+                .as_ref()
+                .and_then(|state| state.hover_state.clone())
+        {
+            let current_view = window.current_view();
+            let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
 
-                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                    let group_hovered = group_hitbox_id.is_hovered(window);
-                    let was_group_hovered = hover_state
-                        .as_ref()
-                        .is_some_and(|state| state.borrow().group);
-                    if phase == DispatchPhase::Capture && group_hovered != was_group_hovered {
-                        if let Some(hover_state) = &hover_state {
-                            hover_state.borrow_mut().group = group_hovered;
-                            crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
-                            cx.notify(current_view);
-                        }
-                    }
-                });
-            }
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                let group_hovered = group_hitbox_id.is_hovered(window);
+                let was_group_hovered = hover_state.borrow().group;
+                if phase == DispatchPhase::Capture && group_hovered != was_group_hovered {
+                    hover_state.borrow_mut().group = group_hovered;
+                    crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
+                    cx.notify(current_view);
+                }
+            });
         }
 
         let drag_cursor_style = self.base_style.mouse_cursor;
@@ -2592,11 +2568,6 @@ impl Interactivity {
                     .get_or_insert_with(Default::default)
                     .clone();
 
-                let clicked_state = element_state
-                    .clicked_state
-                    .get_or_insert_with(Default::default)
-                    .clone();
-
                 window.on_mouse_event({
                     let pending_mouse_down = pending_mouse_down.clone();
                     let hitbox = hitbox.clone();
@@ -2612,50 +2583,53 @@ impl Interactivity {
                     }
                 });
 
-                window.on_mouse_event({
-                    let pending_mouse_down = pending_mouse_down.clone();
-                    let hitbox = hitbox.clone();
-                    move |event: &MouseMoveEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Capture {
-                            return;
-                        }
+                // Only an element with a drag listener can start a drag.
+                if drag_listener.is_some() {
+                    window.on_mouse_event({
+                        let pending_mouse_down = pending_mouse_down.clone();
+                        let hitbox = hitbox.clone();
+                        move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                return;
+                            }
 
-                        let mut pending_mouse_down = pending_mouse_down.borrow_mut();
-                        if let Some(mouse_down) = pending_mouse_down.clone()
-                            && !cx.has_active_drag()
-                            && (event.position - mouse_down.position).magnitude() > DRAG_THRESHOLD
-                            && let Some(listener) = drag_listener.take()
-                            && mouse_down.button == MouseButton::Left
-                        {
-                            *clicked_state.borrow_mut() = ElementClickedState::default();
-                            let cursor_offset = event.position - hitbox.origin;
-                            let drag = (listener.render)(
-                                listener.value.as_ref(),
-                                cursor_offset,
-                                window,
-                                cx,
-                            );
-                            let external_payload_source =
-                                listener.external_payload.map(|external_payload| {
-                                    let value = listener.value.clone();
-                                    Box::new(move |window: &mut Window, cx: &mut App| {
-                                        external_payload(value.as_ref(), window, cx)
-                                    })
-                                        as ExternalDragPayloadSource
+                            let mut pending_mouse_down = pending_mouse_down.borrow_mut();
+                            if let Some(mouse_down) = pending_mouse_down.clone()
+                                && !cx.has_active_drag()
+                                && (event.position - mouse_down.position).magnitude()
+                                    > DRAG_THRESHOLD
+                                && let Some(listener) = drag_listener.take()
+                                && mouse_down.button == MouseButton::Left
+                            {
+                                let cursor_offset = event.position - hitbox.origin;
+                                let drag = (listener.render)(
+                                    listener.value.as_ref(),
+                                    cursor_offset,
+                                    window,
+                                    cx,
+                                );
+                                let external_payload_source =
+                                    listener.external_payload.map(|external_payload| {
+                                        let value = listener.value.clone();
+                                        Box::new(move |window: &mut Window, cx: &mut App| {
+                                            external_payload(value.as_ref(), window, cx)
+                                        })
+                                            as ExternalDragPayloadSource
+                                    });
+                                cx.active_drag = Some(AnyDrag {
+                                    view: drag,
+                                    value: listener.value,
+                                    cursor_offset,
+                                    cursor_style: drag_cursor_style,
+                                    external_payload_source,
                                 });
-                            cx.active_drag = Some(AnyDrag {
-                                view: drag,
-                                value: listener.value,
-                                cursor_offset,
-                                cursor_style: drag_cursor_style,
-                                external_payload_source,
-                            });
-                            pending_mouse_down.take();
-                            window.refresh();
-                            cx.stop_propagation();
+                                pending_mouse_down.take();
+                                window.refresh();
+                                cx.stop_propagation();
+                            }
                         }
-                    }
-                });
+                    });
+                }
 
                 if is_focused {
                     // Record the focus generation at which an enter/space key
@@ -2873,45 +2847,6 @@ impl Interactivity {
                     window,
                 );
             }
-
-            // We unconditionally bind both the mouse up and mouse down active state handlers
-            // Because we might not get a chance to render a frame before the mouse up event arrives.
-            let active_state = element_state
-                .clicked_state
-                .get_or_insert_with(Default::default)
-                .clone();
-
-            {
-                let active_state = active_state.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _cx| {
-                    if phase == DispatchPhase::Capture && active_state.borrow().is_clicked() {
-                        *active_state.borrow_mut() = ElementClickedState::default();
-                        window.refresh();
-                    }
-                });
-            }
-
-            {
-                let active_group_hitbox = self
-                    .group_active_style
-                    .as_ref()
-                    .and_then(|group_active| GroupHitboxes::get(&group_active.group, cx));
-                let hitbox = hitbox.clone();
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _cx| {
-                    if phase == DispatchPhase::Bubble && !window.default_prevented() {
-                        let group_hovered = active_group_hitbox
-                            .is_some_and(|group_hitbox_id| group_hitbox_id.is_hovered(window));
-                        let element_hovered = hitbox.is_hovered(window);
-                        if group_hovered || element_hovered {
-                            *active_state.borrow_mut() = ElementClickedState {
-                                group: group_hovered,
-                                element: element_hovered,
-                            };
-                            window.refresh();
-                        }
-                    }
-                });
-            }
         }
     }
 
@@ -3128,24 +3063,6 @@ impl Interactivity {
             }
         }
 
-        if let Some(element_state) = element_state {
-            let clicked_state = element_state
-                .clicked_state
-                .get_or_insert_with(Default::default)
-                .borrow();
-            if clicked_state.group
-                && let Some(group) = self.group_active_style.as_ref()
-            {
-                style.refine(&group.style)
-            }
-
-            if let Some(active_style) = self.active_style.as_ref()
-                && clicked_state.element
-            {
-                style.refine(active_style)
-            }
-        }
-
         style
     }
 }
@@ -3155,7 +3072,6 @@ impl Interactivity {
 #[derive(Default)]
 pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
-    pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
@@ -3170,22 +3086,6 @@ pub struct InteractiveElementState {
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
-}
-
-/// Whether or not the element or a group that contains it is clicked by the mouse.
-#[derive(Copy, Clone, Default, Eq, PartialEq)]
-pub struct ElementClickedState {
-    /// True if this element's group has been clicked, false otherwise
-    pub group: bool,
-
-    /// True if this element has been clicked, false otherwise
-    pub element: bool,
-}
-
-impl ElementClickedState {
-    fn is_clicked(&self) -> bool {
-        self.group || self.element
-    }
 }
 
 /// Whether or not the element or a group that contains it is hovered.

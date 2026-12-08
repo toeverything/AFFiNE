@@ -132,3 +132,90 @@ impl<'a, T> IntoIterator for &'a LazyVec<T> {
         self.iter()
     }
 }
+
+/// A list that holds its first item inline and allocates only for a second.
+///
+/// Most elements that set a listener of a kind set exactly one, so the busy
+/// listener lists of an [`Interactivity`] keep that one item in place instead
+/// of in a boxed `Vec`. Lists of large items stay [`LazyVec`]s, which keep
+/// [`Interactivity`] small while they are empty.
+///
+/// [`Interactivity`]: crate::Interactivity
+// A box holds the items of the many-item case, so the list stays two pointers wide.
+#[allow(clippy::box_collection)]
+#[derive(Clone, Default)]
+pub(crate) enum OneOrMany<T> {
+    #[default]
+    Empty,
+    One(T),
+    Many(Box<Vec<T>>),
+}
+
+impl<T> OneOrMany<T> {
+    pub(crate) fn push(&mut self, item: T) {
+        *self = match mem::take(self) {
+            OneOrMany::Empty => OneOrMany::One(item),
+            OneOrMany::One(first) => OneOrMany::Many(Box::new(vec![first, item])),
+            OneOrMany::Many(mut items) => {
+                items.push(item);
+                OneOrMany::Many(items)
+            }
+        };
+    }
+
+    /// Takes every item out, leaving the list empty.
+    pub(crate) fn drain(&mut self, _: std::ops::RangeFull) -> OneOrManyIter<T> {
+        mem::take(self).into_iter()
+    }
+}
+
+impl<T> Deref for OneOrMany<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match self {
+            OneOrMany::Empty => &[],
+            OneOrMany::One(item) => std::slice::from_ref(item),
+            OneOrMany::Many(items) => items,
+        }
+    }
+}
+
+/// The items of a [`OneOrMany`], by value.
+pub(crate) enum OneOrManyIter<T> {
+    One(Option<T>),
+    Many(std::vec::IntoIter<T>),
+}
+
+impl<T> Iterator for OneOrManyIter<T> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        match self {
+            OneOrManyIter::One(item) => item.take(),
+            OneOrManyIter::Many(items) => items.next(),
+        }
+    }
+}
+
+impl<T> IntoIterator for OneOrMany<T> {
+    type Item = T;
+    type IntoIter = OneOrManyIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        match self {
+            OneOrMany::Empty => OneOrManyIter::One(None),
+            OneOrMany::One(item) => OneOrManyIter::One(Some(item)),
+            OneOrMany::Many(items) => OneOrManyIter::Many(items.into_iter()),
+        }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a OneOrMany<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}

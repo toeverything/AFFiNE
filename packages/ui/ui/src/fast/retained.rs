@@ -140,6 +140,11 @@ pub(crate) struct RetainedContext {
     pub(crate) content_mask: ContentMask<Pixels>,
     pub(crate) text_style: TextStyle,
     pub(crate) opacity: f32,
+    /// Where paint could scroll the content of the subtree into view, which
+    /// its element snapshots record. Only paint knows it, so
+    /// [`Window::retained_context_matches`] does not compare it.
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) reachable_mask: Bounds<Pixels>,
 }
 
 /// What it takes to lay a view out as it was laid out last frame without
@@ -382,6 +387,9 @@ impl PaintIndex {
                 window_control_hitboxes: self.fast.window_control_hitboxes
                     - from.fast.window_control_hitboxes
                     + to.fast.window_control_hitboxes,
+                #[cfg(any(test, feature = "harness"))]
+                element_snapshots: self.fast.element_snapshots - from.fast.element_snapshots
+                    + to.fast.element_snapshots,
             },
             mouse_listeners_index: self.mouse_listeners_index - from.mouse_listeners_index
                 + to.mouse_listeners_index,
@@ -791,8 +799,8 @@ impl Window {
         };
         let source = record.paint_range.clone();
         let hovers = record.hover_dependencies.clone();
-        let id = record.id.clone();
-        let opacity_changed = record.context.opacity.to_bits() != self.element_opacity.to_bits();
+        let (context_changed, reachable_mask_changed) =
+            self.painted_context_changed(&record.context);
 
         let start = self.paint_index();
         self.reuse_paint(source.clone());
@@ -809,18 +817,45 @@ impl Window {
         // The hovers were checked against last frame's hitboxes; this
         // frame's could put something over the subtree. That is found out
         // only now, too late to build it again, so it is built on the next
-        // frame, which is asked for. The same goes for paint drawn again
-        // under another opacity than it was painted with, as an ancestor's
-        // hover style can change it after prepaint.
-        if opacity_changed || !self.hovers_unchanged(&hovers) {
-            self.retained_state
-                .subtrees_dirty_next_frame
-                .extend(self.retained_state.subtree_stack.iter().cloned());
-            self.retained_state.subtrees_dirty_next_frame.insert(id);
-            self.request_animation_frame();
+        // frame.
+        if context_changed || !self.hovers_unchanged(&hovers) {
+            self.build_painted_subtree_next_frame(index, reachable_mask_changed);
         }
         // Subtrees around this one depend on these hovers too.
         self.add_nested_hovers(&hovers);
+    }
+
+    /// Whether paint copied from last frame, which drew it under `context`,
+    /// differs from what paint now draws, and whether the reachable mask alone
+    /// changed. The hover style of an ancestor can change the opacity after
+    /// prepaint, and element snapshots record the reachable mask.
+    pub(crate) fn painted_context_changed(&self, context: &RetainedContext) -> (bool, bool) {
+        let opacity_changed = context.opacity.to_bits() != self.element_opacity.to_bits();
+        #[cfg(any(test, feature = "harness"))]
+        let reachable_mask_changed = context.reachable_mask != self.reachable_mask();
+        #[cfg(not(any(test, feature = "harness")))]
+        let reachable_mask_changed = false;
+        (
+            opacity_changed || reachable_mask_changed,
+            reachable_mask_changed,
+        )
+    }
+
+    /// Builds the subtree of record `index` and the subtrees around it on the
+    /// next frame, and asks for that frame. With `nested`, it also builds the
+    /// subtrees nested in it, which recorded their snapshots under the same
+    /// reachable mask.
+    pub(crate) fn build_painted_subtree_next_frame(&mut self, index: usize, nested: bool) {
+        let records = &self.next_frame.retained.records;
+        let dirty = &mut self.retained_state.subtrees_dirty_next_frame;
+        dirty.extend(self.retained_state.subtree_stack.iter().cloned());
+        let last = if nested {
+            index + records[index].nested
+        } else {
+            index
+        };
+        dirty.extend(records[index..=last].iter().map(|record| record.id.clone()));
+        self.request_animation_frame();
     }
 
     /// Adds the hovers a subtree nested in the one being painted was painted
@@ -866,6 +901,8 @@ impl Window {
                     content_mask: ContentMask::default(),
                     text_style: TextStyle::default(),
                     opacity: 1.,
+                    #[cfg(any(test, feature = "harness"))]
+                    reachable_mask: Bounds::default(),
                 }),
                 dependencies: RenderDependencies::default(),
                 own_dependencies: RenderDependencies::default(),
@@ -920,6 +957,9 @@ impl Window {
             content_mask: self.content_mask(),
             text_style: self.text_style(),
             opacity: self.element_opacity,
+            // Paint sets it. See `finish_retained_paint`.
+            #[cfg(any(test, feature = "harness"))]
+            reachable_mask: Bounds::default(),
         };
         let end = self.prepaint_index();
         let retained = &mut self.next_frame.retained;
@@ -1002,6 +1042,14 @@ impl Window {
         let record = &mut self.next_frame.retained.records[index];
         record.paint_range = recording.start..end;
         record.paint = PaintStatus::Painted { source: None };
+        #[cfg(any(test, feature = "harness"))]
+        {
+            let reachable_mask = self.reachable_mask();
+            let record = &mut self.next_frame.retained.records[index];
+            if record.context.reachable_mask != reachable_mask {
+                Rc::make_mut(&mut record.context).reachable_mask = reachable_mask;
+            }
+        }
         // Prepaint can only predict the opacity paint applies (an ancestor's
         // hover style depends on this frame's hit test): keep what was painted,
         // so a reuse under another opacity is noticed by `reuse_retained_paint`.
@@ -1132,6 +1180,8 @@ impl Window {
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct FastPaintIndex {
     pub(crate) window_control_hitboxes: usize,
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) element_snapshots: usize,
 }
 
 impl FastPaintIndex {
@@ -1139,14 +1189,17 @@ impl FastPaintIndex {
     pub(crate) fn new(window: &Window) -> Self {
         FastPaintIndex {
             window_control_hitboxes: window.next_frame.window_control_hitboxes.len(),
+            #[cfg(any(test, feature = "harness"))]
+            element_snapshots: window.next_frame.element_snapshot_log.len(),
         }
     }
 }
 
 /// Copies what last frame's paint of `range` added that upstream's
 /// [`Window::reuse_paint`] leaves out: a subtree drawn again from last frame
-/// would otherwise lose the window controls it painted and the listeners
-/// for accessibility actions it registered.
+/// would otherwise lose the window controls it painted, the listeners
+/// for accessibility actions it registered and, under `harness`, the
+/// element snapshots it recorded.
 #[inline(always)]
 pub(crate) fn reuse_paint_records(window: &mut Window, range: &Range<PaintIndex>) {
     window.next_frame.window_control_hitboxes.extend(
@@ -1155,6 +1208,12 @@ pub(crate) fn reuse_paint_records(window: &mut Window, range: &Range<PaintIndex>
             .iter()
             .cloned(),
     );
+    #[cfg(any(test, feature = "harness"))]
+    for snapshot in &window.rendered_frame.element_snapshot_log
+        [range.start.fast.element_snapshots..range.end.fast.element_snapshots]
+    {
+        window.next_frame.record_element_snapshot(snapshot.clone());
+    }
 }
 
 /// The retained subtrees around the element being painted, for a listener

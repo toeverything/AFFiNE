@@ -966,6 +966,8 @@ mod controls_and_info {
                 });
 
                 // Advancing the scheduler clock dismisses the toast while keeping Peek open.
+                ui.platform
+                    .advance_clock(std::time::Duration::from_millis(2_200));
                 ui.frame();
                 ui.shell(|shell, window, _| {
                     assert!(shell.state.peek_view.is_open());

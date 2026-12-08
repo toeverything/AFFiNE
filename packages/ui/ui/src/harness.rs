@@ -51,16 +51,21 @@ mod active {
     /// Normalizes a `#[track_caller]` file path into a workspace-relative crate
     /// path so snapshots stay byte-identical across OSes and checkout roots.
     pub(crate) fn normalize_callsite_path(raw: &str) -> String {
-        let normalized = raw.replace('\\', "/");
-        if let Some((_, rest)) = find_rightmost_marker(&normalized, "packages/ui/ui/") {
+        let normalized = if raw.contains('\\') {
+            std::borrow::Cow::Owned(raw.replace('\\', "/"))
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        };
+        let path = normalized.as_ref();
+        if let Some((_, rest)) = find_rightmost_marker(path, "/packages/ui/ui/") {
             return format!("crates/ui/{rest}");
         }
-        if let Some((_, rest)) = find_rightmost_marker(&normalized, "packages/ui/kit/") {
+        if let Some((_, rest)) = find_rightmost_marker(path, "/packages/ui/kit/") {
             return format!("crates/kit/{rest}");
         }
         match (
-            find_rightmost_marker(&normalized, "packages/"),
-            find_rightmost_marker(&normalized, "crates/"),
+            find_rightmost_marker(path, "/packages/"),
+            find_rightmost_marker(path, "/crates/"),
         ) {
             (Some((pkg_idx, pkg_rest)), Some((crate_idx, crate_rest))) => {
                 if crate_idx > pkg_idx {
@@ -71,16 +76,17 @@ mod active {
             }
             (Some((_, pkg_rest)), None) => format!("packages/{pkg_rest}"),
             (None, Some((_, crate_rest))) => format!("crates/{crate_rest}"),
-            (None, None) => normalized,
+            (None, None) => normalized.into_owned(),
         }
     }
 
+    /// Finds the rightmost `marker` (which starts with `/`) in `path`, or `path`
+    /// starting with the marker without its `/`.
     fn find_rightmost_marker<'a>(path: &'a str, marker: &str) -> Option<(usize, &'a str)> {
-        let needle = format!("/{marker}");
-        if let Some(idx) = path.rfind(&needle) {
-            return Some((idx + 1, &path[idx + needle.len()..]));
+        if let Some(idx) = path.rfind(marker) {
+            return Some((idx + 1, &path[idx + marker.len()..]));
         }
-        path.strip_prefix(marker).map(|rest| (0, rest))
+        path.strip_prefix(&marker[1..]).map(|rest| (0, rest))
     }
 }
 
@@ -177,26 +183,6 @@ pub(crate) use active::{SnapshotCursor, SnapshotSpec, normalize_callsite_path};
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn track_caller_and_sources_at_work() {
-        let mut frame = FrameSnapshot::new(800.0, 600.0, 1.0);
-        let snap = DebugElementSnapshot::new(
-            "toolbar.button",
-            SnapshotRect::new(10.0, 20.0, 48.0, 32.0),
-            SnapshotRect::new(0.0, 0.0, 800.0, 600.0),
-        )
-        .with_interactive(true);
-        assert!(snap.callsite.contains("harness.rs:"));
-        frame.record(snap);
-
-        assert_eq!(frame.debug_element_snapshots().len(), 1);
-        let hits = frame.sources_at(20.0, 30.0);
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].starts_with("toolbar.button @ "));
-        assert!(frame.sources_at(500.0, 500.0).is_empty());
-        assert!(audit_frame_snapshot(&frame).is_empty());
-    }
 
     #[test]
     fn normalize_callsite_path_strips_host_prefixes() {

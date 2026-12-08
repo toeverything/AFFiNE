@@ -7,10 +7,10 @@ use std::{
 
 use frame_audit::{CursorStyle as SnapshotCursor, SnapshotRect};
 use ui::{
-    AnyElement, Application, Bounds, Context, CursorStyle, FrameSnapshot, HeadlessPlatform,
+    AnyElement, Application, Bounds, Context, CursorStyle, Entity, FrameSnapshot, HeadlessPlatform,
     HeadlessWindow, IntoElement, MouseButton, MouseDownEvent, Overflow, PlatformInput, Render,
-    ScrollDelta, ScrollEvent, TouchPhase, Window, WindowBounds, WindowHandle, WindowOptions, div,
-    point, prelude::*, px, rgb, size,
+    ScrollDelta, ScrollEvent, StyleRefinement, TouchPhase, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, point, prelude::*, px, rgb, size,
 };
 
 struct ScrollProbeView;
@@ -312,5 +312,237 @@ fn built_in_scroll_axis_leaves_an_unlistened_hidden_axis_clipped() {
             (Some(SnapshotRect::new(0.0, 0.0, 100.0, 300.0)), true),
             "recorded range: {recorded}"
         );
+    }
+}
+
+#[test]
+fn track_caller_and_sources_at_work() {
+    let mut frame = FrameSnapshot::new(800.0, 600.0, 1.0);
+    let snap = ui::harness::DebugElementSnapshot::new(
+        "toolbar.button",
+        SnapshotRect::new(10.0, 20.0, 48.0, 32.0),
+        SnapshotRect::new(0.0, 0.0, 800.0, 600.0),
+    )
+    .with_interactive(true);
+    assert!(snap.callsite.contains("snapshot_scroll_range.rs:"));
+    frame.record(snap);
+
+    assert_eq!(frame.debug_element_snapshots().len(), 1);
+    let hits = frame.sources_at(20.0, 30.0);
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].starts_with("toolbar.button @ "));
+    assert!(frame.sources_at(500.0, 500.0).is_empty());
+    assert!(ui::harness::audit_frame_snapshot(&frame).is_empty());
+}
+
+struct CachedInner;
+
+impl Render for CachedInner {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .snapshot("cached.inner", Some("cached.outer"))
+            .w(px(40.0))
+            .h(px(40.0))
+    }
+}
+
+struct CachedOuter(Entity<CachedInner>);
+
+impl Render for CachedOuter {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .snapshot("cached.outer", None)
+            .w(px(80.0))
+            .h(px(80.0))
+            .child(self.0.clone().cached(StyleRefinement::default()))
+    }
+}
+
+/// A 100 x 100 scroller around nested cached views. `max` is how far it
+/// scrolls down, which sets their reachable mask and nothing else.
+struct CachedScrollView {
+    outer: Option<Entity<CachedOuter>>,
+    max: f32,
+}
+
+impl Render for CachedScrollView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let outer = self
+            .outer
+            .get_or_insert_with(|| {
+                let inner = cx.new(|_| CachedInner);
+                cx.new(|_| CachedOuter(inner))
+            })
+            .clone();
+        div().flex().child(
+            div()
+                .w(px(100.0))
+                .h(px(100.0))
+                .flex_shrink(0.0)
+                .overflow_hidden()
+                .on_scroll(|_, _, _| {})
+                .snapshot_scroll_range(point(px(0.0), px(0.0)), point(px(0.0), px(self.max)))
+                .child(outer.cached(StyleRefinement::default())),
+        )
+    }
+}
+
+#[test]
+fn cached_views_replay_snapshots_and_rebuild_after_reachable_mask_change() {
+    let probe = Probe::open(|| CachedScrollView {
+        outer: None,
+        max: 60.0,
+    });
+    let render_root = |max: f32| {
+        probe.app.update(|cx| {
+            probe
+                .window
+                .update(cx, |view, _, cx| {
+                    view.max = max;
+                    cx.notify();
+                })
+                .expect("update root view")
+        })
+    };
+    let views_reused = || {
+        probe.app.update(|cx| {
+            probe
+                .window
+                .update(cx, |_, window, _| window.layout_stats().views_reused)
+                .expect("read layout stats")
+        })
+    };
+    let reachable = |frame: &FrameSnapshot| {
+        ["cached.outer", "cached.inner"].map(|id| frame.elements.get(id).expect(id).reachable_mask)
+    };
+    let mask = |height| Some(SnapshotRect::new(0.0, 0.0, 100.0, height));
+
+    let first = probe.snapshot();
+    assert_eq!(reachable(&first), [mask(160.0); 2]);
+
+    // The root renders again. Both cached views reuse their last frame.
+    render_root(60.0);
+    let replayed = probe.snapshot();
+    assert!(views_reused() > 0, "no cached view was reused");
+    assert_eq!(
+        serde_json::to_vec(&replayed.elements).unwrap(),
+        serde_json::to_vec(&first.elements).unwrap()
+    );
+
+    // A new scroll range leaves the views in place. They reuse their last
+    // frame once more, and the next frame builds them again.
+    render_root(120.0);
+    assert_eq!(reachable(&probe.snapshot()), [mask(160.0); 2]);
+    assert_eq!(reachable(&probe.snapshot()), [mask(220.0); 2]);
+}
+
+struct SplicedInner;
+
+impl Render for SplicedInner {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .snapshot("spliced.inner", None)
+            .w(px(40.0))
+            .h(px(40.0))
+    }
+}
+
+struct SplicedOuter(Entity<SplicedInner>);
+
+impl Render for SplicedOuter {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().child(self.0.clone())
+    }
+}
+
+/// A 100 x 100 scroller that scrolls 60 down, around a view that holds a
+/// view. It counts its renders.
+struct SplicedScroller(Entity<SplicedOuter>, Rc<Cell<u32>>);
+
+impl Render for SplicedScroller {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.1.set(self.1.get() + 1);
+        div()
+            .w(px(100.0))
+            .h(px(100.0))
+            .overflow_hidden()
+            .on_scroll(|_, _, _| {})
+            .snapshot_scroll_range(point(px(0.0), px(0.0)), point(px(0.0), px(60.0)))
+            .child(self.0.clone())
+    }
+}
+
+struct SplicedRoot {
+    inner: Option<Entity<SplicedInner>>,
+    scroller: Option<Entity<SplicedScroller>>,
+    renders: Rc<Cell<u32>>,
+}
+
+impl Render for SplicedRoot {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let inner = self
+            .inner
+            .get_or_insert_with(|| cx.new(|_| SplicedInner))
+            .clone();
+        let renders = self.renders.clone();
+        let scroller = self
+            .scroller
+            .get_or_insert_with(|| {
+                let outer = cx.new(|_| SplicedOuter(inner));
+                cx.new(|_| SplicedScroller(outer, renders))
+            })
+            .clone();
+        div().child(scroller)
+    }
+}
+
+#[test]
+fn spliced_inner_view_keeps_reachable_mask_of_scroller() {
+    let renders = Rc::new(Cell::new(0));
+    let counter = renders.clone();
+    let probe = Probe::open(move || SplicedRoot {
+        inner: None,
+        scroller: None,
+        renders: counter,
+    });
+    let mask = Some(SnapshotRect::new(0.0, 0.0, 100.0, 160.0));
+    assert_eq!(
+        probe.snapshot().elements["spliced.inner"].reachable_mask,
+        mask
+    );
+    let inner = probe.app.update(|cx| {
+        probe
+            .window
+            .update(cx, |root, _, _| root.inner.clone().expect("inner view"))
+            .expect("read inner view")
+    });
+    // Only the inner view renders again. The scroller splices it into its
+    // last frame without a render, and the next frame reuses that frame.
+    probe.app.update(|cx| inner.update(cx, |_, cx| cx.notify()));
+    for frame in ["spliced", "reused"] {
+        let snapshot = probe.snapshot();
+        assert_eq!(
+            (
+                snapshot.elements["spliced.inner"].reachable_mask,
+                renders.get()
+            ),
+            (mask, 1),
+            "{frame}"
+        );
+    }
+}
+
+#[test]
+fn snap_id_formats_literals_and_captures() {
+    let bar = "val";
+    let index = 3;
+    let cases: [(ui::SnapshotId, &str); 4] = [
+        (ui::snap_id!("foo.bar"), "foo.bar"),
+        (ui::snap_id!("foo.{bar}"), "foo.val"),
+        (ui::snap_id!("foo.{}.{index}", bar), "foo.val.3"),
+        (ui::snap_id!("foo.{{bar}}"), "foo.{bar}"),
+    ];
+    for (id, expected) in cases {
+        assert_eq!(ui::SharedString::from(id).as_ref(), expected);
     }
 }

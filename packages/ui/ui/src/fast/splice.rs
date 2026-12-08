@@ -24,7 +24,8 @@ use crate::collections::FxHashSet;
 use crate::fast::dependencies::RenderDependencies;
 use crate::fast::retained::{EnclosingRetained, OpenPaint};
 use crate::fast::retained::{
-    PaintStatus, RetainedLayout, RetainedSubtree, ViewLayoutState, ViewPrepaint, ViewPrepaintState,
+    PaintStatus, RetainedContext, RetainedLayout, RetainedSubtree, ViewLayoutState, ViewPrepaint,
+    ViewPrepaintState,
 };
 use crate::fast::text_style::TextStyleStack;
 use crate::key_dispatch::{DispatchNodeId, DispatchTree};
@@ -260,6 +261,8 @@ struct Inherited {
     element_offset_stack: Vec<Point<Pixels>>,
     rem_size_override_stack: SmallVec<[Pixels; 8]>,
     element_opacity: f32,
+    #[cfg(any(test, feature = "harness"))]
+    reachable_mask_stack: Vec<Bounds<Pixels>>,
 }
 
 impl Window {
@@ -269,8 +272,7 @@ impl Window {
         &mut self,
         id: &GlobalElementId,
         rebuild: &Rebuild,
-        content_mask: ContentMask<Pixels>,
-        opacity: f32,
+        context: &RetainedContext,
     ) -> Inherited {
         let parent_ids = &id.ids[..id.ids.len() - 1];
         Inherited {
@@ -289,7 +291,10 @@ impl Window {
                 &mut self.layout_direction_stack,
                 rebuild.layout_direction_stack.clone(),
             ),
-            content_mask_stack: mem::replace(&mut self.content_mask_stack, vec![content_mask]),
+            content_mask_stack: mem::replace(
+                &mut self.content_mask_stack,
+                vec![context.content_mask],
+            ),
             element_offset_stack: mem::replace(
                 &mut self.element_offset_stack,
                 vec![rebuild.element_offset],
@@ -298,7 +303,12 @@ impl Window {
                 &mut self.rem_size_override_stack,
                 SmallVec::from_slice(&[rebuild.rem_size]),
             ),
-            element_opacity: mem::replace(&mut self.element_opacity, opacity),
+            element_opacity: mem::replace(&mut self.element_opacity, context.opacity),
+            #[cfg(any(test, feature = "harness"))]
+            reachable_mask_stack: mem::replace(
+                &mut self.reachable_mask_stack,
+                vec![context.reachable_mask],
+            ),
         }
     }
 
@@ -310,6 +320,10 @@ impl Window {
         self.element_offset_stack = inherited.element_offset_stack;
         self.rem_size_override_stack = inherited.rem_size_override_stack;
         self.element_opacity = inherited.element_opacity;
+        #[cfg(any(test, feature = "harness"))]
+        {
+            self.reachable_mask_stack = inherited.reachable_mask_stack;
+        }
     }
 
     /// Lays out the view `id`, dirty only because views nested in it are, as
@@ -642,7 +656,7 @@ impl Window {
         let recording = self.record_claimed_layout_keys();
         let element_states_start = self.next_frame.accessed_element_states.len();
         let dependency_recording = cx.begin_recording_dependencies();
-        let inherited = self.enter_gap(&global_id, &rebuild, context.content_mask, context.opacity);
+        let inherited = self.enter_gap(&global_id, &rebuild, &context);
         let mut view = ViewElement::new(rebuild.view.clone()).rebuildable(rebuild.view.clone());
         view.cached_style = rebuild.cached_style.clone();
         // What its element's request for layout does, inside the view around
@@ -828,8 +842,7 @@ impl Window {
             let copied_node = parent
                 .and_then(|parent| dispatch.copied(parent))
                 .filter(|&node| self.next_frame.dispatch_tree.active_node_id() == Some(node));
-            let inherited =
-                self.enter_gap(&gap_id, &rebuild, context.content_mask, context.opacity);
+            let inherited = self.enter_gap(&gap_id, &rebuild, &context);
             // What its element's prepaint does, inside the view around it.
             let bounds = gap
                 .bounds
@@ -1037,6 +1050,8 @@ impl Window {
         let record = &self.rendered_frame.retained.records[*previous];
         let paint_range = record.paint_range.clone();
         let own_hovers = record.own_hovers.clone();
+        let (context_changed, reachable_mask_changed) =
+            self.painted_context_changed(&record.context);
 
         self.retained_state.subtree_stack.push(id.clone());
         // The gaps' hovers are nested in this view's.
@@ -1056,8 +1071,7 @@ impl Window {
 
             segments.push((cursor.clone(), self.paint_index()));
             self.reuse_paint(cursor.clone()..gap_range.start.clone());
-            let inherited =
-                self.enter_gap(&gap_id, &rebuild, context.content_mask, context.opacity);
+            let inherited = self.enter_gap(&gap_id, &rebuild, &context);
             // What its element's paint does, inside the view around it.
             let element_id = gap.element_id();
             if let Some((node, prepaint)) = gap.prepainted.as_mut() {
@@ -1107,16 +1121,12 @@ impl Window {
         self.retained_state.open_paints.pop();
         self.retained_state.subtree_stack.pop();
 
-        // As for a view drawn from last frame, a hover found changed only now
-        // builds it on the next frame.
-        if !(self.hovers_unchanged(&own_hovers) && self.hovers_unchanged(&copied_hovers)) {
-            self.retained_state
-                .subtrees_dirty_next_frame
-                .extend(self.retained_state.subtree_stack.iter().cloned());
-            self.retained_state
-                .subtrees_dirty_next_frame
-                .insert(id.clone());
-            self.request_animation_frame();
+        // As for a view drawn from last frame, a hover or a painted context
+        // found changed only now builds it on the next frame.
+        if context_changed
+            || !(self.hovers_unchanged(&own_hovers) && self.hovers_unchanged(&copied_hovers))
+        {
+            self.build_painted_subtree_next_frame(*index, reachable_mask_changed);
         }
         // The views around it depend on its hovers too, but not as their own.
         self.retained_state

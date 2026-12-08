@@ -991,6 +991,10 @@ pub(crate) struct Frame {
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
     pub(crate) element_snapshots: crate::FrameSnapshot,
+    /// The element snapshots in recording order, for a reused paint of this
+    /// frame to record again.
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) element_snapshot_log: Vec<crate::DebugElementSnapshot>,
     pub(crate) tab_stops: TabStopMap,
     pub(crate) retained: crate::fast::retained::RetainedSubtrees,
 }
@@ -1034,6 +1038,8 @@ impl Frame {
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
             element_snapshots: crate::FrameSnapshot::default(),
+            #[cfg(any(test, feature = "harness"))]
+            element_snapshot_log: Vec::new(),
             tab_stops: TabStopMap::default(),
             retained: crate::fast::retained::RetainedSubtrees::default(),
         }
@@ -1055,6 +1061,16 @@ impl Frame {
         crate::fast::retained::RetainedSubtrees::clear(&mut self.retained);
         self.focus = None;
         self.element_snapshots.clear();
+        #[cfg(any(test, feature = "harness"))]
+        self.element_snapshot_log.clear();
+    }
+
+    /// Records `snapshot` in this frame's snapshot and in the log that a
+    /// reused paint copies it from.
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) fn record_element_snapshot(&mut self, snapshot: crate::DebugElementSnapshot) {
+        self.element_snapshots.record(snapshot.clone());
+        self.element_snapshot_log.push(snapshot);
     }
 
     pub(crate) fn cursor_style(&self, window: &Window) -> Option<CursorStyle> {

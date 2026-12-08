@@ -988,28 +988,3 @@ impl Scene {
         sum! { shadows quads paths underlines monochrome_sprites subpixel_sprites polychrome_sprites surfaces }
     }
 }
-
-#[cfg(test)]
-mod transform_tests {
-    use super::*;
-    use crate::{point, size};
-
-    #[test]
-    fn transformation_matrix_map_bounds_scales_and_translates() {
-        let matrix = TransformationMatrix::unit()
-            .translate(point(ScaledPixels(10.0), ScaledPixels(20.0)))
-            .scale(size(2.0, 2.0));
-        let local = Bounds::new(
-            point(ScaledPixels(5.0), ScaledPixels(10.0)),
-            size(ScaledPixels(100.0), ScaledPixels(50.0)),
-        );
-        let mapped = matrix.map_bounds(local);
-        assert_eq!(mapped.origin.x, ScaledPixels(20.0));
-        assert_eq!(mapped.origin.y, ScaledPixels(40.0));
-        assert_eq!(mapped.size.width, ScaledPixels(200.0));
-        assert_eq!(mapped.size.height, ScaledPixels(100.0));
-
-        let scaled = matrix.scale_translation(2.0);
-        assert_eq!(scaled.translation, [20.0, 40.0]);
-    }
-}
