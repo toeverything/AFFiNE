@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use blocksuite_editor::edgeless::EdgelessCanvasState;
+use blocksuite_editor::edgeless::{
+    EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, embed_synced_pre_fold_height, prop_f32,
+};
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, SurfaceElementKind};
 use ui::{Context, Window};
 use y_octo::{Any, SessionValue};
@@ -24,9 +26,9 @@ enum NoteCollapseMode {
     ExpandForEdit,
 }
 
-/// Reads the lock of a Note from the current snapshot: its own `lockedBySelf` flag or the flag
+/// Reads the block lock from the current snapshot: its `lockedBySelf` flag or the flag
 /// of any Group above it, across every Surface in the tree. A Group cycle ends the walk.
-fn snapshot_note_is_locked(snap: &PageSnapshot, note_id: &str) -> bool {
+fn snapshot_block_is_locked(snap: &PageSnapshot, note_id: &str) -> bool {
     let Some(root) = snap.root.as_ref() else {
         return false;
     };
@@ -71,51 +73,7 @@ impl PlaygroundView {
     pub(crate) fn is_note_locked(&self, note_id: &str) -> bool {
         self.snapshot
             .as_deref()
-            .is_some_and(|snap| snapshot_note_is_locked(snap, note_id))
-    }
-
-    pub(crate) fn handle_edgeless_header_bar_mouse_down(
-        &mut self,
-        block_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.editor_focus.focus(window, cx);
-        if self.dismiss_edgeless_element_popovers() {
-            cx.notify();
-        }
-        if self
-            .edgeless
-            .authoring
-            .editing_spatial_block()
-            .is_some_and(|(id, _)| id == block_id)
-        {
-            let now_ms = self.now_ms(cx);
-            self.overlays.pointer_pressed(now_ms);
-            cx.notify();
-            return;
-        }
-        if self.edgeless.authoring.inline_edit.is_some() {
-            self.edgeless_commit_inline_edit(window, cx);
-        }
-        let select_id = self
-            .edgeless
-            .authoring
-            .painted_items
-            .iter()
-            .find(|i| i.id == block_id)
-            .and_then(|i| i.parent_group_id.as_ref())
-            .filter(|gid| {
-                !self.edgeless.authoring.selection.contains(*gid)
-                    && !self.edgeless.authoring.selection.contains(block_id)
-            })
-            .cloned()
-            .unwrap_or_else(|| block_id.to_string());
-        if !self.edgeless.authoring.selection.contains(&select_id) {
-            self.edgeless_set_selection([select_id], cx);
-        } else {
-            cx.notify();
-        }
+            .is_some_and(|snap| snapshot_block_is_locked(snap, note_id))
     }
 
     pub(crate) fn toggle_note_header_collapse(
@@ -257,6 +215,60 @@ impl PlaygroundView {
         }
     }
 
+    pub(crate) fn toggle_embed_synced_doc_fold(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_edgeless_write_readonly() {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let Some(node) = snapshot.block(id) else {
+            return false;
+        };
+        if !matches!(node.content, BlockContent::EmbedSyncedDoc { .. })
+            || snapshot_block_is_locked(snapshot, id)
+        {
+            return false;
+        }
+        let Some([x, y, w, h]) = node
+            .props
+            .get("prop:xywh")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|xywh| serde_json::from_str::<[f64; 4]>(xywh).ok())
+        else {
+            return false;
+        };
+        let scale = prop_f32(node, "prop:scale", 1.0).clamp(0.1, 10.0);
+        let (height, pre_fold_height) = match embed_synced_pre_fold_height(node) {
+            Some(saved) => (saved, 0.0),
+            None => (f64::from(EMBED_SYNCED_HEADER_HEIGHT * scale), h),
+        };
+        let now_ms = self.now_ms(cx) as u64;
+        let Some(commit) = self.page_mut().ok().and_then(|page| {
+            page.structural_edit(now_ms, |page| {
+                page.set_block_xywh(id, [x, y, w, height], now_ms)?;
+                page.set_block_prop(
+                    id,
+                    "prop:preFoldHeight",
+                    SessionValue::Any(Any::Float64(pre_fold_height.into())),
+                    now_ms,
+                )?;
+                Ok(())
+            })
+            .ok()
+            .flatten()
+        }) else {
+            return false;
+        };
+        self.did_edgeless_doc_commit(commit, cx);
+        cx.notify();
+        true
+    }
+
     pub(crate) fn open_note_in_page(
         &mut self,
         note_id: &str,
@@ -311,7 +323,13 @@ impl PlaygroundView {
         let focus = &selection.focus;
         let title_end = self.block_text(&title.block_id)?.encode_utf16().count() as u64;
         match key {
-            "down" if focus.block_id == title.block_id => Some(DocPoint::new(&first?.block_id, 0)),
+            "down" if focus.block_id == title.block_id => {
+                let caret = title.caret_rect(focus.caret)?;
+                let last_line =
+                    title.caret_rect(DocPoint::new(&title.block_id, title_end).caret)?;
+                let first = first?;
+                (caret.y == last_line.y).then(|| DocPoint::new(&first.block_id, 0))
+            }
             "enter" if focus.block_id == title.block_id && focus.offset() == title_end => {
                 Some(DocPoint::new(&first?.block_id, 0))
             }
@@ -390,6 +408,551 @@ mod tests {
     use crate::{
         HOME_PAGE_ID, PlaygroundMode, PlaygroundOptions, PlaygroundView, room_client::DocState,
     };
+
+    fn header_fixture() -> DocState {
+        use blocksuite_playground_doc::schema::ParagraphType;
+
+        let title = "A long Page Note title wraps through several visual lines";
+        let mut state = DocState::new("headers", 901).unwrap();
+        state.workspace.create_page(HOME_PAGE_ID, title, 1).unwrap();
+        state
+            .workspace
+            .create_page("linked", "Linked document", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: title.into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block("surf", BlockSpec::Surface, Some("root"), None, 2)
+            .unwrap();
+        page.add_block(
+            "narrow",
+            BlockSpec::Note {
+                xywh: Some("[80,80,160,500]".into()),
+            },
+            Some("root"),
+            None,
+            3,
+        )
+        .unwrap();
+        page.add_block(
+            "body",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Body".into(),
+            },
+            Some("narrow"),
+            None,
+            4,
+        )
+        .unwrap();
+        page.add_block(
+            "embed",
+            BlockSpec::EmbedSyncedDoc {
+                page_id: "linked".into(),
+                caption: String::new(),
+            },
+            Some("surf"),
+            None,
+            5,
+        )
+        .unwrap();
+        page.set_block_xywh("embed", [420.0, 100.0, 360.0, 240.0], 6)
+            .unwrap();
+        state
+    }
+
+    fn open_headers() -> (
+        std::rc::Rc<HeadlessPlatform>,
+        ui::ApplicationHandle,
+        ui::WindowHandle<PlaygroundView>,
+    ) {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_w, cx| {
+                    cx.new(|cx| {
+                        let mut view = PlaygroundView::with_options(
+                            PlaygroundOptions {
+                                mode: PlaygroundMode::Edgeless,
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                        view.set_document(header_fixture(), cx);
+                        view.set_edgeless_camera(0.0, 0.0, 1.0, cx);
+                        view
+                    })
+                })
+            })
+            .unwrap();
+        platform.windows()[0].request_frame();
+        (platform, app, win)
+    }
+
+    fn header_bounds(
+        app: &ui::ApplicationHandle,
+        win: ui::WindowHandle<PlaygroundView>,
+        id: &str,
+    ) -> ui::SnapshotRect {
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                window
+                    .frame_snapshot()
+                    .elements
+                    .get(id)
+                    .unwrap_or_else(|| panic!("missing snapshot {id}"))
+                    .bounds
+            })
+        })
+        .unwrap()
+    }
+
+    fn press(hw: &ui::HeadlessWindow, position: ui::Point<ui::Pixels>) {
+        hw.dispatch_input(ui::PlatformInput::MouseDown(ui::MouseDownEvent {
+            position,
+            button: ui::MouseButton::Left,
+            modifiers: ui::Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+    }
+
+    fn move_left(hw: &ui::HeadlessWindow, position: ui::Point<ui::Pixels>) {
+        hw.dispatch_input(ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+            position,
+            pressed_button: Some(ui::MouseButton::Left),
+            modifiers: ui::Modifiers::default(),
+        }));
+    }
+
+    fn release(hw: &ui::HeadlessWindow, position: ui::Point<ui::Pixels>) {
+        hw.dispatch_input(ui::PlatformInput::MouseUp(ui::MouseUpEvent {
+            position,
+            button: ui::MouseButton::Left,
+            modifiers: ui::Modifiers::default(),
+            click_count: 1,
+        }));
+    }
+
+    #[test]
+    fn narrow_page_note_info_remains_available_outside_peek_only() {
+        let (platform, app, win) = open_headers();
+        let hw = &platform.windows()[0];
+        for inside_peek in [false, true] {
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    view.set_edgeless_inside_peek(inside_peek);
+                    cx.notify();
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    let bounds = elements["edgeless.note.narrow.header"].bounds;
+                    for name in ["toggle", "view_in_page", "link", "info"] {
+                        let id = format!("edgeless.note.narrow.header.{name}");
+                        if name == "info" && inside_peek {
+                            assert!(!elements.contains_key(&id));
+                        } else {
+                            let button = elements[&id].bounds;
+                            assert!(
+                                button.x >= bounds.x
+                                    && button.x + button.width <= bounds.x + bounds.width
+                            );
+                        }
+                    }
+                    assert!(!elements.contains_key("edgeless.block.embed.header.info"));
+                })
+            })
+            .unwrap();
+            if !inside_peek {
+                let info = header_bounds(&app, win, "edgeless.note.narrow.header.info");
+                hw.simulate_click(ui::point(
+                    ui::px(info.x + info.width / 2.0),
+                    ui::px(info.y + info.height / 2.0),
+                ));
+                platform.run_until_parked();
+                app.update(|cx| {
+                    win.update(cx, |view, _, cx| {
+                        assert_eq!(view.doc_panel_tab(), Some(crate::DocPanelTab::Info));
+                        view.set_doc_panel_tab(None, cx);
+                    })
+                })
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn folded_headers_drag_and_locked_headers_select_without_marquee() {
+        use crate::edgeless::{EdgelessGesture, parse_xywh};
+
+        let (platform, app, win) = open_headers();
+        let hw = &platform.windows()[0];
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                assert!(view.toggle_note_header_collapse("narrow", Some(window), cx));
+                assert!(view.toggle_embed_synced_doc_fold("embed", cx));
+            })
+        })
+        .unwrap();
+
+        for (id, header, offset) in [
+            ("narrow", "edgeless.note.narrow.header", 60.0),
+            ("embed", "edgeless.block.embed.header", 150.0),
+        ] {
+            let xywh = |view: &PlaygroundView| {
+                let node = view.page_snapshot().unwrap().block(id).unwrap();
+                parse_xywh(node.props["prop:xywh"].as_str().unwrap()).unwrap()
+            };
+            hw.request_frame();
+            let header_pos = || {
+                let b = header_bounds(&app, win, header);
+                ui::point(ui::px(b.x + offset), ui::px(b.y + b.height / 2.0))
+            };
+            let initial = app
+                .update(|cx| win.update(cx, |view, _, _| xywh(view)))
+                .unwrap();
+            let start = header_pos();
+            press(hw, start);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    assert!(view.edgeless.authoring.selection.contains(id));
+                    assert!(matches!(
+                        view.edgeless.authoring.gesture,
+                        Some(EdgelessGesture::DragSelection { .. })
+                    ));
+                })
+            })
+            .unwrap();
+            let end = ui::point(start.x + ui::px(48.0), start.y);
+            move_left(hw, end);
+            release(hw, end);
+            platform.run_until_parked();
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    let moved = xywh(view);
+                    assert!(
+                        (moved.x - initial.x - 48.0).abs() <= 1.0,
+                        "{id} position: {moved:?}"
+                    );
+                    let commit = view
+                        .page_mut()
+                        .unwrap()
+                        .set_block_prop(id, "prop:lockedBySelf", SessionValue::Any(Any::True), 200)
+                        .unwrap()
+                        .unwrap();
+                    view.did_edgeless_doc_commit(commit, cx);
+                    view.edgeless_set_selection([], cx);
+                })
+            })
+            .unwrap();
+
+            hw.request_frame();
+            let b = header_bounds(&app, win, header);
+            let pos = ui::point(ui::px(b.x + 24.0), ui::px(b.y + b.height / 2.0));
+            press(hw, pos);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    assert!(view.edgeless.authoring.selection.contains(id));
+                    assert!(view.edgeless.authoring.gesture.is_none());
+                })
+            })
+            .unwrap();
+            release(hw, pos);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    assert!(view.edgeless.authoring.selection.contains(id));
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn synced_doc_resize_clamps_to_scaled_header_and_undoes_fold_state() {
+        use crate::edgeless::parse_xywh;
+
+        let (platform, app, win) = open_headers();
+        let hw = &platform.windows()[0];
+        let dimensions = |view: &PlaygroundView| {
+            let node = view.page_snapshot().unwrap().block("embed").unwrap();
+            (
+                parse_xywh(node.props["prop:xywh"].as_str().unwrap())
+                    .unwrap()
+                    .h,
+                super::embed_synced_pre_fold_height(node),
+            )
+        };
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .set_block_prop(
+                        "embed",
+                        "prop:scale",
+                        SessionValue::Any(Any::from(1.25)),
+                        200,
+                    )
+                    .unwrap()
+                    .unwrap();
+                view.did_edgeless_doc_commit(commit, cx);
+                view.edgeless_set_selection(["embed".into()], cx);
+            })
+        })
+        .unwrap();
+        let drag = |dy: f32, height: f32, saved: Option<f64>| {
+            hw.request_frame();
+            let b = header_bounds(&app, win, "edgeless.selection_box");
+            let start = ui::point(ui::px(b.x + b.width / 2.0), ui::px(b.y + b.height));
+            let end = ui::point(start.x, start.y + ui::px(dy));
+            press(hw, start);
+            move_left(hw, end);
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    let item = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == "embed")
+                        .unwrap();
+                    assert!(
+                        (item.rect.h - height).abs() < 0.1,
+                        "live height: {}",
+                        item.rect.h
+                    );
+                })
+            })
+            .unwrap();
+            release(hw, end);
+            platform.run_until_parked();
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    let (actual, actual_saved) = dimensions(view);
+                    assert!((actual - height).abs() < 0.1, "committed height: {actual}");
+                    assert_eq!(actual_saved, saved);
+                })
+            })
+            .unwrap();
+        };
+        drag(-230.0, 60.0, Some(240.0));
+        drag(36.0, 96.0, None);
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                view.history(false, window, cx).unwrap();
+                assert_eq!(dimensions(view), (60.0, Some(240.0)));
+                view.history(false, window, cx).unwrap();
+                assert_eq!(dimensions(view), (240.0, None));
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn narrow_page_note_retains_core_controls_and_arrow_down_uses_visual_lines() {
+        use crate::editor_session::{DocPoint, DocumentSelection};
+
+        let (platform, app, win) = open_headers();
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                let frame = window.frame_snapshot();
+                let header = frame.elements["edgeless.note.narrow.header"].bounds;
+                assert_eq!(header.width, 160.0);
+                for control in ["toggle", "view_in_page", "link"] {
+                    let control =
+                        frame.elements[&format!("edgeless.note.narrow.header.{control}")].bounds;
+                    assert!(
+                        control.x >= header.x
+                            && control.x + control.width <= header.x + header.width
+                    );
+                }
+                assert!(view.edgeless_begin_inline_edit("narrow", window, cx));
+                view.change_selection(
+                    DocumentSelection::caret(DocPoint::new("root", 0)),
+                    window,
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        platform.windows()[0].request_frame();
+        let down = ui::KeyDownEvent {
+            keystroke: ui::Keystroke {
+                key: "down".into(),
+                key_char: None,
+                modifiers: ui::Modifiers::default(),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                let layout = view.flow_layout().unwrap();
+                let title = layout.block("root").unwrap();
+                let y = |caret| title.caret_rect(caret).unwrap().y;
+                let end = title.body.plain.encode_utf16().count() as u64;
+                view.editor_key_down(&down, window, cx);
+                let focus = &view.editor.selection.as_ref().unwrap().focus;
+                assert_eq!(focus.block_id, "root");
+                assert_eq!(
+                    y(focus.caret),
+                    y(DocPoint::new("root", 0).caret) + title.caret_rect(focus.caret).unwrap().h
+                );
+                view.change_selection(
+                    DocumentSelection::caret(DocPoint::new("root", end)),
+                    window,
+                    cx,
+                );
+                view.editor_key_down(&down, window, cx);
+                assert_eq!(
+                    view.editor.selection.as_ref().unwrap().focus,
+                    DocPoint::new("body", 0)
+                );
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn synced_doc_header_is_inline_and_fold_restores_height_in_one_undo() {
+        let (platform, app, win) = open_headers();
+        let assert_height = |height| {
+            app.update(|cx| {
+                win.update(cx, |view, window, _| {
+                    let frame = window.frame_snapshot();
+                    let header = frame.elements["edgeless.block.embed.header"].bounds;
+                    let item = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == "embed")
+                        .unwrap();
+                    assert_eq!(header.height, 48.0);
+                    assert_eq!(item.rect.h, height);
+                })
+            })
+            .unwrap();
+        };
+        assert_height(240.0);
+        let fold = |expected| {
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    assert!(view.toggle_embed_synced_doc_fold("embed", cx));
+                    let snapshot = view.page_snapshot().unwrap();
+                    let node = snapshot.block("embed").unwrap();
+                    assert_eq!(super::embed_synced_pre_fold_height(node), expected);
+                })
+            })
+            .unwrap();
+            platform.windows()[0].request_frame();
+        };
+        fold(Some(240.0));
+        assert_height(48.0);
+        fold(None);
+        assert_height(240.0);
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                view.history(false, window, cx).unwrap();
+                let node = view.page_snapshot().unwrap().block("embed").unwrap();
+                assert_eq!(super::embed_synced_pre_fold_height(node), Some(240.0));
+            })
+        })
+        .unwrap();
+        platform.windows()[0].request_frame();
+        assert_height(48.0);
+    }
+
+    #[test]
+    fn header_info_routes_document_ids_and_links_show_clipboard_feedback() {
+        use std::{cell::RefCell, rc::Rc};
+
+        let (platform, app, win) = open_headers();
+        let info_docs = Rc::new(RefCell::new(Vec::new()));
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let info_docs = info_docs.clone();
+                view.set_on_open_doc_info(Box::new(move |id| {
+                    info_docs.borrow_mut().push(id.to_owned())
+                }));
+                cx.notify();
+            })
+        })
+        .unwrap();
+        let hw = platform.windows()[0].clone();
+        hw.request_frame();
+        let click = |id: &str| {
+            let bounds = header_bounds(&app, win, id);
+            hw.simulate_click(ui::point(
+                ui::px(bounds.x + bounds.width / 2.0),
+                ui::px(bounds.y + bounds.height / 2.0),
+            ));
+            platform.run_until_parked();
+            hw.request_frame();
+        };
+        click("edgeless.block.embed.header.info");
+        assert_eq!(&*info_docs.borrow(), &["linked"]);
+        app.update(|cx| win.update(cx, |view, _, _| assert!(view.doc_panel_tab().is_none())))
+            .unwrap();
+        click("edgeless.note.narrow.header.link");
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                assert_eq!(
+                    view.overlays.context_toast_message(),
+                    Some("Copied link to clipboard")
+                );
+                let link = cx
+                    .read_from_clipboard()
+                    .unwrap()
+                    .text()
+                    .unwrap()
+                    .to_string();
+                assert_eq!(
+                    link,
+                    view.workspace_link_url(
+                        HOME_PAGE_ID,
+                        Some("edgeless"),
+                        &["narrow"],
+                        &[] as &[&str]
+                    )
+                );
+            })
+        })
+        .unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                view.set_edgeless_inside_peek(true);
+                cx.notify();
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                assert!(!elements.contains_key("edgeless.block.embed.header.info"));
+                assert!(elements.contains_key("edgeless.block.embed.header.open"));
+            })
+        })
+        .unwrap();
+    }
 
     /// Lock owners of the test Note: the Note, its Group in `surf`, and the Group in `surf2`
     /// that holds that Group.

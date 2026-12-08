@@ -290,7 +290,7 @@ fn shape_toolbar_36px_chrome_more_menu_add_text_and_hover_isolation() {
 }
 
 #[test]
-fn note_style_panel_exposes_six_shadows_border_radius_auto_height_and_scale() {
+fn note_style_panel_exposes_shadows_border_radius_and_scale() {
     assert_eq!(NOTE_SHADOW_PRESETS.len(), 6);
     assert!(
         NOTE_SHADOW_PRESETS
@@ -322,8 +322,7 @@ fn note_style_panel_exposes_six_shadows_border_radius_auto_height_and_scale() {
         "chrome.edgeless_element_toolbar.note_style.shadow.float",
         "chrome.edgeless_element_toolbar.note_style.border.solid",
         "chrome.edgeless_element_toolbar.note_style.border.dash",
-        "chrome.edgeless_element_toolbar.note_style.radius.16",
-        "chrome.edgeless_element_toolbar.note_style.auto_height",
+        "chrome.edgeless_element_toolbar.note_style.radius.slider",
     ] {
         assert!(snap.elements.contains_key(key), "missing {key}");
     }

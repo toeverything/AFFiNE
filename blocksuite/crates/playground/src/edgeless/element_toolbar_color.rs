@@ -15,7 +15,7 @@ use crate::PlaygroundView;
 use super::{
     EdgelessElementAction, ElementColorSlot, SpatialItemKind, adjust_color_alpha,
     is_neutral_shape_text_color, is_transparent_color, note_collapse, note_collapsed_height,
-    note_scale, shape_text_color_for_fill,
+    note_scale, paste_convert::json_to_any, shape_text_color_for_fill,
 };
 
 impl PlaygroundView {
@@ -120,6 +120,7 @@ pub(super) fn color_value_to_block_prop(color: &ColorValue) -> SessionValue {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_color_to_element(
     page: &mut PageDocSession,
+    snapshot: &PageSnapshot,
     id: &str,
     kind: SpatialItemKind,
     surface_id: Option<&str>,
@@ -223,16 +224,40 @@ pub(super) fn apply_color_to_element(
                 )?;
             }
         }
-        (ElementColorSlot::Stroke, SpatialItemKind::EdgelessText) => {
+        (ElementColorSlot::Stroke | ElementColorSlot::Text, SpatialItemKind::EdgelessText) => {
             page.set_block_prop(id, "prop:color", color_value_to_block_prop(color), now_ms)?;
         }
-        (ElementColorSlot::Text, SpatialItemKind::Shape) => {
+        (ElementColorSlot::Text, SpatialItemKind::Shape | SpatialItemKind::SurfaceText) => {
             if let Some(sid) = surface_id {
                 page.set_surface_element_field(
                     sid,
                     id,
                     "color",
                     SessionValue::Any(color_value_to_any(color)),
+                    now_ms,
+                )?;
+            }
+        }
+        (ElementColorSlot::Text, SpatialItemKind::Connector) => {
+            if let Some((sid, element)) = super::find_surface_element(snapshot, id)
+                && let SurfaceElementKind::Connector(connector) = &element.kind
+                && !connector.text.is_empty()
+                && &connector.label_style.color != color
+            {
+                let mut style: AHashMap<_, _> = element
+                    .props
+                    .get("labelStyle")
+                    .and_then(serde_json::Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| (key.clone(), json_to_any(value)))
+                    .collect();
+                style.insert("color".into(), color_value_to_any(color));
+                page.set_surface_element_field(
+                    sid,
+                    id,
+                    "labelStyle",
+                    SessionValue::Any(Any::Object(Box::new(style))),
                     now_ms,
                 )?;
             }
@@ -305,7 +330,36 @@ impl PlaygroundView {
                     }
                     _ => unreachable!(),
                 };
-                let ids = self.selected_unlocked_note_ids();
+                let Some(snapshot) = self.snapshot.as_deref() else {
+                    return;
+                };
+                let flat_key = format!("prop:edgeless.style.{field}");
+                let mut ids = self.selected_unlocked_note_ids();
+                ids.retain(|id| {
+                    snapshot.block(id).is_some_and(|node| {
+                        let current = node
+                            .props
+                            .get(&flat_key)
+                            .or_else(|| node.props.get("prop:edgeless")?.get("style")?.get(field));
+                        match action {
+                            EdgelessElementAction::SetNoteBorderStyle(style) => {
+                                let wire = current
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("none");
+                                let wire = if wire == "dashed" { "dash" } else { wire };
+                                wire != note_border_style_wire(*style)
+                            }
+                            EdgelessElementAction::SetNoteBorderSize(size) => {
+                                current.and_then(serde_json::Value::as_f64).unwrap_or(4.0) != *size
+                            }
+                            EdgelessElementAction::SetNoteBorderRadius(radius) => {
+                                current.and_then(serde_json::Value::as_f64).unwrap_or(8.0)
+                                    != *radius
+                            }
+                            _ => unreachable!(),
+                        }
+                    })
+                });
                 if !ids.is_empty() {
                     let now_ms = self.now_ms(cx) as u64;
                     let commit = self.page_mut().ok().and_then(|page| {
@@ -457,5 +511,176 @@ impl PlaygroundView {
             })
             .map(|i| i.id.clone())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::schema::{BlockSpec, SurfaceElementSpec};
+    use y_octo::{SessionReadValue, TypePath, TypeTarget};
+
+    use super::*;
+    use crate::edgeless::{
+        edgeless_toolbar_tests::start_edgeless_toolbar_view, find_surface_element,
+    };
+
+    #[test]
+    fn mixed_selection_writes_text_color_to_all_four_element_types_and_undoes_once() {
+        let (_, app, win, hw) = start_edgeless_toolbar_view();
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(100, |page| {
+                        page.add_surface_element(
+                            "surf",
+                            "surface-text",
+                            "a5",
+                            SurfaceElementSpec::Text {
+                                seed: 22,
+                                text: "Surface text".into(),
+                                xywh: "[420,390,160,60]".into(),
+                            },
+                            100,
+                        )?;
+                        page.add_block(
+                            "edgeless-text",
+                            BlockSpec::EdgelessText {
+                                xywh: Some("[640,390,160,60]".into()),
+                            },
+                            Some("surf"),
+                            None,
+                            100,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                view.did_edgeless_doc_commit(commit, cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                let ids = ["shape-a", "conn-1", "surface-text"];
+                let before = view.page_snapshot().unwrap().clone();
+                let color = ColorValue::Themed {
+                    light: "#0000ff".into(),
+                    dark: "#ffffff".into(),
+                };
+                let themed = serde_json::json!({ "light": "#0000ff", "dark": "#ffffff" });
+                view.edgeless_set_selection(
+                    ids.into_iter().chain(["edgeless-text"]).map(str::to_owned),
+                    cx,
+                );
+                view.apply_edgeless_element_action(
+                    EdgelessElementAction::SetColor {
+                        slot: ElementColorSlot::Text,
+                        color,
+                    },
+                    cx,
+                );
+
+                let after = view.page_snapshot().unwrap();
+                let mut expected_style =
+                    find_surface_element(&before, "conn-1").unwrap().1.props["labelStyle"].clone();
+                expected_style["color"] = themed.clone();
+                let connector = find_surface_element(after, "conn-1").unwrap().1;
+                assert_eq!(connector.props["labelStyle"], expected_style);
+                for id in ["shape-a", "surface-text"] {
+                    let element = find_surface_element(after, id).unwrap().1;
+                    assert_eq!(element.props["color"], themed);
+                }
+                let page = view.page().unwrap();
+                let block = TypeTarget::Path(TypePath::root("blocks").key("edgeless-text"));
+                let Some(SessionReadValue::Map(map)) =
+                    page.inner().get_map_value(&block, "prop:color").unwrap()
+                else {
+                    panic!("expected a shared Y.Map for themed EdgelessText color");
+                };
+                let target = TypeTarget::Identity(map);
+                for (key, expected) in [("light", "#0000ff"), ("dark", "#ffffff")] {
+                    assert!(matches!(
+                        page.inner().get_map_value(&target, key).unwrap(),
+                        Some(SessionReadValue::Any(Any::String(value))) if value == expected
+                    ));
+                }
+                view.history(false, window, cx).unwrap();
+                let undone = view.page_snapshot().unwrap();
+                for (id, field) in [
+                    ("shape-a", "color"),
+                    ("surface-text", "color"),
+                    ("conn-1", "labelStyle"),
+                ] {
+                    let expected = find_surface_element(&before, id)
+                        .unwrap()
+                        .1
+                        .props
+                        .get(field);
+                    assert_eq!(
+                        find_surface_element(undone, id).unwrap().1.props.get(field),
+                        expected
+                    );
+                }
+                assert_eq!(
+                    undone
+                        .block("edgeless-text")
+                        .unwrap()
+                        .props
+                        .get("prop:color"),
+                    before
+                        .block("edgeless-text")
+                        .unwrap()
+                        .props
+                        .get("prop:color"),
+                );
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn choosing_general_when_active_and_reapplying_note_border_value_writes_nothing() {
+        use crate::edgeless::{ElementSubMenu, edgeless_canvas_media_tests::click};
+
+        let (platform, app, win, hw) = start_edgeless_toolbar_view();
+        let before = app
+            .update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    view.edgeless_set_selection(["shape-a".into()], cx);
+                    view.apply_edgeless_element_action(
+                        EdgelessElementAction::ToggleSubMenu(ElementSubMenu::RoughStyle),
+                        cx,
+                    );
+                    view.page().unwrap().encode_update_v1().unwrap()
+                })
+            })
+            .unwrap();
+        click(
+            &app,
+            win,
+            &hw,
+            &platform,
+            "chrome.edgeless_element_toolbar.sub.general",
+        );
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                assert_eq!(view.edgeless.authoring.open_sub_menu, None);
+                assert_eq!(view.page().unwrap().encode_update_v1().unwrap(), before);
+                view.edgeless_set_selection(["note-main".into()], cx);
+                for action in [
+                    EdgelessElementAction::SetNoteBorderStyle(StrokeStyle::None),
+                    EdgelessElementAction::SetNoteBorderSize(4.0),
+                    EdgelessElementAction::SetNoteBorderRadius(8.0),
+                ] {
+                    view.apply_edgeless_element_action(action, cx);
+                    assert_eq!(view.page().unwrap().encode_update_v1().unwrap(), before);
+                }
+            })
+        })
+        .unwrap();
     }
 }

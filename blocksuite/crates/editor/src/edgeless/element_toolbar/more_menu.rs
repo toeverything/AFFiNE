@@ -44,21 +44,6 @@ const SEP_H: f32 = 9.0;
 const MENU_GAP: f32 = 8.0;
 const MENU_EDGE: f32 = 10.0;
 
-#[cfg(target_os = "macos")]
-const COPY_SHORTCUT: &str = "⌘C";
-#[cfg(not(target_os = "macos"))]
-const COPY_SHORTCUT: &str = "Ctrl+C";
-
-#[cfg(target_os = "macos")]
-const DUPLICATE_SHORTCUT: &str = "⌘D";
-#[cfg(not(target_os = "macos"))]
-const DUPLICATE_SHORTCUT: &str = "Ctrl+D";
-
-#[cfg(target_os = "macos")]
-const DELETE_SHORTCUT: &str = "⌫";
-#[cfg(not(target_os = "macos"))]
-const DELETE_SHORTCUT: &str = "Del";
-
 struct MoreMenuItem {
     id: &'static str,
     label: &'static str,
@@ -91,6 +76,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
     let hover_bg = palette.hover;
+    let is_mac = cx.platform_info().is_mac();
     let danger_fg = theme
         .css_color("--affine-error-color")
         .unwrap_or(palette.text_primary);
@@ -145,7 +131,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         sections.push(vec![MoreMenuItem {
             id: "insert_page",
             label: "Insert into Page",
-            icon: "PageIcon",
+            icon: ui_tokens::icons::INSERT_INTO_PAGE.name,
             shortcut: None,
             action: EdgelessElementAction::InsertFrameIntoPage,
             destructive: false,
@@ -154,7 +140,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         sections.push(vec![MoreMenuItem {
             id: "insert_group_page",
             label: "Insert into Page",
-            icon: "PageIcon",
+            icon: ui_tokens::icons::INSERT_INTO_PAGE.name,
             shortcut: None,
             action: EdgelessElementAction::InsertGroupIntoPage,
             destructive: false,
@@ -249,7 +235,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
             id: "copy",
             label: "Copy",
             icon: "CopyIcon",
-            shortcut: Some(COPY_SHORTCUT),
+            shortcut: Some(if is_mac { "⌘C" } else { "Ctrl+C" }),
             action: EdgelessElementAction::Copy,
             destructive: false,
         },
@@ -257,7 +243,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
             id: "duplicate",
             label: "Duplicate",
             icon: "DuplicateIcon",
-            shortcut: Some(DUPLICATE_SHORTCUT),
+            shortcut: Some(if is_mac { "⌘D" } else { "Ctrl+D" }),
             action: EdgelessElementAction::Duplicate,
             destructive: false,
         },
@@ -299,7 +285,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
             clip_section.push(MoreMenuItem {
                 id: "reload",
                 label: "Reload",
-                icon: "RedoIcon",
+                icon: ui_tokens::icons::RESET.name,
                 shortcut: None,
                 action: EdgelessElementAction::MediaReload,
                 destructive: false,
@@ -349,7 +335,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         id: "delete",
         label: "Delete",
         icon: "DeleteIcon",
-        shortcut: Some(DELETE_SHORTCUT),
+        shortcut: Some(if is_mac { "⌫" } else { "Del" }),
         action: EdgelessElementAction::Delete,
         destructive: true,
     }]);

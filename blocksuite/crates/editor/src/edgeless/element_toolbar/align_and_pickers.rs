@@ -18,6 +18,34 @@ use super::{
     widgets::{attach_tooltip, isolate_floating_chrome, toolbar_chrome_tokens},
 };
 
+fn line_widths(summary: &ElementToolbarSummary) -> &'static [f64] {
+    if summary.is_highlighter_width {
+        &HIGHLIGHTER_LINE_WIDTHS
+    } else {
+        &BRUSH_LINE_WIDTHS
+    }
+}
+
+pub(super) fn inline_line_width_rail<V: EdgelessElementToolbarHost>(
+    summary: &ElementToolbarSummary,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> (f32, AnyElement) {
+    let cell = 24.0;
+    let width = cell * line_widths(summary).len() as f32;
+    let rail = div()
+        .w(px(width))
+        .flex_none()
+        .flex()
+        .items_center()
+        .snapshot(
+            "chrome.edgeless_element_toolbar.stroke_width",
+            Some("chrome.edgeless_element_toolbar"),
+        )
+        .children(line_width_buttons(summary, cell, true, palette, cx));
+    (width, rail.into_any_element())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_line_width_panel<V: EdgelessElementToolbarHost>(
     summary: &ElementToolbarSummary,
@@ -29,11 +57,7 @@ pub(super) fn build_line_width_panel<V: EdgelessElementToolbarHost>(
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
-    let widths: &[f64] = if summary.is_highlighter_width {
-        &HIGHLIGHTER_LINE_WIDTHS
-    } else {
-        &BRUSH_LINE_WIDTHS
-    };
+    let widths = line_widths(summary);
     const CELL: f32 = 26.0;
     const GAP: f32 = 4.0;
     const PAD: f32 = 6.0;
@@ -54,11 +78,6 @@ pub(super) fn build_line_width_panel<V: EdgelessElementToolbarHost>(
         8.0,
         10.0,
     );
-    let hover_bg = palette.hover;
-    let brand = palette.brand;
-    let icon_col = palette.icon;
-    let rail_col = palette.border;
-
     let mut sub = isolate_floating_chrome(
         div()
             .absolute()
@@ -78,84 +97,7 @@ pub(super) fn build_line_width_panel<V: EdgelessElementToolbarHost>(
         Some(EDGELESS_VIEWPORT_ID),
     );
 
-    for (idx, &w_val) in widths.iter().enumerate() {
-        let active = (summary.stroke_width - w_val).abs() < 0.5;
-        let dot_px = 5.0 + idx as f32 * 2.0;
-        let w_int = w_val.round() as i32;
-        let show_left_rail = idx > 0;
-        let show_right_rail = idx + 1 < widths.len();
-        sub = sub.child(
-            div()
-                .id(SharedString::from(format!("el-tb-lw-{w_int}")))
-                .w(px(CELL))
-                .h(px(CELL))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .when(active, |el| el.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.edgeless_element_action(
-                        EdgelessElementAction::SetStrokeWidth(w_val),
-                        window,
-                        cx,
-                    );
-                }))
-                .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.sub.lw_{w_int}"),
-                    Some("chrome.edgeless_element_toolbar.sub_menu"),
-                )
-                .snapshot_text(format_args!("{w_int}px"))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            let ox = f32::from(bounds.origin.x);
-                            let oy = f32::from(bounds.origin.y);
-                            let bw = f32::from(bounds.size.width);
-                            let bh = f32::from(bounds.size.height);
-                            let cx_b = ox + bw * 0.5;
-                            let cy_b = oy + bh * 0.5;
-                            if show_left_rail {
-                                window.paint_quad(ui::fill(
-                                    Bounds::new(
-                                        point(px(ox), px(cy_b - 0.75)),
-                                        size(px(bw * 0.5), px(1.5)),
-                                    ),
-                                    rail_col,
-                                ));
-                            }
-                            if show_right_rail {
-                                window.paint_quad(ui::fill(
-                                    Bounds::new(
-                                        point(px(cx_b), px(cy_b - 0.75)),
-                                        size(px(bw * 0.5), px(1.5)),
-                                    ),
-                                    rail_col,
-                                ));
-                            }
-                            let r = dot_px * 0.5;
-                            window.paint_quad(
-                                ui::fill(
-                                    Bounds::new(
-                                        point(px(cx_b - r), px(cy_b - r)),
-                                        size(px(dot_px), px(dot_px)),
-                                    ),
-                                    if active { brand } else { icon_col },
-                                )
-                                .corner_radii(px(r)),
-                            );
-                        },
-                    )
-                    .w(px(CELL))
-                    .h(px(CELL)),
-                ),
-        );
-    }
+    sub = sub.children(line_width_buttons(summary, CELL, false, palette, cx));
 
     let readout = format!("{}px", summary.stroke_width.round() as i32);
     sub = sub.child(
@@ -175,6 +117,110 @@ pub(super) fn build_line_width_panel<V: EdgelessElementToolbarHost>(
         sub = sub.shadow(shadows.into());
     }
     (sub.into_any_element(), placed.rect)
+}
+
+fn line_width_buttons<V: EdgelessElementToolbarHost>(
+    summary: &ElementToolbarSummary,
+    cell: f32,
+    inline: bool,
+    palette: &Palette,
+    cx: &mut Context<V>,
+) -> Vec<AnyElement> {
+    let widths = line_widths(summary);
+    let hover_bg = palette.hover;
+    let brand = palette.brand;
+    let icon_col = palette.icon;
+    let rail_col = palette.border;
+
+    let mut buttons = Vec::with_capacity(widths.len());
+    for (idx, &w_val) in widths.iter().enumerate() {
+        let active = (summary.stroke_width - w_val).abs() < 0.5;
+        let dot_px = 5.0 + idx as f32 * 2.0;
+        let w_int = w_val.round() as i32;
+        let show_left_rail = idx > 0;
+        let show_right_rail = idx + 1 < widths.len();
+        let button = div()
+            .id(SharedString::from(format!("el-tb-lw-{w_int}")))
+            .w(px(cell))
+            .h(px(cell))
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .when(active, |el| el.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.edgeless_element_action(
+                    EdgelessElementAction::SetStrokeWidth(w_val),
+                    window,
+                    cx,
+                );
+            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let ox = f32::from(bounds.origin.x);
+                        let oy = f32::from(bounds.origin.y);
+                        let bw = f32::from(bounds.size.width);
+                        let bh = f32::from(bounds.size.height);
+                        let cx_b = ox + bw * 0.5;
+                        let cy_b = oy + bh * 0.5;
+                        if show_left_rail {
+                            window.paint_quad(ui::fill(
+                                Bounds::new(
+                                    point(px(ox), px(cy_b - 0.75)),
+                                    size(px(bw * 0.5), px(1.5)),
+                                ),
+                                rail_col,
+                            ));
+                        }
+                        if show_right_rail {
+                            window.paint_quad(ui::fill(
+                                Bounds::new(
+                                    point(px(cx_b), px(cy_b - 0.75)),
+                                    size(px(bw * 0.5), px(1.5)),
+                                ),
+                                rail_col,
+                            ));
+                        }
+                        let r = dot_px * 0.5;
+                        window.paint_quad(
+                            ui::fill(
+                                Bounds::new(
+                                    point(px(cx_b - r), px(cy_b - r)),
+                                    size(px(dot_px), px(dot_px)),
+                                ),
+                                if active { brand } else { icon_col },
+                            )
+                            .corner_radii(px(r)),
+                        );
+                    },
+                )
+                .w(px(cell))
+                .h(px(cell)),
+            );
+        let button = if inline {
+            button.snapshot(
+                ui::snap_id!("chrome.edgeless_element_toolbar.sub.lw_{w_int}"),
+                Some("chrome.edgeless_element_toolbar.stroke_width"),
+            )
+        } else {
+            button.snapshot(
+                ui::snap_id!("chrome.edgeless_element_toolbar.sub.lw_{w_int}"),
+                Some("chrome.edgeless_element_toolbar.sub_menu"),
+            )
+        };
+        buttons.push(
+            button
+                .snapshot_text(format_args!("{w_int}px"))
+                .into_any_element(),
+        );
+    }
+    buttons
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -258,7 +304,7 @@ pub(super) fn build_font_size_dropdown<V: EdgelessElementToolbarHost>(
                     );
                 }))
                 .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.sub.fs_{fs_int}"),
+                    ui::snap_id!("chrome.edgeless_element_toolbar.sub.fs_{fs_int}"),
                     Some("chrome.edgeless_element_toolbar.sub_menu"),
                 )
                 .snapshot_text(&label)
@@ -377,7 +423,7 @@ pub(super) fn build_align_grid_popover<V: EdgelessElementToolbarHost>(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.sub.{id}"),
+                    ui::snap_id!("chrome.edgeless_element_toolbar.sub.{id}"),
                     Some("chrome.edgeless_element_toolbar.sub_menu"),
                 )
                 .snapshot_text(tip)

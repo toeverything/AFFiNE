@@ -17,6 +17,20 @@ struct Target {
 }
 const CARDINAL: [P; 4] = [P(0.5, 0.), P(0.5, 1.), P(0., 0.5), P(1., 0.5)];
 impl Target {
+    fn from_item(item: &crate::edgeless::SpatialItemInfo) -> Self {
+        Self {
+            bounds: WorldBounds {
+                xywh: [item.rect.x, item.rect.y, item.rect.w, item.rect.h].map(f64::from),
+                rotate: f64::from(item.rotate_deg),
+            },
+            kind: item.shape_type.unwrap_or(ShapeType::Rect),
+        }
+    }
+
+    fn cardinal_ports(self) -> [Port; 4] {
+        CARDINAL.map(|relative| self.port(relative, true))
+    }
+
     fn vertices(self) -> Vec<P> {
         let points: &[P] = match self.kind {
             ShapeType::Rect => &[P(0., 0.), P(1., 0.), P(1., 1.), P(0., 1.)],
@@ -79,8 +93,7 @@ impl Target {
         }
     }
     fn nearest(self, other: P) -> Port {
-        CARDINAL
-            .map(|r| self.port(r, true))
+        self.cardinal_ports()
             .into_iter()
             .min_by(|a, b| a.p.sub(other).length().total_cmp(&b.p.sub(other).length()))
             .unwrap_or_else(|| self.port(CARDINAL[0], true))
@@ -119,8 +132,8 @@ fn endpoints(
             }
             let mut best = None;
             let mut distance = f64::INFINITY;
-            for a in CARDINAL.map(|p| s.port(p, true)) {
-                for b in CARDINAL.map(|p| t.port(p, true)) {
+            for a in s.cardinal_ports() {
+                for b in t.cardinal_ports() {
                     let d = a.p.sub(b.p).length();
                     if d + 0.1 < distance {
                         best = Some((a, b));
@@ -283,26 +296,19 @@ fn resolve_preview_ports(
     target_world: (f32, f32),
     items: &[crate::edgeless::SpatialItemInfo],
 ) -> (Port, Port) {
-    let resolve_port = |id: Option<&str>, port: Option<[f64; 2]>, fallback: (f32, f32)| -> Port {
+    let resolve_port = |id: Option<&str>,
+                        port: Option<[f64; 2]>,
+                        fallback: (f32, f32),
+                        other: (f32, f32)|
+     -> Port {
         if let Some(id) = id
             && let Some(item) = items.iter().find(|i| i.id == id)
         {
-            let target = Target {
-                bounds: WorldBounds {
-                    xywh: [
-                        f64::from(item.rect.x),
-                        f64::from(item.rect.y),
-                        f64::from(item.rect.w),
-                        f64::from(item.rect.h),
-                    ],
-                    rotate: f64::from(item.rotate_deg),
-                },
-                kind: item.shape_type.unwrap_or(ShapeType::Rect),
-            };
+            let target = Target::from_item(item);
             if let Some([rx, ry]) = port {
                 return target.port(P(rx, ry), false);
             }
-            return target.nearest(P(f64::from(fallback.0), f64::from(fallback.1)));
+            return target.nearest(P(f64::from(other.0), f64::from(other.1)));
         }
         Port {
             p: P(f64::from(fallback.0), f64::from(fallback.1)),
@@ -311,9 +317,88 @@ fn resolve_preview_ports(
         }
     };
     (
-        resolve_port(source_id, source_port, source_world),
-        resolve_port(target_id, target_port, target_world),
+        resolve_port(source_id, source_port, source_world, target_world),
+        resolve_port(target_id, target_port, target_world, source_world),
     )
+}
+
+const SNAP_STEP: f64 = std::f64::consts::PI / 12.0;
+
+fn diagonal_offset(direction: P) -> f64 {
+    if (direction.0.abs() - direction.1.abs()).abs() < 1e-6 {
+        0.05 * direction.0.signum()
+    } else {
+        0.0
+    }
+}
+
+fn floating_snap(anchors: [P; 4], point: P) -> P {
+    let mut closest = point;
+    let mut error = f64::INFINITY;
+
+    // Keep each candidate in its starting port's nearest-anchor region.
+    for anchor in anchors {
+        let radius = point.sub(anchor).length();
+        for step in 0..24 {
+            let (sin, cos) = (f64::from(step) * SNAP_STEP).sin_cos();
+            let dir = P(cos, sin);
+            let tie = diagonal_offset(dir);
+            let mut reach = f64::INFINITY;
+            for other in anchors {
+                let delta = other.sub(anchor);
+                let toward = dir.0 * delta.0 + dir.1 * delta.1;
+                if toward > 0.0 {
+                    let bisector = (delta.0 * delta.0 + delta.1 * delta.1 - 2.0 * tie * delta.0)
+                        / (2.0 * toward);
+                    reach = reach.min(bisector);
+                }
+            }
+            let distance = radius.min(reach - 0.1);
+            if distance < 0.0 {
+                continue;
+            }
+            let snapped = anchor.add(dir.scale(distance)).add(P(tie, 0.0));
+            let anchor_distance = snapped.sub(anchor).length();
+            if anchors
+                .iter()
+                .any(|other| *other != anchor && snapped.sub(*other).length() <= anchor_distance)
+            {
+                continue;
+            }
+            let candidate_error = snapped.sub(point).length();
+            if candidate_error < error {
+                closest = snapped;
+                error = candidate_error;
+            }
+        }
+    }
+    closest
+}
+
+/// Snap the free end to a 15-degree step around a fixed point or the nearest port of its binding.
+pub fn snap_connector_endpoint(
+    origin: (f32, f32),
+    pointer: (f32, f32),
+    floating: Option<&crate::edgeless::SpatialItemInfo>,
+) -> (f32, f32) {
+    let point = P(f64::from(pointer.0), f64::from(pointer.1));
+    let snapped = if let Some(item) = floating {
+        let anchors = Target::from_item(item).cardinal_ports().map(|port| port.p);
+        floating_snap(anchors, point)
+    } else {
+        let anchor = P(f64::from(origin.0), f64::from(origin.1));
+        let delta = point.sub(anchor);
+        let length = delta.length();
+        if length == 0.0 {
+            return origin;
+        }
+        let (sin, cos) = ((delta.1.atan2(delta.0) / SNAP_STEP).round() * SNAP_STEP).sin_cos();
+        let direction = P(cos, sin);
+        anchor
+            .add(direction.scale(length))
+            .add(P(diagonal_offset(direction), 0.0))
+    };
+    (snapped.0 as f32, snapped.1 as f32)
 }
 
 pub(super) fn route(
@@ -437,6 +522,27 @@ mod tests {
     use super::*;
     use blocksuite_playground_doc::read::{RichText, SurfaceElement, SurfaceElementKind};
     use serde_json::json;
+
+    #[test]
+    fn floating_endpoint_keeps_angle_steps_after_resolving_the_nearest_rotated_port() {
+        for kind in [ShapeType::Rect, ShapeType::Triangle, ShapeType::Ellipse] {
+            let target = Target {
+                bounds: WorldBounds {
+                    xywh: [60.0, -20.0, 115.0, 88.0],
+                    rotate: 26.0,
+                },
+                kind,
+            };
+            let anchors = target.cardinal_ports().map(|port| port.p);
+            for point in [P(40.0, -120.0), P(220.0, 79.0), P(140.0, 160.0)] {
+                let snapped = floating_snap(anchors, point);
+                assert_ne!(snapped, point);
+                let delta = snapped.sub(target.nearest(snapped).p);
+                let angle = delta.1.atan2(delta.0) / SNAP_STEP;
+                assert!((angle - angle.round()).abs() < 0.004, "{kind:?} {point:?}");
+            }
+        }
+    }
 
     #[test]
     fn orthogonal_graph_uses_only_endpoint_bounds() {

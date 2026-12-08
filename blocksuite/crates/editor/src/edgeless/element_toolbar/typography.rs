@@ -11,7 +11,7 @@ use crate::{
 
 use super::{
     EDGELESS_VIEWPORT_ID, EdgelessElementAction, EdgelessElementToolbarHost, ElementSubMenu,
-    widgets::{BTN_SIZE, isolate_floating_chrome, toolbar_chrome_tokens},
+    widgets::{isolate_floating_chrome, toolbar_chrome_tokens},
 };
 
 const FAMILIES: [(&str, &str); 7] = [
@@ -30,10 +30,6 @@ const WEIGHTS: [(&str, &str, FontWeight); 5] = [
     ("Semibold", "600", FontWeight::SEMIBOLD),
     ("Bold", "700", FontWeight::BOLD),
 ];
-
-pub(super) fn font_trigger_widths(compact: bool) -> [f32; 2] {
-    if compact { [BTN_SIZE; 2] } else { [80.0, 75.0] }
-}
 
 #[derive(Clone, Debug)]
 pub(super) struct ElementTypography {
@@ -82,7 +78,7 @@ pub(super) fn build_font_menu<V: EdgelessElementToolbarHost>(
     let (id, width, rows) = if is_family {
         ("font_family", 148.0, FAMILIES.len())
     } else {
-        ("font_weight", 126.0, WEIGHTS.len())
+        ("font_weight", 126.0, 4)
     };
     let height = 30.0 * rows as f32 + 13.0;
     let placed = place_popover(
@@ -112,12 +108,17 @@ pub(super) fn build_font_menu<V: EdgelessElementToolbarHost>(
         Some(EDGELESS_VIEWPORT_ID),
     );
     let add_row = |label: &'static str, weight: FontWeight, action: EdgelessElementAction| {
-        let active = label
-            == if is_family {
-                style.family
-            } else {
-                style.weight
-            };
+        let active = match action {
+            EdgelessElementAction::SetItalic(_) => style.italic,
+            _ => {
+                label
+                    == if is_family {
+                        style.family
+                    } else {
+                        style.weight
+                    }
+            }
+        };
         let icon = palette.icon;
         let hover = palette.hover;
         let btn_id = SharedString::from(format!("el-tb-{id}-{label}"));
@@ -169,13 +170,21 @@ pub(super) fn build_font_menu<V: EdgelessElementToolbarHost>(
             ));
         }
     } else {
-        for (label, value, weight) in WEIGHTS {
+        for (label, value, weight) in WEIGHTS
+            .into_iter()
+            .filter(|(label, _, _)| matches!(*label, "Light" | "Regular" | "Semibold"))
+        {
             panel = panel.child(add_row(
                 label,
                 weight,
                 EdgelessElementAction::SetFontWeight(value),
             ));
         }
+        panel = panel.child(add_row(
+            "Italic",
+            FontWeight::NORMAL,
+            EdgelessElementAction::SetItalic(!style.italic),
+        ));
     }
     if !shadows.is_empty() {
         panel = panel.shadow(shadows.into());

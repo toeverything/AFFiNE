@@ -27,6 +27,7 @@ use super::{
     align_and_pickers::{
         build_align_grid_popover, build_font_size_dropdown, build_line_width_panel,
     },
+    connector_endpoint_icon,
     media_toolbar::build_media_style_menu,
     more_menu::build_more_menu,
     note_style_panel::{build_note_style_panel, build_scale_dropdown},
@@ -202,7 +203,7 @@ fn build_icon_strip_menu<V: EdgelessElementToolbarHost>(
                 this.edgeless_element_action(action.clone(), window, cx);
             }))
             .snapshot(
-                format_args!("chrome.edgeless_element_toolbar.sub.{id}"),
+                ui::snap_id!("chrome.edgeless_element_toolbar.sub.{id}"),
                 Some("chrome.edgeless_element_toolbar.sub_menu"),
             )
             .snapshot_text(label)
@@ -225,6 +226,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    window: &mut ui::Window,
     cx: &mut Context<V>,
 ) -> Option<(AnyElement, FlowRect)> {
     match menu {
@@ -259,6 +261,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 viewport_height,
                 palette,
                 theme,
+                window,
                 cx,
             ))
         }
@@ -387,6 +390,78 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
             ];
             Some(build_icon_strip_menu(
                 items,
+                (28.0, 28.0),
+                trigger_rect,
+                viewport_width,
+                viewport_height,
+                palette,
+                theme,
+                cx,
+            ))
+        }
+        ElementSubMenu::RoughStyle if summary.has_shape_type => {
+            let items = vec![
+                (
+                    "general",
+                    "General",
+                    StripIcon::Glyph(ui_tokens::icons::SQUARE.name),
+                    !summary.scribbled,
+                    EdgelessElementAction::SetRoughStyle(false),
+                ),
+                (
+                    "scribbled",
+                    "Scribbled",
+                    StripIcon::Glyph(ui_tokens::icons::PEN.name),
+                    summary.scribbled,
+                    EdgelessElementAction::SetRoughStyle(true),
+                ),
+            ];
+            Some(build_icon_strip_menu(
+                items,
+                (28.0, 28.0),
+                trigger_rect,
+                viewport_width,
+                viewport_height,
+                palette,
+                theme,
+                cx,
+            ))
+        }
+        ElementSubMenu::ConnectorCaps | ElementSubMenu::ConnectorEnd
+            if summary.has_connector_props =>
+        {
+            let start = menu == ElementSubMenu::ConnectorCaps;
+            let selected = if start {
+                summary.front_endpoint
+            } else {
+                summary.rear_endpoint
+            };
+            let action: fn(EndpointStyle) -> EdgelessElementAction = if start {
+                EdgelessElementAction::SetConnectorFrontEndpoint
+            } else {
+                EdgelessElementAction::SetConnectorRearEndpoint
+            };
+            let mut items = [
+                ("none", "None", EndpointStyle::None),
+                ("arrow", "Arrow", EndpointStyle::Arrow),
+                ("triangle", "Triangle", EndpointStyle::Triangle),
+                ("circle", "Circle", EndpointStyle::Circle),
+                ("diamond", "Diamond", EndpointStyle::Diamond),
+            ]
+            .map(|(id, label, style)| {
+                (
+                    id,
+                    label,
+                    StripIcon::Glyph(connector_endpoint_icon(style, start)),
+                    selected == style,
+                    action(style),
+                )
+            });
+            if !start {
+                items.reverse();
+            }
+            Some(build_icon_strip_menu(
+                items.into(),
                 (28.0, 28.0),
                 trigger_rect,
                 viewport_width,
@@ -530,37 +605,6 @@ fn build_text_chip_submenu<V: EdgelessElementToolbarHost>(
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
     let hover_bg = palette.hover;
     let items: Vec<(&'static str, &'static str, bool, EdgelessElementAction)> = match menu {
-        ElementSubMenu::ConnectorCaps if summary.has_connector_props => {
-            let next_ep = |cur: EndpointStyle| match cur {
-                EndpointStyle::None => EndpointStyle::Arrow,
-                EndpointStyle::Arrow => EndpointStyle::Triangle,
-                EndpointStyle::Triangle => EndpointStyle::Circle,
-                EndpointStyle::Circle => EndpointStyle::Diamond,
-                EndpointStyle::Diamond => EndpointStyle::None,
-            };
-            vec![
-                (
-                    "front",
-                    "Start",
-                    summary.front_endpoint != EndpointStyle::None,
-                    EdgelessElementAction::SetConnectorFrontEndpoint(next_ep(
-                        summary.front_endpoint,
-                    )),
-                ),
-                (
-                    "flip",
-                    "Flip",
-                    false,
-                    EdgelessElementAction::FlipConnectorDirection,
-                ),
-                (
-                    "rear",
-                    "End",
-                    summary.rear_endpoint != EndpointStyle::None,
-                    EdgelessElementAction::SetConnectorRearEndpoint(next_ep(summary.rear_endpoint)),
-                ),
-            ]
-        }
         ElementSubMenu::MindmapLayout => {
             let mm = summary.mindmap.as_ref()?;
             let cur = mm.layout_type;
@@ -643,10 +687,12 @@ fn build_text_chip_submenu<V: EdgelessElementToolbarHost>(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.edgeless_element_action(action.clone(), window, cx);
+                    if !active {
+                        this.edgeless_element_action(action.clone(), window, cx);
+                    }
                 }))
                 .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.sub.{id}"),
+                    ui::snap_id!("chrome.edgeless_element_toolbar.sub.{id}"),
                     Some("chrome.edgeless_element_toolbar.sub_menu"),
                 )
                 .snapshot_text(label)

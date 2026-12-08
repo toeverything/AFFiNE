@@ -5,6 +5,7 @@ mod db_visual_evidence;
 mod demo;
 mod dnd_motion_evidence;
 mod edgeless_evidence;
+mod edgeless_parity_evidence;
 mod edgeless_selection_evidence;
 mod embed_preview_evidence;
 mod fps;
@@ -620,6 +621,12 @@ fn main() -> Result<()> {
             page_note_evidence::render_page_note_evidence(&PathBuf::from(
                 args.next()
                     .context("render-page-note-evidence requires an output directory")?,
+            ))
+        }
+        "render-edgeless-parity-evidence" => {
+            edgeless_parity_evidence::render_edgeless_parity_evidence(&PathBuf::from(
+                args.next()
+                    .context("render-edgeless-parity-evidence requires an output directory")?,
             ))
         }
         "render-edgeless-selection-evidence" => {

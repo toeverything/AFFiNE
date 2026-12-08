@@ -54,6 +54,7 @@ const CORE_ICONS = [
   ['TEX', 'TeXIcon'],
   ['MORE_HORIZONTAL', 'MoreHorizontalIcon'],
   ['INFORMATION', 'InformationIcon'],
+  ['ACCOUNT', 'AccountIcon'],
   ['WARNING', 'WarningIcon'],
   // Edgeless tools
   ['SHAPE', 'ShapeIcon'],
@@ -65,6 +66,7 @@ const CORE_ICONS = [
   ['CONNECTOR_ELBOW', 'ConnectorEIcon'],
   ['CONNECTOR_CURVE', 'ConnectorCIcon'],
   ['BRUSH', 'BrushIcon'],
+  ['ERASER', 'EraserIcon'],
   ['PEN', 'PenIcon'],
   ['HAND', 'HandIcon'],
   ['SELECT', 'SelectIcon'],
@@ -133,6 +135,7 @@ const CORE_ICONS = [
   ['MINDMAP', 'MindmapIcon'],
   ['FOLDER', 'FolderIcon'],
   ['VIEW_LAYERS', 'ViewLayersIcon'],
+  ['VIEW_BAR', 'ViewBarIcon'],
   ['TAG', 'TagIcon'],
   ['SETTINGS', 'SettingsIcon'],
   ['NOTIFICATION', 'NotificationIcon'],
@@ -146,6 +149,8 @@ const CORE_ICONS = [
   ['OPEN_IN_NEW', 'OpenInNewIcon'],
   ['PAGE_WIDTH', 'LongerIcon'],
   // Presentation toolbar
+  ['FLIP_DIRECTION', 'FlipDirectionIcon'],
+  ['START_POINT', 'StartPointIcon'],
   ['START_POINT_ARROW', 'StartPointArrowIcon'],
   ['END_POINT_ARROW', 'EndPointArrowIcon'],
   ['LAYER', 'LayerIcon'],

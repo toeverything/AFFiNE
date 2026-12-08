@@ -1109,12 +1109,24 @@ mod toolbar_regressions {
                 .get("chrome.edgeless_element_toolbar")
                 .expect("connector toolbar must mount")
                 .bounds;
-            // Compact JS 0.27.5 layout: <= 390px wide (down from ~596px with wide text pills).
-            assert!(
-                tb.width <= 390.0,
-                "labeled connector toolbar ({tag}) is too wide: {} px",
-                tb.width
-            );
+            let controls = [
+                "connector_caps",
+                "connector_flip",
+                "connector_end",
+                "connector_mode",
+                "font_family",
+                "text_color",
+                "font_weight",
+                "font_size",
+                "text_align",
+            ];
+            let mut right = tb.x;
+            for id in controls {
+                let bounds = snap.elements[&format!("chrome.edgeless_element_toolbar.{id}")].bounds;
+                assert!(bounds.x >= right, "out-of-order control {id}");
+                right = bounds.x + bounds.width;
+            }
+            assert!(right <= tb.x + tb.width);
             assert!(
                 snap.elements
                     .contains_key("chrome.edgeless_element_toolbar.stroke")

@@ -4,30 +4,68 @@
 mod paint;
 
 use ui::{
-    AnyElement, Bounds, ClipboardItem, Context, FontWeight, MouseButton, SharedString, div, point,
-    prelude::*, px, size,
+    AnyElement, Bounds, ClipboardItem, Context, FontWeight, MouseButton, SharedString, Window, div,
+    point, prelude::*, px, size,
 };
 
 use crate::{
     DocPanelTab, PlaygroundTheme, PlaygroundView,
-    edgeless::{self, EDGELESS_VIEWPORT_ID, NOTE_CARD_PADDING, SpatialItemKind, WorldRect},
+    edgeless::{
+        self, EDGELESS_VIEWPORT_ID, EMBED_SYNCED_HEADER_HEIGHT, NOTE_CARD_PADDING, SpatialItemKind,
+        WorldRect,
+    },
     theme::{Palette, icons},
 };
 
 use paint::{
-    ActiveNoteFrameStyle, HeaderBarSpec, NoteScreenGeometry, chevron_canvas, docked_header_bar,
-    header_element_id, header_icon_button, header_title, icon_canvas, inline_header_row,
-    note_resolved_fill, paint_active_note_frame, paint_note_collapse_fade,
+    ActiveNoteFrameStyle, NoteScreenGeometry, chevron_canvas, header_element_id,
+    header_icon_button, header_title, icon_canvas, inline_header_row, note_resolved_fill,
+    paint_active_note_frame, paint_note_collapse_fade,
 };
 
-const HEADER_HEIGHT: f32 = 26.0;
-const HEADER_GAP: f32 = 4.0;
-const HEADER_BTN_SIZE: f32 = 24.0;
 const MORE_BTN_SIZE: f32 = 28.0;
+
+fn page_note_action_capacity(width: f32, folded: bool, can_fold: bool) -> usize {
+    // Outer padding and title margins use 32 px. Each control has a 4 px gap.
+    let control_width = page_note_control_width(width);
+    let title_space = if folded { 16.0 } else { 0.0 };
+    let controls = ((width - 32.0 - title_space) / (control_width + 4.0)).floor() as usize;
+    controls.saturating_sub(usize::from(can_fold))
+}
+
+fn page_note_control_width(width: f32) -> f32 {
+    if width < 176.0 { 28.0 } else { 32.0 }
+}
 
 impl PlaygroundView {
     /// BlockSuite `0.27.5` Active Note expanded outer frame padding (`20px` unscaled world units).
     pub(crate) const ACTIVE_NOTE_EXTRA_PADDING: f32 = 20.0;
+
+    /// Route header Info actions to the host, using the target document ID.
+    pub fn set_on_open_doc_info(&mut self, callback: Box<dyn FnMut(&str)>) {
+        self.on_open_doc_info = Some(callback);
+    }
+
+    fn open_header_doc_info(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        if let Some(callback) = self.on_open_doc_info.as_mut() {
+            callback(doc_id);
+        } else {
+            self.set_doc_panel_tab(Some(DocPanelTab::Info), cx);
+        }
+    }
+
+    fn copy_header_link(
+        &mut self,
+        doc_id: &str,
+        mode: Option<&str>,
+        blocks: &[&str],
+        cx: &mut Context<Self>,
+    ) {
+        let url = self.workspace_link_url(doc_id, mode, blocks, &[] as &[&str]);
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        self.show_timed_context_toast("Copied link to clipboard", cx);
+        cx.notify();
+    }
 
     #[allow(clippy::too_many_arguments)]
     fn build_more_indicator(
@@ -111,6 +149,7 @@ impl PlaygroundView {
             .theme
             .css_var("--affine-v2-icon-transparentBlack")
             .unwrap_or(palette.icon);
+        let control_width = page_note_control_width(width / unit) * unit;
         let mut buttons = Vec::new();
         let mut button =
             |name: &'static str,
@@ -124,7 +163,8 @@ impl PlaygroundView {
                     unit,
                     move |view, window, cx| action(view, &target, window, cx),
                     cx,
-                );
+                )
+                .w(px(control_width));
                 if visible {
                     element = element.snapshot(
                         format_args!("edgeless.note.{note_id}.header.{name}"),
@@ -146,7 +186,8 @@ impl PlaygroundView {
                 },
             )
         });
-        if width >= 176.0 * unit {
+        let actions = page_note_action_capacity(width / unit, folded, can_fold);
+        if actions >= 1 {
             buttons.push(button(
                 "view_in_page",
                 icons::EXPAND_FULL.name,
@@ -154,16 +195,18 @@ impl PlaygroundView {
                     view.open_note_in_page(note, window, cx);
                 },
             ));
-            if !self.edgeless_runtime.inside_peek {
+            if actions >= 3 && !self.edgeless_runtime.inside_peek {
                 buttons.push(button("info", icons::INFORMATION.name, |view, _, _, cx| {
-                    view.set_doc_panel_tab(Some(DocPanelTab::Info), cx);
+                    if let Some(doc) = view.active_doc_id().map(str::to_owned) {
+                        view.open_header_doc_info(&doc, cx);
+                    }
                 }));
             }
+        }
+        if actions >= 2 {
             buttons.push(button("link", icons::LINK.name, |view, note, _, cx| {
-                if let Some(doc) = view.active_doc_id() {
-                    let url =
-                        view.workspace_link_url(doc, Some("edgeless"), &[note], &[] as &[&str]);
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                if let Some(doc) = view.active_doc_id().map(str::to_owned) {
+                    view.copy_header_link(&doc, Some("edgeless"), &[note], cx);
                 }
             }));
         }
@@ -207,93 +250,149 @@ impl PlaygroundView {
         id_hash: u64,
         page_id: &str,
         geom: NoteScreenGeometry,
-        readonly: bool,
+        folded: bool,
+        can_fold: bool,
         palette: &Palette,
         vp: (f32, f32),
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if geom.sw < 96.0 {
+        let unit = geom.scale * geom.zoom;
+        let width = geom.sw;
+        let height = (EMBED_SYNCED_HEADER_HEIGHT * unit).min(geom.sh);
+        if width <= 0.0 || height <= 0.0 {
             return None;
         }
-        let hx = geom.sx.round();
-        let hw = geom.sw.round();
-        let hh = HEADER_HEIGHT;
-        let hy = if geom.sy >= hh + HEADER_GAP {
-            (geom.sy - hh - HEADER_GAP).round()
-        } else {
-            (geom.sy + 4.0).round()
-        };
-        let vis = hx >= 0.0 && hy >= 0.0 && hx + hw <= vp.0 && hy + hh <= vp.1;
+        let visible =
+            geom.sx >= 0.0 && geom.sy >= 0.0 && geom.sx + width <= vp.0 && geom.sy + height <= vp.1;
         let title = self.resolve_embed_doc_title(page_id);
-        let compact = hw < 170.0;
-        let open_w = if compact { HEADER_BTN_SIZE } else { 56.0 };
-        let target_id = page_id.to_string();
-        let hover_bg = palette.hover;
-        let listener = cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.open_embed_header_doc(&target_id, Some(window), cx);
+        let title = header_title(&title);
+        let color = palette
+            .theme
+            .css_var("--affine-v2-icon-transparentBlack")
+            .unwrap_or(palette.icon);
+        let secondary_text = palette
+            .theme
+            .css_var("--affine-v2-text-secondary")
+            .unwrap_or(palette.text_secondary);
+        let mut button =
+            |name: &'static str,
+             icon: &'static str,
+             target: &str,
+             action: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
+                let target = target.to_owned();
+                let mut element = header_icon_button(
+                    header_element_id(name, id_hash),
+                    (icon, color),
+                    palette,
+                    unit,
+                    move |view, window, cx| action(view, &target, window, cx),
+                    cx,
+                );
+                if visible {
+                    element = element.snapshot(
+                        format_args!("edgeless.block.{block_id}.header.{name}"),
+                        Some(EDGELESS_VIEWPORT_ID),
+                    );
+                }
+                element
+            };
+        let toggle = can_fold.then(|| {
+            let icon = if folded {
+                icons::TOGGLE_RIGHT
+            } else {
+                icons::TOGGLE_DOWN
+            };
+            button("toggle", icon.name, block_id, |view, id, _, cx| {
+                view.toggle_embed_synced_doc_fold(id, cx);
+            })
         });
-        let mut open_btn = div()
-            .id(header_element_id("embed-hdr-open", id_hash))
-            .w(px(open_w))
-            .h(px(HEADER_BTN_SIZE))
-            .flex_none();
-        open_btn = open_btn
-            .rounded(px(4.0))
-            .px(px(if compact { 0.0 } else { 6.0 }))
+        let actions = page_note_action_capacity(width / unit - 28.0, true, can_fold);
+        let open = (actions >= 1).then(|| {
+            let mut open = button(
+                "open",
+                icons::EXPAND_FULL.name,
+                page_id,
+                |view, doc, window, cx| {
+                    view.open_embed_header_doc(doc, Some(window), cx);
+                },
+            );
+            if width / unit >= 260.0 {
+                open = open.w(px(68.0 * unit)).gap(px(4.0 * unit)).child(
+                    div()
+                        .text_size(px(15.0 * unit))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(secondary_text)
+                        .child("Open"),
+                );
+            }
+            open
+        });
+        let info =
+            (actions >= 3 && !self.edgeless_runtime.inside_peek && self.on_open_doc_info.is_some())
+                .then(|| {
+                    button(
+                        "info",
+                        icons::INFORMATION.name,
+                        page_id,
+                        |view, doc, _, cx| {
+                            view.open_header_doc_info(doc, cx);
+                        },
+                    )
+                });
+        let link = (actions >= 2).then(|| {
+            button("link", icons::LINK.name, page_id, |view, doc, _, cx| {
+                view.copy_header_link(doc, None, &[], cx);
+            })
+        });
+        let label = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .px(px(4.0 * unit))
+            .mr(px(8.0 * unit))
             .flex()
             .items_center()
-            .justify_center()
-            .gap(px(4.0))
-            .cursor_pointer();
-        open_btn = open_btn
-            .hover(move |s| s.bg(hover_bg))
-            .child(icon_canvas("LinkIcon", 12.0, palette.brand))
-            .on_mouse_down(MouseButton::Left, listener);
-        if !compact {
-            open_btn = open_btn.child(
+            .gap(px(4.0 * unit))
+            .overflow_hidden()
+            .child(icon_canvas(
+                icons::LINKED_PAGE.name,
+                24.0 * unit,
+                palette.icon,
+            ))
+            .child(
                 div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.brand)
-                    .child("Open"),
+                    .min_w(px(0.0))
+                    .text_size(px(15.0 * unit))
+                    .line_height(px(24.0 * unit))
+                    .font_weight(if folded {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if folded {
+                        palette.text_primary
+                    } else {
+                        secondary_text
+                    })
+                    .truncate()
+                    .child(SharedString::from(title)),
             );
-        }
-        if vis {
-            open_btn = open_btn.snapshot(
-                format_args!("edgeless.block.{block_id}.header.open"),
-                Some(EDGELESS_VIEWPORT_ID),
-            );
-        }
-
-        let mut bar = docked_header_bar(
-            HeaderBarSpec {
-                id: header_element_id("embed-hdr-bar", id_hash),
-                block_id,
-                readonly,
-                bounds: (hx, hy, hw, hh),
-                scale: 1.0,
-                px_pad: 6.0,
-                title_size: 12.0,
-                icon_size: 14.0,
-                border_col: palette.border,
-                icon_name: "LinkedPageIcon",
-                title: &title,
-                title_color: palette.text_secondary,
-                bold: false,
-                leading: None,
-                trailing: vec![open_btn.into_any_element()],
-            },
-            palette,
-            cx,
-        );
-        if vis {
+        let mut bar = inline_header_row(
+            header_element_id("embed-hdr-bar", id_hash),
+            (geom.sx, geom.sy, width, height),
+            unit,
+        )
+        .children(toggle)
+        .child(label)
+        .children(open)
+        .children(info)
+        .children(link);
+        if visible {
             bar = bar
                 .snapshot(
                     format_args!("edgeless.block.{block_id}.header"),
                     Some(EDGELESS_VIEWPORT_ID),
                 )
-                .snapshot_text(header_title(&title));
+                .snapshot_text(title);
         }
         Some(bar.into_any_element())
     }
@@ -463,7 +562,16 @@ impl PlaygroundView {
                         embed.id_hash,
                         &embed.target_page_id,
                         geom,
-                        readonly,
+                        if matches!(
+                            this.edgeless.authoring.gesture,
+                            Some(edgeless::EdgelessGesture::ResizeSelection { ref initial, .. })
+                                if initial.iter().any(|initial| initial.id == item.id)
+                        ) {
+                            geom.world_h <= EMBED_SYNCED_HEADER_HEIGHT
+                        } else {
+                            embed.folded
+                        },
+                        !readonly && !item.locked,
                         palette,
                         (viewport_width, viewport_height),
                         cx,
@@ -475,5 +583,24 @@ impl PlaygroundView {
             }
         }
         elements
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_note_action_capacity;
+
+    #[test]
+    fn page_note_header_reserves_space_for_title_and_retains_core_actions() {
+        for (width, folded, can_fold, expected) in [
+            (80.0, true, true, 0),
+            (120.0, true, true, 1),
+            (160.0, false, true, 3),
+            (160.0, true, true, 2),
+            (160.0, true, false, 3),
+            (192.0, true, true, 3),
+        ] {
+            assert_eq!(page_note_action_capacity(width, folded, can_fold), expected);
+        }
     }
 }

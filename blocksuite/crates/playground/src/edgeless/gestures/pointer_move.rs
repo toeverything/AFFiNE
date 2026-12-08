@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 
 use ui::{Bounds, Context, MouseMoveEvent, Window};
 
+use blocksuite_editor::surface::snap_connector_endpoint;
+
 use crate::{PlaygroundView, editor_session::DocumentSelection};
 
 use super::{
@@ -111,11 +113,11 @@ impl PlaygroundView {
         let zoom = self.edgeless.camera.zoom;
 
         let conn_snap = match &self.edgeless.authoring.gesture {
-            Some(EdgelessGesture::CreateConnector { source_id, .. }) => self
+            Some(EdgelessGesture::CreateConnector { source_id, .. }) if !shift => self
                 .edgeless
                 .authoring
                 .snap_connector_port(wx, wy, zoom, source_id.as_deref()),
-            Some(EdgelessGesture::DragConnectorEndpoint { fixed_id, .. }) => self
+            Some(EdgelessGesture::DragConnectorEndpoint { fixed_id, .. }) if !shift => self
                 .edgeless
                 .authoring
                 .snap_connector_port(wx, wy, zoom, fixed_id.as_deref()),
@@ -123,6 +125,20 @@ impl PlaygroundView {
                 .edgeless
                 .authoring
                 .snap_connector_port(wx, wy, zoom, Some(source_id.as_str())),
+            _ => None,
+        };
+
+        let floating_connector_end = match &self.edgeless.authoring.gesture {
+            Some(EdgelessGesture::DragConnectorEndpoint {
+                fixed_id: Some(id),
+                fixed_port: None,
+                ..
+            }) if shift => self
+                .edgeless
+                .authoring
+                .painted_items
+                .iter()
+                .find(|item| item.id == *id),
             _ => None,
         };
 
@@ -272,12 +288,17 @@ impl PlaygroundView {
             }
             Some(EdgelessGesture::CreateConnector {
                 current_world,
+                source_world,
                 target_id,
                 target_port,
                 target_world,
                 ..
             }) => {
-                *current_world = (wx, wy);
+                *current_world = if shift {
+                    snap_connector_endpoint(*source_world, (wx, wy), None)
+                } else {
+                    (wx, wy)
+                };
                 if let Some((tid, port, pt)) = conn_snap {
                     *target_id = Some(tid);
                     *target_port = Some(port);
@@ -291,12 +312,17 @@ impl PlaygroundView {
             }
             Some(EdgelessGesture::DragConnectorEndpoint {
                 current_world,
+                fixed_world,
                 snap_id,
                 snap_port,
                 snap_world,
                 ..
             }) => {
-                *current_world = (wx, wy);
+                *current_world = if shift {
+                    snap_connector_endpoint(*fixed_world, (wx, wy), floating_connector_end)
+                } else {
+                    (wx, wy)
+                };
                 if let Some((tid, port, pt)) = conn_snap {
                     *snap_id = Some(tid);
                     *snap_port = Some(port);
@@ -401,5 +427,61 @@ impl PlaygroundView {
             self.edgeless.authoring.hover_cursor = next_cursor;
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snap_connector_endpoint;
+
+    #[test]
+    fn connector_endpoint_rounds_to_fifteen_degree_steps_about_its_anchor() {
+        let anchor = (85.0, -40.0);
+        for (input, expected) in [(7.0_f32, 0.0), (19.0, 15.0), (-31.0, -30.0), (139.0, 135.0)] {
+            let (sin, cos) = input.to_radians().sin_cos();
+            let point = snap_connector_endpoint(
+                anchor,
+                (anchor.0 + cos * 100.0, anchor.1 + sin * 100.0),
+                None,
+            );
+            let (dx, dy) = (point.0 - anchor.0, point.1 - anchor.1);
+            assert!((dy.atan2(dx).to_degrees() - expected).abs() < 0.03);
+            assert!((dx.hypot(dy) - 100.0).abs() < 0.05);
+        }
+        assert_eq!(snap_connector_endpoint(anchor, anchor, None), anchor);
+    }
+
+    #[test]
+    fn connector_flip_swaps_endpoint_bindings_and_undo_restores_them() {
+        use blocksuite_playground_doc::read::SurfaceElementKind;
+
+        use crate::edgeless::{
+            EdgelessElementAction, edgeless_toolbar_tests::start_edgeless_toolbar_view,
+            find_surface_element,
+        };
+
+        let (_, app, win, _) = start_edgeless_toolbar_view();
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                view.edgeless_set_selection(["conn-1".into()], cx);
+                let endpoints = |view: &crate::PlaygroundView| {
+                    let (_, element) =
+                        find_surface_element(view.page_snapshot().unwrap(), "conn-1").unwrap();
+                    let SurfaceElementKind::Connector(connector) = &element.kind else {
+                        panic!("expected connector");
+                    };
+                    (connector.source.clone(), connector.target.clone())
+                };
+                let (source, target) = endpoints(view);
+                view.apply_edgeless_element_action(
+                    EdgelessElementAction::FlipConnectorDirection,
+                    cx,
+                );
+                assert_eq!(endpoints(view), (target.clone(), source.clone()));
+                view.history(false, window, cx).unwrap();
+                assert_eq!(endpoints(view), (source, target));
+            })
+        })
+        .unwrap();
     }
 }

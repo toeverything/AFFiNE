@@ -279,7 +279,12 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
             "PenIcon",
             EdgelessTool::Brush,
         ),
-        ("edgeless-tool-eraser", "eraser", "", EdgelessTool::Eraser),
+        (
+            "edgeless-tool-eraser",
+            "eraser",
+            ui_tokens::icons::ERASER.name,
+            EdgelessTool::Eraser,
+        ),
         (
             "edgeless-tool-text",
             "text",
@@ -395,11 +400,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        if icon_name.is_empty() {
-                            paint_eraser_icon(bounds, icon_color, window);
-                        } else {
-                            IconPaint::named(icon_name).paint(bounds, icon_color, window, cx);
-                        }
+                        IconPaint::named(icon_name).paint(bounds, icon_color, window, cx);
                     },
                 )
                 .size(px(18.0_f32.min(button_width)))
@@ -630,29 +631,6 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
 }
 
 /// BlockSuite `EdgelessEraserLightIcon` silhouette: a slanted eraser body over its band.
-fn paint_eraser_icon(bounds: ui::Bounds<ui::Pixels>, color: ui::Hsla, window: &mut Window) {
-    let s = f32::from(bounds.size.width) / 24.0;
-    let at = |x: f32, y: f32| point(bounds.origin.x + px(x * s), bounds.origin.y + px(y * s));
-    let mut body = PathBuilder::stroke(px(1.5 * s));
-    body.move_to(at(13.5, 4.0));
-    body.line_to(at(20.0, 10.5));
-    body.line_to(at(11.0, 19.5));
-    body.line_to(at(6.5, 19.5));
-    body.line_to(at(4.0, 17.0));
-    body.close();
-    let mut band = PathBuilder::stroke(px(1.5 * s));
-    band.move_to(at(8.5, 9.0));
-    band.line_to(at(15.0, 15.5));
-    let mut floor = PathBuilder::stroke(px(1.5 * s));
-    floor.move_to(at(11.0, 19.5));
-    floor.line_to(at(20.0, 19.5));
-    for builder in [body, band, floor] {
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, color);
-        }
-    }
-}
-
 fn paint_ellipse_icon(bounds: ui::Bounds<ui::Pixels>, color: ui::Hsla, window: &mut Window) {
     const K: f32 = 0.552_284_75;
     let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;

@@ -17,12 +17,13 @@ use crate::{
 };
 
 use super::{
-    EdgelessGesture, EdgelessInlineEdit, EdgelessPropsKey, EdgelessTool, HandleKind,
-    NOTE_MIN_WIDTH, SpatialItemKind, WorldRect, compute_frame_membership_updates,
-    constrain_shift_drag, constrain_shift_square,
+    EMBED_SYNCED_HEADER_HEIGHT, EdgelessGesture, EdgelessInlineEdit, EdgelessPropsKey,
+    EdgelessTool, HandleKind, NOTE_MIN_WIDTH, SpatialItemKind, WorldRect,
+    compute_frame_membership_updates, constrain_shift_drag, constrain_shift_square,
     creation_style::{style_block, style_surface_element},
+    embed_synced_pre_fold_height,
     mindmap_ops::{eligible_mindmap_drag_nodes, page_group_parents},
-    next_index_after, next_spatial_index, normalized_rect, resized_rect_constrained,
+    next_index_after, next_spatial_index, normalized_rect, prop_f32, resized_rect_constrained,
     rotated_bounds,
 };
 
@@ -208,6 +209,7 @@ impl PlaygroundView {
                         | HandleKind::SW
                 );
                 let single_rotated = initial.len() == 1 && rotate_deg.abs() > 1e-3;
+                let snapshot = self.snapshot.clone();
                 let commit = self.page_mut().ok().and_then(|page| {
                     page.structural_edit(now_ms, move |page| {
                         for item in &initial {
@@ -233,6 +235,28 @@ impl PlaygroundView {
                                 (nx, ny, nw, nh)
                             };
                             if item.kind.is_block() {
+                                let mut nh = nh;
+                                if item.kind == SpatialItemKind::SurfaceBlock
+                                    && let Some(node) =
+                                        snapshot.as_deref().and_then(|snap| snap.block(&item.id))
+                                    && matches!(node.content, BlockContent::EmbedSyncedDoc { .. })
+                                {
+                                    let scale = prop_f32(node, "prop:scale", 1.0).clamp(0.1, 10.0);
+                                    let header_h = f64::from(EMBED_SYNCED_HEADER_HEIGHT * scale);
+                                    nh = nh.max(header_h);
+                                    let was_folded = embed_synced_pre_fold_height(node).is_some();
+                                    let folded = nh <= header_h;
+                                    if folded != was_folded {
+                                        let saved =
+                                            if folded { f64::from(item.rect.h) } else { 0.0 };
+                                        page.set_block_prop(
+                                            &item.id,
+                                            "prop:preFoldHeight",
+                                            SessionValue::Any(Any::Float64(saved.into())),
+                                            now_ms,
+                                        )?;
+                                    }
+                                }
                                 page.set_block_xywh(&item.id, [nx, ny, nw, nh], now_ms)?;
                                 if item.kind == SpatialItemKind::EdgelessText && horizontal_resize {
                                     page.set_block_prop(

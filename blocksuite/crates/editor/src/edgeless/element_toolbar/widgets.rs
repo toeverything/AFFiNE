@@ -184,7 +184,6 @@ pub(super) fn paint_group_action_icon(
     let rectangles: &[(f32, f32, f32, f32)] = match action {
         EdgelessElementAction::Group => &[(3.5, 4.0, 17.0, 16.0)],
         EdgelessElementAction::GroupSection => &[(8.0, 8.0, 6.0, 4.0), (10.0, 12.0, 6.0, 4.0)],
-        EdgelessElementAction::Ungroup => &[(4.0, 4.0, 9.0, 6.0), (11.0, 14.0, 9.0, 6.0)],
         _ => return false,
     };
     let scale = bounds.size.width / 24.0;
@@ -275,7 +274,7 @@ pub(super) fn more_vertical_glyph(color: Hsla) -> ui::Canvas<()> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn icon_action_btn<V: EdgelessElementToolbarHost>(
     id: &'static str,
-    snap_id: &'static str,
+    snap_id: ui::SnapshotId,
     label: &'static str,
     icon_name: &'static str,
     active: bool,
@@ -322,7 +321,7 @@ pub(super) fn icon_action_btn<V: EdgelessElementToolbarHost>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn custom_icon_btn<V: EdgelessElementToolbarHost>(
     id: &'static str,
-    snap_id: &'static str,
+    snap_id: ui::SnapshotId,
     label: &'static str,
     width: f32,
     show_tooltips: bool,
@@ -359,7 +358,7 @@ pub(super) fn custom_icon_btn<V: EdgelessElementToolbarHost>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn swatch_btn<V: EdgelessElementToolbarHost>(
     id: &'static str,
-    snap_id: &'static str,
+    snap_id: ui::SnapshotId,
     label: &'static str,
     active: bool,
     show_tooltips: bool,
@@ -424,7 +423,7 @@ pub(super) fn swatch_btn<V: EdgelessElementToolbarHost>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn text_action_btn<V: EdgelessElementToolbarHost>(
     id: &'static str,
-    snap_id: &'static str,
+    snap_id: ui::SnapshotId,
     label: impl Into<SharedString>,
     width: f32,
     active: bool,
@@ -451,6 +450,7 @@ pub(super) fn text_action_btn<V: EdgelessElementToolbarHost>(
             | EdgelessElementAction::WrapInFrame
             | EdgelessElementAction::InsertFrameIntoPage
             | EdgelessElementAction::InsertGroupIntoPage
+            | EdgelessElementAction::ToggleNoteDisplayMode
             | EdgelessElementAction::Ungroup
     );
     let icon_color = palette.icon;
@@ -486,9 +486,11 @@ pub(super) fn text_action_btn<V: EdgelessElementToolbarHost>(
                             let icon = match icon_action {
                                 EdgelessElementAction::WrapInFrame => &ui_tokens::icons::FRAME,
                                 EdgelessElementAction::InsertFrameIntoPage
-                                | EdgelessElementAction::InsertGroupIntoPage => {
-                                    &ui_tokens::icons::LINKED_PAGE
+                                | EdgelessElementAction::InsertGroupIntoPage
+                                | EdgelessElementAction::ToggleNoteDisplayMode => {
+                                    &ui_tokens::icons::INSERT_INTO_PAGE
                                 }
+                                EdgelessElementAction::Ungroup => &ui_tokens::icons::UNGROUP,
                                 _ => &ui_tokens::icons::UNLOCK,
                             };
                             IconPaint::from_def(icon).paint(bounds, icon_color, window, cx);
@@ -519,7 +521,21 @@ pub(super) fn stroke_style_btn<V: EdgelessElementToolbarHost>(
         StrokeStyle::Dash => "Border: Dash",
         StrokeStyle::None => "Border: None",
     };
-    let glyph = canvas(
+    custom_icon_btn(
+        "el-tb-stroke-style",
+        ui::snap_id!("chrome.edgeless_element_toolbar.stroke_style"),
+        style_label,
+        BTN_SIZE,
+        show_tooltips,
+        palette,
+        EdgelessElementAction::SetStrokeStyle(next_style),
+        stroke_style_glyph(style, icon_color),
+        cx,
+    )
+}
+
+pub(super) fn stroke_style_glyph(style: StrokeStyle, icon_color: Hsla) -> impl IntoElement {
+    canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
@@ -555,18 +571,7 @@ pub(super) fn stroke_style_btn<V: EdgelessElementToolbarHost>(
         },
     )
     .w(px(18.0))
-    .h(px(16.0));
-    custom_icon_btn(
-        "el-tb-stroke-style",
-        "chrome.edgeless_element_toolbar.stroke_style",
-        style_label,
-        BTN_SIZE,
-        show_tooltips,
-        palette,
-        EdgelessElementAction::SetStrokeStyle(next_style),
-        glyph,
-        cx,
-    )
+    .h(px(16.0))
 }
 
 pub(super) fn align_action_btn<V: EdgelessElementToolbarHost>(
@@ -584,7 +589,7 @@ pub(super) fn align_action_btn<V: EdgelessElementToolbarHost>(
     };
     custom_icon_btn(
         "el-tb-text-align",
-        "chrome.edgeless_element_toolbar.text_align",
+        ui::snap_id!("chrome.edgeless_element_toolbar.text_align"),
         label,
         BTN_SIZE,
         show_tooltips,
@@ -604,11 +609,6 @@ pub(super) fn text_color_btn<V: EdgelessElementToolbarHost>(
     cx: &mut Context<V>,
 ) -> ui::Stateful<ui::Div> {
     let hover_bg = palette.hover;
-    let letter_col = if active {
-        palette.brand
-    } else {
-        palette.text_primary
-    };
     let (id, snapshot_id) = if slot == ElementColorSlot::Stroke {
         ("el-tb-stroke", "chrome.edgeless_element_toolbar.stroke")
     } else {
@@ -624,14 +624,8 @@ pub(super) fn text_color_btn<V: EdgelessElementToolbarHost>(
         .h(px(BTN_SIZE))
         .rounded(px(BTN_RADIUS))
         .flex()
-        .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(1.0))
-        .text_size(px(11.0))
-        .line_height(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(letter_col)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -644,9 +638,25 @@ pub(super) fn text_color_btn<V: EdgelessElementToolbarHost>(
             );
         }))
         .snapshot(snapshot_id, Some("chrome.edgeless_element_toolbar"))
-        .snapshot_text("A")
-        .child("A")
-        .child(div().w(px(13.0)).h(px(2.5)).rounded(px(1.0)).bg(text_color));
+        .snapshot_text("Text color")
+        .when(active, |btn| btn.bg(hover_bg))
+        .child(
+            div()
+                .size(px(16.0))
+                .rounded(px(8.0))
+                .border(px(1.0))
+                .border_color(palette.icon.opacity(0.75))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(14.0))
+                        .rounded(px(7.0))
+                        .border(px(2.0))
+                        .border_color(text_color),
+                ),
+        );
     btn.when(show_tooltips, |btn| {
         attach_tooltip(btn, "Text color", palette)
     })

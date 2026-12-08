@@ -130,7 +130,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 56.0,
                 text_action_btn(
                     "el-tb-media-caption",
-                    "chrome.edgeless_element_toolbar.media_caption",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_caption"),
                     "Caption",
                     56.0,
                     !sb.caption.is_empty(),
@@ -146,7 +146,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 BTN_SIZE,
                 icon_action_btn(
                     "el-tb-media-rotate",
-                    "chrome.edgeless_element_toolbar.media_rotate",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_rotate"),
                     "Rotate 90°",
                     "RedoIcon",
                     false,
@@ -163,7 +163,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 54.0,
                 text_action_btn(
                     "el-tb-media-scale",
-                    "chrome.edgeless_element_toolbar.media_scale",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_scale"),
                     format!("{pct}%"),
                     54.0,
                     open_sub == Some(ElementSubMenu::MediaScale),
@@ -180,7 +180,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                     BTN_SIZE,
                     icon_action_btn(
                         "el-tb-media-download",
-                        "chrome.edgeless_element_toolbar.media_download",
+                        ui::snap_id!("chrome.edgeless_element_toolbar.media_download"),
                         "Download",
                         "AttachmentIcon",
                         false,
@@ -198,7 +198,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 68.0,
                 text_action_btn(
                     "el-tb-media-view",
-                    "chrome.edgeless_element_toolbar.media_view",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_view"),
                     view_label,
                     68.0,
                     sb.is_embed_view,
@@ -215,7 +215,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 62.0,
                 text_action_btn(
                     "el-tb-media-style",
-                    "chrome.edgeless_element_toolbar.media_style",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_style"),
                     "Style",
                     62.0,
                     open_sub == Some(ElementSubMenu::MediaStyle),
@@ -231,7 +231,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 56.0,
                 text_action_btn(
                     "el-tb-media-caption",
-                    "chrome.edgeless_element_toolbar.media_caption",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_caption"),
                     "Caption",
                     56.0,
                     !sb.caption.is_empty(),
@@ -248,7 +248,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                     BTN_SIZE,
                     icon_action_btn(
                         "el-tb-media-download",
-                        "chrome.edgeless_element_toolbar.media_download",
+                        ui::snap_id!("chrome.edgeless_element_toolbar.media_download"),
                         "Download",
                         "AttachmentIcon",
                         false,
@@ -265,7 +265,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 64.0,
                 text_action_btn(
                     "el-tb-media-open",
-                    "chrome.edgeless_element_toolbar.media_open",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_open"),
                     "Open",
                     64.0,
                     false,
@@ -281,7 +281,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 BTN_SIZE,
                 icon_action_btn(
                     "el-tb-media-copy-link",
-                    "chrome.edgeless_element_toolbar.media_copy_link",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_copy_link"),
                     "Copy link",
                     "LinkIcon",
                     false,
@@ -298,7 +298,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                     68.0,
                     text_action_btn(
                         "el-tb-media-view",
-                        "chrome.edgeless_element_toolbar.media_view",
+                        ui::snap_id!("chrome.edgeless_element_toolbar.media_view"),
                         view_label,
                         68.0,
                         sb.is_embed_view,
@@ -316,7 +316,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 62.0,
                 text_action_btn(
                     "el-tb-media-style",
-                    "chrome.edgeless_element_toolbar.media_style",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_style"),
                     "Style",
                     62.0,
                     open_sub == Some(ElementSubMenu::MediaStyle),
@@ -332,7 +332,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 56.0,
                 text_action_btn(
                     "el-tb-media-caption",
-                    "chrome.edgeless_element_toolbar.media_caption",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_caption"),
                     "Caption",
                     56.0,
                     !sb.caption.is_empty(),
@@ -351,7 +351,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 58.0,
                 text_action_btn(
                     "el-tb-media-open",
-                    "chrome.edgeless_element_toolbar.media_open",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_open"),
                     "Open",
                     58.0,
                     false,
@@ -367,7 +367,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 BTN_SIZE,
                 icon_action_btn(
                     "el-tb-media-copy-link",
-                    "chrome.edgeless_element_toolbar.media_copy_link",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_copy_link"),
                     "Copy link",
                     "LinkIcon",
                     false,
@@ -383,7 +383,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 68.0,
                 text_action_btn(
                     "el-tb-media-view",
-                    "chrome.edgeless_element_toolbar.media_view",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_view"),
                     view_label,
                     68.0,
                     sb.is_embed_view,
@@ -399,7 +399,7 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 56.0,
                 text_action_btn(
                     "el-tb-media-caption",
-                    "chrome.edgeless_element_toolbar.media_caption",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_caption"),
                     "Caption",
                     56.0,
                     !sb.caption.is_empty(),

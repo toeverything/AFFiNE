@@ -3,8 +3,9 @@
 //! - 9 Note background color swatches
 //! - 6 Shadows including `Float` (`--affine-note-shadow-float`)
 //! - Border style (`None` / `Solid` / `Dash`) + border width (`2..12`)
-//! - Corner radius presets (`0 / 8 / 16 / 24 / 32`)
-//! - Auto-height / custom-height toggle + `Scale %` dropdown (`50%..200%`).
+//! - Corner radius slider (0 to 32 px) and a scale dropdown (50% to 200%).
+
+use std::{cell::Cell, rc::Rc};
 
 use blocksuite_playground_doc::read::StrokeStyle;
 use ui::{
@@ -22,11 +23,16 @@ use super::{
     EDGELESS_VIEWPORT_ID, EdgelessElementAction, EdgelessElementToolbarHost, ElementColorSlot,
     ElementToolbarSummary, NOTE_BACKGROUND_PALETTES, NOTE_BORDER_SIZES, NOTE_CORNER_RADII,
     NOTE_SCALE_PRESETS, NOTE_SHADOW_PRESETS, color_value_matches_swatch,
-    widgets::{ColorDotTokens, isolate_floating_chrome, paint_color_dot, toolbar_chrome_tokens},
+    widgets::{
+        ColorDotTokens, attach_tooltip, isolate_floating_chrome, paint_color_dot,
+        stroke_style_glyph, toolbar_chrome_tokens,
+    },
 };
 
 fn section_title(label: &'static str, palette: &Palette) -> ui::Div {
     div()
+        .h(px(14.0))
+        .line_height(px(14.0))
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.text_secondary)
@@ -41,6 +47,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    window: &mut ui::Window,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
@@ -48,7 +55,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     let brand = palette.brand;
 
     const PANEL_W: f32 = 274.0;
-    const PANEL_H: f32 = 316.0;
+    const PANEL_H: f32 = 253.0;
     let vp_rect = FlowRect::new(0.0, 0.0, viewport_width, viewport_height);
     let placed = place_popover(
         trigger_rect,
@@ -65,7 +72,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
             .left(px(placed.rect.x))
             .top(px(placed.rect.y))
             .w(px(PANEL_W))
-            .p(px(12.0))
+            .p(px(8.0))
             .rounded(px(8.0))
             .bg(panel_bg)
             .border(px(0.5))
@@ -80,7 +87,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
     );
 
     // 1. Background color swatches (9 Note colors).
-    panel = panel.child(section_title("Background", palette));
+    panel = panel.child(section_title("Fill color", palette));
     let dot_tokens = ColorDotTokens::new(palette, theme);
     let mut color_row = div().flex().items_center().gap(px(4.0));
     for swatch in NOTE_BACKGROUND_PALETTES {
@@ -93,7 +100,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
                 .id(SharedString::from(format!("el-tb-note-bg-{}", swatch.key)))
                 .w(px(24.0))
                 .h(px(24.0))
-                .rounded(px(12.0))
+                .rounded(px(4.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -112,7 +119,7 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
                     );
                 }))
                 .snapshot(
-                    format_args!(
+                    ui::snap_id!(
                         "chrome.edgeless_element_toolbar.note_style.bg.{}",
                         swatch.key
                     ),
@@ -160,226 +167,298 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
 
     // 2. Shadow presets (6 presets including Float).
     panel = panel.child(section_title("Shadow", palette));
-    let mut shadow_row = div().flex().flex_wrap().gap(px(4.0));
+    let mut shadow_row = div().flex().gap(px(4.0));
     for &(id, label, token) in &NOTE_SHADOW_PRESETS {
         let active = summary.note_shadow == token;
         let token_str = token.to_string();
-        let fg = if active { brand } else { palette.text_primary };
-        let b_col = if active { brand } else { border_col };
-        shadow_row = shadow_row.child(
-            div()
-                .id(SharedString::from(format!("el-tb-note-shadow-{id}")))
-                .px(px(8.0))
-                .h(px(26.0))
-                .rounded(px(4.0))
-                .border(px(if active { 1.0 } else { 0.5 }))
-                .border_color(b_col)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(TYPOGRAPHY.font_xs_px))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.edgeless_element_action(
-                        EdgelessElementAction::SetNoteShadow(token_str.clone()),
-                        window,
-                        cx,
-                    );
-                }))
-                .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.note_style.shadow.{id}"),
-                    Some("chrome.edgeless_element_toolbar.note_style_panel"),
-                )
-                .snapshot_text(label)
-                .child(label),
-        );
-    }
-    panel = panel.child(shadow_row);
-
-    // 3. Border style (None / Solid / Dash) + Border size (2..12).
-    panel = panel.child(section_title("Border", palette));
-    let mut border_row = div().flex().items_center().gap(px(4.0));
-    for (id, label, style) in [
-        ("none", "None", StrokeStyle::None),
-        ("solid", "Solid", StrokeStyle::Solid),
-        ("dash", "Dash", StrokeStyle::Dash),
-    ] {
-        let active = summary.note_border_style == style;
-        let fg = if active { brand } else { palette.text_primary };
-        let b_col = if active { brand } else { border_col };
-        border_row = border_row.child(
-            div()
-                .id(SharedString::from(format!("el-tb-note-bs-{id}")))
-                .px(px(8.0))
-                .h(px(24.0))
-                .rounded(px(4.0))
-                .border(px(if active { 1.0 } else { 0.5 }))
-                .border_color(b_col)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(TYPOGRAPHY.font_xs_px))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.edgeless_element_action(
-                        EdgelessElementAction::SetNoteBorderStyle(style),
-                        window,
-                        cx,
-                    );
-                }))
-                .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.note_style.border.{id}"),
-                    Some("chrome.edgeless_element_toolbar.note_style_panel"),
-                )
-                .snapshot_text(label)
-                .child(label),
-        );
-    }
-    panel = panel.child(border_row);
-
-    let mut bsize_row = div().flex().items_center().gap(px(4.0));
-    for &bs in &NOTE_BORDER_SIZES {
-        let bs_i = bs.round() as i32;
-        let active = summary.note_border_style != StrokeStyle::None
-            && (summary.note_border_size - bs).abs() < 0.5;
-        let fg = if active { brand } else { palette.text_primary };
-        let b_col = if active { brand } else { border_col };
-        bsize_row = bsize_row.child(
-            div()
-                .id(SharedString::from(format!("el-tb-note-bw-{bs_i}")))
-                .w(px(36.0))
-                .h(px(24.0))
-                .rounded(px(4.0))
-                .border(px(if active { 1.0 } else { 0.5 }))
-                .border_color(b_col)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.edgeless_element_action(
-                        EdgelessElementAction::SetNoteBorderSize(bs),
-                        window,
-                        cx,
-                    );
-                }))
-                .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.note_style.border_size.{bs_i}"),
-                    Some("chrome.edgeless_element_toolbar.note_style_panel"),
-                )
-                .snapshot_text(format_args!("{bs_i}px"))
-                .child(format!("{bs_i}px")),
-        );
-    }
-    panel = panel.child(bsize_row);
-
-    // 4. Corner radius presets (0 / 8 / 16 / 24 / 32).
-    panel = panel.child(section_title("Corner radius", palette));
-    let mut radius_row = div().flex().items_center().gap(px(4.0));
-    for &(label, rad) in &NOTE_CORNER_RADII {
-        let rad_i = rad.round() as i32;
-        let active = (summary.note_border_radius - rad).abs() < 0.5;
-        let fg = if active { brand } else { palette.text_primary };
-        let b_col = if active { brand } else { border_col };
-        radius_row = radius_row.child(
-            div()
-                .id(SharedString::from(format!("el-tb-note-rad-{rad_i}")))
-                .flex_1()
-                .h(px(24.0))
-                .rounded(px(4.0))
-                .border(px(if active { 1.0 } else { 0.5 }))
-                .border_color(b_col)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.edgeless_element_action(
-                        EdgelessElementAction::SetNoteBorderRadius(rad),
-                        window,
-                        cx,
-                    );
-                }))
-                .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.note_style.radius.{rad_i}"),
-                    Some("chrome.edgeless_element_toolbar.note_style_panel"),
-                )
-                .snapshot_text(label)
-                .child(label),
-        );
-    }
-    panel = panel.child(radius_row);
-
-    // 5. Auto-height toggle.
-    let auto_fg = if summary.note_auto_height {
-        brand
-    } else {
-        palette.text_primary
-    };
-    let auto_b = if summary.note_auto_height {
-        brand
-    } else {
-        border_col
-    };
-    let auto_label = if summary.note_auto_height {
-        "Height: Auto"
-    } else {
-        "Height: Custom"
-    };
-    panel = panel.child(
-        div()
-            .id("el-tb-note-auto-height")
-            .w_full()
-            .h(px(28.0))
-            .px(px(8.0))
+        let sample_shadow = theme.shadows(token);
+        let sample = div()
+            .size(px(22.0))
             .rounded(px(4.0))
-            .border(px(0.5))
-            .border_color(auto_b)
+            .bg(summary.fill_color)
+            .border(px(0.75))
+            .border_color(border_col)
+            .when(!sample_shadow.is_empty(), |sample| {
+                sample.shadow(sample_shadow.into())
+            });
+        let button = div()
+            .id(SharedString::from(format!("el-tb-note-shadow-{id}")))
+            .w(px(38.0))
+            .h(px(38.0))
+            .overflow_hidden()
+            .rounded(px(4.0))
+            .border(px(1.0))
+            .border_color(if active { brand } else { border_col })
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(TYPOGRAPHY.font_xs_px))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(auto_fg)
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.edgeless_element_action(
-                    EdgelessElementAction::ToggleNoteAutoHeight,
+                    EdgelessElementAction::SetNoteShadow(token_str.clone()),
                     window,
                     cx,
                 );
             }))
             .snapshot(
-                "chrome.edgeless_element_toolbar.note_style.auto_height",
+                ui::snap_id!("chrome.edgeless_element_toolbar.note_style.shadow.{id}"),
                 Some("chrome.edgeless_element_toolbar.note_style_panel"),
             )
-            .snapshot_text(auto_label)
-            .child(auto_label),
+            .snapshot_text(label)
+            .child(sample);
+        shadow_row = shadow_row.child(attach_tooltip(button, label, palette));
+    }
+    panel = panel.child(shadow_row);
+
+    panel = panel.child(section_title("Border", palette));
+    let mut border_row = div().flex().items_center().gap(px(4.0));
+    let icon = palette.icon;
+    for (i, &width) in NOTE_BORDER_SIZES.iter().enumerate() {
+        let active = summary.note_border_style != StrokeStyle::None
+            && (summary.note_border_size - width).abs() < 0.5;
+        let radius = 2.0 + i as f32 * 0.7;
+        let id = width.round() as i32;
+        border_row = border_row.child(
+            div()
+                .id(SharedString::from(format!("el-tb-note-bw-{id}")))
+                .size(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .when(active, |s| s.bg(hover_bg))
+                .hover(move |s| s.bg(hover_bg))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.edgeless_element_action(
+                        EdgelessElementAction::SetNoteBorderSize(width),
+                        window,
+                        cx,
+                    );
+                }))
+                .snapshot(
+                    ui::snap_id!("chrome.edgeless_element_toolbar.note_style.border_size.{id}"),
+                    Some("chrome.edgeless_element_toolbar.note_style_panel"),
+                )
+                .snapshot_text(format_args!("{id}px"))
+                .child(
+                    div()
+                        .size(px(2.0 * radius))
+                        .rounded(px(radius))
+                        .bg(if active { brand } else { icon }),
+                ),
+        );
+    }
+    border_row = border_row.child(div().w(px(1.0)).h(px(16.0)).bg(border_col));
+    for (id, label, style) in [
+        ("solid", "Solid", StrokeStyle::Solid),
+        ("dash", "Dash", StrokeStyle::Dash),
+        ("none", "None", StrokeStyle::None),
+    ] {
+        let active = summary.note_border_style == style;
+        let button = div()
+            .id(SharedString::from(format!("el-tb-note-bs-{id}")))
+            .size(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .when(active, |s| s.bg(hover_bg))
+            .hover(move |s| s.bg(hover_bg))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.edgeless_element_action(
+                    EdgelessElementAction::SetNoteBorderStyle(style),
+                    window,
+                    cx,
+                );
+            }))
+            .snapshot(
+                ui::snap_id!("chrome.edgeless_element_toolbar.note_style.border.{id}"),
+                Some("chrome.edgeless_element_toolbar.note_style_panel"),
+            )
+            .snapshot_text(label)
+            .child(stroke_style_glyph(style, if active { brand } else { icon }));
+        border_row = border_row.child(attach_tooltip(button, label, palette));
+    }
+    panel = panel.child(border_row);
+
+    panel = panel.child(section_title("Corner Radius", palette));
+    let track = Rc::new(Cell::new((0.0, 0.0)));
+    let paint_track = track.clone();
+    let drag = window.use_state(cx, |_, _| None::<f64>);
+    let radius = drag
+        .read(cx)
+        .unwrap_or(summary.note_border_radius)
+        .clamp(0.0, 32.0);
+    let select_radius = move |x: ui::Pixels| {
+        let (left, width) = track.get();
+        if width <= 0.0 {
+            return None;
+        }
+        let position = ((f32::from(x) - left) / width).clamp(0.0, 1.0);
+        let index = (position * (NOTE_CORNER_RADII.len() - 1) as f32).round() as usize;
+        Some(NOTE_CORNER_RADII[index].1)
+    };
+    let finish_drag = Rc::new(cx.listener({
+        let drag = drag.clone();
+        let select_radius = select_radius.clone();
+        move |view, event: &ui::MouseUpEvent, window, cx| {
+            let dragging = drag.update(cx, |value, cx| {
+                let changed = value.take().is_some();
+                if changed {
+                    cx.notify();
+                }
+                changed
+            });
+            if dragging && let Some(radius) = select_radius(event.position.x) {
+                cx.stop_propagation();
+                view.edgeless_element_action(
+                    EdgelessElementAction::SetNoteBorderRadius(radius),
+                    window,
+                    cx,
+                );
+            }
+        }
+    }));
+    let outside_finish = finish_drag.clone();
+    let slider_bg = palette.border;
+    panel = panel.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .id("el-tb-note-radius")
+                    .flex_1()
+                    .h(px(24.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, {
+                        let drag = drag.clone();
+                        let select_radius = select_radius.clone();
+                        move |event, _, cx| {
+                            cx.stop_propagation();
+                            drag.update(cx, |value, cx| {
+                                *value = select_radius(event.position.x);
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .on_mouse_move({
+                        let select_radius = select_radius.clone();
+                        move |event, _, cx| {
+                            drag.update(cx, |value, cx| {
+                                if value.is_some()
+                                    && let Some(next) = select_radius(event.position.x)
+                                    && *value != Some(next)
+                                {
+                                    *value = Some(next);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                        finish_drag(event, window, cx);
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
+                        outside_finish(event, window, cx);
+                    })
+                    .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                        if matches!(event, ClickEvent::Touch(_))
+                            && let Some(radius) = select_radius(event.position().x)
+                        {
+                            cx.stop_propagation();
+                            view.edgeless_element_action(
+                                EdgelessElementAction::SetNoteBorderRadius(radius),
+                                window,
+                                cx,
+                            );
+                        }
+                    }))
+                    .snapshot(
+                        "chrome.edgeless_element_toolbar.note_style.radius.slider",
+                        Some("chrome.edgeless_element_toolbar.note_style_panel"),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                paint_track.set((
+                                    f32::from(bounds.origin.x) + 6.0,
+                                    f32::from(bounds.size.width) - 12.0,
+                                ));
+                            },
+                            move |bounds, (), window, _| {
+                                let left = bounds.origin.x + px(6.0);
+                                let center = bounds.origin.y + bounds.size.height * 0.5;
+                                let width = (bounds.size.width - px(12.0)).max(px(0.0));
+                                let steps = NOTE_CORNER_RADII.len() - 1;
+                                let nearest = NOTE_CORNER_RADII
+                                    .iter()
+                                    .enumerate()
+                                    .min_by(|(_, a), (_, b)| {
+                                        (radius - a.1).abs().total_cmp(&(radius - b.1).abs())
+                                    })
+                                    .map_or(0, |(index, _)| index);
+                                let filled = width * (nearest as f32 / steps as f32);
+                                for (len, color) in [(width, slider_bg), (filled, brand)] {
+                                    window.paint_quad(
+                                        ui::fill(
+                                            Bounds::new(
+                                                point(left, center - px(2.0)),
+                                                size(len, px(4.0)),
+                                            ),
+                                            color,
+                                        )
+                                        .corner_radii(px(2.0)),
+                                    );
+                                }
+                                for index in 0..=steps {
+                                    window.paint_quad(
+                                        ui::fill(
+                                            Bounds::new(
+                                                point(
+                                                    left + width * (index as f32 / steps as f32)
+                                                        - px(2.0),
+                                                    center - px(2.0),
+                                                ),
+                                                size(px(4.0), px(4.0)),
+                                            ),
+                                            if index <= nearest { brand } else { slider_bg },
+                                        )
+                                        .corner_radii(px(2.0)),
+                                    );
+                                }
+                                window.paint_quad(
+                                    ui::fill(
+                                        Bounds::new(
+                                            point(left + filled - px(5.0), center - px(5.0)),
+                                            size(px(10.0), px(10.0)),
+                                        ),
+                                        brand,
+                                    )
+                                    .corner_radii(px(5.0)),
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(30.0))
+                    .text_size(px(11.0))
+                    .text_color(palette.text_primary)
+                    .child(format!("{}", radius.round() as u32)),
+            ),
     );
 
     if !shadows.is_empty() {
@@ -470,7 +549,7 @@ pub(super) fn build_scale_dropdown<V: EdgelessElementToolbarHost>(
                     this.edgeless_element_action(action.clone(), window, cx);
                 }))
                 .snapshot(
-                    format_args!("chrome.edgeless_element_toolbar.sub.scale_{pct}"),
+                    ui::snap_id!("chrome.edgeless_element_toolbar.sub.scale_{pct}"),
                     Some("chrome.edgeless_element_toolbar.sub_menu"),
                 )
                 .snapshot_text(&label)

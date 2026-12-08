@@ -220,6 +220,7 @@ pub struct PlaygroundView {
     pub(crate) nav_history: Vec<String>,
     /// Optional host callback invoked when the active workspace document id changes.
     pub(crate) on_active_doc_changed: Option<Box<dyn FnMut(&str)>>,
+    on_open_doc_info: Option<Box<dyn FnMut(&str)>>,
     pub(crate) blob_fetches: BTreeMap<String, BlobFetchState>,
     pub(crate) blob_uploads: BTreeMap<String, view_room::BlobUploadState>,
     pub(crate) dirty_text: Option<BTreeSet<String>>,
@@ -418,6 +419,7 @@ impl PlaygroundView {
             last_opened_embed_doc: None,
             nav_history: Vec::new(),
             on_active_doc_changed: None,
+            on_open_doc_info: None,
             blob_fetches: BTreeMap::new(),
             blob_uploads: BTreeMap::new(),
             dirty_text: None,

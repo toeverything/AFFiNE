@@ -1,5 +1,12 @@
 //! Spatial Edgeless canvas state, layout caching, and world-space item preparation.
 
+mod surface_block;
+
+pub use surface_block::{
+    EMBED_SYNCED_HEADER_HEIGHT, canvas_caption_shift, embed_synced_pre_fold_height,
+};
+pub(super) use surface_block::{PaintSurfaceBlock, SyncedDocCard, prepare_surface_block};
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     rc::{Rc, Weak},
@@ -10,9 +17,7 @@ use serde_json::Value as JsonValue;
 use ui::{BorderStyle, Bounds, Hsla, Pixels, Point, Size, point, px};
 
 use crate::{
-    block_flow::{
-        BlockFlow, CAPTION_GAP, CaptionDraft, FlowBlock, FlowLayout, ImageSlot, InlineLayout,
-    },
+    block_flow::{BlockFlow, CaptionDraft, FlowLayout, ImageSlot, InlineLayout},
     editor_session::{DocPoint, DocumentSelection},
     surface::{SurfaceLayout, WorldBounds},
     theme::{Palette, PlaygroundTheme},
@@ -140,6 +145,7 @@ pub struct NoteHeaderEntry {
 pub struct EmbedHeaderEntry {
     pub target_page_id: String,
     pub id_hash: u64,
+    pub folded: bool,
 }
 
 /// Header index of one page snapshot. `sync` rebuilds it only when the document epoch, the
@@ -182,6 +188,7 @@ impl NoteHeaderIndexCache {
                             let entry = EmbedHeaderEntry {
                                 target_page_id: page_id.clone(),
                                 id_hash: fnv1a_64(&child.id),
+                                folded: embed_synced_pre_fold_height(child).is_some(),
                             };
                             self.surface_embeds.insert(child.id.clone(), entry);
                         }
@@ -586,142 +593,6 @@ pub(super) struct PaintEdgelessText {
     pub(super) scale: f32,
     pub(super) rotate_deg: f32,
     pub(super) layout: Rc<FlowLayout>,
-}
-
-/// Resolved surface-parented block (`image`, `embed-linked-doc`, `embed-synced-doc`,
-/// `ExternalEmbed`) with its cached `FlowLayout` and rotation/scale.
-pub(super) struct PaintSurfaceBlock {
-    pub(super) world_aabb: WorldRect,
-    pub(super) id: String,
-    pub(super) index: String,
-    pub(super) rect: WorldRect,
-    pub(super) scale: f32,
-    pub(super) rotate_deg: f32,
-    pub(super) layout: Rc<FlowLayout>,
-}
-
-/// Unscaled vertical shift that moves `block`'s caption slot from its flow position to
-/// [`CAPTION_GAP`] below a canvas frame `frame_h` world px tall at `scale`, where BlockSuite
-/// draws the caption of a canvas block.
-pub fn canvas_caption_shift(block: &FlowBlock, frame_h: f32, scale: f32) -> Option<f32> {
-    let slot = block.body.caption_slot.as_ref()?;
-    Some(frame_h / scale + CAPTION_GAP - block.y - slot.rect.y)
-}
-
-pub(super) fn prepare_surface_block(
-    state: &mut EdgelessCanvasState,
-    child: &BlockNode,
-    input: &EdgelessRenderInput<'_>,
-    live_override: Option<(WorldRect, Option<f32>)>,
-    window: &ui::Window,
-) -> Option<PaintSurfaceBlock> {
-    let xywh = child.props.get("prop:xywh").and_then(JsonValue::as_str)?;
-    let mut rect = parse_xywh(xywh)?;
-    let scale = prop_f32(child, "prop:scale", 1.0).clamp(0.1, 10.0);
-    let mut rotate_deg = prop_f32(child, "prop:rotate", 0.0);
-    if let Some((ov_rect, ov_rot)) = live_override {
-        rect = ov_rect;
-        if let Some(r) = ov_rot {
-            rotate_deg = r;
-        }
-    }
-    let inner_width = (rect.w / scale).max(60.0);
-    let is_rtl = input.direction.is_rtl();
-    let key = (
-        input.doc_rev,
-        inner_width.to_bits(),
-        scale.to_bits(),
-        input.theme,
-        input.env_rev,
-        input.preview_rev,
-        input.preedit_nonce,
-        is_rtl,
-        input.form_factor,
-        input.utc_offset_minutes,
-    );
-    let layout = match state.surface_block_flows.get_mut(&child.id) {
-        Some(cached) if cached.key == key => cached.layout.clone(),
-        _ => {
-            let flow_input = crate::block_flow::FlowInput {
-                typography: Default::default(),
-                snapshot: input.snapshot,
-                width: inner_width,
-                theme: input.theme,
-                page_titles: input.page_titles,
-                images: input.images,
-                pdf_previews: input.pdf_previews,
-                doc_directory: input.doc_directory,
-                equation_draft: None,
-                env_rev: input.env_rev,
-                direction: input.direction,
-                form_factor: input.form_factor,
-                default_code_line_numbers: input.default_code_line_numbers,
-                utc_offset_minutes: input.utc_offset_minutes,
-                utc_offset_at: input.utc_offset_at,
-            };
-            let draft = state
-                .caption_draft
-                .clone()
-                .filter(|d| d.block_id == child.id);
-            let entry = state
-                .surface_block_flows
-                .entry(child.id.clone())
-                .or_insert_with(|| CachedNoteFlow {
-                    flow: BlockFlow::new(),
-                    key: (
-                        u64::MAX,
-                        0,
-                        0,
-                        input.theme,
-                        0,
-                        0,
-                        0,
-                        !is_rtl,
-                        input.form_factor,
-                        0,
-                    ),
-                    layout: Rc::new(FlowLayout {
-                        blocks: Vec::new(),
-                        width: inner_width,
-                        height: 0.0,
-                        direction: input.direction,
-                        stats: Default::default(),
-                    }),
-                    order_badge: None,
-                });
-            entry.flow.caption_draft = draft;
-            let laid_out =
-                entry
-                    .flow
-                    .layout_nodes(std::slice::from_ref(child), &flow_input, window);
-            state.last_frame_relayouts += laid_out.stats.laid_out as u64;
-            let rc = Rc::new(laid_out);
-            entry.key = key;
-            entry.layout = rc.clone();
-            rc
-        }
-    };
-    // Content taller than the frame grows it; the caption stays outside, below the frame.
-    if !matches!(child.content, BlockContent::Image { .. })
-        && let Some(block) = layout.blocks.first()
-    {
-        rect.h = rect.h.max(block.body.content_height() * scale);
-    }
-    let index = child
-        .props
-        .get("prop:index")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("a0")
-        .to_string();
-    Some(PaintSurfaceBlock {
-        world_aabb: rotated_bounds(rect, rotate_deg),
-        id: child.id.clone(),
-        index,
-        rect,
-        scale,
-        rotate_deg,
-        layout,
-    })
 }
 
 /// Resolve a BlockSuite `{ light, dark }` color map or string color token against `theme`.

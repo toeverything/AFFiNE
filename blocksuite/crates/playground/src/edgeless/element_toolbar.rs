@@ -2,7 +2,9 @@
 //! single-undo-step property updates and common actions across selected Shape / Note /
 //! Connector / Text / Frame items.
 
-use blocksuite_playground_doc::read::{ColorValue, EndpointStyle, NoteDisplayMode, StrokeStyle};
+use blocksuite_playground_doc::read::{
+    ColorValue, EndpointStyle, NoteDisplayMode, ShapeStyle, StrokeStyle, SurfaceElementKind,
+};
 use ui::{AnyElement, Context, Pixels, Size, Window};
 use y_octo::{Any, SessionValue};
 
@@ -456,10 +458,12 @@ impl PlaygroundView {
                 | EdgelessElementAction::FlipConnectorDirection
                 | EdgelessElementAction::SetStrokeWidth(_)
                 | EdgelessElementAction::SetShapeType(_)
+                | EdgelessElementAction::SetRoughStyle(_)
                 | EdgelessElementAction::SetConnectorMode(_)
                 | EdgelessElementAction::SetTextAlign(_)
-        ) {
-            self.edgeless.authoring.open_sub_menu = None;
+        ) && self.edgeless.authoring.open_sub_menu.take().is_some()
+        {
+            cx.notify();
         }
         let Some(snapshot) = self.snapshot.clone() else {
             return;
@@ -512,6 +516,7 @@ impl PlaygroundView {
                     (EdgelessElementAction::SetColor { slot, color }, _) => {
                         apply_color_to_element(
                             page,
+                            &snapshot,
                             id,
                             *kind,
                             surface_id.as_deref(),
@@ -525,6 +530,7 @@ impl PlaygroundView {
                     (EdgelessElementAction::SetFillColor(token), _) => {
                         apply_color_to_element(
                             page,
+                            &snapshot,
                             id,
                             *kind,
                             surface_id.as_deref(),
@@ -538,6 +544,7 @@ impl PlaygroundView {
                     (EdgelessElementAction::SetStrokeColor(token), _) => {
                         apply_color_to_element(
                             page,
+                            &snapshot,
                             id,
                             *kind,
                             surface_id.as_deref(),
@@ -551,6 +558,7 @@ impl PlaygroundView {
                     (EdgelessElementAction::SetTextColor(token), _) => {
                         apply_color_to_element(
                             page,
+                            &snapshot,
                             id,
                             *kind,
                             surface_id.as_deref(),
@@ -603,36 +611,40 @@ impl PlaygroundView {
                             )?;
                         }
                     }
-                    (EdgelessElementAction::ToggleRoughStyle, SpatialItemKind::Shape) => {
-                        if let Some(sid) = surface_id {
-                            let style = if next_scribbled {
-                                "Scribbled"
-                            } else {
-                                "General"
-                            };
-                            page.set_surface_element_field(
-                                sid,
-                                id,
-                                "shapeStyle",
-                                SessionValue::Any(Any::String(style.into())),
-                                now_ms,
-                            )?;
-                        }
-                    }
-                    (EdgelessElementAction::ToggleRoughStyle, SpatialItemKind::Connector) => {
-                        if let Some(sid) = surface_id {
-                            page.set_surface_element_field(
-                                sid,
-                                id,
-                                "rough",
-                                SessionValue::Any(if next_scribbled {
-                                    Any::True
-                                } else {
-                                    Any::False
-                                }),
-                                now_ms,
-                            )?;
-                        }
+                    (
+                        EdgelessElementAction::SetRoughStyle(_)
+                        | EdgelessElementAction::ToggleRoughStyle,
+                        SpatialItemKind::Shape | SpatialItemKind::Connector,
+                    ) => {
+                        let desired = match &action {
+                            EdgelessElementAction::SetRoughStyle(scribbled) => *scribbled,
+                            _ => next_scribbled,
+                        };
+                        let Some((sid, element)) = super::find_surface_element(&snapshot, id)
+                        else {
+                            continue;
+                        };
+                        let (field, value) = match &element.kind {
+                            SurfaceElementKind::Shape(shape)
+                                if (shape.shape_style == ShapeStyle::Scribbled) != desired =>
+                            {
+                                let style = if desired { "Scribbled" } else { "General" };
+                                ("shapeStyle", Any::String(style.into()))
+                            }
+                            SurfaceElementKind::Connector(connector)
+                                if connector.rough != desired =>
+                            {
+                                ("rough", if desired { Any::True } else { Any::False })
+                            }
+                            _ => continue,
+                        };
+                        page.set_surface_element_field(
+                            sid,
+                            id,
+                            field,
+                            SessionValue::Any(value),
+                            now_ms,
+                        )?;
                     }
                     (EdgelessElementAction::SetShapeType(preset), SpatialItemKind::Shape) => {
                         if let Some(sid) = surface_id {

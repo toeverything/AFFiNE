@@ -1,6 +1,9 @@
 //! Screen-space Edgeless zoom toolbar (`chrome.edgeless_zoom`).
 
-use ui::{AnyElement, MouseButton, Window, canvas, div, point, prelude::*, px, size};
+use ui::{AnyElement, MouseButton, Window, canvas, div, prelude::*, px};
+
+use crate::theme::IconPaint;
+use ui_tokens::icons;
 
 use super::motion::{
     bind_chrome_button, chrome_motion_for_view, chrome_tooltip_element, chrome_viewport_probe,
@@ -72,7 +75,8 @@ pub fn build_zoom_controls<V: 'static>(
                        id: &'static str,
                        snap_suffix: &'static str,
                        label: ui::SharedString,
-                       width: f32| {
+                       width: f32,
+                       icon: Option<&'static icons::IconDef>| {
         let target = ChromeHoverTarget::Zoom(idx);
         let m_down = motion.clone();
         let btn = div()
@@ -96,7 +100,18 @@ pub fn build_zoom_controls<V: 'static>(
                 Some("chrome.edgeless_zoom"),
             )
             .snapshot_text(&label)
-            .child(label);
+            .child(if let Some(icon) = icon {
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        IconPaint::from_def(icon).paint(bounds, icon_color, window, cx);
+                    },
+                )
+                .size(px(24.0))
+                .into_any_element()
+            } else {
+                label.into_any_element()
+            });
         bind_chrome_button(btn, target, &motion, cx, false, palette, theme)
     };
 
@@ -121,10 +136,11 @@ pub fn build_zoom_controls<V: 'static>(
         .child(
             canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| paint_fit_icon(bounds, icon_color, window),
+                move |bounds, _, window, cx| {
+                    IconPaint::from_def(&icons::VIEW_BAR).paint(bounds, icon_color, window, cx);
+                },
             )
-            .w(px(16.0))
-            .h(px(16.0)),
+            .size(px(24.0)),
         );
     let fit_btn = bind_chrome_button(fit_btn, fit_target, &motion, cx, false, palette, theme);
 
@@ -154,16 +170,37 @@ pub fn build_zoom_controls<V: 'static>(
         .snapshot("chrome.edgeless_zoom", Some(EDGELESS_VIEWPORT_ID))
         .child(fit_btn)
         .child(
-            make_button(1, "edgeless-zoom-out", "out", "\u{2212}".into(), w_step)
-                .on_click(cx.listener(on_out)),
+            make_button(
+                1,
+                "edgeless-zoom-out",
+                "out",
+                "Zoom out".into(),
+                w_step,
+                Some(&icons::MINUS),
+            )
+            .on_click(cx.listener(on_out)),
         )
         .child(
-            make_button(2, "edgeless-zoom-reset", "reset", pct_label.into(), w_reset)
-                .on_click(cx.listener(on_reset)),
+            make_button(
+                2,
+                "edgeless-zoom-reset",
+                "reset",
+                pct_label.into(),
+                w_reset,
+                None,
+            )
+            .on_click(cx.listener(on_reset)),
         )
         .child(
-            make_button(3, "edgeless-zoom-in", "in", "+".into(), w_step)
-                .on_click(cx.listener(on_in)),
+            make_button(
+                3,
+                "edgeless-zoom-in",
+                "in",
+                "Zoom in".into(),
+                w_step,
+                Some(&icons::PLUS),
+            )
+            .on_click(cx.listener(on_in)),
         );
 
     if !shadows.is_empty() {
@@ -196,32 +233,4 @@ pub fn build_zoom_controls<V: 'static>(
         .child(bar)
         .child(zoom_tooltip)
         .into_any_element()
-}
-
-fn paint_fit_icon(bounds: ui::Bounds<ui::Pixels>, color: ui::Hsla, window: &mut Window) {
-    let x0 = f32::from(bounds.origin.x) + 2.5;
-    let y0 = f32::from(bounds.origin.y) + 2.5;
-    let x1 = f32::from(bounds.origin.x) + f32::from(bounds.size.width) - 2.5;
-    let y1 = f32::from(bounds.origin.y) + f32::from(bounds.size.height) - 2.5;
-    let arm = 3.5;
-    let sw = 1.4;
-    for (qx, qy, qw, qh) in [
-        // Top-left bracket
-        (x0, y0, arm, sw),
-        (x0, y0, sw, arm),
-        // Top-right bracket
-        (x1 - arm, y0, arm, sw),
-        (x1 - sw, y0, sw, arm),
-        // Bottom-right bracket
-        (x1 - arm, y1 - sw, arm, sw),
-        (x1 - sw, y1 - arm, sw, arm),
-        // Bottom-left bracket
-        (x0, y1 - sw, arm, sw),
-        (x0, y1 - arm, sw, arm),
-    ] {
-        window.paint_quad(ui::fill(
-            ui::Bounds::new(point(px(qx), px(qy)), size(px(qw), px(qh))),
-            color,
-        ));
-    }
 }

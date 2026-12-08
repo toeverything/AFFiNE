@@ -2,9 +2,8 @@
 
 use blocksuite_playground_doc::read::BlockNode;
 use ui::{
-    AnyElement, BorderStyle, Bounds, Context, Corners, Div, Edges, ElementId, FontWeight, Hsla,
-    MouseButton, PathBuilder, Pixels, SharedString, Stateful, Window, canvas, div, point,
-    prelude::*, px, size,
+    AnyElement, BorderStyle, Bounds, Context, Corners, Div, Edges, ElementId, Hsla, MouseButton,
+    PathBuilder, Pixels, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, size,
 };
 
 use crate::{
@@ -34,24 +33,6 @@ pub(super) struct NoteScreenGeometry {
     pub(super) zoom: f32,
     pub(super) world_h: f32,
     pub(super) radius: f32,
-}
-
-pub(super) struct HeaderBarSpec<'a> {
-    pub(super) id: ElementId,
-    pub(super) block_id: &'a str,
-    pub(super) readonly: bool,
-    pub(super) bounds: (f32, f32, f32, f32),
-    pub(super) scale: f32,
-    pub(super) px_pad: f32,
-    pub(super) title_size: f32,
-    pub(super) icon_size: f32,
-    pub(super) border_col: Hsla,
-    pub(super) icon_name: &'static str,
-    pub(super) title: &'a str,
-    pub(super) title_color: Hsla,
-    pub(super) bold: bool,
-    pub(super) leading: Option<AnyElement>,
-    pub(super) trailing: Vec<AnyElement>,
 }
 
 /// Element id of one header control: a static prefix and the hash of the block id.
@@ -148,82 +129,6 @@ pub(super) fn header_title(title: &str) -> &str {
         "" => "Untitled",
         trimmed => trimmed,
     }
-}
-
-/// The docked header bar. The caller adds the harness snapshot, so that release builds keep
-/// no snapshot id text.
-pub(super) fn docked_header_bar(
-    spec: HeaderBarSpec<'_>,
-    palette: &Palette,
-    cx: &mut Context<PlaygroundView>,
-) -> Stateful<Div> {
-    let fw = if spec.bold {
-        FontWeight::SEMIBOLD
-    } else {
-        FontWeight::MEDIUM
-    };
-    let scale = spec.scale;
-    let label = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .text_size(px(spec.title_size * scale))
-        .font_weight(fw)
-        .text_color(spec.title_color)
-        .truncate()
-        .child(SharedString::from(header_title(spec.title)));
-    let left_row = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .gap(px(4.0 * scale))
-        .children(spec.leading)
-        .child(icon_canvas(
-            spec.icon_name,
-            spec.icon_size * scale,
-            palette.icon,
-        ))
-        .child(label);
-    let right_row = (!spec.trailing.is_empty()).then(|| {
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(4.0 * scale))
-            .children(spec.trailing)
-    });
-    let (fx, fy, fw, fh) = spec.bounds;
-    let mut bar = div()
-        .id(spec.id)
-        .absolute()
-        .left(px(fx))
-        .top(px(fy))
-        .w(px(fw))
-        .h(px(fh));
-    bar = bar
-        .px(px(spec.px_pad * scale))
-        .rounded(px(6.0 * scale))
-        .bg(palette.panel.opacity(0.95));
-    bar = bar
-        .border(px(scale))
-        .border_color(spec.border_col)
-        .flex()
-        .items_center()
-        .gap(px(4.0 * scale))
-        .child(left_row)
-        .children(right_row);
-    if !spec.readonly {
-        let block_id = spec.block_id.to_string();
-        bar = bar.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.handle_edgeless_header_bar_mouse_down(&block_id, window, cx);
-            }),
-        );
-    }
-    bar
 }
 
 pub(super) fn full_overlay_canvas<F>(painter: F) -> AnyElement

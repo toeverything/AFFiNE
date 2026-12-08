@@ -374,7 +374,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         )
         .child(text_action_btn(
             "el-tb-unlock",
-            "chrome.edgeless_element_toolbar.unlock",
+            ui::snap_id!("chrome.edgeless_element_toolbar.unlock"),
             "Click to unlock",
             118.0,
             false,
@@ -412,7 +412,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             64.0,
             text_action_btn(
                 "el-tb-release-group",
-                "chrome.edgeless_element_toolbar.release_from_group",
+                ui::snap_id!("chrome.edgeless_element_toolbar.release_from_group"),
                 "Release",
                 64.0,
                 false,
@@ -429,7 +429,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             66.0,
             text_action_btn(
                 "el-tb-wrap-frame",
-                "chrome.edgeless_element_toolbar.frame",
+                ui::snap_id!("chrome.edgeless_element_toolbar.frame"),
                 "Frame",
                 66.0,
                 false,
@@ -446,7 +446,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             66.0,
             text_action_btn(
                 "el-tb-group",
-                "chrome.edgeless_element_toolbar.group",
+                ui::snap_id!("chrome.edgeless_element_toolbar.group"),
                 "Group",
                 66.0,
                 false,
@@ -464,7 +464,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             58.0,
             text_action_btn(
                 "el-tb-align",
-                "chrome.edgeless_element_toolbar.align",
+                ui::snap_id!("chrome.edgeless_element_toolbar.align"),
                 "Align",
                 58.0,
                 open_sub == Some(ElementSubMenu::Align),
@@ -487,7 +487,6 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         &summary,
         open_color_picker,
         open_sub,
-        compact,
         palette,
         panel_bg,
         cx,
@@ -504,7 +503,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             BTN_SIZE,
             icon_action_btn(
                 "el-tb-draw-connector",
-                "chrome.edgeless_element_toolbar.draw_connector",
+                ui::snap_id!("chrome.edgeless_element_toolbar.draw_connector"),
                 "Draw connector",
                 "ConnectorCIcon",
                 false,
@@ -519,7 +518,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         BTN_SIZE,
         icon_action_btn(
             "el-tb-lock",
-            "chrome.edgeless_element_toolbar.lock",
+            ui::snap_id!("chrome.edgeless_element_toolbar.lock"),
             "Lock",
             "LockIcon",
             false,
@@ -645,7 +644,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
     };
     bar = bar.child(custom_icon_btn(
         "el-tb-more",
-        "chrome.edgeless_element_toolbar.more",
+        ui::snap_id!("chrome.edgeless_element_toolbar.more"),
         "More",
         BTN_SIZE,
         show_tooltips,
@@ -692,6 +691,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
             viewport_height,
             palette,
             theme,
+            window,
             cx,
         )
     {

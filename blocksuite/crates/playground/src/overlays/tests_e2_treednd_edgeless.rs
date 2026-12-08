@@ -486,7 +486,7 @@ fn e2_edgeless_zoom_bar_bottom_left_fit_motion_and_element_toolbar_undo() {
             .contains_key("chrome.edgeless_element_toolbar.fill")
     );
     assert!(
-        sel_snap
+        !sel_snap
             .elements
             .contains_key("chrome.edgeless_element_toolbar.stroke_style")
     );
@@ -501,17 +501,39 @@ fn e2_edgeless_zoom_bar_bottom_left_fit_motion_and_element_toolbar_undo() {
             .contains_key("chrome.edgeless_element_toolbar.font_size")
     );
 
-    // Toggle color picker -> set fill -> set stroke style -> toggle rough -> undo step by step.
     app.update(|cx| {
         win.update(cx, |v, _, cx| {
             v.apply_edgeless_element_action(
                 EdgelessElementAction::ToggleColorPicker(ElementColorSlot::Fill),
                 cx,
             );
+        })
+    })
+    .unwrap();
+    hw.request_frame();
+    app.update(|cx| {
+        win.update(cx, |v, w, _| {
             assert_eq!(
                 v.edgeless_element_color_picker(),
                 Some(ElementColorSlot::Fill)
             );
+            let frame = w.frame_snapshot();
+            assert!(
+                frame
+                    .elements
+                    .contains_key("chrome.edgeless_element_toolbar.sub.style_dash")
+            );
+            for slot in ["fill", "stroke"] {
+                let prefix = format!("chrome.edgeless_element_toolbar.color.{slot}.");
+                assert!(frame.elements.keys().any(|id| id.starts_with(&prefix)));
+            }
+        })
+    })
+    .unwrap();
+
+    // Style changes and undo use the same Shape selection.
+    app.update(|cx| {
+        win.update(cx, |v, _, cx| {
             v.apply_edgeless_element_action(
                 EdgelessElementAction::SetFillColor("--affine-palette-shape-blue".into()),
                 cx,

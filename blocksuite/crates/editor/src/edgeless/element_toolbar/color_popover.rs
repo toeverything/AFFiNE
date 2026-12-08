@@ -34,10 +34,11 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
     let (swatches, cols) = palette_for_slot(slot, summary.is_note_fill, summary.is_shape_text);
-    let current_val = match slot {
-        ElementColorSlot::Fill => &summary.fill_color_value,
-        ElementColorSlot::Stroke => &summary.stroke_color_value,
-        ElementColorSlot::Text => &summary.text_color_value,
+    let paired = slot == ElementColorSlot::Fill && summary.has_shape_type;
+    let slots: &[_] = if paired {
+        &[ElementColorSlot::Fill, ElementColorSlot::Stroke]
+    } else {
+        std::slice::from_ref(&slot)
     };
 
     let (cell, gap) = (24.0, 4.0);
@@ -45,8 +46,8 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
     const CUSTOM_ROW_H: f32 = 26.0;
     const CUSTOM_ROW_GAP: f32 = 8.0;
 
-    let show_connector_line_styles =
-        slot == ElementColorSlot::Stroke && summary.has_connector_props;
+    let show_line_styles =
+        paired || (slot == ElementColorSlot::Stroke && summary.has_connector_props);
     const LINE_STYLES_ROW_H: f32 = 24.0;
     const LINE_STYLES_DIVIDER_H: f32 = 0.5;
     const LINE_STYLES_EXTRA_H: f32 =
@@ -62,7 +63,14 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
         + CUSTOM_ROW_H
         + 2.0 * PAD
         + 1.0
-        + if show_connector_line_styles {
+        + if paired {
+            let (stroke, cols) = palette_for_slot(ElementColorSlot::Stroke, false, false);
+            let rows = stroke.len().div_ceil(cols) as f32;
+            rows * (cell + gap) + 2.0 * (16.0 + CUSTOM_ROW_GAP)
+        } else {
+            0.0
+        }
+        + if show_line_styles {
             LINE_STYLES_EXTRA_H
         } else {
             0.0
@@ -81,12 +89,6 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
     let hover_bg = palette.hover;
     let brand_col = palette.brand;
     let dot_tokens = ColorDotTokens::new(palette, theme);
-    let slot_tag = match slot {
-        ElementColorSlot::Fill => "fill",
-        ElementColorSlot::Stroke => "stroke",
-        ElementColorSlot::Text => "text",
-    };
-
     let mut sub = isolate_floating_chrome(
         div()
             .absolute()
@@ -107,7 +109,7 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
         Some(EDGELESS_VIEWPORT_ID),
     );
 
-    if show_connector_line_styles {
+    if show_line_styles {
         let mut style_row = div()
             .h(px(LINE_STYLES_ROW_H))
             .flex()
@@ -149,7 +151,7 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
                         );
                     }))
                     .snapshot(
-                        format_args!("chrome.edgeless_element_toolbar.sub.style_{id}"),
+                        ui::snap_id!("chrome.edgeless_element_toolbar.sub.style_{id}"),
                         Some("chrome.edgeless_element_toolbar.color_picker"),
                     )
                     .snapshot_text(label)
@@ -189,7 +191,7 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
                         );
                     }))
                     .snapshot(
-                        format_args!("chrome.edgeless_element_toolbar.sub.lw_{w_int}"),
+                        ui::snap_id!("chrome.edgeless_element_toolbar.sub.lw_{w_int}"),
                         Some("chrome.edgeless_element_toolbar.color_picker"),
                     )
                     .snapshot_text(format_args!("{w_int}px"))
@@ -225,86 +227,103 @@ pub(super) fn build_color_picker_pill<V: EdgelessElementToolbarHost>(
             .child(div().w_full().h(px(LINE_STYLES_DIVIDER_H)).bg(border_col));
     }
 
-    let mut grid = div().flex().flex_col().gap(px(gap));
-    for row_chunk in swatches.chunks(cols) {
-        let mut row = div().flex().items_center().gap(px(gap));
-        for &swatch in row_chunk {
-            let color = swatch.resolve_hsla(theme);
-            let is_transparent = swatch.is_transparent();
-            let ignore_alpha = slot == ElementColorSlot::Stroke && summary.is_highlighter_width;
-            let selected = color_value_matches_swatch(current_val, swatch, theme, ignore_alpha);
-            let wire_val = swatch.to_color_value();
-            let el_id = SharedString::from(format!("el-tb-swatch-{slot_tag}-{}", swatch.key));
-            row = row.child(
+    for &slot in slots {
+        let (swatches, cols) = palette_for_slot(slot, summary.is_note_fill, summary.is_shape_text);
+        let (slot_tag, title, current_val) = match slot {
+            ElementColorSlot::Fill => ("fill", "Fill color", &summary.fill_color_value),
+            ElementColorSlot::Stroke => ("stroke", "Stroke color", &summary.stroke_color_value),
+            ElementColorSlot::Text => ("text", "Text color", &summary.text_color_value),
+        };
+        if paired {
+            sub = sub.child(
                 div()
-                    .id(el_id)
-                    .w(px(cell))
-                    .h(px(cell))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.edgeless_element_action(
-                            EdgelessElementAction::SetColor {
-                                slot,
-                                color: wire_val.clone(),
-                            },
-                            window,
-                            cx,
-                        );
-                    }))
-                    .snapshot(
-                        format_args!(
-                            "chrome.edgeless_element_toolbar.color.{slot_tag}.{}",
-                            swatch.key
-                        ),
-                        Some("chrome.edgeless_element_toolbar.color_picker"),
-                    )
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| {
-                                let w = f32::from(bounds.size.width);
-                                let h = f32::from(bounds.size.height);
-                                let cx_b = f32::from(bounds.origin.x) + w * 0.5;
-                                let cy_b = f32::from(bounds.origin.y) + h * 0.5;
-                                if selected {
-                                    let ring = (cell - 3.0).min(23.0);
-                                    window.paint_quad(ui::quad(
-                                        Bounds::new(
-                                            point(px(cx_b - ring * 0.5), px(cy_b - ring * 0.5)),
-                                            size(px(ring), px(ring)),
-                                        ),
-                                        Corners::all(px(ring * 0.5)),
-                                        ui::transparent_black(),
-                                        Edges::all(px(1.5)),
-                                        brand_col,
-                                        BorderStyle::Solid,
-                                    ));
-                                }
-                                paint_color_dot(
-                                    bounds,
-                                    16.0,
-                                    color,
-                                    is_transparent,
-                                    dot_tokens,
-                                    window,
-                                );
-                            },
-                        )
-                        .w(px(cell))
-                        .h(px(cell)),
-                    ),
+                    .h(px(16.0))
+                    .text_size(px(TYPOGRAPHY.font_xs_px))
+                    .text_color(palette.text_secondary)
+                    .child(title),
             );
         }
-        grid = grid.child(row);
+        let mut grid = div().flex().flex_col().gap(px(gap));
+        for row_chunk in swatches.chunks(cols) {
+            let mut row = div().flex().items_center().gap(px(gap));
+            for &swatch in row_chunk {
+                let color = swatch.resolve_hsla(theme);
+                let is_transparent = swatch.is_transparent();
+                let ignore_alpha = slot == ElementColorSlot::Stroke && summary.is_highlighter_width;
+                let selected = color_value_matches_swatch(current_val, swatch, theme, ignore_alpha);
+                let wire_val = swatch.to_color_value();
+                let el_id = SharedString::from(format!("el-tb-swatch-{slot_tag}-{}", swatch.key));
+                row = row.child(
+                    div()
+                        .id(el_id)
+                        .w(px(cell))
+                        .h(px(cell))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.edgeless_element_action(
+                                EdgelessElementAction::SetColor {
+                                    slot,
+                                    color: wire_val.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        }))
+                        .snapshot(
+                            ui::snap_id!(
+                                "chrome.edgeless_element_toolbar.color.{slot_tag}.{}",
+                                swatch.key
+                            ),
+                            Some("chrome.edgeless_element_toolbar.color_picker"),
+                        )
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    let w = f32::from(bounds.size.width);
+                                    let h = f32::from(bounds.size.height);
+                                    let cx_b = f32::from(bounds.origin.x) + w * 0.5;
+                                    let cy_b = f32::from(bounds.origin.y) + h * 0.5;
+                                    if selected {
+                                        let ring = (cell - 3.0).min(23.0);
+                                        window.paint_quad(ui::quad(
+                                            Bounds::new(
+                                                point(px(cx_b - ring * 0.5), px(cy_b - ring * 0.5)),
+                                                size(px(ring), px(ring)),
+                                            ),
+                                            Corners::all(px(ring * 0.5)),
+                                            ui::transparent_black(),
+                                            Edges::all(px(1.5)),
+                                            brand_col,
+                                            BorderStyle::Solid,
+                                        ));
+                                    }
+                                    paint_color_dot(
+                                        bounds,
+                                        16.0,
+                                        color,
+                                        is_transparent,
+                                        dot_tokens,
+                                        window,
+                                    );
+                                },
+                            )
+                            .w(px(cell))
+                            .h(px(cell)),
+                        ),
+                );
+            }
+            grid = grid.child(row);
+        }
+        sub = sub.child(grid);
     }
-    sub = sub.child(grid);
 
     // Custom `#RRGGBB` input row.
     let parsed_custom = parse_custom_hex_color(&authoring.custom_color_hex);

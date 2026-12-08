@@ -2188,7 +2188,10 @@ mod cases {
         platform.run_until_parked();
         app.update(|cx| {
             win.update(cx, |v, _, _| {
-                assert!(v.edgeless.authoring.gesture.is_none());
+                assert!(matches!(
+                    v.edgeless.authoring.gesture,
+                    Some(crate::edgeless::EdgelessGesture::DragSelection { .. })
+                ));
                 assert!(v.edgeless.authoring.selection.contains("embed-synced-1"));
             })
         })

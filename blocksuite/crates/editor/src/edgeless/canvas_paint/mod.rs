@@ -1,5 +1,7 @@
 //! GPU painting and screen-space snapshot markers for the Edgeless spatial canvas.
 
+mod spatial_items;
+
 use ui::{
     AnyElement, Background, BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, ScaledPixels,
     SharedString, TransformationMatrix, Window, canvas, div, point, prelude::*, px, size,
@@ -8,9 +10,10 @@ use ui::{
 use crate::block_flow::{BlockPaint, FlowRect};
 
 use super::{
-    EDGELESS_VIEWPORT_ID, EdgelessCanvasState, EdgelessInlineEdit, EdgelessRenderInput,
-    EdgelessTool, FRAME_RADIUS, NOTE_CARD_PADDING, PaintItem, PaintSurfaceBlock,
-    PreparedEdgelessScene, WorldRect, bg_grid_gap, build_edgeless_authoring_overlay,
+    EDGELESS_VIEWPORT_ID, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, EdgelessInlineEdit,
+    EdgelessRenderInput, EdgelessTool, FRAME_RADIUS, NOTE_CARD_PADDING, PaintItem,
+    PaintSurfaceBlock, PreparedEdgelessScene, WorldRect, bg_grid_gap,
+    build_edgeless_authoring_overlay, canvas::SyncedDocCard, canvas_caption_shift,
     prepare_edgeless_scene, world_rect,
 };
 
@@ -650,151 +653,6 @@ pub fn build_edgeless_layer_prepared(
         .children(authoring_overlays)
         .children(controls)
         .into_any_element()
-}
-
-impl PaintSurfaceBlock {
-    /// Paint the content top-aligned and clipped to the block frame, rotated about its center,
-    /// with the caption below the frame.
-    fn paint(&self, window: &mut Window, cx: &mut ui::App) {
-        let (x, y) = self.rect.center();
-        let transform = TransformationMatrix::unit()
-            .translate(point(ScaledPixels(x), ScaledPixels(y)))
-            .rotate(ui::radians(self.rotate_deg.to_radians()))
-            .translate(point(ScaledPixels(-x), ScaledPixels(-y)))
-            .compose(
-                TransformationMatrix::unit()
-                    .translate(point(ScaledPixels(self.rect.x), ScaledPixels(self.rect.y)))
-                    .scale(size(self.scale, self.scale))
-                    .translate(point(
-                        ScaledPixels(-self.rect.x),
-                        ScaledPixels(-self.rect.y),
-                    )),
-            );
-        let clip = Bounds::new(
-            point(px(self.rect.x), px(self.rect.y)),
-            size(
-                px((self.rect.w / self.scale).max(1.0)),
-                px((self.rect.h / self.scale).max(1.0)),
-            ),
-        );
-        window.with_paint_transformation(transform, |window| {
-            window.with_local_paint_mask(ContentMask { bounds: clip }, |window| {
-                for block in &self.layout.blocks {
-                    block.body.paint_content(
-                        point(px(self.rect.x + block.x), px(self.rect.y)),
-                        BlockPaint::default(),
-                        window,
-                        cx,
-                    );
-                }
-            });
-            for block in &self.layout.blocks {
-                let Some(dy) = super::canvas_caption_shift(block, self.rect.h, self.scale) else {
-                    continue;
-                };
-                block.body.paint_caption(
-                    point(px(self.rect.x + block.x), px(self.rect.y + block.y + dy)),
-                    BlockPaint::default(),
-                    window,
-                    cx,
-                );
-            }
-        });
-    }
-}
-
-impl PreparedEdgelessScene {
-    /// Paint the frame contents in scene order under the caller's preview transform and clip.
-    pub fn paint_frame_contents(
-        &self,
-        viewport: Bounds<ui::Pixels>,
-        window: &mut Window,
-        cx: &mut ui::App,
-    ) {
-        let visible = world_rect(viewport);
-        for item in self.order.iter().copied() {
-            let (rect, scale, degrees, layout, padding) = match item {
-                PaintItem::Note(i) => {
-                    let note = &self.notes[i];
-                    if !note.rect.intersects(visible) {
-                        continue;
-                    }
-                    let bounds = Bounds::new(
-                        point(px(note.rect.x), px(note.rect.y)),
-                        size(px(note.rect.w), px(note.rect.h)),
-                    );
-                    let corners = Corners::all(px(note.border_radius));
-                    if !note.shadows.is_empty() {
-                        window.paint_drop_shadows(bounds, corners, &note.shadows);
-                    }
-                    let (style, width) = note.border.unwrap_or((BorderStyle::Solid, 0.0));
-                    window.paint_quad(ui::quad(
-                        bounds,
-                        corners,
-                        note.fill,
-                        Edges::all(px(width)),
-                        note.border_color,
-                        style,
-                    ));
-                    (note.rect, note.scale, 0.0, &note.layout, NOTE_CARD_PADDING)
-                }
-                PaintItem::Text(i) => {
-                    let text = &self.texts[i];
-                    if !text.world_aabb.intersects(visible) {
-                        continue;
-                    }
-                    (text.rect, text.scale, text.rotate_deg, &text.layout, 0.0)
-                }
-                PaintItem::Surface(layer, index) => {
-                    self.surfaces[layer].paint_item(index, viewport, None, window, cx);
-                    continue;
-                }
-                PaintItem::SurfaceBlock(i) => {
-                    let block = &self.surface_blocks[i];
-                    if block.world_aabb.intersects(visible) {
-                        block.paint(window, cx);
-                    }
-                    continue;
-                }
-                PaintItem::Frame(_) => continue,
-            };
-            let scale_from_origin = TransformationMatrix::unit()
-                .translate(point(ScaledPixels(rect.x), ScaledPixels(rect.y)))
-                .scale(size(scale, scale))
-                .translate(point(ScaledPixels(-rect.x), ScaledPixels(-rect.y)));
-            let (x, y) = rect.center();
-            let transform = TransformationMatrix::unit()
-                .translate(point(ScaledPixels(x), ScaledPixels(y)))
-                .rotate(ui::radians(degrees.to_radians()))
-                .translate(point(ScaledPixels(-x), ScaledPixels(-y)))
-                .compose(scale_from_origin);
-            let origin = point(px(rect.x + padding), px(rect.y + padding));
-            window.with_paint_transformation(transform, |window| {
-                let mut paint = |window: &mut Window| {
-                    for block in &layout.blocks {
-                        block.body.paint_content(
-                            origin + point(px(block.x), px(block.y)),
-                            BlockPaint::default(),
-                            window,
-                            cx,
-                        );
-                    }
-                };
-                if padding > 0.0 {
-                    let bounds = Bounds::new(
-                        origin,
-                        size(
-                            px((rect.w / scale - 2.0 * padding).max(0.0)),
-                            px((rect.h / scale - 2.0 * padding).max(0.0)),
-                        ),
-                    );
-                    window.with_local_paint_mask(ContentMask { bounds }, paint);
-                } else {
-                    paint(window);
-                }
-            });
-        }
-    }
 }
 
 #[cfg(test)]

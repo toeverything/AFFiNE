@@ -301,7 +301,7 @@ fn edgeless_toolbar_line_width_font_size_and_note_in_page_offset() {
         snap.elements
             .get("chrome.edgeless_element_toolbar.font_size")
             .and_then(|e| e.text.as_deref()),
-        Some("48px")
+        Some("48")
     );
     for fs in [16, 24, 32, 40, 64, 128] {
         assert!(

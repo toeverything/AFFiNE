@@ -7,14 +7,14 @@ use crate::theme::Palette;
 
 use super::{
     EdgelessElementAction, EdgelessElementToolbarHost, ElementColorSlot, ElementSubMenu,
-    ElementToolbarSummary, ShapePreset, is_transparent_color,
+    ElementToolbarSummary, ShapePreset,
+    align_and_pickers::inline_line_width_rail,
+    connector_endpoint_icon, is_transparent_color,
     media_toolbar::append_media_toolbar_items,
     render::ToolbarRow,
-    typography::font_trigger_widths,
     widgets::{
-        BTN_SIZE, ColorDotTokens, ICON_SIZE, align_action_btn, custom_icon_btn, icon_action_btn,
-        paint_color_dot, paint_group_action_icon, stroke_style_btn, swatch_btn, text_action_btn,
-        text_color_btn,
+        BTN_SIZE, ColorDotTokens, align_action_btn, icon_action_btn, paint_color_dot,
+        stroke_style_btn, swatch_btn, text_action_btn, text_color_btn,
     },
 };
 
@@ -66,7 +66,7 @@ fn append_frame_or_group_actions<V: EdgelessElementToolbarHost>(
         114.0,
         text_action_btn(
             insert_id,
-            "chrome.edgeless_element_toolbar.insert_page",
+            ui::snap_id!("chrome.edgeless_element_toolbar.insert_page"),
             "Insert into Page",
             114.0,
             false,
@@ -81,7 +81,7 @@ fn append_frame_or_group_actions<V: EdgelessElementToolbarHost>(
         BTN_SIZE,
         icon_action_btn(
             "el-tb-rename",
-            "chrome.edgeless_element_toolbar.rename",
+            ui::snap_id!("chrome.edgeless_element_toolbar.rename"),
             "Rename",
             ui_tokens::icons::EDIT.name,
             false,
@@ -91,30 +91,17 @@ fn append_frame_or_group_actions<V: EdgelessElementToolbarHost>(
             cx,
         ),
     );
-    let icon_color = palette.icon;
     row.push(
         BTN_SIZE,
-        custom_icon_btn(
+        icon_action_btn(
             "el-tb-ungroup",
-            "chrome.edgeless_element_toolbar.ungroup",
+            ui::snap_id!("chrome.edgeless_element_toolbar.ungroup"),
             "Ungroup",
-            BTN_SIZE,
+            ui_tokens::icons::UNGROUP.name,
+            false,
             show_tooltips,
             palette,
             EdgelessElementAction::Ungroup,
-            ui::canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    paint_group_action_icon(
-                        &EdgelessElementAction::Ungroup,
-                        bounds,
-                        icon_color,
-                        window,
-                    );
-                },
-            )
-            .w(px(ICON_SIZE))
-            .h(px(ICON_SIZE)),
             cx,
         ),
     );
@@ -126,7 +113,6 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     summary: &ElementToolbarSummary,
     open_color_picker: Option<ElementColorSlot>,
     open_sub: Option<ElementSubMenu>,
-    compact: bool,
     palette: &Palette,
     panel_bg: Hsla,
     cx: &mut Context<V>,
@@ -139,42 +125,72 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     if let Some(mm) = &summary.mindmap {
         row.submenu(
             ElementSubMenu::MindmapStyle,
-            62.0,
-            text_action_btn(
+            BTN_SIZE,
+            icon_action_btn(
                 "el-tb-mm-style",
-                "chrome.edgeless_element_toolbar.mindmap_style",
-                format!("Style {}", mm.style as u8),
-                62.0,
+                ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_style"),
+                "Style",
+                ui_tokens::icons::PALETTE.name,
                 open_sub == Some(ElementSubMenu::MindmapStyle),
-                true,
                 show_tooltips,
                 palette,
                 EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MindmapStyle),
                 cx,
             ),
         );
-        row.submenu(
-            ElementSubMenu::MindmapLayout,
-            62.0,
-            text_action_btn(
-                "el-tb-mm-layout",
-                "chrome.edgeless_element_toolbar.mindmap_layout",
-                "Layout",
-                62.0,
-                open_sub == Some(ElementSubMenu::MindmapLayout),
-                true,
+        if mm.is_root {
+            row.submenu(
+                ElementSubMenu::MindmapLayout,
+                BTN_SIZE,
+                icon_action_btn(
+                    "el-tb-mm-layout",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_layout"),
+                    "Layout",
+                    ui_tokens::icons::MINDMAP.name,
+                    open_sub == Some(ElementSubMenu::MindmapLayout),
+                    show_tooltips,
+                    palette,
+                    EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MindmapLayout),
+                    cx,
+                ),
+            );
+        }
+        row.push(
+            BTN_SIZE,
+            icon_action_btn(
+                "el-tb-mm-child",
+                ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_child"),
+                "Add child",
+                ui_tokens::icons::PLUS.name,
+                false,
                 show_tooltips,
                 palette,
-                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MindmapLayout),
+                EdgelessElementAction::AddMindmapChild,
                 cx,
             ),
         );
+        if !mm.is_root {
+            row.push(
+                BTN_SIZE,
+                icon_action_btn(
+                    "el-tb-mm-sibling",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_sibling"),
+                    "Add sibling",
+                    ui_tokens::icons::PLUS.name,
+                    false,
+                    show_tooltips,
+                    palette,
+                    EdgelessElementAction::AddMindmapSibling,
+                    cx,
+                ),
+            );
+        }
         if mm.has_children {
             row.push(
                 54.0,
                 text_action_btn(
                     "el-tb-mm-fold",
-                    "chrome.edgeless_element_toolbar.mindmap_collapse",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_collapse"),
                     if mm.collapsed { "Expand" } else { "Fold" },
                     54.0,
                     mm.collapsed,
@@ -198,7 +214,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             BTN_SIZE,
             icon_action_btn(
                 "el-tb-shape-type",
-                "chrome.edgeless_element_toolbar.shape_type",
+                ui::snap_id!("chrome.edgeless_element_toolbar.shape_type"),
                 "Switch shape",
                 shape_preset_icon(summary.shape_preset),
                 open_sub == Some(ElementSubMenu::ShapeType),
@@ -220,7 +236,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             BTN_SIZE,
             swatch_btn(
                 "el-tb-fill",
-                "chrome.edgeless_element_toolbar.fill",
+                ui::snap_id!("chrome.edgeless_element_toolbar.fill"),
                 "Fill color",
                 active,
                 show_tooltips,
@@ -234,51 +250,46 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         );
     }
 
-    if summary.has_stroke {
+    let inline_width = summary.has_stroke_width && !summary.has_stroke_style;
+    if inline_width {
+        let (width, rail) = inline_line_width_rail(summary, palette, cx);
+        row.push(width, rail);
+    }
+
+    if summary.has_stroke && !summary.has_shape_type && !summary.stroke_is_text {
         let active = open_color_picker == Some(ElementColorSlot::Stroke);
         let stroke = summary.stroke_color;
-        let button = if summary.stroke_is_text {
-            text_color_btn(
-                ElementColorSlot::Stroke,
-                active,
-                stroke,
-                show_tooltips,
-                palette,
-                cx,
-            )
-        } else {
-            swatch_btn(
-                "el-tb-stroke",
-                "chrome.edgeless_element_toolbar.stroke",
-                "Border color",
-                active,
-                show_tooltips,
-                palette,
-                ElementColorSlot::Stroke,
-                move |bounds, window| {
-                    let inset = 3.0;
-                    let side = (f32::from(bounds.size.width) - 2.0 * inset).max(10.0);
-                    window.paint_quad(ui::quad(
-                        Bounds::new(
-                            point(bounds.origin.x + px(inset), bounds.origin.y + px(inset)),
-                            size(px(side), px(side)),
-                        ),
-                        Corners::all(px(side * 0.5)),
-                        panel_bg,
-                        Edges::all(px(2.5)),
-                        stroke,
-                        BorderStyle::Solid,
-                    ));
-                },
-                cx,
-            )
-        };
+        let button = swatch_btn(
+            "el-tb-stroke",
+            ui::snap_id!("chrome.edgeless_element_toolbar.stroke"),
+            "Border color",
+            active,
+            show_tooltips,
+            palette,
+            ElementColorSlot::Stroke,
+            move |bounds, window| {
+                let inset = 3.0;
+                let side = (f32::from(bounds.size.width) - 2.0 * inset).max(10.0);
+                window.paint_quad(ui::quad(
+                    Bounds::new(
+                        point(bounds.origin.x + px(inset), bounds.origin.y + px(inset)),
+                        size(px(side), px(side)),
+                    ),
+                    Corners::all(px(side * 0.5)),
+                    panel_bg,
+                    Edges::all(px(2.5)),
+                    stroke,
+                    BorderStyle::Solid,
+                ));
+            },
+            cx,
+        );
         row.color(ElementColorSlot::Stroke, BTN_SIZE, button);
     }
 
     // For connectors, stroke style and line width live inside the Stroke color picker popover
     // (matching BlockSuite `0.27.5` `connector/toolbar/config.ts` `<edgeless-line-styles-panel>`).
-    if summary.has_stroke_style && !summary.has_connector_props {
+    if summary.has_stroke_style && !summary.has_connector_props && !summary.has_shape_type {
         row.push(
             BTN_SIZE,
             stroke_style_btn(
@@ -291,13 +302,17 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         );
     }
 
-    if summary.has_stroke_width && !summary.has_connector_props {
+    if summary.has_stroke_width
+        && !inline_width
+        && !summary.has_connector_props
+        && !summary.has_shape_type
+    {
         row.submenu(
             ElementSubMenu::LineWidth,
             44.0,
             text_action_btn(
                 "el-tb-stroke-width",
-                "chrome.edgeless_element_toolbar.stroke_width",
+                ui::snap_id!("chrome.edgeless_element_toolbar.stroke_width"),
                 format!("{}px", summary.stroke_width.round() as i32),
                 44.0,
                 open_sub == Some(ElementSubMenu::LineWidth),
@@ -310,12 +325,32 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         );
     }
 
-    if summary.has_rough_style {
+    if summary.has_shape_type {
+        row.submenu(
+            ElementSubMenu::RoughStyle,
+            BTN_SIZE,
+            icon_action_btn(
+                "el-tb-rough",
+                ui::snap_id!("chrome.edgeless_element_toolbar.rough_style"),
+                "Style",
+                if summary.scribbled {
+                    ui_tokens::icons::PEN.name
+                } else {
+                    ui_tokens::icons::SQUARE.name
+                },
+                open_sub == Some(ElementSubMenu::RoughStyle),
+                show_tooltips,
+                palette,
+                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::RoughStyle),
+                cx,
+            ),
+        );
+    } else if summary.has_rough_style {
         row.push(
             BTN_SIZE,
             icon_action_btn(
                 "el-tb-rough",
-                "chrome.edgeless_element_toolbar.rough_style",
+                ui::snap_id!("chrome.edgeless_element_toolbar.rough_style"),
                 if summary.scribbled {
                     "Scribbled"
                 } else {
@@ -337,33 +372,61 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
 
     if summary.has_connector_props {
         row.submenu(
+            ElementSubMenu::ConnectorCaps,
+            BTN_SIZE,
+            icon_action_btn(
+                "el-tb-conn-start",
+                ui::snap_id!("chrome.edgeless_element_toolbar.connector_caps"),
+                "Start point style",
+                connector_endpoint_icon(summary.front_endpoint, true),
+                open_sub == Some(ElementSubMenu::ConnectorCaps),
+                show_tooltips,
+                palette,
+                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::ConnectorCaps),
+                cx,
+            ),
+        );
+        row.push(
+            BTN_SIZE,
+            icon_action_btn(
+                "el-tb-conn-flip",
+                ui::snap_id!("chrome.edgeless_element_toolbar.connector_flip"),
+                "Flip direction",
+                ui_tokens::icons::FLIP_DIRECTION.name,
+                false,
+                show_tooltips,
+                palette,
+                EdgelessElementAction::FlipConnectorDirection,
+                cx,
+            ),
+        );
+        row.submenu(
+            ElementSubMenu::ConnectorEnd,
+            BTN_SIZE,
+            icon_action_btn(
+                "el-tb-conn-end",
+                ui::snap_id!("chrome.edgeless_element_toolbar.connector_end"),
+                "End point style",
+                connector_endpoint_icon(summary.rear_endpoint, false),
+                open_sub == Some(ElementSubMenu::ConnectorEnd),
+                show_tooltips,
+                palette,
+                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::ConnectorEnd),
+                cx,
+            ),
+        );
+        row.submenu(
             ElementSubMenu::ConnectorMode,
             BTN_SIZE,
             icon_action_btn(
                 "el-tb-conn-mode",
-                "chrome.edgeless_element_toolbar.connector_mode",
+                ui::snap_id!("chrome.edgeless_element_toolbar.connector_mode"),
                 "Connector shape",
                 connector_mode_icon(summary.connector_mode),
                 open_sub == Some(ElementSubMenu::ConnectorMode),
                 show_tooltips,
                 palette,
                 EdgelessElementAction::ToggleSubMenu(ElementSubMenu::ConnectorMode),
-                cx,
-            ),
-        );
-
-        row.submenu(
-            ElementSubMenu::ConnectorCaps,
-            BTN_SIZE,
-            icon_action_btn(
-                "el-tb-conn-caps",
-                "chrome.edgeless_element_toolbar.connector_caps",
-                "Endpoints",
-                "EndPointArrowIcon",
-                open_sub == Some(ElementSubMenu::ConnectorCaps),
-                show_tooltips,
-                palette,
-                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::ConnectorCaps),
                 cx,
             ),
         );
@@ -374,7 +437,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             BTN_SIZE,
             icon_action_btn(
                 "el-tb-add-text",
-                "chrome.edgeless_element_toolbar.add_text",
+                ui::snap_id!("chrome.edgeless_element_toolbar.add_text"),
                 "Add text",
                 "AddTextIcon",
                 false,
@@ -386,122 +449,78 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         );
     }
 
-    if summary.has_text_color {
+    if let Some(style) = &summary.typography {
+        row.submenu(
+            ElementSubMenu::FontFamily,
+            40.0,
+            text_action_btn(
+                "el-tb-font-family",
+                ui::snap_id!("chrome.edgeless_element_toolbar.font_family"),
+                "Aa",
+                40.0,
+                open_sub == Some(ElementSubMenu::FontFamily),
+                true,
+                show_tooltips,
+                palette,
+                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::FontFamily),
+                cx,
+            )
+            .font_family(style.family),
+        );
+    }
+    if summary.has_text_color || summary.stroke_is_text {
+        let (slot, color) = if summary.has_text_color {
+            (ElementColorSlot::Text, summary.text_color)
+        } else {
+            (ElementColorSlot::Stroke, summary.stroke_color)
+        };
         row.color(
-            ElementColorSlot::Text,
+            slot,
             BTN_SIZE,
             text_color_btn(
-                ElementColorSlot::Text,
-                open_color_picker == Some(ElementColorSlot::Text),
-                summary.text_color,
+                slot,
+                open_color_picker == Some(slot),
+                color,
                 show_tooltips,
                 palette,
                 cx,
             ),
         );
     }
-
     if let Some(style) = &summary.typography {
-        let compact_typography = compact || summary.has_connector_props;
-        let [family_width, weight_width] = font_trigger_widths(compact_typography);
-        for (menu, id, label, tooltip, icon, width) in [
-            (
-                ElementSubMenu::FontFamily,
-                "el-tb-font-family",
-                style.family,
-                "Font family",
-                "TextIcon",
-                family_width,
-            ),
-            (
-                ElementSubMenu::FontWeight,
-                "el-tb-font-weight",
-                style.weight,
-                "Font weight",
-                "BoldIcon",
-                weight_width,
-            ),
-        ] {
-            let action = EdgelessElementAction::ToggleSubMenu(menu);
-            let active = open_sub == Some(menu);
-            row.submenu(
-                menu,
+        let label = if style.italic {
+            format!("{} Italic", style.weight)
+        } else {
+            style.weight.into()
+        };
+        let width = (24.0 + label.chars().count() as f32 * 6.8).ceil().max(64.0);
+        row.submenu(
+            ElementSubMenu::FontWeight,
+            width,
+            text_action_btn(
+                "el-tb-font-style",
+                ui::snap_id!("chrome.edgeless_element_toolbar.font_weight"),
+                label,
                 width,
-                match (compact_typography, menu) {
-                    (true, ElementSubMenu::FontFamily) => icon_action_btn(
-                        id,
-                        "chrome.edgeless_element_toolbar.font_family",
-                        tooltip,
-                        icon,
-                        active,
-                        show_tooltips,
-                        palette,
-                        action,
-                        cx,
-                    ),
-                    (true, _) => icon_action_btn(
-                        id,
-                        "chrome.edgeless_element_toolbar.font_weight",
-                        tooltip,
-                        icon,
-                        active,
-                        show_tooltips,
-                        palette,
-                        action,
-                        cx,
-                    ),
-                    (false, ElementSubMenu::FontFamily) => text_action_btn(
-                        id,
-                        "chrome.edgeless_element_toolbar.font_family",
-                        label,
-                        width,
-                        active,
-                        true,
-                        show_tooltips,
-                        palette,
-                        action,
-                        cx,
-                    ),
-                    (false, _) => text_action_btn(
-                        id,
-                        "chrome.edgeless_element_toolbar.font_weight",
-                        label,
-                        width,
-                        active,
-                        true,
-                        show_tooltips,
-                        palette,
-                        action,
-                        cx,
-                    ),
-                },
-            );
-        }
-        row.push(
-            BTN_SIZE,
-            icon_action_btn(
-                "el-tb-italic",
-                "chrome.edgeless_element_toolbar.italic",
-                "Italic",
-                "ItalicIcon",
-                style.italic,
+                open_sub == Some(ElementSubMenu::FontWeight),
+                true,
                 show_tooltips,
                 palette,
-                EdgelessElementAction::SetItalic(!style.italic),
+                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::FontWeight),
                 cx,
             ),
         );
     }
 
     if summary.has_font_size {
-        let label = format!("{}px", summary.font_size.round() as i32);
+        let label = format!("{}", summary.font_size.round() as i32);
         let width = font_size_button_width(&label);
         row.submenu(
             ElementSubMenu::FontSize,
             width,
             text_action_btn(
                 "el-tb-font-size",
-                "chrome.edgeless_element_toolbar.font_size",
+                ui::snap_id!("chrome.edgeless_element_toolbar.font_size"),
                 label,
                 width,
                 open_sub == Some(ElementSubMenu::FontSize),
@@ -535,14 +554,13 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         );
         row.submenu(
             ElementSubMenu::NoteStyle,
-            56.0,
-            text_action_btn(
+            BTN_SIZE,
+            icon_action_btn(
                 "el-tb-note-style",
-                "chrome.edgeless_element_toolbar.note_style",
+                ui::snap_id!("chrome.edgeless_element_toolbar.note_style"),
                 "Style",
-                56.0,
+                ui_tokens::icons::PALETTE.name,
                 style_open,
-                true,
                 show_tooltips,
                 palette,
                 EdgelessElementAction::ToggleSubMenu(ElementSubMenu::NoteStyle),
@@ -555,7 +573,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             54.0,
             text_action_btn(
                 "el-tb-note-scale",
-                "chrome.edgeless_element_toolbar.note_scale",
+                ui::snap_id!("chrome.edgeless_element_toolbar.note_scale"),
                 format!("{}%", (summary.note_scale * 100.0).round() as i32),
                 54.0,
                 open_sub == Some(ElementSubMenu::NoteScale),
@@ -575,12 +593,12 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             "Display in Page"
         };
         row.push(
-            96.0,
+            133.0,
             text_action_btn(
                 "el-tb-note-display",
-                "chrome.edgeless_element_toolbar.note_display",
+                ui::snap_id!("chrome.edgeless_element_toolbar.note_display"),
                 label,
-                96.0,
+                133.0,
                 summary.note_in_page,
                 false,
                 show_tooltips,
@@ -590,12 +608,31 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             ),
         );
     }
+    if summary.has_note_shadow && !summary.note_is_page_root {
+        let (label, icon) = if summary.note_auto_height {
+            ("Customized height", ui_tokens::icons::CUSTOMIZED_HEIGHT)
+        } else {
+            ("Auto height", ui_tokens::icons::AUTO_HEIGHT)
+        };
+        row.push(
+            BTN_SIZE,
+            icon_action_btn(
+                "el-tb-note-auto-height",
+                ui::snap_id!("chrome.edgeless_element_toolbar.note_style.auto_height"),
+                label,
+                icon.name,
+                false,
+                show_tooltips,
+                palette,
+                EdgelessElementAction::ToggleNoteAutoHeight,
+                cx,
+            ),
+        );
+    }
 }
 
 fn font_size_button_width(label: &str) -> f32 {
-    // `text_action_btn` reserves 8 px padding + 2 px gap + 10 px chevron (20 px chrome);
-    // keep >= 56 px for `20px` and widen proportionally for `100px`+ so text never collides.
-    (26.0 + label.chars().count() as f32 * 7.5).max(56.0).ceil()
+    (20.0 + label.chars().count() as f32 * 7.5).max(40.0).ceil()
 }
 
 #[cfg(test)]
@@ -603,11 +640,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn font_size_button_width_gives_clearance_for_two_and_three_digit_labels() {
+    fn font_size_button_width_fits_numeric_labels_and_dropdown_chevron() {
         // `text_action_btn` consumes 20 px for horizontal padding, gap, and chevron.
         const CHROME_OVERHEAD: f32 = 20.0;
-        for (size_px, min_text_slot) in [(8, 22.0), (20, 34.0), (100, 42.0), (1000, 48.0)] {
-            let label = format!("{size_px}px");
+        for (size_px, min_text_slot) in [(8, 8.0), (20, 16.0), (100, 22.0), (1000, 30.0)] {
+            let label = size_px.to_string();
             let width = font_size_button_width(&label);
             assert!(
                 width - CHROME_OVERHEAD >= min_text_slot,
@@ -615,7 +652,7 @@ mod tests {
                 width - CHROME_OVERHEAD
             );
         }
-        assert!(font_size_button_width("20px") >= 54.0);
-        assert!(font_size_button_width("100px") > font_size_button_width("20px"));
+        assert!(font_size_button_width("20") >= 40.0);
+        assert!(font_size_button_width("100") > font_size_button_width("20"));
     }
 }

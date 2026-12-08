@@ -12,6 +12,7 @@ mod palettes;
 mod placement;
 mod popovers;
 mod render;
+mod selection_sync;
 mod summary;
 mod typography;
 mod widgets;
@@ -25,7 +26,8 @@ pub use palettes::{
     parse_custom_hex_color, shape_text_color_for_fill,
 };
 pub use render::build_edgeless_element_toolbar;
-pub use summary::{summarize_element_toolbar, sync_selection_from_snapshot};
+pub use selection_sync::sync_selection_from_snapshot;
+pub use summary::summarize_element_toolbar;
 
 use blocksuite_playground_doc::read::{
     ColorValue, ConnectorMode, EndpointStyle, MindmapLayoutType, MindmapStyle, StrokeStyle,
@@ -54,8 +56,9 @@ pub const NOTE_SHADOW_PRESETS: [(&str, &str, &str); 6] = [
 pub const NOTE_BORDER_SIZES: [f64; 6] = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
 
 /// Note corner radius presets matching BlockSuite `NOTE_CORNER_RADIUS_OPTIONS`.
-pub const NOTE_CORNER_RADII: [(&str, f64); 5] = [
+pub const NOTE_CORNER_RADII: [(&str, f64); 6] = [
     ("None", 0.0),
+    ("XS", 4.0),
     ("S", 8.0),
     ("M", 16.0),
     ("L", 24.0),
@@ -80,6 +83,8 @@ pub enum ElementSubMenu {
     ShapeType,
     ConnectorMode,
     ConnectorCaps,
+    ConnectorEnd,
+    RoughStyle,
     TextAlign,
     LineWidth,
     FontSize,
@@ -164,6 +169,7 @@ pub enum EdgelessElementAction {
     SetStrokeStyle(StrokeStyle),
     SetStrokeWidth(f64),
     ToggleRoughStyle,
+    SetRoughStyle(bool),
     SetFontSize(f64),
     SetFontFamily(&'static str),
     SetFontWeight(&'static str),
@@ -308,6 +314,19 @@ pub struct ElementToolbarSummary {
     pub note_border_radius: f64,
     pub note_auto_height: bool,
     pub note_scale: f32,
+}
+
+fn connector_endpoint_icon(style: EndpointStyle, start: bool) -> &'static str {
+    use ui_tokens::icons;
+
+    match style {
+        EndpointStyle::None => icons::START_POINT.name,
+        EndpointStyle::Arrow if start => icons::START_POINT_ARROW.name,
+        EndpointStyle::Arrow => icons::END_POINT_ARROW.name,
+        EndpointStyle::Triangle => icons::TRIANGLE.name,
+        EndpointStyle::Circle => icons::SHAPE.name,
+        EndpointStyle::Diamond => icons::DIAMOND.name,
+    }
 }
 
 pub(super) fn find_mindmap_for_node(
