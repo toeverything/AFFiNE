@@ -43,6 +43,17 @@ pub enum DatabaseViewAction {
     },
     ClearRowSelection,
     ToggleSearch,
+    ToggleViewOptions,
+    OpenCalendarDate {
+        end: bool,
+    },
+    SetCalendarDateColumn {
+        end: bool,
+        column_id: Option<String>,
+    },
+    CreateCalendarDateColumn {
+        end: bool,
+    },
     ClearSearch,
     OpenCalcMenu {
         column_id: String,
@@ -218,6 +229,31 @@ pub(super) fn handle_view_action(
         DatabaseViewAction::ClearRowSelection => {
             flow_state.clear_table_focus(block_id);
             Ok(done(false))
+        }
+        DatabaseViewAction::OpenCalendarDate { end } => {
+            let changed = super::view_settings::commit_name(page, flow_state, block_id, now_ms)?;
+            let auth = flow_state.authoring_mut(block_id);
+            auth.dismiss_popovers();
+            auth.toolbar_from_settings = true;
+            auth.toolbar_panel = Some(if *end {
+                ActiveToolbarPanel::CalendarEnd
+            } else {
+                ActiveToolbarPanel::CalendarStart
+            });
+            Ok(done(changed))
+        }
+        DatabaseViewAction::SetCalendarDateColumn { end, .. }
+        | DatabaseViewAction::CreateCalendarDateColumn { end } => {
+            let changed = super::calendar_settings::set_column(
+                page, block_id, data, view, *end, action, now_ms,
+            )?;
+            super::view_tabs::open_view_settings(flow_state, block_id, view);
+            Ok(done(changed))
+        }
+        DatabaseViewAction::ToggleViewOptions => {
+            let changed = super::view_settings::commit_name(page, flow_state, block_id, now_ms)?;
+            super::view_tabs::open_view_settings(flow_state, block_id, view);
+            Ok(done(changed))
         }
         DatabaseViewAction::ToggleSearch => {
             toggle_panel(flow_state, block_id, ActiveToolbarPanel::Search);

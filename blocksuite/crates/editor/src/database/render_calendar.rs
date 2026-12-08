@@ -1,9 +1,11 @@
 //! Calendar view renderer for `affine:database` (`0.27.5` `calendar/layout.ts` &
 //! `calendar-view-manager.ts`).
 
+use ui_tokens::icons;
+
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle, civil_from_days},
-    theme::{FONT_SANS, TYPOGRAPHY},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
@@ -114,19 +116,19 @@ pub(super) fn render_calendar_view(
     let nav_h = if is_phone { 44.0 } else { NAV_HEIGHT };
     let btn_h = if is_phone { 44.0 } else { 28.0 };
     let (step_w, today_w) = if is_phone { (44.0, 62.0) } else { (28.0, 56.0) };
-    let mut nav_buttons: Vec<(&str, f32, DatabaseHitKind)> = Vec::with_capacity(3);
+    let mut nav_buttons: Vec<(f32, DatabaseHitKind)> = Vec::with_capacity(3);
     if ctx.direction.is_rtl() {
-        nav_buttons.push((">", step_w, DatabaseHitKind::CalendarNextMonth));
-        nav_buttons.push(("<", step_w, DatabaseHitKind::CalendarPrevMonth));
+        nav_buttons.push((step_w, DatabaseHitKind::CalendarNextMonth));
+        nav_buttons.push((step_w, DatabaseHitKind::CalendarPrevMonth));
         if !in_today_month {
-            nav_buttons.push(("Today", today_w, DatabaseHitKind::CalendarToday));
+            nav_buttons.push((today_w, DatabaseHitKind::CalendarToday));
         }
     } else {
         if !in_today_month {
-            nav_buttons.push(("Today", today_w, DatabaseHitKind::CalendarToday));
+            nav_buttons.push((today_w, DatabaseHitKind::CalendarToday));
         }
-        nav_buttons.push(("<", step_w, DatabaseHitKind::CalendarPrevMonth));
-        nav_buttons.push((">", step_w, DatabaseHitKind::CalendarNextMonth));
+        nav_buttons.push((step_w, DatabaseHitKind::CalendarPrevMonth));
+        nav_buttons.push((step_w, DatabaseHitKind::CalendarNextMonth));
     }
     let month_label = isolate_ltr(&format_calendar_month_title(year, month));
     let month_w = (actual_grid_w - 140.0).clamp(140.0, 220.0);
@@ -154,14 +156,14 @@ pub(super) fn render_calendar_view(
         month_align,
     ));
 
-    let total_nav_w: f32 = nav_buttons.iter().map(|(_, w, _)| *w).sum::<f32>() + 12.0;
+    let total_nav_w: f32 = nav_buttons.iter().map(|(w, _)| *w).sum::<f32>() + 12.0;
     let mut bx = if ctx.direction.is_rtl() {
         PAD_X
     } else {
         PAD_X + (actual_grid_w - total_nav_w).max(110.0)
     };
     let btn_y = y + (nav_h - btn_h) * 0.5;
-    for (label, bw, kind) in nav_buttons {
+    for (bw, kind) in nav_buttons {
         let rect = FlowRect::new(bx, btn_y, bw, btn_h);
         prims.push(DatabasePrim::Quad {
             rect,
@@ -170,7 +172,12 @@ pub(super) fn render_calendar_view(
             radius: if is_phone { 8.0 } else { 6.0 },
             dashed: false,
         });
-        if label == "<" || label == ">" {
+        let icon = match kind {
+            DatabaseHitKind::CalendarPrevMonth => Some(&icons::ARROW_LEFT_SMALL),
+            DatabaseHitKind::CalendarNextMonth => Some(&icons::ARROW_RIGHT_SMALL),
+            _ => None,
+        };
+        if let Some(icon) = icon {
             let icon_sz = if is_phone { 16.0 } else { 14.0 };
             let icon_rect = FlowRect::new(
                 rect.x + (rect.w - icon_sz) * 0.5,
@@ -178,13 +185,9 @@ pub(super) fn render_calendar_view(
                 icon_sz,
                 icon_sz,
             );
-            let mut icon = crate::theme::IconPaint::named("ToggleRightIcon");
-            if label == "<" {
-                icon = icon.rotated(std::f32::consts::PI);
-            }
             prims.push(DatabasePrim::Icon {
                 rect: icon_rect,
-                icon,
+                icon: IconPaint::from_def(icon),
                 color: ctx.palette.icon,
             });
         } else {
@@ -195,7 +198,7 @@ pub(super) fn render_calendar_view(
                 ctx.palette.brand,
             );
             prims.push(ctx.single_line_clipped(
-                label,
+                "Today",
                 btn_style,
                 rect.x,
                 rect.y,

@@ -4,12 +4,13 @@ use blocksuite_playground_doc::read::{DatabaseColumn, DatabaseView, DatabaseView
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
-    theme::{FONT_SANS, TYPOGRAPHY},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
     ActiveToolbarPanel, COLUMN_TYPES, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabasePrim,
-    DatabaseViewAction, DbRenderCtx, parse_sort_rules,
+    DatabaseViewAction, DbRenderCtx, column_icon_name, ordered_properties, parse_sort_rules,
+    property_hidden, resolve_calendar_date_columns,
 };
 
 pub(super) fn column_name_for<'a>(view_cols: &'a [DatabaseColumn], col_id: &'a str) -> &'a str {
@@ -23,83 +24,6 @@ pub(super) fn column_name_for<'a>(view_cols: &'a [DatabaseColumn], col_id: &'a s
         .iter()
         .find(|c| c.id == col_id)
         .map_or(col_id, |c| c.name.as_str())
-}
-
-/// The `ui-tokens` icon of a toolbar button. The `0.27.5` search tool is the `SearchIcon`
-/// button, so `Search` shows that icon. `Filter` and `Sort` keep their labels until `ui-tokens`
-/// carries `FilterIcon` and `SortIcon`. `Group by` and `Properties` are rows of the `0.27.5`
-/// view options menu, not toolbar icons, so they keep their labels too.
-pub(super) fn toolbar_icon(
-    panel: ActiveToolbarPanel,
-) -> Option<&'static ui_tokens::icons::IconDef> {
-    match panel {
-        ActiveToolbarPanel::Search => Some(&ui_tokens::icons::SEARCH),
-        _ => None,
-    }
-}
-
-pub(super) fn toolbar_buttons<'a>(
-    ctx: &DbRenderCtx<'a>,
-    view: &DatabaseView,
-    filter_count: usize,
-    sort_count: usize,
-) -> Vec<(ActiveToolbarPanel, String, bool, DatabaseAuthoringHitKind)> {
-    let filter_label = if filter_count == 0 {
-        "Filter".to_string()
-    } else {
-        format!("Filter ({filter_count})")
-    };
-    let sort_label = if sort_count == 0 {
-        "Sort".to_string()
-    } else {
-        format!("Sort ({sort_count})")
-    };
-    let group_label = match &view.group_by {
-        Some(gb) => format!(
-            "Group: {}",
-            column_name_for(&ctx.data.columns, &gb.column_id)
-        ),
-        None => "Group by".to_string(),
-    };
-    let query = ctx.ui_state.search_query.trim();
-    let search_label = if query.is_empty() {
-        "Search".to_string()
-    } else {
-        format!("Search: {query}")
-    };
-    let mut out = vec![(
-        ActiveToolbarPanel::Search,
-        search_label,
-        !query.is_empty(),
-        DatabaseAuthoringHitKind::View(DatabaseViewAction::ToggleSearch),
-    )];
-    out.push((
-        ActiveToolbarPanel::Filter,
-        filter_label,
-        filter_count > 0,
-        DatabaseAuthoringHitKind::ToolbarToggleFilter,
-    ));
-    if view.mode != DatabaseViewMode::Calendar {
-        out.push((
-            ActiveToolbarPanel::Sort,
-            sort_label,
-            sort_count > 0,
-            DatabaseAuthoringHitKind::ToolbarToggleSort,
-        ));
-    }
-    out.push((
-        ActiveToolbarPanel::GroupBy,
-        group_label,
-        view.group_by.is_some(),
-        DatabaseAuthoringHitKind::ToolbarToggleGroupBy,
-    ));
-    out.push((
-        ActiveToolbarPanel::Properties,
-        "Properties".into(),
-        false,
-        DatabaseAuthoringHitKind::ToolbarProperties,
-    ));
-    out
 }
 
 pub(super) fn render_column_list(
@@ -123,6 +47,8 @@ pub(super) fn render_column_list(
         ActiveToolbarPanel::NewView => "New view",
         ActiveToolbarPanel::NewProperty => "Add property",
         ActiveToolbarPanel::GroupBy => "Group by",
+        ActiveToolbarPanel::CalendarStart => "Calendar by",
+        ActiveToolbarPanel::CalendarEnd => "End date",
         _ => "Sort by column",
     };
     let style = InlineStyle::new(
@@ -131,23 +57,73 @@ pub(super) fn render_column_list(
         500.0,
         ctx.palette.text_primary,
     );
+    let props = panel == ActiveToolbarPanel::Properties;
+    let back = ctx.ui_state.authoring.toolbar_from_settings;
+    if back {
+        push_back(ctx, rect.x + 6.0, rect.y + 4.0, prims, hits);
+    }
+    if props
+        && ctx
+            .data
+            .columns
+            .iter()
+            .any(|c| c.id != "type" && c.column_type != "title")
+    {
+        let hide = ctx
+            .data
+            .columns
+            .iter()
+            .filter(|c| c.id != "type" && c.column_type != "title")
+            .all(|c| !property_hidden(view, c));
+        let bulk = FlowRect::new(rect.right() - 82.0, rect.y + 4.0, 72.0, 24.0);
+        prims.push(ctx.single_line_clipped(
+            if hide { "Hide All" } else { "Show All" },
+            InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, ctx.palette.brand),
+            bulk.x,
+            bulk.y,
+            bulk.w,
+            bulk.h,
+            InlineAlign::Right,
+        ));
+        hits.push(DatabaseAuthoringHit {
+            rect: bulk,
+            kind: Hit::SetAllPropertiesHidden { hidden: hide },
+            scrolls_x: false,
+        });
+    }
     prims.push(ctx.single_line_clipped(
         title,
         style.clone(),
-        rect.x + 12.0,
+        rect.x + if back { 32.0 } else { 12.0 },
         rect.y + 4.0,
-        rect.w - 24.0,
+        rect.w - if props { 116.0 } else { 44.0 },
         24.0,
         InlineAlign::Left,
     ));
     let top = rect.y + 30.0;
-    let count = super::panel_row_count(ctx.data.columns.len(), panel);
+    let columns = if matches!(
+        panel,
+        ActiveToolbarPanel::CalendarStart | ActiveToolbarPanel::CalendarEnd
+    ) {
+        ctx.data
+            .columns
+            .iter()
+            .filter(|col| col.column_type == "date")
+            .count()
+    } else {
+        ctx.data.columns.len()
+    };
+    let count = super::panel_row_count(columns, panel);
     let max_scroll = (count as f32 * 28.0 - (rect.h - 36.0)).max(0.0);
     let scroll = ctx
         .ui_state
         .authoring
         .toolbar_scroll_y
         .clamp(0.0, max_scroll);
+    if props {
+        render_properties(ctx, view, rect, top, scroll, &style, prims, hits);
+        return;
+    }
     let mut button = |index: usize, x: f32, width: f32, label: &str, kind: Hit| {
         let y = top + index as f32 * 28.0 - scroll;
         let y1 = y.max(top);
@@ -202,14 +178,66 @@ pub(super) fn render_column_list(
         }
         return;
     }
-    let mut columns: Vec<_> = ctx.data.columns.iter().collect();
-    if panel == ActiveToolbarPanel::Properties {
-        columns.sort_by_key(|c| {
-            view.columns
-                .iter()
-                .position(|vc| vc.id == c.id)
-                .unwrap_or(usize::MAX)
-        });
+    if matches!(
+        panel,
+        ActiveToolbarPanel::CalendarStart | ActiveToolbarPanel::CalendarEnd
+    ) {
+        let end = panel == ActiveToolbarPanel::CalendarEnd;
+        let (mapped_start, mapped_end) = resolve_calendar_date_columns(view, ctx.data);
+        let selected = if end { mapped_end } else { mapped_start };
+        let mut idx = 0;
+        if end {
+            button(
+                0,
+                x,
+                w,
+                if selected.is_none() {
+                    "✓ None"
+                } else {
+                    "None"
+                },
+                Hit::View(DatabaseViewAction::SetCalendarDateColumn {
+                    end,
+                    column_id: None,
+                }),
+            );
+            idx += 1;
+        }
+        for column in ctx
+            .data
+            .columns
+            .iter()
+            .filter(|col| col.column_type == "date")
+        {
+            let label = if selected == Some(column.id.as_str()) {
+                format!("✓ {}", column.name)
+            } else {
+                column.name.clone()
+            };
+            button(
+                idx,
+                x,
+                w,
+                &label,
+                Hit::View(DatabaseViewAction::SetCalendarDateColumn {
+                    end,
+                    column_id: Some(column.id.clone()),
+                }),
+            );
+            idx += 1;
+        }
+        button(
+            idx,
+            x,
+            w,
+            if end {
+                "Create end date property"
+            } else {
+                "Create date property"
+            },
+            Hit::View(DatabaseViewAction::CreateCalendarDateColumn { end }),
+        );
+        return;
     }
     let sort = parse_sort_rules(view.sort.as_ref());
     let group = view.group_by.as_ref().map(|g| &g.column_id);
@@ -222,50 +250,9 @@ pub(super) fn render_column_list(
             Hit::ToolbarSetGroupBy { column_id: None },
         );
     }
-    for (i, col) in columns.iter().enumerate() {
+    for (i, col) in ctx.data.columns.iter().enumerate() {
         let id = &col.id;
         match panel {
-            ActiveToolbarPanel::Properties => {
-                let hidden = view
-                    .columns
-                    .iter()
-                    .any(|c| c.id == *id && c.hide == Some(true));
-                let label = format!("{} {}", if hidden { "□" } else { "☑" }, col.name);
-                button(
-                    i,
-                    x,
-                    w - 56.0,
-                    &label,
-                    Hit::SetColumnHidden {
-                        column_id: id.clone(),
-                        hidden: !hidden,
-                    },
-                );
-                if i > 0 {
-                    button(
-                        i,
-                        x + w - 56.0,
-                        28.0,
-                        "↑",
-                        Hit::ReorderProperty {
-                            column_id: id.clone(),
-                            to_index: i - 1,
-                        },
-                    );
-                }
-                if i + 1 < columns.len() {
-                    button(
-                        i,
-                        x + w - 28.0,
-                        28.0,
-                        "↓",
-                        Hit::ReorderProperty {
-                            column_id: id.clone(),
-                            to_index: i + 1,
-                        },
-                    );
-                }
-            }
             ActiveToolbarPanel::GroupBy => {
                 let label = format!("{}{}", if group == Some(id) { "✓ " } else { "" }, col.name);
                 button(
@@ -279,10 +266,8 @@ pub(super) fn render_column_list(
                 );
             }
             _ => {
-                let suffix = sort
-                    .iter()
-                    .find(|r| r.column_id == *id)
-                    .map_or("", |r| if r.desc { " ↓" } else { " ↑" });
+                let sort_rule = sort.iter().find(|r| r.column_id == *id);
+                let suffix = sort_rule.map_or("", |r| if r.desc { " ↓" } else { " ↑" });
                 button(
                     i,
                     x,
@@ -295,4 +280,134 @@ pub(super) fn render_column_list(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_properties(
+    ctx: &DbRenderCtx<'_>,
+    view: &DatabaseView,
+    rect: FlowRect,
+    top: f32,
+    scroll: f32,
+    style: &InlineStyle,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) {
+    use DatabaseAuthoringHitKind as Hit;
+    use ui_tokens::icons;
+    let columns = ordered_properties(ctx.data, view);
+    let calendar = view.mode == DatabaseViewMode::Calendar;
+    for (i, col) in columns.iter().enumerate() {
+        let y = top + i as f32 * 28.0 - scroll;
+        let bottom = rect.bottom() - 6.0;
+        let row = FlowRect::new(rect.x + 8.0, y, rect.w - 16.0, 28.0);
+        if y + 28.0 <= top || y >= bottom {
+            continue;
+        }
+        let hidden = property_hidden(view, col);
+        let mut icon = |x: f32, icon: IconPaint, color, kind: Option<Hit>| {
+            let image = FlowRect::new(x + 4.0, y + 5.0, 18.0, 18.0);
+            if image.y >= top && image.bottom() <= bottom {
+                prims.push(DatabasePrim::Icon {
+                    rect: image,
+                    icon,
+                    color,
+                });
+                if let Some(kind) = kind {
+                    let y1 = y.max(top);
+                    let y2 = row.bottom().min(bottom);
+                    hits.push(DatabaseAuthoringHit {
+                        rect: FlowRect::new(x, y1, 26.0, y2 - y1),
+                        kind,
+                        scrolls_x: false,
+                    });
+                }
+            }
+        };
+        icon(
+            row.x,
+            IconPaint::named(column_icon_name(&col.column_type)),
+            ctx.palette.icon,
+            None,
+        );
+        let eye = if hidden {
+            &icons::INVISIBLE
+        } else {
+            &icons::VIEW
+        };
+        let can_hide = col.column_type != "title";
+        icon(
+            row.right() - 26.0,
+            IconPaint::from_def(eye),
+            if can_hide {
+                ctx.palette.text_primary
+            } else {
+                ctx.palette.text_secondary
+            },
+            can_hide.then(|| Hit::SetColumnHidden {
+                column_id: col.id.clone(),
+                hidden: !hidden,
+            }),
+        );
+        if !calendar && can_hide {
+            for (target, def, x) in [
+                (
+                    i.checked_sub(1)
+                        .filter(|previous| columns[*previous].column_type != "title"),
+                    &icons::ARROW_UP_SMALL,
+                    row.right() - 78.0,
+                ),
+                (
+                    (i + 1 < columns.len()).then_some(i + 1),
+                    &icons::ARROW_DOWN_SMALL,
+                    row.right() - 52.0,
+                ),
+            ] {
+                if let Some(to_index) = target {
+                    icon(
+                        x,
+                        IconPaint::from_def(def),
+                        ctx.palette.icon,
+                        Some(Hit::ReorderProperty {
+                            column_id: col.id.clone(),
+                            to_index,
+                        }),
+                    );
+                }
+            }
+        }
+        let w = row.w - if calendar { 54.0 } else { 106.0 };
+        let (_, layout) = ctx.truncate_text(&col.name, style.clone(), w, row.h);
+        prims.push(DatabasePrim::Text {
+            x: row.x + 28.0,
+            y,
+            layout,
+            clip: Some(FlowRect::new(
+                row.x + 28.0,
+                y.max(top),
+                w,
+                row.bottom().min(bottom) - y.max(top),
+            )),
+        });
+    }
+}
+
+pub(super) fn push_back(
+    ctx: &DbRenderCtx<'_>,
+    x: f32,
+    y: f32,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) {
+    let rect = FlowRect::new(x, y, 24.0, 24.0);
+    prims.push(DatabasePrim::Icon {
+        rect: FlowRect::new(x + 4.0, y + 4.0, 16.0, 16.0),
+        icon: IconPaint::from_def(&ui_tokens::icons::ARROW_LEFT_SMALL),
+        color: ctx.palette.icon,
+    });
+    hits.push(DatabaseAuthoringHit {
+        rect,
+        kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::ToggleViewOptions),
+        scrolls_x: false,
+    });
 }

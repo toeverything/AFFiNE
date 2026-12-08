@@ -37,6 +37,7 @@ pub(super) fn apply_filter_draft(
     let operator = normalize_operator_for_column_type(col_type, &draft.function, &draft.value);
     let pending = auth.pending_filter.take();
     auth.toolbar_panel = None;
+    auth.toolbar_from_settings = false;
     let mut doc_mutated = false;
     if filter_op_takes_no_arg(&operator) || !draft.value.trim().is_empty() {
         let rule = FilterRuleItem {

@@ -16,9 +16,9 @@ use crate::{
 use super::{
     ActiveToolbarPanel, DatabaseUiState, add_group,
     authoring::{DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabasePopoverAnchor},
-    calculate, column_ops, date_picker, eval_database_filter_with_titles, filter_sort_bar,
+    calculate, column_ops, date_picker, filter_search_and_sort_view_rows, filter_sort_bar,
     render::{DatabasePrim, DbRenderCtx},
-    search, select_popover, sort_database_rows_with_titles,
+    search, select_popover,
     view_tabs::tab_label_for,
 };
 
@@ -120,21 +120,11 @@ pub fn layout_database_popover_overlay(
         .and_then(|id| data.views.iter().find(|v| v.id == id))
         .or_else(|| data.views.first())?;
 
-    let filtered_rows: Vec<_> = match active_view.filter.as_ref() {
-        Some(f) => data
-            .rows
-            .iter()
-            .filter(|r| eval_database_filter_with_titles(f, data, r, page_titles))
-            .cloned()
-            .collect(),
-        None => data.rows.clone(),
+    let ordered_rows = if auth.lane_menu.is_some() && !mobile_readonly {
+        filter_search_and_sort_view_rows(active_view, data, page_titles, &ui_state.search_query)
+    } else {
+        Vec::new()
     };
-    let ordered_rows = sort_database_rows_with_titles(
-        &filtered_rows,
-        active_view.sort.as_ref(),
-        data,
-        page_titles,
-    );
     let palette = theme.palette();
 
     let ctx = DbRenderCtx {
@@ -228,7 +218,7 @@ pub fn layout_database_popover_overlay(
         super::row_ops::render_row_menu_at(&ctx, menu, placed.rect, &mut prims, &mut hits);
         (placed.rect, None, None)
     } else if !mobile_readonly && let Some(menu) = &auth.lane_menu {
-        let size = super::row_ops::measure_lane_menu_size(menu);
+        let size = super::row_ops::measure_lane_menu_size(menu, form_factor.is_touch_form_factor());
         let placed = place_popover(
             anchor_screen,
             size,

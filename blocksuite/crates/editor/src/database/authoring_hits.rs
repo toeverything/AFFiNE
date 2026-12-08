@@ -74,6 +74,9 @@ pub enum DatabaseAuthoringHitKind {
         column_id: String,
         option_id: String,
     },
+    SetViewLayout {
+        mode: blocksuite_playground_doc::read::DatabaseViewMode,
+    },
     ToolbarToggleFilter,
     ToolbarToggleSort,
     ToolbarToggleGroupBy,
@@ -130,6 +133,9 @@ pub enum DatabaseAuthoringHitKind {
         mode: blocksuite_playground_doc::read::DatabaseViewMode,
     },
     ToolbarProperties,
+    SetAllPropertiesHidden {
+        hidden: bool,
+    },
     SetColumnHidden {
         column_id: String,
         hidden: bool,

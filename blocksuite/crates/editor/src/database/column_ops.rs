@@ -141,6 +141,38 @@ pub(super) fn resolve_visible_columns<'a>(
     result
 }
 
+/// Order of properties in view settings, including hidden columns.
+pub(super) fn ordered_properties<'a>(
+    data: &'a DatabaseData,
+    view: &DatabaseView,
+) -> Vec<&'a DatabaseColumn> {
+    let mut columns: Vec<_> = data.columns.iter().filter(|col| col.id != "type").collect();
+    columns.sort_by_cached_key(|col| {
+        (
+            col.column_type != "title",
+            view.columns
+                .iter()
+                .position(|entry| entry.id == col.id)
+                .unwrap_or(usize::MAX),
+        )
+    });
+    columns
+}
+
+/// The index space of the document's view column reorder API.
+pub(super) fn stored_column_order<'a>(
+    data: &'a DatabaseData,
+    view: &'a DatabaseView,
+) -> Vec<&'a str> {
+    let mut ordered: Vec<_> = view.columns.iter().map(|col| col.id.as_str()).collect();
+    for col in &data.columns {
+        if !ordered.contains(&col.id.as_str()) {
+            ordered.push(&col.id);
+        }
+    }
+    ordered
+}
+
 /// Canonical `0.27.5` column types selectable from the column type switcher.
 pub const COLUMN_TYPES: [(&str, &str); 9] = [
     ("title", "Title"),
@@ -192,36 +224,57 @@ pub fn make_new_column_spec(id: String, name: String, col_type: &str) -> Databas
 
 /// Apply a column insertion to the left or right of `anchor_col_id` in one undo step.
 #[allow(clippy::too_many_arguments)]
-pub fn insert_column_relative(
+pub(super) fn insert_column_relative(
     page: &mut PageDocSession,
     block_id: &str,
-    view_id: &str,
-    columns: &[DatabaseColumn],
+    data: &DatabaseData,
+    view: &DatabaseView,
     anchor_col_id: &str,
     right: bool,
-    new_col_id: String,
-    new_name: String,
-    col_type: &str,
     now_ms: u64,
 ) -> blocksuite_playground_doc::DocResult<bool> {
-    let anchor_idx = columns
-        .iter()
-        .position(|c| c.id == anchor_col_id)
-        .unwrap_or(columns.len());
-    let insert_idx = if right {
-        (anchor_idx + 1).min(columns.len())
-    } else {
-        // Never insert before column 0 if column 0 is `title`.
-        let is_title_zero = columns.first().is_some_and(|c| c.column_type == "title");
-        if is_title_zero && anchor_idx == 0 {
-            1
-        } else {
-            anchor_idx
-        }
+    let Some(schema_index) = data.columns.iter().position(|col| col.id == anchor_col_id) else {
+        return Ok(false);
     };
-    let spec = make_new_column_spec(new_col_id, new_name, col_type);
-    let commit =
-        page.add_database_column(block_id, Some(view_id), spec, Some(insert_idx), now_ms)?;
+    let is_title = data.columns[schema_index].column_type == "title";
+    if is_title && !right {
+        return Ok(false);
+    }
+    let ordered = stored_column_order(data, view);
+    let Some(anchor_index) = ordered.iter().position(|id| *id == anchor_col_id) else {
+        return Ok(false);
+    };
+    let to_index = if is_title {
+        ordered
+            .iter()
+            .position(|id| {
+                *id != "type"
+                    && data
+                        .columns
+                        .iter()
+                        .any(|col| col.id == *id && col.column_type != "title")
+            })
+            .unwrap_or(anchor_index + 1)
+    } else {
+        anchor_index + usize::from(right)
+    };
+    let id = super::authoring_id::fresh_database_id(page, data, "col");
+    let spec = make_new_column_spec(
+        id.clone(),
+        format!("Column {}", data.columns.len() + 1),
+        "rich-text",
+    );
+    let commit = page.structural_edit(now_ms, |page| {
+        page.add_database_column(
+            block_id,
+            Some(&view.id),
+            spec,
+            Some(schema_index + usize::from(right)),
+            now_ms,
+        )?;
+        page.reorder_database_view_column(block_id, &view.id, &id, to_index, now_ms)?;
+        Ok(())
+    })?;
     Ok(commit.is_some())
 }
 
@@ -271,17 +324,19 @@ fn column_menu_rows(
             false,
         ));
     }
-    rows.push((
-        "InsertLeft",
-        "Insert left",
-        DatabaseAuthoringHitKind::ColumnMenuInsertLeft {
-            column_id: menu.column_id.clone(),
-        },
-        false,
-    ));
+    if !is_title {
+        rows.push((
+            "InsertLeft",
+            "Insert Left Column",
+            DatabaseAuthoringHitKind::ColumnMenuInsertLeft {
+                column_id: menu.column_id.clone(),
+            },
+            false,
+        ));
+    }
     rows.push((
         "InsertRight",
-        "Insert right",
+        "Insert Right Column",
         DatabaseAuthoringHitKind::ColumnMenuInsertRight {
             column_id: menu.column_id.clone(),
         },
@@ -457,14 +512,15 @@ pub(super) fn render_column_menu_at(
         }
         let icon = match tag {
             "ToggleTypeSubmenu" => IconPaint::named(column_icon_name(current_type)),
-            "InsertLeft" | "InsertRight" => IconPaint::from_def(&ui_tokens::icons::PLUS),
+            "InsertLeft" => IconPaint::from_def(&ui_tokens::icons::INSERT_LEFT),
+            "InsertRight" => IconPaint::from_def(&ui_tokens::icons::INSERT_RIGHT),
             "MoveLeft" => IconPaint::from_def(&ui_tokens::icons::MOVE_LEFT),
             "MoveRight" => IconPaint::from_def(&ui_tokens::icons::MOVE_RIGHT),
             "Duplicate" => IconPaint::from_def(&ui_tokens::icons::DUPLICATE),
             "NumberFormat" => IconPaint::named(column_icon_name("number")),
-            "Filter" => IconPaint::named("GroupingIcon"),
-            "SortAsc" => IconPaint::named("ArrowUpBigIcon"),
-            "SortDesc" => IconPaint::named("ArrowDownBigIcon"),
+            "Filter" => IconPaint::from_def(&ui_tokens::icons::FILTER),
+            "SortAsc" => IconPaint::from_def(&ui_tokens::icons::SORT),
+            "SortDesc" => IconPaint::from_def(&ui_tokens::icons::SORT),
             "Hide" => IconPaint::from_def(&ui_tokens::icons::INVISIBLE),
             "Delete" => IconPaint::from_def(&ui_tokens::icons::DELETE),
             _ => IconPaint::from_def(&ui_tokens::icons::SQUARE),

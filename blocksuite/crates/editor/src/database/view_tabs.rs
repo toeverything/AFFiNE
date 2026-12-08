@@ -72,11 +72,13 @@ use super::{
 pub struct ViewMenuState {
     pub view_id: String,
     pub name_draft: String,
-    initial_name: String,
+    pub(super) initial_name: String,
+    pub(super) settings: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMenuAction {
+    EditView,
     MoveLeft,
     MoveRight,
     Duplicate,
@@ -116,6 +118,21 @@ pub(super) fn handle_view_menu(
             doc_mutated: false,
         });
     };
+    if *action == ViewMenuAction::EditView {
+        let mut menu = menu;
+        let mut changed = false;
+        if menu.name_draft != menu.initial_name {
+            changed = rename_view(page, block_id, &menu.view_id, &menu.name_draft, now_ms)?;
+            menu.initial_name.clone_from(&menu.name_draft);
+        }
+        flow.set_active_view(block_id, menu.view_id.clone());
+        menu.settings = true;
+        flow.authoring_mut(block_id).view_menu = Some(menu);
+        return Ok(AuthoringActionResult {
+            handled: true,
+            doc_mutated: changed,
+        });
+    }
     let new_id =
         (*action == ViewMenuAction::Duplicate).then(|| fresh_database_id(page, data, "view"));
     let changed = page
@@ -210,32 +227,45 @@ fn copy_view(
 fn view_menu_rows(
     data: &DatabaseData,
     menu: &ViewMenuState,
-) -> impl Iterator<Item = (ViewMenuAction, &'static str, &'static str)> {
+) -> impl Iterator<
+    Item = (
+        ViewMenuAction,
+        &'static str,
+        &'static ui_tokens::icons::IconDef,
+    ),
+> {
+    use ui_tokens::icons;
     let position = data.views.iter().position(|view| view.id == menu.view_id);
     [
+        (
+            true,
+            ViewMenuAction::EditView,
+            "Edit View",
+            &icons::INFORMATION,
+        ),
         (
             position.is_some_and(|i| i > 0),
             ViewMenuAction::MoveLeft,
             "Move Left",
-            "MoveLeftIcon",
+            &icons::MOVE_LEFT,
         ),
         (
             position.is_some_and(|i| i + 1 < data.views.len()),
             ViewMenuAction::MoveRight,
             "Move Right",
-            "MoveRightIcon",
+            &icons::MOVE_RIGHT,
         ),
         (
             true,
             ViewMenuAction::Duplicate,
             "Duplicate",
-            "DuplicateIcon",
+            &icons::DUPLICATE,
         ),
         (
             data.views.len() > 1,
             ViewMenuAction::Delete,
             "Delete",
-            "DeleteIcon",
+            &icons::DELETE,
         ),
     ]
     .into_iter()
@@ -243,6 +273,9 @@ fn view_menu_rows(
 }
 
 pub(super) fn measure_view_menu(data: &DatabaseData, menu: &ViewMenuState) -> (f32, f32) {
+    if menu.settings {
+        return super::view_settings::measure(data, menu);
+    }
     (
         200.0,
         44.0 + 28.0 * view_menu_rows(data, menu).count() as f32,
@@ -263,7 +296,13 @@ pub(super) fn render_view_menu(
         radius: 8.0,
         dashed: false,
     });
-    let input = FlowRect::new(bounds.x + 6.0, bounds.y + 6.0, bounds.w - 12.0, 28.0);
+    let input_y = if menu.settings {
+        super::view_settings::render_title(ctx, bounds, prims);
+        bounds.y + 36.0
+    } else {
+        bounds.y + 6.0
+    };
+    let input = FlowRect::new(bounds.x + 6.0, input_y, bounds.w - 12.0, 28.0);
     prims.push(DatabasePrim::Quad {
         rect: input,
         fill: Some(ctx.palette.background),
@@ -283,6 +322,10 @@ pub(super) fn render_view_menu(
             InlineAlign::Left,
         ));
     }
+    if menu.settings {
+        super::view_settings::render_rows(ctx, bounds, input.bottom(), prims, hits);
+        return input;
+    }
     for (index, (action, label, icon)) in view_menu_rows(ctx.data, menu).enumerate() {
         let rect = FlowRect::new(
             input.x,
@@ -299,7 +342,7 @@ pub(super) fn render_view_menu(
         };
         prims.push(DatabasePrim::Icon {
             rect: FlowRect::new(rect.x + 6.0, rect.y + 7.0, 14.0, 14.0),
-            icon: crate::theme::IconPaint::named(icon),
+            icon: crate::theme::IconPaint::from_def(icon),
             color: if action == ViewMenuAction::Delete {
                 ink
             } else {
@@ -388,6 +431,29 @@ pub(super) fn open_view_menu(
             view_id: view.id.clone(),
             name_draft: view.name.clone(),
             initial_name: view.name.clone(),
+            settings: false,
+        });
+    }
+    AuthoringActionResult {
+        handled: true,
+        doc_mutated: false,
+    }
+}
+
+pub(super) fn open_view_settings(
+    flow: &mut DatabaseFlowState,
+    block_id: &str,
+    view: &DatabaseView,
+) -> AuthoringActionResult {
+    let auth = flow.authoring_mut(block_id);
+    let open = auth.view_menu.as_ref().is_none_or(|menu| !menu.settings);
+    auth.dismiss_popovers();
+    if open {
+        auth.view_menu = Some(ViewMenuState {
+            view_id: view.id.clone(),
+            name_draft: view.name.clone(),
+            initial_name: view.name.clone(),
+            settings: true,
         });
     }
     AuthoringActionResult {

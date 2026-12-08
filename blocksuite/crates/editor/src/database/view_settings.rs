@@ -1,0 +1,449 @@
+//! Database view settings shared by the toolbar and the view tab menu.
+
+use blocksuite_playground_doc::{
+    DocResult,
+    read::{DatabaseColumn, DatabaseData, DatabaseView, DatabaseViewMode},
+    schema::json_to_session_value,
+    session::PageDocSession,
+};
+use serde_json::json;
+use ui_tokens::icons;
+
+use crate::{
+    block_flow::{FlowRect, InlineAlign, InlineStyle},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
+};
+
+use super::{
+    AuthoringActionResult, DatabaseAuthoringHit, DatabaseAuthoringHitKind as Hit,
+    DatabaseFlowState, DatabasePrim, DatabaseViewAction, ViewMenuAction, ViewMenuState,
+    column_ops::{ordered_properties, stored_column_order},
+    filter_sort_bar::parse_sort_rules,
+    render::DbRenderCtx,
+    view_layout::kanban_group,
+    wire_entries::set_view_nested_field,
+};
+
+const ROW: f32 = 28.0;
+
+pub(super) fn commit_name(
+    page: &mut PageDocSession,
+    flow: &DatabaseFlowState,
+    block_id: &str,
+    now_ms: u64,
+) -> DocResult<bool> {
+    let state = flow.state_for(block_id);
+    let Some(menu) = state
+        .authoring
+        .view_menu
+        .filter(|m| m.settings && m.name_draft != m.initial_name)
+    else {
+        return Ok(false);
+    };
+    super::rename_view(page, block_id, &menu.view_id, &menu.name_draft, now_ms)
+}
+
+pub(super) fn measure(data: &DatabaseData, menu: &ViewMenuState) -> (f32, f32) {
+    let calendar = data
+        .views
+        .iter()
+        .find(|view| view.id == menu.view_id)
+        .is_some_and(|view| view.mode == DatabaseViewMode::Calendar);
+    let rows = if calendar { 6 } else { 5 } + usize::from(data.views.len() > 1);
+    (268.0, 126.0 + rows as f32 * ROW)
+}
+
+fn label(
+    ctx: &DbRenderCtx<'_>,
+    rect: FlowRect,
+    text: &str,
+    ink: ui::Hsla,
+    align: InlineAlign,
+) -> DatabasePrim {
+    ctx.single_line_clipped(
+        text,
+        InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 400.0, ink),
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        align,
+    )
+}
+
+pub(super) fn render_title(ctx: &DbRenderCtx<'_>, bounds: FlowRect, prims: &mut Vec<DatabasePrim>) {
+    prims.push(label(
+        ctx,
+        FlowRect::new(bounds.x + 12.0, bounds.y + 3.0, bounds.w - 24.0, ROW),
+        "View settings",
+        ctx.palette.text_primary,
+        InlineAlign::Left,
+    ));
+}
+
+pub(super) fn render_rows(
+    ctx: &DbRenderCtx<'_>,
+    bounds: FlowRect,
+    input_bottom: f32,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) {
+    let options = [
+        (
+            DatabaseViewMode::Table,
+            "Table",
+            &icons::DATABASE_TABLE_VIEW,
+        ),
+        (DatabaseViewMode::Kanban, "Kanban", &icons::GROUPING),
+        (DatabaseViewMode::Calendar, "Calendar", &icons::TODAY),
+    ];
+    let inner = bounds.w - 12.0;
+    prims.push(label(
+        ctx,
+        FlowRect::new(bounds.x + 12.0, input_bottom + 2.0, inner, 20.0),
+        "Layout",
+        ctx.palette.text_secondary,
+        InlineAlign::Left,
+    ));
+    for (index, (mode, title, icon)) in options.into_iter().enumerate() {
+        let rect = FlowRect::new(
+            bounds.x + 6.0 + index as f32 * inner / 3.0,
+            input_bottom + 24.0,
+            inner / 3.0,
+            ROW,
+        );
+        let selected = mode == ctx.view.mode;
+        let available = mode != DatabaseViewMode::Kanban || kanban_group(ctx.data).is_some();
+        let ink = if selected {
+            ctx.palette.brand
+        } else if available {
+            ctx.palette.text_primary
+        } else {
+            ctx.palette.placeholder
+        };
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(rect.x + 5.0, rect.y + 6.0, 16.0, 16.0),
+            icon: IconPaint::from_def(icon),
+            color: ink,
+        });
+        prims.push(label(
+            ctx,
+            FlowRect::new(rect.x + 25.0, rect.y, rect.w - 27.0, rect.h),
+            title,
+            ink,
+            InlineAlign::Left,
+        ));
+        if available && !selected {
+            hits.push(DatabaseAuthoringHit {
+                rect,
+                kind: Hit::SetViewLayout { mode },
+                scrolls_x: false,
+            });
+        }
+    }
+
+    let shown = shown_property_count(ctx.data, ctx.view);
+    let filters = ctx
+        .view
+        .filter
+        .as_ref()
+        .and_then(|filter| filter.get("conditions"))
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+    let sorts = parse_sort_rules(ctx.view.sort.as_ref()).len();
+    let group_name = ctx
+        .view
+        .group_by
+        .as_ref()
+        .and_then(|group| {
+            ctx.data
+                .columns
+                .iter()
+                .find(|col| col.id == group.column_id)
+        })
+        .map_or("", |col| col.name.as_str());
+    let active = |count| {
+        if count == 0 {
+            String::new()
+        } else {
+            format!("{count} active")
+        }
+    };
+    let mut rows = vec![
+        (
+            "Properties",
+            &icons::INFORMATION,
+            format!("{shown} shown"),
+            Hit::ToolbarProperties,
+        ),
+        (
+            "Filter",
+            &icons::FILTER,
+            active(filters),
+            Hit::ToolbarToggleFilter,
+        ),
+    ];
+    rows.push(("Sort", &icons::SORT, active(sorts), Hit::ToolbarToggleSort));
+    if ctx.view.mode == DatabaseViewMode::Calendar {
+        let (start, end) = super::calendar_edit::resolve_calendar_date_columns(ctx.view, ctx.data);
+        let column_name = |id, fallback| {
+            ctx.data
+                .columns
+                .iter()
+                .find(|col| Some(col.id.as_str()) == id)
+                .map_or_else(|| String::from(fallback), |col| col.name.clone())
+        };
+        rows.extend([
+            (
+                "Calendar by",
+                &icons::TODAY,
+                column_name(start, ""),
+                Hit::View(DatabaseViewAction::OpenCalendarDate { end: false }),
+            ),
+            (
+                "End date",
+                &icons::DATE_TIME,
+                column_name(end, "None"),
+                Hit::View(DatabaseViewAction::OpenCalendarDate { end: true }),
+            ),
+        ]);
+    } else {
+        rows.push((
+            "Group by",
+            &icons::GROUPING,
+            group_name.into(),
+            Hit::ToolbarToggleGroupBy,
+        ));
+    }
+    rows.push((
+        "Duplicate view",
+        &icons::DUPLICATE,
+        String::new(),
+        Hit::ViewMenu(ViewMenuAction::Duplicate),
+    ));
+    if ctx.data.views.len() > 1 {
+        rows.push((
+            "Delete view",
+            &icons::DELETE,
+            String::new(),
+            Hit::ViewMenu(ViewMenuAction::Delete),
+        ));
+    }
+    for (i, (title, icon, detail, kind)) in rows.into_iter().enumerate() {
+        let rect = FlowRect::new(
+            bounds.x + 6.0,
+            input_bottom + 56.0 + i as f32 * ROW,
+            inner,
+            ROW,
+        );
+        let forward = matches!(
+            kind,
+            Hit::ToolbarProperties
+                | Hit::ToolbarToggleFilter
+                | Hit::ToolbarToggleSort
+                | Hit::ToolbarToggleGroupBy
+                | Hit::View(DatabaseViewAction::OpenCalendarDate { .. })
+        );
+        let ink = if kind == Hit::ViewMenu(ViewMenuAction::Delete) {
+            ctx.theme
+                .css_var("--affine-v2-status-error")
+                .unwrap_or(ctx.palette.text_primary)
+        } else {
+            ctx.palette.text_primary
+        };
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(rect.x + 6.0, rect.y + 6.0, 16.0, 16.0),
+            icon: IconPaint::from_def(icon),
+            color: ink,
+        });
+        prims.push(label(
+            ctx,
+            FlowRect::new(rect.x + 28.0, rect.y, inner - 32.0, ROW),
+            title,
+            ink,
+            InlineAlign::Left,
+        ));
+        if forward {
+            prims.push(label(
+                ctx,
+                FlowRect::new(rect.x + 106.0, rect.y, inner - 130.0, ROW),
+                &detail,
+                ctx.palette.text_secondary,
+                InlineAlign::Right,
+            ));
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(rect.right() - 20.0, rect.y + 6.0, 16.0, 16.0),
+                icon: IconPaint::from_def(&icons::ARROW_RIGHT_SMALL),
+                color: ctx.palette.icon,
+            });
+        }
+        hits.push(DatabaseAuthoringHit {
+            rect,
+            kind,
+            scrolls_x: false,
+        });
+    }
+}
+
+fn shown_property_count(data: &DatabaseData, view: &DatabaseView) -> usize {
+    data.columns
+        .iter()
+        .filter(|col| col.id != "type" && !property_hidden(view, col))
+        .count()
+}
+
+pub(super) fn property_hidden(view: &DatabaseView, property: &DatabaseColumn) -> bool {
+    if property.column_type == "title" {
+        return false;
+    }
+    let id = &property.id;
+    if view.mode == DatabaseViewMode::Calendar {
+        return view
+            .card
+            .as_ref()
+            .is_none_or(|card| !card.visible_property_ids.contains(id));
+    }
+    view.columns
+        .iter()
+        .any(|col| col.id == *id && col.hide == Some(true))
+}
+
+pub(super) fn set_calendar_properties(
+    page: &mut PageDocSession,
+    block_id: &str,
+    view: &DatabaseView,
+    visible: &[String],
+    now_ms: u64,
+) -> DocResult<bool> {
+    if view
+        .card
+        .as_ref()
+        .map_or(&[][..], |card| card.visible_property_ids.as_slice())
+        == visible
+    {
+        return Ok(false);
+    }
+    let commit = page.structural_edit(now_ms, |page| {
+        set_view_nested_field(
+            page,
+            block_id,
+            &view.id,
+            "card",
+            "visiblePropertyIds",
+            json_to_session_value(&json!(visible)),
+        )
+    })?;
+    Ok(commit.is_some())
+}
+
+pub(super) fn handle_properties(
+    page: &mut PageDocSession,
+    block_id: &str,
+    data: &DatabaseData,
+    view: &DatabaseView,
+    kind: &Hit,
+    now_ms: u64,
+) -> DocResult<AuthoringActionResult> {
+    match kind {
+        Hit::SetAllPropertiesHidden { hidden } => {
+            if view.mode == DatabaseViewMode::Calendar {
+                let visible = data
+                    .columns
+                    .iter()
+                    .filter(|col| !hidden && col.id != "type" && col.column_type != "title")
+                    .map(|col| col.id.clone())
+                    .collect::<Vec<_>>();
+                let changed = set_calendar_properties(page, block_id, view, &visible, now_ms)?;
+                return Ok(AuthoringActionResult {
+                    handled: true,
+                    doc_mutated: changed,
+                });
+            }
+            let commit = page.structural_edit(now_ms, |page| {
+                for column in data
+                    .columns
+                    .iter()
+                    .filter(|col| col.id != "type" && col.column_type != "title")
+                {
+                    page.set_database_view_column_hidden(
+                        block_id, &view.id, &column.id, *hidden, now_ms,
+                    )?;
+                }
+                Ok(())
+            })?;
+            Ok(AuthoringActionResult {
+                handled: true,
+                doc_mutated: commit.is_some(),
+            })
+        }
+        Hit::SetColumnHidden { column_id, hidden } => {
+            if data
+                .columns
+                .iter()
+                .all(|col| col.id != *column_id || col.column_type == "title")
+            {
+                return Ok(AuthoringActionResult {
+                    handled: true,
+                    doc_mutated: false,
+                });
+            }
+            if view.mode == DatabaseViewMode::Calendar {
+                let mut visible = view
+                    .card
+                    .as_ref()
+                    .map_or_else(Vec::new, |card| card.visible_property_ids.clone());
+                if *hidden {
+                    visible.retain(|id| id != column_id);
+                } else if !visible.contains(column_id) {
+                    visible.push(column_id.clone());
+                }
+                let changed = set_calendar_properties(page, block_id, view, &visible, now_ms)?;
+                return Ok(AuthoringActionResult {
+                    handled: true,
+                    doc_mutated: changed,
+                });
+            }
+            let commit = page
+                .set_database_view_column_hidden(block_id, &view.id, column_id, *hidden, now_ms)?;
+            Ok(AuthoringActionResult {
+                handled: true,
+                doc_mutated: commit.is_some(),
+            })
+        }
+        Hit::ReorderProperty {
+            column_id,
+            to_index,
+        } => {
+            let columns = ordered_properties(data, view);
+            let source = columns.iter().find(|col| col.id == *column_id);
+            let target = columns.get(*to_index);
+            let to_index = match (source, target) {
+                (Some(source), Some(target))
+                    if view.mode != DatabaseViewMode::Calendar
+                        && source.column_type != "title"
+                        && target.column_type != "title" =>
+                {
+                    stored_column_order(data, view)
+                        .iter()
+                        .position(|id| *id == target.id)
+                }
+                _ => None,
+            };
+            let commit = match to_index {
+                Some(index) => {
+                    page.reorder_database_view_column(block_id, &view.id, column_id, index, now_ms)?
+                }
+                None => None,
+            };
+            Ok(AuthoringActionResult {
+                handled: true,
+                doc_mutated: commit.is_some(),
+            })
+        }
+
+        _ => Ok(AuthoringActionResult {
+            handled: false,
+            doc_mutated: false,
+        }),
+    }
+}

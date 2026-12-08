@@ -1,5 +1,5 @@
 use blocksuite_editor::database::{
-    ColumnAction, DatabaseAuthoringHitKind as Hit, NumberFormat, ViewMenuAction,
+    ColumnAction, DatabaseAuthoringHitKind as Hit, DatabaseViewAction, NumberFormat, ViewMenuAction,
 };
 use blocksuite_playground_doc::{
     read::{DatabaseCellValue, DatabaseData},
@@ -151,12 +151,395 @@ impl Table {
         self.key("v", undo_modifiers());
     }
 
+    fn set_stored_columns(&self, columns: serde_json::Value) {
+        use blocksuite_playground_doc::schema::json_to_session_value;
+        use y_octo::{SessionReadValue, TypePath, TypeTarget};
+
+        self.update(|view, _, cx| {
+            let page = view.state.workspace.page_mut(HOME_PAGE_ID).unwrap();
+            let views = TypeTarget::Path(TypePath::root("blocks").key(&self.db).key("prop:views"));
+            page.structural_edit(20, |page| {
+                let Some(SessionReadValue::Map(id)) = page.inner().read_array_at(&views, 0)? else {
+                    panic!("expected shared Table view map");
+                };
+                page.inner_mut().map_set(
+                    &TypeTarget::Identity(id),
+                    "columns".to_string(),
+                    json_to_session_value(&columns),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            view.refresh_document();
+            cx.notify();
+        });
+    }
+
+    fn popover(&self) -> blocksuite_editor::database::DatabasePopoverOverlay {
+        self.update(|view, window, _| {
+            view.database_popover_overlay(&view.flow_layout().unwrap(), window)
+                .unwrap()
+                .1
+        })
+    }
+
     fn open_number_menu(&self) {
         self.click(|hit| matches!(hit, Hit::OpenColumnMenu { column_id } if column_id == "amount"));
     }
 
     fn open_view_menu(&self) {
         self.click(|hit| matches!(hit, Hit::OpenViewMenu { .. }));
+    }
+}
+
+#[test]
+fn database_view_settings_undo_layout_properties_and_calendar_date_columns() {
+    use blocksuite_playground_doc::read::DatabaseViewMode;
+    let table = Table::new();
+    let original = table.read().views[0].clone();
+
+    table.open_view_menu();
+    table.click(|hit| *hit == Hit::ViewMenu(ViewMenuAction::EditView));
+    table.click(|hit| *hit == Hit::ToolbarProperties);
+    table.click(|hit| matches!(hit, Hit::SetColumnHidden { column_id, hidden: true } if column_id == "amount"));
+    assert!(
+        table.read().views[0]
+            .columns
+            .iter()
+            .any(|col| col.id == "amount" && col.hide == Some(true))
+    );
+    table.key("escape", Modifiers::default());
+    table.undo();
+    assert_eq!(table.read().views[0], original);
+
+    table.click(|hit| *hit == Hit::View(DatabaseViewAction::ToggleViewOptions));
+    table.click(|hit| *hit == Hit::ToolbarProperties);
+    table.click(|hit| *hit == Hit::SetAllPropertiesHidden { hidden: true });
+    let hidden_db = table.read();
+    for col in &hidden_db.columns {
+        let hidden = hidden_db.views[0]
+            .columns
+            .iter()
+            .any(|entry| entry.id == col.id && entry.hide == Some(true));
+        assert_eq!(hidden, col.column_type != "title", "{}", col.name);
+    }
+    table.key("escape", Modifiers::default());
+    table.undo();
+    assert_eq!(table.read().views[0], original);
+
+    table.click(|hit| *hit == Hit::View(DatabaseViewAction::ToggleViewOptions));
+    table.click(|hit| {
+        *hit == Hit::SetViewLayout {
+            mode: DatabaseViewMode::Calendar,
+        }
+    });
+    let changed = table.read();
+    assert_eq!(changed.views[0].mode, DatabaseViewMode::Calendar);
+    assert_eq!(changed.views[0].id, original.id);
+    assert_eq!(changed.views[0].name, original.name);
+    assert_eq!(changed.views[0].filter, original.filter);
+
+    for end in [false, true] {
+        table.click(|hit| *hit == Hit::View(DatabaseViewAction::ToggleViewOptions));
+        table.click(|hit| *hit == Hit::View(DatabaseViewAction::OpenCalendarDate { end }));
+        table.click(|hit| *hit == Hit::View(DatabaseViewAction::CreateCalendarDateColumn { end }));
+        let calendar = table.read();
+        assert!(calendar.views[0].columns.is_empty());
+        let mapping = calendar.views[0].date.as_ref().unwrap();
+        let column_id = if end {
+            &mapping.end_column_id
+        } else {
+            &mapping.start_column_id
+        };
+        assert!(
+            calendar
+                .columns
+                .iter()
+                .any(|col| Some(&col.id) == column_id.as_ref() && col.column_type == "date")
+        );
+        table.key("escape", Modifiers::default());
+        table.undo();
+        let restored = table.read();
+        assert_eq!(restored.views, changed.views);
+        assert_eq!(restored.columns, changed.columns);
+    }
+    table.undo();
+    assert_eq!(table.read().views[0], original);
+}
+
+#[test]
+fn database_column_menu_inserts_relative_to_the_display_order_and_undoes() {
+    let table = Table::new();
+    table.update(|view, _, cx| {
+        let page = view.state.workspace.page_mut(HOME_PAGE_ID).unwrap();
+        page.reorder_database_view_column(&table.db, "v-table", "amount", 1, 20)
+            .unwrap();
+        view.refresh_document();
+        cx.notify();
+    });
+    let before = table.read();
+    for right in [false, true] {
+        table.open_number_menu();
+        table.click(|hit| match hit {
+            Hit::ColumnMenuInsertLeft { column_id } => !right && column_id == "amount",
+            Hit::ColumnMenuInsertRight { column_id } => right && column_id == "amount",
+            _ => false,
+        });
+        let after = table.read();
+        assert_eq!(after.columns.len(), before.columns.len() + 1);
+        let added = after
+            .columns
+            .iter()
+            .find(|col| before.columns.iter().all(|old| old.id != col.id))
+            .unwrap();
+        let id_at = |id: &str| {
+            after.views[0]
+                .columns
+                .iter()
+                .position(|c| c.id == id)
+                .unwrap()
+        };
+        let (left, right) = if right {
+            ("amount", added.id.as_str())
+        } else {
+            (added.id.as_str(), "amount")
+        };
+        assert_eq!(id_at(left) + 1, id_at(right));
+        table.undo();
+        assert_eq!(table.read().columns, before.columns);
+        assert_eq!(table.read().views, before.views);
+    }
+}
+
+#[cfg(test)]
+mod properties_and_view_options {
+    use super::*;
+
+    #[test]
+    fn database_properties_pin_title_and_map_reorder_past_omitted_view_entries() {
+        use blocksuite_editor::{database::DatabasePrim, theme::IconPaint};
+
+        let table = Table::new();
+        table.set_stored_columns(json!([
+            { "id": "type" }, { "id": "c-status" }, { "id": "removed-column" },
+            { "id": "c-note" }, { "id": "amount" },
+        ]));
+        let before = table.read();
+        table.click(|hit| *hit == Hit::View(DatabaseViewAction::ToggleViewOptions));
+        table.click(|hit| *hit == Hit::ToolbarProperties);
+
+        let overlay = table.popover();
+        let first_toggle = overlay
+            .hits
+            .iter()
+            .find(|hit| matches!(hit.kind, Hit::SetColumnHidden { .. }))
+            .unwrap();
+        assert!(
+            matches!(&first_toggle.kind, Hit::SetColumnHidden { column_id, .. } if column_id == "c-status")
+        );
+        let eye = IconPaint::named("ViewIcon");
+        assert!(overlay.prims.iter().any(|prim| matches!(prim,
+            DatabasePrim::Icon { rect, icon, .. }
+                if icon.svg_str() == eye.svg_str() && (rect.y - (first_toggle.rect.y - 23.0)).abs() < 0.1
+        )), "the pinned title eye is in the row above the first editable column");
+        assert!(overlay.hits.iter().all(|hit| match &hit.kind {
+            Hit::ReorderProperty {
+                column_id,
+                to_index,
+            } => column_id != "title" && *to_index != 0,
+            _ => true,
+        }));
+
+        for kind in [
+            Hit::ReorderProperty {
+                column_id: "title".into(),
+                to_index: 1,
+            },
+            Hit::ReorderProperty {
+                column_id: "c-status".into(),
+                to_index: 0,
+            },
+        ] {
+            table.update(|view, _, cx| {
+                let hit = blocksuite_editor::database::DatabaseAuthoringHit {
+                    rect: first_toggle.rect,
+                    kind,
+                    scrolls_x: false,
+                };
+                view.dispatch_database_authoring_hit(&table.db, &hit, 0.0, None, cx);
+            });
+            assert_eq!(table.read().views, before.views);
+        }
+        table.click(|hit| matches!(hit, Hit::ReorderProperty { column_id, to_index: 2 } if column_id == "c-status"));
+        let moved = table.read();
+        let displayed: Vec<_> = moved.views[0]
+            .columns
+            .iter()
+            .filter(|col| col.id != "type" && col.id != "title" && col.id != "removed-column")
+            .map(|col| col.id.as_str())
+            .collect();
+        assert_eq!(&displayed[..3], ["c-note", "c-status", "amount"]);
+        assert!(
+            moved.views[0]
+                .columns
+                .iter()
+                .any(|col| col.id == "removed-column")
+        );
+        table.key("escape", Modifiers::default());
+        table.undo();
+        assert_eq!(table.read().views, before.views);
+    }
+
+    #[test]
+    fn database_title_menu_inserts_right_when_title_is_absent_from_stored_order() {
+        let table = Table::new();
+        table.set_stored_columns(json!([
+            { "id": "type" }, { "id": "removed-column" }, { "id": "amount" }, { "id": "c-status" },
+        ]));
+        let before = table.read();
+        table.click(|hit| matches!(hit, Hit::OpenColumnMenu { column_id } if column_id == "title"));
+        assert!(
+            table
+                .popover()
+                .hits
+                .iter()
+                .all(|hit| !matches!(hit.kind, Hit::ColumnMenuInsertLeft { .. }))
+        );
+        table.click(
+            |hit| matches!(hit, Hit::ColumnMenuInsertRight { column_id } if column_id == "title"),
+        );
+        let inserted = table.read();
+        let added = inserted
+            .columns
+            .iter()
+            .find(|col| before.columns.iter().all(|old| old.id != col.id))
+            .unwrap();
+        let displayed: Vec<_> = inserted.views[0]
+            .columns
+            .iter()
+            .filter(|entry| {
+                inserted
+                    .columns
+                    .iter()
+                    .any(|col| col.id == entry.id && col.column_type != "title")
+            })
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(&displayed[..2], [added.id.as_str(), "amount"]);
+        table.undo();
+        assert_eq!(table.read().views, before.views);
+        assert_eq!(table.read().columns, before.columns);
+    }
+
+    #[test]
+    fn calendar_hide_all_keeps_title_visible_in_properties_and_in_the_settings_count() {
+        use blocksuite_editor::{
+            block_flow::{InlineAlign, InlineBaseline, InlineStyle, layout_inline},
+            database::DatabasePrim,
+            theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
+        };
+
+        let table = Table::new();
+        table.update(|view, _, cx| view.set_database_active_view(&table.db, "v-cal", cx));
+        table.click(|hit| *hit == Hit::View(DatabaseViewAction::ToggleViewOptions));
+        table.click(|hit| *hit == Hit::ToolbarProperties);
+        table.click(|hit| *hit == Hit::SetAllPropertiesHidden { hidden: false });
+        table.click(|hit| *hit == Hit::SetAllPropertiesHidden { hidden: true });
+        let hidden = table.read();
+        assert!(
+            hidden.views[1]
+                .card
+                .as_ref()
+                .unwrap()
+                .visible_property_ids
+                .is_empty()
+        );
+        let overlay = table.popover();
+        assert_eq!(
+            overlay
+                .hits
+                .iter()
+                .filter(|hit| matches!(hit.kind, Hit::SetColumnHidden { hidden: false, .. }))
+                .count(),
+            hidden.columns.len() - 1
+        );
+        assert!(overlay.hits.iter().all(|hit| !matches!(
+            &hit.kind, Hit::SetColumnHidden { column_id, .. } if column_id == "title"
+        )));
+        let eye = IconPaint::named("ViewIcon");
+        assert_eq!(
+            overlay
+                .prims
+                .iter()
+                .filter(|prim| matches!(
+                    prim, DatabasePrim::Icon { icon, .. } if icon.svg_str() == eye.svg_str()
+                ))
+                .count(),
+            1
+        );
+
+        table.click(|hit| *hit == Hit::View(DatabaseViewAction::ToggleViewOptions));
+        let options = table.popover();
+        let properties = options
+            .hits
+            .iter()
+            .find(|hit| hit.kind == Hit::ToolbarProperties)
+            .unwrap();
+        table.update(|view, window, _| {
+            let detail = options
+                .prims
+                .iter()
+                .find_map(|prim| match prim {
+                    DatabasePrim::Text {
+                        y,
+                        layout,
+                        clip: Some(clip),
+                        ..
+                    } if *y == properties.rect.y
+                        && (clip.x - properties.rect.x - 106.0).abs() < 0.1 =>
+                    {
+                        Some((layout, clip))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let style = InlineStyle::new(
+                FONT_SANS,
+                TYPOGRAPHY.font_xs_px + 1.0,
+                400.0,
+                view.theme.palette().text_secondary,
+            );
+            let expected = layout_inline(
+                "1 shown",
+                &style,
+                detail.1.w,
+                detail.1.h,
+                InlineBaseline::Of(&style),
+                InlineAlign::Left,
+                window,
+            );
+            assert!((detail.0.content_width() - expected.content_width()).abs() < 0.01);
+        });
+    }
+
+    #[test]
+    fn filter_settings_back_button_uses_the_left_header_slot() {
+        let table = Table::new();
+        let options = Hit::View(DatabaseViewAction::ToggleViewOptions);
+        table.click(|hit| hit == &options);
+        table.click(|hit| *hit == Hit::ToolbarToggleFilter);
+        let filter = table.popover();
+        let back = filter.hits.iter().find(|hit| hit.kind == options).unwrap();
+        assert!((back.rect.x - filter.bounds.x - 6.0).abs() < 0.01);
+        assert!((back.rect.y - filter.bounds.y - 4.0).abs() < 0.01);
+        table.click(|hit| hit == &options);
+        assert!(
+            table
+                .popover()
+                .hits
+                .iter()
+                .any(|hit| hit.kind == Hit::ToolbarProperties)
+        );
     }
 }
 

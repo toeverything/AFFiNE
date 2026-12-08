@@ -63,6 +63,9 @@ pub fn handle_authoring_hit(
         DatabaseAuthoringHitKind::OpenViewMenu { view_id } => Ok(super::view_tabs::open_view_menu(
             flow_state, block_id, data, view_id,
         )),
+        DatabaseAuthoringHitKind::SetViewLayout { mode } => {
+            super::view_layout::set_layout(page, flow_state, block_id, data, &view, mode, now_ms)
+        }
         DatabaseAuthoringHitKind::ViewMenu(action) => {
             super::view_tabs::handle_view_menu(page, flow_state, block_id, data, action, now_ms)
         }
@@ -112,43 +115,15 @@ pub fn handle_authoring_hit(
                 doc_mutated: commit.is_some(),
             })
         }
-        DatabaseAuthoringHitKind::ColumnMenuInsertLeft { column_id } => {
-            let new_id = fresh_database_id(page, data, "col");
-            let name = format!("Column {}", data.columns.len() + 1);
-            let mutated = insert_column_relative(
-                page,
-                block_id,
-                &view.id,
-                &data.columns,
-                column_id,
-                false,
-                new_id,
-                name,
-                "rich-text",
-                now_ms,
-            )?;
-            flow_state.authoring_mut(block_id).column_menu = None;
-            Ok(AuthoringActionResult {
-                handled: true,
-                doc_mutated: mutated,
-            })
-        }
-        DatabaseAuthoringHitKind::ColumnMenuInsertRight { column_id } => {
-            let new_id = fresh_database_id(page, data, "col");
-            let name = format!("Column {}", data.columns.len() + 1);
-            let mutated = insert_column_relative(
-                page,
-                block_id,
-                &view.id,
-                &data.columns,
-                column_id,
-                true,
-                new_id,
-                name,
-                "rich-text",
-                now_ms,
-            )?;
-            flow_state.authoring_mut(block_id).column_menu = None;
+        DatabaseAuthoringHitKind::ColumnMenuInsertLeft { column_id }
+        | DatabaseAuthoringHitKind::ColumnMenuInsertRight { column_id } => {
+            let right = matches!(
+                hit.kind,
+                DatabaseAuthoringHitKind::ColumnMenuInsertRight { .. }
+            );
+            let mutated =
+                insert_column_relative(page, block_id, data, &view, column_id, right, now_ms)?;
+            flow_state.authoring_mut(block_id).dismiss_popovers();
             Ok(AuthoringActionResult {
                 handled: true,
                 doc_mutated: mutated,
@@ -388,13 +363,15 @@ pub fn handle_authoring_hit(
                 .map(|c| c.id.clone())
                 .unwrap_or_else(|| "title".to_string());
             let first_col_type = first_col.map_or("title", |c| c.column_type.as_str());
+            let renamed = super::view_settings::commit_name(page, flow_state, block_id, now_ms)?;
             let auth = flow_state.authoring_mut(block_id);
+            let from_settings = auth.view_menu.as_ref().is_some_and(|menu| menu.settings);
             if auth.toolbar_panel == Some(ActiveToolbarPanel::Filter) {
-                auth.toolbar_panel = None;
-                auth.pending_filter = None;
+                auth.dismiss_popovers();
             } else {
                 auth.dismiss_popovers();
                 auth.toolbar_panel = Some(ActiveToolbarPanel::Filter);
+                auth.toolbar_from_settings = from_settings;
                 if auth.filter_draft.column_id.is_empty() {
                     auth.filter_draft.column_id = first_col_id;
                     auth.filter_draft.function =
@@ -403,7 +380,7 @@ pub fn handle_authoring_hit(
             }
             Ok(AuthoringActionResult {
                 handled: true,
-                doc_mutated: false,
+                doc_mutated: renamed,
             })
         }
         DatabaseAuthoringHitKind::ToolbarToggleSort
@@ -416,33 +393,22 @@ pub fn handle_authoring_hit(
                 DatabaseAuthoringHitKind::ToolbarProperties => ActiveToolbarPanel::Properties,
                 _ => ActiveToolbarPanel::NewView,
             };
+            let renamed = super::view_settings::commit_name(page, flow_state, block_id, now_ms)?;
             let auth = flow_state.authoring_mut(block_id);
             let open = auth.toolbar_panel != Some(panel);
+            let from_settings = auth.view_menu.as_ref().is_some_and(|menu| menu.settings);
             auth.dismiss_popovers();
             auth.toolbar_panel = open.then_some(panel);
+            auth.toolbar_from_settings = open && from_settings;
             Ok(AuthoringActionResult {
                 handled: true,
-                doc_mutated: false,
+                doc_mutated: renamed,
             })
         }
-        DatabaseAuthoringHitKind::SetColumnHidden { column_id, hidden } => {
-            let commit = page
-                .set_database_view_column_hidden(block_id, &view.id, column_id, *hidden, now_ms)?;
-            Ok(AuthoringActionResult {
-                handled: true,
-                doc_mutated: commit.is_some(),
-            })
-        }
-        DatabaseAuthoringHitKind::ReorderProperty {
-            column_id,
-            to_index,
-        } => {
-            let commit = page
-                .reorder_database_view_column(block_id, &view.id, column_id, *to_index, now_ms)?;
-            Ok(AuthoringActionResult {
-                handled: true,
-                doc_mutated: commit.is_some(),
-            })
+        DatabaseAuthoringHitKind::SetAllPropertiesHidden { .. }
+        | DatabaseAuthoringHitKind::SetColumnHidden { .. }
+        | DatabaseAuthoringHitKind::ReorderProperty { .. } => {
+            super::view_settings::handle_properties(page, block_id, data, &view, &hit.kind, now_ms)
         }
         DatabaseAuthoringHitKind::FilterDraftCycleColumn => {
             if !data.columns.is_empty() {
@@ -569,7 +535,7 @@ pub fn handle_authoring_hit(
                     .map(build_group_by_for_column)
             });
             let commit = page.set_database_view_group_by(block_id, &view.id, group_by, now_ms)?;
-            flow_state.authoring_mut(block_id).toolbar_panel = None;
+            flow_state.authoring_mut(block_id).dismiss_popovers();
             Ok(AuthoringActionResult {
                 handled: true,
                 doc_mutated: commit.is_some(),

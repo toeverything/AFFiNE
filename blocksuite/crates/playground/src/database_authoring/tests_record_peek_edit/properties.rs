@@ -125,11 +125,29 @@ fn toolbar_field_lists_reach_the_last_column_by_wheel() {
     .into_iter()
     .enumerate()
     {
-        let center = f.update(|v, w, _| {
-            v.database_authoring_hit_screen_center(&f.db_id, w, |k| *k == button)
-                .unwrap()
-        });
-        f.click(point(px(center.0), px(center.1)), 1);
+        let click = |kind: &Hit| {
+            let pt = f.update(|v, w, _| {
+                if let Some((_, overlay)) = v.database_popover_overlay(&v.flow_layout().unwrap(), w)
+                    && let Some(hit) = overlay.hits.iter().find(|hit| &hit.kind == kind)
+                {
+                    return point(
+                        px(hit.rect.x + hit.rect.w * 0.5),
+                        px(hit.rect.y + hit.rect.h * 0.5),
+                    );
+                }
+                let (x, y) = v
+                    .database_authoring_hit_screen_center(&f.db_id, w, |k| k == kind)
+                    .unwrap();
+                point(px(x), px(y))
+            });
+            f.click(pt, 1);
+        };
+        if idx != 0 {
+            click(&Hit::View(
+                blocksuite_editor::database::DatabaseViewAction::ToggleViewOptions,
+            ));
+        }
+        click(&button);
         let panel = || {
             f.update(|v, w, _| {
                 v.database_popover_overlay(&v.flow_layout().unwrap(), w)

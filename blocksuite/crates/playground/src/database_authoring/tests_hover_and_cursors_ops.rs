@@ -445,38 +445,122 @@ fn database_atomic_undo_lane_menu_single_date_calendar_readonly_link_and_modal_i
             .flow
             .database_authoring_hits(&db_id)
             .iter()
-            .find_map(|h| {
-                matches!(
-                    h.kind,
-                    DatabaseAuthoringHitKind::KanbanLaneDropTarget { .. }
-                )
-                .then_some(h.rect)
+            .find_map(|h| match &h.kind {
+                DatabaseAuthoringHitKind::KanbanLaneDropTarget { bucket_key, .. }
+                    if bucket_key == "opt-todo" =>
+                {
+                    Some(h.rect)
+                }
+                _ => None,
             })
-            .expect("kanban lane")
+            .expect("assigned kanban lane")
     });
     let (ladd, lmenu) = kanban_lane_header_ops_rects(lane_rect);
     let (lmx, lmy) = to_screen(lmenu.x + lmenu.w * 0.5, lmenu.y + lmenu.h * 0.5, true);
-    mouse_move(&headless, lmx, lmy, false);
-    tick();
-    headless.simulate_click(point(px(lmx), px(lmy)));
-    tick();
+    let open_lane_menu = || {
+        mouse_move(&headless, lmx, lmy, false);
+        tick();
+        for id in [
+            "overlay.kanban_lane_op_add",
+            "overlay.kanban_lane_op_menu",
+            "overlay.kanban_lane_footer_add",
+        ] {
+            assert!(snapshot().elements.contains_key(id), "{id}");
+        }
+        headless.simulate_click(point(px(lmx), px(lmy)));
+        tick();
+    };
+    let lane_cells = || {
+        app.update(|cx| {
+            win.read(cx)
+                .unwrap()
+                .database_snapshot_data(&db_id)
+                .unwrap()
+                .cells
+        })
+    };
+    let before = lane_cells();
+    open_lane_menu();
     assert_eq!(
         row_ids(),
         vec!["r1", "r2"],
-        "opening lane menu must not mutate rows"
+        "opening lane menu cannot change rows"
     );
-    assert!(app.update(|cx| {
-        win.update(cx, |v, w, _| {
-            let layout = v.flow_layout().unwrap();
-            v.database_popover_overlay(&layout, w).is_some()
+    click_popover_hit(|kind| {
+        matches!(
+            kind,
+            DatabaseAuthoringHitKind::KanbanLaneCards { delete: false, .. }
+        )
+    });
+    let after_ungroup = lane_cells();
+    let r1_status = ("r1".to_string(), "c-status".to_string());
+    let r2_status = ("r2".to_string(), "c-status".to_string());
+    assert!(
+        after_ungroup
+            .get(&r1_status)
+            .is_none_or(blocksuite_playground_doc::read::DatabaseCellValue::is_empty)
+    );
+    assert_eq!(after_ungroup.get(&r2_status), before.get(&r2_status));
+    assert_eq!(row_ids(), vec!["r1", "r2"], "Ungroup preserves the cards");
+    undo_once();
+    assert_eq!(lane_cells(), before);
+    open_lane_menu();
+    click_popover_hit(|kind| {
+        matches!(
+            kind,
+            DatabaseAuthoringHitKind::KanbanLaneCards { delete: true, .. }
+        )
+    });
+    assert_eq!(
+        row_ids(),
+        vec!["r2"],
+        "Delete Cards removes the assigned cards"
+    );
+    undo_once();
+    assert_eq!(row_ids(), vec!["r1", "r2"]);
+    assert_eq!(lane_cells(), before);
+    app.update(|cx| {
+        win.update(cx, |v, _, cx| {
+            let now = v.now_ms(cx) as u64;
+            let page = v.state.workspace.page_mut(HOME_PAGE_ID).unwrap();
+            page.set_database_cell_value(
+                &db_id,
+                "r2",
+                "c-status",
+                DatabaseCellSpec::Text("opt-todo".into()),
+                now,
+            )
+            .unwrap();
+            page.stop_capturing().unwrap();
+            v.refresh_document();
+            v.flow.database_state.set_search_query(&db_id, "Alpha");
+            cx.notify();
         })
         .unwrap()
-    }));
-    app.update(|cx| {
-        win.update(cx, |v, _, cx| v.dismiss_all_database_authoring(None, cx))
-            .unwrap()
     });
     tick();
+    open_lane_menu();
+    click_popover_hit(|kind| {
+        matches!(
+            kind,
+            DatabaseAuthoringHitKind::KanbanLaneCards { delete: true, .. }
+        )
+    });
+    assert_eq!(
+        row_ids(),
+        vec!["r2"],
+        "Delete Cards preserves rows outside the search"
+    );
+    undo_once();
+    app.update(|cx| {
+        win.update(cx, |v, _, cx| {
+            v.flow.database_state.set_search_query(&db_id, "");
+            cx.notify();
+        })
+        .unwrap()
+    });
+    undo_once();
+    assert_eq!(lane_cells(), before);
     let (lax, lay) = to_screen(ladd.x + ladd.w * 0.5, ladd.y + ladd.h * 0.5, true);
     mouse_move(&headless, lax, lay, false);
     tick();

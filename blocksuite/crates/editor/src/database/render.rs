@@ -345,8 +345,8 @@ pub fn layout_database_block(
             }
         }
     } else {
-        // Desktop: single horizontal toolbar row when wide enough; wraps Filter/Sort/Group onto
-        // a dedicated second row on narrow containers (`390px`) so tabs never collide with tools.
+        // Keep the separate tool row on narrow desktop pages. On wider pages the active tab and
+        // the overflow button share a row with the tools when they fit.
         let mut inline_tool_prims = Vec::new();
         let mut inline_tool_hits = Vec::new();
         let (tools_w, anchor) = filter_sort_bar::render_inline_toolbar_triggers(
@@ -366,7 +366,7 @@ pub fn layout_database_block(
             0.0
         };
         let min_inline_tabs_w = active_w + more_reserve + 12.0;
-        if tools_w > 0.0 && strip_w < tools_w + min_inline_tabs_w {
+        if tools_w > 0.0 && (width <= 342.0 || strip_w < tools_w + min_inline_tabs_w) {
             wrap_toolbar_below = true;
         }
         let tabs_right = if !wrap_toolbar_below && tools_w > 0.0 {
@@ -611,7 +611,17 @@ pub fn layout_database_block(
         !mobile_readonly && !data.views.is_empty(),
         &mut authoring_hits,
     );
-    let popover_anchor = if ui_state.authoring.view_menu.is_some() {
+    let popover_anchor = if ui_state
+        .authoring
+        .view_menu
+        .as_ref()
+        .is_some_and(|menu| menu.settings)
+    {
+        toolbar_anchor.map(|rect| DatabasePopoverAnchor {
+            rect,
+            scrolls_x: false,
+        })
+    } else if ui_state.authoring.view_menu.is_some() {
         active_tab
     } else if ui_state.authoring.column_menu.is_some()
         || ui_state.authoring.row_menu.is_some()

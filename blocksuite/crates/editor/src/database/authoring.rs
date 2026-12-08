@@ -68,6 +68,9 @@ pub struct ActiveCellEditor {
 /// Currently open top toolbar dropdown panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActiveToolbarPanel {
+    ViewOptions,
+    CalendarStart,
+    CalendarEnd,
     Filter,
     Sort,
     GroupBy,
@@ -113,6 +116,7 @@ pub struct DatabaseAuthoringState {
     pub option_menu_name: String,
     pub select_scroll_y: f32,
     pub toolbar_scroll_y: f32,
+    pub toolbar_from_settings: bool,
     pub toolbar_panel: Option<ActiveToolbarPanel>,
     pub filter_draft: FilterDraftState,
     pub(super) pending_filter: Option<serde_json::Value>,
@@ -140,6 +144,7 @@ impl DatabaseAuthoringState {
         self.select_scroll_y = 0.0;
         self.toolbar_scroll_y = 0.0;
         self.toolbar_panel = None;
+        self.toolbar_from_settings = false;
         self.pending_filter = None;
         self.date_picker_month = None;
         self.calc_menu = None;
@@ -925,7 +930,7 @@ mod tests {
             },
             Hit::ReorderProperty {
                 column_id: "c-prog".into(),
-                to_index: 0,
+                to_index: 1,
             },
             Hit::CreateView {
                 mode: DatabaseViewMode::Table,
@@ -986,8 +991,12 @@ mod tests {
                         .hide,
                     Some(true)
                 ),
-                Hit::ReorderProperty { column_id, .. } => {
-                    assert_eq!(&after.views[0].columns[0].id, column_id)
+                Hit::ReorderProperty {
+                    column_id,
+                    to_index,
+                } => {
+                    assert_eq!(after.views[0].columns[0].id, "title");
+                    assert_eq!(&after.views[0].columns[*to_index].id, column_id);
                 }
                 Hit::KanbanLaneCards { delete: true, .. } => assert!(after.rows.is_empty()),
                 Hit::KanbanLaneCards {

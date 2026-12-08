@@ -86,6 +86,8 @@ pub fn database_authoring_hit_cursor(
         | DatabaseAuthoringHitKind::AddColumn
         | DatabaseAuthoringHitKind::View(_)
         | DatabaseAuthoringHitKind::CreateProperty { .. }
+        | DatabaseAuthoringHitKind::SetViewLayout { .. }
+        | DatabaseAuthoringHitKind::SetAllPropertiesHidden { .. }
         | DatabaseAuthoringHitKind::ToolbarProperties
         | DatabaseAuthoringHitKind::SetColumnHidden { .. }
         | DatabaseAuthoringHitKind::ReorderProperty { .. }

@@ -10,6 +10,7 @@ mod authoring_id;
 mod calculate;
 mod calendar;
 mod calendar_edit;
+mod calendar_settings;
 mod cell_editor;
 mod column_actions;
 mod column_ops;
@@ -42,6 +43,8 @@ pub use table_clipboard::{
 };
 mod view_action;
 mod view_config;
+mod view_layout;
+mod view_settings;
 mod view_tabs;
 mod wire_entries;
 pub use column_ops::column_menu_scroll_limit;
@@ -74,10 +77,7 @@ pub use cell_editor::{
     next_tag_color, normalize_url_input, parse_cell_draft, parse_date_input_ms,
     progress_from_bar_x, resolve_initial_cell_draft,
 };
-pub use column_ops::{
-    COLUMN_TYPES, TAG_COLOR_PALETTE, column_type_label, insert_column_relative,
-    make_new_column_spec,
-};
+pub use column_ops::{COLUMN_TYPES, TAG_COLOR_PALETTE, column_type_label, make_new_column_spec};
 pub use cursor::{database_authoring_hit_cursor, database_hit_cursor};
 pub use filter_sort_bar::{
     FilterDraftState, FilterRuleItem, SortRuleItem, append_filter_rule_json,
@@ -433,7 +433,7 @@ pub fn database_popover_open(
             Some((_, "date")) => return true,
             _ => {}
         }
-        if auth.calc_menu.is_some() || auth.toolbar_panel.is_some() {
+        if auth.view_menu.is_some() || auth.calc_menu.is_some() || auth.toolbar_panel.is_some() {
             return true;
         }
     }

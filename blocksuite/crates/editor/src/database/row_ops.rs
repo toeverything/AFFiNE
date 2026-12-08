@@ -202,12 +202,9 @@ fn resolve_lane_seed_value(
     }
 }
 
-pub(super) fn measure_lane_menu_size(menu: &LaneMenuState) -> (f32, f32) {
-    let rows = if menu.bucket_key == UNGROUPS_KEY {
-        2.0
-    } else {
-        3.0
-    };
+pub(super) fn measure_lane_menu_size(menu: &LaneMenuState, touch: bool) -> (f32, f32) {
+    let rows =
+        1.0 + f32::from(u8::from(menu.bucket_key != UNGROUPS_KEY)) + f32::from(u8::from(touch));
     (ROW_MENU_W, ROW_MENU_PAD * 2.0 + rows * ROW_MENU_ITEM_H)
 }
 
@@ -226,21 +223,23 @@ pub(super) fn render_lane_menu_at(
         dashed: false,
     });
     let mut y = menu_rect.y + ROW_MENU_PAD;
-    push_menu_item(
-        ctx,
-        menu_rect,
-        y,
-        "Insert Card",
-        IconPaint::from_def(&ui_tokens::icons::PLUS),
-        DatabaseAuthoringHitKind::KanbanLaneMenuAddCard {
-            column_id: menu.column_id.clone(),
-            bucket_key: menu.bucket_key.clone(),
-        },
-        false,
-        prims,
-        hits,
-    );
-    y += ROW_MENU_ITEM_H;
+    if ctx.form_factor.is_touch_form_factor() {
+        push_menu_item(
+            ctx,
+            menu_rect,
+            y,
+            "Insert Card",
+            IconPaint::from_def(&ui_tokens::icons::PLUS),
+            DatabaseAuthoringHitKind::KanbanLaneMenuAddCard {
+                column_id: menu.column_id.clone(),
+                bucket_key: menu.bucket_key.clone(),
+            },
+            false,
+            prims,
+            hits,
+        );
+        y += ROW_MENU_ITEM_H;
+    }
     let Some(group) = resolve_effective_group_by(ctx.view, ctx.data) else {
         return;
     };
@@ -269,7 +268,11 @@ pub(super) fn render_lane_menu_at(
             menu_rect,
             y,
             label,
-            IconPaint::named(if delete { "DeleteIcon" } else { "GroupByIcon" }),
+            IconPaint::from_def(if delete {
+                &ui_tokens::icons::DELETE
+            } else {
+                &ui_tokens::icons::GROUPING
+            }),
             DatabaseAuthoringHitKind::KanbanLaneCards {
                 column_id: menu.column_id.clone(),
                 bucket_key: menu.bucket_key.clone(),

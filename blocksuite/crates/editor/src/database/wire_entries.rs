@@ -90,3 +90,41 @@ pub(super) fn set_entry_field(
     }
     Ok(())
 }
+
+/// Update one nested view field. Keep a shared map's identity and the fields a peer can edit.
+pub(super) fn set_view_nested_field(
+    page: &mut PageDocSession,
+    block_id: &str,
+    view_id: &str,
+    object: &str,
+    key: &str,
+    value: SessionValue,
+) -> DocResult<()> {
+    let views = database_field(block_id, "prop:views");
+    let entries = page.inner().read_array(&views)?;
+    let Some(index) = find_entry(page, &entries, view_id)? else {
+        return Ok(());
+    };
+    let mut fields = match field(page, &entries[index], object)? {
+        Some(SessionReadValue::Map(id)) => {
+            page.inner_mut()
+                .map_set(&TypeTarget::Identity(id), key.to_string(), value)?;
+            return Ok(());
+        }
+        Some(SessionReadValue::Any(Any::Object(fields))) => fields
+            .into_iter()
+            .filter(|(name, _)| name != key)
+            .map(|(name, value)| (name, SessionValue::Any(value)))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    fields.push((key.into(), value));
+    set_entry_field(
+        page,
+        &views,
+        index,
+        &entries[index],
+        object,
+        SessionValue::Map(fields),
+    )
+}
