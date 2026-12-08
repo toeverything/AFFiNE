@@ -201,8 +201,15 @@ impl Shell {
         for _ in 0..clicks {
             self.click(&row);
         }
-        let grid = self.bounds("desktop.explorer.grid");
-        self.click_point(point(px(grid.x - 20.0), px(grid.y + grid.height / 2.0)));
+        let anchor = if self.contains("desktop.explorer.masonry") {
+            self.bounds("desktop.explorer.masonry")
+        } else {
+            self.bounds("desktop.explorer.display")
+        };
+        self.click_point(point(
+            px(anchor.x - 20.0),
+            px(anchor.y + anchor.height / 2.0),
+        ));
         assert!(
             !self.contains("desktop.explorer.menu"),
             "display menu must close"

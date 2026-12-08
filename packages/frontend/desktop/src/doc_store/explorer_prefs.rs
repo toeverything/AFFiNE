@@ -45,6 +45,7 @@ pub enum ExplorerViewMode {
     #[default]
     List,
     Grid,
+    Masonry,
 }
 
 /// Document sort dimension shared between the Sort menu and Display menu Ordering.
@@ -183,13 +184,19 @@ impl DisplayPreference {
     }
 }
 
-/// View mode + separate `List` / `Grid` display preferences for one route scope.
+fn default_masonry_prefs() -> DisplayPreference {
+    DisplayPreference::default_for(ExplorerViewMode::Masonry)
+}
+
+/// View mode + separate `List` / `Grid` / `Masonry` display preferences for one route scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteExplorerState {
     pub view: ExplorerViewMode,
     pub list: DisplayPreference,
     pub grid: DisplayPreference,
+    #[serde(default = "default_masonry_prefs")]
+    pub masonry: DisplayPreference,
 }
 
 impl Default for RouteExplorerState {
@@ -198,6 +205,7 @@ impl Default for RouteExplorerState {
             view: ExplorerViewMode::List,
             list: DisplayPreference::default_for(ExplorerViewMode::List),
             grid: DisplayPreference::default_for(ExplorerViewMode::Grid),
+            masonry: DisplayPreference::default_for(ExplorerViewMode::Masonry),
         }
     }
 }
@@ -207,6 +215,7 @@ impl RouteExplorerState {
         match self.view {
             ExplorerViewMode::List => &self.list,
             ExplorerViewMode::Grid => &self.grid,
+            ExplorerViewMode::Masonry => &self.masonry,
         }
     }
 
@@ -214,6 +223,7 @@ impl RouteExplorerState {
         match self.view {
             ExplorerViewMode::List => &mut self.list,
             ExplorerViewMode::Grid => &mut self.grid,
+            ExplorerViewMode::Masonry => &mut self.masonry,
         }
     }
 }

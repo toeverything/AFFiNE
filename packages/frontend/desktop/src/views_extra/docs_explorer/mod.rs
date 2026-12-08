@@ -43,12 +43,13 @@ use menu::{render_menu, render_selection_bar};
 pub(super) use new_tab::open_in_new_tab;
 use pinned_collections::{render_add_pinned_menu, render_pinned_collections};
 use popup_anchor::{MenuAnchor, MenuPlacement};
-use rows::{doc_row, empty};
+use rows::{doc_card, doc_row, empty};
 
 use super::{
     PaneLocation, button, display_time,
     doc_order::{DocOrder, order_docs},
     journals::LocalZone,
+    masonry::{MasonryGroupInput, MasonryLayout, MasonryLayoutKey, masonry_scroll},
     max_width, menu_button, normalize_timestamp, resolve_tag_color,
     scroll::{DocRowKey, RowStyle, doc_identity, virtual_scroll},
     selection_icon, update_tag, vertical_scroll,
@@ -284,6 +285,12 @@ impl RenderOnce for DocsExplorer {
             })
         });
 
+        let padding_x = match self.pane_width {
+            _ if compact_height => 12.0,
+            width if width > 500.0 => 24.0,
+            width if width > 393.0 => 20.0,
+            _ => 16.0,
+        };
         let mut root = div()
             .id("desktop.explorer")
             .track_focus(&controls.focus)
@@ -293,12 +300,7 @@ impl RenderOnce for DocsExplorer {
             .flex_col()
             .size_full()
             // The responsive side padding of the web docs list, smaller in a short pane.
-            .px(px(match self.pane_width {
-                _ if compact_height => 12.0,
-                width if width > 500.0 => 24.0,
-                width if width > 393.0 => 20.0,
-                _ => 16.0,
-            }))
+            .px(px(padding_x))
             .pt(px(if compact_height { 4.0 } else { 12.0 }))
             .gap(px(if compact_height { 4.0 } else { 12.0 }))
             .font_family(FONT_SANS)
@@ -445,51 +447,147 @@ impl RenderOnce for DocsExplorer {
             let render_controls = controls.clone();
             let selecting_rows = selecting && writable;
             let grouped = prefs.group_by.is_some();
-            let style = if grid {
-                RowStyle::Grid {
-                    selecting: selecting_rows,
-                }
-            } else {
-                RowStyle::List {
-                    selecting: selecting_rows,
-                }
-            };
-            let location = &controls.location;
-            let mut key = DefaultHasher::new();
-            (
-                &location.workspace,
-                location.pane,
-                location.tab,
-                std::mem::discriminant(&on_route),
-                match &on_route {
-                    DesktopRoute::Doc(id)
-                    | DesktopRoute::Collection(id)
-                    | DesktopRoute::Tag(id) => Some(id),
-                    _ => None,
-                },
-                prefs.row_layout_hash(),
-                grouped,
-                active_pinned_col.as_deref().unwrap_or_default(),
-            )
-                .hash(&mut key);
-            root.child(virtual_scroll(
-                scroll_key,
-                ("desktop.explorer.scroll.layout", key.finish()),
-                Rc::clone(&cached.row_keys),
-                style,
-                move |key, app| {
-                    doc_row(
-                        key,
-                        (grid, writable, can_split),
-                        &cached,
-                        &prefs,
+            if view_mode == ExplorerViewMode::Masonry {
+                let location = &controls.location;
+                let scope_key: SharedString = match &on_route {
+                    DesktopRoute::Collection(id) => format!("collection:{id}").into(),
+                    DesktopRoute::Tag(id) => format!("tag:{id}").into(),
+                    _ => active_pinned_col.as_deref().map_or_else(
+                        || SharedString::new_static("all_docs"),
+                        |pin| format!("all_docs:pinned:{pin}").into(),
+                    ),
+                };
+                let collapsed_rev = grouped
+                    .then(|| controls.state.read(app).collapsed_groups.rev())
+                    .unwrap_or(0);
+                let base_key = MasonryLayoutKey {
+                    workspace_id: SharedString::from(location.workspace.as_str()),
+                    scope_key,
+                    layout_gen: cached.layout_gen,
+                    order_len: cached.order_ids.len(),
+                    group_by: prefs.group_by.clone(),
+                    collapsed_rev,
+                    available_width_bits: 0,
+                    scale_factor_bits: 0,
+                    rem_size_bits: 0,
+                };
+                let masonry_state_key = location.key("desktop.explorer.masonry.layout");
+                let cached = Rc::new(cached);
+                let compute_cached = Rc::clone(&cached);
+                let collapsed_snapshot =
+                    grouped.then(|| controls.state.read(app).collapsed_groups.clone());
+                let compute_layout = move |avail_w: f32| {
+                    if let Some(ref collapsed) = collapsed_snapshot {
+                        let inputs: Vec<MasonryGroupInput<'_>> = compute_cached
+                            .groups
+                            .iter()
+                            .map(|g| MasonryGroupInput {
+                                doc_ids: &g.doc_ids,
+                                collapsed: collapsed.contains(&g.key),
+                            })
+                            .collect();
+                        MasonryLayout::compute_groups(avail_w, &inputs)
+                    } else {
+                        MasonryLayout::compute_ungrouped(avail_w, &compute_cached.order_ids)
+                    }
+                };
+                let card_cached = Rc::clone(&cached);
+                let card_controls = render_controls.clone();
+                let card_prefs = prefs.clone();
+                let render_card = move |placed: super::masonry::PlacedCard, app: &App| {
+                    let doc_id = match placed.group_idx {
+                        Some(g) => card_cached
+                            .groups
+                            .get(g as usize)
+                            .and_then(|grp| grp.doc_ids.get(placed.item_idx as usize)),
+                        None => card_cached.order_ids.get(placed.item_idx as usize),
+                    };
+                    let Some(doc_id) = doc_id else {
+                        return div().into_any_element();
+                    };
+                    doc_card(
+                        doc_id,
+                        (true, writable, can_split),
+                        &card_cached,
+                        &card_prefs,
                         t,
                         palette,
-                        &render_controls,
+                        &card_controls,
                         app,
                     )
-                },
-            ))
+                };
+                let header_cached = Rc::clone(&cached);
+                let render_header = move |group_idx: usize, app: &App| {
+                    let Some(group) = header_cached.groups.get(group_idx) else {
+                        return div().into_any_element();
+                    };
+                    let state = render_controls.state.read(app);
+                    let collapsed = state.collapsed_groups.contains(&group.key);
+                    grouping::render_group_header(
+                        group,
+                        collapsed,
+                        (state.selecting && writable, writable),
+                        &state.selected,
+                        palette,
+                        &render_controls,
+                    )
+                };
+                root.child(masonry_scroll(
+                    scroll_key,
+                    masonry_state_key,
+                    base_key,
+                    palette.bg_canvas,
+                    compute_layout,
+                    render_card,
+                    render_header,
+                ))
+            } else {
+                let style = if grid {
+                    RowStyle::Grid {
+                        selecting: selecting_rows,
+                    }
+                } else {
+                    RowStyle::List {
+                        selecting: selecting_rows,
+                    }
+                };
+                let location = &controls.location;
+                let mut key = DefaultHasher::new();
+                (
+                    &location.workspace,
+                    location.pane,
+                    location.tab,
+                    std::mem::discriminant(&on_route),
+                    match &on_route {
+                        DesktopRoute::Doc(id)
+                        | DesktopRoute::Collection(id)
+                        | DesktopRoute::Tag(id) => Some(id),
+                        _ => None,
+                    },
+                    prefs.row_layout_hash(),
+                    grouped,
+                    active_pinned_col.as_deref().unwrap_or_default(),
+                )
+                    .hash(&mut key);
+                root.child(virtual_scroll(
+                    scroll_key,
+                    ("desktop.explorer.scroll.layout", key.finish()),
+                    Rc::clone(&cached.row_keys),
+                    style,
+                    move |key, app| {
+                        doc_row(
+                            key,
+                            (grid, writable, can_split),
+                            &cached,
+                            &prefs,
+                            t,
+                            palette,
+                            &render_controls,
+                            app,
+                        )
+                    },
+                ))
+            }
         } else {
             root.child(vertical_scroll(scroll_key, content))
         };

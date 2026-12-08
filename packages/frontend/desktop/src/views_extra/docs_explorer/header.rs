@@ -81,6 +81,7 @@ impl RenderOnce for DocsExplorerTopbarHeader {
         let controls = Controls::keyed(self.shell, location, window, app);
         let destination = controls.destination(app);
         let all_docs = controls.location.route == DesktopRoute::AllDocs;
+        let show_view_toggle = !matches!(controls.location.route, DesktopRoute::Tag(_));
         let actions = (!all_docs || destination == Destination::Docs).then(|| {
             let writable = !controls.shell.read(app).is_workspace_readonly();
             div()
@@ -92,7 +93,9 @@ impl RenderOnce for DocsExplorerTopbarHeader {
                     Density::Compact => 8.0,
                     Density::Tight => 6.0,
                 }))
-                .child(view_toggle(&controls, density, palette, app))
+                .when(show_view_toggle, |actions| {
+                    actions.child(view_toggle(&controls, density, palette, app))
+                })
                 .child(display_button(&controls, density, palette, app))
                 .when(all_docs, |actions| {
                     actions.child(new_doc_button(&controls, density, palette, writable, app))
@@ -200,6 +203,11 @@ fn view_toggle(
         .gap(px(if density == Density::Full { 8.0 } else { 4.0 }))
         .children(
             [
+                (
+                    "desktop.explorer.masonry",
+                    icons::AUTO_TIDY_UP.svg.as_bytes(),
+                    ExplorerViewMode::Masonry,
+                ),
                 (
                     "desktop.explorer.grid",
                     icons::RESIZE_TIDY_UP.svg.as_bytes(),

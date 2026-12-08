@@ -115,6 +115,9 @@ pub(super) struct CachedExplorerOrder {
     pub(super) row_keys: Rc<Vec<DocRowKey>>,
     pub(super) groups: Rc<Vec<ExplorerGroup>>,
     pub(super) props: Rc<ExplorerPropertySnapshot>,
+    /// Monotonic generation that advances only when document order, grouping, or collapsed groups
+    /// change (unchanged across scroll, selection, and theme switches).
+    pub(super) layout_gen: u64,
     /// The number of rows in `order_ids` that the selection holds. It is 0 when no selection runs.
     pub(super) selected_count: usize,
     row_display: Rc<RowDisplayCache>,
@@ -176,6 +179,7 @@ pub(super) struct ExplorerOrderCache {
     locale: Locale,
     display_language: String,
     row_display: Rc<RowDisplayCache>,
+    layout_gen: u64,
     order_ids: Rc<Vec<String>>,
     row_keys: Rc<Vec<DocRowKey>>,
     groups: Rc<Vec<ExplorerGroup>>,
@@ -205,21 +209,23 @@ impl ExplorerOrderCache {
         let selected_rev = selecting_grouped.then(|| selected.rev());
         let collapsed_rev = group_by.is_some().then(|| collapsed.rev());
         let mut cached_props: Option<Rc<ExplorerPropertySnapshot>> = None;
+        let mut preserved_layout_gen: Option<u64> = None;
         if let Some(cached) = slot.borrow_mut().as_mut()
             && Arc::ptr_eq(&cached.views, &views)
         {
-            if cached.filter == filter
+            let layout_same = cached.filter == filter
                 && cached.order == order
                 && cached.ascending == ascending
                 && cached.group_by == group_by
                 && cached.collapsed_rev == collapsed_rev
-                && cached.selected_rev == selected_rev
                 && cached.today_date == today_date
+                && (Arc::ptr_eq(&cached.input_ids, &input_ids)
+                    || cached.input_ids.as_ref() == input_ids.as_ref());
+            if layout_same
+                && cached.selected_rev == selected_rev
                 && cached.theme == theme
                 && cached.locale == locale
                 && cached.display_language == display_language
-                && (Arc::ptr_eq(&cached.input_ids, &input_ids)
-                    || cached.input_ids.as_ref() == input_ids.as_ref())
             {
                 cached.input_ids = input_ids;
                 let selected_count = cached.count_selected(selecting, selected);
@@ -228,9 +234,13 @@ impl ExplorerOrderCache {
                     row_keys: Rc::clone(&cached.row_keys),
                     groups: Rc::clone(&cached.groups),
                     props: Rc::clone(&cached.props),
+                    layout_gen: cached.layout_gen,
                     selected_count,
                     row_display: Rc::clone(&cached.row_display),
                 };
+            }
+            if layout_same {
+                preserved_layout_gen = Some(cached.layout_gen);
             }
             cached_props = Some(Rc::clone(&cached.props));
         }
@@ -267,6 +277,7 @@ impl ExplorerOrderCache {
             (Rc::new(Vec::new()), order_ids, row_keys)
         };
 
+        let layout_gen = preserved_layout_gen.unwrap_or_else(next_rev);
         let row_display = Rc::default();
         let mut fresh = Self {
             views,
@@ -284,6 +295,7 @@ impl ExplorerOrderCache {
             locale,
             display_language: display_language.to_owned(),
             row_display: Rc::clone(&row_display),
+            layout_gen,
             order_ids: Rc::clone(&order_ids),
             row_keys: Rc::clone(&row_keys),
             groups: Rc::clone(&groups),
@@ -296,6 +308,7 @@ impl ExplorerOrderCache {
             row_keys,
             groups,
             props,
+            layout_gen,
             selected_count,
             row_display,
         }

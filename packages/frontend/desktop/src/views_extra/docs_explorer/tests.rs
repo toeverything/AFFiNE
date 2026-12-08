@@ -1175,30 +1175,45 @@ mod menu_popups {
 
             let header = shell.bounds("desktop.workbench.topbar");
             assert_eq!(header.height, 52.0);
-            for id in [
-                "nav.docs",
-                "nav.collections",
-                "nav.tags",
-                "grid",
-                "list",
-                "display",
-            ] {
+            let is_tag = matches!(route, DesktopRoute::Tag(_));
+            for id in ["nav.docs", "nav.collections", "nav.tags", "display"] {
                 let control = shell.bounds(&format!("desktop.explorer.{id}"));
                 assert!(
                     (control.center_y() - header.center_y()).abs() <= 1.0,
                     "{route:?}: {id} at {control:?} is not on the header row {header:?}"
                 );
             }
-            for id in ["desktop.explorer.grid", "desktop.explorer.list"] {
-                let button = shell.bounds(id);
-                assert_eq!((button.width, button.height), (24.0, 24.0), "{id}");
-            }
-
             let row = format!("desktop.list.doc.{doc}");
-            shell.click("desktop.explorer.grid");
-            assert!(shell.bounds(&row).height >= 148.0, "{route:?}: grid");
-            shell.click("desktop.explorer.list");
-            assert!(shell.bounds(&row).height < 148.0, "{route:?}: list");
+            if is_tag {
+                for id in [
+                    "desktop.explorer.masonry",
+                    "desktop.explorer.grid",
+                    "desktop.explorer.list",
+                ] {
+                    assert!(!shell.contains(id), "{route:?}: tag hides {id}");
+                }
+            } else {
+                let toggle: Vec<_> = [
+                    "desktop.explorer.masonry",
+                    "desktop.explorer.grid",
+                    "desktop.explorer.list",
+                ]
+                .into_iter()
+                .map(|id| {
+                    let button = shell.bounds(id);
+                    assert_eq!((button.width, button.height), (24.0, 24.0), "{id}");
+                    assert!((button.center_y() - header.center_y()).abs() <= 1.0, "{id}");
+                    button.x
+                })
+                .collect();
+                assert!(toggle[0] < toggle[1] && toggle[1] < toggle[2], "{route:?}");
+                shell.click("desktop.explorer.masonry");
+                assert!(shell.bounds(&row).height >= 148.0, "{route:?}: masonry");
+                shell.click("desktop.explorer.grid");
+                assert!(shell.bounds(&row).height >= 148.0, "{route:?}: grid");
+                shell.click("desktop.explorer.list");
+                assert!(shell.bounds(&row).height < 148.0, "{route:?}: list");
+            }
 
             // The keyboard reaches the filter section below Grouping and Ordering.
             shell.click("desktop.explorer.display");

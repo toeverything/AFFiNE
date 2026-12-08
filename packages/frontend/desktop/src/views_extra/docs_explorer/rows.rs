@@ -34,9 +34,6 @@ pub(super) fn doc_row(
     controls: &Controls,
     app: &App,
 ) -> AnyElement {
-    let shell = controls.shell.read(app);
-    let store = &shell.state.store;
-    let theme = shell.state.theme;
     let state = controls.state.read(app);
     let selecting = state.selecting && writable;
 
@@ -55,7 +52,35 @@ pub(super) fn doc_row(
         );
     }
 
-    let Some(entry) = store.get_doc(&key.id) else {
+    doc_card(
+        &key.id,
+        (grid, writable, can_split),
+        cached,
+        prefs,
+        t,
+        palette,
+        controls,
+        app,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn doc_card(
+    doc_id: &str,
+    (grid, writable, can_split): (bool, bool, bool),
+    cached: &CachedExplorerOrder,
+    prefs: &DisplayPreference,
+    t: &'static crate::i18n::WorkbenchStrings,
+    palette: DesktopPalette,
+    controls: &Controls,
+    app: &App,
+) -> AnyElement {
+    let shell = controls.shell.read(app);
+    let store = &shell.state.store;
+    let theme = shell.state.theme;
+    let state = controls.state.read(app);
+    let selecting = state.selecting && writable;
+    let Some(entry) = store.get_doc(doc_id) else {
         return div().into_any_element();
     };
     let doc = &entry.meta;
@@ -263,7 +288,6 @@ fn doc_item(
             .size_full()
             .flex_col()
             .p(px(16.0))
-            .gap(px(8.0))
             .rounded(px(12.0))
             .bg(card_bg)
             .border_1()
@@ -274,22 +298,32 @@ fn doc_item(
                     .border_color(hover_border)
                     .shadow([hover_shadow].into_iter().collect())
             })
-            .child(header_row)
-            .when(prefs.show_doc_preview, |card| {
-                card.child(
-                    div()
-                        .flex_1()
-                        .min_h(px(20.0))
-                        .overflow_hidden()
-                        .text_size(px(12.0))
-                        .line_height(px(20.0))
-                        .text_color(palette.text_muted)
-                        .child(display.summary.clone()),
-                )
-            })
-            .when(!prefs.show_doc_preview, |card| card.child(div().flex_1()))
-            .children(badges)
-            .children(inline_dates)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .overflow_hidden()
+                    .child(header_row)
+                    .when(prefs.show_doc_preview, |card| {
+                        card.child(
+                            div()
+                                .flex_1()
+                                .min_h(px(20.0))
+                                .overflow_hidden()
+                                .text_size(px(12.0))
+                                .line_height(px(20.0))
+                                .text_color(palette.text_muted)
+                                .child(display.summary.clone()),
+                        )
+                    })
+                    .when(!prefs.show_doc_preview, |card| card.child(div().flex_1()))
+                    .children(badges)
+                    .children(inline_dates),
+            )
     } else {
         let mut row = base
             .flex()
