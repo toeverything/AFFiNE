@@ -27,6 +27,7 @@ mod quick_connect_preview;
 mod remote_presence;
 mod scene;
 mod scene_headers;
+mod scene_surfaces;
 mod snap_guides;
 mod toolbar;
 
@@ -47,11 +48,14 @@ pub use canvas::{
 };
 
 impl EdgelessCanvasState {
-    /// Drop cached note, text, and surface block layouts when global flow defaults change.
+    /// Drop cached note, text, frame header, and surface block layouts when global flow defaults change.
     pub fn clear_flow_caches(&mut self) {
         self.note_flows.clear();
         self.text_flows.clear();
         self.surface_block_flows.clear();
+        self.frame_headers.clear();
+        self.prepared_scene = None;
+        self.group_order = None;
     }
 }
 pub use canvas_paint::{build_edgeless_layer, build_edgeless_layer_prepared, canvas_tool_cursor};
@@ -105,7 +109,8 @@ pub use quick_connect_preview::{
     QUICK_CONNECT_GHOST_DELAY_MS, QuickConnectHoverState, build_quick_connect_ghost_preview,
 };
 pub use remote_presence::{EdgelessRemotePeer, build_remote_presence_overlay};
-pub use scene::{PreparedEdgelessScene, collect_frame_children, prepare_edgeless_scene};
+pub use scene::{PreparedEdgelessScene, prepare_edgeless_scene};
+pub use scene_headers::collect_frame_children;
 pub use snap_guides::{
     EDGELESS_SNAP_THRESHOLD_PX, EdgelessSnapResult, SnapGuideLine,
     compute_drag_selection_snap_delta, compute_edgeless_drag_snap, format_rotation_hud,
@@ -122,5 +127,8 @@ use canvas::{
     ZOOM_BTN_HEIGHT, ZOOM_BTN_RADIUS, is_spatial_surface_block, prepare_surface_block,
 };
 use quick_connect::build_connector_preview;
+use scene::CachedSpatialScene;
+use scene_headers::{CachedFrameHeader, NoteOrderBadgeKey};
+use scene_surfaces::{CachedGroupOrder, CachedSurfaces};
 
 pub use present::{NavigatorMode, PresentationFrame, presentation_frames, presentation_mask};

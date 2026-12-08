@@ -1,8 +1,8 @@
 //! Edgeless selection state, reverse paint-order world hit-testing, and geometry helpers.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    rc::{Rc, Weak},
 };
 
 use ui::{CursorStyle, Pixels, Point, point, px};
@@ -127,6 +127,8 @@ pub struct EdgelessAuthoringState {
     pub next_id_seq: u64,
     /// Items in exact paint order from the most recent rendered frame.
     pub painted_items: Rc<[SpatialItemInfo]>,
+    pub(super) painted_index_by_id: Rc<HashMap<String, usize>>,
+    pub(super) painted_index_owner: Option<Weak<[SpatialItemInfo]>>,
 }
 
 impl Default for EdgelessAuthoringState {
@@ -156,11 +158,35 @@ impl Default for EdgelessAuthoringState {
             hover_cursor: None,
             next_id_seq: 0,
             painted_items: Rc::from([]),
+            painted_index_by_id: Rc::new(HashMap::new()),
+            painted_index_owner: None,
         }
     }
 }
 
 impl EdgelessAuthoringState {
+    pub(super) fn set_painted_items(
+        &mut self,
+        items: Rc<[SpatialItemInfo]>,
+        index: Rc<HashMap<String, usize>>,
+    ) {
+        self.painted_index_owner = Some(Rc::downgrade(&items));
+        self.painted_items = items;
+        self.painted_index_by_id = index;
+    }
+    pub(super) fn painted_item(&self, id: &str) -> Option<&SpatialItemInfo> {
+        if self
+            .painted_index_owner
+            .as_ref()
+            .is_some_and(|o| std::ptr::eq(o.as_ptr(), Rc::as_ptr(&self.painted_items)))
+        {
+            return self
+                .painted_index_by_id
+                .get(id)
+                .and_then(|&i| self.painted_items.get(i));
+        }
+        self.painted_items.iter().find(|i| i.id == id)
+    }
     pub fn selection_is_locked(&self) -> bool {
         self.painted_items
             .iter()
@@ -322,7 +348,7 @@ impl EdgelessAuthoringState {
             Some(EdgelessGesture::RotateSelection {
                 id, current_rotate, ..
             }) => {
-                if let Some(info) = self.painted_items.iter().find(|i| i.id == *id) {
+                if let Some(info) = self.painted_item(id) {
                     out.insert(
                         id.clone(),
                         LiveGeomOverride {
@@ -445,7 +471,7 @@ impl EdgelessAuthoringState {
 
     pub(super) fn hovered_group(&self) -> Option<&str> {
         let hovered = self.hovered_item.as_deref()?;
-        let item = self.painted_items.iter().find(|item| item.id == hovered)?;
+        let item = self.painted_item(hovered)?;
         if item.kind == SpatialItemKind::Group {
             Some(hovered)
         } else {
@@ -458,7 +484,7 @@ impl EdgelessAuthoringState {
             return None;
         }
         let id = self.selection.iter().next()?;
-        self.painted_items.iter().find(|i| i.id == *id)
+        self.painted_item(id)
     }
 
     /// Active resize mode for the current selection (`interactivity/manager.ts:905-928` handle

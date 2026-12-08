@@ -63,7 +63,7 @@ pub(super) struct CachedNoteFlow {
     pub(super) flow: BlockFlow,
     pub(super) key: NoteLayoutKey,
     pub(super) layout: Rc<FlowLayout>,
-    pub(super) order_badge: Option<(super::scene_headers::NoteOrderBadgeKey, Rc<InlineLayout>)>,
+    pub(super) order_badge: Option<(super::NoteOrderBadgeKey, Rc<InlineLayout>)>,
 }
 
 impl CachedNoteFlow {
@@ -116,7 +116,10 @@ pub struct EdgelessCanvasState {
     pub authoring: EdgelessAuthoringState,
     /// Remote collaborators' Edgeless cursors and selections derived from room awareness.
     pub remote_peers: Vec<super::EdgelessRemotePeer>,
-    pub(super) surfaces: Option<super::scene::CachedSurfaces>,
+    pub(super) surfaces: Option<super::CachedSurfaces>,
+    pub(super) frame_headers: HashMap<String, super::CachedFrameHeader>,
+    pub(super) prepared_scene: Option<super::CachedSpatialScene>,
+    pub(super) group_order: Option<super::CachedGroupOrder>,
     pub(super) note_flows: HashMap<String, CachedNoteFlow>,
     pub(super) text_flows: HashMap<String, CachedNoteFlow>,
     pub(super) surface_block_flows: HashMap<String, CachedNoteFlow>,
@@ -125,7 +128,7 @@ pub struct EdgelessCanvasState {
     /// Live `(block_id, width, height)` of an image being resized inside an edited Note.
     pub image_resize_preview: Option<(String, f32, f32)>,
     /// Note id and host database view revision last given by [`Self::sync_note_database_state`].
-    note_database_rev: Option<(String, u64)>,
+    pub(super) note_database_rev: Option<(String, u64)>,
     /// Number of block bodies laid out during the most recent Edgeless frame.
     pub last_frame_relayouts: u64,
     /// Notes and synced-doc embeds that can carry a header, indexed per page snapshot.
@@ -414,6 +417,8 @@ impl EdgelessCanvasState {
         // hit and selection geometry follows the new height.
         entry.key.0 = u64::MAX;
         self.surfaces = None;
+        self.prepared_scene = None;
+        self.group_order = None;
         self.note_database_rev = Some(rev);
     }
 
@@ -555,7 +560,7 @@ pub(super) struct PaintFrame {
     pub(super) title: String,
     pub(super) title_hidden: bool,
     pub(super) index: String,
-    pub(super) frame_children: Vec<String>,
+    pub(super) frame_children: Rc<[String]>,
     pub(super) rect: WorldRect,
     pub(super) title_inline: Rc<InlineLayout>,
     pub(super) title_pill_rect: WorldRect,

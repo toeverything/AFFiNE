@@ -1,63 +1,51 @@
-//! Single-pass Edgeless scene preparation: cached note/text/surface layout and paint-order hit-test metadata.
+//! Single-pass Edgeless scene preparation with two-layer caching and zoom fast path.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
-use blocksuite_playground_doc::read::{
-    BlockContent, BlockNode, NoteDisplayMode, SurfaceElementKind,
-};
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode};
 use ui::Window;
 
-use crate::{
-    PlaygroundTheme,
-    block_flow::FlowInput,
-    surface::{SurfaceLayout, SurfaceSceneInput, WorldBounds},
-};
+use crate::{block_flow::FlowInput, surface::SurfaceLayout};
 
 use super::defaults::{apply_edgeless_text_style, measure_edgeless_text_width};
+pub(super) use super::scene_headers::frame_child_id_keys;
+use super::scene_headers::{
+    CachedSpatialSceneKey, SharedSlice, apply_nested_frame_title_offsets, build_scene_key,
+    for_each_spatial_frame, hash_id_set, prepare_cached_note_order_badge, prepare_paint_frame,
+};
+use super::scene_surfaces::{
+    SpatialSceneSlices, empty_painted_items, resolve_group_order, resolve_surfaces_and_items,
+    surfaces_key_matches, update_cached_frame_pills_for_zoom,
+};
 use super::{
-    CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, Layers, NOTE_CARD_PADDING,
-    PaintEdgelessText, PaintFrame, PaintItem, PaintNote, PaintSurfaceBlock, SpatialItemInfo,
-    SpatialItemKind, WorldRect, is_spatial_surface_block, note_border_radius, note_border_style,
-    note_collapse, note_scale, note_shadow_type, parse_xywh, prepare_surface_block, prop_bool,
-    prop_f32, resolve_edgeless_color, rotated_bounds, spatial_blocks, world_bounds, world_rect,
+    CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, NOTE_CARD_PADDING, PaintEdgelessText,
+    PaintFrame, PaintItem, PaintNote, PaintSurfaceBlock, SpatialItemInfo, WorldRect,
+    is_spatial_surface_block, note_border_radius, note_border_style, note_collapse, note_scale,
+    note_shadow_type, parse_xywh, prepare_surface_block, prop_bool, prop_f32,
+    resolve_edgeless_color, rotated_bounds, spatial_blocks,
 };
 
-/// Enumerates all present, non-empty child keys in a frame block's `prop:childElementIds`,
-/// excluding `node.id` to avoid direct self-cycles.
-pub(super) fn frame_child_id_keys(node: &BlockNode) -> impl Iterator<Item = &str> {
-    node.props
-        .get("prop:childElementIds")
-        .and_then(|v| v.as_object())
-        .into_iter()
-        .flat_map(|m| m.keys().map(String::as_str))
-        .filter(|id| !id.is_empty() && *id != node.id)
-}
-
-/// Collects present child element ids in a frame block's `prop:childElementIds`.
-///
-/// Matches Web `0.27.5` `frame-model.ts` semantics where every present key (`true`, `false`,
-/// `1`, `null`, etc.) denotes membership, excluding empty keys and direct self-references.
-pub fn collect_frame_children(node: &BlockNode) -> Vec<String> {
-    frame_child_id_keys(node).map(str::to_string).collect()
-}
-
-pub(super) struct CachedSurfaces {
-    key: (u64, PlaygroundTheme, u64),
-    doc_id: String,
-    external: BTreeMap<String, WorldBounds>,
-    pub(super) layouts: Rc<[SurfaceLayout]>,
-    order: Rc<[PaintItem]>,
+pub(super) struct CachedSpatialScene {
+    key: CachedSpatialSceneKey,
+    frames: SharedSlice<PaintFrame>,
+    notes: SharedSlice<PaintNote>,
+    texts: SharedSlice<PaintEdgelessText>,
+    surface_blocks: SharedSlice<PaintSurfaceBlock>,
+    surfaces: Rc<[SurfaceLayout]>,
+    base_order: Rc<[PaintItem]>,
     painted_items: Rc<[SpatialItemInfo]>,
+    painted_index_by_id: Rc<HashMap<String, usize>>,
+    has_groups: bool,
 }
 
 pub struct PreparedEdgelessScene {
-    pub(super) frames: Vec<PaintFrame>,
-    pub(super) notes: Vec<PaintNote>,
-    pub(super) texts: Vec<PaintEdgelessText>,
-    pub(super) surface_blocks: Vec<PaintSurfaceBlock>,
+    pub(super) frames: SharedSlice<PaintFrame>,
+    pub(super) notes: SharedSlice<PaintNote>,
+    pub(super) texts: SharedSlice<PaintEdgelessText>,
+    pub(super) surface_blocks: SharedSlice<PaintSurfaceBlock>,
     pub(super) surfaces: Rc<[SurfaceLayout]>,
     pub(super) order: Rc<[PaintItem]>,
 }
@@ -73,6 +61,107 @@ impl EdgelessCanvasState {
     }
 }
 
+fn flow_input_for<'a>(
+    input: &'a EdgelessRenderInput<'a>,
+    width: f32,
+    direction: ui::Direction,
+) -> FlowInput<'a> {
+    FlowInput {
+        typography: Default::default(),
+        snapshot: input.snapshot,
+        width,
+        theme: input.theme,
+        page_titles: input.page_titles,
+        images: input.images,
+        pdf_previews: input.pdf_previews,
+        doc_directory: input.doc_directory,
+        equation_draft: None,
+        env_rev: input.env_rev,
+        direction,
+        form_factor: input.form_factor,
+        default_code_line_numbers: input.default_code_line_numbers,
+        utc_offset_minutes: input.utc_offset_minutes,
+        utc_offset_at: input.utc_offset_at,
+    }
+}
+
+fn finish_cached_scene(
+    state: &mut EdgelessCanvasState,
+    cached: &CachedSpatialScene,
+    selection_sig: u64,
+) -> PreparedEdgelessScene {
+    let frames = cached.frames.clone();
+    let notes = cached.notes.clone();
+    let texts = cached.texts.clone();
+    let surface_blocks = cached.surface_blocks.clone();
+    let surfaces = Rc::clone(&cached.surfaces);
+    let base_order = Rc::clone(&cached.base_order);
+    let has_groups = cached.has_groups;
+    state.authoring.set_painted_items(
+        Rc::clone(&cached.painted_items),
+        Rc::clone(&cached.painted_index_by_id),
+    );
+    let order = resolve_group_order(state, &surfaces, &base_order, has_groups, selection_sig);
+    PreparedEdgelessScene {
+        frames,
+        notes,
+        texts,
+        surface_blocks,
+        surfaces,
+        order,
+    }
+}
+
+fn try_cached_scene(
+    state: &mut EdgelessCanvasState,
+    input: &EdgelessRenderInput<'_>,
+    window: &Window,
+    zoom: f32,
+    key: CachedSpatialSceneKey,
+    selection_sig: u64,
+) -> Option<PreparedEdgelessScene> {
+    let same_base = state
+        .prepared_scene
+        .as_ref()
+        .is_some_and(|c| c.key.same_except_zoom(&key));
+    if !same_base {
+        return None;
+    }
+    let mut cached = state.prepared_scene.take()?;
+    if cached.key.zoom_bits == key.zoom_bits || cached.frames.is_empty() {
+        cached.key.zoom_bits = key.zoom_bits;
+        let scene = finish_cached_scene(state, &cached, selection_sig);
+        state.prepared_scene = Some(cached);
+        return Some(scene);
+    }
+    // Zoom fast path: rebuild only Frame headers and update Frame title pills in O(F).
+    cached.painted_items = empty_painted_items();
+    let mut new_frames = Vec::with_capacity(cached.frames.len());
+    if let Some(root) = &input.snapshot.root {
+        for_each_spatial_frame(root, |child, title, rect| {
+            new_frames.push(prepare_paint_frame(
+                &mut state.frame_headers,
+                child,
+                title,
+                rect,
+                zoom,
+                input,
+                window,
+            ));
+        });
+        apply_nested_frame_title_offsets(&mut new_frames, zoom);
+    }
+    let (painted_items, painted_index_by_id) =
+        update_cached_frame_pills_for_zoom(state, &new_frames)?;
+    cached.key.zoom_bits = key.zoom_bits;
+    cached.frames = SharedSlice::from(new_frames);
+    cached.painted_items = painted_items;
+    cached.painted_index_by_id = painted_index_by_id;
+    let scene = finish_cached_scene(state, &cached, selection_sig);
+    state.prepared_scene = Some(cached);
+    Some(scene)
+}
+
 pub fn prepare_edgeless_scene(
     state: &mut EdgelessCanvasState,
     input: &EdgelessRenderInput<'_>,
@@ -80,21 +169,34 @@ pub fn prepare_edgeless_scene(
 ) -> PreparedEdgelessScene {
     state.last_frame_relayouts = 0;
     let live_overrides = state.authoring.live_overrides();
+    let has_live_overrides = !live_overrides.is_empty();
+    let bypass_layer1 =
+        has_live_overrides || state.caption_draft.is_some() || state.image_resize_preview.is_some();
+    let zoom = state.camera.zoom.max(0.1);
+    let selection_sig = hash_id_set(&state.authoring.selection);
+    let scene_key =
+        (!bypass_layer1).then(|| build_scene_key(state, input, window, zoom, selection_sig));
+
+    if let Some(key) = scene_key
+        && let Some(scene) = try_cached_scene(state, input, window, zoom, key, selection_sig)
+    {
+        return scene;
+    }
+
+    state.prepared_scene = None;
 
     let mut frames = Vec::new();
     let mut notes = Vec::new();
     let mut texts = Vec::new();
     let mut surface_blocks = Vec::new();
     let mut surface_block_flags = Vec::new();
-    // Preserve exact `sys:children` order across Frames, Notes, EdgelessTexts, and surface blocks
-    // when merging equal-index items into `Layers::merge`.
-    let mut spatial_order: Vec<(String, PaintItem)> = Vec::new();
+    let mut spatial_order: Option<Vec<PaintItem>> =
+        (!surfaces_key_matches(state, input, has_live_overrides)).then(Vec::new);
 
     if let Some(root) = &input.snapshot.root {
-        let mut active_notes = Vec::new();
-        let mut active_texts = Vec::new();
         let mut next_page_order = 1usize;
         let page_note = EdgelessCanvasState::page_note(root).map(|note| note.id.as_str());
+        let is_rtl = input.direction.is_rtl();
 
         for child in spatial_blocks(root) {
             match &child.content {
@@ -104,15 +206,18 @@ pub fn prepare_edgeless_scene(
                             rect = ov.rect;
                         }
                         let idx = frames.len();
-                        frames.push(super::scene_headers::prepare_paint_frame(
+                        frames.push(prepare_paint_frame(
+                            &mut state.frame_headers,
                             child,
                             title.plain.as_str(),
                             rect,
-                            state.camera.zoom.max(0.1),
+                            zoom,
                             input,
                             window,
                         ));
-                        spatial_order.push((child.id.clone(), PaintItem::Frame(idx)));
+                        if let Some(order) = &mut spatial_order {
+                            order.push(PaintItem::Frame(idx));
+                        }
                     }
                 }
                 BlockContent::Note {
@@ -128,11 +233,7 @@ pub fn prepare_edgeless_scene(
                     }
                     let scale = note_scale(child);
                     let collapse = note_collapse(child);
-                    let border = note_border_style(child);
-                    let border_radius = note_border_radius(child);
-                    let shadows = input.theme.shadows(note_shadow_type(child));
                     let inner_width = (rect.w / scale - 2.0 * NOTE_CARD_PADDING).max(60.0);
-                    let is_rtl = input.direction.is_rtl();
                     let key = (
                         input.doc_rev,
                         inner_width.to_bits(),
@@ -148,23 +249,7 @@ pub fn prepare_edgeless_scene(
                     let layout = match state.note_flows.get_mut(&child.id) {
                         Some(cached) if cached.key == key => cached.layout.clone(),
                         _ => {
-                            let flow_input = FlowInput {
-                                typography: Default::default(),
-                                snapshot: input.snapshot,
-                                width: inner_width,
-                                theme: input.theme,
-                                page_titles: input.page_titles,
-                                images: input.images,
-                                pdf_previews: input.pdf_previews,
-                                doc_directory: input.doc_directory,
-                                equation_draft: None,
-                                env_rev: input.env_rev,
-                                direction: input.direction,
-                                form_factor: input.form_factor,
-                                default_code_line_numbers: input.default_code_line_numbers,
-                                utc_offset_minutes: input.utc_offset_minutes,
-                                utc_offset_at: input.utc_offset_at,
-                            };
+                            let flow_input = flow_input_for(input, inner_width, input.direction);
                             let entry =
                                 state.note_flows.entry(child.id.clone()).or_insert_with(|| {
                                     CachedNoteFlow::empty(
@@ -205,20 +290,18 @@ pub fn prepare_edgeless_scene(
                     let fill = resolve_edgeless_color(background, input.theme)
                         .filter(|c| !c.is_transparent())
                         .unwrap_or(input.palette.background);
-                    active_notes.push(child.id.clone());
                     let index = child
                         .props
                         .get("prop:index")
                         .and_then(|v| v.as_str())
                         .unwrap_or("a0")
                         .to_string();
-                    let locked = prop_bool(child, "prop:lockedBySelf", false);
                     let selected = state.authoring.selection.contains(&child.id);
                     let page_order_badge = if *display_mode != NoteDisplayMode::EdgelessOnly {
                         let order_num = next_page_order;
                         next_page_order += 1;
                         selected.then(|| {
-                            super::scene_headers::prepare_cached_note_order_badge(
+                            prepare_cached_note_order_badge(
                                 state.note_flows.get_mut(&child.id),
                                 order_num,
                                 input,
@@ -237,16 +320,18 @@ pub fn prepare_edgeless_scene(
                         index,
                         rect,
                         scale,
-                        border,
+                        border: note_border_style(child),
                         border_color: input.palette.border,
-                        border_radius,
-                        shadows,
+                        border_radius: note_border_radius(child),
+                        shadows: input.theme.shadows(note_shadow_type(child)),
                         fill,
                         layout,
-                        locked,
+                        locked: prop_bool(child, "prop:lockedBySelf", false),
                         page_order_badge,
                     });
-                    spatial_order.push((child.id.clone(), PaintItem::Note(idx)));
+                    if let Some(order) = &mut spatial_order {
+                        order.push(PaintItem::Note(idx));
+                    }
                 }
                 BlockContent::EdgelessText { xywh } => {
                     if let Some(mut rect) = parse_xywh(xywh) {
@@ -263,10 +348,8 @@ pub fn prepare_edgeless_scene(
                         let cache_width = if has_max_width {
                             min_unscaled_w
                         } else {
-                            // Encode min_unscaled_w negatively to distinguish auto-width cache keys.
                             -min_unscaled_w
                         };
-                        let is_rtl = input.direction.is_rtl();
                         let key = (
                             input.doc_rev,
                             cache_width.to_bits(),
@@ -282,24 +365,6 @@ pub fn prepare_edgeless_scene(
                         let layout = match state.text_flows.get_mut(&child.id) {
                             Some(cached) if cached.key == key => cached.layout.clone(),
                             _ => {
-                                let make_flow_input =
-                                    |width: f32, direction: ui::Direction| FlowInput {
-                                        typography: Default::default(),
-                                        snapshot: input.snapshot,
-                                        width,
-                                        theme: input.theme,
-                                        page_titles: input.page_titles,
-                                        images: input.images,
-                                        pdf_previews: input.pdf_previews,
-                                        doc_directory: input.doc_directory,
-                                        equation_draft: None,
-                                        env_rev: input.env_rev,
-                                        direction,
-                                        form_factor: input.form_factor,
-                                        default_code_line_numbers: input.default_code_line_numbers,
-                                        utc_offset_minutes: input.utc_offset_minutes,
-                                        utc_offset_at: input.utc_offset_at,
-                                    };
                                 let entry =
                                     state.text_flows.entry(child.id.clone()).or_insert_with(|| {
                                         CachedNoteFlow::empty(
@@ -314,14 +379,13 @@ pub fn prepare_edgeless_scene(
                                 let final_width = if has_max_width {
                                     min_unscaled_w
                                 } else {
-                                    let measure_in = make_flow_input(10_000.0, ui::Direction::Ltr);
+                                    let measure_in =
+                                        flow_input_for(input, 10_000.0, ui::Direction::Ltr);
                                     let natural_w =
                                         measure_edgeless_text_width(child, &measure_in, window);
                                     (natural_w + 16.0).max(min_unscaled_w)
                                 };
-                                // Pass 2: lay out at the resolved container width so textAlign
-                                // (left/center/right) and RTL align cleanly inside natural width.
-                                let final_in = make_flow_input(final_width, input.direction);
+                                let final_in = flow_input_for(input, final_width, input.direction);
                                 let laid_out =
                                     entry.flow.layout_nodes(&child.children, &final_in, window);
                                 state.last_frame_relayouts += laid_out.stats.laid_out as u64;
@@ -335,7 +399,6 @@ pub fn prepare_edgeless_scene(
                             rect.w = rect.w.max((layout.width * scale).max(60.0));
                         }
                         rect.h = rect.h.max((layout.height * scale).max(26.0));
-                        active_texts.push(child.id.clone());
                         let index = child
                             .props
                             .get("prop:index")
@@ -352,7 +415,9 @@ pub fn prepare_edgeless_scene(
                             rotate_deg,
                             layout,
                         });
-                        spatial_order.push((child.id.clone(), PaintItem::Text(idx)));
+                        if let Some(order) = &mut spatial_order {
+                            order.push(PaintItem::Text(idx));
+                        }
                     }
                 }
                 _ if is_spatial_surface_block(child) => {
@@ -367,447 +432,669 @@ pub fn prepare_edgeless_scene(
                         ));
                         let idx = surface_blocks.len();
                         surface_blocks.push(sb);
-                        spatial_order.push((child.id.clone(), PaintItem::SurfaceBlock(idx)));
+                        if let Some(order) = &mut spatial_order {
+                            order.push(PaintItem::SurfaceBlock(idx));
+                        }
                     }
                 }
                 _ => {}
             }
         }
 
-        if state.note_flows.len() > active_notes.len() {
-            state.note_flows.retain(|id, _| active_notes.contains(id));
+        if state.frame_headers.len() > frames.len() {
+            let active: HashSet<&str> = frames.iter().map(|f| f.id.as_str()).collect();
+            state
+                .frame_headers
+                .retain(|id, _| active.contains(id.as_str()));
         }
-        if state.text_flows.len() > active_texts.len() {
-            state.text_flows.retain(|id, _| active_texts.contains(id));
+        if state.note_flows.len() > notes.len() {
+            let active: HashSet<&str> = notes.iter().map(|n| n.id.as_str()).collect();
+            state
+                .note_flows
+                .retain(|id, _| active.contains(id.as_str()));
         }
-        if state.surface_block_flows.len() > surface_block_flags.len() {
-            state.surface_block_flows.retain(|id, _| {
-                surface_block_flags
-                    .iter()
-                    .any(|(active, _, _)| *active == id)
-            });
+        if state.text_flows.len() > texts.len() {
+            let active: HashSet<&str> = texts.iter().map(|t| t.id.as_str()).collect();
+            state
+                .text_flows
+                .retain(|id, _| active.contains(id.as_str()));
         }
-        super::scene_headers::apply_nested_frame_title_offsets(&mut frames, state.camera.zoom);
+        if state.surface_block_flows.len() > surface_blocks.len() {
+            let active: HashSet<&str> = surface_blocks.iter().map(|b| b.id.as_str()).collect();
+            state
+                .surface_block_flows
+                .retain(|id, _| active.contains(id.as_str()));
+        }
+        apply_nested_frame_title_offsets(&mut frames, zoom);
     }
 
-    let key = (input.doc_rev, input.theme, input.env_rev);
-    let has_live_overrides = !live_overrides.is_empty();
-    let external_geometry = || {
-        frames
-            .iter()
-            .map(|f| (f.id.as_str(), world_bounds(f.rect, 0.)))
-            .chain(
-                notes
-                    .iter()
-                    .map(|n| (n.id.as_str(), world_bounds(n.rect, 0.))),
-            )
-            .chain(
-                texts
-                    .iter()
-                    .map(|t| (t.id.as_str(), world_bounds(t.rect, t.rotate_deg))),
-            )
-            .chain(
-                surface_blocks
-                    .iter()
-                    .map(|b| (b.id.as_str(), world_bounds(b.rect, b.rotate_deg))),
-            )
+    let slices = SpatialSceneSlices {
+        frames: &frames,
+        notes: &notes,
+        texts: &texts,
+        surface_blocks: &surface_blocks,
+        surface_block_flags: &surface_block_flags,
+        spatial_order: spatial_order.as_deref(),
     };
-    let (surfaces, order, painted_items) = match &state.surfaces {
-        Some(cached)
-            if cached.key == key
-                && !has_live_overrides
-                && cached.doc_id == input.snapshot.doc_id
-                && cached.external.len() == spatial_order.len()
-                && external_geometry()
-                    .all(|(id, bounds)| cached.external.get(id) == Some(&bounds)) =>
-        {
-            (
-                Rc::clone(&cached.layouts),
-                Rc::clone(&cached.order),
-                Rc::clone(&cached.painted_items),
-            )
-        }
-        _ => {
-            let external = external_geometry()
-                .map(|(id, bounds)| (id.to_owned(), bounds))
-                .collect();
-            let previous = state
-                .surfaces
-                .as_ref()
-                .filter(|cached| (cached.key.1, cached.key.2) == (key.1, key.2))
-                .map_or(&[][..], |cached| cached.layouts.as_ref());
-            let surface_input = SurfaceSceneInput {
-                doc_id: &input.snapshot.doc_id,
-                root: input.snapshot.root.as_ref(),
-                external: &external,
-                overrides: &live_overrides,
-                theme: input.theme,
-                window,
-            };
-            let surface_nodes = input
-                .snapshot
-                .root
-                .iter()
-                .flat_map(|root| &root.children)
-                .filter_map(|node| match &node.content {
-                    BlockContent::Surface { elements, .. } => {
-                        Some((node.id.as_str(), elements.as_slice()))
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let layouts: Rc<[SurfaceLayout]> = surface_nodes
-                .iter()
-                .map(|(id, elements)| surface_input.layout(id, elements, previous))
-                .collect();
-            let order: Rc<[PaintItem]> = input
-                .snapshot
-                .root
-                .as_ref()
-                .map(|root| {
-                    let items = spatial_order
-                        .iter()
-                        .map(|(id, item)| (id.as_str(), *item))
-                        .chain(layouts.iter().enumerate().flat_map(|(l, layout)| {
-                            layout
-                                .item_ids()
-                                .enumerate()
-                                .map(move |(i, id)| (id, PaintItem::Surface(l, i)))
-                        }));
-                    Layers::from_root(root).merge(items)
-                })
-                .unwrap_or_default()
-                .into();
+    let resolved = resolve_surfaces_and_items(state, input, window, &live_overrides, &slices);
+    let frames = SharedSlice::from(frames);
+    let notes = SharedSlice::from(notes);
+    let texts = SharedSlice::from(texts);
+    let surface_blocks = SharedSlice::from(surface_blocks);
 
-            // Build painted_items in exact paint order once per doc/theme/env revision (or during live drag).
-            state.authoring.image_ids.clear();
-            state.authoring.mindmap_branches.clear();
-            let mut built_items = Vec::with_capacity(order.len());
-            let surface_elements = surface_nodes
-                .iter()
-                .map(|(_, elements)| {
-                    elements
-                        .iter()
-                        .map(|e| (e.id.as_str(), e))
-                        .collect::<HashMap<_, _>>()
-                })
-                .collect::<Vec<_>>();
-            let mut direct_parent_group: HashMap<String, String> = HashMap::new();
-            let mut mindmap_of_node: HashMap<&str, (&str, bool)> = HashMap::new();
-            let mut locked_group_ids: HashSet<String> = HashSet::new();
-            for (_, elements) in &surface_nodes {
-                for el in *elements {
-                    match &el.kind {
-                        SurfaceElementKind::Group { children, .. } => {
-                            if el.locked_by_self {
-                                locked_group_ids.insert(el.id.clone());
-                            }
-                            for cid in children {
-                                direct_parent_group.insert(cid.clone(), el.id.clone());
-                            }
-                        }
-                        SurfaceElementKind::Mindmap(mm) => {
-                            state.authoring.record_mindmap_branches(mm);
-                            for nid in mm.nodes.keys() {
-                                mindmap_of_node
-                                    .insert(nid.as_str(), (el.id.as_str(), el.locked_by_self));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let has_locked_ancestor_group = |id: &str| -> bool {
-                let mut cur = direct_parent_group.get(id).map(String::as_str);
-                let mut depth = 0;
-                while let Some(gid) = cur {
-                    if locked_group_ids.contains(gid) {
-                        return true;
-                    }
-                    if depth >= 16 {
-                        break;
-                    }
-                    cur = direct_parent_group
-                        .get(gid)
-                        .map(String::as_str)
-                        .filter(|next| *next != gid);
-                    depth += 1;
-                }
-                false
-            };
-            let resolve_outermost_group = |id: &str| -> Option<String> {
-                let mut cur = direct_parent_group.get(id)?.as_str();
-                let mut depth = 0;
-                while let Some(next) = direct_parent_group.get(cur) {
-                    if next == cur || depth >= 16 {
-                        break;
-                    }
-                    cur = next.as_str();
-                    depth += 1;
-                }
-                Some(cur.to_string())
-            };
-            let live_ids: HashSet<&str> = if frames.is_empty() {
-                HashSet::new()
-            } else {
-                let s = input.snapshot;
-                s.root
-                    .iter()
-                    .chain(&s.detached)
-                    .flat_map(BlockNode::walk)
-                    .map(|b| b.id.as_str())
-                    .chain(surface_elements.iter().flat_map(|m| m.keys().copied()))
-                    .collect()
-            };
-            for item in order.iter() {
-                match *item {
-                    PaintItem::Frame(i) => {
-                        let f = &frames[i];
-                        built_items.push(SpatialItemInfo {
-                            id: f.id.clone(),
-                            kind: SpatialItemKind::Frame,
-                            shape_type: None,
-                            surface_id: None,
-                            rect: f.rect,
-                            rotate_deg: 0.0,
-                            index: f.index.clone(),
-                            scale: 1.0,
-                            stroke_width: 1.0,
-                            polyline: Vec::new(),
-                            frame_children: f
-                                .frame_children
-                                .iter()
-                                .filter(|cid| *cid != &f.id && live_ids.contains(cid.as_str()))
-                                .cloned()
-                                .collect(),
-                            group_children: Vec::new(),
-                            parent_group_id: resolve_outermost_group(&f.id),
-                            title_pill_rect: (!f.title_hidden).then_some(f.title_pill_rect),
-                            locked: f.locked || has_locked_ancestor_group(&f.id),
-                            in_mindmap: false,
-                        });
-                    }
-                    PaintItem::Note(i) => {
-                        let n = &notes[i];
-                        built_items.push(SpatialItemInfo {
-                            id: n.id.clone(),
-                            kind: SpatialItemKind::Note,
-                            shape_type: None,
-                            surface_id: None,
-                            rect: n.rect,
-                            rotate_deg: 0.0,
-                            index: n.index.clone(),
-                            scale: n.scale,
-                            stroke_width: 1.0,
-                            polyline: Vec::new(),
-                            frame_children: Vec::new(),
-                            group_children: Vec::new(),
-                            parent_group_id: resolve_outermost_group(&n.id),
-                            title_pill_rect: None,
-                            locked: n.locked || has_locked_ancestor_group(&n.id),
-                            in_mindmap: false,
-                        });
-                    }
-                    PaintItem::Text(i) => {
-                        let t = &texts[i];
-                        built_items.push(SpatialItemInfo {
-                            id: t.id.clone(),
-                            kind: SpatialItemKind::EdgelessText,
-                            shape_type: None,
-                            surface_id: None,
-                            rect: t.rect,
-                            rotate_deg: t.rotate_deg,
-                            index: t.index.clone(),
-                            scale: t.scale,
-                            stroke_width: 1.0,
-                            polyline: Vec::new(),
-                            frame_children: Vec::new(),
-                            group_children: Vec::new(),
-                            parent_group_id: resolve_outermost_group(&t.id),
-                            title_pill_rect: None,
-                            locked: input
-                                .snapshot
-                                .block(&t.id)
-                                .is_some_and(|n| prop_bool(n, "prop:lockedBySelf", false))
-                                || has_locked_ancestor_group(&t.id),
-                            in_mindmap: false,
-                        });
-                    }
-                    PaintItem::SurfaceBlock(i) => {
-                        let b = &surface_blocks[i];
-                        let (_, locked, is_image) = surface_block_flags[i];
-                        if is_image {
-                            state.authoring.image_ids.insert(b.id.clone());
-                        }
-                        built_items.push(SpatialItemInfo {
-                            id: b.id.clone(),
-                            kind: SpatialItemKind::SurfaceBlock,
-                            shape_type: None,
-                            surface_id: None,
-                            rect: b.rect,
-                            rotate_deg: b.rotate_deg,
-                            index: b.index.clone(),
-                            scale: b.scale,
-                            stroke_width: 1.0,
-                            polyline: Vec::new(),
-                            frame_children: Vec::new(),
-                            group_children: Vec::new(),
-                            parent_group_id: resolve_outermost_group(&b.id),
-                            title_pill_rect: None,
-                            locked: locked || has_locked_ancestor_group(&b.id),
-                            in_mindmap: false,
-                        });
-                    }
-                    PaintItem::Surface(l, i) => {
-                        let id = layouts[l].item_id(i);
-                        let (surface_id, _) = surface_nodes[l];
-                        let Some(el) = surface_elements[l].get(id) else {
-                            continue;
-                        };
-                        let bounds_rect = world_rect(layouts[l].item_bounds(i));
-                        let [lx, ly, lw, lh] = layouts[l].item_local_xywh(i);
-                        let local_rect = WorldRect::new(lx as f32, ly as f32, lw as f32, lh as f32);
-                        let (kind, rect) = match &el.kind {
-                            SurfaceElementKind::Shape(_) => (SpatialItemKind::Shape, local_rect),
-                            SurfaceElementKind::Connector(_) => {
-                                (SpatialItemKind::Connector, bounds_rect)
-                            }
-                            SurfaceElementKind::Brush(_) => (SpatialItemKind::Brush, local_rect),
-                            SurfaceElementKind::Highlighter(_) => {
-                                (SpatialItemKind::Highlighter, local_rect)
-                            }
-                            SurfaceElementKind::Text(_) => {
-                                (SpatialItemKind::SurfaceText, local_rect)
-                            }
-                            SurfaceElementKind::Group { .. } | SurfaceElementKind::Mindmap(_) => {
-                                (SpatialItemKind::Group, bounds_rect)
-                            }
-                            SurfaceElementKind::Unknown { .. } => {
-                                continue;
-                            }
-                        };
-                        let stroke_width = layouts[l].item_stroke_width(i);
-                        let polyline = layouts[l].item_polyline(i).to_vec();
-                        let final_rect = live_overrides.get(id).map_or(rect, |o| o.rect);
-                        let final_rot = live_overrides
-                            .get(id)
-                            .and_then(|o| o.rotate_deg)
-                            .unwrap_or(el.rotate as f32);
-                        let group_children = match &el.kind {
-                            SurfaceElementKind::Group { children, .. } => children.clone(),
-                            _ => Vec::new(),
-                        };
-                        let parent_group_id = resolve_outermost_group(&el.id);
-                        built_items.push(SpatialItemInfo {
-                            id: el.id.clone(),
-                            kind,
-                            shape_type: match &el.kind {
-                                SurfaceElementKind::Shape(s) => Some(s.shape_type),
-                                _ => None,
-                            },
-                            surface_id: Some(surface_id.to_string()),
-                            rect: final_rect,
-                            rotate_deg: final_rot,
-                            index: el.index.clone(),
-                            scale: 1.0,
-                            stroke_width,
-                            polyline,
-                            frame_children: Vec::new(),
-                            group_children,
-                            parent_group_id,
-                            title_pill_rect: layouts[l].group_pill(i).map(world_rect),
-                            locked: el.locked_by_self
-                                || has_locked_ancestor_group(&el.id)
-                                || mindmap_of_node.get(el.id.as_str()).is_some_and(
-                                    |&(mm_id, mm_locked)| {
-                                        mm_locked || has_locked_ancestor_group(mm_id)
-                                    },
-                                ),
-                            in_mindmap: mindmap_of_node.contains_key(el.id.as_str()),
-                        });
-                    }
-                }
-            }
-            let painted_items: Rc<[SpatialItemInfo]> = built_items.into();
-            if !has_live_overrides {
-                state.surfaces = Some(CachedSurfaces {
-                    key,
-                    doc_id: input.snapshot.doc_id.clone(),
-                    external,
-                    layouts: Rc::clone(&layouts),
-                    order: Rc::clone(&order),
-                    painted_items: Rc::clone(&painted_items),
-                });
-            }
-            (layouts, order, painted_items)
-        }
-    };
+    if let Some(key) = scene_key {
+        state.prepared_scene = Some(CachedSpatialScene {
+            key,
+            frames: frames.clone(),
+            notes: notes.clone(),
+            texts: texts.clone(),
+            surface_blocks: surface_blocks.clone(),
+            surfaces: Rc::clone(&resolved.layouts),
+            base_order: Rc::clone(&resolved.base_order),
+            painted_items: Rc::clone(&resolved.painted_items),
+            painted_index_by_id: Rc::clone(&resolved.painted_index_by_id),
+            has_groups: resolved.has_groups,
+        });
+    }
 
-    let painted_items = if !frames.is_empty()
-        && painted_items.iter().any(|item| {
-            item.kind == SpatialItemKind::Frame
-                && frames.iter().find(|f| f.id == item.id).is_some_and(|f| {
-                    item.title_pill_rect != (!f.title_hidden).then_some(f.title_pill_rect)
-                })
-        }) {
-        let updated: Vec<SpatialItemInfo> = painted_items
-            .iter()
-            .cloned()
-            .map(|mut item| {
-                if item.kind == SpatialItemKind::Frame
-                    && let Some(f) = frames.iter().find(|f| f.id == item.id)
-                {
-                    item.title_pill_rect = (!f.title_hidden).then_some(f.title_pill_rect);
-                }
-                item
-            })
-            .collect();
-        Rc::from(updated)
-    } else {
-        painted_items
-    };
-    state.authoring.painted_items = painted_items;
-    let authoring = &state.authoring;
-    let has_groups = authoring
-        .painted_items
-        .iter()
-        .any(|i| i.kind == SpatialItemKind::Group);
-    let order = if has_groups {
-        let hovered = authoring.hovered_group();
-        order
-            .iter()
-            .copied()
-            .filter(|entry| match *entry {
-                PaintItem::Surface(l, i) => surfaces[l]
-                    .group_id(i)
-                    .is_none_or(|id| hovered == Some(id) || authoring.selection.contains(id)),
-                _ => true,
-            })
-            .collect()
-    } else {
-        order
-    };
+    state
+        .authoring
+        .set_painted_items(resolved.painted_items, resolved.painted_index_by_id);
+    let order = resolve_group_order(
+        state,
+        &resolved.layouts,
+        &resolved.base_order,
+        resolved.has_groups,
+        selection_sig,
+    );
 
     PreparedEdgelessScene {
         frames,
         notes,
         texts,
         surface_blocks,
-        surfaces,
+        surfaces: resolved.layouts,
         order,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        alloc::{GlobalAlloc, Layout, System},
+        cell::Cell,
+        hint::black_box,
+    };
+
     use super::*;
-    use crate::FormFactor;
+    use crate::{FormFactor, PlaygroundTheme, block_flow::CaptionDraft};
     use blocksuite_playground_doc::{
-        schema::{BlockSpec, ParagraphType, SurfaceElementSpec},
+        schema::{BlockSpec, ConnectorEndpointSpec, ParagraphType, SurfaceElementSpec},
         session::PageDocSession,
     };
+    use std::collections::BTreeMap;
     use ui::{AppContext as _, Application, HeadlessPlatform, IntoElement, div};
     use y_octo::{Any, SessionValue};
+
+    #[derive(Clone, Copy, Default)]
+    struct TestAllocs {
+        calls: usize,
+        bytes: usize,
+    }
+
+    thread_local! {
+        static TEST_ALLOCS: Cell<Option<TestAllocs>> = const { Cell::new(None) };
+    }
+
+    struct TestCountingAllocator;
+
+    impl TestCountingAllocator {
+        fn record(bytes: usize) {
+            let _ = TEST_ALLOCS.try_with(|counts| {
+                if let Some(mut totals) = counts.get() {
+                    totals.calls += 1;
+                    totals.bytes += bytes;
+                    counts.set(Some(totals));
+                }
+            });
+        }
+    }
+
+    unsafe impl GlobalAlloc for TestCountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            Self::record(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            Self::record(layout.size());
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            Self::record(new_size);
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static TEST_GLOBAL_ALLOCATOR: TestCountingAllocator = TestCountingAllocator;
+
+    fn measure_allocs(mut frame: impl FnMut(usize)) -> (f64, f64) {
+        const WARMUP: usize = 5;
+        const FRAMES: usize = 60;
+        let mut total_calls = 0usize;
+        let mut total_bytes = 0usize;
+        for i in 0..WARMUP + FRAMES {
+            TEST_ALLOCS.set(Some(TestAllocs::default()));
+            frame(i);
+            let allocs = TEST_ALLOCS.replace(None).unwrap_or_default();
+            if i >= WARMUP {
+                total_calls += allocs.calls;
+                total_bytes += allocs.bytes;
+            }
+        }
+        (
+            total_calls as f64 / FRAMES as f64,
+            total_bytes as f64 / FRAMES as f64,
+        )
+    }
+
+    fn build_225_element_board() -> blocksuite_playground_doc::read::PageSnapshot {
+        let mut page = PageDocSession::new("bench-225-board", 91).unwrap();
+        page.structural_edit(1, |p| {
+            p.add_block(
+                "page",
+                BlockSpec::Page {
+                    title: "Board".into(),
+                },
+                None,
+                None,
+                1,
+            )?;
+            for i in 0..20 {
+                let id = format!("note-{i:02}");
+                p.add_block(
+                    &id,
+                    BlockSpec::Note {
+                        xywh: Some(format!("[{},0,320,140]", i * 360)),
+                    },
+                    Some("page"),
+                    None,
+                    1,
+                )?;
+                if i >= 10 {
+                    p.set_block_prop(
+                        &id,
+                        "prop:displayMode",
+                        SessionValue::Any(Any::String("edgeless".into())),
+                        1,
+                    )?;
+                }
+                p.add_block(
+                    &format!("note-p-{i:02}"),
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: format!("Note body line {i}"),
+                    },
+                    Some(&id),
+                    None,
+                    1,
+                )?;
+            }
+            p.add_block("surf", BlockSpec::Surface, Some("page"), None, 1)?;
+            for i in 0..20 {
+                let id = format!("et-{i:02}");
+                p.add_block(
+                    &id,
+                    BlockSpec::EdgelessText {
+                        xywh: Some(format!("[{},220,240,60]", i * 280)),
+                    },
+                    Some("surf"),
+                    None,
+                    1,
+                )?;
+                p.add_block(
+                    &format!("et-p-{i:02}"),
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: format!("Canvas label {i}"),
+                    },
+                    Some(&id),
+                    None,
+                    1,
+                )?;
+            }
+            for i in 0..20 {
+                let id = format!("bm-{i:02}");
+                p.add_block(
+                    &id,
+                    BlockSpec::Bookmark {
+                        url: format!("https://example.com/item/{i}"),
+                        title: Some(format!("Bookmark {i}")),
+                        description: None,
+                    },
+                    Some("surf"),
+                    None,
+                    1,
+                )?;
+                p.set_block_prop(
+                    &id,
+                    "prop:xywh",
+                    SessionValue::Any(Any::String(format!("[{},340,260,110]", i * 300))),
+                    1,
+                )?;
+            }
+            for i in 0..120 {
+                let col = i % 20;
+                let row = i / 20;
+                p.add_surface_element(
+                    "surf",
+                    &format!("sh-{i:03}"),
+                    &format!("a{i:04}"),
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: format!("[{},{},120,80]", col * 160, 520 + row * 120),
+                        seed: i + 1,
+                        filled: true,
+                        text: Some(format!("Shape {i}")),
+                    },
+                    1,
+                )?;
+            }
+            for i in 0..20 {
+                p.add_surface_element(
+                    "surf",
+                    &format!("conn-{i:02}"),
+                    &format!("b{i:04}"),
+                    SurfaceElementSpec::Connector {
+                        mode: 1,
+                        seed: i + 200,
+                        source: ConnectorEndpointSpec::element(
+                            &format!("sh-{:03}", i * 2),
+                            Some([1.0, 0.5]),
+                        ),
+                        target: ConnectorEndpointSpec::element(
+                            &format!("sh-{:03}", i * 2 + 1),
+                            Some([0.0, 0.5]),
+                        ),
+                        text: None,
+                        label_xywh: None,
+                    },
+                    1,
+                )?;
+            }
+            for g in 0..5 {
+                let children: Vec<String> =
+                    (0..6).map(|k| format!("sh-{:03}", g * 6 + k)).collect();
+                p.add_surface_element(
+                    "surf",
+                    &format!("grp-{g:02}"),
+                    &format!("c{g:04}"),
+                    SurfaceElementSpec::Group {
+                        seed: g + 500,
+                        title: format!("Group {g}"),
+                        children,
+                    },
+                    1,
+                )?;
+            }
+            for f in 0..20 {
+                let id = format!("frame-{f:02}");
+                let (x, y, w, h) = if f < 16 {
+                    ((f % 8) * 520, 1400 + (f / 8) * 380, 480, 340)
+                } else {
+                    let parent = f - 16;
+                    (
+                        (parent % 8) * 520 + 24,
+                        1400 + (parent / 8) * 380 + 40,
+                        220,
+                        140,
+                    )
+                };
+                p.add_block(
+                    &id,
+                    BlockSpec::Frame {
+                        title: format!("Frame {f:02} Section Title"),
+                        xywh: Some(format!("[{x},{y},{w},{h}]")),
+                        presentation_index: None,
+                    },
+                    Some("surf"),
+                    None,
+                    1,
+                )?;
+                let mut child_ids = vec![
+                    (format!("sh-{:03}", f * 2), SessionValue::Any(Any::True)),
+                    (format!("sh-{:03}", f * 2 + 1), SessionValue::Any(Any::True)),
+                ];
+                if f < 4 {
+                    child_ids.push((format!("frame-{:02}", f + 16), SessionValue::Any(Any::True)));
+                }
+                p.set_block_prop(&id, "prop:childElementIds", SessionValue::Map(child_ids), 1)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        page.read_page_snapshot().unwrap()
+    }
+
+    #[test]
+    fn pan_zoom_and_group_hover_allocation_budget_on_225_element_board() {
+        let snapshot = build_225_element_board();
+        let app = Application::with_platform(HeadlessPlatform::new(1280, 800, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let mut state = EdgelessCanvasState::new();
+                state.camera.zoom = 1.0;
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let make_input = || EdgelessRenderInput {
+                    snapshot: &snapshot,
+                    doc_rev: 1,
+                    env_rev: 1,
+                    preview_rev: 0,
+                    preedit_nonce: 0,
+                    theme: PlaygroundTheme::Light,
+                    palette: &palette,
+                    page_titles: &page_titles,
+                    images: &images,
+                    pdf_previews: None,
+                    doc_directory: None,
+                    viewport_width: 1280.0,
+                    viewport_height: 800.0,
+                    direction: ui::Direction::Ltr,
+                    form_factor: FormFactor::Desktop,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                    editing_selection: None,
+                    local_collapsed: None,
+                    default_code_line_numbers: None,
+                };
+                let initial = prepare_edgeless_scene(&mut state, &make_input(), window);
+                assert_eq!(initial.frames.len(), 20);
+                assert_eq!(state.authoring.painted_items.len(), 225);
+                let baseline_titles: Vec<_> = initial
+                    .frames
+                    .iter()
+                    .map(|f| Rc::clone(&f.title_inline))
+                    .collect();
+                drop(initial);
+
+                let (pan_allocs, pan_bytes) = measure_allocs(|i| {
+                    state.camera.pan_x = i as f32 * 13.5;
+                    state.camera.pan_y = -(i as f32) * 7.25;
+                    let scene = prepare_edgeless_scene(&mut state, &make_input(), window);
+                    assert_eq!(state.last_frame_relayouts, 0);
+                    for (f, expected) in scene.frames.iter().zip(&baseline_titles) {
+                        assert!(Rc::ptr_eq(&f.title_inline, expected));
+                    }
+                    black_box(scene);
+                });
+                assert_eq!(pan_allocs, 0.0, "steady pan frame must allocate zero times");
+                assert_eq!(pan_bytes, 0.0, "steady pan frame must allocate zero bytes");
+
+                let (zoom_allocs, zoom_bytes) = measure_allocs(|i| {
+                    state.camera.zoom = 0.5 + (i % 20) as f32 * 0.075;
+                    let scene = prepare_edgeless_scene(&mut state, &make_input(), window);
+                    assert_eq!(state.last_frame_relayouts, 0);
+                    black_box(scene);
+                });
+                assert!(
+                    zoom_allocs < 200.0 && zoom_bytes < 32_768.0,
+                    "zoom fast path allocated too much: calls={zoom_allocs} bytes={zoom_bytes}"
+                );
+
+                state.camera.zoom = 1.0;
+                let mut hover_a = Some("sh-000".to_string());
+                let mut hover_b = Some("sh-050".to_string());
+                let (hover_allocs, hover_bytes) = measure_allocs(|i| {
+                    if i % 2 == 0 {
+                        std::mem::swap(&mut state.authoring.hovered_item, &mut hover_a);
+                        let scene = prepare_edgeless_scene(&mut state, &make_input(), window);
+                        black_box(scene);
+                        std::mem::swap(&mut state.authoring.hovered_item, &mut hover_a);
+                    } else {
+                        std::mem::swap(&mut state.authoring.hovered_item, &mut hover_b);
+                        let scene = prepare_edgeless_scene(&mut state, &make_input(), window);
+                        black_box(scene);
+                        std::mem::swap(&mut state.authoring.hovered_item, &mut hover_b);
+                    }
+                });
+                assert!(
+                    hover_allocs < 32.0 && hover_bytes < 32_768.0,
+                    "group hover toggle allocated too much: calls={hover_allocs} bytes={hover_bytes}"
+                );
+
+                cx.new(|_| EmptyView)
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn edgeless_scene_cache_invalidation_and_fast_path_regressions() {
+        let snap_a = build_225_element_board();
+        let mut snap_b = snap_a.clone();
+        if let Some(root) = snap_b.root.as_mut()
+            && let Some(first_note) = root.children.first_mut()
+            && let BlockContent::Note { xywh, .. } = &mut first_note.content
+        {
+            *xywh = "[420,88,320,140]".into();
+        }
+        let app = Application::with_platform(HeadlessPlatform::new(1280, 800, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                let mut state = EdgelessCanvasState::new();
+                state.camera.zoom = 1.0;
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let run_scene =
+                    |state: &mut EdgelessCanvasState,
+                     snapshot: &blocksuite_playground_doc::read::PageSnapshot| {
+                        let input = EdgelessRenderInput {
+                            snapshot,
+                            doc_rev: 1,
+                            env_rev: 1,
+                            preview_rev: 0,
+                            preedit_nonce: 0,
+                            theme: PlaygroundTheme::Light,
+                            palette: &palette,
+                            page_titles: &page_titles,
+                            images: &images,
+                            pdf_previews: None,
+                            doc_directory: None,
+                            viewport_width: 1280.0,
+                            viewport_height: 800.0,
+                            direction: ui::Direction::Ltr,
+                            form_factor: FormFactor::Desktop,
+                            utc_offset_minutes: 0,
+                            utc_offset_at: None,
+                            editing_selection: None,
+                            local_collapsed: None,
+                            default_code_line_numbers: None,
+                        };
+                        prepare_edgeless_scene(state, &input, window)
+                    };
+
+                // 1. Selection toggle on a Page Note updates page_order_badge and releases on deselect.
+                let s0 = run_scene(&mut state, &snap_a);
+                assert!(s0.notes[0].page_order_badge.is_none());
+                state.authoring.selection.insert("note-00".into());
+                let s_sel = run_scene(&mut state, &snap_a);
+                let badge = Rc::downgrade(
+                    s_sel.notes[0]
+                        .page_order_badge
+                        .as_ref()
+                        .expect("selected page note must build order badge"),
+                );
+                assert_eq!(
+                    state.authoring.single_selected().map(|i| i.id.as_str()),
+                    Some("note-00")
+                );
+                drop(s_sel);
+                state.authoring.selection.clear();
+                let s_desel = run_scene(&mut state, &snap_a);
+                assert!(s_desel.notes[0].page_order_badge.is_none());
+                assert_eq!(badge.strong_count(), 0);
+
+                // 2. Group hover enter and leave updates scene.order without sticking.
+                let group_visible = |scene: &PreparedEdgelessScene, gid: &str| {
+                    scene.order.iter().any(|entry| match *entry {
+                        PaintItem::Surface(l, i) => scene.surfaces[l].group_id(i) == Some(gid),
+                        _ => false,
+                    })
+                };
+                assert!(!group_visible(&s_desel, "grp-00"));
+                state.authoring.hovered_item = Some("sh-000".into());
+                let s_hover_in = run_scene(&mut state, &snap_a);
+                assert!(group_visible(&s_hover_in, "grp-00"));
+                state.authoring.hovered_item = Some("sh-050".into());
+                let s_hover_out = run_scene(&mut state, &snap_a);
+                assert!(!group_visible(&s_hover_out, "grp-00"));
+                state.authoring.hovered_item = None;
+                drop((s0, s_desel, s_hover_in, s_hover_out));
+
+                // 3. Zoom change updates title_pill_rect on scene.frames and painted_items, and
+                //    truncates/restores long frame titles across zoom thresholds.
+                state.camera.zoom = 1.0;
+                let z1 = run_scene(&mut state, &snap_a);
+                let pill_z1 = z1.frames[0].title_pill_rect;
+                let width_z1 = z1.frames[0].title_inline.content_width();
+                let painted_pill_z1 = state
+                    .authoring
+                    .painted_item("frame-00")
+                    .unwrap()
+                    .title_pill_rect;
+                assert_eq!(painted_pill_z1, Some(pill_z1));
+                drop(z1);
+
+                state.camera.zoom = 0.2;
+                let z_small = run_scene(&mut state, &snap_a);
+                let pill_small = z_small.frames[0].title_pill_rect;
+                let width_small = z_small.frames[0].title_inline.content_width();
+                assert_ne!(pill_small, pill_z1);
+                assert!(
+                    width_small < width_z1,
+                    "zooming out must truncate long frame title"
+                );
+                assert_eq!(
+                    state
+                        .authoring
+                        .painted_item("frame-00")
+                        .unwrap()
+                        .title_pill_rect,
+                    Some(pill_small)
+                );
+                drop(z_small);
+
+                state.camera.zoom = 1.0;
+                let z_back = run_scene(&mut state, &snap_a);
+                assert_eq!(z_back.frames[0].title_pill_rect, pill_z1);
+                assert!((z_back.frames[0].title_inline.content_width() - width_z1).abs() < 0.01);
+                drop(z_back);
+
+                // 4. Bypass conditions: live_overrides, caption_draft, and image_resize_preview never hit stale cache.
+                let base_note_rect = state.authoring.painted_item("note-00").unwrap().rect;
+                state.authoring.gesture = Some(super::super::EdgelessGesture::DragSelection {
+                    start_world: (0.0, 0.0),
+                    current_world: (100.0, 50.0),
+                    initial: vec![super::super::DragItemInitial {
+                        id: "note-00".into(),
+                        kind: super::super::SpatialItemKind::Note,
+                        surface_id: None,
+                        rect: base_note_rect,
+                        rotate_deg: 0.0,
+                        points: None,
+                        connector_source: None,
+                        connector_target: None,
+                        connector_label_xywh: None,
+                    }],
+                    shift: false,
+                    alt_clone: false,
+                    pending_dblclick: None,
+                });
+                let s_drag = run_scene(&mut state, &snap_a);
+                assert_eq!(s_drag.notes[0].rect.x, base_note_rect.x + 100.0);
+                assert_eq!(
+                    state.authoring.painted_item("note-00").unwrap().rect.x,
+                    base_note_rect.x + 100.0
+                );
+                state.authoring.gesture = None;
+                drop(s_drag);
+
+                let s_clean = run_scene(&mut state, &snap_a);
+                assert_eq!(s_clean.notes[0].rect.x, base_note_rect.x);
+                assert!(state.prepared_scene.is_some());
+                drop(s_clean);
+
+                state.caption_draft = Some(CaptionDraft {
+                    block_id: "bm-00".into(),
+                    text: "Live draft".into(),
+                });
+                let _ = run_scene(&mut state, &snap_a);
+                assert!(state.prepared_scene.is_none());
+                state.caption_draft = None;
+
+                let _ = run_scene(&mut state, &snap_a);
+                assert!(state.prepared_scene.is_some());
+                state.image_resize_preview = Some(("note-p-00".into(), 200.0, 120.0));
+                let _ = run_scene(&mut state, &snap_a);
+                assert!(state.prepared_scene.is_none());
+                state.image_resize_preview = None;
+
+                // 5. Same doc_rev with a different PageSnapshot must not false-hit Layer 1 cache.
+                let s_a = run_scene(&mut state, &snap_a);
+                assert_eq!(s_a.notes[0].rect.x, 0.0);
+                let s_b = run_scene(&mut state, &snap_b);
+                assert_eq!(s_b.notes[0].rect.x, 420.0);
+                assert_eq!(
+                    state.authoring.painted_item("note-00").unwrap().rect.x,
+                    420.0
+                );
+                drop((s_a, s_b));
+
+                // 6. sync_note_database_state clears surfaces, prepared_scene, and group_order.
+                state.authoring.hovered_item = Some("sh-000".into());
+                let _ = run_scene(&mut state, &snap_a);
+                assert!(state.surfaces.is_some());
+                assert!(state.prepared_scene.is_some());
+                assert!(state.group_order.is_some());
+                state.sync_note_database_state(
+                    "note-00",
+                    &crate::database::DatabaseFlowState::default(),
+                );
+                assert!(state.surfaces.is_none());
+                assert!(state.prepared_scene.is_none());
+                assert!(state.group_order.is_none());
+                state.authoring.hovered_item = None;
+                let _ = run_scene(&mut state, &snap_a);
+
+                // 7. Direct painted_items replacement falls back safely without stale index hits.
+                let mut custom = state.authoring.painted_items[0].clone();
+                custom.id = "custom-replaced".into();
+                state.authoring.painted_items = vec![custom].into();
+                assert_eq!(
+                    state
+                        .authoring
+                        .painted_item("custom-replaced")
+                        .map(|i| i.id.as_str()),
+                    Some("custom-replaced")
+                );
+                assert!(state.authoring.painted_item("note-00").is_none());
+
+                cx.new(|_| EmptyView)
+            })
+            .unwrap();
+        });
+    }
 
     struct EmptyView;
 
