@@ -152,7 +152,7 @@ const GRID_RATIO: f32 = 1.26;
 const LIST_GAP: f32 = 12.0;
 const GROUP_GAP: f32 = 12.0;
 const LIST_ROW_HEIGHT: f32 = 42.0;
-const TRASH_ROW_HEIGHT: f32 = 38.0;
+pub(super) const TRASH_ROW_HEIGHT: f32 = LIST_ROW_HEIGHT;
 
 /// The number of grid columns for an available width. Like the web `calcColumns`, the minimum
 /// widths and the gaps of all columns stay strictly narrower than the available width, and a
@@ -514,6 +514,18 @@ pub(super) fn virtual_scroll(
     style: RowStyle,
     render: impl Fn(&DocRowKey, &App) -> AnyElement + 'static,
 ) -> impl IntoElement {
+    virtual_scroll_at_width(id, state_key, documents, style, move |key, _, app| {
+        render(key, app)
+    })
+}
+
+pub(super) fn virtual_scroll_at_width(
+    id: impl Into<ElementId>,
+    state_key: impl Into<ElementId>,
+    documents: Rc<Vec<DocRowKey>>,
+    style: RowStyle,
+    render: impl Fn(&DocRowKey, Pixels, &App) -> AnyElement + 'static,
+) -> impl IntoElement {
     ui::ViewElement::new(VirtualScroll {
         id: id.into(),
         state_key: state_key.into(),
@@ -531,7 +543,7 @@ struct VirtualScroll<F> {
     render: F,
 }
 
-impl<F: Fn(&DocRowKey, &App) -> AnyElement + 'static> RenderOnce for VirtualScroll<F> {
+impl<F: Fn(&DocRowKey, Pixels, &App) -> AnyElement + 'static> RenderOnce for VirtualScroll<F> {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.state_key, app, |_, _| {
             Rc::new(RefCell::new(RowLayout::default()))
@@ -563,7 +575,9 @@ impl<F: Fn(&DocRowKey, &App) -> AnyElement + 'static> RenderOnce for VirtualScro
                 let layout_row =
                     |index: usize, keys: &[DocRowKey], window: &mut Window, app: &mut App| {
                         let content = match (keys, track) {
-                            ([key], _) if key.full_width || !grid => (self.render)(key, app),
+                            ([key], _) if key.full_width || !grid => {
+                                (self.render)(key, bounds.size.width, app)
+                            }
                             (keys, Some(track)) => div()
                                 .flex()
                                 .w_full()
@@ -573,7 +587,7 @@ impl<F: Fn(&DocRowKey, &App) -> AnyElement + 'static> RenderOnce for VirtualScro
                                         .flex_shrink(0.0)
                                         .w(px(track.item_width))
                                         .h(px(track.item_height))
-                                        .child((self.render)(key, app))
+                                        .child((self.render)(key, px(track.item_width), app))
                                 }))
                                 .into_any_element(),
                             _ => div().into_any_element(),

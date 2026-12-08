@@ -12,7 +12,7 @@ use ui_tokens::FONT_SANS;
 
 use super::{TrashConfirmations, TrashControls, TrashSelection, is_activation_key};
 use crate::{
-    DesktopFlexExt, DesktopPalette, TRASH_ICON_SVG,
+    DesktopFlexExt, DesktopPalette,
     confirm_modal::{ConfirmIds, ConfirmModal, float_confirm},
     peek_view::{TOOLTIP_GAP, tooltip_bubble},
     views_extra::PaneLocation,
@@ -65,7 +65,7 @@ impl DesktopShellView {
             return false;
         };
         if location.pane_index(self) != Some(self.state.split.active_pane)
-            || self.state.store.is_readonly_sqlite()
+            || self.is_workspace_readonly()
             || !location
                 .route
                 .doc_id()
@@ -136,7 +136,7 @@ impl RenderOnce for TrashFooter {
                 TrashFooterUi::new(app)
             });
         let shell = self.shell.read(app);
-        let writable = !shell.state.store.is_readonly_sqlite();
+        let writable = !shell.is_workspace_readonly();
         if writable && self.pane_idx == shell.state.split.active_pane {
             let footers = &mut app.default_global::<TrashFooterFocus>().0;
             footers.retain(|_, (_, footer)| footer.upgrade().is_some());
@@ -308,7 +308,7 @@ impl RenderOnce for TrashFooter {
             "desktop.trash.footer.restore",
             "desktop.trash.footer.restore.tooltip",
             t.restore_it,
-            ui_tokens::icons::UNDO.svg.as_bytes(),
+            ui_tokens::icons::RESET.svg.as_bytes(),
             palette.accent,
             restore_focus,
             restore_action,
@@ -318,7 +318,7 @@ impl RenderOnce for TrashFooter {
             "desktop.trash.footer.delete",
             "desktop.trash.footer.delete.tooltip",
             t.delete_permanently,
-            TRASH_ICON_SVG,
+            ui_tokens::icons::DELETE_PERMANENTLY.svg.as_bytes(),
             palette.danger,
             delete_focus,
             delete_action,
@@ -374,7 +374,7 @@ pub(super) fn confirmation(
     controls: &TrashControls,
     palette: DesktopPalette,
 ) -> AnyElement {
-    let writable = !controls.shell.read(app).state.store.is_readonly_sqlite();
+    let writable = !controls.shell.read(app).is_workspace_readonly();
     let buttons = controls
         .selection
         .read(app)

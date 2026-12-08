@@ -191,17 +191,42 @@ fn trash_confirmation_keeps_its_document_after_the_row_leaves_the_window() {
 }
 
 #[test]
-fn trash_rows_measure_wrapped_commands_at_narrow_width() {
-    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
-    let id = append_rows(&mut state, 1, ROW_TIME, true).pop().unwrap();
-    let row = format!("desktop.trash.row.{id}");
-    state.navigate_active_pane(DesktopRoute::Trash);
-    let wide = Shell::with_state(1280, state);
-    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
-    let id = append_rows(&mut state, 1, ROW_TIME, true).pop().unwrap();
-    state.navigate_active_pane(DesktopRoute::Trash);
-    let narrow = Shell::with_state(380, state);
-    assert!(narrow.bounds(&format!("desktop.trash.row.{id}")).height > wide.bounds(&row).height);
+fn trash_rows_keep_one_line_and_give_updated_dates_priority_at_narrow_width() {
+    let updated_width = |width, compact: bool| {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let id = append_rows(&mut state, 1, ROW_TIME, true).pop().unwrap();
+        state.store.docs.get_mut(&id).unwrap().meta.tags = vec![
+            "a-long-project-label-that-does-not-fit-in-a-narrow-pane".into(),
+            "release".into(),
+        ];
+        state.store.touch_meta();
+        state.navigate_active_pane(DesktopRoute::Trash);
+        let shell = Shell::with_state(width, state);
+        let snapshot = |part| format!("desktop.trash.{part}.{id}");
+        let bounds = |part| shell.bounds(&snapshot(part));
+        let row = bounds("row");
+        assert_eq!(row.height, 42.0);
+        assert!(bounds("open").width >= 60.0, "{width}");
+        for part in ["icon", "open", "updated", "select", "restore", "delete"] {
+            let item = bounds(part);
+            assert!(
+                item.y >= row.y && item.y + item.height <= row.y + row.height,
+                "{part}"
+            );
+            assert!(
+                item.x >= row.x && item.x + item.width <= row.x + row.width,
+                "{part}"
+            );
+        }
+        for part in ["created", "tags"] {
+            assert_eq!(shell.contains(&snapshot(part)), !compact, "{width} {part}");
+        }
+        bounds("updated").width
+    };
+    let wide_updated = updated_width(1280, false);
+    for width in [320, 380, 390] {
+        assert_eq!(updated_width(width, true), wide_updated);
+    }
 }
 
 #[test]
@@ -251,7 +276,7 @@ fn explorer_grid_fills_responsive_columns_and_keeps_the_final_card_width() {
 }
 
 #[test]
-fn variable_rows_keep_pixel_scroll_independent_of_wheel_step_size() {
+fn virtual_rows_keep_pixel_scroll_independent_of_wheel_step_size() {
     fn setup(style: RowStyle, width: u32) -> Shell {
         let trash = style == RowStyle::Trash;
         let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
@@ -305,7 +330,7 @@ fn variable_rows_keep_pixel_scroll_independent_of_wheel_step_size() {
     }
 
     for (style, width, prefix, minimum, distance) in [
-        (RowStyle::Trash, 380, "desktop.trash.row.", 38.0, 2_100_i32),
+        (RowStyle::Trash, 380, "desktop.trash.row.", 42.0, 2_100_i32),
         (
             RowStyle::Grid { selecting: false },
             380,
@@ -324,7 +349,11 @@ fn variable_rows_keep_pixel_scroll_independent_of_wheel_step_size() {
         let single = setup(style, width);
         let stepped = setup(style, width);
         let start = first_visible(&single, prefix);
-        assert!(start.2 > minimum, "{prefix}: {start:?}");
+        if style == RowStyle::Trash {
+            assert_eq!(start.2, minimum, "{prefix}: {start:?}");
+        } else {
+            assert!(start.2 > minimum, "{prefix}: {start:?}");
+        }
         let x = width as f32 * 0.75;
         single.scroll(x, 410.0, -distance as f32);
         for step in 0..15 {

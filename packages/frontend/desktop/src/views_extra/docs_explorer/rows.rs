@@ -96,7 +96,7 @@ pub(super) fn doc_card(
     )
 }
 
-pub(super) fn doc_icon(doc: &DesktopDocMeta) -> &'static [u8] {
+pub(in crate::views_extra) fn doc_icon(doc: &DesktopDocMeta) -> &'static [u8] {
     if doc.journal_date.is_some() {
         crate::JOURNAL_ICON_SVG
     } else if doc.default_mode == DocMode::Edgeless {

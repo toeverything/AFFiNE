@@ -240,15 +240,27 @@ pub(in crate::workbench) fn render_detail_header(
             header = header.snapshot_text(title.clone());
             if matches!(
                 route,
-                DesktopRoute::AllDocs | DesktopRoute::Collection(_) | DesktopRoute::Tag(_)
+                DesktopRoute::AllDocs
+                    | DesktopRoute::Collection(_)
+                    | DesktopRoute::Tag(_)
+                    | DesktopRoute::Trash
             ) {
-                let badge_width = if readonly { 84.0 } else { 0.0 };
                 let trailing = [
                     readonly.then(|| readonly_badge().into_any_element()),
                     inspector_toggle.map(IntoElement::into_any_element),
                     close_split.map(IntoElement::into_any_element),
                     split_indicator.map(IntoElement::into_any_element),
                 ];
+                if route == &DesktopRoute::Trash {
+                    return DesktopShellView::trash_header(
+                        header.snapshot_text(t.trash),
+                        trailing,
+                        index,
+                        palette,
+                        cx,
+                    );
+                }
+                let badge_width = if readonly { 84.0 } else { 0.0 };
                 return DesktopShellView::docs_explorer_header(
                     header,
                     trailing.into_iter().flatten().collect(),

@@ -16,7 +16,7 @@ mod menu;
 mod new_tab;
 mod pinned_collections;
 mod popup_anchor;
-mod rows;
+pub(in crate::views_extra) mod rows;
 mod save_filters;
 #[cfg(test)]
 mod tests;
