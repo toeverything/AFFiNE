@@ -1,12 +1,6 @@
 //! Desktop settings interactions through the shipping shell.
 
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use affine_desktop::{DesktopAppState, DesktopShellView, WorkspaceKind, register_desktop_fonts};
 use ui::{
@@ -15,45 +9,6 @@ use ui::{
     px, size,
 };
 use ui_tokens::ThemeMode;
-
-thread_local! {
-    static LARGEST_ALLOCATION: Cell<Option<usize>> = const { Cell::new(None) };
-}
-
-struct FrameAllocator;
-
-fn record_allocation(bytes: usize) {
-    let _ = LARGEST_ALLOCATION.try_with(|largest| {
-        if let Some(previous) = largest.get() {
-            largest.set(Some(previous.max(bytes)));
-        }
-    });
-}
-
-// SAFETY: All allocations and deallocations use the system allocator without changes.
-unsafe impl GlobalAlloc for FrameAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_allocation(new_size);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: FrameAllocator = FrameAllocator;
 
 const ACCOUNT: &str = "desktop.settings.account";
 const PREFERENCE: &str = "desktop.settings.preference";
@@ -356,9 +311,8 @@ fn native_storage_counts_loaded_blobs_without_copying_their_payload() {
         });
         settings.frame();
 
-        LARGEST_ALLOCATION.set(Some(0));
-        settings.click(STORAGE);
-        let largest = LARGEST_ALLOCATION.replace(None).unwrap();
+        let ((), stats) = crate::alloc::measure(|| settings.click(STORAGE));
+        let largest = stats.max_bytes;
         assert!(
             largest < 1024 * 1024,
             "{size_mib} MiB fixture: allocated {largest} bytes"

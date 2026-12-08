@@ -1,11 +1,6 @@
 //! Docs explorer and trash rows over a large workspace: the per-frame allocations of the row keys,
 //! the list spacing, the row menu button, and the explorer controls in short windows.
 
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-};
-
 use affine_desktop::{
     DesktopAppState, DesktopRoute, DesktopShellView, palette_for, register_desktop_fonts,
 };
@@ -16,50 +11,6 @@ use ui::{
     WindowHandle, WindowOptions, point, px, size,
 };
 use ui_tokens::ThemeMode;
-
-thread_local! {
-    /// Allocation calls and requested bytes of this thread while `COUNTING` is set.
-    static COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The system allocator with per-thread totals, so a test can count what one frame allocates.
-struct CountingAllocator;
-
-fn record(bytes: usize) {
-    if COUNTING.try_with(Cell::get).unwrap_or(false) {
-        let _ = COUNTS.try_with(|counts| {
-            let (calls, total) = counts.get();
-            counts.set((calls + 1, total + bytes as u64));
-        });
-    }
-}
-
-// SAFETY: Every call goes to `System` with its arguments unchanged, and the totals are `Cell`s
-// in thread-local storage that need no allocation.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record(new_size);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 const DOCS: usize = 1_024;
 const SHOWCASE_TAGS: [&str; 4] = ["rust", "architecture", "release", "design"];
@@ -152,11 +103,8 @@ impl Shell {
                 .update(cx, |_, _, cx| cx.notify())
                 .expect("desktop view")
         });
-        COUNTS.with(|counts| counts.set((0, 0)));
-        COUNTING.with(|counting| counting.set(true));
-        self.window.request_frame();
-        COUNTING.with(|counting| counting.set(false));
-        COUNTS.with(Cell::get)
+        let ((), stats) = crate::alloc::measure(|| self.window.request_frame());
+        (stats.allocs as u64, stats.bytes)
     }
 
     /// The bounds of the snapshot elements whose IDs start with `prefix`, from top to bottom.

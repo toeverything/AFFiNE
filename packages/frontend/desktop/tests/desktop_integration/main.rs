@@ -1,8 +1,12 @@
+// `cloud_shell` also loads `settings_ports` because `desktop-harness` compiles it standalone.
+#![allow(clippy::duplicate_mod)]
+
 #[macro_use]
 #[path = "../support/settings_ports.rs"]
 mod settings_ports;
 
 mod bs_zip_snapshot_interop;
+mod cloud_shell;
 mod cloud_startup_probe;
 mod collab_shell;
 mod confirm_modal_ssot_parity;

@@ -1,10 +1,6 @@
 //! Docs explorer order and row-key cache verification and 1,024-document frame benchmark.
 
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    time::Instant,
-};
+use std::time::Instant;
 
 use affine_desktop::{
     DesktopAppState, DesktopCollection, DesktopRoute, DesktopShellView, register_desktop_fonts,
@@ -17,51 +13,6 @@ use ui::{
     WindowOptions, point, px, size,
 };
 use ui_tokens::ThemeMode;
-
-thread_local! {
-    static COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ROW_KEY_SLICE_ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
-
-struct CountingAllocator;
-
-fn record(bytes: usize) {
-    if COUNTING.try_with(Cell::get).unwrap_or(false) {
-        if bytes == ROW_KEY_SLICE_BYTES {
-            let _ = ROW_KEY_SLICE_ALLOCS.try_with(|allocs| allocs.set(allocs.get() + 1));
-        }
-        let _ = COUNTS.try_with(|counts| {
-            let (calls, total) = counts.get();
-            counts.set((calls + 1, total + bytes as u64));
-        });
-    }
-}
-
-// SAFETY: Delegates directly to `System` while tracking per-thread allocation counts in TLS.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record(new_size);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 const BENCH_DOCS: usize = 1_024;
 // A row key holds a String and a u64. An Rc slice also holds two reference counts.
@@ -227,14 +178,12 @@ impl Shell {
 
     fn measure_frame<F: FnMut()>(&self, mut trigger: F) -> (f64, u64, u64) {
         trigger();
-        COUNTS.with(|counts| counts.set((0, 0)));
-        COUNTING.with(|counting| counting.set(true));
-        let start = Instant::now();
-        self.window.request_frame();
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
-        COUNTING.with(|counting| counting.set(false));
-        let (calls, bytes) = COUNTS.with(Cell::get);
-        (elapsed_ms, calls, bytes)
+        let (elapsed_ms, stats) = crate::alloc::measure(|| {
+            let start = Instant::now();
+            self.window.request_frame();
+            start.elapsed().as_secs_f64() * 1_000.0
+        });
+        (elapsed_ms, stats.allocs as u64, stats.bytes)
     }
 }
 
@@ -393,15 +342,13 @@ fn trash_hot_frame_does_not_copy_row_key_buffer_for_1024_docs() {
     let shell = Shell::with_state(1280, state);
     assert!(shell.contains("desktop.trash.view"));
 
-    ROW_KEY_SLICE_ALLOCS.with(|allocs| allocs.set(0));
-    COUNTING.with(|counting| counting.set(true));
-    shell.update(|_, _, cx| cx.notify());
-    shell.window.request_frame();
-    COUNTING.with(|counting| counting.set(false));
+    let ((), stats) = crate::alloc::measure_with_target(ROW_KEY_SLICE_BYTES, || {
+        shell.update(|_, _, cx| cx.notify());
+        shell.window.request_frame();
+    });
 
     assert_eq!(
-        ROW_KEY_SLICE_ALLOCS.with(Cell::get),
-        0,
+        stats.exact_hits, 0,
         "the frame must not copy the vector into an Rc slice"
     );
 }

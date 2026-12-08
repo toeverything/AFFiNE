@@ -1,5 +1,5 @@
 #[macro_use]
-#[path = "support/settings_ports.rs"]
+#[path = "../support/settings_ports.rs"]
 mod settings_ports;
 
 use std::{

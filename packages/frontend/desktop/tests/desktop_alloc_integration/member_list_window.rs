@@ -2,13 +2,8 @@
 //! frame builds, rows that stay in place while the page scrolls, the last page and `Load more`,
 //! a filter that shrinks the list under a deep scroll, and the frame cost report.
 
-#[macro_use]
-#[path = "support/settings_ports.rs"]
-mod settings_ports;
-
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -44,47 +39,6 @@ use ui::{
     WindowHandle, WindowOptions, point, px, size,
 };
 use ui_tokens::ThemeMode;
-
-thread_local! {
-    static COUNTED_BYTES: Cell<u64> = const { Cell::new(0) };
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The system allocator with a per-thread byte total, so a test can count what one frame
-/// allocates.
-struct CountingAllocator;
-
-fn record(bytes: usize) {
-    if COUNTING.try_with(Cell::get).unwrap_or(false) {
-        let _ = COUNTED_BYTES.try_with(|total| total.set(total.get() + bytes as u64));
-    }
-}
-
-// SAFETY: Every call goes to `System` with its arguments unchanged, and the total is a `Cell` in
-// thread-local storage that needs no allocation.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record(new_size);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 const ROW: &str = "desktop.settings.members.row.";
 const SCROLL: &str = "desktop.settings.scroll";
@@ -703,13 +657,12 @@ impl Shell {
                 .update(cx, |_, _, cx| cx.notify())
                 .expect("desktop view")
         });
-        COUNTED_BYTES.with(|total| total.set(0));
-        COUNTING.with(|counting| counting.set(true));
-        let start = std::time::Instant::now();
-        self.window.request_frame();
-        let ms = start.elapsed().as_secs_f64() * 1_000.0;
-        COUNTING.with(|counting| counting.set(false));
-        (ms, COUNTED_BYTES.with(Cell::get))
+        let (ms, stats) = crate::alloc::measure(|| {
+            let start = std::time::Instant::now();
+            self.window.request_frame();
+            start.elapsed().as_secs_f64() * 1_000.0
+        });
+        (ms, stats.bytes)
     }
 }
 

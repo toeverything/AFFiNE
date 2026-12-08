@@ -14,7 +14,7 @@
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-#[path = "../../../tests/cloud_shell.rs"]
+#[path = "../../../tests/desktop_integration/cloud_shell.rs"]
 mod cloud_fixture;
 mod collab_gallery;
 mod collab_gallery_ports;

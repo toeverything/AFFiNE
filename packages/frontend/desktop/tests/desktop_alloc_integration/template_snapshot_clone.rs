@@ -1,8 +1,4 @@
-#![cfg(not(target_family = "wasm"))]
-
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
     collections::{BTreeMap, HashSet},
     time::Instant,
 };
@@ -17,52 +13,14 @@ use blocksuite_playground_doc::{
 };
 use y_octo::{DocOptions, DocSession, SessionConfig, SessionUndoConfig, TypeTarget, YTypeKind};
 
-struct CountingAllocator;
-
-thread_local! {
-    static TRACK_ALLOCS: Cell<bool> = const { Cell::new(false) };
-    static ALLOCATED_BYTES: Cell<u64> = const { Cell::new(0) };
-}
-
-// SAFETY: Delegates directly to `System` while accumulating allocated bytes per thread in TLS.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if TRACK_ALLOCS.get() {
-            ALLOCATED_BYTES.set(ALLOCATED_BYTES.get().saturating_add(layout.size() as u64));
-        }
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if TRACK_ALLOCS.get() {
-            ALLOCATED_BYTES.set(ALLOCATED_BYTES.get().saturating_add(layout.size() as u64));
-        }
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if TRACK_ALLOCS.get() {
-            ALLOCATED_BYTES.set(ALLOCATED_BYTES.get().saturating_add(new_size as u64));
-        }
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL: CountingAllocator = CountingAllocator;
-
 fn measure_run<T>(f: impl FnOnce() -> T) -> (T, u64, f64) {
-    ALLOCATED_BYTES.set(0);
-    TRACK_ALLOCS.set(true);
-    let start = Instant::now();
-    let out = std::hint::black_box(f());
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    TRACK_ALLOCS.set(false);
-    (out, ALLOCATED_BYTES.get(), elapsed_ms)
+    let ((out, elapsed_ms), stats) = crate::alloc::measure(|| {
+        let start = Instant::now();
+        let out = std::hint::black_box(f());
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        (out, elapsed_ms)
+    });
+    (out, stats.bytes, elapsed_ms)
 }
 
 fn first_nonempty_text(snapshot: &PageSnapshot) -> Option<String> {
@@ -157,7 +115,7 @@ struct MediaFixture {
 }
 
 fn make_media_fixture() -> MediaFixture {
-    let img_bytes = include_bytes!("../../../../tests/fixtures/blue.png").to_vec();
+    let img_bytes = include_bytes!("../../../../../tests/fixtures/blue.png").to_vec();
     let img_key = compute_blob_key(&img_bytes);
     let mut att_bytes = vec![0u8; 4 * 1024 * 1024];
     for (idx, byte) in att_bytes.iter_mut().enumerate() {

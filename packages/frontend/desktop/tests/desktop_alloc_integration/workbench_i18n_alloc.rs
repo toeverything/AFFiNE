@@ -1,10 +1,5 @@
 //! Zero-allocation static i18n lookup and 1,000-switch non-leak verification.
 
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-};
-
 use affine_desktop::{
     DesktopAppState, QuickCommandId,
     i18n::{
@@ -15,40 +10,9 @@ use affine_desktop::{
 };
 use ui_tokens::ThemeMode;
 
-struct CountingAlloc;
-
-thread_local! {
-    static COUNT_ALLOCS: Cell<bool> = const { Cell::new(false) };
-    static THREAD_ALLOCS: Cell<usize> = const { Cell::new(0) };
-    static THREAD_DEALLOCS: Cell<usize> = const { Cell::new(0) };
-}
-
-#[global_allocator]
-static GLOBAL: CountingAlloc = CountingAlloc;
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNT_ALLOCS.get() {
-            THREAD_ALLOCS.set(THREAD_ALLOCS.get() + 1);
-        }
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if COUNT_ALLOCS.get() {
-            THREAD_DEALLOCS.set(THREAD_DEALLOCS.get() + 1);
-        }
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
 fn measure_allocs<R>(f: impl FnOnce() -> R) -> (usize, usize, R) {
-    THREAD_ALLOCS.set(0);
-    THREAD_DEALLOCS.set(0);
-    COUNT_ALLOCS.set(true);
-    let out = f();
-    COUNT_ALLOCS.set(false);
-    (THREAD_ALLOCS.get(), THREAD_DEALLOCS.get(), out)
+    let (out, stats) = crate::alloc::measure(f);
+    (stats.allocs, stats.deallocs, out)
 }
 
 #[test]

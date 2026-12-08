@@ -3,8 +3,6 @@
 //! cold read allocations, the `localeCompare` order, and the Web `0.27.5` name column and reference tab stop.
 
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
@@ -232,50 +230,9 @@ fn database_backlink_rows_count_self_references_and_refresh_after_edits() -> Res
     Ok(())
 }
 
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static BYTES: Cell<u64> = const { Cell::new(0) };
-}
-
-struct CountingAllocator;
-
-fn record(bytes: usize) {
-    if COUNTING.try_with(Cell::get).unwrap_or(false) {
-        let _ = BYTES.try_with(|total| total.set(total.get() + bytes as u64));
-    }
-}
-
-// SAFETY: Delegates directly to `System` while counting allocated bytes per thread in TLS.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record(new_size);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-
 fn allocated_bytes<T>(run: impl FnOnce() -> T) -> (T, u64) {
-    BYTES.with(|total| total.set(0));
-    COUNTING.with(|counting| counting.set(true));
-    let output = run();
-    COUNTING.with(|counting| counting.set(false));
-    (output, BYTES.with(Cell::get))
+    let (output, stats) = crate::alloc::measure(run);
+    (output, stats.bytes)
 }
 
 #[test]
