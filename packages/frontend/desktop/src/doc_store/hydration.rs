@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use affine_client::{HostKind, WorkspaceSession};
 use affine_store::workspace_db::{
-    LOCAL_USER_ID, PendingDocUpdate, USERDATA_TABLE_NAMES, UserdataTableName,
+    LOCAL_USER_ID, PendingDocUpdate, TableDocId, USERDATA_TABLE_NAMES, UserdataTableName,
     WORKSPACE_DB_TABLE_NAMES, WorkspaceDb, WorkspaceDbTableName,
 };
 use anyhow::{Context as _, Result, anyhow};
@@ -13,7 +13,14 @@ use blocksuite_playground_doc::{session::PageDocSession, try_random_client_id};
 use crate::StoredDocs;
 
 use super::{
-    DesktopDocStore, DocHydrationState, LoadedWorkspace, load_workspace,
+    DesktopDocStore, DocHydrationState, WorkspaceKind,
+    load::{
+        LoadedWorkspaceMetadata, WorkspaceMetadataProjection, has_deferred_session_doc,
+        hydrated_doc_entry, load_workspace_metadata, project_doc_properties_into,
+        project_favorites_into, read_folder_rows, read_workspace_metadata,
+        record_deferred_session_docs, remove_deferred_session_doc,
+        take_deferred_session_doc_revision, unhydrated_doc_entry, upsert_deferred_session_doc,
+    },
     mutations::{adopt_client_if_required, merge_into_replica, sync_entry_links},
     populate_note_and_surface_ids,
 };
@@ -129,12 +136,18 @@ impl MergedWorkspace {
         Ok(db)
     }
 
-    /// A session that holds the root, the tables, and every page.
-    fn session(&self, space_id: &str, now_ms: i64) -> Result<WorkspaceSession> {
+    /// A session that holds the root and metadata tables without duplicating page replicas.
+    fn metadata_session(&self, space_id: &str, now_ms: i64) -> Result<WorkspaceSession> {
         let client_id = try_random_client_id()?;
         let db = self.workspace_db(space_id, client_id)?;
-        let mut session =
-            WorkspaceSession::from_local_workspace_db(db, client_id, HostKind::Web, now_ms)?;
+        WorkspaceSession::from_local_workspace_db(db, client_id, HostKind::Web, now_ms)
+            .map_err(anyhow::Error::from)
+    }
+
+    /// A session that holds the root, the tables, and every page.
+    fn session_with_pages(&self, space_id: &str, now_ms: i64) -> Result<WorkspaceSession> {
+        let mut session = self.metadata_session(space_id, now_ms)?;
+        let client_id = session.client_id();
         for (id, bytes) in &self.pages {
             let mut page = PageDocSession::new(id, client_id)?;
             page.apply_remote_update_v1(bytes)?;
@@ -198,7 +211,7 @@ impl DesktopDocStore {
         let space_id = self.active_workspace().id.clone();
         let Some(stored) = stored.filter(|docs| !docs.is_empty()) else {
             let merged = self.encode_workspace()?;
-            let mut session = merged.session(&space_id, now_ms)?;
+            let mut session = merged.session_with_pages(&space_id, now_ms)?;
             session.enqueue_pending_persist_updates(merged.updates(&space_id));
             for row in &self.folder_rows {
                 session.upsert_folder_row(row, now_ms)?;
@@ -211,24 +224,33 @@ impl DesktopDocStore {
             }
             return Ok(session);
         };
-        let merged = MergedWorkspace::decode(&space_id, stored, merge)?;
+        let mut merged = MergedWorkspace::decode(&space_id, stored, merge)?;
         let client_id = try_random_client_id()?;
-        let LoadedWorkspace {
+        let LoadedWorkspaceMetadata {
             directory,
-            docs,
+            docs: metas,
             folder_rows,
-        } = load_workspace(merged.workspace_db(&space_id, client_id)?, client_id)?;
+        } = load_workspace_metadata(merged.workspace_db(&space_id, client_id)?)?;
+        let mut docs = BTreeMap::new();
+        let mut deferred_docs = BTreeMap::new();
+        for (id, meta) in metas {
+            let entry = if let Some(bytes) = merged.pages.remove(&id) {
+                let entry = hydrated_doc_entry(meta, client_id, &bytes)?;
+                deferred_docs.insert(id.clone(), entry.revision);
+                entry
+            } else {
+                unhydrated_doc_entry(meta, client_id)?
+            };
+            docs.insert(id, entry);
+        }
         self.directory = directory;
         self.docs = docs;
         self.folder_rows = folder_rows;
-        for (id, bytes) in &merged.pages {
-            if self.docs.contains_key(id) {
-                self.hydrate_doc(id, Some(bytes.clone()))
-                    .map_err(|err| anyhow!(err))?;
-            }
-        }
         self.reindex_all();
-        merged.session(&space_id, now_ms)
+        let session = merged.metadata_session(&space_id, now_ms)?;
+        let shared_dir = session.directory().shared_directory();
+        record_deferred_session_docs(session.client_id(), &shared_dir, deferred_docs);
+        Ok(session)
     }
 }
 
@@ -357,9 +379,62 @@ impl DesktopDocStore {
         Ok(true)
     }
 
+    fn ensure_local_session_doc_loaded(&mut self, doc_id: &str) {
+        if self.active_workspace().kind != WorkspaceKind::Local
+            || self.is_readonly_sqlite()
+            || !self.saves_active_workspace()
+            || !has_deferred_session_doc(doc_id)
+        {
+            return;
+        }
+        let now = self.writer_now();
+        let expected_rev = match self.with_session(now, |session| {
+            let dir = session.directory().shared_directory();
+            let rev = take_deferred_session_doc_revision(session.client_id(), &dir, doc_id);
+            Ok(if session.is_doc_loaded(doc_id) {
+                None
+            } else {
+                rev
+            })
+        }) {
+            Some(Ok(Some(rev))) => rev,
+            _ => return,
+        };
+        let Some(entry) = self
+            .docs
+            .get(doc_id)
+            .filter(|entry| entry.is_hydrated() && entry.revision == expected_rev)
+        else {
+            return;
+        };
+        let Ok(base) = entry.session.encode_update_v1() else {
+            return;
+        };
+        let registered = self.with_session(now, |session| {
+            if session.is_doc_loaded(doc_id) {
+                return Ok(false);
+            }
+            let mut page = PageDocSession::new(doc_id, session.client_id())
+                .map_err(|err| affine_client::ClientError::Store(err.to_string()))?;
+            if !base.is_empty() && base.as_slice() != [0, 0] {
+                page.apply_remote_update_v1(&base)
+                    .map_err(|err| affine_client::ClientError::Store(err.to_string()))?;
+            }
+            session.register_loaded_doc(doc_id.to_owned(), page);
+            Ok(true)
+        });
+        if matches!(registered, Some(Ok(true))) {
+            self.mark_writer_started(doc_id);
+        }
+    }
+
     /// Apply a Yjs V1 update originated by a mounted `Entity<PlaygroundView>` into the shared doc
     /// and queue it for the connected session.
     pub fn apply_remote_doc_update(&mut self, doc_id: &str, update: &[u8]) -> bool {
+        if update.is_empty() {
+            return false;
+        }
+        self.ensure_local_session_doc_loaded(doc_id);
         if !self.merge_doc_update(doc_id, update) {
             return false;
         }
@@ -400,8 +475,20 @@ impl DesktopDocStore {
         changed: BTreeMap<String, Option<Vec<u8>>>,
         deleted: &mut BTreeSet<String>,
     ) -> bool {
-        let mut metadata_changed = false;
+        let mut root_changed = false;
+        let mut folders_changed = false;
+        let mut doc_properties_changed = false;
+        let mut favorites_changed = false;
+        let mut other_table_changed = false;
         let mut pages_changed = false;
+        let mut directory_synced = {
+            let session_dir = session.directory().lock_directory();
+            let sdb = session_dir.db();
+            let ldb = self.directory.db();
+            ldb.space_id() == sdb.space_id()
+                && ldb.user_id() == sdb.user_id()
+                && ldb.root().is_meta_initialized()
+        };
         for (id, update) in changed {
             let mut directory = session.directory().lock_directory();
             let db = directory.db_mut();
@@ -409,12 +496,56 @@ impl DesktopDocStore {
             let table = db.table_doc_id(&id);
             if let Some(update) = update {
                 if root {
-                    metadata_changed |= db.apply_remote_root_update(&update).is_ok();
+                    if db.apply_remote_root_update(&update).is_ok() {
+                        root_changed = true;
+                        if directory_synced {
+                            directory_synced = self
+                                .directory
+                                .db_mut()
+                                .apply_remote_root_update(&update)
+                                .is_ok();
+                        }
+                    }
                 } else if let Some(table) = table {
-                    metadata_changed |= db.load_table_doc(table, &update).is_ok();
+                    if db.load_table_doc(table, &update).is_ok() {
+                        match table {
+                            TableDocId::Db(WorkspaceDbTableName::Folders) => {
+                                folders_changed = true;
+                            }
+                            TableDocId::Db(WorkspaceDbTableName::DocProperties) => {
+                                doc_properties_changed = true;
+                            }
+                            TableDocId::Userdata(UserdataTableName::Favorite) => {
+                                favorites_changed = true;
+                            }
+                            _ => {
+                                other_table_changed = true;
+                            }
+                        }
+                        if directory_synced {
+                            directory_synced = self
+                                .directory
+                                .db_mut()
+                                .load_table_doc(table, &update)
+                                .is_ok();
+                        }
+                    }
                 } else {
                     drop(directory);
-                    if let Ok(client_id) = try_random_client_id()
+                    if !session.is_doc_loaded(&id) && self.docs.contains_key(&id) {
+                        if self.apply_stored_doc_update(&id, &update) {
+                            pages_changed = true;
+                            if let Some(entry) = self.docs.get(&id) {
+                                let shared_dir = session.directory().shared_directory();
+                                upsert_deferred_session_doc(
+                                    session.client_id(),
+                                    &shared_dir,
+                                    id.clone(),
+                                    entry.revision,
+                                );
+                            }
+                        }
+                    } else if let Ok(client_id) = try_random_client_id()
                         && let Ok(mut page) = PageDocSession::new(&id, client_id)
                         && merge_into_replica(&mut page, &update)
                         && session
@@ -426,14 +557,43 @@ impl DesktopDocStore {
                     }
                 }
             } else if !root && table.is_none() {
+                drop(directory);
+                let shared_dir = session.directory().shared_directory();
+                remove_deferred_session_doc(session.client_id(), &shared_dir, &id);
                 deleted.insert(id.clone());
                 pages_changed |= self.docs.remove(&id).is_some();
                 self.link_graph.remove_doc(&id);
             }
         }
-        if metadata_changed {
-            if let Err(error) = self.project_stored_workspace(session, deleted) {
+        let table_changed =
+            folders_changed || doc_properties_changed || favorites_changed || other_table_changed;
+        let metadata_changed = root_changed || table_changed;
+        if root_changed || (table_changed && !directory_synced) {
+            if let Err(error) = self.project_stored_workspace(session, deleted, directory_synced) {
                 eprintln!("AFFiNE could not update workspace metadata: {error:#}");
+            }
+        } else if table_changed {
+            let result: Result<()> = (|| {
+                let session_dir = session.directory().lock_directory();
+                let db = session_dir.db();
+                if folders_changed {
+                    self.folder_rows = read_folder_rows(db)?;
+                }
+                if doc_properties_changed {
+                    project_doc_properties_into(db, &mut self.docs)?;
+                }
+                if favorites_changed || doc_properties_changed {
+                    project_favorites_into(db, &mut self.docs);
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                eprintln!("AFFiNE could not update workspace metadata: {error:#}");
+            } else {
+                self.folder_rows
+                    .retain(|row| row.folder_type != "doc" || !deleted.contains(&row.data));
+                self.derived.properties_key.set(None);
+                self.folders_changed();
             }
         } else if pages_changed {
             self.folder_rows
@@ -447,34 +607,65 @@ impl DesktopDocStore {
         &mut self,
         session: &WorkspaceSession,
         deleted: &BTreeSet<String>,
+        directory_synced: bool,
     ) -> Result<()> {
-        let metadata = MergedWorkspace::encode_metadata(session.directory().lock_directory().db())?;
-        let client_id = try_random_client_id()?;
-        let LoadedWorkspace {
-            directory,
-            mut docs,
-            folder_rows,
-        } = load_workspace(
-            metadata.workspace_db(session.space_id(), client_id)?,
-            client_id,
-        )?;
-        docs.retain(|id, _| !deleted.contains(id));
-        let mut moved_to_or_from_trash = Vec::new();
-        for (id, loaded) in &mut docs {
-            if let Some(mut entry) = self.docs.remove(id) {
-                if entry.meta.trashed != loaded.meta.trashed {
-                    moved_to_or_from_trash.push(id.clone());
-                }
-                loaded.meta.summary = std::mem::take(&mut entry.meta.summary);
-                loaded.meta.outgoing_refs = std::mem::take(&mut entry.meta.outgoing_refs);
-                std::mem::swap(&mut loaded.meta, &mut entry.meta);
-                *loaded = entry;
+        let (rebuilt_directory, metas, folder_rows) = if directory_synced {
+            let session_dir = session.directory().lock_directory();
+            let WorkspaceMetadataProjection { docs, folder_rows } =
+                read_workspace_metadata(session_dir.db())?;
+            (None, docs, folder_rows)
+        } else {
+            let metadata =
+                MergedWorkspace::encode_metadata(session.directory().lock_directory().db())?;
+            let client_id = try_random_client_id()?;
+            let LoadedWorkspaceMetadata {
+                directory,
+                docs,
+                folder_rows,
+            } = load_workspace_metadata(metadata.workspace_db(session.space_id(), client_id)?)?;
+            (Some(directory), docs, folder_rows)
+        };
+        let mut existing_metas = Vec::with_capacity(metas.len());
+        let mut docs = BTreeMap::new();
+        let mut new_client_id = None;
+        for (id, meta) in metas {
+            if deleted.contains(&id) {
+                continue;
+            }
+            if self.docs.contains_key(&id) {
+                existing_metas.push((id, meta));
+            } else {
+                let client_id = match new_client_id {
+                    Some(cid) => cid,
+                    None => {
+                        let cid = try_random_client_id()?;
+                        new_client_id = Some(cid);
+                        cid
+                    }
+                };
+                docs.insert(id, unhydrated_doc_entry(meta, client_id)?);
             }
         }
+        let mut moved_to_or_from_trash = Vec::new();
+        for (id, mut meta) in existing_metas {
+            if let Some(mut entry) = self.docs.remove(&id) {
+                if entry.meta.trashed != meta.trashed {
+                    moved_to_or_from_trash.push(id.clone());
+                }
+                meta.summary = std::mem::take(&mut entry.meta.summary);
+                meta.outgoing_refs = std::mem::take(&mut entry.meta.outgoing_refs);
+                entry.meta = meta;
+                docs.insert(id, entry);
+            }
+        }
+        let shared_dir = session.directory().shared_directory();
         for id in self.docs.keys() {
+            remove_deferred_session_doc(session.client_id(), &shared_dir, id);
             self.link_graph.remove_doc(id);
         }
-        self.directory = directory;
+        if let Some(directory) = rebuilt_directory {
+            self.directory = directory;
+        }
         self.docs = docs;
         self.folder_rows = folder_rows;
         self.folder_rows
@@ -1058,6 +1249,481 @@ mod tests {
                 .items
                 .len(),
             1
+        );
+    }
+
+    fn merge_test_frames(frames: &[Vec<u8>]) -> Result<Vec<u8>> {
+        match frames {
+            [single] => Ok(single.clone()),
+            many => y_octo::merge_updates_v1(many)
+                .and_then(|u| u.encode_v1())
+                .map_err(|err| anyhow!("{err}")),
+        }
+    }
+
+    fn build_page_bytes(doc_id: &str, title: &str, body: &str, seed: u64) -> Vec<u8> {
+        let mut page = PageDocSession::new(doc_id, client_id_from_seed(seed)).expect("page");
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: title.to_owned(),
+            },
+            None,
+            None,
+            10,
+        )
+        .expect("root");
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, 11)
+            .expect("surface");
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            12,
+        )
+        .expect("note");
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: body.to_owned(),
+            },
+            Some("note"),
+            None,
+            13,
+        )
+        .expect("p1");
+        page.encode_update_v1().expect("encode page")
+    }
+
+    fn paragraph_texts(entry: &crate::doc_store::LiveDocEntry) -> Vec<String> {
+        entry
+            .snapshot
+            .root
+            .as_ref()
+            .into_iter()
+            .flat_map(|r| r.walk())
+            .filter_map(|node| match &node.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn project_stored_workspace_preserves_existing_sessions_hydrates_added_and_cleans_deleted_links()
+     {
+        use affine_store::workspace_db::{
+            FavoriteKind, FavoritePosition, FavoriteRef, LOCAL_USER_ID, UserdataTableName,
+        };
+
+        const SPACE: &str = "ws-proj-regression";
+        const DOC_COUNT: usize = 120;
+        const NOW_MS: i64 = 1_764_500_000_000;
+
+        let mut peer_db = WorkspaceDb::new(SPACE, LOCAL_USER_ID, client_id_from_seed(301));
+        peer_db.initialize_meta().expect("init meta");
+        let mut stored = StoredDocs::new();
+        for i in 0..DOC_COUNT {
+            let id = format!("doc-{i:03}");
+            let title = format!("Doc {i:03}");
+            peer_db
+                .create_page(PageIdSource::Explicit(&id), &title, NOW_MS + i as i64)
+                .expect("create page");
+            stored.insert(
+                id.clone(),
+                vec![build_page_bytes(
+                    &id,
+                    &title,
+                    &format!("Body {i:03}"),
+                    400 + i as u64,
+                )],
+            );
+        }
+        // Add inline references from doc-002 (explicitly deleted), doc-003 (removed from root
+        // without a None deletion entry), and doc-004 (trashed then restored) to doc-000.
+        for (idx, seed) in [(2usize, 901u64), (3, 902), (4, 903)] {
+            let id = format!("doc-{idx:03}");
+            let mut page = PageDocSession::new(&id, client_id_from_seed(seed)).expect("ref page");
+            page.apply_remote_update_v1(&stored[&id][0]).expect("base");
+            page.apply_text_delta(
+                "p1",
+                "prop:text",
+                &[
+                    TextDeltaOp::Retain {
+                        retain: 8,
+                        format: None,
+                    },
+                    ref_op("doc-000"),
+                ],
+                20,
+            )
+            .expect("insert ref");
+            stored.insert(id, vec![page.encode_update_v1().expect("encode ref page")]);
+        }
+        let fav_doc_id = UserdataTableName::Favorite.local_doc_id(LOCAL_USER_ID);
+        let init_fav = peer_db
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, "doc-000"),
+                FavoritePosition::First,
+            )
+            .expect("fav")
+            .expect("fav bytes");
+        stored.insert(
+            SPACE.to_owned(),
+            vec![peer_db.root().encode_update_v1().expect("root")],
+        );
+        stored.insert(fav_doc_id.clone(), vec![init_fav]);
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.workspaces[0].id = SPACE.to_owned();
+        let mut session = store
+            .open_local_session(Some(&stored), NOW_MS, merge_test_frames)
+            .expect("open local");
+        assert_eq!(store.docs.len(), DOC_COUNT);
+        assert_eq!(session.loaded_doc_count(), 0);
+        assert_eq!(store.backlinks_for("doc-000").len(), 3);
+
+        // Record original session client IDs and write an unsaved local edit into doc-001.
+        let original_client_ids: BTreeMap<String, u64> = store
+            .docs
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.session.client_id()))
+            .collect();
+        store
+            .append_paragraph("doc-001", "Unsaved local edit must survive", NOW_MS + 500)
+            .expect("local edit");
+        let mut deleted = BTreeSet::new();
+
+        // 1. Star-only remote table push updates is_favorite without rebuilding any PageDocSession.
+        let fav_diff = peer_db
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, "doc-001"),
+                FavoritePosition::First,
+            )
+            .expect("star")
+            .expect("fav diff");
+        assert!(store.merge_stored_workspace(
+            &mut session,
+            BTreeMap::from([(fav_doc_id.clone(), Some(fav_diff))]),
+            &mut deleted,
+        ));
+        assert!(store.get_doc("doc-001").unwrap().meta.is_favorite);
+        assert!(
+            paragraph_texts(store.get_doc("doc-001").unwrap())
+                .contains(&"Unsaved local edit must survive".to_owned())
+        );
+
+        // 2. Root rename + remote added doc + explicit delete (doc-002) + root-only removal
+        //    (doc-003) + remote trash (doc-004).
+        let rename_diff = peer_db
+            .rename_page("doc-001", "Renamed Doc 001")
+            .expect("rename")
+            .expect("rename diff");
+        let add_root_diff = peer_db
+            .create_page(
+                PageIdSource::Explicit("doc-added"),
+                "Remote Added",
+                NOW_MS + 600,
+            )
+            .expect("add page")
+            .update
+            .expect("add root diff");
+        let del_002_diff = peer_db
+            .delete_page("doc-002")
+            .expect("del 002")
+            .expect("del 002 diff");
+        let del_003_diff = peer_db
+            .delete_page("doc-003")
+            .expect("del 003")
+            .expect("del 003 diff");
+        let trash_004_diff = peer_db
+            .trash_page("doc-004", NOW_MS + 601)
+            .expect("trash 004")
+            .expect("trash 004 diff");
+        let merged_root = merge_test_frames(&[
+            rename_diff,
+            add_root_diff,
+            del_002_diff,
+            del_003_diff,
+            trash_004_diff,
+        ])
+        .expect("merge root");
+        let added_page_bytes =
+            build_page_bytes("doc-added", "Remote Added", "Fresh remote content", 999);
+
+        assert!(store.merge_stored_workspace(
+            &mut session,
+            BTreeMap::from([
+                ("doc-added".to_owned(), Some(added_page_bytes)),
+                ("doc-002".to_owned(), None),
+                (SPACE.to_owned(), Some(merged_root)),
+            ]),
+            &mut deleted,
+        ));
+
+        // Existing docs kept their exact PageDocSession instances and unsaved local edit.
+        for (id, entry) in &store.docs {
+            if let Some(&orig_cid) = original_client_ids.get(id) {
+                assert_eq!(
+                    entry.session.client_id(),
+                    orig_cid,
+                    "existing doc `{id}` rebuilt PageDocSession"
+                );
+            }
+        }
+        let doc_001 = store.get_doc("doc-001").expect("doc-001");
+        assert_eq!(doc_001.meta.title, "Renamed Doc 001");
+        assert!(doc_001.meta.is_favorite);
+        assert!(paragraph_texts(doc_001).contains(&"Unsaved local edit must survive".to_owned()));
+
+        // Remote added doc is hydrated with full body.
+        let added = store.get_doc("doc-added").expect("doc-added");
+        assert!(added.is_hydrated());
+        assert_eq!(added.meta.title, "Remote Added");
+        assert!(paragraph_texts(added).contains(&"Fresh remote content".to_owned()));
+
+        // Both explicitly deleted (doc-002) and root-removed (doc-003) docs are gone from docs
+        // and link_graph, and trashed doc-004 has its backlink detached.
+        assert!(store.get_doc("doc-002").is_none());
+        assert!(store.get_doc("doc-003").is_none());
+        assert!(store.link_graph.outbound_edges("doc-002").is_empty());
+        assert!(store.link_graph.outbound_edges("doc-003").is_empty());
+        assert!(store.link_graph.outbound_edges("doc-004").is_empty());
+        assert!(store.backlinks_for("doc-000").is_empty());
+
+        // 3. Restoring doc-004 remotely re-attaches its backlink to doc-000.
+        let restore_004 = peer_db
+            .restore_page("doc-004")
+            .expect("restore 004")
+            .expect("restore diff");
+        assert!(store.merge_stored_workspace(
+            &mut session,
+            BTreeMap::from([(SPACE.to_owned(), Some(restore_004))]),
+            &mut deleted,
+        ));
+        assert!(!store.get_doc("doc-004").unwrap().meta.trashed);
+        assert_eq!(store.backlinks_for("doc-000").len(), 1);
+        assert_eq!(store.backlinks_for("doc-000")[0].id, "doc-004");
+    }
+
+    #[test]
+    fn open_local_session_avoids_duplicate_yrs_and_preserves_edit_and_cross_tab_semantics() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::doc_store::{PendingUpdates, SessionWriter, merge_pending_updates};
+
+        const SPACE: &str = "ws-local-lazy-yrs";
+        const NOW_MS: i64 = 1_764_600_000_000;
+
+        let mut peer_db = WorkspaceDb::new(SPACE, LOCAL_USER_ID, client_id_from_seed(501));
+        peer_db.initialize_meta().expect("init meta");
+        let mut stored = StoredDocs::new();
+        for i in 0..20 {
+            let id = format!("doc-{i:02}");
+            let title = format!("Page {i:02}");
+            peer_db
+                .create_page(PageIdSource::Explicit(&id), &title, NOW_MS + i as i64)
+                .expect("create page");
+            stored.insert(
+                id.clone(),
+                vec![build_page_bytes(
+                    &id,
+                    &title,
+                    &format!("Original {i:02}"),
+                    600 + i as u64,
+                )],
+            );
+        }
+        stored.insert(
+            SPACE.to_owned(),
+            vec![peer_db.root().encode_update_v1().expect("root")],
+        );
+
+        // Cold open hydrates all 20 docs in store.docs while leaving session.open_docs empty.
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.workspaces[0].id = SPACE.to_owned();
+        let session = store
+            .open_local_session(Some(&stored), NOW_MS, merge_test_frames)
+            .expect("cold open");
+        assert_eq!(store.docs.len(), 20);
+        assert_eq!(session.loaded_doc_count(), 0);
+        for i in 0..20 {
+            let id = format!("doc-{i:02}");
+            let entry = store.get_doc(&id).expect("doc");
+            assert!(entry.is_hydrated());
+            assert_eq!(entry.meta.title, format!("Page {i:02}"));
+            assert!(paragraph_texts(entry).contains(&format!("Original {i:02}")));
+        }
+
+        let shared_session = Arc::new(Mutex::new(session));
+        let pending = PendingUpdates::default();
+        store.bind_writer(SessionWriter::new(
+            SPACE,
+            shared_session.clone(),
+            pending.clone(),
+            NOW_MS,
+        ));
+
+        // Cross-tab update on an unopened doc (doc-02) merges into store.docs without duplicating
+        // a PageDocSession inside WorkspaceSession.open_docs.
+        let mut peer_02 = PageDocSession::new("doc-02", client_id_from_seed(701)).expect("peer 02");
+        peer_02
+            .apply_remote_update_v1(&stored["doc-02"][0])
+            .expect("sync peer 02");
+        let sv_02 = peer_02.encode_state_vector_v1().expect("sv 02");
+        peer_02
+            .add_block(
+                "p-tab-b",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "From other tab".to_owned(),
+                },
+                Some("note"),
+                None,
+                30,
+            )
+            .expect("add tab b paragraph");
+        let tab_b_delta = peer_02.encode_diff_v1(&sv_02).expect("tab b diff");
+        let mut deleted = BTreeSet::new();
+        {
+            let mut guard = shared_session.lock().unwrap();
+            assert!(store.merge_stored_workspace(
+                &mut guard,
+                BTreeMap::from([("doc-02".to_owned(), Some(tab_b_delta))]),
+                &mut deleted,
+            ));
+            assert_eq!(guard.loaded_doc_count(), 0);
+        }
+        assert!(
+            paragraph_texts(store.get_doc("doc-02").unwrap())
+                .contains(&"From other tab".to_owned())
+        );
+
+        // Editing doc-01 via apply_remote_doc_update lazily loads ONLY doc-01 into session and
+        // persists both body and root title updates across cold reopen.
+        let mut editor = PageDocSession::new("doc-01", client_id_from_seed(702)).expect("editor");
+        editor
+            .apply_remote_update_v1(
+                &store
+                    .get_doc("doc-01")
+                    .unwrap()
+                    .session
+                    .encode_update_v1()
+                    .unwrap(),
+            )
+            .expect("sync editor");
+        let sv = editor.encode_state_vector_v1().expect("sv");
+        editor
+            .set_block_title_text("root", "Edited Title 01", 40)
+            .expect("edit title");
+        editor
+            .add_block(
+                "p-edited",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Edited body 01".to_owned(),
+                },
+                Some("note"),
+                None,
+                41,
+            )
+            .expect("add edited body");
+        let edit_diff = editor.encode_diff_v1(&sv).expect("edit diff");
+        assert!(store.apply_remote_doc_update("doc-01", &edit_diff));
+        assert_eq!(shared_session.lock().unwrap().loaded_doc_count(), 1);
+        assert!(shared_session.lock().unwrap().is_doc_loaded("doc-01"));
+
+        let persisted = {
+            let mut guard = shared_session.lock().unwrap();
+            merge_pending_updates(&pending, &mut guard, NOW_MS + 100).expect("merge pending");
+            guard.drain_persist_updates()
+        };
+        for item in persisted {
+            stored.entry(item.doc_id).or_default().push(item.update);
+        }
+
+        let mut reopened = DesktopDocStore::seed_showcase("2026-12-09");
+        reopened.workspaces[0].id = SPACE.to_owned();
+        let reopened_session = reopened
+            .open_local_session(Some(&stored), NOW_MS + 200, merge_test_frames)
+            .expect("reopen");
+        assert_eq!(reopened_session.loaded_doc_count(), 0);
+        let doc_01 = reopened.get_doc("doc-01").expect("reopened doc-01");
+        assert_eq!(doc_01.meta.title, "Edited Title 01");
+        assert!(paragraph_texts(doc_01).contains(&"Edited body 01".to_owned()));
+        assert_eq!(reopened.get_doc("doc-19").unwrap().meta.title, "Page 19");
+    }
+
+    #[test]
+    fn connect_empty_session_persists_full_base_on_first_remote_doc_update() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::doc_store::{PendingUpdates, SessionWriter, merge_pending_updates};
+
+        const DOC: &str = "doc-arch";
+        const NOW_MS: i64 = 1_764_700_000_000;
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        let space_id = store.active_workspace().id.clone();
+        let mut db = WorkspaceDb::new(&space_id, LOCAL_USER_ID, client_id_from_seed(801));
+        db.initialize_meta().expect("init meta");
+        let empty_session = Arc::new(Mutex::new(
+            WorkspaceSession::from_local_workspace_db(
+                db,
+                client_id_from_seed(801),
+                HostKind::Native,
+                NOW_MS,
+            )
+            .expect("empty session"),
+        ));
+        let pending = PendingUpdates::default();
+        store.bind_writer(SessionWriter::new(
+            &space_id,
+            empty_session.clone(),
+            pending.clone(),
+            NOW_MS,
+        ));
+
+        let mut editor = PageDocSession::new(DOC, client_id_from_seed(802)).expect("editor");
+        let init = store
+            .get_doc(DOC)
+            .expect("doc-arch")
+            .session
+            .encode_update_v1()
+            .expect("encode init");
+        editor.apply_remote_update_v1(&init).expect("sync editor");
+        let sv = editor.encode_state_vector_v1().expect("sv");
+        editor
+            .insert_text("p-1", "prop:text", 0, "Typed prefix: ", 50)
+            .expect("edit p-1");
+        let diff = editor.encode_diff_v1(&sv).expect("diff");
+        assert!(store.apply_remote_doc_update(DOC, &diff));
+
+        // The empty session must NOT have silently registered doc-arch without persisting its base.
+        assert!(!empty_session.lock().unwrap().is_doc_loaded(DOC));
+        let persisted = {
+            let mut guard = empty_session.lock().unwrap();
+            merge_pending_updates(&pending, &mut guard, NOW_MS + 10).expect("merge pending");
+            guard.drain_persist_updates()
+        };
+        let mut replayed = PageDocSession::new(DOC, client_id_from_seed(803)).expect("replayed");
+        for item in persisted.into_iter().filter(|u| u.doc_id == DOC) {
+            replayed
+                .apply_remote_update_v1(&item.update)
+                .expect("replay update");
+        }
+        let snap = replayed.read_page_snapshot().expect("snapshot");
+        let BlockContent::Paragraph { text, .. } =
+            &snap.block("p-1").expect("p-1 preserved").content
+        else {
+            panic!("expected paragraph p-1");
+        };
+        assert!(
+            text.plain.starts_with("Typed prefix: "),
+            "unexpected p-1 text: {:?}",
+            text.plain
         );
     }
 }

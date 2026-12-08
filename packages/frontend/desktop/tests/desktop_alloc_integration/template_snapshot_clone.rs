@@ -852,3 +852,251 @@ fn ab_ba_ablation_512_block_and_8_block_templates() {
         );
     }
 }
+
+#[test]
+fn metadata_projection_and_local_open_measure_allocations_and_timing() {
+    use std::{cell::RefCell, rc::Rc};
+
+    use affine_desktop::{
+        DesktopAppState, DesktopShellView, LocalDocStore, StoredDocs, StoredWorkspaces,
+        showcase::SHOWCASE_WORKSPACE_ID,
+    };
+    use affine_store::workspace_db::{
+        FavoriteKind, FavoritePosition, FavoriteRef, LOCAL_USER_ID, PageIdSource,
+        UserdataTableName, WorkspaceDb,
+    };
+    use ui::{AppContext as _, Application, HeadlessPlatform};
+    use ui_tokens::ThemeMode;
+
+    const DOC_COUNT: usize = 500;
+    const ROUNDS: usize = 5;
+    const NOW_MS: i64 = 1_764_500_000_000;
+
+    let mut db = WorkspaceDb::new(SHOWCASE_WORKSPACE_ID, LOCAL_USER_ID, 101);
+    db.initialize_meta().expect("init meta");
+    let mut stored_docs = StoredDocs::new();
+    for i in 0..DOC_COUNT {
+        let doc_id = format!("doc-bench-{i:04}");
+        let title = format!("Bench Document {i:04}");
+        db.create_page(PageIdSource::Explicit(&doc_id), &title, NOW_MS + i as i64)
+            .expect("create page");
+        let mut page = PageDocSession::new(&doc_id, 200 + i as u64).expect("page session");
+        page.add_block(
+            "root",
+            BlockSpec::Page { title },
+            None,
+            None,
+            (NOW_MS + i as i64) as u64,
+        )
+        .expect("root");
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, 1)
+            .expect("surface");
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .expect("note");
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: format!("Body paragraph for document {i:04}"),
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .expect("p1");
+        stored_docs.insert(doc_id, vec![page.encode_update_v1().expect("encode page")]);
+    }
+    let fav_table_id = UserdataTableName::Favorite.local_doc_id(LOCAL_USER_ID);
+    let initial_fav = db
+        .place_favorite(
+            &FavoriteRef::new(FavoriteKind::Doc, "doc-bench-0000"),
+            FavoritePosition::First,
+        )
+        .expect("place favorite")
+        .expect("favorite update");
+    stored_docs.insert(
+        SHOWCASE_WORKSPACE_ID.to_owned(),
+        vec![db.root().encode_update_v1().expect("encode root")],
+    );
+    stored_docs.insert(fav_table_id.clone(), vec![initial_fav]);
+
+    let stored = StoredWorkspaces::from([(SHOWCASE_WORKSPACE_ID.to_owned(), stored_docs)]);
+
+    let (((state, sessions), open_elapsed_ms), open_stats) = crate::alloc::measure(|| {
+        let start = Instant::now();
+        let opened = DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-09", NOW_MS)
+            .expect("open local 500 docs");
+        (opened, start.elapsed().as_secs_f64() * 1000.0)
+    });
+    let session_loaded_docs = sessions
+        .iter()
+        .find(|(id, _)| id == SHOWCASE_WORKSPACE_ID)
+        .map(|(_, s)| s.loaded_doc_count())
+        .expect("showcase session");
+    assert_eq!(state.store.docs.len(), DOC_COUNT);
+    assert_eq!(
+        first_nonempty_text(&state.store.get_doc("doc-bench-0499").unwrap().snapshot).as_deref(),
+        Some("Body paragraph for document 0499")
+    );
+    println!(
+        "OPEN_LOCAL({DOC_COUNT} docs): time={open_elapsed_ms:.3}ms allocs={} bytes={} ({:.2} MiB) session_loaded_docs={session_loaded_docs}",
+        open_stats.allocs,
+        open_stats.bytes,
+        open_stats.bytes as f64 / (1024.0 * 1024.0),
+    );
+    assert_eq!(
+        session_loaded_docs, 0,
+        "cold local open must not duplicate unopened pages in WorkspaceSession"
+    );
+    assert!(
+        open_stats.allocs < 420_000,
+        "open_local({DOC_COUNT} docs) regressed allocations: {}",
+        open_stats.allocs
+    );
+
+    #[derive(Default)]
+    struct ChangeStore {
+        pending: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
+    }
+    impl LocalDocStore for ChangeStore {
+        fn push_update(&self, _: &str, _: &str, _: Vec<u8>) {}
+        fn delete_doc(&self, _: &str, _: &str) {}
+        fn set_route(&self, _: &str, _: Option<&str>) {}
+        fn take_stored_changes(
+            &self,
+            workspace: &str,
+            docs: &mut BTreeMap<String, Option<Vec<u8>>>,
+            _: &mut BTreeMap<String, Option<std::sync::Arc<Vec<u8>>>>,
+        ) {
+            if workspace == SHOWCASE_WORKSPACE_ID {
+                docs.append(&mut self.pending.borrow_mut());
+            }
+        }
+    }
+
+    let local = Rc::new(ChangeStore::default());
+    let app = Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+    let shell = app.update(|cx| {
+        cx.new(|cx| {
+            let mut shell = DesktopShellView::new(state, cx);
+            shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+            shell
+        })
+    });
+
+    // 1. Favorite-only remote table projection (500 docs).
+    let mut fav_allocs = Vec::with_capacity(ROUNDS);
+    let mut fav_bytes = Vec::with_capacity(ROUNDS);
+    let mut fav_ms = Vec::with_capacity(ROUNDS);
+    for round in 1..=ROUNDS {
+        let target_id = format!("doc-bench-{:04}", 100 + round);
+        let fav_update = db
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, &target_id),
+                FavoritePosition::First,
+            )
+            .expect("favorite")
+            .expect("fav diff");
+        local
+            .pending
+            .borrow_mut()
+            .insert(fav_table_id.clone(), Some(fav_update));
+        let ((changed, elapsed_ms), stats) = app.update(|cx| {
+            shell.update(cx, |view, _| {
+                crate::alloc::measure(|| {
+                    let start = Instant::now();
+                    let changed = view.apply_active_stored_changes();
+                    (changed, start.elapsed().as_secs_f64() * 1000.0)
+                })
+            })
+        });
+        assert!(changed);
+        app.update(|cx| {
+            assert!(
+                shell
+                    .read(cx)
+                    .state
+                    .store
+                    .get_doc(&target_id)
+                    .unwrap()
+                    .meta
+                    .is_favorite
+            );
+        });
+        fav_allocs.push(stats.allocs);
+        fav_bytes.push(stats.bytes);
+        fav_ms.push(elapsed_ms);
+    }
+    let avg_fav_allocs = fav_allocs.iter().sum::<usize>() as f64 / ROUNDS as f64;
+    let avg_fav_bytes = fav_bytes.iter().sum::<u64>() as f64 / ROUNDS as f64;
+    let avg_fav_ms = fav_ms.iter().sum::<f64>() / ROUNDS as f64;
+    println!(
+        "PROJECT_FAVORITE_ONLY({DOC_COUNT} docs, {ROUNDS}-round mean): time={avg_fav_ms:.3}ms allocs={avg_fav_allocs:.0} bytes={avg_fav_bytes:.0} ({:.2} KiB)",
+        avg_fav_bytes / 1024.0,
+    );
+    assert!(
+        avg_fav_allocs < 2_500.0,
+        "favorite-only projection regressed allocations: {avg_fav_allocs:.0}"
+    );
+
+    // 2. Root rename + favorite table projection (500 docs).
+    let mut proj_allocs = Vec::with_capacity(ROUNDS);
+    let mut proj_bytes = Vec::with_capacity(ROUNDS);
+    let mut proj_ms = Vec::with_capacity(ROUNDS);
+    for round in 1..=ROUNDS {
+        let target_id = format!("doc-bench-{round:04}");
+        let renamed_title = format!("Renamed Remote {round}");
+        let root_update = db
+            .rename_page(&target_id, &renamed_title)
+            .expect("rename page")
+            .expect("root diff");
+        let fav_update = db
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, &target_id),
+                FavoritePosition::First,
+            )
+            .expect("favorite")
+            .expect("fav diff");
+        {
+            let mut pending = local.pending.borrow_mut();
+            pending.insert(SHOWCASE_WORKSPACE_ID.to_owned(), Some(root_update));
+            pending.insert(fav_table_id.clone(), Some(fav_update));
+        }
+        let ((changed, elapsed_ms), stats) = app.update(|cx| {
+            shell.update(cx, |view, _| {
+                crate::alloc::measure(|| {
+                    let start = Instant::now();
+                    let changed = view.apply_active_stored_changes();
+                    (changed, start.elapsed().as_secs_f64() * 1000.0)
+                })
+            })
+        });
+        assert!(changed);
+        app.update(|cx| {
+            let entry = shell.read(cx).state.store.get_doc(&target_id).unwrap();
+            assert_eq!(entry.meta.title, renamed_title);
+            assert!(entry.meta.is_favorite);
+        });
+        proj_allocs.push(stats.allocs);
+        proj_bytes.push(stats.bytes);
+        proj_ms.push(elapsed_ms);
+    }
+
+    let avg_allocs = proj_allocs.iter().sum::<usize>() as f64 / ROUNDS as f64;
+    let avg_bytes = proj_bytes.iter().sum::<u64>() as f64 / ROUNDS as f64;
+    let avg_ms = proj_ms.iter().sum::<f64>() / ROUNDS as f64;
+    println!(
+        "PROJECT_STORED_WORKSPACE({DOC_COUNT} docs, {ROUNDS}-round mean): time={avg_ms:.3}ms allocs={avg_allocs:.0} bytes={avg_bytes:.0} ({:.2} MiB)",
+        avg_bytes / (1024.0 * 1024.0),
+    );
+    assert!(
+        avg_allocs < 30_000.0,
+        "root metadata projection regressed allocations: {avg_allocs:.0}"
+    );
+}
