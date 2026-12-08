@@ -19,17 +19,20 @@ const ADD_ICON_HEIGHT: f32 = 28.0;
 /// Padding below the icon. The title has no top padding of its own.
 const BOTTOM_PADDING: f32 = 8.0;
 
-/// `None` on a read-only page without an icon.
+/// Reserve space for an icon or an enabled Add icon control.
 pub(super) fn slot(
     target: &HeaderTarget,
     shell: &DesktopShellView,
     cx: &Context<DesktopShellView>,
 ) -> Option<PageSlot> {
     let has_icon = shell.state.store.doc_icon(&target.doc_id).is_some();
-    let height = match (has_icon, target.readonly) {
+    let height = match (
+        has_icon,
+        !target.readonly && shell.state.editor_settings.display_add_icon,
+    ) {
         (true, _) => ICON_SIZE,
-        (false, false) => ADD_ICON_HEIGHT,
-        (false, true) => return None,
+        (false, true) => ADD_ICON_HEIGHT,
+        (false, false) => return None,
     };
     Some(target.slot(height + BOTTOM_PADDING, 0, cx, render))
 }

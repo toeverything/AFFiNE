@@ -12,6 +12,7 @@ mod property_rows;
 mod shell_ops;
 mod tag_picker;
 
+pub(crate) use property_cells::set_doc_journal_date;
 pub(crate) use property_rows::doc_date_label;
 pub(in crate::workbench) use shell_ops::render_topbar_lock_control;
 

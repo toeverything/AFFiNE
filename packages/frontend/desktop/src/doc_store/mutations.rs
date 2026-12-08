@@ -469,9 +469,18 @@ impl DesktopDocStore {
 
     /// Permanently delete a trashed document from the workspace.
     pub fn permanently_delete_doc(&mut self, doc_id: &str) -> bool {
-        if !self.docs.get(doc_id).is_some_and(|e| e.meta.trashed) {
-            return false;
-        }
+        self.docs
+            .get(doc_id)
+            .is_some_and(|entry| entry.meta.trashed)
+            && self.delete_doc(doc_id)
+    }
+
+    /// Discard a page created for a collection whose membership write failed.
+    pub(crate) fn discard_new_doc(&mut self, doc_id: &str) -> bool {
+        self.docs.contains_key(doc_id) && self.delete_doc(doc_id)
+    }
+
+    fn delete_doc(&mut self, doc_id: &str) -> bool {
         let Ok(id) = DocId::new(doc_id) else {
             return false;
         };
@@ -485,6 +494,7 @@ impl DesktopDocStore {
         {
             return false;
         }
+        self.forget_writer_started(doc_id);
         self.docs.remove(doc_id);
         self.link_graph.remove_doc(doc_id);
         self.folder_rows

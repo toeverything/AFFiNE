@@ -7,6 +7,7 @@
 
 mod blobs;
 mod directory;
+mod mount;
 mod pane_focus;
 mod presentation;
 mod references;
@@ -27,13 +28,12 @@ use blocksuite_playground_doc::{
     session::{PageDocSession, WorkspaceSession},
     try_random_client_id,
 };
-use playground::{PlaygroundMode, PlaygroundOptions, PlaygroundView};
-use ui::{AppContext as _, Context, Entity};
+use playground::{PlaygroundMode, PlaygroundView};
+use ui::{Context, Entity};
 use ui_tokens::ThemeMode;
 
 use crate::{
     doc_store::DesktopDocStore,
-    playground_theme_for,
     split_view::{DocViewMode, PaneId},
     workbench::{DesktopShellView, LocalWorkspaces},
 };
@@ -316,241 +316,6 @@ impl DesktopEditorHost {
 
         self.syncing = false;
         changed
-    }
-
-    /// Mount a new interactive editor for `doc_id`.
-    #[allow(clippy::too_many_arguments)]
-    fn mount_editor(
-        &mut self,
-        pane_id: Option<PaneId>,
-        doc_id: &str,
-        pg_mode: PlaygroundMode,
-        theme: ThemeMode,
-        readonly: bool,
-        width: f32,
-        height: f32,
-        store: &DesktopDocStore,
-        cx: &mut Context<DesktopShellView>,
-    ) -> Option<MountedEditor> {
-        let entry = store.get_doc(doc_id)?;
-        let readonly = readonly || store.is_readonly_sqlite() || entry.meta.trashed;
-        let directory = directory::resolve_workspace_directory(
-            &mut self.directories,
-            &mut self.today,
-            &mut self.last_store_today,
-            store,
-        )
-        .clone();
-        directory.refresh_before_mount(store);
-        let workspace_id = &store.active_workspace().id;
-        let origin = self.workspace_origins.get(workspace_id).map(String::as_str);
-        let blobs = self.workspace_blobs.get(workspace_id);
-        let initial_blobs = blobs
-            .into_iter()
-            .flat_map(|blobs| blobs.entries.values())
-            .cloned()
-            .collect();
-        let shell = cx.weak_entity();
-        let last_synced_mode = Rc::new(Cell::new(pg_mode));
-        let pending_open_doc = Rc::new(RefCell::new(None::<(String, bool)>));
-        let reference_shift = self.reference_shift.clone();
-        let effective_theme = settings_sync::effective_doc_theme(pg_mode, doc_id, theme, store);
-        let entity = cx.new(|cx| {
-            PlaygroundView::with_options(
-                PlaygroundOptions {
-                    theme: playground_theme_for(effective_theme),
-                    mode: pg_mode,
-                    hide_chrome: true,
-                    page_readonly: readonly,
-                    edgeless_readonly: readonly,
-                    database_readonly: readonly,
-                    ..PlaygroundOptions::default()
-                },
-                cx,
-            )
-        });
-        let pending_open_cb = pending_open_doc.clone();
-        let fullscreen_changed = Rc::new(Cell::new(false));
-        let fullscreen_callback = fullscreen_changed.clone();
-        let (view_rev, view_sv) = entity.update(cx, |view, cx| {
-            view.set_block_link_origin(origin);
-            view.set_web_desktop_link_mode(cfg!(target_arch = "wasm32"));
-            view.set_embedded_bounds(width, height);
-            self.host_settings.apply_to_new_view(view, cx);
-            if pane_id.is_some() {
-                view.set_on_presentation_fullscreen_change(move |_| fullscreen_callback.set(true));
-            }
-            view.set_doc_directory(Box::new(directory.clone()));
-            configure_open_doc_host(view, pane_id, shell.clone());
-            view.set_on_active_doc_changed(Box::new(move |target_doc| {
-                *pending_open_cb.borrow_mut() =
-                    Some((target_doc.to_string(), reference_shift.get()));
-            }));
-            view.set_document_block_link_handler(move |target, url, app| {
-                let shell = shell.clone();
-                let url = url.to_owned();
-                app.defer(move |app| {
-                    if shell
-                        .update(app, |shell, cx| shell.open_document_block_link(target, cx))
-                        .ok()
-                        != Some(true)
-                    {
-                        app.open_url(&url);
-                    }
-                });
-            });
-            load_doc_into_playground(
-                view,
-                doc_id,
-                workspace_id,
-                &entry.session,
-                Some(initial_blobs),
-                cx,
-            )
-        });
-        let last_mode_obs = last_synced_mode.clone();
-        let observed_workspace = workspace_id.clone();
-        let was_presenting = Cell::new(false);
-        let mut last_frame_selection = std::collections::BTreeSet::new();
-        let subscription = cx.observe(&entity, move |this: &mut DesktopShellView, view, cx| {
-            if pane_id.is_some() {
-                use blocksuite_editor::edgeless::{EdgelessTool, EdgelessToolbarHost};
-                let presenting = view.read(cx).edgeless_active_tool() == EdgelessTool::Present;
-                if presenting != was_presenting.replace(presenting) && presenting {
-                    view.update(cx, |view, cx| view.set_presentation_fullscreen(true, cx));
-                    cx.notify();
-                }
-            }
-            if pane_id.is_some() {
-                let selection = view.read(cx).edgeless_selection();
-                if &last_frame_selection != selection {
-                    last_frame_selection.clone_from(selection);
-                    if pane_id == Some(this.state.split.active().id)
-                        && this.state.inspector_tab == Some(crate::DocInspectorTab::Frame)
-                    {
-                        cx.notify();
-                    }
-                }
-            }
-            if fullscreen_changed.replace(false) {
-                cx.notify();
-            }
-            if let Some((target_doc, peek)) = pending_open_doc.borrow_mut().take() {
-                if observed_workspace == this.state.store.active_workspace().id {
-                    this.open_editor_reference(pane_id, &target_doc, None, peek, cx);
-                }
-            }
-            let view_mode = view.read(cx).mode();
-            if view_mode != last_mode_obs.get() {
-                last_mode_obs.set(view_mode);
-                let next_mode = match view_mode {
-                    PlaygroundMode::Page => DocViewMode::Page,
-                    PlaygroundMode::Edgeless => DocViewMode::Edgeless,
-                };
-                if let Some(pid) = pane_id {
-                    if let Some(pane) = this.state.split.panes.iter_mut().find(|p| p.id == pid)
-                        && pane.active_mode() != next_mode
-                    {
-                        pane.set_mode(next_mode);
-                        cx.notify();
-                    }
-                } else if let Some(peek) = &this.editor_host().peek_editor
-                    && peek.entity == view
-                    && peek.workspace_id == this.state.store.active_workspace().id
-                    && this.state.peek_view.doc_id.as_deref() == Some(peek.doc_id.as_str())
-                {
-                    this.state.peek_view.mode = Some(next_mode);
-                    cx.notify();
-                }
-            }
-            this.sync_editors_from_observer(cx);
-        });
-        Some(MountedEditor {
-            workspace_id: workspace_id.clone(),
-            doc_id: doc_id.to_string(),
-            blob_cursor: blobs.map_or(0, |blobs| blobs.revision),
-            seen_blob_seq: 0,
-            resync_all_blobs: false,
-            last_synced_store_rev: entry.revision,
-            last_synced_store_sv: entry.session.encode_state_vector_v1().unwrap_or_default(),
-            last_seen_view_rev: view_rev,
-            last_seen_view_sv: view_sv,
-            last_synced_mode,
-            entity,
-            _subscription: subscription,
-        })
-    }
-
-    /// Update a mounted editor: sync bounds, theme, mode, and read-only state, then load a
-    /// switched document or apply the store diff since the last synced revision.
-    ///
-    /// When the editor already shows `doc_id` at the current store revision, encodes no state
-    /// vector and copies no buffer.
-    #[allow(clippy::too_many_arguments)]
-    fn update_mounted(
-        mounted: &mut MountedEditor,
-        origin: Option<&str>,
-        doc_id: &str,
-        pg_mode: PlaygroundMode,
-        theme: ThemeMode,
-        readonly: bool,
-        width: f32,
-        height: f32,
-        store: &DesktopDocStore,
-        cx: &mut Context<DesktopShellView>,
-    ) -> Option<Entity<PlaygroundView>> {
-        let entry = store.get_doc(doc_id)?;
-        let readonly = readonly || store.is_readonly_sqlite() || entry.meta.trashed;
-        let workspace_id = &store.active_workspace().id;
-        let switched_doc = mounted.doc_id != doc_id;
-        let stale = entry.revision > mounted.last_synced_store_rev;
-        let pg_theme = playground_theme_for(theme);
-        let entity = mounted.entity.clone();
-        let base_sv = &mounted.last_synced_store_sv;
-        mounted.last_synced_mode.set(pg_mode);
-        let synced = entity.update(cx, |view, cx| {
-            view.set_block_link_origin(origin);
-            view.set_theme(pg_theme, cx);
-            view.set_mode_immediate(pg_mode, cx);
-            view.set_readonly_immediate(readonly, cx);
-            view.set_embedded_bounds(width, height);
-            if switched_doc {
-                view.clear_wasm_html_embeds();
-                Some(load_doc_into_playground(
-                    view,
-                    doc_id,
-                    workspace_id,
-                    &entry.session,
-                    None,
-                    cx,
-                ))
-            } else if stale {
-                let update = if base_sv.is_empty() {
-                    entry.session.encode_update_v1()
-                } else {
-                    entry.session.encode_diff_v1(base_sv)
-                };
-                Some(apply_update_to_playground(
-                    view,
-                    doc_id,
-                    &update.unwrap_or_default(),
-                    cx,
-                ))
-            } else {
-                None
-            }
-        });
-        if let Some((view_rev, view_sv)) = synced {
-            if switched_doc {
-                mounted.doc_id = doc_id.to_string();
-            }
-            mounted.last_synced_store_rev = entry.revision;
-            mounted.last_synced_store_sv =
-                entry.session.encode_state_vector_v1().unwrap_or_default();
-            mounted.last_seen_view_rev = view_rev;
-            mounted.last_seen_view_sv = view_sv;
-        }
-        Some(entity)
     }
 
     /// Load the known targets before the editor mounts.

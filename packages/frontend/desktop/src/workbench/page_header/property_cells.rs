@@ -391,7 +391,11 @@ pub(super) fn row_icon(icon: icons::IconDef, color: Hsla) -> impl IntoElement {
         .text_color(color)
 }
 
-fn set_doc_journal_date(store: &mut DesktopDocStore, doc_id: &str, date: Option<&str>) -> bool {
+pub(crate) fn set_doc_journal_date(
+    store: &mut DesktopDocStore,
+    doc_id: &str,
+    date: Option<&str>,
+) -> bool {
     let Some(entry) = store.get_doc(doc_id) else {
         return false;
     };

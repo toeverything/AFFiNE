@@ -5,12 +5,12 @@ use ui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
 };
-use ui_tokens::ThemeMode;
+use ui_tokens::{ThemeMode, icons};
 
 use super::{SidebarState, TreeMenu, close_drawer, user_info};
 use crate::{
-    CHEVRON_DOWN_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG,
-    PLUS_ICON_SVG, SEARCH_ICON_SVG, SIDEBAR_TOGGLE_SVG,
+    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, SEARCH_ICON_SVG,
+    SIDEBAR_TOGGLE_SVG,
     doc_store::DesktopDocStore,
     i18n::WorkbenchStrings,
     motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
@@ -22,6 +22,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) enum Popup {
     NewDoc,
+    NewDocTemplate,
     UserMenu,
     Tree(TreeMenu),
     LinkPicker(super::link_picker::LinkPicker),
@@ -127,70 +128,76 @@ pub(super) fn workspace_card(
 
 pub(super) fn quick_actions(
     sidebar: &SidebarState,
-    readonly: bool,
-    t: &'static WorkbenchStrings,
+    store: &DesktopDocStore,
+    (readonly, ask): (bool, bool),
+    (t, language): (&'static WorkbenchStrings, &str),
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
-    let menu_open = matches!(sidebar.popup, Some(Popup::NewDoc)) && !readonly;
+    let templates = matches!(sidebar.popup, Some(Popup::NewDocTemplate));
+    let menu_open = ask && !readonly && (templates || matches!(sidebar.popup, Some(Popup::NewDoc)));
     let trigger_bounds = menu_open.then(PopupTriggerBounds::default);
-    let add = div()
-        .flex()
-        .h(px(30.0))
-        .flex_shrink(0.0)
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_elevated)
-        .when(readonly, |el| el.opacity(0.3))
-        .child(
-            button("desktop.sidebar.new_page", PLUS_ICON_SVG, 30.0, palette).when(
-                !readonly,
-                |el| {
-                    el.on_click(cx.listener(|this, _, window, cx| {
-                        if this.is_workspace_readonly() {
-                            return;
-                        }
-                        this.state
-                            .create_new_doc(crate::settings_modal::new_doc_default_mode(
-                                &this.state,
-                            ));
-                        close_drawer(&mut this.state.sidebar, window);
-                        cx.notify();
-                    }))
-                },
-            ),
-        )
-        .child(
-            button(
-                "desktop.sidebar.new_doc_options",
-                CHEVRON_DOWN_SVG,
-                24.0,
-                palette,
+    let id = if ask {
+        "desktop.sidebar.new_doc_options"
+    } else {
+        "desktop.sidebar.new_page"
+    };
+    let add = button(
+        id,
+        icons::PLUS.svg.as_bytes(),
+        if ask { 46.0 } else { 30.0 },
+        palette,
+    )
+    .border_1()
+    .border_color(palette.border)
+    .bg(palette.bg_elevated)
+    .when(readonly, |button| button.opacity(0.3))
+    .children(ask.then(|| {
+        svg()
+            .data(icons::ARROW_DOWN_SMALL.svg.as_bytes())
+            .size(px(14.0))
+            .text_color(palette.text_secondary)
+    }))
+    .when(!readonly, |button| {
+        button.on_click(cx.listener(move |shell, _, window, cx| {
+            if shell.is_workspace_readonly() {
+                return;
+            }
+            if ask {
+                shell.cloud.notifications.visible = false;
+                let open = !matches!(
+                    shell.state.sidebar.popup,
+                    Some(Popup::NewDoc | Popup::NewDocTemplate)
+                );
+                shell.state.sidebar.dismiss_popups();
+                shell.state.sidebar.popup = open.then_some(Popup::NewDoc);
+            } else {
+                shell
+                    .state
+                    .create_new_doc(crate::settings_modal::new_doc_default_mode(&shell.state));
+                close_drawer(&mut shell.state.sidebar, window);
+            }
+            cx.notify();
+        }))
+    })
+    .when_some(trigger_bounds.clone(), |button, bounds| {
+        let measure = bounds.clone();
+        button
+            .relative()
+            .child(
+                canvas(
+                    move |area, _, _| measure.set(Some(area.dilate(px(1.0)))),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
-            .when_some(trigger_bounds.clone(), |el, bounds| {
-                el.relative().child(trigger_hit_area(bounds))
-            })
-            .when(!readonly, |el| {
-                el.on_click(cx.listener(|this, _, _, cx| {
-                    this.cloud.notifications.visible = false;
-                    let open = !matches!(this.state.sidebar.popup, Some(Popup::NewDoc));
-                    this.state.sidebar.dismiss_popups();
-                    this.state.sidebar.popup = open.then_some(Popup::NewDoc);
-                    cx.notify();
-                }))
-            })
-            .when_some(
-                menu_open.then(|| trigger_bounds.clone()).flatten(),
-                |el, bounds| {
-                    el.child(dropdown_for_trigger(
-                        "desktop.sidebar.new_doc_dropdown",
-                        bounds,
-                        new_doc_menu(t, palette, trigger_bounds, cx),
-                    ))
-                },
-            ),
-        );
+            .child(dropdown_for_trigger(
+                "desktop.sidebar.new_doc_dropdown",
+                bounds,
+                new_doc_menu(store, language, templates, palette, trigger_bounds, cx),
+            ))
+    });
     div()
         .h(px(36.0))
         .flex_shrink(0.0)
@@ -222,46 +229,141 @@ pub(super) fn quick_actions(
 }
 
 fn new_doc_menu(
-    t: &'static WorkbenchStrings,
+    store: &DesktopDocStore,
+    language: &str,
+    templates: bool,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
+    use super::template_menu::{template_doc_icon, template_row};
+
     let id = "desktop.sidebar.new_doc_menu";
+    let copy = crate::i18n::shell_menu(language);
     let menu_palette = DesktopPalette {
         hover_overlay: palette.hover_color,
         ..palette
     };
-    popup_panel(id, 164.0, palette, trigger_bounds, cx).children(
-        [
-            (
-                "desktop.sidebar.menu_new_page",
-                DOC_ICON_SVG,
-                t.new_page,
-                DocMode::Page,
-            ),
-            (
-                "desktop.sidebar.new_edgeless",
-                EDGELESS_ICON_SVG,
-                t.new_edgeless,
-                DocMode::Edgeless,
-            ),
-        ]
-        .into_iter()
-        .map(|(action, icon, label, mode)| {
-            nav_row(action, icon, label, false, menu_palette)
-                .snapshot(action, Some(id))
-                .snapshot_text(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.state.sidebar.dismiss_popups();
-                    if !this.is_workspace_readonly() {
-                        this.state.create_new_doc(mode);
-                    }
-                    close_drawer(&mut this.state.sidebar, window);
-                    cx.notify();
-                }))
-        }),
-    )
+    let template_bounds = PopupTriggerBounds::default();
+    let mut submenu = popup_surface("desktop.sidebar.new_doc_templates", 240.0, palette);
+    submenu.style().max_size.height = Some(px(256.0).into());
+    submenu.style().overflow.y = Some(ui::Overflow::Scroll);
+    let docs = store.template_docs();
+    if docs.is_empty() {
+        submenu = submenu.child(div().px(px(8.0)).py(px(6.0)).child(copy.no_templates));
+    }
+    for doc in docs {
+        let doc_id = doc.id.clone();
+        let title = if doc.title.trim().is_empty() {
+            crate::i18n::page_header(language).untitled.into()
+        } else {
+            doc.title.clone().into()
+        };
+        submenu = submenu.child(
+            template_row(
+                ("new-doc-template", ui::hash(&doc_id)).into(),
+                ui::snap_id!("desktop.sidebar.new_doc_template.{doc_id}"),
+                title,
+                menu_palette,
+                Some(template_doc_icon(store, doc, palette)),
+            )
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.state.sidebar.dismiss_popups();
+                shell.use_template_doc(&doc_id, cx);
+                close_drawer(&mut shell.state.sidebar, window);
+                cx.notify();
+            })),
+        );
+    }
+    let panel_bounds = PopupTriggerBounds::default();
+    let panel = if templates {
+        popup_surface(id, 164.0, palette)
+            .relative()
+            .child(trigger_hit_area(panel_bounds.clone()))
+    } else {
+        popup_panel(id, 164.0, palette, trigger_bounds.clone(), cx)
+    };
+    panel
+        .children(
+            [
+                (
+                    "desktop.sidebar.menu_new_page",
+                    DOC_ICON_SVG,
+                    copy.desktop.page,
+                    DocMode::Page,
+                ),
+                (
+                    "desktop.sidebar.new_edgeless",
+                    EDGELESS_ICON_SVG,
+                    copy.desktop.edgeless,
+                    DocMode::Edgeless,
+                ),
+            ]
+            .into_iter()
+            .map(|(action, icon, label, mode)| {
+                nav_row(action, icon, label, false, menu_palette)
+                    .snapshot(action, Some(id))
+                    .snapshot_text(label)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.state.sidebar.dismiss_popups();
+                        if !shell.is_workspace_readonly() {
+                            shell.state.create_new_doc(mode);
+                        }
+                        close_drawer(&mut shell.state.sidebar, window);
+                        cx.notify();
+                    }))
+            }),
+        )
+        .child(
+            nav_row(
+                "desktop.sidebar.new_doc_template",
+                icons::TEMPLATE.svg.as_bytes(),
+                copy.desktop.template,
+                templates,
+                menu_palette,
+            )
+            .snapshot("desktop.sidebar.new_doc_template", Some(id))
+            .relative()
+            .child(
+                svg()
+                    .data(icons::ARROW_RIGHT_SMALL.svg.as_bytes())
+                    .size(px(16.0))
+                    .text_color(palette.text_secondary),
+            )
+            .child(trigger_hit_area(template_bounds.clone()))
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                shell.state.sidebar.popup = Some(if templates {
+                    Popup::NewDoc
+                } else {
+                    Popup::NewDocTemplate
+                });
+                cx.notify();
+            }))
+            .children(templates.then(|| {
+                AnchoredOverlay::for_trigger(template_bounds, OverlayPlacement::RightEnd, submenu)
+                    .priority(1)
+                    .gap(px(2.0))
+                    .on_dismiss({
+                        let shell = cx.entity();
+                        move |window, app| {
+                            let pointer = window.mouse_position();
+                            let over_parent = [
+                                panel_bounds.get(),
+                                trigger_bounds.as_ref().and_then(|bounds| bounds.get()),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|bounds| bounds.contains(&pointer));
+                            if !over_parent {
+                                shell.update(app, |shell, cx| {
+                                    shell.state.sidebar.dismiss_popups();
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+            })),
+        )
 }
 
 pub(super) fn dropdown(panel: impl IntoElement) -> impl IntoElement {
@@ -329,6 +431,21 @@ pub(super) fn popup_panel(
     trigger: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
+    popup_surface(id, width, palette).on_mouse_down_out(cx.listener(
+        move |this, event: &ui::MouseDownEvent, _, cx| {
+            if !trigger
+                .as_ref()
+                .and_then(|bounds| bounds.get())
+                .is_some_and(|bounds| bounds.contains(&event.position))
+            {
+                this.state.sidebar.dismiss_popups();
+                cx.notify();
+            }
+        },
+    ))
+}
+
+fn popup_surface(id: &'static str, width: f32, palette: DesktopPalette) -> Stateful<ui::Div> {
     let mode = if palette.bg_canvas.l < 0.5 {
         ThemeMode::Dark
     } else {
@@ -348,16 +465,6 @@ pub(super) fn popup_panel(
         .border_1()
         .border_color(palette.border)
         .shadow(crate::theme_shadow(mode, "--affine-menu-shadow"))
-        .on_mouse_down_out(cx.listener(move |this, event: &ui::MouseDownEvent, _, cx| {
-            if !trigger
-                .as_ref()
-                .and_then(|bounds| bounds.get())
-                .is_some_and(|bounds| bounds.contains(&event.position))
-            {
-                this.state.sidebar.dismiss_popups();
-                cx.notify();
-            }
-        }))
 }
 
 #[cfg(test)]

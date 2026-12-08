@@ -469,6 +469,7 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
         ("desktop.settings.font.size", Some(4.0), true),
         ("desktop.settings.mode.trigger", None, true),
         ("desktop.settings.editor.auto_title_new_doc", None, false),
+        ("desktop.settings.editor.display_add_icon", None, false),
         ("desktop.settings.editor.code_line_numbers", None, false),
         ("desktop.settings.page_width.standard", None, true),
         ("desktop.settings.page_width.full", None, true),
@@ -1640,6 +1641,84 @@ mod reference_open_menu_tests {
         );
         narrow.inspect(|shell, _, _| {
             assert_eq!(shell.state.split.panes.len(), 1);
+        });
+    }
+}
+
+#[cfg(test)]
+mod doc_info {
+    use super::*;
+
+    #[test]
+    fn synced_document_info_opens_a_shell_dialog_for_the_linked_document() {
+        use blocksuite_playground_doc::{read::BlockContent, schema::BlockSpec};
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let source = state.create_new_doc(affine_store::directory::DocMode::Edgeless);
+        let entry = state.store.docs.get_mut(&source).unwrap();
+        let surface = entry
+            .snapshot
+            .root
+            .as_ref()
+            .unwrap()
+            .walk()
+            .find(|block| matches!(block.content, BlockContent::Surface { .. }))
+            .unwrap()
+            .id
+            .clone();
+        entry
+            .session
+            .structural_edit(1_796_169_600_000, |page| {
+                page.add_block(
+                    "info-fixture",
+                    BlockSpec::EmbedSyncedDoc {
+                        page_id: "doc-sync".into(),
+                        caption: String::new(),
+                    },
+                    Some(&surface),
+                    None,
+                    1_796_169_600_000,
+                )?;
+                page.set_block_xywh(
+                    "info-fixture",
+                    [100.0, 100.0, 360.0, 240.0],
+                    1_796_169_600_001,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        entry.revision = entry.session.revision();
+        entry.snapshot = entry.session.read_page_snapshot().unwrap();
+        let desktop = Desktop::new(state);
+        let title = desktop.inspect(|shell, _, _| {
+            shell
+                .state
+                .route_title(&DesktopRoute::Doc("doc-sync".into()))
+        });
+        desktop.inspect(|shell, _, cx| {
+            let editor = shell
+                .editor_host()
+                .pane_entity(shell.state.split.active().id)
+                .unwrap();
+            editor.update(cx, |editor, cx| {
+                editor.set_edgeless_zoom(1.0, cx);
+                editor.set_edgeless_pan(0.0, 0.0, cx);
+            });
+        });
+        desktop.frame();
+        desktop.click("edgeless.block.info-fixture.header.info");
+        desktop.frame();
+        desktop.inspect(|shell, window, _| {
+            assert_eq!(
+                shell.state.split.active().active_route(),
+                &DesktopRoute::Doc(source.clone()),
+            );
+            let frame = window.frame_snapshot();
+            assert!(frame.elements.contains_key("desktop.header.dialog"));
+            assert_eq!(
+                frame.elements["desktop.header.info.title"].text.as_deref(),
+                Some(title.as_str())
+            );
         });
     }
 }

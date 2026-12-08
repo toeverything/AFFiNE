@@ -314,10 +314,9 @@ fn readonly_journal_split_indicator_focuses_the_right_pane_without_navigation() 
     let dot = frame.elements["desktop.pane.1.topbar.split_indicator"].bounds;
     assert_eq!((pane.x, pane.width), (508.0, 260.0));
     let x = dot.x + dot.width / 2.0;
-    assert_eq!((x, dot.y), (638.0, 40.0));
-
+    assert_eq!((x, dot.y, dot.width, dot.height), (638.0, 40.0, 60.0, 24.0));
     for start in [0, 1] {
-        for y in [dot.y + dot.height / 2.0, 46.0] {
+        for y in [dot.y + 4.0, 46.0] {
             let history = shell.state(|state| {
                 state.split.focus_pane(start);
                 state.split.panes[1].history.clone()
@@ -433,7 +432,7 @@ fn journal_header_controls_fit_the_pane_and_keep_actions_available() {
                             ("today", pane.width >= 300.0),
                             ("more", true),
                             ("inspector_toggle", position + 1 == visible.len()),
-                            ("close_split", split_open),
+                            ("close_split", false),
                             ("share", !split_open && pane.width >= 500.0),
                         ],
                         position == 0 && sidebar_width == 0,
@@ -441,8 +440,10 @@ fn journal_header_controls_fit_the_pane_and_keep_actions_available() {
                         &case,
                     );
                     if split_open {
-                        let indicator = frame.elements[&format!("{prefix}.split_indicator")].bounds;
-                        assert_eq!(indicator.height, 6.0, "{case}");
+                        let trigger = frame.elements[&format!("{prefix}.split_indicator")].bounds;
+                        assert_eq!((trigger.width, trigger.height), (60.0, 24.0), "{case}");
+                        let indicator =
+                            ui::SnapshotRect::new(trigger.x, trigger.y, trigger.width, 8.0);
                         let scope = format!("{prefix}.");
                         for (id, element) in &frame.elements {
                             let Some(name) = id.strip_prefix(scope.as_str()) else {

@@ -139,9 +139,13 @@ fn journal_conflict_block_lists_same_day_journals_and_trashes_only_after_confirm
             assert!(app.contains(&format!("desktop.inspector.journal.conflict.item.{id}")));
         }
         let trash = format!("desktop.inspector.journal.conflict.trash.{other}");
+        let edit = format!("desktop.inspector.journal.conflict.edit.{other}");
+        app.click(&edit);
         let interactive =
             app.update(|_, window, _| window.frame_snapshot().elements[&trash].interactive);
         assert_eq!(interactive, !readonly);
+        app.key("escape");
+        assert!(!app.contains(&trash));
         app.click(&format!("desktop.inspector.journal.conflict.item.{other}"));
         assert_eq!(app.route(), DesktopRoute::Doc(other.clone()));
         if readonly {
@@ -150,11 +154,13 @@ fn journal_conflict_block_lists_same_day_journals_and_trashes_only_after_confirm
 
         app.click("desktop.inspector.tab.journal");
         let before = app.root_update();
+        app.click(&edit);
         app.click(&trash);
         assert!(app.contains("desktop.trash_prompt"));
         app.key("escape");
         assert!(!app.contains("desktop.trash_prompt"));
         assert_eq!(app.root_update(), before);
+        app.click(&edit);
         app.click(&trash);
         app.click("desktop.trash_prompt.confirm");
         app.update(|shell, _, _| {

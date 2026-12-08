@@ -9,8 +9,8 @@ use ui::{
 };
 use ui_tokens::ThemeMode;
 
-use super::DesktopShellView;
 use super::interaction::is_primary_cmd;
+use super::{DesktopShellView, page_header};
 use crate::{DesktopAppState, DesktopModal, register_desktop_fonts, sidebar::SidebarState};
 
 pub(super) struct Workbench {
@@ -68,7 +68,12 @@ impl Workbench {
 
     fn bounds(&self, id: &str) -> Bounds<Pixels> {
         self.shell(|_, window, _| {
-            let bounds = window.frame_snapshot().elements[id].bounds;
+            let frame = window.frame_snapshot();
+            let bounds = frame
+                .elements
+                .get(id)
+                .unwrap_or_else(|| panic!("missing snapshot {id}"))
+                .bounds;
             Bounds::new(
                 point(px(bounds.x), px(bounds.y)),
                 size(px(bounds.width), px(bounds.height)),
@@ -450,6 +455,12 @@ fn workbench_shortcuts_and_sidebar_use_the_selected_default_mode() {
             app.key(key);
         } else {
             if mode == DocMode::Page {
+                app.shell(|view, window, cx| view.open_settings(window, cx));
+                app.window.request_frame();
+                app.click("desktop.settings.editor");
+                app.click("desktop.settings.mode.trigger");
+                app.click("desktop.settings.mode.ask");
+                app.click("desktop.settings.close");
                 app.click("desktop.sidebar.new_doc_options");
             }
             app.click(button);
@@ -893,7 +904,7 @@ mod web_parity {
         let frame = app.shell(|_, window, _| window.frame_snapshot().clone());
         for prefix in ["desktop.topbar.", "desktop.pane.1.topbar."] {
             let indicator = &frame.elements[&format!("{prefix}split_indicator")];
-            assert!(!indicator.interactive, "{prefix}");
+            assert!(indicator.interactive, "{prefix}");
         }
 
         // A press on the center or 4 px above the center of a header control reaches it,
@@ -902,7 +913,7 @@ mod web_parity {
         for width in [768, 980, 1100, 1280, 1440] {
             for inspector in [false, width >= 980] {
                 for pane in [0, 1] {
-                    for control in ["title", "mode.edgeless", "close_split"] {
+                    for control in ["title", "mode.edgeless"] {
                         for dy in [0.0, -4.0] {
                             let case = format!("{width} {inspector} {pane} {control} {dy}");
                             let app = Workbench::new(width, 800);
@@ -934,7 +945,7 @@ mod web_parity {
                                         view.state.split.panes[pane].active_mode()
                                             == crate::DocViewMode::Edgeless
                                     }
-                                    _ => view.state.split.panes.len() == 1,
+                                    _ => unreachable!("header control"),
                                 };
                                 assert!(reached, "{case}");
                             });
@@ -1818,5 +1829,518 @@ mod web_parity {
         app.key("escape");
         app.key(primary("cmd-/", "ctrl-/"));
         app.shell(|view, _, _| assert_eq!(view.state.sidebar.open, !sidebar_before));
+    }
+}
+
+#[cfg(test)]
+mod shell_menus {
+    use super::*;
+
+    #[test]
+    fn split_indicator_moves_views_and_closes_independently_of_app_tabs() {
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+            state.open_doc_in_split("doc-sync");
+            state.split.set_split_ratio(0.42);
+            let left = state.split.panes[0].id;
+            let right = state.split.panes[1].id;
+            let tab = state.split.panes[0].active_tab().id;
+            let app = Workbench::with_state(state, 1280, 800);
+            let panes = || {
+                app.shell(|view, _, _| {
+                    let layout = &view.state.split;
+                    assert_eq!(layout.panes[0].active_tab().id, tab);
+                    layout.panes.iter().map(|pane| pane.id).collect::<Vec<_>>()
+                })
+            };
+            let trigger = "desktop.topbar.split_indicator";
+            let dots_center = |id| {
+                let bounds = app.bounds(id);
+                point(bounds.center().x, bounds.top() + px(7.0))
+            };
+            let click_indicator = |id| {
+                app.window.simulate_click(dots_center(id));
+                app.window.request_frame();
+            };
+            let menu_visible = || {
+                app.shell(|_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key("desktop.split_view.menu")
+                })
+            };
+            click_indicator(trigger);
+            assert!(menu_visible());
+            save_shell_evidence(&app, theme, "split-menu");
+            click_indicator(trigger);
+            assert!(!menu_visible(), "the second trigger click closes the menu");
+            click_indicator(trigger);
+            assert!(menu_visible());
+            let center = dots_center(trigger);
+            app.window
+                .simulate_click(point(center.x - px(60.0), center.y));
+            app.window.request_frame();
+            assert!(
+                !menu_visible(),
+                "a click outside the actual trigger closes the menu"
+            );
+            click_indicator(trigger);
+            assert!(menu_visible());
+            app.key("escape");
+            assert!(!menu_visible());
+            click_indicator(trigger);
+            app.click("desktop.split_view.move_right");
+            assert_eq!(panes(), [right, left]);
+            app.shell(|view, _, _| assert!((view.state.split.split_ratio - 0.58).abs() < 0.001));
+            let target = app.bounds("desktop.pane.1").center();
+            let source = dots_center(trigger);
+            app.down(source);
+            app.window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: target,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }));
+            app.window.request_frame();
+            app.up(target);
+            assert_eq!(panes(), [left, right]);
+            click_indicator("desktop.pane.1.topbar.split_indicator");
+            app.click("desktop.split_view.keep");
+            assert_eq!(panes(), [right]);
+        }
+    }
+
+    #[test]
+    fn sidebar_creation_and_journal_conflict_menu_follow_preferences_and_locale() {
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+            let app = Workbench::with_state(state, 1280, 800);
+            save_shell_evidence(&app, theme, "sidebar-single");
+            app.shell(|view, _, cx| {
+                view.state.editor_settings.display_add_icon = false;
+                cx.notify();
+            });
+            app.window.request_frame();
+            app.shell(|_, window, _| {
+                assert!(
+                    !window
+                        .frame_snapshot()
+                        .elements
+                        .keys()
+                        .any(|id| id.ends_with(".add_icon"))
+                );
+            });
+            app.shell(|view, _, cx| {
+                view.state.editor_settings.display_add_icon = true;
+                view.state.editor_settings.ask_new_doc_mode = true;
+                cx.notify();
+            });
+            app.window.request_frame();
+            app.click("desktop.sidebar.new_doc_options");
+            app.shell(|_, window, _| {
+                let frame = window.frame_snapshot();
+                assert!(!frame.elements.contains_key("desktop.sidebar.new_page"));
+                for id in ["menu_new_page", "new_edgeless", "new_doc_template"] {
+                    assert!(
+                        frame
+                            .elements
+                            .contains_key(&format!("desktop.sidebar.{id}"))
+                    );
+                }
+            });
+            save_shell_evidence(&app, theme, "sidebar-ask");
+            app.click("desktop.sidebar.new_doc_template");
+            app.shell(|_, window, _| {
+                assert!(
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key("desktop.sidebar.new_doc_templates")
+                );
+            });
+            app.key("escape");
+            let collection = app.shell(|view, _, cx| {
+                view.state
+                    .sidebar
+                    .expanded_sections
+                    .insert(crate::SidebarSection::Collections);
+                cx.notify();
+                view.state.store.collections[0].id.clone()
+            });
+            app.window.request_frame();
+            open_collection_menu(&app, &collection);
+            save_shell_evidence(&app, theme, "collection-menu");
+            let before = app.shell(|view, _, _| view.state.store.visible_docs().len());
+            app.click("Add docs");
+            app.click("desktop.sidebar.collection_create.confirm");
+            app.shell(|view, _, _| {
+                assert_eq!(view.state.store.visible_docs().len(), before + 1);
+                let route = view.state.split.active().active_route();
+                let doc = route.doc_id().unwrap();
+                let record = view.state.store.collection_record(&collection).unwrap();
+                assert!(record.allow_list.iter().any(|id| id == doc));
+            });
+            app.shell(|view, _, cx| {
+                view.state.display_language = "zh-Hans".to_owned();
+                view.state.select_journal_date("2026-12-03");
+                cx.notify();
+            });
+            app.window.request_frame();
+            save_shell_evidence(&app, theme, "journals-placeholder");
+            let duplicate = app.shell(|view, _, cx| {
+                let now = view.state.next_timestamp_ms();
+                let id = view
+                    .state
+                    .store
+                    .create_doc("第二篇日记", DocMode::Page, None, now);
+                assert!(page_header::set_doc_journal_date(
+                    &mut view.state.store,
+                    &id,
+                    Some("2026-12-02"),
+                ));
+                view.state.select_journal_date("2026-12-02");
+                view.state.inspector_tab = Some(crate::DocInspectorTab::Journal);
+                cx.notify();
+                id
+            });
+            app.window.request_frame();
+            app.click(&format!(
+                "desktop.inspector.journal.conflict.edit.{duplicate}"
+            ));
+            save_shell_evidence(&app, theme, "journals-conflict");
+            app.click(&format!(
+                "desktop.inspector.journal.conflict.remove_mark.{duplicate}"
+            ));
+            app.shell(|view, _, _| {
+                let doc = view.state.store.get_doc(&duplicate).unwrap();
+                assert!(doc.meta.journal_date.is_none());
+                assert!(!doc.meta.trashed);
+            });
+            app.shell(|view, _, cx| {
+                view.state.open_doc_in_active_pane("doc-arch");
+                cx.notify();
+            });
+            app.window.request_frame();
+            app.click("desktop.inspector.tab.outline");
+            save_shell_evidence(&app, theme, "inspector-outline");
+        }
+    }
+
+    #[test]
+    fn stale_journal_conflict_action_preserves_a_rescheduled_journal() {
+        let app = Workbench::new(1280, 800);
+        let duplicate = app.shell(|view, _, cx| {
+            let now = view.state.next_timestamp_ms();
+            let id = view
+                .state
+                .store
+                .create_doc("Other journal", DocMode::Page, None, now);
+            assert!(page_header::set_doc_journal_date(
+                &mut view.state.store,
+                &id,
+                Some("2026-12-02")
+            ));
+            let later = view
+                .state
+                .store
+                .create_doc("Later journal", DocMode::Page, None, now);
+            assert!(page_header::set_doc_journal_date(
+                &mut view.state.store,
+                &later,
+                Some("2026-12-03")
+            ));
+            view.state.select_journal_date("2026-12-02");
+            view.state.inspector_tab = Some(crate::DocInspectorTab::Journal);
+            cx.notify();
+            id
+        });
+        app.window.request_frame();
+        app.click(&format!(
+            "desktop.inspector.journal.conflict.edit.{duplicate}"
+        ));
+        let action = app
+            .bounds(&format!(
+                "desktop.inspector.journal.conflict.remove_mark.{duplicate}"
+            ))
+            .center();
+        app.down(action);
+        app.shell(|view, _, _| {
+            // Keep the old frame's action available after the store changes.
+            assert!(page_header::set_doc_journal_date(
+                &mut view.state.store,
+                &duplicate,
+                Some("2026-12-03")
+            ));
+        });
+        app.up(action);
+        app.shell(|view, _, _| {
+            let doc = view.state.store.get_doc(&duplicate).unwrap();
+            assert_eq!(doc.meta.journal_date.as_deref(), Some("2026-12-03"));
+            assert!(!doc.meta.trashed);
+        });
+    }
+
+    #[test]
+    fn collection_creation_retries_a_failed_membership_write_without_leaving_pages() {
+        use affine_store::workspace_db::NavigationEdit;
+
+        let app = Workbench::new(1280, 800);
+        let (collection, doc_count, route) = app.shell(|view, _, cx| {
+            let now = view.state.next_timestamp_ms();
+            let store = &mut view.state.store;
+            let collection = store.collection_record(&store.collections[0].id).unwrap();
+            let db = store.directory.db_mut();
+            if db
+                .root()
+                .collection_allow_list(&collection.id)
+                .unwrap()
+                .is_none()
+            {
+                assert!(
+                    db.edit_navigation(&NavigationEdit::CreateCollection(collection.clone()), now)
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            view.state
+                .sidebar
+                .expanded_sections
+                .insert(crate::SidebarSection::Collections);
+            cx.notify();
+            (
+                collection,
+                store.docs.len(),
+                view.state.split.active().active_route().clone(),
+            )
+        });
+        app.window.request_frame();
+        open_collection_menu(&app, &collection.id);
+        app.click("Add docs");
+        app.shell(|view, _, _| {
+            let now = view.state.next_timestamp_ms();
+            let store = &mut view.state.store;
+            // The root changes before the sidebar projection catches up.
+            assert!(
+                store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(
+                        &NavigationEdit::DeleteCollection(collection.id.clone()),
+                        now
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(store.collection_record(&collection.id).is_some());
+        });
+        for _ in 0..2 {
+            app.click("desktop.sidebar.collection_create.confirm");
+            app.shell(|view, window, _| {
+                assert_eq!(view.state.store.docs.len(), doc_count);
+                assert_eq!(view.state.split.active().active_route(), &route);
+                let frame = window.frame_snapshot();
+                assert_eq!(
+                    frame.elements["desktop.sidebar.collection_create.description"]
+                        .text
+                        .as_deref(),
+                    Some("The page could not be added to the collection. Try again.")
+                );
+            });
+        }
+        app.shell(|view, _, _| {
+            let now = view.state.next_timestamp_ms();
+            assert!(
+                view.state
+                    .store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(&NavigationEdit::CreateCollection(collection.clone()), now)
+                    .unwrap()
+                    .is_some()
+            );
+        });
+        app.click("desktop.sidebar.collection_create.confirm");
+        app.shell(|view, window, _| {
+            assert_eq!(view.state.store.docs.len(), doc_count + 1);
+            let doc = view.state.split.active().active_route().doc_id().unwrap();
+            assert!(
+                view.state
+                    .store
+                    .collection_record(&collection.id)
+                    .unwrap()
+                    .allow_list
+                    .iter()
+                    .any(|id| id == doc)
+            );
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.sidebar.collection_create")
+            );
+        });
+    }
+
+    #[test]
+    fn collection_creation_captures_drawer_escape_and_workbench_shortcuts() {
+        let app = Workbench::new(560, 800);
+        app.click("desktop.topbar.sidebar_toggle");
+        let (collection, tab_count, is_mac) = app.shell(|view, _, cx| {
+            view.state.open_doc_in_active_pane("doc-sync");
+            view.state
+                .sidebar
+                .expanded_sections
+                .insert(crate::SidebarSection::Collections);
+            cx.notify();
+            (
+                view.state.store.collections[0].id.clone(),
+                view.state.split.panes[0].tabs.len(),
+                cx.platform_info().is_mac(),
+            )
+        });
+        app.window.request_frame();
+        open_collection_menu(&app, &collection);
+        app.click("Add docs");
+        app.key(if is_mac { "cmd-t" } else { "ctrl-t" });
+        app.key(if is_mac {
+            "cmd-shift-c"
+        } else {
+            "ctrl-shift-c"
+        });
+        app.shell(|view, window, cx| {
+            assert_eq!(view.state.split.panes[0].tabs.len(), tab_count);
+            assert!(cx.read_from_clipboard().is_none());
+            assert!(view.has_blocking_modal());
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.sidebar.collection_create")
+            );
+        });
+        app.key("escape");
+        app.shell(|view, window, _| {
+            assert!(view.state.sidebar.open);
+            assert!(!view.state.sidebar.has_confirm_modal());
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.sidebar.collection_create")
+            );
+        });
+        app.key("escape");
+        app.shell(|view, _, _| assert!(!view.state.sidebar.open));
+    }
+
+    #[test]
+    fn sidebar_invite_opens_members_only_for_the_cloud_workspace() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{AccountAccess, HostKind, WorkspaceSession};
+        use affine_store::AccountScope;
+
+        let app = Workbench::new(1280, 960);
+        let invite = "desktop.sidebar.invite_members";
+        app.shell(|view, _, cx| {
+            view.state
+                .sidebar
+                .expanded_sections
+                .insert(crate::SidebarSection::Others);
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.shell(|_, window, _| assert!(!window.frame_snapshot().elements.contains_key(invite)));
+
+        app.shell(|view, _, cx| {
+            let scope = AccountScope {
+                origin: "https://example.com".parse().unwrap(),
+                user_id: "lin".into(),
+            };
+            let remote_id = "team-workspace";
+            let session = WorkspaceSession::new(
+                remote_id,
+                "lin",
+                1,
+                HostKind::Native,
+                "demo",
+                "https://example.com",
+                123,
+            )
+            .unwrap();
+            let store = &mut view.state.store;
+            let workspace = &mut store.workspaces[store.active_workspace_idx];
+            workspace.kind = crate::WorkspaceKind::Cloud;
+            view.cloud.active_scope = Some(scope.clone());
+            view.cloud
+                .access
+                .insert(scope.clone(), AccountAccess::Active);
+            view.cloud.binding = Some(crate::cloud::CloudBinding {
+                scope,
+                remote_id: remote_id.into(),
+                shell_id: workspace.id.clone(),
+                session: Arc::new(Mutex::new(session)),
+                editor_updates: Default::default(),
+                doc_id: None,
+                collaborators: Vec::new(),
+                #[cfg(target_arch = "wasm32")]
+                web_root_revision: None,
+                #[cfg(target_arch = "wasm32")]
+                web_doc_revisions: Default::default(),
+            });
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.click(invite);
+        app.shell(|view, window, _| {
+            assert_eq!(view.state.modal, Some(DesktopModal::Settings));
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.members.summary")
+            );
+        });
+    }
+
+    fn open_collection_menu(app: &Workbench, collection: &str) {
+        let position = app
+            .bounds(&format!("desktop.sidebar.col.{collection}"))
+            .center();
+        app.window
+            .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+        app.window
+            .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        app.window.request_frame();
+    }
+
+    fn save_shell_evidence(app: &Workbench, theme: ThemeMode, name: &str) {
+        let Some(directory) = std::env::var_os("AFFINE_SHELL_EVIDENCE_DIR") else {
+            return;
+        };
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).expect("evidence directory");
+        let image = app.shell(|_, window, _| window.render_to_image().expect("offscreen render"));
+        assert_eq!(image.dimensions(), (1280, 800));
+        let theme = if theme == ThemeMode::Light {
+            "light"
+        } else {
+            "dark"
+        };
+        image
+            .save(directory.join(format!("{theme}-{name}.png")))
+            .expect("evidence PNG");
     }
 }

@@ -141,7 +141,9 @@ fn explorer_grid_hover_keeps_card_fill_and_highlights_the_edge() -> Result<()> {
 #[test]
 fn sidebar_new_document_menu_uses_menu_hover_color() -> Result<()> {
     for theme in [ThemeMode::Light, ThemeMode::Dark] {
-        let shell = Shell::new(DesktopAppState::seed_showcase(theme, "2026-12-02"))?;
+        let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
+        state.editor_settings.ask_new_doc_mode = true;
+        let shell = Shell::new(state)?;
         shell.click("desktop.sidebar.new_doc_options")?;
         shell.bounds("desktop.sidebar.new_doc_menu")?;
         for id in [

@@ -15,7 +15,7 @@ use super::{
     sidebar_switch,
 };
 use crate::{
-    CLOSE_ICON_SVG, DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, INFO_ICON_SVG,
+    DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, INFO_ICON_SVG,
     SIDEBAR_TOGGLE_SVG, STAR_FILLED_SVG, STAR_ICON_SVG,
     split_view::{DesktopRoute, DocViewMode},
 };
@@ -41,9 +41,9 @@ pub(in crate::workbench) fn render_detail_header(
     let doc_entry = route.doc_id().and_then(|id| shell.state.store.get_doc(id));
     let journal =
         doc_entry.is_some_and(|entry| entry.meta.journal_date.is_some() && !entry.meta.trashed);
+    let compact_indicator = journal || route == &DesktopRoute::Journals;
     let narrow = width < 500.0;
     let hide_share = split_visible || width < 500.0;
-    // The split close button adds a fourth control. Leave 100px for the week and Today.
     let compact_journal = journal && width < if split_visible { 460.0 } else { 420.0 };
     let tight_journal = journal && width < if split_visible { 400.0 } else { 340.0 };
     let tight_split_journal = tight_journal && split_visible;
@@ -84,6 +84,26 @@ pub(in crate::workbench) fn render_detail_header(
             },
         )
     };
+    // The split target reaches under some controls. Their hitboxes stop pointer events there.
+    let block_split_target = |control: Stateful<ui::Div>| {
+        control.when(split_visible, |control| control.block_mouse_except_scroll())
+    };
+    let pane_id = pane.id;
+    let split_indicator = split_visible.then(|| {
+        let ControlId { element, snapshot } = id("split_indicator");
+        ui::ViewElement::new(crate::split_view::SplitIndicator {
+            shell: cx.entity(),
+            pane: pane_id,
+            element,
+            snapshot,
+            palette,
+            right,
+            width,
+            folded: first && last,
+            top: bottom - HEADER_HEIGHT,
+            compact: compact_indicator,
+        })
+    });
     let mut header = div()
         .id(("desktop.workbench.topbar", index))
         .snapshot(
@@ -105,10 +125,11 @@ pub(in crate::workbench) fn render_detail_header(
         .bg(palette.bg_canvas)
         .text_color(palette.text_primary)
         .border_b(px(0.5))
-        .border_color(palette.border);
+        .border_color(palette.border)
+        .children(split_indicator);
     if show_sidebar_switch {
         header = header.child(
-            sidebar_switch("topbar-sidebar-toggle", palette, cx)
+            block_split_target(sidebar_switch("topbar-sidebar-toggle", palette, cx))
                 .snapshot(
                     ui::snap_id!("desktop.topbar.sidebar_toggle"),
                     Some("desktop.workbench.topbar"),
@@ -116,66 +137,6 @@ pub(in crate::workbench) fn render_detail_header(
                 .w(px(icon_width)),
         );
     }
-    let pane_id = pane.id;
-    let split_indicator = split_visible.then(|| {
-        let active = shell.state.split.active_pane == index;
-        // A press anywhere on a pane focuses that pane, so the dots take no pointer input
-        // of their own. A press on them reaches the title and buttons below.
-        let ControlId { element, snapshot } = id("split_indicator");
-        let indicator = div()
-            .id(element)
-            .snapshot(snapshot, Some("desktop.workbench.topbar"))
-            .w(px(36.0))
-            .h(px(if journal || route == &DesktopRoute::Journals {
-                6.0
-            } else {
-                12.0
-            }))
-            .rounded(px(6.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .hover(move |s| s.bg(palette.bg_hover))
-            .gap(px(3.0))
-            .children((0..3).map(|_| {
-                div().w(px(3.0)).h(px(3.0)).rounded(px(1.5)).bg(if active {
-                    palette.accent
-                } else {
-                    palette.border_strong
-                })
-            }));
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right(px(0.0))
-            .flex()
-            .justify_center()
-            .child(indicator)
-    });
-    let close_split = split_visible.then(|| {
-        icon_button(
-            id("close_split"),
-            CLOSE_ICON_SVG,
-            false,
-            palette,
-            cx.listener(move |this, _, window, cx| {
-                if let Some(index) = this
-                    .state
-                    .split
-                    .panes
-                    .iter()
-                    .position(|pane| pane.id == pane_id)
-                {
-                    this.sync_editors(cx);
-                    this.state.split.close_pane(index);
-                    window.focus(&this.focus_handle, cx);
-                    cx.notify();
-                }
-            }),
-        )
-        .w(px(icon_width))
-    });
     let title_label = |name: SharedString| {
         div()
             .truncate()
@@ -186,7 +147,7 @@ pub(in crate::workbench) fn render_detail_header(
     };
     let show_inspector_toggle = last && shell.state.inspector_tab.is_none();
     let inspector_toggle = show_inspector_toggle.then(|| {
-        icon_button(
+        block_split_target(icon_button(
             id("inspector_toggle"),
             SIDEBAR_TOGGLE_SVG,
             false,
@@ -195,7 +156,7 @@ pub(in crate::workbench) fn render_detail_header(
                 this.state.toggle_inspector();
                 cx.notify();
             }),
-        )
+        ))
         .w(px(icon_width))
     });
     let outer_controls =
@@ -248,8 +209,8 @@ pub(in crate::workbench) fn render_detail_header(
                 let trailing = [
                     readonly.then(|| readonly_badge().into_any_element()),
                     inspector_toggle.map(IntoElement::into_any_element),
-                    close_split.map(IntoElement::into_any_element),
-                    split_indicator.map(IntoElement::into_any_element),
+                    None,
+                    None,
                 ];
                 if route == &DesktopRoute::Trash {
                     return DesktopShellView::trash_header(
@@ -277,8 +238,6 @@ pub(in crate::workbench) fn render_detail_header(
         return header
             .child(content)
             .children(inspector_toggle)
-            .children(close_split)
-            .children(split_indicator)
             .into_any_element();
     };
     let share_width = 72.0;
@@ -323,7 +282,7 @@ pub(in crate::workbench) fn render_detail_header(
             continue;
         }
         let target = target.clone();
-        let btn = icon_button(
+        let btn = block_split_target(icon_button(
             id(name),
             icon,
             false,
@@ -335,7 +294,7 @@ pub(in crate::workbench) fn render_detail_header(
                     cx.notify();
                 }
             }),
-        )
+        ))
         .w(px(mode_button_width))
         .h(px(24.0))
         .rounded(px(4.0))
@@ -356,7 +315,7 @@ pub(in crate::workbench) fn render_detail_header(
                 let target = target.clone();
                 let original = entry.meta.title.clone();
                 title.child(
-                    button(
+                    block_split_target(button(
                         id("title"),
                         false,
                         palette,
@@ -369,7 +328,7 @@ pub(in crate::workbench) fn render_detail_header(
                                 cx,
                             );
                         }),
-                    )
+                    ))
                     .flex_shrink(1.0)
                     .min_w_0()
                     .px(px(4.0))
@@ -435,7 +394,7 @@ pub(in crate::workbench) fn render_detail_header(
     }
     if can_toggle_lock && (pane_locked || !hide_doc_actions) {
         let lock_target = target.clone();
-        header = header.child(render_topbar_lock_control(
+        let lock = render_topbar_lock_control(
             index,
             pane_locked,
             icon_width,
@@ -446,13 +405,24 @@ pub(in crate::workbench) fn render_detail_header(
                     cx.notify();
                 }
             }),
-        ));
+        );
+        header = if split_visible {
+            header.child(
+                div()
+                    .flex()
+                    .flex_shrink(0.0)
+                    .block_mouse_except_scroll()
+                    .child(lock),
+            )
+        } else {
+            header.child(lock)
+        };
     }
     if show_doc_actions {
         let favorite = entry.meta.is_favorite;
         let target = target.clone();
         header = header.child(
-            icon_frame(
+            block_split_target(icon_frame(
                 id("favorite"),
                 readonly || entry.meta.trashed,
                 palette,
@@ -462,7 +432,7 @@ pub(in crate::workbench) fn render_detail_header(
                         cx.notify();
                     }
                 }),
-            )
+            ))
             .child(if favorite {
                 glyph(STAR_FILLED_SVG, palette.accent)
             } else {
@@ -472,7 +442,7 @@ pub(in crate::workbench) fn render_detail_header(
     }
     if show_doc_actions {
         let target = target.clone();
-        header = header.child(icon_button(
+        header = header.child(block_split_target(icon_button(
             id("doc_info"),
             INFO_ICON_SVG,
             false,
@@ -482,13 +452,13 @@ pub(in crate::workbench) fn render_detail_header(
                     this.show_header_overlay(HeaderOverlay::info(target.clone()), window, cx);
                 }
             }),
-        ));
+        )));
     }
     let menu_target = target.clone();
     let menu_right = Rc::new(Cell::new(right - inset));
     let more_bounds = menu_right.clone();
     header = header.child(
-        icon_button(
+        block_split_target(icon_button(
             id("more"),
             ui_tokens::icons::MORE_HORIZONTAL.svg.as_bytes(),
             false,
@@ -507,7 +477,7 @@ pub(in crate::workbench) fn render_detail_header(
                     );
                 }
             }),
-        )
+        ))
         .w(px(icon_width))
         .relative()
         .child(
@@ -535,7 +505,7 @@ pub(in crate::workbench) fn render_detail_header(
             )
         };
         header = header.child(
-            icon_frame(
+            block_split_target(icon_frame(
                 present_id,
                 false,
                 palette,
@@ -550,7 +520,7 @@ pub(in crate::workbench) fn render_detail_header(
                         cx.notify();
                     }
                 }),
-            )
+            ))
             .size(px(24.0))
             .child(
                 svg()
@@ -587,11 +557,7 @@ pub(in crate::workbench) fn render_detail_header(
                 .bg(palette.border),
         );
     }
-    header
-        .children(inspector_toggle)
-        .children(close_split)
-        .children(split_indicator)
-        .into_any_element()
+    header.children(inspector_toggle).into_any_element()
 }
 
 /// The primary web `Button` of the share menu: 32px tall, an 8px radius, 6px 8px padding,

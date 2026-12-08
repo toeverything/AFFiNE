@@ -5,29 +5,26 @@ use std::collections::{BTreeSet, HashSet};
 use affine_client::organize::LinkKind;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 
-use ui::{Context, ParentElement, Styled, div, px};
+use ui::px;
 use ui_kit::{VirtualList, VirtualWindow};
 
 use crate::{
-    DesktopPalette,
-    dnd::{DndState, sidebar_drop_row},
     doc_store::{DesktopDocStore, DocViews, FolderChild, SidebarFolderTree},
     sidebar::{SidebarSection, SidebarState},
-    split_view::DesktopRoute,
-    workbench::DesktopShellView,
 };
 
 mod favorites;
 mod linked;
 mod open;
+mod render;
 mod row_shell;
 mod rows;
 use favorites::{FavoriteRows, push_favorite_rows};
 use linked::LinkedRows;
 pub(crate) use linked::{DocPath, DocRoot, can_expand};
 use open::{RowOpenMode, click_open_mode, open_sidebar_route};
+pub(crate) use render::{invite_members_available, render_tree_rows};
 pub(crate) use row_shell::nav_row;
-use rows::render_row;
 pub(crate) use rows::template::render_template_menu;
 
 const ROW_GAP: f32 = 2.0;
@@ -164,6 +161,7 @@ impl SidebarRowKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowRef {
+    InviteMembers,
     Trash,
     Import,
     Templates,
@@ -223,6 +221,7 @@ struct RowKey {
     docs: BTreeSet<DocPath>,
     show_linked: bool,
     workspace_id: String,
+    invite: bool,
 }
 
 /// Ordered sidebar rows and their [`VirtualList`] for one metadata revision and expansion state.
@@ -265,13 +264,24 @@ impl SidebarRowIndex {
         (content + TREE_BOTTOM - self.viewport_height).max(0.0)
     }
 
-    /// Build the rows again when the metadata, the custom properties, or the expansion state
-    /// changed. Call it after `DesktopDocStore::views`, which reads the custom properties.
+    #[cfg(test)]
     pub(crate) fn sync(
         &mut self,
         sidebar: &SidebarState,
         store: &DesktopDocStore,
         views: &DocViews,
+    ) {
+        self.sync_with_invite(sidebar, store, views, false);
+    }
+
+    /// Build the rows again when the metadata, the custom properties, or the expansion state
+    /// changed. Call it after `DesktopDocStore::views`, which reads the custom properties.
+    fn sync_with_invite(
+        &mut self,
+        sidebar: &SidebarState,
+        store: &DesktopDocStore,
+        views: &DocViews,
+        invite: bool,
     ) {
         let meta_rev = store.derived.meta_rev;
         let properties_key = store.properties_cache_key();
@@ -285,6 +295,7 @@ impl SidebarRowIndex {
                 && k.docs == sidebar.expanded_docs
                 && k.show_linked == sidebar.show_linked_doc_in_sidebar()
                 && k.workspace_id == store.active_workspace().id
+                && k.invite == invite
         }) {
             return;
         }
@@ -299,12 +310,21 @@ impl SidebarRowIndex {
             store,
             views,
         );
+        if invite
+            && let Some(others) = self
+                .rows
+                .iter()
+                .position(|row| matches!(row, RowRef::Trash))
+        {
+            self.rows.insert(others + 2, RowRef::InviteMembers);
+        }
         self.list = Some(VirtualList::variable(
             self.rows.iter().map(RowRef::extent).collect(),
         ));
         match &mut self.key {
             Some(key) => {
                 key.meta_rev = meta_rev;
+                key.invite = invite;
                 key.properties_key = properties_key;
                 key.sections.clone_from(&sidebar.expanded_sections);
                 key.folders.clone_from(&sidebar.expanded_folders);
@@ -317,6 +337,7 @@ impl SidebarRowIndex {
             None => {
                 self.key = Some(RowKey {
                     meta_rev,
+                    invite,
                     properties_key,
                     sections: sidebar.expanded_sections.clone(),
                     folders: sidebar.expanded_folders.clone(),
@@ -640,6 +661,7 @@ fn materialize_row(
 ) -> Option<SidebarRow> {
     let (rows, linked) = (&index.rows, &index.linked);
     match row_ref {
+        RowRef::InviteMembers => None,
         RowRef::Trash => Some(SidebarRow::Trash),
         RowRef::Import => Some(SidebarRow::Import),
         RowRef::Templates => Some(SidebarRow::Templates),
@@ -738,67 +760,11 @@ fn build_rows(sidebar: &SidebarState, store: &DesktopDocStore) -> Vec<SidebarRow
         .collect()
 }
 
-/// Build the elements of the visible tree rows plus the spacers that stand in for the rest.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_tree_rows(
-    index: &mut SidebarRowIndex,
-    sidebar: &mut SidebarState,
-    store: &DesktopDocStore,
-    dnd: &DndState,
-    active_route: &DesktopRoute,
-    labels: (&'static crate::i18n::WorkbenchStrings, &'static str),
-    viewport_height: f32,
-    palette: DesktopPalette,
-    cx: &mut Context<DesktopShellView>,
-) -> ui::Div {
-    let views = store.views();
-    index.sync(sidebar, store, &views);
-    index.viewport_height = viewport_height;
-    sidebar.scroll_y = sidebar.scroll_y.clamp(0.0, index.max_scroll());
-    let Some(list) = &index.list else {
-        return div();
-    };
-    let window = list.window(viewport_height, sidebar.scroll_y, OVERSCAN_PX);
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .gap(px(ROW_GAP))
-        .pb(px(TREE_BOTTOM))
-        .flex_1()
-        .min_h_0();
-    // The flex gap after each spacer is part of the extent of the rows it stands in for.
-    if window.visible_range.start > 0 {
-        col = col.child(div().w_full().h(px(window.leading_spacer - ROW_GAP)));
-    }
-    for row_ref in &index.rows[window.visible_range.clone()] {
-        let Some(row) = materialize_row(row_ref, index, &views, store) else {
-            continue;
-        };
-        let element = render_row(
-            &row,
-            sidebar,
-            store,
-            &views,
-            active_route,
-            labels,
-            palette,
-            cx,
-        );
-        let row = sidebar_drop_row(&row, element, dnd, store, &views, sidebar, palette, cx);
-        col = col.child(row);
-    }
-    if window.visible_range.end < index.rows.len() {
-        col = col.child(div().w_full().h(px(window.trailing_spacer - ROW_GAP)));
-    }
-    index.last_window = Some(window);
-    col
-}
-
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{split_view::DesktopRoute, workbench::DesktopShellView};
 
     #[test]
     fn sidebar_counts_and_search_hide_deleted_tags_and_keep_empty_definitions() {

@@ -28,7 +28,7 @@ use ui::{
 };
 use ui_tokens::{
     FONT_SANS, ThemeMode,
-    icons::{BULLETED_LIST, FRAME, PROPERTY, SIDEBAR},
+    icons::{FRAME, PROPERTY, SIDEBAR, TOC},
 };
 
 pub(super) use super::{
@@ -124,24 +124,34 @@ fn tab_meta(
     shell: &Entity<DesktopShellView>,
     app: &App,
 ) -> (&'static str, &'static str, &'static [u8]) {
+    let language = &shell.read(app).state.display_language;
+    let copy = crate::i18n::shell_menu(language);
     match tab {
         DocInspectorTab::Info => (
             "desktop.inspector.tab.info",
-            "Properties",
+            copy.desktop.properties,
             PROPERTY.svg.as_bytes(),
         ),
-        DocInspectorTab::Journal => ("desktop.inspector.tab.journal", "Journal", JOURNAL_ICON_SVG),
+        DocInspectorTab::Journal => (
+            "desktop.inspector.tab.journal",
+            crate::i18n::journal_label(crate::i18n::Locale::parse(language)),
+            JOURNAL_ICON_SVG,
+        ),
         DocInspectorTab::Outline => (
             "desktop.inspector.tab.outline",
-            "Outline",
-            BULLETED_LIST.svg.as_bytes(),
+            copy.desktop.inspector_outline,
+            TOC.svg.as_bytes(),
         ),
         DocInspectorTab::Comments => (
             "desktop.inspector.tab.comments",
-            "Comments",
+            copy.desktop.comments,
             ui_tokens::icons::COMMENT.svg.as_bytes(),
         ),
-        DocInspectorTab::Frame => ("desktop.inspector.tab.frame", "Frame", FRAME.svg.as_bytes()),
+        DocInspectorTab::Frame => (
+            "desktop.inspector.tab.frame",
+            copy.desktop.frame,
+            FRAME.svg.as_bytes(),
+        ),
         DocInspectorTab::Contributed(id) => {
             shell
                 .read(app)

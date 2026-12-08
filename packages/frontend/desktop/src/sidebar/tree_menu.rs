@@ -15,6 +15,7 @@ use ui_tokens::icons;
 
 use super::{
     Popup, SidebarSection, SidebarState, close_drawer,
+    collection_confirm::CollectionConfirm,
     controls::popup_panel,
     icon_picker::rename_icon_button,
     link_picker::LinkPicker,
@@ -192,6 +193,7 @@ pub(crate) struct TreeMenu {
     target: TreeTarget,
     position: Point<Pixels>,
     rename: Option<Entity<NameInput>>,
+    pub(super) confirm: Option<Entity<CollectionConfirm>>,
     favorite: bool,
     scroll_y: Pixels,
 }
@@ -214,6 +216,7 @@ impl TreeMenu {
             target,
             position,
             rename: None,
+            confirm: None,
             favorite,
             scroll_y: px(0.0),
         }
@@ -223,13 +226,13 @@ impl TreeMenu {
         use Command::*;
         match &self.target {
             TreeTarget::Doc { .. } => &[
+                Rename,
                 ViewInfo,
+                AddLinkedPage,
+                Duplicate,
                 OpenTab,
                 OpenSplit,
                 ToggleFavorite,
-                AddLinkedPage,
-                Duplicate,
-                Rename,
                 RemovePlacement,
                 Trash,
             ],
@@ -258,13 +261,12 @@ impl TreeMenu {
                 DeleteGroup,
             ],
             TreeTarget::Group(DesktopRoute::Collection(_)) => &[
-                OpenGroup,
-                EditCollection,
-                AddDocs,
-                ToggleFavorite,
-                OpenTab,
-                OpenSplit,
                 Rename,
+                OpenSplit,
+                OpenTab,
+                ToggleFavorite,
+                AddDocs,
+                EditCollection,
                 DeleteGroup,
             ],
             _ => &[],
@@ -326,6 +328,9 @@ struct TreePopup {
 
 impl RenderOnce for TreePopup {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        if let Some(prompt) = &self.tree.confirm {
+            return CollectionConfirm::render(prompt, &self.shell, self.palette, window, app);
+        }
         let readonly = self.shell.read(app).is_workspace_readonly();
         let viewport = window.viewport_size();
         let max_h = (viewport.height - px(16.0)).max(px(0.0));
@@ -349,7 +354,11 @@ impl RenderOnce for TreePopup {
                 );
             }
             let (key, icon) = command.presentation(self.tree.favorite);
-            let label = tree_menu_label(key, self.t);
+            let label = if matches!(command, Command::AddDocs) {
+                self.t.new_page
+            } else {
+                tree_menu_label(key, self.t)
+            };
             let target = self.tree.target.clone();
             let enabled = !readonly || !command.writes();
             let shell = self.shell.clone();
@@ -395,6 +404,7 @@ impl RenderOnce for TreePopup {
         AnchoredOverlay::at_point(self.tree.position, panel)
             .margin(px(8.0))
             .enter_key("desktop.sidebar.tree_menu")
+            .into_any_element()
     }
 }
 
@@ -477,8 +487,8 @@ impl Command {
     fn presentation(self, favorite: bool) -> (&'static str, &'static [u8]) {
         match self {
             Self::OpenGroup => ("Open", DOC_ICON_SVG),
-            Self::EditCollection => ("Edit collection", icons::EDIT.svg.as_bytes()),
-            Self::AddDocs => ("Add docs", icons::ALL_DOCS.svg.as_bytes()),
+            Self::EditCollection => ("Edit collection", icons::FILTER.svg.as_bytes()),
+            Self::AddDocs => ("Add docs", icons::PLUS.svg.as_bytes()),
             Self::ViewInfo => ("View Info", INFO_ICON_SVG),
             Self::OpenTab => ("Open in new tab", icons::OPEN_IN_NEW.svg.as_bytes()),
             Self::OpenSplit => ("Open in split view", icons::SPLIT_VIEW.svg.as_bytes()),
@@ -559,13 +569,14 @@ impl Command {
             return;
         }
         match (self, target) {
-            (
-                Self::EditCollection | Self::AddDocs,
-                TreeTarget::Group(DesktopRoute::Collection(id)),
-            ) => {
-                let rules = matches!(self, Self::AddDocs).then_some(false);
-                shell.state.open_collection_editor(id, rules);
+            (Self::EditCollection, TreeTarget::Group(DesktopRoute::Collection(id))) => {
+                shell.state.open_collection_editor(id, None);
                 close_drawer(&mut shell.state.sidebar, window);
+            }
+            (Self::AddDocs, TreeTarget::Group(DesktopRoute::Collection(id))) => {
+                let mut tree = TreeMenu::new(target.clone(), position, &shell.state);
+                tree.confirm = Some(CollectionConfirm::open(id, shell, window, cx));
+                shell.state.sidebar.popup = Some(Popup::Tree(tree));
             }
             (Self::OpenGroup, TreeTarget::Group(route) | TreeTarget::FolderLink { route, .. }) => {
                 shell.state.navigate_active_pane(route.clone());

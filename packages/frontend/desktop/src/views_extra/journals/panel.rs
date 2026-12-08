@@ -17,11 +17,11 @@ use ui::{
 };
 use ui_tokens::ThemeMode;
 
-use super::{DAY_MS, iso_date, parse_day, tz::LocalZone};
+use super::{DAY_MS, conflict::conflict_menu, iso_date, parse_day, tz::LocalZone};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, JOURNAL_ICON_SVG,
-    TRASH_ICON_SVG,
     doc_store::DesktopDocStore,
+    i18n::shell_menu,
     split_view::DesktopRoute,
     theme_color, theme_tokens_for,
     views_extra::{
@@ -364,6 +364,7 @@ pub(super) fn journal_panel(
     } = *scroll.read(app);
     let view = shell.read(app);
     let theme = view.state.theme;
+    let copy = shell_menu(&view.state.display_language).journal;
     let journals = activity.journals_on(day);
     let current = view
         .state
@@ -374,7 +375,6 @@ pub(super) fn journal_panel(
         .map(str::to_owned);
     let mut root = div().flex().flex_col().gap(px(16.0)).w_full();
     if journals.len() > 1 {
-        let writable = !view.state.store.is_readonly_sqlite();
         let shown = if show_all_conflicts {
             journals.len()
         } else {
@@ -391,40 +391,8 @@ pub(super) fn journal_panel(
             .flex_col()
             .gap(px(ROW_GAP))
             .children(spacer(rows.start));
+        let date = iso_date(day);
         for id in &journals[rows.clone()] {
-            let trash = div()
-                .id(SharedString::from(format!("journal-conflict-trash-{id}")))
-                .snapshot(
-                    ui::snap_id!("desktop.inspector.journal.conflict.trash.{id}"),
-                    Some("desktop.inspector.journal.conflict"),
-                )
-                .size(px(24.0))
-                .flex()
-                .flex_shrink(0.0)
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .map(|button| {
-                    if writable {
-                        let ids = vec![id.clone()];
-                        let prompt = prompt.clone();
-                        button
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(palette.hover_color))
-                            .on_click(move |_, window, app| {
-                                app.stop_propagation();
-                                TrashPrompt::open(&prompt, ids.clone(), None, window, app);
-                            })
-                    } else {
-                        button.opacity(0.55)
-                    }
-                })
-                .child(
-                    svg()
-                        .data(TRASH_ICON_SVG)
-                        .size(px(16.0))
-                        .text_color(palette.text_secondary),
-                );
             block = block.child(
                 doc_item(
                     id,
@@ -434,8 +402,15 @@ pub(super) fn journal_panel(
                     palette,
                     app,
                 )
-                .child(duplicate_tag(theme))
-                .child(trash),
+                .child(duplicate_tag(theme, copy.duplicated))
+                .child(conflict_menu(
+                    (id, &date),
+                    (shell, location),
+                    &prompt,
+                    palette,
+                    window,
+                    app,
+                )),
             );
         }
         block = block.children(spacer(shown - rows.end));
@@ -456,7 +431,7 @@ pub(super) fn journal_panel(
                     .text_size(px(14.0))
                     .text_color(palette.text_secondary)
                     .hover(move |style| style.bg(palette.hover_color))
-                    .child(format!("{more} more articles"))
+                    .child(copy.more_articles.replace("{{count}}", &more.to_string()))
                     .on_click({
                         let state = state.clone();
                         move |_, _, app| {
@@ -564,8 +539,8 @@ pub(super) fn journal_panel(
                 .line_height(px(24.0))
                 .text_color(palette.text_secondary)
                 .child(match field {
-                    Field::Created => "You haven't created anything yet",
-                    Field::Updated => "You haven't updated anything yet",
+                    Field::Created => copy.created_empty,
+                    Field::Updated => copy.updated_empty,
                 }),
         );
     }
@@ -590,8 +565,8 @@ pub(super) fn journal_panel(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(tab(Field::Created, "Created", created.len()))
-                    .child(tab(Field::Updated, "Updated", updated.len())),
+                    .child(tab(Field::Created, copy.created, created.len()))
+                    .child(tab(Field::Updated, copy.updated, updated.len())),
             )
             .child(
                 div()
@@ -696,7 +671,7 @@ fn doc_item(
 }
 
 /// The red `Duplicated` tag beside each journal of a date that has more than one.
-fn duplicate_tag(theme: ThemeMode) -> AnyElement {
+fn duplicate_tag(theme: ThemeMode, label: &str) -> AnyElement {
     let tokens = theme_tokens_for(theme);
     div()
         .flex_shrink(0.0)
@@ -720,7 +695,7 @@ fn duplicate_tag(theme: ThemeMode) -> AnyElement {
         ))
         .text_size(px(12.0))
         .line_height(px(20.0))
-        .child("Duplicated")
+        .child(label.to_owned())
         .into_any_element()
 }
 

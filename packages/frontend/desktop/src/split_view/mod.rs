@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 
 use affine_client::{NavEntry, Scope};
 
+mod indicator;
 mod pane;
+
+pub(crate) use indicator::SplitIndicator;
 
 pub use pane::{DesktopRoute, DocViewMode, PaneId, PaneState, TabItem};
 
@@ -577,6 +580,34 @@ impl SplitLayout {
         );
         self.open_in_split(scope, route, opposite);
         true
+    }
+
+    fn move_pane(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.panes.len() || to >= self.panes.len() {
+            return;
+        }
+        let active = self.active().id;
+        let mut widths = self.pane_fractions();
+        if from < to {
+            widths[from..=to].rotate_left(1);
+        } else {
+            widths[to..=from].rotate_right(1);
+        }
+        if from == 0 || to == 0 {
+            let new_first = if from == 0 { 1 } else { from };
+            let (first, rest) = self.panes.split_at_mut(1);
+            first[0].swap_tab_strip(&mut rest[new_first - 1]);
+        }
+        let pane = self.panes.remove(from);
+        self.panes.insert(to, pane);
+        if self.panes.len() == 2 {
+            self.set_split_ratio(widths[0]);
+        } else {
+            self.three_pane_dividers = [widths[0], widths[0] + widths[1]];
+        }
+        if let Some(index) = self.panes.iter().position(|pane| pane.id == active) {
+            self.active_pane = index;
+        }
     }
 
     /// Close pane at `idx`; never closes the final remaining pane.

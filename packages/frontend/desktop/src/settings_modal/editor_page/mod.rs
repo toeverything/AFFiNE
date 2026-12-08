@@ -392,7 +392,10 @@ impl SettingsModal {
         let state = self.shell.read(app).state();
         let mode = state.theme;
         let language = state.display_language.clone();
-        let default_mode = new_doc_default_mode(state);
+        let copy = crate::i18n::shell_menu(&language).desktop;
+        let default_mode =
+            (!state.editor_settings.ask_new_doc_mode).then(|| new_doc_default_mode(state));
+        let display_add_icon = state.editor_settings.display_add_icon;
         let font_style = state.editor_font.style;
         let font_size = state.editor_font.size();
         let full_width = state.full_width_layout();
@@ -464,12 +467,17 @@ impl SettingsModal {
                         (
                             ui::snap_id!("desktop.settings.mode.page"),
                             t.mode_page,
-                            PageMode,
+                            Some(PageMode),
                         ),
                         (
                             ui::snap_id!("desktop.settings.mode.edgeless"),
                             t.mode_edgeless,
-                            Edgeless,
+                            Some(Edgeless),
+                        ),
+                        (
+                            ui::snap_id!("desktop.settings.mode.ask"),
+                            copy.ask_new_doc_mode,
+                            None,
                         ),
                     ],
                     default_mode,
@@ -486,8 +494,13 @@ impl SettingsModal {
                             let _ = shell.update(app, |view, cx| {
                                 let before =
                                     (view.state.default_doc_mode, view.state.theme_preference);
-                                view.state.default_doc_mode = value;
+                                view.state.default_doc_mode = value.unwrap_or(PageMode);
+                                view.state.editor_settings.ask_new_doc_mode = value.is_none();
                                 view.save_preferences(before);
+                                crate::workbench::editor_prefs::save_editor_settings_to(
+                                    view.state.prefs_path.as_deref(),
+                                    &view.state.editor_settings,
+                                );
                                 cx.notify();
                             });
                         }
@@ -548,6 +561,31 @@ impl SettingsModal {
                 state.open = false;
             });
         }
+
+        general_rows.push(control_row(
+            copy.display_add_icon,
+            copy.display_add_icon_desc,
+            {
+                let shell = weak_shell.clone();
+                toggle_switch_snap(
+                    "settings-editor-display-add-icon",
+                    ui::snap_id!("desktop.settings.editor.display_add_icon"),
+                    display_add_icon,
+                    false,
+                    palette,
+                    stops,
+                    window,
+                    app,
+                    Rc::new(move |enabled, app| {
+                        update_editor_setting(&shell, app, |state| {
+                            state.editor_settings.display_add_icon = enabled;
+                        })
+                    }),
+                )
+            },
+            stacked,
+            palette,
+        ));
 
         general_rows.push(control_row(
             t.rows.line_numbers,

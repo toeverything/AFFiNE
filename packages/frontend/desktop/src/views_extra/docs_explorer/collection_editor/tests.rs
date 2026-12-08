@@ -179,20 +179,13 @@ fn collection_editor_opens_in_the_mode_of_each_entry_and_closes_only_on_cancel()
     let app = Shell::open(&storage, (1280, 800));
     let before = app.collection();
     // (open the editor, mode switch that is on)
-    let entries: [(&dyn Fn(&Shell), &str); 3] = [
+    let entries: [(&dyn Fn(&Shell), &str); 2] = [
         (
             &|app| {
                 app.press(&format!("desktop.sidebar.col.{RUST}"), MouseButton::Right);
                 app.click("Edit collection");
             },
             "desktop.collection_editor.mode.rules",
-        ),
-        (
-            &|app| {
-                app.press(&format!("desktop.sidebar.col.{RUST}"), MouseButton::Right);
-                app.click("Add docs");
-            },
-            "desktop.collection_editor.mode.pages",
         ),
         (
             &|app| {

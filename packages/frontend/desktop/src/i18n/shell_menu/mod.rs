@@ -1,7 +1,14 @@
+mod calendar;
+mod desktop;
+mod journal;
+
 use super::Locale;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ShellMenuStrings {
+    pub(crate) desktop: &'static desktop::DesktopStrings,
+    pub(crate) journal: &'static journal::JournalStrings,
+    pub(crate) calendar: &'static calendar::CalendarStrings,
     pub(crate) icons: &'static str,
     pub(crate) remove: &'static str,
     pub(crate) filter: &'static str,
@@ -23,6 +30,9 @@ pub(crate) struct ShellMenuStrings {
 pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
     match Locale::parse(language) {
         Locale::En => ShellMenuStrings {
+            desktop: desktop::strings(Locale::En),
+            journal: journal::strings(Locale::En),
+            calendar: calendar::strings(Locale::En),
             icons: "Icons",
             remove: "Remove",
             filter: "Filter…",
@@ -41,6 +51,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Hide toolbar",
         },
         Locale::ZhHans => ShellMenuStrings {
+            desktop: desktop::strings(Locale::ZhHans),
+            journal: journal::strings(Locale::ZhHans),
+            calendar: calendar::strings(Locale::ZhHans),
             icons: "图标",
             remove: "移除",
             filter: "筛选…",
@@ -59,6 +72,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "隐藏工具栏",
         },
         Locale::ZhHant => ShellMenuStrings {
+            desktop: desktop::strings(Locale::ZhHant),
+            journal: journal::strings(Locale::ZhHant),
+            calendar: calendar::strings(Locale::ZhHant),
             icons: "圖示",
             remove: "移除",
             filter: "篩選…",
@@ -77,6 +93,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "隱藏工具列",
         },
         Locale::Ja => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Ja),
+            journal: journal::strings(Locale::Ja),
+            calendar: calendar::strings(Locale::Ja),
             icons: "アイコン",
             remove: "削除",
             filter: "絞り込み…",
@@ -95,6 +114,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "ツールバーを隠す",
         },
         Locale::Ko => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Ko),
+            journal: journal::strings(Locale::Ko),
+            calendar: calendar::strings(Locale::Ko),
             icons: "아이콘",
             remove: "제거",
             filter: "필터…",
@@ -113,6 +135,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "도구 모음 숨기기",
         },
         Locale::De => ShellMenuStrings {
+            desktop: desktop::strings(Locale::De),
+            journal: journal::strings(Locale::De),
+            calendar: calendar::strings(Locale::De),
             icons: "Symbole",
             remove: "Entfernen",
             filter: "Filtern…",
@@ -131,6 +156,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Symbolleiste ausblenden",
         },
         Locale::Fr => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Fr),
+            journal: journal::strings(Locale::Fr),
+            calendar: calendar::strings(Locale::Fr),
             icons: "Icônes",
             remove: "Retirer",
             filter: "Filtrer…",
@@ -149,6 +177,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Masquer la barre d’outils",
         },
         Locale::Es => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Es),
+            journal: journal::strings(Locale::Es),
+            calendar: calendar::strings(Locale::Es),
             icons: "Iconos",
             remove: "Quitar",
             filter: "Filtrar…",
@@ -167,6 +198,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Ocultar la barra de herramientas",
         },
         Locale::PtBr => ShellMenuStrings {
+            desktop: desktop::strings(Locale::PtBr),
+            journal: journal::strings(Locale::PtBr),
+            calendar: calendar::strings(Locale::PtBr),
             icons: "Ícones",
             remove: "Remover",
             filter: "Filtrar…",
@@ -185,6 +219,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Ocultar a barra de ferramentas",
         },
         Locale::Ru => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Ru),
+            journal: journal::strings(Locale::Ru),
+            calendar: calendar::strings(Locale::Ru),
             icons: "Значки",
             remove: "Убрать",
             filter: "Фильтр…",
@@ -203,6 +240,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Скрыть панель инструментов",
         },
         Locale::Pl => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Pl),
+            journal: journal::strings(Locale::Pl),
+            calendar: calendar::strings(Locale::Pl),
             icons: "Ikony",
             remove: "Usuń",
             filter: "Filtruj…",
@@ -221,6 +261,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Ukryj pasek narzędzi",
         },
         Locale::Uk => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Uk),
+            journal: journal::strings(Locale::Uk),
+            calendar: calendar::strings(Locale::Uk),
             icons: "Піктограми",
             remove: "Вилучити",
             filter: "Фільтрувати…",
@@ -239,6 +282,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Приховати панель інструментів",
         },
         Locale::It => ShellMenuStrings {
+            desktop: desktop::strings(Locale::It),
+            journal: journal::strings(Locale::It),
+            calendar: calendar::strings(Locale::It),
             icons: "Icone",
             remove: "Rimuovi",
             filter: "Filtra…",
@@ -257,6 +303,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Nascondi la barra degli strumenti",
         },
         Locale::Ca => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Ca),
+            journal: journal::strings(Locale::Ca),
+            calendar: calendar::strings(Locale::Ca),
             icons: "Icones",
             remove: "Elimina",
             filter: "Filtra…",
@@ -275,6 +324,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Amaga la barra d’eines",
         },
         Locale::Da => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Da),
+            journal: journal::strings(Locale::Da),
+            calendar: calendar::strings(Locale::Da),
             icons: "Ikoner",
             remove: "Fjern",
             filter: "Filtrer…",
@@ -293,6 +345,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Skjul værktøjslinjen",
         },
         Locale::NbNo => ShellMenuStrings {
+            desktop: desktop::strings(Locale::NbNo),
+            journal: journal::strings(Locale::NbNo),
+            calendar: calendar::strings(Locale::NbNo),
             icons: "Ikoner",
             remove: "Fjern",
             filter: "Filtrer…",
@@ -311,6 +366,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Skjul verktøylinjen",
         },
         Locale::SvSe => ShellMenuStrings {
+            desktop: desktop::strings(Locale::SvSe),
+            journal: journal::strings(Locale::SvSe),
+            calendar: calendar::strings(Locale::SvSe),
             icons: "Ikoner",
             remove: "Ta bort",
             filter: "Filtrera…",
@@ -329,6 +387,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Dölj verktygsfältet",
         },
         Locale::Ar => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Ar),
+            journal: journal::strings(Locale::Ar),
+            calendar: calendar::strings(Locale::Ar),
             icons: "أيقونات",
             remove: "إزالة",
             filter: "تصفية…",
@@ -347,6 +408,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "إخفاء شريط الأدوات",
         },
         Locale::Fa => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Fa),
+            journal: journal::strings(Locale::Fa),
+            calendar: calendar::strings(Locale::Fa),
             icons: "نمادها",
             remove: "حذف",
             filter: "فیلتر…",
@@ -365,6 +429,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "پنهان کردن نوار ابزار",
         },
         Locale::Tr => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Tr),
+            journal: journal::strings(Locale::Tr),
+            calendar: calendar::strings(Locale::Tr),
             icons: "Simgeler",
             remove: "Kaldır",
             filter: "Filtrele…",
@@ -383,6 +450,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Araç çubuğunu gizle",
         },
         Locale::Hi => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Hi),
+            journal: journal::strings(Locale::Hi),
+            calendar: calendar::strings(Locale::Hi),
             icons: "आइकन",
             remove: "हटाएँ",
             filter: "फ़िल्टर करें…",
@@ -401,6 +471,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "टूलबार छिपाएँ",
         },
         Locale::Kk => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Kk),
+            journal: journal::strings(Locale::Kk),
+            calendar: calendar::strings(Locale::Kk),
             icons: "Белгішелер",
             remove: "Алып тастау",
             filter: "Сүзу…",
@@ -419,6 +492,9 @@ pub(crate) fn shell_menu(language: &str) -> ShellMenuStrings {
             hide_toolbar: "Құралдар тақтасын жасыру",
         },
         Locale::Ur => ShellMenuStrings {
+            desktop: desktop::strings(Locale::Ur),
+            journal: journal::strings(Locale::Ur),
+            calendar: calendar::strings(Locale::Ur),
             icons: "آئیکنز",
             remove: "ہٹائیں",
             filter: "فلٹر کریں…",

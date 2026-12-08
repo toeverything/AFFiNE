@@ -145,6 +145,8 @@ pub struct EditorSettings {
     pub new_doc_date_title_format: NewDocDateTitleFormat,
     pub code_block_line_numbers: bool,
     pub display_doc_info: bool,
+    pub display_add_icon: bool,
+    pub ask_new_doc_mode: bool,
     pub display_bi_directional_link: bool,
     pub edgeless_default_theme: EdgelessDefaultTheme,
     pub edgeless_scroll_zoom: bool,
@@ -160,6 +162,8 @@ impl Default for EditorSettings {
             new_doc_date_title_format: NewDocDateTitleFormat::DayMonthYear,
             code_block_line_numbers: true,
             display_doc_info: true,
+            display_add_icon: true,
+            ask_new_doc_mode: false,
             display_bi_directional_link: true,
             edgeless_default_theme: EdgelessDefaultTheme::Specified,
             edgeless_scroll_zoom: false,
@@ -233,7 +237,7 @@ fn format_journal_day(year: i32, month: u8, day: u8, display_language: &str) -> 
 }
 
 impl DesktopAppState {
-    pub(super) fn resolve_new_doc_title(&self, mode: DocMode) -> String {
+    pub(crate) fn resolve_new_doc_title(&self, mode: DocMode) -> String {
         if self.editor_settings.auto_title_new_doc {
             let existing = self
                 .store

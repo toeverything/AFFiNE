@@ -20,6 +20,7 @@ use crate::{
     workbench::DesktopShellView,
 };
 
+mod collection_confirm;
 mod controls;
 pub(crate) mod icon_picker;
 mod link_picker;
@@ -33,6 +34,7 @@ use controls::{quick_actions, workspace_header};
 use link_picker::link_picker;
 use tree_menu::tree_popup;
 
+pub(crate) use collection_confirm::capture_collection_confirm_key;
 pub(crate) use controls::Popup;
 pub(crate) use tree_menu::{TreeMenu, TreeTarget, add_doc_or_folder};
 
@@ -142,6 +144,17 @@ impl SidebarState {
         self.show_linked_doc_in_sidebar = show;
     }
 
+    pub(crate) fn has_confirm_modal(&self) -> bool {
+        self.confirm_modal().is_some()
+    }
+
+    fn confirm_modal(&self) -> Option<&ui::Entity<collection_confirm::CollectionConfirm>> {
+        match &self.popup {
+            Some(Popup::Tree(tree)) => tree.confirm.as_ref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn dismiss_popups(&mut self) {
         self.workspace_menu_open = false;
         self.popup = None;
@@ -151,11 +164,15 @@ impl SidebarState {
     /// composes text, so that the key cancels the composition first.
     pub(crate) fn popup_takes_escape(&self, cx: &App) -> bool {
         match &self.popup {
-            Some(Popup::Tree(tree)) => !tree.composing(cx),
+            Some(Popup::Tree(tree)) => tree.confirm.is_none() && !tree.composing(cx),
             Some(Popup::Icon(_)) => false,
-            Some(Popup::NewDoc | Popup::UserMenu | Popup::LinkPicker(_) | Popup::Template(_)) => {
-                true
-            }
+            Some(
+                Popup::NewDoc
+                | Popup::NewDocTemplate
+                | Popup::UserMenu
+                | Popup::LinkPicker(_)
+                | Popup::Template(_),
+            ) => true,
             None => self.workspace_menu_open,
         }
     }
@@ -214,12 +231,18 @@ impl DesktopShellView {
             .shown_nav_items(&scope, cx)
             .map(|item| (item.id, item.icon.svg.as_bytes(), item.label(locale)))
             .collect();
+        let invite = crate::sidebar_tree::invite_members_available(self);
         let sidebar = &mut self.state.sidebar;
         let rows = &mut self.sidebar_rows;
         let store = &self.state.store;
         let element = render_sidebar(
             sidebar,
-            (switch, readonly),
+            (
+                switch,
+                readonly,
+                self.state.editor_settings.ask_new_doc_mode,
+                invite,
+            ),
             store,
             &self.cloud,
             prefs_path,
@@ -239,7 +262,12 @@ impl DesktopShellView {
             sidebar.scroll_y = 0.0;
             return render_sidebar(
                 sidebar,
-                (switch, readonly),
+                (
+                    switch,
+                    readonly,
+                    self.state.editor_settings.ask_new_doc_mode,
+                    invite,
+                ),
                 store,
                 &self.cloud,
                 prefs_path,
@@ -260,7 +288,7 @@ impl DesktopShellView {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_sidebar(
     sidebar: &mut SidebarState,
-    (switch, readonly): (bool, bool),
+    (switch, readonly, ask, invite): (bool, bool, bool, bool),
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
     prefs_path: Option<&std::path::Path>,
@@ -286,13 +314,15 @@ pub(crate) fn render_sidebar(
     if let Some(Popup::Template(popup)) = &sidebar.popup {
         popup.bounds.set(None);
     }
+    let copy = crate::i18n::shell_menu(language);
     let tree = render_tree_rows(
         rows,
         sidebar,
         store,
         dnd,
         active_route,
-        (t, crate::i18n::shell_menu(language).learn_more),
+        (t, copy.learn_more, copy.desktop.invite_members),
+        invite,
         tree_height,
         palette,
         cx,
@@ -385,7 +415,14 @@ pub(crate) fn render_sidebar(
         .child(workspace_header(
             sidebar, switch, store, cloud, prefs_path, t, language, palette, cx,
         ))
-        .child(quick_actions(sidebar, readonly, t, palette, cx))
+        .child(quick_actions(
+            sidebar,
+            store,
+            (readonly, ask),
+            (t, language),
+            palette,
+            cx,
+        ))
         .child(nav_items);
     let (scroll, max_scroll) = (sidebar.scroll_y, rows.max_scroll());
     let thumb_height = (tree_height * tree_height / (tree_height + max_scroll)).max(16.0);

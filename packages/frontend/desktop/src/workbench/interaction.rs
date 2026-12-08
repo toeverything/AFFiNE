@@ -7,7 +7,7 @@ use ui::{
 
 use crate::{
     DesktopFlexExt, DesktopModal, DesktopPalette, DocInspectorTab,
-    sidebar::{Popup, icon_picker::SidebarIconPicker},
+    sidebar::{Popup, capture_collection_confirm_key, icon_picker::SidebarIconPicker},
     split_view::DocViewMode,
     views_extra::capture_trash_confirm_key,
 };
@@ -109,7 +109,9 @@ impl DesktopShellView {
             cx.stop_propagation();
             return;
         }
-        if capture_trash_confirm_key(self, event, window, cx) {
+        if capture_collection_confirm_key(self, event, window, cx)
+            || capture_trash_confirm_key(self, event, window, cx)
+        {
             return;
         }
         if self.state.collection_editor.is_none()
@@ -198,6 +200,7 @@ impl DesktopShellView {
         state.quick_search.open
             || state.modal.is_some()
             || state.collection_editor.is_some()
+            || state.sidebar.has_confirm_modal()
             || state.peek_view.is_open()
             || self.header_overlay.is_some()
             || self.cloud.dialog.is_some()
@@ -398,6 +401,7 @@ impl DesktopShellView {
             || self.state.quick_search.open
             || matches!(self.state.modal, Some(DesktopModal::Settings))
             || self.state.collection_editor.is_some()
+            || self.state.sidebar.has_confirm_modal()
         {
             return;
         }

@@ -980,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn close_split_does_not_overlap_header_buttons() {
+    fn split_indicator_keeps_its_hit_target_and_header_controls_clickable() {
         for (width, visible) in [(1200, 2), (1500, 3), (390, 1)] {
             let ui = HeaderTest::web(width, 460, true);
             if visible == 3 {
@@ -1001,31 +1001,100 @@ mod tests {
                         let header_ids: Vec<_> = frame
                             .elements
                             .keys()
-                            .filter_map(|id| id.strip_suffix(".close_split"))
+                            .filter_map(|id| id.strip_suffix(".split_indicator"))
                             .collect();
                         assert_eq!(header_ids.len(), visible);
                         for prefix in header_ids {
-                            let close = frame.elements[&format!("{prefix}.close_split")].bounds;
+                            let trigger = &frame.elements[&format!("{prefix}.split_indicator")];
+                            assert!(trigger.interactive, "{prefix}");
+                            assert_eq!((trigger.bounds.width, trigger.bounds.height), (60.0, 24.0));
+                            let dots = SnapshotRect::new(
+                                trigger.bounds.x + (trigger.bounds.width - 16.0) * 0.5,
+                                trigger.bounds.y + 5.0,
+                                16.0,
+                                4.0,
+                            );
                             for (id, element) in &frame.elements {
                                 if !id.strip_prefix(prefix).is_some_and(|suffix| {
-                                    suffix.starts_with('.') && suffix != ".close_split"
+                                    suffix.starts_with('.') && suffix != ".split_indicator"
                                 }) || !element.interactive
                                 {
                                     continue;
                                 }
                                 let b = element.bounds;
                                 assert!(
-                                    close.right() <= b.x
-                                        || b.right() <= close.x
-                                        || close.bottom() <= b.y
-                                        || b.bottom() <= close.y,
-                                    "{width}px: {prefix}.close_split {close:?} overlaps {id} {b:?}"
+                                    dots.right() <= b.x
+                                        || b.right() <= dots.x
+                                        || dots.bottom() <= b.y
+                                        || b.bottom() <= dots.y,
+                                    "{width}px: {prefix} dots {dots:?} overlaps {id} {b:?}"
                                 );
                             }
                         }
                     })
                     .expect("desktop shell")
             });
+            if width == 1200 {
+                let overlap = ui.app.update(|cx| {
+                    ui.shell
+                        .update(cx, |shell, window, _| {
+                            let pane = &shell.state.split.panes[1];
+                            let tab = pane.active_tab();
+                            assert!(!shell.is_pane_locked(
+                                pane.id,
+                                tab.id,
+                                tab.route.doc_id().unwrap()
+                            ));
+                            let elements = &window.frame_snapshot().elements;
+                            let trigger = elements["desktop.pane.1.topbar.split_indicator"].bounds;
+                            let lock = elements["desktop.pane.1.topbar.lock_toggle"].bounds;
+                            let left = trigger.x.max(lock.x);
+                            let top = trigger.y.max(lock.y);
+                            let right = trigger.right().min(lock.right());
+                            let bottom = trigger.bottom().min(lock.bottom());
+                            assert!(left < right && top < bottom, "{trigger:?} and {lock:?}");
+                            point(px((left + right) * 0.5), px((top + bottom) * 0.5))
+                        })
+                        .expect("desktop shell")
+                });
+                ui.window.simulate_click(overlap);
+                ui.window.request_frame();
+                ui.app.update(|cx| {
+                    ui.shell
+                        .update(cx, |shell, window, _| {
+                            let pane = &shell.state.split.panes[1];
+                            let tab = pane.active_tab();
+                            assert!(shell.is_pane_locked(
+                                pane.id,
+                                tab.id,
+                                tab.route.doc_id().unwrap()
+                            ));
+                            assert!(
+                                !window
+                                    .frame_snapshot()
+                                    .elements
+                                    .contains_key("desktop.split_view.menu")
+                            );
+                        })
+                        .expect("desktop shell")
+                });
+                let indicator = ui.center("desktop.pane.1.topbar.split_indicator");
+                ui.window
+                    .simulate_click(point(indicator.x, indicator.y - px(4.0)));
+                ui.window.request_frame();
+                ui.app.update(|cx| {
+                    ui.shell
+                        .update(cx, |_, window, _| {
+                            assert!(
+                                window
+                                    .frame_snapshot()
+                                    .elements
+                                    .contains_key("desktop.split_view.menu")
+                            );
+                        })
+                        .expect("desktop shell")
+                });
+            }
         }
     }
 
@@ -1058,7 +1127,11 @@ mod tests {
                 .expect("desktop shell")
         });
         ui.key("escape");
-        ui.click("desktop.pane.1.topbar.close_split");
+        let trigger = ui.center("desktop.pane.1.topbar.split_indicator");
+        ui.window
+            .simulate_click(point(trigger.x, trigger.y - px(5.0)));
+        ui.window.request_frame();
+        ui.click("desktop.split_view.close");
         ui.app.update(|cx| {
             ui.shell
                 .update(cx, |shell, _, _| {

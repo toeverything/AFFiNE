@@ -1,3 +1,4 @@
+mod conflict;
 mod panel;
 mod template_setting;
 mod tz;
@@ -11,9 +12,11 @@ use ui::{
     ParentElement, RenderOnce, SharedString, SnapshotId, Stateful, StatefulInteractiveElement,
     Styled, Window, div, px, svg,
 };
-use ui_tokens::FONT_SANS;
+use ui_tokens::{FONT_SANS, icons};
 
-use super::{PaneLocation, button, button_with_fill, max_width, vertical_scroll};
+use super::{
+    PaneLocation, button, button_with_fill, docs_explorer::TrashPrompt, max_width, vertical_scroll,
+};
 use crate::{
     DesktopAppState, DesktopFlexExt, DesktopPalette, JOURNAL_ICON_SVG,
     split_view::{DesktopRoute, PaneState},
@@ -21,35 +24,11 @@ use crate::{
 };
 
 const DAY_MS: i64 = 86_400_000;
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 /// The labels of the dates of a month, so that no frame formats them.
 const DATE_LABELS: [&str; 31] = [
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
     "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
 ];
-const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-
 pub(crate) fn render_journals(
     pane_idx: usize,
     palette: DesktopPalette,
@@ -112,17 +91,14 @@ impl RenderOnce for JournalPlaceholder {
             .state
             .journal_date(&shell.state.split.panes[self.pane_idx]);
         let Some(day) = parse_day(date) else {
-            return div().child("Journal date unavailable.").into_any_element();
+            return div().into_any_element();
         };
         let palette = self.palette;
         let writable = !shell.is_workspace_readonly();
+        let copy = crate::i18n::shell_menu(&shell.state.display_language);
         let create = button_with_fill(
             "desktop.journals.create",
-            if date == shell.state.today_date {
-                "Create today's journal"
-            } else {
-                "Create journal"
-            },
+            copy.journal.create_journal,
             palette,
             writable,
             Some(palette.accent),
@@ -186,25 +162,57 @@ impl RenderOnce for JournalPlaceholder {
                 div()
                     .text_size(px(14.0))
                     .text_color(palette.text_muted)
-                    .child("No journal for this day"),
+                    .child(copy.journal.no_journal),
+            )
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .text_color(palette.text_secondary)
+                    .child(copy.journal.journal_description),
             )
             .child(create);
         placeholder.style().border_style = Some(ui::BorderStyle::Dashed);
-        let body = max_width(div().w_full(), px(944.0))
-            .p(px(32.0))
+        let date_text = copy
+            .calendar
+            .date
+            .replace("{year}", &year.to_string())
+            .replace("{month}", copy.calendar.date_months[month as usize - 1])
+            .replace("{day}", &number.to_string());
+        let is_today = date == shell.state.today_date;
+        let mut title = div()
             .flex()
-            .flex_col()
-            .gap(px(28.0))
+            .flex_wrap()
+            .gap(px(4.0))
+            .py(px(38.0))
             .child(
                 div()
                     .text_size(px(40.0))
+                    .line_height(px(50.0))
                     .font_weight(FontWeight::BOLD)
-                    .child(format!(
-                        "{}, {} {number}, {year}",
-                        WEEKDAYS[weekday(day)],
-                        MONTHS[month as usize - 1],
-                    )),
+                    .child(date_text),
             )
+            .child(
+                div()
+                    .pb(px(6.0))
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if is_today {
+                        palette.accent
+                    } else {
+                        palette.text_secondary
+                    })
+                    .child(if is_today {
+                        copy.journal.today
+                    } else {
+                        copy.calendar.long_weekdays[weekday(day)]
+                    }),
+            );
+        title.style().align_items = Some(ui::AlignItems::FlexEnd);
+        let body = max_width(div().w_full(), px(944.0))
+            .px(px(50.0))
+            .flex()
+            .flex_col()
+            .child(title)
             .child(placeholder);
         div()
             .id("desktop.journals.view")
@@ -358,6 +366,8 @@ impl RenderOnce for CalendarView {
         let shell = self.shell.read(app);
         let palette = self.palette;
         let (_, month_number, _) = civil_from_days(day);
+        let copy = crate::i18n::shell_menu(&shell.state.display_language);
+        let calendar = copy.calendar;
         let select = |target| {
             journal_action(&self.shell, &location, move |state| {
                 state.select_journal_date(&iso_date(target))
@@ -374,6 +384,14 @@ impl RenderOnce for CalendarView {
         };
         let control = |id: ElementId, snapshot: SnapshotId, label, enabled| {
             button(id, label, palette, enabled).snapshot(snapshot, None)
+        };
+        let arrow = |id, snapshot, icon: icons::IconDef| {
+            control(id, snapshot, "", true).child(
+                svg()
+                    .data(icon.svg.as_bytes())
+                    .size(px(16.0))
+                    .text_color(palette.text_secondary),
+            )
         };
         if let CalendarKind::Week { show_doc_today, .. } = self.kind {
             let show_today = if placeholder {
@@ -415,19 +433,23 @@ impl RenderOnce for CalendarView {
                 .items_center()
                 .gap(px(gap))
                 .child(
-                    control(
+                    arrow(
                         "calendar-back".into(),
                         ui::snap_id!("{prefix}.journal_previous"),
-                        "‹",
-                        true,
+                        icons::ARROW_LEFT_SMALL,
                     )
                     .px(px(0.0))
                     .w(px(arrow_width))
+                    .block_mouse_except_scroll()
                     .on_click(browse(browse_step(-1))),
                 )
                 .children((first..first + count).map(|target| {
-                    let label =
-                        &WEEKDAYS[weekday(target)][..if cell_width >= 30.0 { 3 } else { 1 }];
+                    let labels = if cell_width >= 30.0 {
+                        calendar.weekdays
+                    } else {
+                        calendar.narrow_weekdays
+                    };
+                    let label = labels[weekday(target)];
                     day_button(
                         ui::snap_id!("{prefix}.day.{}", iso_date(target)),
                         target,
@@ -440,17 +462,18 @@ impl RenderOnce for CalendarView {
                     .h(px(36.0))
                     .child(div().text_size(px(10.0)).child(label))
                     .child(date_label(target))
+                    .block_mouse_except_scroll()
                     .on_click(select(target))
                 }))
                 .child(
-                    control(
+                    arrow(
                         "calendar-forward".into(),
                         ui::snap_id!("{prefix}.journal_next"),
-                        "›",
-                        true,
+                        icons::ARROW_RIGHT_SMALL,
                     )
                     .px(px(0.0))
                     .w(px(arrow_width))
+                    .block_mouse_except_scroll()
                     .on_click(browse(browse_step(1))),
                 );
             let mut row = div()
@@ -469,19 +492,21 @@ impl RenderOnce for CalendarView {
                 let today_button = control(
                     ("calendar-week-today", index).into(),
                     ui::snap_id!("{prefix}.today"),
-                    "Today",
+                    copy.journal.today,
                     enabled,
                 )
                 .px(px(0.0))
                 .w(px(today_width));
                 row = row.child(if enabled {
-                    today_button.on_click(journal_action(&self.shell, &location, move |state| {
-                        if placeholder {
-                            state.select_journal_date(&state.today_date.clone());
-                        } else {
-                            state.replace_with_today_journal();
-                        }
-                    }))
+                    today_button
+                        .block_mouse_except_scroll()
+                        .on_click(journal_action(&self.shell, &location, move |state| {
+                            if placeholder {
+                                state.select_journal_date(&state.today_date.clone());
+                            } else {
+                                state.replace_with_today_journal();
+                            }
+                        }))
                 } else {
                     today_button
                 });
@@ -494,7 +519,10 @@ impl RenderOnce for CalendarView {
         };
         let activity = panel::Activity::cached(&location, &self.shell, window, app);
         let (year, _, _) = civil_from_days(day);
-        let title = format!("{} {year}", MONTHS[month_number as usize - 1]);
+        let title = calendar
+            .month
+            .replace("{year}", &year.to_string())
+            .replace("{month}", calendar.months[month_number as usize - 1]);
         let theme = self.shell.read(app).state.theme;
         let reset_month = browse(today);
         let select_today = select(today);
@@ -520,11 +548,10 @@ impl RenderOnce for CalendarView {
                             .child(title),
                     )
                     .child(
-                        control(
+                        arrow(
                             "calendar-month-back".into(),
                             ui::snap_id!("desktop.inspector.journal.previous"),
-                            "‹",
-                            true,
+                            icons::ARROW_LEFT_SMALL,
                         )
                         .on_click(browse(previous)),
                     )
@@ -532,7 +559,7 @@ impl RenderOnce for CalendarView {
                         control(
                             "calendar-month-today".into(),
                             ui::snap_id!("desktop.inspector.journal.today"),
-                            "Today",
+                            copy.journal.today,
                             true,
                         )
                         .on_click(move |event, window, app| {
@@ -541,25 +568,29 @@ impl RenderOnce for CalendarView {
                         }),
                     )
                     .child(
-                        control(
+                        arrow(
                             "calendar-month-forward".into(),
                             ui::snap_id!("desktop.inspector.journal.next"),
-                            "›",
-                            true,
+                            icons::ARROW_RIGHT_SMALL,
                         )
                         .on_click(browse(next)),
                     ),
             )
-            .child(div().flex().gap(px(4.0)).children(WEEKDAYS.map(|label| {
+            .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .justify_center()
-                    .text_size(px(11.0))
-                    .text_color(palette.text_secondary)
-                    .child(&label[..3])
-            })))
+                    .gap(px(4.0))
+                    .children(calendar.weekdays.map(|label| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(11.0))
+                            .text_color(palette.text_secondary)
+                            .child(label)
+                    })),
+            )
             .children((start..end).step_by(7).map(|week| {
                 div()
                     .flex()

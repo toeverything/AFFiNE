@@ -75,7 +75,7 @@ const WIDTH = 1280;
 const HEIGHT = 800;
 /** @type {Record<string, [number, number]>} */
 const CLICKS = JSON.parse(`{
-  "desktop.sidebar.new_page": [206, 64],
+  "desktop.sidebar.new_page": [230, 64],
   "desktop.sidebar.new_doc_options": [230, 64],
   "desktop.sidebar.new_edgeless": [252, 130],
   "desktop.topbar.title": [345, 26]
@@ -1920,6 +1920,11 @@ async function checkPersistence(page, url, save) {
       await page.evaluate('location.pathname'),
       new URL(url).pathname
     );
+    await settledFrame(page);
+    await page.evaluate(
+      "localStorage.setItem('affine.desktop.askNewDocMode', 'true')"
+    );
+    await page.load('Page.reload');
     const first = await settledFrame(page);
     save('first-load.png', first.png);
     const seeded = await waitFor(
@@ -1963,6 +1968,11 @@ async function checkPersistence(page, url, save) {
       'IndexedDB holds the title of the new board'
     );
 
+    await page.evaluate(
+      "localStorage.removeItem('affine.desktop.askNewDocMode')"
+    );
+    await page.load('Page.reload');
+    await settledFrame(page);
     const docId = await createPage(page, MAIN_WORKSPACE, TITLE, BODY);
     assert.ok(
       !seeded.includes(boardId) && !seeded.includes(docId),

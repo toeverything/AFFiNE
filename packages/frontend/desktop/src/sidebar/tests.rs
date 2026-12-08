@@ -413,6 +413,11 @@ fn favorite_folder_documents_expand_linked_rows_independently() {
 fn sidebar_menus_anchor_below_their_triggers_and_dismiss_in_each_layout() {
     for (width, web_chrome) in [(1280, false), (1280, true), (390, true)] {
         let app = TestShell::at_width(width, web_chrome);
+        app.shell(|view, _, cx| {
+            view.state.editor_settings.ask_new_doc_mode = true;
+            cx.notify();
+        });
+        app.frame();
         for (trigger, panel) in [
             (
                 "desktop.sidebar.workspace_switcher",
@@ -430,10 +435,9 @@ fn sidebar_menus_anchor_below_their_triggers_and_dismiss_in_each_layout() {
                 app.shell(|_, window, _| window.frame_snapshot().elements.get(id).map(|e| e.bounds))
             };
             app.click(trigger);
-            let trigger_bounds = bounds(trigger).unwrap();
             assert_eq!(
                 bounds(panel).unwrap().y,
-                trigger_bounds.y + trigger_bounds.height + 4.0,
+                bounds(trigger).unwrap().bottom() + 4.0,
                 "{width}px, web={web_chrome}, {panel}"
             );
             app.click(trigger);
@@ -944,7 +948,6 @@ fn sidebar_group_context_menus_open_their_routes() {
     use crate::DesktopRoute;
 
     for (section, command) in [
-        (SidebarSection::Collections, "Open"),
         (SidebarSection::Collections, "Open in new tab"),
         (SidebarSection::Collections, "Open in split view"),
         (SidebarSection::Tags, "Open in new tab"),
@@ -969,6 +972,13 @@ fn sidebar_group_context_menus_open_their_routes() {
         });
         app.frame();
         app.right_click(&node);
+        if section == SidebarSection::Collections {
+            app.shell(|_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                assert!(!elements.contains_key("Open"));
+                assert!(elements.contains_key("Add docs"));
+            });
+        }
         app.click(command);
         app.shell(|view, _, _| {
             let split = &view.state.split;
@@ -1585,7 +1595,11 @@ mod others_and_footer {
             if !app.shell(|view, _, _| view.state.sidebar.open) {
                 app.click("desktop.topbar.sidebar_toggle");
             }
-            // New doc menu must no longer contain duplicate Import.
+            app.shell(|view, _, cx| {
+                view.state.editor_settings.ask_new_doc_mode = true;
+                cx.notify();
+            });
+            app.frame();
             app.click("desktop.sidebar.new_doc_options");
             app.shell(|_, window, _| {
                 let elements = &window.frame_snapshot().elements;

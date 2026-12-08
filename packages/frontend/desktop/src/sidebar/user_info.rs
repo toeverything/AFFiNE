@@ -1,6 +1,6 @@
 //! Top-row user account avatar control and compact `0.27.5` workspace switcher menu.
 
-use affine_client::auth::AccountAccess;
+use affine_client::{auth::AccountAccess, remote::Quota};
 use affine_store::AccountScope;
 use ui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful,
@@ -162,11 +162,15 @@ pub(super) fn user_info_button(
     let signed_in_menu = active.filter(|_| menu_open).map(|(scope, account)| {
         let name = account_display_name(scope, account).to_owned();
         let email = account_email(account).map(ToOwned::to_owned);
-        let scope = scope.clone();
+        let quota = cloud
+            .account_security
+            .get(scope)
+            .and_then(|account| account.quota.as_ref());
         user_info_menu(
-            scope,
+            scope.clone(),
             name,
             email,
+            quota,
             t,
             language,
             palette,
@@ -174,7 +178,7 @@ pub(super) fn user_info_button(
             cx,
         )
     });
-    let signed_in = active.is_some();
+    let scope = active.map(|(scope, _)| scope.clone());
 
     div()
         .id("sidebar-user-info")
@@ -195,10 +199,13 @@ pub(super) fn user_info_button(
         .when_some(signed_in_menu, |el, menu| el.child(dropdown(menu)))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.cloud.notifications.visible = false;
-            if signed_in {
+            if let Some(scope) = &scope {
                 let open = !matches!(this.state.sidebar.popup, Some(Popup::UserMenu));
                 this.state.sidebar.dismiss_popups();
                 this.state.sidebar.popup = open.then_some(Popup::UserMenu);
+                if open {
+                    this.fetch_account_quota(scope.clone(), cx);
+                }
                 cx.notify();
             } else {
                 close_drawer(&mut this.state.sidebar, window);
@@ -212,6 +219,7 @@ fn user_info_menu(
     scope: AccountScope,
     name: String,
     email: Option<String>,
+    quota: Option<&Quota>,
     t: &'static WorkbenchStrings,
     language: &str,
     palette: DesktopPalette,
@@ -257,6 +265,7 @@ fn user_info_menu(
         .p(px(6.0))
         .gap(px(2.0))
         .child(header)
+        .children(quota.map(|quota| cloud_usage(quota, language, palette)))
         .child(div().h(px(1.0)).w_full().my(px(4.0)).bg(palette.border))
         .child(
             menu_action_row(
@@ -288,6 +297,53 @@ fn user_info_menu(
                 this.sign_out_cloud(scope.clone(), None, cx);
             })),
         )
+}
+
+fn cloud_usage(quota: &Quota, language: &str, palette: DesktopPalette) -> ui::Div {
+    let format = |bytes: u64| {
+        let mut size = bytes as f64;
+        for unit in ["B", "KB", "MB", "GB"] {
+            if size < 1024.0 {
+                return format!("{size:.1} {unit}");
+            }
+            size /= 1024.0;
+        }
+        format!("{size:.1} TB")
+    };
+    let used = format(quota.storage_used_bytes);
+    let limit = quota.storage_limit_bytes.filter(|limit| *limit != 0);
+    let title = crate::i18n::shell_menu(language).desktop.cloud_usage;
+    let summary = limit.map_or_else(
+        || used.clone(),
+        |limit| format!("{used} / {}", format(limit)),
+    );
+    div()
+        .snapshot("desktop.sidebar.cloud_usage", None)
+        .snapshot_text(summary.clone())
+        .px(px(8.0))
+        .py(px(6.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .text_size(px(12.0))
+        .text_color(palette.text_secondary)
+        .child(title)
+        .child(summary)
+        .children(limit.map(|limit| {
+            let ratio = (quota.storage_used_bytes as f64 / limit as f64).min(1.0) as f32;
+            div()
+                .h(px(4.0))
+                .w_full()
+                .rounded(px(2.0))
+                .bg(palette.bg_pill)
+                .child(
+                    div()
+                        .h_full()
+                        .w(ui::relative(ratio))
+                        .rounded(px(2.0))
+                        .bg(palette.accent),
+                )
+        }))
 }
 
 fn server_header(
@@ -561,7 +617,7 @@ pub(super) fn workspace_list(
             .child(
                 menu_action_row(
                     "desktop.sidebar.cloud_sign_in",
-                    ui_tokens::icons::LOGO_1.svg.as_bytes(),
+                    ui_tokens::icons::ACCOUNT.svg.as_bytes(),
                     t.sign_in,
                     palette.text_primary,
                     palette.text_primary,

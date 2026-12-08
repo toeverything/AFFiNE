@@ -14,6 +14,10 @@ const CODE_LINE_NUMBERS_KEY: &str = "affine.desktop.codeBlockLineNumbers";
 #[cfg(target_arch = "wasm32")]
 const DISPLAY_DOC_INFO_KEY: &str = "affine.desktop.displayDocInfo";
 #[cfg(target_arch = "wasm32")]
+const DISPLAY_ADD_ICON_KEY: &str = "affine.desktop.displayAddIcon";
+#[cfg(target_arch = "wasm32")]
+const ASK_NEW_DOC_MODE_KEY: &str = "affine.desktop.askNewDocMode";
+#[cfg(target_arch = "wasm32")]
 const DISPLAY_BACKLINKS_KEY: &str = "affine.desktop.displayBiDirectionalLink";
 #[cfg(target_arch = "wasm32")]
 const EDGELESS_DEFAULTS_KEY: &str = "affine.desktop.edgelessDefaults";
@@ -34,6 +38,10 @@ const KEY_DATE_FORMAT: &str = "new_doc_date_title_format";
 const KEY_CODE_LINE_NUMBERS: &str = "code_block_line_numbers";
 #[cfg(not(target_arch = "wasm32"))]
 const KEY_DISPLAY_DOC_INFO: &str = "display_doc_info";
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_DISPLAY_ADD_ICON: &str = "display_add_icon";
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_ASK_NEW_DOC_MODE: &str = "ask_new_doc_mode";
 #[cfg(not(target_arch = "wasm32"))]
 const KEY_DISPLAY_BACKLINKS: &str = "display_bi_directional_link";
 #[cfg(not(target_arch = "wasm32"))]
@@ -99,6 +107,12 @@ pub(crate) fn load_editor_settings_from(path: Option<&std::path::Path>) -> Edito
         if let Some(raw) = crate::wasm_entry::web_local_storage_get(DISPLAY_DOC_INFO_KEY) {
             settings.display_doc_info = raw != "false";
         }
+        if let Some(raw) = crate::wasm_entry::web_local_storage_get(DISPLAY_ADD_ICON_KEY) {
+            settings.display_add_icon = raw != "false";
+        }
+        if let Some(raw) = crate::wasm_entry::web_local_storage_get(ASK_NEW_DOC_MODE_KEY) {
+            settings.ask_new_doc_mode = raw == "true";
+        }
         if let Some(raw) = crate::wasm_entry::web_local_storage_get(DISPLAY_BACKLINKS_KEY) {
             settings.display_bi_directional_link = raw != "false";
         }
@@ -138,6 +152,12 @@ pub(crate) fn load_editor_settings_from(path: Option<&std::path::Path>) -> Edito
         }
         if let Some(v) = flag(KEY_DISPLAY_DOC_INFO) {
             settings.display_doc_info = v;
+        }
+        if let Some(v) = flag(KEY_DISPLAY_ADD_ICON) {
+            settings.display_add_icon = v;
+        }
+        if let Some(v) = flag(KEY_ASK_NEW_DOC_MODE) {
+            settings.ask_new_doc_mode = v;
         }
         if let Some(v) = flag(KEY_DISPLAY_BACKLINKS) {
             settings.display_bi_directional_link = v;
@@ -189,6 +209,14 @@ pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: 
             b(settings.display_doc_info),
         );
         crate::wasm_entry::web_local_storage_set(
+            DISPLAY_ADD_ICON_KEY,
+            b(settings.display_add_icon),
+        );
+        crate::wasm_entry::web_local_storage_set(
+            ASK_NEW_DOC_MODE_KEY,
+            b(settings.ask_new_doc_mode),
+        );
+        crate::wasm_entry::web_local_storage_set(
             DISPLAY_BACKLINKS_KEY,
             b(settings.display_bi_directional_link),
         );
@@ -224,6 +252,8 @@ pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: 
                     settings.code_block_line_numbers.into(),
                 ),
                 (KEY_DISPLAY_DOC_INFO, settings.display_doc_info.into()),
+                (KEY_DISPLAY_ADD_ICON, settings.display_add_icon.into()),
+                (KEY_ASK_NEW_DOC_MODE, settings.ask_new_doc_mode.into()),
                 (
                     KEY_DISPLAY_BACKLINKS,
                     settings.display_bi_directional_link.into(),
@@ -250,7 +280,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saving_unrelated_editor_settings_preserves_persisted_open_link_mode() {
+    fn saving_editor_toggles_roundtrips_values_and_preserves_persisted_open_link_mode() {
         static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
         let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -266,6 +296,8 @@ mod tests {
         let mut stale = EditorSettings::default();
         assert_eq!(stale.open_link_mode, OpenLinkMode::AlwaysAsk);
         stale.image_antialiasing = false;
+        stale.display_add_icon = false;
+        stale.ask_new_doc_mode = true;
         save_editor_settings_to(Some(&prefs_path), &stale);
 
         assert_eq!(
@@ -274,6 +306,8 @@ mod tests {
         );
         let reloaded = load_editor_settings_from(Some(&prefs_path));
         assert!(!reloaded.image_antialiasing);
+        assert!(!reloaded.display_add_icon);
+        assert!(reloaded.ask_new_doc_mode);
         assert_eq!(reloaded.open_link_mode, OpenLinkMode::OpenInWeb);
 
         let _ = std::fs::remove_dir_all(&dir);

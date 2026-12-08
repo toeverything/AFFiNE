@@ -57,11 +57,27 @@ fn persistence_clicks_hit_the_desktop_controls() {
         point(px(x), px(y))
     };
     check("desktop.sidebar.new_page");
+    app.update(|cx| {
+        shell
+            .update(cx, |shell, _, cx| {
+                shell.state_mut().editor_settings.ask_new_doc_mode = true;
+                cx.notify();
+            })
+            .expect("desktop shell");
+    });
     let options = check("desktop.sidebar.new_doc_options");
     window.simulate_click(options);
     let edgeless = check("desktop.sidebar.new_edgeless");
     window.simulate_click(edgeless);
     check("desktop.topbar.title");
+    app.update(|cx| {
+        shell
+            .update(cx, |shell, _, cx| {
+                shell.state_mut().editor_settings.ask_new_doc_mode = false;
+                cx.notify();
+            })
+            .expect("desktop shell");
+    });
     window.simulate_click(check("desktop.sidebar.new_page"));
     check("desktop.topbar.title");
 }
