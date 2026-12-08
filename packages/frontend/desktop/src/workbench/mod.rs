@@ -480,6 +480,15 @@ impl Render for DesktopShellView {
                 .flatten();
             let banner_height = if banner.is_some() { 40.0 } else { 0.0 };
             let page_header = self.prepare_pane_page_header(idx, pane_w, palette, window, cx);
+            let pane_id = self.state.split.panes[idx].id;
+            let contributed_view = match self.state.split.panes[idx].active_route() {
+                crate::split_view::DesktopRoute::Contributed(id) => {
+                    let scope = self.doc_scope("");
+                    let epoch = self.scope_epoch(&scope);
+                    self.contributions.nav_view(pane_id, id, scope, epoch, cx)
+                }
+                _ => None,
+            };
             let content = render_pane_content(
                 &mut self.state.split.panes[idx],
                 idx,
@@ -493,6 +502,7 @@ impl Render for DesktopShellView {
                 (pane_body_h - banner_height).max(0.0),
                 self.state.inspector_tab.is_none(),
                 page_header,
+                contributed_view,
                 cx,
             );
             if idx == self.state.split.active_pane
@@ -567,16 +577,23 @@ impl Render for DesktopShellView {
             panes_row = panes_row.child(pane_el);
         }
 
+        let corner_widget = crate::contributions::render_corner_widget(
+            self,
+            visible_panes.end.saturating_sub(1),
+            cx,
+        );
         let workbench = div()
             .id("desktop.workbench")
             .snapshot("desktop.workbench", Some("desktop.shell.root"))
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
             .bg(palette.bg_canvas)
-            .child(panes_row);
+            .child(panes_row)
+            .children(corner_widget);
 
         if !self.state.web_chrome {
             root = root.child(render_app_tabs(self, palette, cx));

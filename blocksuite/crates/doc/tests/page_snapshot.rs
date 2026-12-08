@@ -568,3 +568,115 @@ fn page_snapshot_is_deterministic_and_survives_cycles_and_missing_children() {
     assert_eq!(snapshot.detached[0].children[0].id, "b");
     assert!(snapshot.detached[0].children[0].children.is_empty());
 }
+
+#[test]
+fn unknown_embed_flavour_roundtrips_losslessly_through_page_doc_session() {
+    let mut page = PageDocSession::new("doc:unknown-embed", client_id_from_seed(11)).unwrap();
+    page.add_block(
+        "page",
+        BlockSpec::Page {
+            title: "Custom Embed".into(),
+        },
+        None,
+        None,
+        10,
+    )
+    .unwrap();
+    page.add_block(
+        "note",
+        BlockSpec::Note {
+            xywh: Some("[0,0,800,400]".into()),
+        },
+        Some("page"),
+        None,
+        20,
+    )
+    .unwrap();
+
+    let props = vec![
+        (
+            "prop:title".to_string(),
+            SessionValue::Any(Any::String("Quarterly Metrics".to_string())),
+        ),
+        (
+            "prop:caption".to_string(),
+            SessionValue::Any(Any::String("Panel caption".to_string())),
+        ),
+        (
+            "prop:config".to_string(),
+            SessionValue::Any(Any::Object(Box::new(
+                [
+                    ("panelId".to_string(), Any::String("panel-42".to_string())),
+                    ("pinned".to_string(), Any::True),
+                    ("columns".to_string(), Any::Integer(3)),
+                ]
+                .into_iter()
+                .collect(),
+            ))),
+        ),
+        (
+            "prop:items".to_string(),
+            SessionValue::Any(Any::Array(vec![
+                Any::String("alpha".to_string()),
+                Any::String("beta".to_string()),
+            ])),
+        ),
+    ];
+    page.add_raw_block(
+        "embed-custom-1",
+        "affine:embed-custom-panel",
+        2,
+        props,
+        Some("note"),
+        None,
+        30,
+    )
+    .unwrap();
+
+    let first = page.read_page_snapshot().unwrap();
+    let mut replica = PageDocSession::new("doc:unknown-embed", client_id_from_seed(12)).unwrap();
+    replica
+        .apply_remote_update_v1(&page.encode_update_v1().unwrap())
+        .unwrap();
+    let roundtripped = replica.read_page_snapshot().unwrap();
+    assert_eq!(roundtripped, first);
+
+    let node = roundtripped
+        .block("embed-custom-1")
+        .expect("unknown embed block present after roundtrip");
+    assert_eq!(node.flavour, "affine:embed-custom-panel");
+    assert_eq!(node.version, Some(2));
+    let BlockContent::Unknown(unknown) = &node.content else {
+        panic!("expected BlockContent::Unknown, got {:?}", node.content);
+    };
+    assert_eq!(unknown.id, "embed-custom-1");
+    assert_eq!(unknown.flavour, "affine:embed-custom-panel");
+    assert_eq!(unknown.version, Some(2));
+    assert_eq!(
+        unknown.prop_keys,
+        vec!["prop:caption", "prop:config", "prop:items", "prop:title"]
+    );
+    assert_eq!(node.props["prop:title"], "Quarterly Metrics");
+    assert_eq!(node.props["prop:caption"], "Panel caption");
+    assert_eq!(node.props["prop:config"]["panelId"], "panel-42");
+    assert_eq!(node.props["prop:config"]["pinned"], true);
+    assert_eq!(node.props["prop:config"]["columns"], 3);
+    assert_eq!(
+        node.props["prop:items"],
+        serde_json::json!(["alpha", "beta"])
+    );
+
+    // Updating one property keeps the unknown flavour and all sibling props intact.
+    replica
+        .set_block_caption("embed-custom-1", "Updated caption", 1_000)
+        .unwrap();
+    let mut back = PageDocSession::new("doc:unknown-embed", client_id_from_seed(13)).unwrap();
+    back.apply_remote_update_v1(&replica.encode_update_v1().unwrap())
+        .unwrap();
+    let updated = back.read_page_snapshot().unwrap();
+    let updated_node = updated.block("embed-custom-1").unwrap();
+    assert!(matches!(updated_node.content, BlockContent::Unknown(_)));
+    assert_eq!(updated_node.props["prop:caption"], "Updated caption");
+    assert_eq!(updated_node.props["prop:config"], node.props["prop:config"]);
+    assert_eq!(updated_node.props["prop:items"], node.props["prop:items"]);
+}

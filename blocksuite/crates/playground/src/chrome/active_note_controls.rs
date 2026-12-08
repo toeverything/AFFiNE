@@ -226,6 +226,58 @@ impl PlaygroundView {
         let hover_top = bar_rect.y.min(vp_rect.bottom());
         let hover_gap = bar_rect.y - hover_top;
         let hit_rect = FlowRect::new(bar_rect.x, hover_top, bar_rect.w, bar_rect.h + hover_gap);
+        let mut right_actions = div().flex_none().flex().items_center().gap(px(4.0));
+        if !readonly {
+            for (index, action) in self
+                .host_actions
+                .actions
+                .code_block_toolbar
+                .iter()
+                .enumerate()
+            {
+                let bid_host = block.block_id.clone();
+                let mut host_btn = div()
+                    .id(SharedString::from(format!(
+                        "an-code-host-{}-{}",
+                        action.id, bid_host
+                    )))
+                    .flex_none()
+                    .w(px(CODE_BUTTON_SIZE))
+                    .h(px(CODE_BUTTON_SIZE))
+                    .rounded(px(4.0))
+                    .bg(btn_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                        this.dispatch_overlay(
+                            OverlayEvent::CodeToolbarHostAction {
+                                block_id: bid_host.clone(),
+                                index,
+                            },
+                            w,
+                            cx,
+                        );
+                    }))
+                    .child(icon_el(action.icon, 16.0, palette.icon));
+                if fully_visible_in_viewport(&bar_rect, vp_w, vp_h) {
+                    host_btn = host_btn
+                        .snapshot(
+                            format_args!("{}.toolbar.{}", block.snapshot_id(), action.id),
+                            Some(PAGE_SURFACE_ID),
+                        )
+                        .snapshot_text(action.label);
+                }
+                right_actions = right_actions.child(host_btn);
+            }
+        }
+        right_actions = right_actions
+            .child(copy_btn)
+            .when(!readonly, |el| el.child(cap_btn).child(more_btn));
+
         let mut bar = place_rect(hit_rect)
             .id(SharedString::from(format!(
                 "an-code-toolbar-{}",
@@ -242,15 +294,7 @@ impl PlaygroundView {
             .gap(px(4.0))
             .child(lang_btn)
             .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(copy_btn)
-                    .when(!readonly, |el| el.child(cap_btn).child(more_btn)),
-            );
+            .child(right_actions);
         if fully_visible_in_viewport(&bar_rect, vp_w, vp_h) {
             bar = bar.snapshot(
                 format_args!("{}.toolbar", block.snapshot_id()),

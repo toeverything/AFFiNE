@@ -27,6 +27,9 @@ fn editor_action_visibility_filters_surfaces_between_local_and_cloud_workspaces(
             format_toolbar: true,
             slash_menu: true,
             empty_paragraph: true,
+            edgeless_selection: false,
+            code_block_toolbar: false,
+            image_block_toolbar: false,
             visible: Some(Rc::new(|scope, _| scope.account.is_some())),
             run: Rc::new(move |event, cx| {
                 started_cb.borrow_mut().push(event.surface);
@@ -172,6 +175,9 @@ fn panel_handle_open_sidebar_tab_expands_and_switches_right_sidebar() {
             format_toolbar: false,
             slash_menu: false,
             empty_paragraph: true,
+            edgeless_selection: false,
+            code_block_toolbar: false,
+            image_block_toolbar: false,
             visible: None,
             run: Rc::new(move |event, cx| {
                 *captured_cb.borrow_mut() = Some(event.panel.clone());
@@ -277,6 +283,9 @@ fn panel_handle_open_sidebar_tab_guards_visibility_close_navigation_split_pane_a
             format_toolbar: false,
             slash_menu: false,
             empty_paragraph: true,
+            edgeless_selection: false,
+            code_block_toolbar: false,
+            image_block_toolbar: false,
             visible: Some(Rc::new(move |scope, cx| {
                 // Calling `editors.for_doc(scope, cx)` inside `visible` must not double-lease.
                 assert!(editors_for_action.for_doc(scope, cx).is_some());

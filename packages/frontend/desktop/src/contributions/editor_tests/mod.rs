@@ -3,6 +3,7 @@
 //! `EditorHandle`.
 
 mod handle;
+mod surfaces;
 mod visibility_and_sidebar;
 
 use std::cell::{Cell, RefCell};
@@ -251,6 +252,9 @@ fn configure_actions(slots: &mut WindowContributions<'_>) {
         format_toolbar: true,
         slash_menu: true,
         empty_paragraph: true,
+        edgeless_selection: false,
+        code_block_toolbar: false,
+        image_block_toolbar: false,
         visible: None,
         run: run.clone(),
     });
@@ -262,6 +266,9 @@ fn configure_actions(slots: &mut WindowContributions<'_>) {
         format_toolbar: true,
         slash_menu: true,
         empty_paragraph: true,
+        edgeless_selection: false,
+        code_block_toolbar: false,
+        image_block_toolbar: false,
         visible: None,
         run,
     });
@@ -531,6 +538,9 @@ fn run_editor_action_guards_readonly_modal_and_reentrancy() {
             format_toolbar: true,
             slash_menu: false,
             empty_paragraph: true,
+            edgeless_selection: false,
+            code_block_toolbar: false,
+            image_block_toolbar: false,
             visible: None,
             run: Rc::new(move |event, cx| {
                 runs_cb.set(runs_cb.get() + 1);

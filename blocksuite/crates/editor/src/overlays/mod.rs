@@ -461,6 +461,8 @@ pub struct Overlays {
     comment_enabled: bool,
     host_toolbar_actions: Vec<HostAction>,
     host_slash_actions: Vec<HostAction>,
+    host_code_toolbar_actions: Vec<HostAction>,
+    host_image_toolbar_actions: Vec<HostAction>,
     drag: Option<BlockDrag>,
     /// Smooth 100 ms transition for the drop indicator line geometry.
     drop_indicator_motion: Option<DropIndicatorMotion>,

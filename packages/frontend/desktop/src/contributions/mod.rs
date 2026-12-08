@@ -1,29 +1,45 @@
-//! What an app root adds to the shell of each window: right sidebar tabs and editor actions.
-//! A public build adds none, so the shell is the same as without this module.
+//! What an app root adds to the shell of each window: right sidebar tabs, left sidebar
+//! navigation entries, and editor actions. A public build adds none, so the shell is the same
+//! as without this module.
 
+mod doc_directory;
 mod editor_actions;
 mod editor_handle;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod nav_and_directory_tests;
+mod navigation;
+#[cfg(test)]
 mod tab_cache_tests;
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use affine_client::{AccountAccess, remote::OpaqueEventHub};
 use affine_store::AccountScope;
 use ui::{AnyView, App, AppContext as _, Context, Entity, EntityId, WeakEntity};
 use ui_tokens::{ThemeMode, icons::IconDef};
 
+use doc_directory::LiveDirectory;
+pub use doc_directory::{DocDirectoryEntry, ShellDocDirectory};
 use editor_actions::AnchoredPanel;
 pub(crate) use editor_actions::render_anchored_panel;
 pub use editor_actions::{EditorAction, EditorActionEvent, PanelHandle};
 pub(crate) use editor_handle::LivePanes;
 pub use editor_handle::{EditorError, EditorHandle, ShellEditors};
+pub(crate) use navigation::render_corner_widget;
+pub use navigation::{CornerState, CornerWidget, ShellNavigation};
 pub use playground::{EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit};
 
 use crate::{
-    DesktopShellView, DocInspectorTab, cloud::StreamPorts, i18n::Locale, split_view::PaneId,
+    DesktopShellView, DocInspectorTab,
+    cloud::StreamPorts,
+    i18n::Locale,
+    split_view::{DesktopRoute, PaneId},
 };
 
 /// The start of every contributed ID, so that it never names a built-in element.
@@ -77,6 +93,31 @@ impl SidebarTab {
     }
 }
 
+/// A left sidebar navigation entry placed between `Notifications` and `Settings`.
+/// Clicking it opens its contributed full-pane view in the active workbench pane. The shell
+/// builds its view on first open for the active workspace and drops cached views when the
+/// workspace or account changes, or when the account is sealed, signs out, or signs in again.
+#[derive(Clone)]
+pub struct SidebarNavItem {
+    /// Starts with [`CONTRIBUTED_ID_PREFIX`] and is unique among contributed nav items.
+    pub id: &'static str,
+    pub label: &'static str,
+    /// The label in a shell language. `None` shows `label` in every language.
+    pub label_in: Option<fn(Locale) -> &'static str>,
+    pub icon: IconDef,
+    /// Whether the entry shows for the active workspace scope (`doc_id` is empty). `None` shows
+    /// it for every workspace.
+    pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
+    /// Runs while the shell renders, so it must not update the shell.
+    pub build: Rc<dyn Fn(&DocScope, &mut App) -> AnyView>,
+}
+
+impl SidebarNavItem {
+    pub(crate) fn label(&self, locale: Locale) -> &'static str {
+        self.label_in.map_or(self.label, |label| label(locale))
+    }
+}
+
 /// The theme of the shell. A contributed view that reads it while it renders renders again when
 /// the theme changes, and the shell does not build the view again.
 #[derive(Clone)]
@@ -117,6 +158,18 @@ impl WindowContributions<'_> {
         tabs.push((tab, Vec::new()));
     }
 
+    /// Add a left sidebar navigation entry between `Notifications` and `Settings`. An entry with
+    /// the same ID replaces it. An entry whose ID does not start with [`CONTRIBUTED_ID_PREFIX`]
+    /// is not added.
+    pub fn add_sidebar_nav_item(&mut self, item: SidebarNavItem) {
+        if !item.id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return;
+        }
+        let items = &mut self.shell.contributions.nav_items;
+        items.retain(|(known, _)| known.id != item.id);
+        items.push((item, Vec::new()));
+    }
+
     /// Add an editor action. An action with the same ID replaces it. An action whose ID does
     /// not start with [`CONTRIBUTED_ID_PREFIX`] is not added.
     pub fn add_editor_action(&mut self, action: EditorAction) {
@@ -129,6 +182,33 @@ impl WindowContributions<'_> {
             .retain(|known| known.action.id != action.action.id);
         contributions.actions.push(action);
         contributions.actions_revision += 1;
+    }
+
+    /// Mount a single floating widget at the bottom-right corner of the main workbench content
+    /// area, below shell modals. Replacing it drops any previous widget view. A widget whose ID
+    /// does not start with [`CONTRIBUTED_ID_PREFIX`] is ignored.
+    pub fn add_corner_widget(&mut self, widget: CornerWidget) {
+        if !widget.id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return;
+        }
+        self.shell.contributions.corner_widget = Some((widget, None));
+    }
+
+    /// Read-only document directory handle for the active workspace.
+    pub fn doc_directory(&self) -> ShellDocDirectory {
+        let contributions = &self.shell.contributions;
+        contributions.directory_used.set(true);
+        ShellDocDirectory::new(
+            contributions.shell.clone(),
+            contributions.live.clone(),
+            contributions.live_directory.clone(),
+        )
+    }
+
+    /// Restricted navigation handle targeting the active workbench pane.
+    pub fn navigation(&self) -> ShellNavigation {
+        let contributions = &self.shell.contributions;
+        ShellNavigation::new(contributions.shell.clone(), contributions.live.clone())
     }
 
     /// The maker of streamed-response ports of the signed-in accounts, or `None` when the host
@@ -173,14 +253,28 @@ struct TabView {
     view: AnyView,
 }
 
+/// A view of a contributed left-sidebar nav item for one pane and workspace.
+struct NavView {
+    pane_id: PaneId,
+    scope: DocScope,
+    epoch: Option<u64>,
+    view: AnyView,
+}
+
 pub(crate) struct Contributions {
     /// Each tab with its views, the most recently shown view last.
     tabs: Vec<(SidebarTab, Vec<TabView>)>,
+    /// Each left-sidebar navigation item with its per-pane cached workspace views.
+    nav_items: Vec<(SidebarNavItem, Vec<NavView>)>,
+    /// Optional floating bottom-right workbench widget with its cached workspace view.
+    corner_widget: Option<(CornerWidget, Option<TabView>)>,
     theme: ShellTheme,
     locale: ShellLocale,
     actions: Vec<EditorAction>,
     actions_revision: u64,
-    live: Rc<std::cell::RefCell<LivePanes>>,
+    live: Rc<RefCell<LivePanes>>,
+    live_directory: Rc<RefCell<LiveDirectory>>,
+    directory_used: Cell<bool>,
     /// The editor, action revision, and visibility mask that each pane editor got.
     bound: BTreeMap<PaneId, (EntityId, u64, Vec<bool>)>,
     panel: Option<AnchoredPanel>,
@@ -199,17 +293,31 @@ impl Contributions {
     ) -> Self {
         Self {
             tabs: Vec::new(),
+            nav_items: Vec::new(),
+            corner_widget: None,
             theme: ShellTheme(cx.new(|_| theme)),
             locale: ShellLocale(cx.new(|_| locale)),
             actions: Vec::new(),
             actions_revision: 0,
             live: Default::default(),
+            live_directory: Default::default(),
+            directory_used: Cell::new(false),
             bound: BTreeMap::new(),
             panel: None,
             panel_ids: 0,
             refocus: None,
             shell,
         }
+    }
+
+    /// Whether no contribution surface, directory handle, or active anchored panel is present.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+            && self.nav_items.is_empty()
+            && self.actions.is_empty()
+            && self.corner_widget.is_none()
+            && self.panel.is_none()
+            && !self.directory_used.get()
     }
 
     /// The tabs that show for `scope` at `placement`.
@@ -230,6 +338,84 @@ impl Contributions {
             .iter()
             .map(|(tab, _)| tab)
             .find(|tab| tab.id == id)
+    }
+
+    /// Left sidebar navigation entries that show for the workspace `scope`.
+    pub(crate) fn shown_nav_items<'a>(
+        &'a self,
+        scope: &'a DocScope,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a SidebarNavItem> {
+        self.nav_items
+            .iter()
+            .map(|(item, _)| item)
+            .filter(move |item| nav_item_shows(item, scope, cx))
+    }
+
+    pub(crate) fn nav_item(&self, id: &str) -> Option<&SidebarNavItem> {
+        self.nav_items
+            .iter()
+            .map(|(item, _)| item)
+            .find(|item| item.id == id)
+    }
+
+    /// The view of the left sidebar navigation entry `id` for `pane_id` in workspace `scope`, or
+    /// `None` when `id` is not registered or not visible for `scope`.
+    pub(crate) fn nav_view(
+        &mut self,
+        pane_id: PaneId,
+        id: &str,
+        scope: DocScope,
+        epoch: Option<u64>,
+        cx: &mut App,
+    ) -> Option<AnyView> {
+        let (item, views) = self.nav_items.iter_mut().find(|(item, _)| item.id == id)?;
+        if !nav_item_shows(item, &scope, cx) {
+            return None;
+        }
+        let kept = views
+            .iter()
+            .position(|kept| kept.pane_id == pane_id && kept.scope == scope && kept.epoch == epoch);
+        let shown = match kept {
+            Some(index) => views.remove(index),
+            None => NavView {
+                pane_id,
+                view: (item.build)(&scope, cx),
+                scope,
+                epoch,
+            },
+        };
+        let view = shown.view.clone();
+        views.push(shown);
+        if views.len() > TAB_VIEWS_PER_TAB {
+            views.remove(0);
+        }
+        Some(view)
+    }
+
+    /// The view of the registered corner widget for `state`, or `None` when none is registered
+    /// or it is hidden for `state`.
+    pub(crate) fn corner_widget_view(
+        &mut self,
+        state: &CornerState<'_>,
+        epoch: Option<u64>,
+        cx: &mut App,
+    ) -> Option<(&'static str, AnyView)> {
+        let (widget, cached) = self.corner_widget.as_mut()?;
+        if !widget.shows(state, cx) {
+            return None;
+        }
+        let reuse = cached
+            .as_ref()
+            .is_some_and(|kept| kept.scope == *state.scope && kept.epoch == epoch);
+        if !reuse {
+            *cached = Some(TabView {
+                view: (widget.build)(state.scope, cx),
+                scope: state.scope.clone(),
+                epoch,
+            });
+        }
+        cached.as_ref().map(|kept| (widget.id, kept.view.clone()))
     }
 
     /// The view of the contributed tab `tab` for `scope`, or `None` when the tab does not show
@@ -292,6 +478,12 @@ fn shows(tab: &SidebarTab, scope: &DocScope, cx: &App) -> bool {
         .is_none_or(|visible| visible(scope, cx))
 }
 
+fn nav_item_shows(item: &SidebarNavItem, scope: &DocScope, cx: &App) -> bool {
+    item.visible
+        .as_ref()
+        .is_none_or(|visible| visible(scope, cx))
+}
+
 impl DesktopShellView {
     /// Run `configure` on this window.
     pub fn configure(&mut self, configure: ShellConfigure) {
@@ -322,11 +514,19 @@ impl DesktopShellView {
         Locale::parse(&self.state.display_language)
     }
 
-    /// Whether a contributed view of `scope`, built in the sign-in `epoch`, may stay: its
-    /// account keeps the same sign-in and its access, its workspace still exists, and a
-    /// document of the active workspace is neither deleted nor in the trash.
-    fn keeps_tab_view(&self, scope: &DocScope, epoch: Option<u64>, active: &DocScope) -> bool {
-        let workspace_exists = match &scope.account {
+    pub(crate) fn route_title(&self, route: &DesktopRoute) -> String {
+        match route {
+            DesktopRoute::Contributed(id) => self
+                .contributions
+                .nav_item(id)
+                .map(|item| item.label(self.shell_locale()).to_owned())
+                .unwrap_or_else(|| id.clone()),
+            _ => self.state.route_title(route),
+        }
+    }
+
+    pub(super) fn workspace_is_accessible(&self, scope: &DocScope) -> bool {
+        match &scope.account {
             None => (self.state.store.workspaces.iter()).any(|ws| ws.id == scope.workspace_id),
             Some(account) => {
                 let workspace = (account.clone(), scope.workspace_id.clone());
@@ -341,33 +541,81 @@ impl DesktopShellView {
                             .any(|ws| ws.id == scope.workspace_id)
                     })
             }
-        };
+        }
+    }
+
+    /// Whether a contributed view of `scope`, built in the sign-in `epoch`, may stay: its
+    /// account keeps the same sign-in and its access, its workspace still exists, and a
+    /// document of the active workspace is neither deleted nor in the trash.
+    fn keeps_tab_view(&self, scope: &DocScope, epoch: Option<u64>, active: &DocScope) -> bool {
         let other_workspace =
             scope.account != active.account || scope.workspace_id != active.workspace_id;
         self.scope_epoch(scope) == epoch
-            && workspace_exists
+            && self.workspace_is_accessible(scope)
             && (other_workspace
                 || (self.state.store.get_doc(&scope.doc_id)).is_some_and(|doc| !doc.meta.trashed))
     }
 
+    /// Whether a left-sidebar contributed nav view may stay cached: it belongs to the active
+    /// workspace and account, keeps the same sign-in epoch, and the workspace stays accessible.
+    fn keeps_nav_view(&self, scope: &DocScope, epoch: Option<u64>, active: &DocScope) -> bool {
+        scope.account == active.account
+            && scope.workspace_id == active.workspace_id
+            && self.scope_epoch(scope) == epoch
+            && self.workspace_is_accessible(scope)
+    }
+
     /// Bring the contributions in line with the shell before it renders: the theme and the
-    /// language, the kept tab views, the shown editors, and the anchored panel.
+    /// language, the kept tab and nav views, the directory cache, the shown editors, and the
+    /// anchored panel.
     pub(crate) fn sync_contributions(&mut self, cx: &mut Context<Self>) {
         let locale = self.shell_locale();
         self.contributions
             .set_shell_inputs(self.state.theme, locale, cx);
+        let active = self.doc_scope("");
+        if self.state.split.has_contributed_routes() {
+            let visible_nav_ids: BTreeSet<&'static str> = self
+                .contributions
+                .shown_nav_items(&active, cx)
+                .map(|item| item.id)
+                .collect();
+            let nav_scope = self.state.current_scope();
+            self.state
+                .split
+                .retain_contributed_routes(&nav_scope, |id| visible_nav_ids.contains(id));
+            if !self.state.web_chrome {
+                self.state.split.sync_app_tab();
+            }
+        }
         if !self.contributions.tabs.is_empty() {
-            let active = self.doc_scope("");
             let mut tabs = std::mem::take(&mut self.contributions.tabs);
             for (_, views) in &mut tabs {
                 views.retain(|view| self.keeps_tab_view(&view.scope, view.epoch, &active));
             }
             self.contributions.tabs = tabs;
         }
-        if self.contributions.tabs.is_empty()
-            && self.contributions.actions.is_empty()
-            && self.contributions.panel.is_none()
-        {
+        if !self.contributions.nav_items.is_empty() {
+            let mounted: BTreeSet<PaneId> =
+                self.state.split.mounted_pane_ids().into_iter().collect();
+            let mut nav_items = std::mem::take(&mut self.contributions.nav_items);
+            for (_, views) in &mut nav_items {
+                views.retain(|view| {
+                    mounted.contains(&view.pane_id)
+                        && self.keeps_nav_view(&view.scope, view.epoch, &active)
+                });
+            }
+            self.contributions.nav_items = nav_items;
+        }
+        if let Some((widget, mut cached)) = self.contributions.corner_widget.take() {
+            if cached
+                .as_ref()
+                .is_some_and(|view| !self.keeps_nav_view(&view.scope, view.epoch, &active))
+            {
+                cached = None;
+            }
+            self.contributions.corner_widget = Some((widget, cached));
+        }
+        if self.contributions.is_empty() {
             self.contributions.bound.clear();
             let mut live = self.contributions.live.borrow_mut();
             if !live.panes.is_empty() {
@@ -376,6 +624,7 @@ impl DesktopShellView {
             live.active = None;
             return;
         }
+        self.sync_live_directory();
         self.sync_live_panes();
         self.close_stale_panel(cx);
         if !self.contributions.actions.is_empty() {

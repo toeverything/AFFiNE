@@ -106,6 +106,9 @@ fn configure(slots: &mut WindowContributions<'_>) {
         format_toolbar: true,
         slash_menu: true,
         empty_paragraph: true,
+        edgeless_selection: false,
+        code_block_toolbar: false,
+        image_block_toolbar: false,
         visible: None,
         run,
     });
@@ -528,6 +531,9 @@ fn configure_visibility_and_sidebar(slots: &mut WindowContributions<'_>) {
         format_toolbar: true,
         slash_menu: true,
         empty_paragraph: true,
+        edgeless_selection: false,
+        code_block_toolbar: false,
+        image_block_toolbar: false,
         visible: Some(Rc::new(|scope, _| {
             scope.account.is_some() || VIS_ENABLED.with(Cell::get)
         })),

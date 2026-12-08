@@ -41,12 +41,20 @@ pub enum DesktopRoute {
     Collection(String),
     Tag(String),
     Trash,
+    Contributed(String),
 }
 
 impl DesktopRoute {
     pub fn doc_id(&self) -> Option<&str> {
         match self {
             Self::Doc(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn contributed_id(&self) -> Option<&str> {
+        match self {
+            Self::Contributed(id) => Some(id.as_str()),
             _ => None,
         }
     }
@@ -59,6 +67,7 @@ impl DesktopRoute {
             Self::Collection(id) => NavTarget::Collection(id.clone()),
             Self::Tag(tag) => NavTarget::Tag(tag.clone()),
             Self::Trash => NavTarget::Trash,
+            Self::Contributed(_) => NavTarget::Home,
         }
     }
 
@@ -99,8 +108,16 @@ pub struct PaneState {
     pub block_flow: BlockFlow,
     pub edgeless: EdgelessCanvasState,
     next_tab_id: u64,
-    inactive_history: BTreeMap<u64, (NavHistory, BTreeMap<u64, DocViewMode>)>,
+    inactive_history: BTreeMap<
+        u64,
+        (
+            NavHistory,
+            BTreeMap<u64, DocViewMode>,
+            BTreeMap<u64, String>,
+        ),
+    >,
     active_history_modes: BTreeMap<u64, DocViewMode>,
+    active_history_contributed: BTreeMap<u64, String>,
 }
 
 impl PaneState {
@@ -111,6 +128,10 @@ impl PaneState {
             Origin::Direct(DirectKind::Home),
         );
         let seq = history.push(scope, target, origin, None);
+        let active_history_contributed = initial_route
+            .contributed_id()
+            .map(|cid| BTreeMap::from([(seq, cid.to_owned())]))
+            .unwrap_or_default();
         let tab = TabItem {
             id: 1,
             route: initial_route,
@@ -128,6 +149,7 @@ impl PaneState {
             next_tab_id: 2,
             inactive_history: BTreeMap::new(),
             active_history_modes: BTreeMap::from([(seq, mode)]),
+            active_history_contributed,
         }
     }
 
@@ -162,13 +184,24 @@ impl PaneState {
         }
     }
 
-    fn record_history(&mut self, scope: Scope, target: NavTarget, mode: DocViewMode) {
+    fn record_history(
+        &mut self,
+        scope: Scope,
+        target: NavTarget,
+        mode: DocViewMode,
+        contributed: Option<String>,
+    ) {
         let seq = self
             .history
             .push(scope, target, Origin::Direct(DirectKind::AllDocs), None);
         self.active_history_modes.insert(seq, mode);
+        if let Some(cid) = contributed {
+            self.active_history_contributed.insert(seq, cid);
+        }
         let history = &self.history;
         self.active_history_modes
+            .retain(|s, _| history.entry_by_seq(*s).is_some());
+        self.active_history_contributed
             .retain(|s, _| history.entry_by_seq(*s).is_some());
     }
 
@@ -178,11 +211,12 @@ impl PaneState {
             return;
         }
         let target = route.to_nav_target();
+        let contributed = route.contributed_id().map(str::to_owned);
         let active_mode = mode.unwrap_or_else(|| self.active_tab().mode);
         let tab = self.active_tab_mut();
         (tab.route, tab.mode) = (route, active_mode);
         self.reset_viewport();
-        self.record_history(scope, target, active_mode);
+        self.record_history(scope, target, active_mode, contributed);
     }
 
     /// Open `route` in a new tab (or focus an existing tab with the same route & mode).
@@ -195,13 +229,14 @@ impl PaneState {
             let already_active = self.active_tab == pos;
             self.select_tab(pos);
             let target = route.to_nav_target();
-            if self
-                .history
-                .current()
-                .is_none_or(|entry| entry.target != target)
-            {
+            let contributed = route.contributed_id().map(str::to_owned);
+            let same_current = self.history.current().is_some_and(|entry| {
+                entry.target == target
+                    && self.active_history_contributed.get(&entry.seq) == contributed.as_ref()
+            });
+            if !same_current {
                 self.active_tab_mut().mode = mode;
-                self.record_history(scope, target, mode);
+                self.record_history(scope, target, mode, contributed);
             } else if already_active {
                 self.history.touch_current_visit();
             }
@@ -240,6 +275,7 @@ impl PaneState {
             self.tabs.len()
         };
         let target = route.to_nav_target();
+        let contributed = route.contributed_id().map(str::to_owned);
         self.tabs.insert(
             index,
             TabItem {
@@ -254,12 +290,17 @@ impl PaneState {
         }
         if select {
             self.select_tab(index);
-            self.record_history(scope, target, mode);
+            self.record_history(scope, target, mode, contributed);
         } else {
             let mut history = NavHistory::default();
             let seq = history.push(scope, target, Origin::Direct(DirectKind::AllDocs), None);
-            self.inactive_history
-                .insert(id, (history, BTreeMap::from([(seq, mode)])));
+            let contributed_map = contributed
+                .map(|cid| BTreeMap::from([(seq, cid)]))
+                .unwrap_or_default();
+            self.inactive_history.insert(
+                id,
+                (history, BTreeMap::from([(seq, mode)]), contributed_map),
+            );
         }
         id
     }
@@ -303,10 +344,12 @@ impl PaneState {
         if idx < self.tabs.len() && idx != self.active_tab {
             let next_id = self.tabs[idx].id;
             let prev_id = self.active_tab().id;
-            let (history, modes) = self.inactive_history.remove(&next_id).unwrap_or_default();
+            let (history, modes, contributed) =
+                self.inactive_history.remove(&next_id).unwrap_or_default();
             let old = (
                 std::mem::replace(&mut self.history, history),
                 std::mem::replace(&mut self.active_history_modes, modes),
+                std::mem::replace(&mut self.active_history_contributed, contributed),
             );
             self.inactive_history.insert(prev_id, old);
             self.active_tab = idx;
@@ -319,7 +362,7 @@ impl PaneState {
         let inactive = self
             .inactive_history
             .values()
-            .flat_map(|(h, _)| h.entries());
+            .flat_map(|(h, _, _)| h.entries());
         self.history.entries().iter().chain(inactive)
     }
 
@@ -415,8 +458,12 @@ impl PaneState {
             return false;
         };
         let mode = self.active_history_modes.get(&entry.seq).copied();
+        let contributed = self.active_history_contributed.get(&entry.seq).cloned();
         let tab = self.active_tab_mut();
-        tab.route = DesktopRoute::from_nav_target(&entry.target);
+        tab.route = match contributed {
+            Some(id) => DesktopRoute::Contributed(id),
+            None => DesktopRoute::from_nav_target(&entry.target),
+        };
         if let Some(mode) = mode {
             tab.mode = mode;
         }
@@ -435,9 +482,16 @@ impl PaneState {
     }
 
     pub(super) fn retain_doc_routes(&mut self, scope: &Scope, openable: &impl Fn(&str) -> bool) {
-        for (history, modes) in std::iter::once((&mut self.history, &mut self.active_history_modes))
-            .chain(self.inactive_history.values_mut().map(|(h, m)| (h, m)))
-        {
+        for (history, modes, contributed) in std::iter::once((
+            &mut self.history,
+            &mut self.active_history_modes,
+            &mut self.active_history_contributed,
+        ))
+        .chain(
+            self.inactive_history
+                .values_mut()
+                .map(|(h, m, c)| (h, m, c)),
+        ) {
             let invalid: BTreeSet<_> = history
                 .entries()
                 .iter()
@@ -452,6 +506,7 @@ impl PaneState {
                 history.remove_target(scope, &NavTarget::Doc(id));
             }
             modes.retain(|seq, _| history.entry_by_seq(*seq).is_some());
+            contributed.retain(|seq, _| history.entry_by_seq(*seq).is_some());
         }
         let active_removed = self.active_route().doc_id().is_some_and(|id| !openable(id));
         let ensure_all_docs = |history: &mut NavHistory, modes: &mut BTreeMap<u64, DocViewMode>| {
@@ -468,13 +523,78 @@ impl PaneState {
         for tab in &mut self.tabs {
             if tab.route.doc_id().is_some_and(|id| !openable(id)) {
                 (tab.route, tab.mode) = (DesktopRoute::AllDocs, DocViewMode::Page);
-                if let Some((history, modes)) = self.inactive_history.get_mut(&tab.id) {
+                if let Some((history, modes, _)) = self.inactive_history.get_mut(&tab.id) {
                     ensure_all_docs(history, modes);
                 }
             }
         }
         if active_removed {
             ensure_all_docs(&mut self.history, &mut self.active_history_modes);
+            self.reset_viewport();
+        }
+    }
+
+    pub(super) fn has_contributed_routes(&self) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| matches!(tab.route, DesktopRoute::Contributed(_)))
+            || !self.active_history_contributed.is_empty()
+            || self
+                .inactive_history
+                .values()
+                .any(|(_, _, contributed)| !contributed.is_empty())
+    }
+
+    pub(super) fn retain_contributed_routes(
+        &mut self,
+        scope: &Scope,
+        valid: &impl Fn(&str) -> bool,
+    ) {
+        for (_, _, contributed) in std::iter::once((
+            &mut self.history,
+            &mut self.active_history_modes,
+            &mut self.active_history_contributed,
+        ))
+        .chain(
+            self.inactive_history
+                .values_mut()
+                .map(|(h, m, c)| (h, m, c)),
+        ) {
+            contributed.retain(|_, id| valid(id));
+        }
+        let active_removed = self
+            .active_route()
+            .contributed_id()
+            .is_some_and(|id| !valid(id));
+        let ensure_all_docs =
+            |history: &mut NavHistory,
+             modes: &mut BTreeMap<u64, DocViewMode>,
+             contributed: &mut BTreeMap<u64, String>| {
+                if history.current().is_none_or(|entry| {
+                    entry.target != NavTarget::AllDocs || contributed.contains_key(&entry.seq)
+                }) {
+                    let target = NavTarget::AllDocs;
+                    let origin = Origin::Direct(DirectKind::AllDocs);
+                    let seq = history.push(scope.clone(), target, origin, None);
+                    modes.insert(seq, DocViewMode::Page);
+                    contributed.remove(&seq);
+                }
+            };
+        for tab in &mut self.tabs {
+            if tab.route.contributed_id().is_some_and(|id| !valid(id)) {
+                (tab.route, tab.mode) = (DesktopRoute::AllDocs, DocViewMode::Page);
+                if let Some((history, modes, contributed)) = self.inactive_history.get_mut(&tab.id)
+                {
+                    ensure_all_docs(history, modes, contributed);
+                }
+            }
+        }
+        if active_removed {
+            ensure_all_docs(
+                &mut self.history,
+                &mut self.active_history_modes,
+                &mut self.active_history_contributed,
+            );
             self.reset_viewport();
         }
     }

@@ -230,6 +230,7 @@ pub enum EdgelessElementAction {
     MediaSetScale(f64),
     MediaReload,
     MediaInfo,
+    HostAction(&'static str),
 }
 
 /// Host callback for executing Edgeless element toolbar actions.

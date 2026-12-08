@@ -43,9 +43,10 @@ use ui_tokens::{DARK_THEME, LIGHT_THEME, Rgba, ThemeMode, ThemeTokens};
 use ui_tokens::{bundled_font_bytes, bundled_script_font_bytes};
 
 pub use contributions::{
-    CONTRIBUTED_ID_PREFIX, DocScope, EditRejected, EditorAction, EditorActionEvent, EditorError,
-    EditorHandle, EditorSelection, HostAction, HostActionSurface, PageEdit, PanelHandle,
-    ShellConfigure, ShellEditors, ShellLocale, ShellTheme, SidebarTab, SidebarTabPlacement,
+    CONTRIBUTED_ID_PREFIX, CornerState, CornerWidget, DocDirectoryEntry, DocScope, EditRejected,
+    EditorAction, EditorActionEvent, EditorError, EditorHandle, EditorSelection, HostAction,
+    HostActionSurface, PageEdit, PanelHandle, ShellConfigure, ShellDocDirectory, ShellEditors,
+    ShellLocale, ShellNavigation, ShellTheme, SidebarNavItem, SidebarTab, SidebarTabPlacement,
     TAB_VIEWS_PER_TAB, WindowContributions,
 };
 pub use doc_store::{

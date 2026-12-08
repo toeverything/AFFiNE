@@ -246,6 +246,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
     theme: PlaygroundTheme,
     can_download_blob: impl Fn(&str) -> bool,
     more_doc_actions: EdgelessMoreDocActions,
+    host_actions: &[crate::overlays::HostAction],
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Option<(AnyElement, Vec<FlowRect>)> {
@@ -406,6 +407,32 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         gap,
         items: Vec::new(),
     };
+
+    if !host_actions.is_empty() {
+        for action in host_actions {
+            row.push(
+                BTN_SIZE,
+                icon_action_btn(
+                    action.id,
+                    ui::snap_id!("chrome.edgeless_element_toolbar.{}", action.id),
+                    action.label,
+                    action.icon,
+                    false,
+                    show_tooltips,
+                    palette,
+                    EdgelessElementAction::HostAction(action.id),
+                    cx,
+                ),
+            );
+        }
+        if summary.can_release_from_group
+            || summary.can_wrap_frame
+            || summary.can_group
+            || summary.can_align
+        {
+            row.push(SEP_W, toolbar_separator(border_col));
+        }
+    }
 
     if summary.can_release_from_group {
         row.push(

@@ -10,7 +10,10 @@ use ui::{
 };
 
 use super::{DocScope, EditorHandle, ShellEditors};
-use crate::{DesktopShellView, DocInspectorTab, split_view::PaneId};
+use crate::{
+    DesktopShellView, DocInspectorTab,
+    split_view::{DocViewMode, PaneId},
+};
 
 /// The gap between the anchor and the panel, and the least distance of the panel from the
 /// window edges.
@@ -30,6 +33,12 @@ pub struct EditorAction {
     /// An unmodified `Space` at the caret of an empty paragraph, when no input method composes.
     /// The first action that asks for it gets it.
     pub empty_paragraph: bool,
+    /// Leading button on the Edgeless element selection toolbar.
+    pub edgeless_selection: bool,
+    /// Leading button on the desktop `affine:code` hover toolbar.
+    pub code_block_toolbar: bool,
+    /// Leading button on the `affine:image` toolbar (`overlay.image_toolbar`).
+    pub image_block_toolbar: bool,
     /// Whether the action shows for a document. `None` shows it for every document.
     pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
     /// Runs when the user starts the action. A returned view shows in a panel anchored at the
@@ -51,6 +60,9 @@ impl EditorAction {
 pub struct EditorActionEvent {
     pub id: &'static str,
     pub surface: HostActionSurface,
+    /// The block targeted by the action (such as a hovered code or image block, caret block, or
+    /// selected block), when present.
+    pub block_id: Option<String>,
     /// The editor of the page that the user started the action on.
     pub editor: EditorHandle,
     /// The selection or caret box in window coordinates.
@@ -133,6 +145,7 @@ pub(crate) struct PaneTarget {
     scope: DocScope,
     editor_id: EntityId,
     visit: (u64, u64),
+    mode: DocViewMode,
     page_generation: u64,
     epoch: Option<u64>,
 }
@@ -147,11 +160,17 @@ pub(crate) struct AnchoredPanel {
     focus: FocusHandle,
 }
 
-fn pane_visit(shell: &DesktopShellView, pane_id: PaneId) -> Option<(u64, u64)> {
+fn pane_visit_and_mode(
+    shell: &DesktopShellView,
+    pane_id: PaneId,
+) -> Option<((u64, u64), DocViewMode)> {
     let pane = (shell.state.split.panes.iter()).find(|pane| pane.id == pane_id)?;
     Some((
-        pane.active_tab().id,
-        pane.history.current().map_or(0, |entry| entry.seq),
+        (
+            pane.active_tab().id,
+            pane.history.current().map_or(0, |entry| entry.seq),
+        ),
+        pane.active_mode(),
     ))
 }
 
@@ -159,10 +178,7 @@ impl DesktopShellView {
     /// Record the editor that `pane_id` shows, and give it the editor actions once for each
     /// editor and each set of actions.
     pub(crate) fn connect_editor_actions(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
-        if self.contributions.tabs.is_empty()
-            && self.contributions.actions.is_empty()
-            && self.contributions.panel.is_none()
-        {
+        if self.contributions.is_empty() {
             return;
         }
         let editor = self.editor_host.pane_entity(pane_id);
@@ -217,10 +233,16 @@ impl DesktopShellView {
             format_toolbar: shown(|action| action.format_toolbar),
             slash_menu: shown(|action| action.slash_menu),
             empty_paragraph: shown(|action| action.empty_paragraph).first().copied(),
+            edgeless_selection: shown(|action| action.edgeless_selection),
+            code_block_toolbar: shown(|action| action.code_block_toolbar),
+            image_block_toolbar: shown(|action| action.image_block_toolbar),
         };
         let has_any = !host_actions.format_toolbar.is_empty()
             || !host_actions.slash_menu.is_empty()
-            || host_actions.empty_paragraph.is_some();
+            || host_actions.empty_paragraph.is_some()
+            || !host_actions.edgeless_selection.is_empty()
+            || !host_actions.code_block_toolbar.is_empty()
+            || !host_actions.image_block_toolbar.is_empty();
         self.contributions.bound.insert(pane_id, bound);
         let handler: Option<HostActionHandler> = has_any.then(|| {
             let shell = cx.weak_entity();
@@ -242,13 +264,13 @@ impl DesktopShellView {
         open
     }
 
-    /// Whether `target`'s pane still shows the same writable document, editor, visit,
+    /// Whether `target`'s pane still shows the same writable document, editor, visit, view mode,
     /// page generation, and account session epoch.
     pub(crate) fn pane_matches_target(&self, target: &PaneTarget, cx: &App) -> bool {
         let Some(pane) = self.live_pane(target.pane_id) else {
             return false;
         };
-        let Some(visit) = pane_visit(self, target.pane_id) else {
+        let Some((visit, mode)) = pane_visit_and_mode(self, target.pane_id) else {
             return false;
         };
         let Some(editor) = pane.editor.upgrade() else {
@@ -258,6 +280,7 @@ impl DesktopShellView {
             && pane.scope == target.scope
             && pane.editor_id == target.editor_id
             && visit == target.visit
+            && mode == target.mode
             && editor.read(cx).page_generation() == target.page_generation
             && self.scope_epoch(&target.scope) == target.epoch
     }
@@ -346,7 +369,7 @@ pub(super) fn run_editor_action(
         if pane.readonly || pane.scope.doc_id != event.page_id {
             return;
         }
-        let Some(visit) = pane_visit(view, pane_id) else {
+        let Some((visit, mode)) = pane_visit_and_mode(view, pane_id) else {
             return;
         };
         let Some(editor_entity) = pane.editor.upgrade() else {
@@ -364,6 +387,7 @@ pub(super) fn run_editor_action(
             scope: pane.scope,
             editor_id: pane.editor_id,
             visit,
+            mode,
             page_generation,
             epoch,
         };
@@ -401,6 +425,7 @@ pub(super) fn run_editor_action(
     let started = EditorActionEvent {
         id: event.id,
         surface: event.surface,
+        block_id: event.block_id,
         editor,
         anchor: event.anchor,
         panel: PanelHandle {

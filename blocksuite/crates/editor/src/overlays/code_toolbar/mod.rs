@@ -396,6 +396,46 @@ impl Overlays {
         // Right group: borderless 28x28 icon-only buttons (`button/secondary` + `--affine-shadow-1`).
         let mut right_group = div().flex().items_center().gap(px(4.0));
 
+        // 0. Optional leading host action buttons (only on writable pages).
+        if !scene.page_readonly {
+            for (index, action) in self.host_code_toolbar_actions().iter().enumerate() {
+                let mut btn = div()
+                    .id(action.id)
+                    .flex_none()
+                    .w(px(CODE_ICON_BTN))
+                    .h(px(CODE_ICON_BTN))
+                    .rounded(px(4.0))
+                    .bg(btn_bg)
+                    .shadow(shadow_1.clone().into())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(action.icon, 16.0, palette.icon));
+                if interactive {
+                    btn = btn
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_filled))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(target.on_click(
+                            cx,
+                            OverlayEvent::CodeToolbarHostAction {
+                                block_id: block.block_id.clone(),
+                                index,
+                            },
+                        ));
+                }
+                if bar_visible {
+                    btn = btn
+                        .snapshot(
+                            format_args!("{}.toolbar.{}", block.snapshot_id(), action.id),
+                            Some(PAGE_SURFACE_ID),
+                        )
+                        .snapshot_text(action.label);
+                }
+                right_group = right_group.child(btn);
+            }
+        }
+
         // 1. Copy (28x28 in-place DoneIcon swap + toast)
         let copy_ev = OverlayEvent::CopyCode(block.block_id.clone());
         let copy_glyph = if copied {

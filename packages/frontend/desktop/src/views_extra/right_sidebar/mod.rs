@@ -103,7 +103,7 @@ pub(super) fn available_tabs(route: &DesktopRoute) -> &'static [DocInspectorTab]
         | DesktopRoute::Journals
         | DesktopRoute::Collection(_)
         | DesktopRoute::Tag(_) => &[DocInspectorTab::Journal],
-        DesktopRoute::Trash => &[],
+        DesktopRoute::Trash | DesktopRoute::Contributed(_) => &[],
     }
 }
 

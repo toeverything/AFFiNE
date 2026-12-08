@@ -313,6 +313,12 @@ impl Overlays {
             OverlayEvent::HostAction(index) => {
                 self.run_toolbar_host_action(index, &mut effects);
             }
+            OverlayEvent::CodeToolbarHostAction { block_id, index } => {
+                self.run_code_toolbar_host_action(block_id, index, now_ms, &mut effects);
+            }
+            OverlayEvent::ImageToolbarHostAction { block_id, index } => {
+                self.run_image_toolbar_host_action(block_id, index, &mut effects);
+            }
             OverlayEvent::Format(action) => {
                 self.format(action, &mut effects);
                 if self.toolbar_submenu().is_some() {

@@ -6,6 +6,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     rc::Rc,
+    sync::Arc,
 };
 
 use blocksuite_playground_doc::{DocResult, read::PageSnapshot, session::PageDocSession};
@@ -35,7 +36,7 @@ pub(crate) struct LivePane {
 pub(crate) struct LivePanes {
     pub(crate) active: Option<PaneId>,
     pub(crate) panes: BTreeMap<PaneId, LivePane>,
-    rendering: Rc<Cell<bool>>,
+    pub(super) rendering: Rc<Cell<bool>>,
 }
 
 /// Marks the shell as rendering until it drops.
@@ -244,6 +245,44 @@ impl EditorHandle {
         view.read(cx)
             .shared_page_snapshot()
             .ok_or(EditorError::Stale)
+    }
+
+    /// Read raw bytes of a blob attached to the shown document, without copying.
+    pub fn blob_bytes(
+        &self,
+        source_id: &str,
+        cx: &App,
+    ) -> Result<Option<Arc<Vec<u8>>>, EditorError> {
+        let (view, _) = self.view(cx)?;
+        Ok(view.read(cx).document().blobs.get(source_id).cloned())
+    }
+
+    /// Insert blob bytes into the shown writable document's `BlobMap` under the same read-only
+    /// and IME composition guards as [`Self::edit_page`]. `DesktopEditorHost::sync_blobs`
+    /// persists and broadcasts the entry automatically on the next shell sync.
+    pub fn insert_blob(
+        &self,
+        source_id: String,
+        bytes: Arc<Vec<u8>>,
+        cx: &mut App,
+    ) -> Result<(), EditorError> {
+        let selection = self.selection_snapshot(cx)?;
+        if selection.readonly {
+            return Err(EditorError::ReadOnly);
+        }
+        if selection.composing {
+            return Err(EditorError::Composing);
+        }
+        let (view, _) = self.view(cx)?;
+        view.update(cx, |view, cx| {
+            view.edit_document(cx, |doc| {
+                doc.blobs.insert(source_id, bytes);
+            });
+        });
+        if let Some(shell) = self.editors.shell.upgrade() {
+            shell.update(cx, |_, cx| cx.notify());
+        }
+        Ok(())
     }
 
     /// Undo the last local step of the page, as `Mod+Z` does in the editor of the pane.

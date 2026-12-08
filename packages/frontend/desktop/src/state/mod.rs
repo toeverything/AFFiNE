@@ -764,6 +764,7 @@ impl DesktopAppState {
                 .unwrap_or_else(|| t.collection.to_string()),
             DesktopRoute::Tag(tag) => self.store.tag_label(tag),
             DesktopRoute::Trash => t.trash.to_string(),
+            DesktopRoute::Contributed(id) => id.clone(),
         }
     }
 }

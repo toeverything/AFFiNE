@@ -1,14 +1,16 @@
 //! Host actions on the formatting toolbar, the Slash menu, and `Space` in an empty paragraph,
 //! the read-only selection view of a host, and the paint-only block highlight.
 
-use std::{rc::Rc, time::Duration};
+use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
 use blocksuite_editor::{
     block_flow::{FlowKind, FlowLayout, FlowRect, PageViewport},
     overlays::HostActionRequest,
     theme::Palette,
 };
-use ui::{App, Bounds, Context, KeyDownEvent, Pixels, Task, Window, div, prelude::*, px, size};
+use ui::{
+    App, Bounds, Context, KeyDownEvent, Pixels, Task, Window, div, point, prelude::*, px, size,
+};
 
 pub use blocksuite_editor::overlays::{HostAction, HostActionSurface};
 
@@ -39,6 +41,12 @@ pub struct HostActions {
     /// Runs on an unmodified `Space` at the caret of an empty paragraph, when no input method
     /// composes. Without it `Space` types a space.
     pub empty_paragraph: Option<HostAction>,
+    /// Leading buttons on the Edgeless element selection toolbar.
+    pub edgeless_selection: Vec<HostAction>,
+    /// Leading buttons on the desktop `affine:code` hover toolbar.
+    pub code_block_toolbar: Vec<HostAction>,
+    /// Leading buttons on the `affine:image` toolbar (`overlay.image_toolbar`).
+    pub image_block_toolbar: Vec<HostAction>,
 }
 
 /// The selection of a page as a host reads it.
@@ -51,13 +59,17 @@ pub struct EditorSelection {
     /// The whole-block selection.
     pub blocks: Vec<String>,
     pub text: String,
+    /// Whether the editor currently shows the Edgeless canvas.
+    pub edgeless: bool,
+    /// Selected Edgeless item IDs in canvas paint order, or empty in Page mode.
+    pub edgeless_selection: Vec<String>,
     pub readonly: bool,
     pub composing: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct HostActionState {
-    actions: HostActions,
+    pub(crate) actions: HostActions,
     handler: Option<HostActionHandler>,
     page_generation: u64,
     highlight: Option<String>,
@@ -73,8 +85,12 @@ impl PlaygroundView {
         } else {
             HostActions::default()
         };
-        self.overlays
-            .set_host_actions(shown.format_toolbar.clone(), shown.slash_menu.clone());
+        self.overlays.set_host_actions(
+            shown.format_toolbar.clone(),
+            shown.slash_menu.clone(),
+            shown.code_block_toolbar.clone(),
+            shown.image_block_toolbar.clone(),
+        );
         self.host_actions.actions = shown;
         self.host_actions.handler = handler;
     }
@@ -106,14 +122,34 @@ impl PlaygroundView {
         let page_id = self.page_id.clone()?;
         let selection = self.editor.selection.as_ref();
         let point = |point: &DocPoint| (point.block_id.clone(), point.offset());
+        let edgeless = self.mode == PlaygroundMode::Edgeless;
+        let edgeless_selection = if edgeless {
+            let selected = &self.edgeless.authoring.selection;
+            let mut ordered = Vec::with_capacity(selected.len());
+            let mut seen = BTreeSet::new();
+            for item in self.edgeless.authoring.painted_items.iter() {
+                if selected.contains(&item.id) && seen.insert(item.id.as_str()) {
+                    ordered.push(item.id.clone());
+                }
+            }
+            for id in selected {
+                if !seen.contains(id.as_str()) {
+                    ordered.push(id.clone());
+                }
+            }
+            ordered
+        } else {
+            Vec::new()
+        };
         Some(EditorSelection {
             page_id,
             anchor: selection.map(|sel| point(&sel.anchor)),
             focus: selection.map(|sel| point(&sel.focus)),
             blocks: self.editor.block_selection.clone(),
             text: self.selected_plain_text(),
-            readonly: self.page_readonly
-                || (self.mode == PlaygroundMode::Edgeless && self.edgeless_readonly),
+            edgeless,
+            edgeless_selection,
+            readonly: self.page_readonly || (edgeless && self.edgeless_readonly),
             composing: self.has_active_ime_composition(cx),
         })
     }
@@ -212,7 +248,39 @@ impl PlaygroundView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.dispatch_host_action(request.id, request.surface, window, cx);
+        self.dispatch_host_action(request.id, request.surface, request.block_id, window, cx);
+    }
+
+    /// Report a host action started from the Edgeless element selection toolbar.
+    pub(crate) fn dispatch_edgeless_host_action(
+        &mut self,
+        id: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let block_id = self
+            .edgeless
+            .authoring
+            .single_selected()
+            .filter(|item| item.kind.is_block())
+            .map(|item| item.id.clone())
+            .or_else(|| {
+                self.edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|item| {
+                        item.kind.is_block() && self.edgeless.authoring.selection.contains(&item.id)
+                    })
+                    .map(|item| item.id.clone())
+            });
+        self.dispatch_host_action(
+            id,
+            HostActionSurface::EdgelessSelection,
+            block_id,
+            window,
+            cx,
+        );
     }
 
     /// Report the Slash host action with `key`, after the typed `/filter` is removed.
@@ -225,7 +293,7 @@ impl PlaygroundView {
         let found =
             (self.host_actions.actions.slash_menu.iter()).find(|action| action.key() == key);
         if let Some(action) = found.copied() {
-            self.dispatch_host_action(action.id, HostActionSurface::SlashMenu, window, cx);
+            self.dispatch_host_action(action.id, HostActionSurface::SlashMenu, None, window, cx);
         }
     }
 
@@ -259,7 +327,13 @@ impl PlaygroundView {
                 })
         });
         if empty_paragraph {
-            self.dispatch_host_action(action.id, HostActionSurface::EmptyParagraph, window, cx);
+            self.dispatch_host_action(
+                action.id,
+                HostActionSurface::EmptyParagraph,
+                None,
+                window,
+                cx,
+            );
         }
         empty_paragraph
     }
@@ -268,6 +342,7 @@ impl PlaygroundView {
         &mut self,
         id: &'static str,
         surface: HostActionSurface,
+        explicit_block_id: Option<String>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -276,23 +351,85 @@ impl PlaygroundView {
         else {
             return;
         };
-        let block_id = (self.editor.selection.as_ref())
-            .map(|sel| sel.focus.block_id.clone())
+        let block_id = explicit_block_id
+            .or_else(|| (self.editor.selection.as_ref()).map(|sel| sel.focus.block_id.clone()))
             .or_else(|| self.editor.block_selection.first().cloned());
+        let anchor = self.host_action_anchor(surface, block_id.as_deref(), window);
         let event = HostActionEvent {
             id,
             surface,
             page_id,
             block_id,
-            anchor: self.host_action_anchor(window),
+            anchor,
         };
         cx.defer(move |cx| handler(event, cx));
     }
 
-    /// The selection box, the caret box, or the box of the selected blocks, in window
-    /// coordinates. An edited Edgeless note maps its carets through the camera. Without any of
-    /// them it is the origin of the canvas.
-    fn host_action_anchor(&self, window: &Window) -> Bounds<Pixels> {
+    /// The selection box, the caret box, or the box of the targeted block, in window
+    /// coordinates. An edited Edgeless note or Edgeless selection maps through the camera.
+    /// Without any of them it is the origin of the canvas.
+    fn host_action_anchor(
+        &self,
+        surface: HostActionSurface,
+        block_id: Option<&str>,
+        window: &Window,
+    ) -> Bounds<Pixels> {
+        if surface == HostActionSurface::EdgelessSelection
+            && let Some(sel_box) = self.edgeless.authoring.selection_world_aabb()
+        {
+            let origin = self.canvas_origin();
+            let tl = self
+                .edgeless
+                .camera
+                .world_to_screen(point(px(sel_box.x), px(sel_box.y)), origin);
+            let br = self
+                .edgeless
+                .camera
+                .world_to_screen(point(px(sel_box.right()), px(sel_box.bottom())), origin);
+            return Bounds::new(
+                tl,
+                size((br.x - tl.x).max(px(2.0)), (br.y - tl.y).max(px(2.0))),
+            );
+        }
+        if matches!(
+            surface,
+            HostActionSurface::CodeBlockToolbar | HostActionSurface::ImageBlockToolbar
+        ) && let Some(bid) = block_id
+        {
+            if let (PlaygroundMode::Page, Some(layout)) = (self.mode, self.flow_layout())
+                && let Some(block) = layout.block(bid)
+            {
+                let world = if surface == HostActionSurface::ImageBlockToolbar {
+                    block
+                        .body
+                        .image_box()
+                        .map(|r| r.translated(block.x, block.y))
+                        .unwrap_or_else(|| block.rect())
+                } else {
+                    block.rect()
+                };
+                return self.screen_rect(world, window);
+            }
+            if self.mode == PlaygroundMode::Edgeless
+                && let Some((_, layout, Some(transform))) = self.active_overlay_target()
+                && let Some(block) = layout.block(bid)
+            {
+                let world = if surface == HostActionSurface::ImageBlockToolbar {
+                    block
+                        .body
+                        .image_box()
+                        .map(|r| r.translated(block.x, block.y))
+                        .unwrap_or_else(|| block.rect())
+                } else {
+                    block.rect()
+                };
+                let screen = transform.rect_to_screen(&world);
+                return Bounds::new(
+                    point(px(screen.x), px(screen.y)),
+                    size(px(screen.w), px(screen.h)),
+                );
+            }
+        }
         let selection = self.editor.selection.as_ref();
         let anchor = match (self.mode, self.flow_layout()) {
             (PlaygroundMode::Page, Some(layout)) => {

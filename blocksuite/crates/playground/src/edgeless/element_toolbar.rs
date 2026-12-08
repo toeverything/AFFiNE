@@ -93,6 +93,11 @@ impl EdgelessElementToolbarHost for PlaygroundView {
             self.open_edgeless_linked_doc(mode, window, cx);
             return;
         }
+        if let EdgelessElementAction::HostAction(id) = action {
+            self.dismiss_edgeless_element_popovers();
+            self.dispatch_edgeless_host_action(id, window, cx);
+            return;
+        }
         if matches!(action, EdgelessElementAction::CopyAsImage) {
             self.edgeless_copy_as_image(window, cx);
             return;
@@ -147,6 +152,7 @@ impl PlaygroundView {
             self.theme,
             |source_id| self.can_download_blob(source_id),
             more_doc_actions,
+            &self.host_actions.actions.edgeless_selection,
             window,
             cx,
         )

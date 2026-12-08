@@ -182,11 +182,12 @@ impl Overlays {
             .css_var("--affine-error-color")
             .unwrap_or(palette.icon);
 
+        let host_actions = self.host_image_toolbar_actions().to_vec();
         if touch {
             let btn = 44.0_f32;
             let gap = 2.0_f32;
             let sep_slot = 9.0_f32;
-            let scroll_btn_count = if has_blob { 7usize } else { 6usize };
+            let scroll_btn_count = host_actions.len() + if has_blob { 7usize } else { 6usize };
             let content_w = scroll_btn_count as f32 * btn + (scroll_btn_count - 1) as f32 * gap;
             let pinned_right_w = sep_slot + btn + 2.0 * gap;
             let width = (content_w + pinned_right_w + chrome).min(max_w).round();
@@ -199,16 +200,12 @@ impl Overlays {
             let rect = super::helpers::place_touch_docked_toolbar(vp, width, height);
             self.image_toolbar_rect = Some(rect);
 
-            let make_touch_btn = |id_suffix: &'static str,
-                                  active: bool,
-                                  action: ImageToolbarAction,
-                                  glyph: AnyElement,
-                                  cx: &mut Context<V>|
+            let make_touch_ev_btn = |id_suffix: &'static str,
+                                     active: bool,
+                                     ev: OverlayEvent,
+                                     glyph: AnyElement,
+                                     cx: &mut Context<V>|
              -> Box<dyn FnOnce(bool) -> AnyElement> {
-                let ev = OverlayEvent::ImageToolbarAction {
-                    block_id: block_id.to_string(),
-                    action,
-                };
                 let click_handler = emit(cx, move |_: &ClickEvent| ev.clone());
                 let brand_bg = palette.brand.opacity(0.14);
                 Box::new(move |fully_visible| {
@@ -241,8 +238,41 @@ impl Overlays {
                     el.into_any_element()
                 })
             };
+            let make_touch_btn = |id_suffix: &'static str,
+                                  active: bool,
+                                  action: ImageToolbarAction,
+                                  glyph: AnyElement,
+                                  cx: &mut Context<V>|
+             -> Box<dyn FnOnce(bool) -> AnyElement> {
+                make_touch_ev_btn(
+                    id_suffix,
+                    active,
+                    OverlayEvent::ImageToolbarAction {
+                        block_id: block_id.to_string(),
+                        action,
+                    },
+                    glyph,
+                    cx,
+                )
+            };
 
-            let mut items: Vec<(f32, Box<dyn FnOnce(bool) -> AnyElement>)> = vec![(
+            let mut items: Vec<(f32, Box<dyn FnOnce(bool) -> AnyElement>)> = Vec::new();
+            for (index, action) in host_actions.iter().enumerate() {
+                items.push((
+                    btn,
+                    make_touch_ev_btn(
+                        action.id,
+                        false,
+                        OverlayEvent::ImageToolbarHostAction {
+                            block_id: block_id.to_string(),
+                            index,
+                        },
+                        icon(action.icon, 16.0, palette.icon).into_any_element(),
+                        cx,
+                    ),
+                ));
+            }
+            items.push((
                 btn,
                 make_touch_btn(
                     "caption",
@@ -251,7 +281,7 @@ impl Overlays {
                     icon("CaptionIcon", 16.0, palette.icon).into_any_element(),
                     cx,
                 ),
-            )];
+            ));
             for (id_suffix, align) in [
                 ("align_left", BlockAlign::Left),
                 ("align_center", BlockAlign::Center),
@@ -355,7 +385,7 @@ impl Overlays {
         let chip = TOOLBAR_CHROME_BTN;
         let chip_gap = 4.0_f32;
         let can_download = has_blob && scene.can_download_blobs;
-        let chip_count = if can_download { 6usize } else { 5usize };
+        let chip_count = host_actions.len() + if can_download { 6usize } else { 5usize };
         let width = chip_count as f32 * chip + (chip_count - 1) as f32 * chip_gap;
         let height = chip;
         let img_screen = scene.world_to_screen(&img_world);
@@ -428,6 +458,21 @@ impl Overlays {
             .gap(px(chip_gap))
             .snapshot("overlay.image_toolbar", Some("root.canvas"));
         let mut slot = 0usize;
+        for (index, action) in host_actions.iter().enumerate() {
+            row = row.child(make_chip(
+                action.id,
+                action.label,
+                slot,
+                false,
+                OverlayEvent::ImageToolbarHostAction {
+                    block_id: block_id_owned.clone(),
+                    index,
+                },
+                icon(action.icon, 16.0, palette.icon).into_any_element(),
+                cx,
+            ));
+            slot += 1;
+        }
         if can_download {
             row = row.child(make_chip(
                 "download",

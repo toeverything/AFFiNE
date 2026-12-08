@@ -196,6 +196,13 @@ impl DesktopShellView {
         let switch = !self.tab_strip_has_sidebar_switch();
         let readonly = self.is_workspace_readonly();
         let prefs_path = self.state.prefs_path.as_deref();
+        let scope = self.doc_scope("");
+        let locale = self.shell_locale();
+        let contrib_nav: Vec<(&'static str, &'static [u8], &'static str)> = self
+            .contributions
+            .shown_nav_items(&scope, cx)
+            .map(|item| (item.id, item.icon.svg.as_bytes(), item.label(locale)))
+            .collect();
         let sidebar = &mut self.state.sidebar;
         let rows = &mut self.sidebar_rows;
         let store = &self.state.store;
@@ -207,6 +214,7 @@ impl DesktopShellView {
             prefs_path,
             (rows, &self.dnd),
             active_route,
+            &contrib_nav,
             (t, language),
             width,
             height,
@@ -226,6 +234,7 @@ impl DesktopShellView {
                 prefs_path,
                 (rows, &self.dnd),
                 active_route,
+                &contrib_nav,
                 (t, language),
                 width,
                 height,
@@ -246,6 +255,7 @@ pub(crate) fn render_sidebar(
     prefs_path: Option<&std::path::Path>,
     (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
     active_route: &DesktopRoute,
+    contributed_nav: &[(&'static str, &'static [u8], &'static str)],
     (t, language): (&'static WorkbenchStrings, &str),
     width: f32,
     viewport_height: f32,
@@ -256,7 +266,7 @@ pub(crate) fn render_sidebar(
     if !show_notifications {
         sidebar.notifications_trigger_bounds.set(None);
     }
-    let nav_count = if show_notifications { 4 } else { 3 };
+    let nav_count = (if show_notifications { 4 } else { 3 }) + contributed_nav.len();
     let header_height = HEADER_BASE_TOP
         + nav_count as f32 * NAV_ROW_HEIGHT
         + (nav_count - 1) as f32 * NAV_ROW_GAP
@@ -326,6 +336,20 @@ pub(crate) fn render_sidebar(
         this.state.sidebar.dismiss_popups();
         this.open_settings(window, cx);
     }));
+    let contributed_rows = contributed_nav.iter().map(|&(id, icon, label)| {
+        let selected = matches!(active_route, DesktopRoute::Contributed(active) if active == id);
+        route_row(
+            id,
+            icon,
+            label,
+            DesktopRoute::Contributed(id.to_owned()),
+            selected,
+            palette,
+            cx,
+        )
+        .snapshot(id, Some("desktop.sidebar"))
+        .snapshot_text(label)
+    });
     let nav_items = div()
         .flex()
         .flex_col()
@@ -334,7 +358,7 @@ pub(crate) fn render_sidebar(
         .child(all_docs_row)
         .child(journals_row)
         .children(notifications_row)
-        // Reserved slot for future contributed navigation entries above Settings.
+        .children(contributed_rows)
         .child(settings_row);
     let header = div()
         .flex()

@@ -158,6 +158,31 @@ impl SplitLayout {
         }
     }
 
+    pub(crate) fn has_contributed_routes(&self) -> bool {
+        self.panes
+            .iter()
+            .chain(
+                self.app_tab_splits
+                    .values()
+                    .flat_map(|split| split.panes.iter()),
+            )
+            .any(PaneState::has_contributed_routes)
+    }
+
+    pub(crate) fn retain_contributed_routes(
+        &mut self,
+        scope: &Scope,
+        valid: impl Fn(&str) -> bool,
+    ) {
+        for pane in self.panes.iter_mut().chain(
+            self.app_tab_splits
+                .values_mut()
+                .flat_map(|split| &mut split.panes),
+        ) {
+            pane.retain_contributed_routes(scope, &valid);
+        }
+    }
+
     pub fn set_split_ratio(&mut self, ratio: f32) {
         self.split_ratio = ratio.clamp(Self::MIN_RATIO, Self::MAX_RATIO);
     }

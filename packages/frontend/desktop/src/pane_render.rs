@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use ui::{
-    AnyElement, App, Context, Entity, IntoElement, ParentElement, RenderOnce, Styled, ViewElement,
-    Window, div, px,
+    AnyElement, AnyView, App, Context, Entity, IntoElement, ParentElement, RenderOnce, Styled,
+    ViewElement, Window, div, px,
 };
 use ui_tokens::ThemeMode;
 
@@ -39,6 +39,7 @@ pub(crate) fn render_pane_content(
     pane_height: f32,
     show_outline_rail: bool,
     page_header: PanePageHeader,
+    contributed_view: Option<AnyView>,
     cx: &mut Context<DesktopShellView>,
 ) -> AnyElement {
     let scroll_y = pane.scroll_y;
@@ -183,6 +184,25 @@ pub(crate) fn render_pane_content(
         DesktopRoute::Trash => {
             render_trash_view(pane_idx, store, scroll_y, palette, cx).into_any_element()
         }
+        DesktopRoute::Contributed(_) => match contributed_view {
+            Some(view) => div()
+                .w(px(pane_width))
+                .h(px(pane_height))
+                .overflow_hidden()
+                .bg(palette.bg_canvas)
+                .child(view)
+                .into_any_element(),
+            None => render_doc_list_view(
+                pane_idx,
+                "All Docs",
+                "All active collaborative documents in this workspace.",
+                Arc::clone(&store.views().visible),
+                pane_width,
+                palette,
+                cx,
+            )
+            .into_any_element(),
+        },
     }
 }
 

@@ -158,6 +158,16 @@ pub enum OverlayEvent {
     CreateComment,
     /// Run the host action at this index of the formatting toolbar.
     HostAction(usize),
+    /// Run the host action at `index` of the desktop `affine:code` hover toolbar.
+    CodeToolbarHostAction {
+        block_id: String,
+        index: usize,
+    },
+    /// Run the host action at `index` of `overlay.image_toolbar`.
+    ImageToolbarHostAction {
+        block_id: String,
+        index: usize,
+    },
     /// Execute a block conversion from desktop `FormatToolbar`'s `Turn into ▾` dropdown.
     FormatTurnInto(SlashCommand),
     /// Apply or clear a foreground text color from desktop `FormatToolbar`'s `Highlight` palette.
@@ -471,6 +481,7 @@ impl OverlayEvent {
                 | Self::EmbedToolbarAction { .. }
                 | Self::BookmarkToolbarAction { .. }
                 | Self::ImageToolbarAction { .. }
+                | Self::ImageToolbarHostAction { .. }
                 | Self::CalloutAction { .. }
                 | Self::LinkPopupAction(_)
                 | Self::CloseLinkPopup

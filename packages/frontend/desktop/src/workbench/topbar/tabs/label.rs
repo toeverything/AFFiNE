@@ -63,6 +63,10 @@ fn route_icon(shell: &DesktopShellView, route: &DesktopRoute, mode: DocViewMode)
         DesktopRoute::Collection(_) => COLLECTION_ICON_SVG,
         DesktopRoute::Tag(_) => TAG_ICON_SVG,
         DesktopRoute::Trash => TRASH_ICON_SVG,
+        DesktopRoute::Contributed(id) => shell
+            .contributions
+            .nav_item(id)
+            .map_or(DOC_ICON_SVG, |item| item.icon.svg.as_bytes()),
     }
 }
 
@@ -148,7 +152,7 @@ pub(super) fn render_tab_range(
             "{}",
             views
                 .clone()
-                .map(|(route, _)| shell.state.route_title(route))
+                .map(|(route, _)| shell.route_title(route))
                 .collect::<Vec<_>>()
                 .join(" | ")
         ));
@@ -326,7 +330,7 @@ pub(super) fn render_tab_range(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(shell.state.route_title(route)),
+                            .child(shell.route_title(route)),
                     )
                 });
             if view == 0 {

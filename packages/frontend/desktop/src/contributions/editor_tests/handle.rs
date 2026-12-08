@@ -352,3 +352,73 @@ fn editor_handle_local_commits_ignores_remote_updates_and_counts_direct_document
     assert!(has_block("e-doc-edit"));
     assert_eq!(commits(), before + 1);
 }
+
+#[test]
+fn editor_handle_blob_bytes_and_insert_blob_enforce_readonly_persistence_and_staleness() {
+    use std::sync::Arc;
+
+    let ui = Ui::new();
+    let handle = ui.handle().expect("handle of the shown document");
+    assert_eq!(
+        ui.app(|cx| handle.blob_bytes("missing-blob", cx)).unwrap(),
+        None
+    );
+
+    // Writable insert writes to the editor BlobMap, reads back zero-copy, and syncs to store.
+    let payload = Arc::new(b"neutral-blob-payload".to_vec());
+    ui.app(|cx| handle.insert_blob("blob-contrib-1".into(), Arc::clone(&payload), cx))
+        .unwrap();
+    ui.frame();
+    let read_back = ui
+        .app(|cx| handle.blob_bytes("blob-contrib-1", cx))
+        .unwrap()
+        .expect("inserted blob");
+    assert_eq!(read_back.as_slice(), payload.as_slice());
+    assert!(Arc::ptr_eq(&read_back, &payload));
+    ui.shell(|shell, _, _| {
+        let ws_id = shell.state.store.active_workspace().id.clone();
+        assert_eq!(
+            shell
+                .editor_host()
+                .workspace_blobs_snapshot(&ws_id)
+                .get("blob-contrib-1")
+                .map(Vec::as_slice),
+            Some(payload.as_slice())
+        );
+    });
+
+    // Locked pane refuses `insert_blob` before any write.
+    let (pane, tab) = ui.shell(|shell, _, cx| {
+        let pane = shell.state.split.active();
+        let ids = (pane.id, pane.active_tab().id);
+        assert!(shell.toggle_pane_lock(ids.0, ids.1, DOC));
+        cx.notify();
+        ids
+    });
+    let locked =
+        ui.app(|cx| handle.insert_blob("blob-locked".into(), Arc::new(b"nope".to_vec()), cx));
+    assert!(matches!(locked, Err(EditorError::ReadOnly)), "{locked:?}");
+    assert_eq!(
+        ui.app(|cx| handle.blob_bytes("blob-locked", cx)).unwrap(),
+        None
+    );
+    ui.shell(|shell, _, cx| {
+        assert!(!shell.toggle_pane_lock(pane, tab, DOC));
+        cx.notify();
+    });
+
+    // Navigating away makes both `blob_bytes` and `insert_blob` fail with `EditorError::Stale`.
+    ui.shell(|shell, _, cx| {
+        shell.state.navigate_active_pane(DesktopRoute::AllDocs);
+        cx.notify();
+    });
+    ui.frame();
+    assert!(matches!(
+        ui.app(|cx| handle.blob_bytes("blob-contrib-1", cx)),
+        Err(EditorError::Stale)
+    ));
+    assert!(matches!(
+        ui.app(|cx| handle.insert_blob("blob-stale".into(), Arc::new(b"stale".to_vec()), cx)),
+        Err(EditorError::Stale)
+    ));
+}

@@ -47,6 +47,7 @@ impl SavedRoute {
             DesktopRoute::Collection(id) => ("collection", Some(id)),
             DesktopRoute::Tag(id) => ("tag", Some(id)),
             DesktopRoute::Trash => ("trash", None),
+            DesktopRoute::Contributed(id) => ("contributed", Some(id)),
         };
         Self {
             kind: kind.to_owned(),
@@ -70,6 +71,9 @@ impl SavedRoute {
             ("collection", Some(id)) => DesktopRoute::Collection(id),
             ("tag", Some(id)) => DesktopRoute::Tag(id),
             ("trash", _) => DesktopRoute::Trash,
+            ("contributed", Some(id)) if id.starts_with(crate::CONTRIBUTED_ID_PREFIX) => {
+                DesktopRoute::Contributed(id)
+            }
             _ => DesktopRoute::AllDocs,
         };
         Some((route, DocViewMode::Page))

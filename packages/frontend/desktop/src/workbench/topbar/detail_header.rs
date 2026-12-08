@@ -236,7 +236,7 @@ pub(in crate::workbench) fn render_detail_header(
                 ),
             )
         } else {
-            let title = SharedString::from(shell.state.route_title(route));
+            let title = SharedString::from(shell.route_title(route));
             header = header.snapshot_text(title.clone());
             if matches!(
                 route,
@@ -351,7 +351,7 @@ pub(in crate::workbench) fn render_detail_header(
         {
             title = title.flex_1().child(edit.input.clone());
         } else {
-            let label = title_label(shell.state.route_title(route).into());
+            let label = title_label(shell.route_title(route).into());
             title = if writable {
                 let target = target.clone();
                 let original = entry.meta.title.clone();

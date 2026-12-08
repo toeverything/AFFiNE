@@ -40,25 +40,37 @@ pub enum HostActionSurface {
     SlashMenu,
     /// `Space` in an empty paragraph.
     EmptyParagraph,
+    /// Leading buttons on the Edgeless element selection toolbar.
+    EdgelessSelection,
+    /// Leading buttons on the desktop `affine:code` hover toolbar.
+    CodeBlockToolbar,
+    /// Leading buttons on the `affine:image` toolbar (`overlay.image_toolbar`).
+    ImageBlockToolbar,
 }
 
 /// A host action that the user started.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostActionRequest {
     pub id: &'static str,
     pub surface: HostActionSurface,
+    /// The block targeted by a block-toolbar action, when known.
+    pub block_id: Option<String>,
 }
 
 impl Overlays {
-    /// Show `format_toolbar` as a leading button group of the formatting toolbar over text,
-    /// and `slash_menu` as rows before the built-in Slash rows.
+    /// Set host actions for the formatting toolbar, Slash menu, desktop `affine:code` hover
+    /// toolbar, and `affine:image` toolbar.
     pub fn set_host_actions(
         &mut self,
         format_toolbar: Vec<HostAction>,
         slash_menu: Vec<HostAction>,
+        code_block_toolbar: Vec<HostAction>,
+        image_block_toolbar: Vec<HostAction>,
     ) {
         self.host_toolbar_actions = format_toolbar;
         self.host_slash_actions = slash_menu;
+        self.host_code_toolbar_actions = code_block_toolbar;
+        self.host_image_toolbar_actions = image_block_toolbar;
     }
 
     pub(super) fn host_toolbar_actions(&self) -> &[HostAction] {
@@ -67,6 +79,14 @@ impl Overlays {
 
     pub(super) fn host_slash_actions(&self) -> &[HostAction] {
         &self.host_slash_actions
+    }
+
+    pub(super) fn host_code_toolbar_actions(&self) -> &[HostAction] {
+        &self.host_code_toolbar_actions
+    }
+
+    pub(super) fn host_image_toolbar_actions(&self) -> &[HostAction] {
+        &self.host_image_toolbar_actions
     }
 
     /// Report the toolbar action `index` and close the toolbar dropdowns.
@@ -82,6 +102,48 @@ impl Overlays {
         effects.host_action = Some(HostActionRequest {
             id: action.id,
             surface: HostActionSurface::FormatToolbar,
+            block_id: None,
+        });
+        effects.redraw = true;
+    }
+
+    /// Report the code-block toolbar host action `index` for `block_id`.
+    pub(super) fn run_code_toolbar_host_action(
+        &mut self,
+        block_id: String,
+        index: usize,
+        now_ms: f64,
+        effects: &mut OverlayEffects,
+    ) {
+        let Some(action) = self.host_code_toolbar_actions.get(index).copied() else {
+            return;
+        };
+        self.close_code_more_menu(now_ms);
+        self.close_code_lang_picker(now_ms);
+        effects.host_action = Some(HostActionRequest {
+            id: action.id,
+            surface: HostActionSurface::CodeBlockToolbar,
+            block_id: Some(block_id),
+        });
+        effects.redraw = true;
+    }
+
+    /// Report the image-block toolbar host action `index` for `block_id`.
+    pub(super) fn run_image_toolbar_host_action(
+        &mut self,
+        block_id: String,
+        index: usize,
+        effects: &mut OverlayEffects,
+    ) {
+        let Some(action) = self.host_image_toolbar_actions.get(index).copied() else {
+            return;
+        };
+        self.block_submenu = None;
+        self.image_submenu_rect = None;
+        effects.host_action = Some(HostActionRequest {
+            id: action.id,
+            surface: HostActionSurface::ImageBlockToolbar,
+            block_id: Some(block_id),
         });
         effects.redraw = true;
     }
