@@ -1869,3 +1869,312 @@ mod controls_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod collaboration_popovers {
+    use super::*;
+
+    #[test]
+    fn notifications_delete_all_reads_unloaded_pages_once() {
+        use std::{cell::Cell, rc::Rc};
+
+        use affine_client::remote::{
+            Notification, NotificationsPort, Page, PageQuery, RemoteFuture,
+        };
+        use affine_store::AccountScope;
+
+        use super::super::comments_tests::{Desktop, DiscussionPorts};
+
+        #[derive(Default)]
+        struct Calls {
+            read_all: Cell<usize>,
+            next_page: Cell<usize>,
+        }
+
+        struct PagedInbox(Rc<Calls>);
+
+        impl NotificationsPort for PagedInbox {
+            fn list_notifications<'a>(
+                &'a mut self,
+                scope: &'a AccountScope,
+                query: &'a PageQuery,
+            ) -> RemoteFuture<'a, Page<Notification>> {
+                Box::pin(async move {
+                    let first_page = query.after().is_none();
+                    if !first_page {
+                        self.0.next_page.set(self.0.next_page.get() + 1);
+                    }
+                    let mut source = DiscussionPorts {
+                        notifications_read: self.0.read_all.get() > 0,
+                        ..Default::default()
+                    };
+                    let mut page = source.list_notifications(scope, query).await?;
+                    let id = if first_page { "comment" } else { "mention" };
+                    page.items.retain(|entry| entry.id == id);
+                    page.total_count = 2;
+                    page.has_next_page = first_page;
+                    page.end_cursor = first_page.then(|| id.into());
+                    Ok(page)
+                })
+            }
+
+            fn read_notification<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+            ) -> RemoteFuture<'a, bool> {
+                panic!("Delete all must not read notifications one at a time")
+            }
+
+            fn read_all_notifications<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+            ) -> RemoteFuture<'a, bool> {
+                self.0.read_all.set(self.0.read_all.get() + 1);
+                Box::pin(async { Ok(true) })
+            }
+        }
+
+        let calls = Rc::new(Calls::default());
+        let desktop = Desktop::open_with(
+            ThemeMode::Light,
+            DiscussionPorts::default(),
+            Box::new(PagedInbox(calls.clone())),
+        );
+        desktop.click("desktop.notifications.trigger");
+        desktop.update(|view, _, _| {
+            assert_eq!(view.cloud.notifications.unread(), 0);
+            assert!(view.cloud.notifications.may_have_more_unread());
+        });
+        desktop.click("desktop.notifications.actions");
+        desktop.click("desktop.notifications.read_all");
+        assert_eq!(calls.read_all.get(), 1);
+        assert_eq!(calls.next_page.get(), 0);
+        assert!(!desktop.has("desktop.notifications.actions"));
+    }
+
+    #[test]
+    fn comment_filter_notification_menu_import_and_history_render_in_both_themes() {
+        use std::path::PathBuf;
+
+        use affine_client::remote::{
+            DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot, RemoteFuture,
+        };
+        use affine_store::AccountScope;
+        use blocksuite_playground_doc::{schema::ParagraphType, session::PageDocSession};
+
+        use super::super::comments_tests::{DOC, Desktop, DiscussionPorts};
+        use crate::cloud::DesktopCollabPorts;
+
+        struct HistoryPort;
+        impl DocHistoryPort for HistoryPort {
+            fn list_doc_histories<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+                _: &'a str,
+                _: Option<&'a str>,
+                _: u32,
+            ) -> RemoteFuture<'a, DocHistoryPage> {
+                Box::pin(async {
+                    Ok(DocHistoryPage {
+                        entries: [1_765_000_200_000_i64, 1_765_000_100_000, 1_764_900_000_000]
+                            .into_iter()
+                            .map(|timestamp_ms| DocHistoryEntry {
+                                timestamp_ms,
+                                opaque_version_token: timestamp_ms.to_string(),
+                                editor_name: Some("Lin".into()),
+                                editor_avatar_url: None,
+                            })
+                            .collect(),
+                        has_more: false,
+                    })
+                })
+            }
+
+            fn fetch_history_snapshot<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+                doc: &'a str,
+                entry: &'a DocHistoryEntry,
+            ) -> RemoteFuture<'a, DocHistorySnapshot> {
+                Box::pin(async move {
+                    let mut page = PageDocSession::new(doc, 97).unwrap();
+                    page.add_block(
+                        "page",
+                        BlockSpec::Page {
+                            title: if entry.timestamp_ms == 1_765_000_200_000 {
+                                "Offline Sync Protocol"
+                            } else {
+                                "Offline Sync Protocol (draft)"
+                            }
+                            .into(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "note",
+                        BlockSpec::Note { xywh: None },
+                        Some("page"),
+                        None,
+                        2,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "summary",
+                        BlockSpec::Paragraph {
+                            paragraph_type: ParagraphType::Text,
+                            text: "The client saves offline changes locally and delivers them in edit order when the connection returns.".into(),
+                        },
+                        Some("note"),
+                        None,
+                        3,
+                    ).unwrap();
+                    Ok(DocHistorySnapshot {
+                        timestamp_ms: entry.timestamp_ms,
+                        update_v1: page.encode_update_v1().unwrap(),
+                    })
+                })
+            }
+
+            fn archive_before_recover<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+                _: &'a str,
+                _: &'a DocHistoryEntry,
+            ) -> RemoteFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let desktop = Desktop::open_with(
+                theme,
+                DiscussionPorts::default(),
+                Box::new(DiscussionPorts::default()),
+            );
+            let save = |surface: &str| {
+                if let Some(out) = std::env::var_os("AFFINE_DISCUSSION_SCREENSHOTS") {
+                    let out = PathBuf::from(out);
+                    std::fs::create_dir_all(&out).unwrap();
+                    let image = desktop.update(|_, window, _| window.render_to_image().unwrap());
+                    assert_eq!(image.dimensions(), (1280, 800));
+                    image
+                        .save(out.join(format!("desktop-{surface}-{name}.png")))
+                        .unwrap();
+                }
+            };
+
+            assert!(desktop.has("desktop.comments.thread.thread"));
+            assert!(!desktop.has("desktop.comments.thread.resolved"));
+            desktop.click("desktop.comments.filter");
+            desktop.click("desktop.comments.filter.resolved");
+            assert!(desktop.has("desktop.comments.thread.thread"));
+            assert!(desktop.has("desktop.comments.thread.resolved"));
+            desktop.click("desktop.comments.filter");
+            save("comments-filter");
+            desktop.click("desktop.comments.filter.resolved");
+
+            desktop.click("desktop.notifications.trigger");
+            desktop.click("desktop.notifications.actions");
+            assert!(desktop.has("desktop.notifications.read_all"));
+            save("notifications-menu");
+            desktop.click("desktop.notifications.read_all");
+            assert_eq!(
+                desktop.update(|view, _, _| view.cloud.notifications.unread()),
+                0
+            );
+            assert!(!desktop.has("desktop.notifications.entry.mention"));
+
+            desktop.update(|view, window, cx| {
+                view.cloud.notifications.visible = false;
+                view.show_doc_import(window, cx);
+            });
+            desktop.frame();
+            desktop.update(|_, window, _| {
+                let frame = window.frame_snapshot();
+                let markdown = frame.elements["desktop.header.import.markdown"].bounds;
+                let html = frame.elements["desktop.header.import.html"].bounds;
+                let snapshot = frame.elements["desktop.header.import.snapshot"].bounds;
+                assert_eq!(markdown.x, html.x);
+                assert_eq!(html.x, snapshot.x);
+                assert_eq!(markdown.width, html.width);
+                assert_eq!(html.width, snapshot.width);
+                assert_eq!(html.y - markdown.bottom(), 12.0);
+                assert_eq!(snapshot.y - html.bottom(), 12.0);
+            });
+            save("import");
+
+            desktop.update(|view, window, cx| {
+                view.close_header_overlay(window, cx);
+                view.attach_collab_ports(
+                    DesktopCollabPorts {
+                        history: Some(Box::new(HistoryPort)),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                view.open_doc_history(DOC, cx);
+            });
+            desktop.frame();
+            let day = desktop.update(|_, window, _| {
+                let frame = window.frame_snapshot();
+                let preview = frame.elements["desktop.history.content"].bounds;
+                let timeline = frame.elements["desktop.history.timeline"].bounds;
+                assert!(preview.right() <= timeline.x);
+                frame
+                    .elements
+                    .keys()
+                    .filter(|id| id.starts_with("desktop.history.day."))
+                    .max()
+                    .expect("latest history day")
+                    .to_string()
+            });
+            save("history");
+            desktop.click(&day);
+            assert!(!desktop.has("desktop.history.entry.0"));
+            desktop.click(&day);
+            assert!(desktop.has("desktop.history.entry.0"));
+            desktop.click("desktop.history.entry.1");
+            desktop.update(|shell, _, _| {
+                let history = shell.collab.history.as_ref().expect("history");
+                assert_eq!(history.selected_idx, Some(1));
+                assert_eq!(
+                    history.preview_session.current().expect("snapshot").title(),
+                    "Offline Sync Protocol (draft)",
+                );
+            });
+
+            let account = desktop.update(|view, _, cx| {
+                view.close_doc_history(cx);
+                let account = view.cloud.active_scope.take();
+                view.sync_notification_inbox(cx);
+                view.toggle_notifications(cx);
+                account.expect("active account")
+            });
+            desktop.frame();
+            assert!(desktop.has("desktop.notifications.sign_in"));
+            save("notifications-signed-out");
+            desktop.update(|view, _, cx| {
+                assert!(view.collab_runtime.notifications.is_none());
+                view.cloud.active_scope = Some(account);
+                cx.notify();
+            });
+            desktop.frame();
+            assert!(desktop.has("desktop.notifications.sign_in"));
+            desktop.click("desktop.notifications.sign_in");
+            assert!(!desktop.has("desktop.notifications"));
+            desktop.update(|view, _, _| {
+                assert!(matches!(
+                    view.cloud.dialog,
+                    Some(crate::cloud::CloudDialog::SignIn { .. })
+                ));
+            });
+        }
+    }
+}

@@ -504,6 +504,9 @@ fn resolving_or_deleting_a_comment_syncs_document_marks_when_locked_or_switched(
         false
     )));
 
+    assert!(!desktop.has("desktop.comments.resolve.thread"));
+    desktop.click("desktop.comments.filter");
+    desktop.click("desktop.comments.filter.resolved");
     desktop.click("desktop.comments.resolve.thread");
     assert!(comment_mark_states(&desktop, DOC).contains(&(
         "annotation".into(),

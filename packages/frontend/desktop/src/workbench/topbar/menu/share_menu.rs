@@ -382,7 +382,7 @@ fn render_local_guidance_card(
             }));
     }
 
-    let icon_tint = palette.text_secondary.opacity(0.16);
+    let icon_tint = palette.accent.opacity(0.32);
     div()
         .id("desktop.header.share.local_card")
         .snapshot(
@@ -391,7 +391,7 @@ fn render_local_guidance_card(
         )
         .w_full()
         .min_h(px(84.0))
-        .px(px(12.0))
+        .px(px(8.0))
         .py(px(12.0))
         .rounded(px(4.0))
         .bg(card_bg)
@@ -415,8 +415,9 @@ fn render_local_guidance_card(
                             Some("desktop.header.share.local_card"),
                         )
                         .snapshot_text(ls.local_cloud_description)
+                        .px(px(6.0))
                         .text_size(px(12.0))
-                        .line_height(px(18.0))
+                        .line_height(px(20.0))
                         .text_color(palette.text_secondary)
                         .child(ls.local_cloud_description),
                 )
@@ -429,7 +430,7 @@ fn render_local_guidance_card(
                     ui::snap_id!("desktop.header.share.local_graphic"),
                     Some("desktop.header.share.local_card"),
                 )
-                .w(px(72.0))
+                .w(px(104.0))
                 .h(px(72.0))
                 .flex_shrink(0.0)
                 .flex()

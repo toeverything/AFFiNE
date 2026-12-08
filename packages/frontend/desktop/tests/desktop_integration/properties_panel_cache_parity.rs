@@ -417,6 +417,12 @@ fn builtin_rows_render_web_icons_aligned_with_custom_rows() -> Result<()> {
     ];
     for theme in [ThemeMode::Light, ThemeMode::Dark] {
         let (mut state, ids) = state(theme);
+        assert!(state.store.edit_workspace_custom_property(
+            "pageWidth",
+            None,
+            Some("always-show"),
+            false,
+        ));
         for (id, kind, index) in [
             ("docPrimaryMode", "docPrimaryMode", "a0000002"),
             ("journal", "journal", "a0000003"),

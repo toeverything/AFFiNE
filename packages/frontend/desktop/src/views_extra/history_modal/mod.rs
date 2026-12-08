@@ -1,6 +1,12 @@
 //! Two-pane document history modal (`Preview | Changes` + timeline + restore confirmation).
 
-use affine_client::history::{HistoryBlockChange, HistoryDiff, HistoryLineChange};
+mod diff;
+mod timeline;
+
+use diff::render_history_diff;
+
+use std::collections::BTreeMap;
+
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot};
 use ui::prelude::FluentBuilder as _;
 use ui::{
@@ -11,14 +17,13 @@ use ui::{
 use crate::{
     CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopShellView,
     cloud::{HistoryTab, view::action_button},
+    i18n::history as copy_text,
     workbench::backdrop,
 };
 
 const MODAL_ID: &str = "history-modal";
 const MODAL_SNAPSHOT_ID: &str = "desktop.history.modal";
 const MAX_PREVIEW_BLOCKS: usize = 200;
-const MAX_DIFF_BLOCKS: usize = 100;
-const MAX_DIFF_LINES: usize = 200;
 
 pub(crate) fn render_history_modal(
     shell: &DesktopShellView,
@@ -30,6 +35,10 @@ pub(crate) fn render_history_modal(
     let (vw, vh) = size;
     let width = (vw - 48.0).clamp(0.0, 980.0);
     let height = (vh - 64.0).clamp(0.0, 680.0);
+    let language = &shell.state.display_language;
+    let copy = crate::i18n::history_timeline(language);
+    let workbench = crate::i18n::workbench(language);
+    let comments = crate::i18n::comments_notifications(language);
     let busy = history.is_busy();
     let restoring = history.restoring;
 
@@ -39,7 +48,7 @@ pub(crate) fn render_history_modal(
             ui::snap_id!("desktop.history.close"),
             Some(MODAL_SNAPSHOT_ID),
         )
-        .snapshot_text("Close")
+        .snapshot_text(copy_text::CLOSE)
         .size(px(30.0))
         .rounded(px(15.0))
         .flex()
@@ -78,7 +87,7 @@ pub(crate) fn render_history_modal(
                         .text_size(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_primary)
-                        .child("Page history"),
+                        .child(copy.title),
                 )
                 .child(
                     div()
@@ -90,7 +99,8 @@ pub(crate) fn render_history_modal(
         )
         .child(close);
 
-    // Left sidebar: version timeline
+    let zone = &shell.local_zone;
+    let mut days = BTreeMap::<_, Vec<_>>::new();
     let mut timeline_items = div().flex().flex_col().gap(px(6.0));
     if history.entries.is_empty() {
         timeline_items = timeline_items.child(
@@ -99,20 +109,21 @@ pub(crate) fn render_history_modal(
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
                 .child(if history.loading_list {
-                    "Loading version history..."
+                    copy_text::LOADING_LIST
                 } else {
-                    "No historical versions recorded yet."
+                    copy_text::EMPTY_LIST
                 }),
         );
     } else {
         for (idx, entry) in history.entries.iter().enumerate() {
             let selected = history.selected_idx == Some(idx);
-            let time_label = super::display_time(Some(entry.timestamp_ms));
+            let offset = zone.offset_minutes(entry.timestamp_ms);
+            let (day, time_label) = timeline::local_time(entry.timestamp_ms, offset);
             let editor = entry
                 .editor_name
                 .as_deref()
                 .filter(|name| !name.trim().is_empty())
-                .unwrap_or("Collaborator")
+                .unwrap_or(copy_text::COLLABORATOR)
                 .to_owned();
             let row = div()
                 .id(("history-entry", idx))
@@ -161,17 +172,22 @@ pub(crate) fn render_history_modal(
                         .truncate()
                         .child(editor),
                 );
-            timeline_items = timeline_items.child(row);
+            days.entry(day).or_default().push(row.into_any_element());
         }
     }
+    timeline_items = timeline_items.child(ui::ViewElement::new(timeline::Days {
+        generation: history.generation,
+        days,
+        palette,
+    }));
     if history.has_more {
         timeline_items = timeline_items.child(
             action_button(
                 "history-load-more",
                 if history.loading_list {
-                    "Loading..."
+                    copy_text::LOADING
                 } else {
-                    "Load more"
+                    comments.load_more
                 },
                 palette,
                 false,
@@ -191,13 +207,13 @@ pub(crate) fn render_history_modal(
         .h_full()
         .flex_shrink(0.0)
         .p(px(12.0))
-        .border_r_1()
+        .border_l_1()
         .border_color(palette.border)
         .bg(palette.bg_surface)
         .child(timeline_items);
     timeline.style().overflow.y = Some(ui::Overflow::Scroll);
 
-    // Right pane: Preview | Changes segmented tabs + content
+    // Preview and changes share the document pane.
     let tab_bar = div()
         .px(px(20.0))
         .py(px(10.0))
@@ -216,7 +232,7 @@ pub(crate) fn render_history_modal(
                 .child(
                     action_button(
                         "history-tab-preview",
-                        "Preview",
+                        workbench.preview,
                         palette,
                         history.tab == HistoryTab::Preview,
                         false,
@@ -229,7 +245,7 @@ pub(crate) fn render_history_modal(
                 .child(
                     action_button(
                         "history-tab-changes",
-                        "Changes",
+                        copy_text::CHANGES,
                         palette,
                         history.tab == HistoryTab::Changes,
                         false,
@@ -248,7 +264,7 @@ pub(crate) fn render_history_modal(
                 .bg(palette.bg_pill)
                 .text_size(px(11.0))
                 .text_color(palette.text_secondary)
-                .child("Read-only snapshot"),
+                .child(copy_text::READ_ONLY),
         );
 
     let detail_content = if history.loading_snapshot {
@@ -260,7 +276,7 @@ pub(crate) fn render_history_modal(
             .p(px(24.0))
             .text_size(px(13.0))
             .text_color(palette.text_secondary)
-            .child("Loading version snapshot...")
+            .child(copy_text::LOADING_SNAPSHOT)
     } else {
         match history.tab {
             HistoryTab::Preview => match history.preview_session.current() {
@@ -269,7 +285,7 @@ pub(crate) fn render_history_modal(
                     .p(px(24.0))
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child("Select a version from the timeline to preview."),
+                    .child(copy_text::SELECT_PREVIEW),
             },
             HistoryTab::Changes => match &history.diff {
                 Some(diff) => render_history_diff(diff, palette),
@@ -277,7 +293,7 @@ pub(crate) fn render_history_modal(
                     .p(px(24.0))
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child("Select a version to inspect changes against the live page."),
+                    .child(copy_text::SELECT_CHANGES),
             },
         }
     };
@@ -360,7 +376,7 @@ pub(crate) fn render_history_modal(
                 div()
                     .text_size(px(13.0))
                     .text_color(palette.text_primary)
-                    .child("Restore this version? Your current page state will be archived first."),
+                    .child(copy_text::RESTORE_PROMPT),
             )
             .child(
                 div()
@@ -368,16 +384,20 @@ pub(crate) fn render_history_modal(
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        action_button("history-confirm-cancel", "Cancel", palette, false, busy)
-                            .snapshot(ui::snap_id!("desktop.history.confirm_cancel"), None)
-                            .on_click(
-                                cx.listener(|shell, _, _, cx| shell.cancel_restore_history(cx)),
-                            ),
+                        action_button(
+                            "history-confirm-cancel",
+                            workbench.cancel,
+                            palette,
+                            false,
+                            busy,
+                        )
+                        .snapshot(ui::snap_id!("desktop.history.confirm_cancel"), None)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.cancel_restore_history(cx))),
                     )
                     .child(
                         action_button(
                             "history-confirm-restore",
-                            "Confirm restore",
+                            copy_text::CONFIRM_RESTORE,
                             palette,
                             true,
                             busy,
@@ -390,10 +410,6 @@ pub(crate) fn render_history_modal(
             )
     } else {
         let can_restore = !busy && history.selected_snapshot.is_some();
-        let selected_label = history
-            .selected_entry()
-            .map(|entry| super::display_time(Some(entry.timestamp_ms)))
-            .unwrap_or_else(|| "No version selected".to_owned());
         div()
             .px(px(20.0))
             .py(px(12.0))
@@ -405,18 +421,16 @@ pub(crate) fn render_history_modal(
             .justify_between()
             .gap(px(12.0))
             .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(palette.text_secondary)
-                    .child(selected_label),
+                action_button("history-back", copy.back, palette, false, false)
+                    .on_click(cx.listener(|shell, _, _, cx| shell.close_doc_history(cx))),
             )
             .child(
                 action_button(
                     "history-restore",
                     if restoring {
-                        "Restoring..."
+                        copy_text::RESTORING
                     } else {
-                        "Restore this version"
+                        copy.restore
                     },
                     palette,
                     true,
@@ -433,8 +447,8 @@ pub(crate) fn render_history_modal(
         .w_full()
         .flex()
         .flex_row()
-        .child(timeline)
-        .child(right_pane);
+        .child(right_pane)
+        .child(timeline);
 
     let panel = div()
         .id(MODAL_ID)
@@ -536,8 +550,9 @@ fn render_preview_snapshot(snapshot: &PageSnapshot, palette: DesktopPalette) -> 
             div()
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
-                .child(format!(
-                    "Showing first {MAX_PREVIEW_BLOCKS} blocks ({omitted} more omitted)."
+                .child(copy_text::omitted_preview_blocks(
+                    MAX_PREVIEW_BLOCKS,
+                    omitted,
                 )),
         );
     }
@@ -546,7 +561,7 @@ fn render_preview_snapshot(snapshot: &PageSnapshot, palette: DesktopPalette) -> 
             div()
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child("This snapshot has no text blocks."),
+                .child(copy_text::EMPTY_SNAPSHOT),
         );
     }
     container
@@ -564,237 +579,4 @@ fn preview_block_text(block: &BlockNode) -> Option<String> {
     };
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -> Div {
-    let mut container = div()
-        .snapshot(
-            ui::snap_id!("desktop.history.diff_body"),
-            Some(MODAL_SNAPSHOT_ID),
-        )
-        .p(px(20.0))
-        .flex()
-        .flex_col()
-        .gap(px(12.0));
-
-    if diff.before_title != diff.after_title {
-        container = container.child(
-            div()
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(palette.border)
-                .bg(palette.bg_surface)
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.text_secondary)
-                        .child("Title change"),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(palette.danger)
-                        .child(format!("- {}", diff.before_title)),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(palette.accent)
-                        .child(format!("+ {}", diff.after_title)),
-                ),
-        );
-    }
-
-    if diff.blocks.is_empty() {
-        return container.child(
-            div()
-                .text_size(px(13.0))
-                .text_color(palette.text_secondary)
-                .child("No block differences between the live page and this version."),
-        );
-    }
-
-    for (idx, change) in diff.blocks.iter().take(MAX_DIFF_BLOCKS).enumerate() {
-        let card = match change {
-            HistoryBlockChange::Added(summary) => diff_block_card(
-                idx,
-                "Added",
-                &summary.flavour,
-                &summary.id,
-                palette.accent,
-                palette,
-            )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(palette.accent)
-                    .child(format!("+ {}", summary.text)),
-            )
-            .children(render_changed_props(
-                "Properties",
-                &summary.properties,
-                palette,
-            )),
-            HistoryBlockChange::Removed(summary) => diff_block_card(
-                idx,
-                "Removed",
-                &summary.flavour,
-                &summary.id,
-                palette.danger,
-                palette,
-            )
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(palette.danger)
-                    .child(format!("- {}", summary.text)),
-            )
-            .children(render_changed_props(
-                "Properties",
-                &summary.properties,
-                palette,
-            )),
-            HistoryBlockChange::Modified {
-                before,
-                after,
-                lines,
-            } => {
-                let mut card = diff_block_card(
-                    idx,
-                    "Modified",
-                    &after.flavour,
-                    &after.id,
-                    palette.text_primary,
-                    palette,
-                );
-                for line in lines.iter().take(MAX_DIFF_LINES) {
-                    let (prefix, text, color) = match line {
-                        HistoryLineChange::Unchanged(t) => {
-                            ("  ", t.as_str(), palette.text_secondary)
-                        }
-                        HistoryLineChange::Removed(t) => ("- ", t.as_str(), palette.danger),
-                        HistoryLineChange::Added(t) => ("+ ", t.as_str(), palette.accent),
-                    };
-                    card = card.child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(color)
-                            .child(format!("{prefix}{}", text.trim_end_matches('\n'))),
-                    );
-                }
-                if lines.len() > MAX_DIFF_LINES {
-                    card = card.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(palette.text_secondary)
-                            .child(format!(
-                                "{} more lines omitted.",
-                                lines.len() - MAX_DIFF_LINES
-                            )),
-                    );
-                }
-                card = card
-                    .children(render_changed_props(
-                        "Previous properties",
-                        &before.properties,
-                        palette,
-                    ))
-                    .children(render_changed_props(
-                        "Restored properties",
-                        &after.properties,
-                        palette,
-                    ));
-                card
-            }
-        };
-        container = container.child(card);
-    }
-
-    if diff.blocks.len() > MAX_DIFF_BLOCKS {
-        container = container.child(
-            div()
-                .text_size(px(12.0))
-                .text_color(palette.text_secondary)
-                .child(format!(
-                    "Showing first {MAX_DIFF_BLOCKS} changed blocks ({} more omitted).",
-                    diff.blocks.len() - MAX_DIFF_BLOCKS
-                )),
-        );
-    }
-
-    container
-}
-
-fn diff_block_card(
-    idx: usize,
-    badge: &'static str,
-    flavour: &str,
-    block_id: &str,
-    badge_color: ui::Hsla,
-    palette: DesktopPalette,
-) -> Div {
-    div()
-        .snapshot(
-            ui::snap_id!("desktop.history.diff.block.{idx}"),
-            Some(MODAL_SNAPSHOT_ID),
-        )
-        .p(px(12.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.bg_surface)
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(badge_color)
-                        .child(badge),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(palette.text_secondary)
-                        .child(format!("{flavour} ({block_id})")),
-                ),
-        )
-}
-
-fn render_changed_props(
-    label: &'static str,
-    props: &std::collections::BTreeMap<String, serde_json::Value>,
-    palette: DesktopPalette,
-) -> Option<Div> {
-    if props.is_empty() {
-        return None;
-    }
-    let mut box_el = div().pt(px(4.0)).flex().flex_col().gap(px(2.0)).child(
-        div()
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.text_secondary)
-            .child(label),
-    );
-    for (key, value) in props {
-        box_el = box_el.child(
-            div()
-                .text_size(px(11.0))
-                .text_color(palette.text_secondary)
-                .child(format!("{key}: {value}")),
-        );
-    }
-    Some(box_el)
 }

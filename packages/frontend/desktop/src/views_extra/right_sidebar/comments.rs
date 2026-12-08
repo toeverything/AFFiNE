@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cmp::Reverse, rc::Rc};
 
 use affine_client::remote::{
     Comment, CommentDraftTarget, CommentEntry, comment_plain_text, comment_quote, comment_text,
@@ -6,20 +6,53 @@ use affine_client::remote::{
 use ui::{
     AnyElement, App, AppContext as _, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    Window, div, prelude::FluentBuilder, px, svg,
 };
 
 use super::{button, display_time, vertical_scroll};
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView,
     cloud::{
-        comments::{CommentAction, Composer, Filter},
+        comments::{CommentAction, Composer},
         input::CloudTextInput,
     },
-    i18n::{CommentsNotificationsStrings, comments_notifications},
+    i18n::{CommentsNotificationsStrings, comment_filters, comments_notifications},
+    split_view::DocViewMode,
 };
 
 const ROOT: &str = "desktop.comments";
+
+#[derive(Clone, Copy, Default)]
+struct Filters {
+    open: bool,
+    resolved: bool,
+    mine: bool,
+    mode: bool,
+}
+
+fn authored_by(entry: &CommentEntry, user: &str) -> bool {
+    entry
+        .author
+        .as_ref()
+        .is_some_and(|author| author.id == user)
+}
+
+impl Filters {
+    fn shows(self, row: &Comment, user: Option<&str>, mode: &str) -> bool {
+        (self.resolved || !row.resolved)
+            && user.is_none_or(|user| {
+                authored_by(&row.entry, user)
+                    || row
+                        .replies
+                        .iter()
+                        .any(|reply| authored_by(&reply.entry, user))
+            })
+            && (!self.mode
+                || row.entry.content["mode"]
+                    .as_str()
+                    .is_none_or(|value| value == mode))
+    }
+}
 
 pub(super) struct CommentsPanel {
     pub(super) shell: Entity<DesktopShellView>,
@@ -37,43 +70,129 @@ impl RenderOnce for CommentsPanel {
             )
             .read(app)
             .clone();
+        let filter_key = ui::hash(&(
+            self.shell
+                .read(app)
+                .state
+                .store
+                .active_workspace()
+                .id
+                .as_str(),
+            self.doc.as_str(),
+        ));
+        let filter_state =
+            window.use_keyed_state(("desktop.comments.filters", filter_key), app, |_, _| {
+                Filters::default()
+            });
         let shell = self.shell.read(app);
         let t = comments_notifications(&shell.state.display_language);
         let state = &shell.cloud.comments;
         let palette = self.palette;
         let writable = shell.comments_writable(&self.doc);
         let busy = state.busy;
-        let mut filter_bar = div().flex().gap(px(6.0)).p(px(12.0)).flex_shrink(0.0);
-        for (filter, label, key) in [
-            (Filter::All, t.filter_all, "desktop.comments.filter.all"),
-            (Filter::Open, t.filter_open, "desktop.comments.filter.open"),
-            (
-                Filter::Resolved,
-                t.filter_resolved,
-                "desktop.comments.filter.resolved",
-            ),
-        ] {
-            let shell = self.shell.clone();
+        let has_threads = !state.rows.threads.is_empty();
+        let copy = comment_filters(&shell.state.display_language);
+        let filters = *filter_state.read(app);
+        let menu_state = filter_state.clone();
+        let mut filter_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(12.0))
+            .h(px(40.0))
+            .flex_shrink(0.0)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(copy.title);
+        if has_threads {
             filter_bar = filter_bar.child(
-                button(key, label, palette, true)
-                    .snapshot(ui::snap_id!("{key}"), Some(ROOT))
-                    .snapshot_focused(filter == state.filter)
-                    .when(filter == state.filter, |button| {
-                        button.bg(palette.bg_active)
-                    })
-                    .on_click(move |_, _, app| {
-                        shell.update(app, |shell, cx| {
-                            shell.cloud.comments.filter = filter;
-                            cx.notify();
-                        });
+                button("desktop.comments.filter", "", palette, true)
+                    .snapshot(ui::snap_id!("desktop.comments.filter"), Some(ROOT))
+                    .size(px(26.0))
+                    .px(px(0.0))
+                    .child(
+                        svg()
+                            .data(ui_tokens::icons::FILTER.svg.as_bytes())
+                            .size(px(18.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .on_click(move |_, window, app| {
+                        menu_state.update(app, |state, _| state.open = !state.open);
+                        window.refresh();
                     }),
             );
         }
-
+        let mut menu = div()
+            .absolute()
+            .right(px(10.0))
+            .top(px(36.0))
+            .w(px(232.0))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(palette.border)
+            .bg(palette.bg_elevated)
+            .shadow(crate::theme_shadow(
+                shell.state.theme,
+                "--affine-menu-shadow",
+            ))
+            .occlude();
+        for (key, label, checked, toggle) in [
+            (
+                "desktop.comments.filter.resolved",
+                copy.resolved,
+                filters.resolved,
+                (|s: &mut Filters| s.resolved = !s.resolved) as fn(&mut Filters),
+            ),
+            (
+                "desktop.comments.filter.mine",
+                copy.mine,
+                filters.mine,
+                |s| s.mine = !s.mine,
+            ),
+            (
+                "desktop.comments.filter.mode",
+                copy.mode,
+                filters.mode,
+                |s| s.mode = !s.mode,
+            ),
+        ] {
+            let filter_state = filter_state.clone();
+            menu = menu.child(
+                button(key, label, palette, true)
+                    .snapshot(ui::snap_id!("{key}"), Some(ROOT))
+                    .snapshot_text(label)
+                    .snapshot_focused(checked)
+                    .h(px(30.0))
+                    .w_full()
+                    .justify_between()
+                    .when(checked, |item| {
+                        item.child(
+                            svg()
+                                .data(ui_tokens::icons::DONE.svg.as_bytes())
+                                .size(px(16.0))
+                                .text_color(palette.accent),
+                        )
+                    })
+                    .on_click(move |_, window, app| {
+                        filter_state.update(app, |state, _| {
+                            toggle(state);
+                            state.open = false;
+                        });
+                        window.refresh();
+                    }),
+            );
+        }
+        let mode = match shell.state.split.active().active_mode() {
+            DocViewMode::Page => "page",
+            DocViewMode::Edgeless => "edgeless",
+        };
         let user = state
             .session
             .request()
             .map(|(request, _)| request.scope().user_id.clone());
+        let mine = user.as_deref().filter(|_| filters.mine);
         let mut threads = div()
             .w_full()
             .min_w_0()
@@ -81,11 +200,13 @@ impl RenderOnce for CommentsPanel {
             .flex_col()
             .gap(px(10.0))
             .px(px(12.0));
-        let visible: Vec<_> = state
+        let focused = state.focused.clone();
+        let focus = focused.as_deref();
+        let mut visible: Vec<_> = state
             .rows
             .threads
             .iter()
-            .filter(|row| state.filter.shows(row))
+            .filter(|row| focus == Some(row.entry.id.as_str()) || filters.shows(row, mine, mode))
             .collect();
         if visible.is_empty() && state.error.is_none() {
             threads = threads.child(
@@ -100,24 +221,19 @@ impl RenderOnce for CommentsPanel {
                     }),
             );
         }
-        let focused = state.focused.clone();
-        let focus = focused.as_deref();
         let thread_actionable = writable && !busy;
         let pending_delete = state.pending_delete.clone();
-        for row in visible
-            .iter()
-            .copied()
-            .filter(|row| Some(row.entry.id.as_str()) == focus)
-            .chain(
-                visible
-                    .iter()
-                    .copied()
-                    .filter(|row| Some(row.entry.id.as_str()) != focus),
+        visible.sort_by_key(|row| {
+            (
+                Some(row.entry.id.as_str()) != focus,
+                Reverse(row.entry.created_at_ms),
             )
-        {
+        });
+        for row in visible {
             threads = threads.child(thread(
                 row,
                 user.as_deref(),
+                mine,
                 thread_actionable,
                 focus,
                 pending_delete.as_ref(),
@@ -176,6 +292,22 @@ impl RenderOnce for CommentsPanel {
                 threads,
             ))
             .children(composer)
+            .when(filters.open && has_threads, |panel| {
+                panel
+                    .relative()
+                    .child(
+                        div()
+                            .id("desktop.comments.filter.dismiss")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_click(move |_, window, app| {
+                                filter_state.update(app, |filters, _| filters.open = false);
+                                window.refresh();
+                            }),
+                    )
+                    .child(menu)
+            })
     }
 }
 
@@ -188,7 +320,7 @@ impl CommentsPanel {
     ) -> Option<AnyElement> {
         let state = &self.shell.read(app).cloud.comments;
         let palette = self.palette;
-        let mut area = div()
+        let area = div()
             .w_full()
             .min_w_0()
             .flex()
@@ -265,27 +397,27 @@ impl CommentsPanel {
             Composer::Edit { .. } => None,
         };
         let submit_request = request.clone();
-        let button_request = request.clone();
         let edit_shell = self.shell.clone();
         let submit_shell = self.shell.clone();
-        let button_shell = self.shell.clone();
         let cancel_shell = self.shell.clone();
         let submit_input = input.clone();
+        let submit = Rc::new(move |text, _: &mut Window, app: &mut App| {
+            submit_shell.update(app, |shell, cx| {
+                if shell.cloud.comments.session.accepts(&submit_request)
+                    && shell.cloud.comments.composer_revision == revision
+                {
+                    shell.run_comment_action(CommentAction::Submit, Some(text), cx);
+                }
+            });
+        });
+        let submit_from_input = submit.clone();
         input.update(app, |input, _| {
             input.sync_sign_in(
                 busy,
                 palette,
                 placeholder,
                 false,
-                Rc::new(move |text, _, app| {
-                    submit_shell.update(app, |shell, cx| {
-                        if shell.cloud.comments.session.accepts(&submit_request)
-                            && shell.cloud.comments.composer_revision == revision
-                        {
-                            shell.run_comment_action(CommentAction::Submit, Some(text), cx);
-                        }
-                    });
-                }),
+                submit_from_input,
                 Rc::new(move |text, _, app| {
                     if let Some(target) = &draft {
                         edit_shell.update(app, |shell, _| {
@@ -295,52 +427,39 @@ impl CommentsPanel {
                 }),
             )
         });
-        if let Some(quote) = quote {
-            area = area.child(
+        Some(
+            area.children(quote.map(|quote| {
                 div()
                     .text_size(px(12.0))
                     .text_color(palette.text_secondary)
-                    .child(quote),
-            );
-        }
-        Some(
-            area.child(input)
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .child(div().flex_1())
-                        .child(
-                            button("desktop.comments.cancel", t.cancel, palette, !busy).on_click(
-                                move |_, _, app| {
-                                    cancel_shell.update(app, |shell, cx| {
-                                        if !shell.cloud.comments.busy {
-                                            shell.cancel_comment_composer(cx);
-                                        }
-                                    })
-                                },
-                            ),
-                        )
-                        .child(
-                            button("desktop.comments.send", t.send, palette, !busy).on_click(
-                                move |_, _, app| {
-                                    let text = submit_input.read(app).text().to_owned();
-                                    button_shell.update(app, |shell, cx| {
-                                        if shell.cloud.comments.session.accepts(&button_request)
-                                            && shell.cloud.comments.composer_revision == revision
-                                        {
-                                            shell.run_comment_action(
-                                                CommentAction::Submit,
-                                                Some(text),
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                },
-                            ),
+                    .child(quote)
+            }))
+            .child(input)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(div().flex_1())
+                    .child(
+                        button("desktop.comments.cancel", t.cancel, palette, !busy).on_click(
+                            move |_, _, app| {
+                                cancel_shell.update(app, |shell, cx| {
+                                    if !shell.cloud.comments.busy {
+                                        shell.cancel_comment_composer(cx);
+                                    }
+                                })
+                            },
                         ),
-                )
-                .into_any_element(),
+                    )
+                    .child(
+                        button("desktop.comments.send", t.send, palette, !busy).on_click(
+                            move |_, window, app| {
+                                submit(submit_input.read(app).text().to_owned(), window, app);
+                            },
+                        ),
+                    ),
+            )
+            .into_any_element(),
         )
     }
 }
@@ -349,6 +468,7 @@ impl CommentsPanel {
 fn thread(
     comment: &Comment,
     user: Option<&str>,
+    mine: Option<&str>,
     writable: bool,
     focused: Option<&str>,
     pending_delete: Option<&(String, Option<String>)>,
@@ -372,15 +492,10 @@ fn thread(
         .p(px(10.0))
         .rounded(px(8.0))
         .border_1()
-        .border_color(if focus {
-            palette.accent
-        } else {
-            palette.border
-        })
-        .bg(if focus {
-            palette.accent_soft
-        } else {
-            palette.bg_canvas
+        .border_color(palette.border)
+        .bg(palette.bg_canvas)
+        .when(focus, |card| {
+            card.border_color(palette.accent).bg(palette.accent_soft)
         });
     if let Some(quote) = comment_quote(&comment.entry.content) {
         let id = thread_id.clone();
@@ -415,7 +530,11 @@ fn thread(
         t,
         palette,
     ));
-    for reply in &comment.replies {
+    for reply in comment
+        .replies
+        .iter()
+        .filter(|reply| mine.is_none_or(|user| authored_by(&reply.entry, user)))
+    {
         card = card.child(
             div()
                 .border_l_1()
@@ -502,6 +621,27 @@ fn entry(
 ) -> impl IntoElement {
     let author = entry.author.as_ref();
     let entry_key = ui::hash(&(&entry.id, parent));
+    let name = author
+        .map_or(t.unknown_user, |user| user.name.as_str())
+        .to_owned();
+    let time = display_time(Some(entry.created_at_ms));
+    let metadata = div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(palette.text_secondary)
+                .child(time),
+        );
     let mut row = div()
         .flex()
         .flex_col()
@@ -511,30 +651,7 @@ fn entry(
             ui::snap_id!("desktop.comments.entry.{}", entry.id),
             Some(ROOT),
         )
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(
-                            author
-                                .map(|user| user.name.as_str())
-                                .unwrap_or(t.unknown_user)
-                                .to_owned(),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(palette.text_secondary)
-                        .child(display_time(Some(entry.created_at_ms))),
-                ),
-        )
+        .child(metadata)
         .child(
             div()
                 .text_size(px(13.0))
@@ -680,6 +797,8 @@ mod tests {
 
     use ui::ElementId;
 
+    use super::{Comment, CommentEntry, Filters, authored_by};
+
     fn assert_non_empty(id: &ElementId) {
         if let ElementId::Name(name) = id {
             assert!(!name.is_empty(), "element id must not be empty");
@@ -687,11 +806,59 @@ mod tests {
     }
 
     #[test]
+    fn filters_compose_resolved_author_and_current_mode() {
+        use affine_client::remote::{CommentAuthor, Reply};
+        use serde_json::json;
+
+        let entry = |id: &str, author: &str, content| CommentEntry {
+            id: id.to_owned(),
+            author: Some(CommentAuthor {
+                id: author.to_owned(),
+                name: author.to_owned(),
+                avatar_url: None,
+            }),
+            content,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        let mut row = Comment {
+            entry: entry("thread", "other", json!({"mode": "edgeless"})),
+            resolved: true,
+            replies: vec![Reply {
+                entry: entry("reply", "me", json!({})),
+                comment_id: "thread".to_owned(),
+            }],
+        };
+        let full = Filters {
+            resolved: true,
+            mine: true,
+            mode: true,
+            ..Filters::default()
+        };
+        assert!(full.shows(&row, Some("me"), "edgeless"));
+        assert!(!full.shows(&row, Some("other-user"), "edgeless"));
+        assert!(!full.shows(&row, Some("me"), "page"));
+        assert!(
+            !Filters {
+                resolved: false,
+                ..full
+            }
+            .shows(&row, Some("me"), "edgeless")
+        );
+        row.entry.content = json!({});
+        assert!(full.shows(&row, Some("me"), "page"));
+        assert!(full.shows(&row, None, "page"));
+        assert!(authored_by(&row.replies[0].entry, "me"));
+        assert!(!authored_by(&row.replies[0].entry, "other"));
+    }
+
+    #[test]
     fn comment_interactive_element_ids_are_static_or_tuple_and_unique() {
         let mut ids: Vec<ElementId> = vec![
-            ElementId::from("desktop.comments.filter.all"),
-            ElementId::from("desktop.comments.filter.open"),
+            ElementId::from("desktop.comments.filter"),
             ElementId::from("desktop.comments.filter.resolved"),
+            ElementId::from("desktop.comments.filter.mine"),
+            ElementId::from("desktop.comments.filter.mode"),
             ElementId::from("desktop.comments.retry"),
             ElementId::from("desktop.comments.more"),
             ElementId::from("desktop.comments.new"),

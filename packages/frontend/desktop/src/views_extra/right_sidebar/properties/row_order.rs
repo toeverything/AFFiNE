@@ -51,7 +51,7 @@ pub(super) fn builtins<'a>(
         ("journal", "Journal", "a0000003", has_journal, false),
         ("createdAt", "Created", "a0000004", has_created, true),
         ("updatedAt", "Updated", "a0000005", true, true),
-        ("pageWidth", "Page width", "a0000008", has_width, true),
+        ("pageWidth", "Page width", "a0000008", has_width, false),
     ]
     .into_iter()
     .filter_map(|(id, label, index, populated, default_visible)| {

@@ -89,7 +89,7 @@ fn page_width_radio_groups_fit_their_layout_and_match_web_colors_and_hover() -> 
     for theme in [ThemeMode::Light, ThemeMode::Dark] {
         let (track, active, hover) = switch_colors(theme);
         for ([selected, other], width, hit, pill, gap, settings, readonly) in cases {
-            let shell = Shell::new(state(theme, settings, readonly))?;
+            let shell = Shell::new(page_width_state(theme, settings, readonly))?;
             if settings {
                 shell.click("desktop.settings.editor")?;
             }
@@ -140,7 +140,7 @@ fn page_width_radio_groups_fit_their_layout_and_match_web_colors_and_hover() -> 
 
 #[test]
 fn reselecting_the_effective_page_width_preserves_inheritance() -> Result<()> {
-    let shell = Shell::new(state(ThemeMode::Light, false, false))?;
+    let shell = Shell::new(page_width_state(ThemeMode::Light, false, false))?;
     let explicit_width =
         |state: &DesktopAppState| state.store.get_doc(DOC).unwrap().meta.page_width;
     assert_eq!(shell.frame_state(explicit_width)?, None);
@@ -158,11 +158,11 @@ fn reselecting_the_effective_page_width_preserves_inheritance() -> Result<()> {
 fn settings_close_and_inspector_link_rows_hover_with_the_layer_overlay() -> Result<()> {
     for theme in [ThemeMode::Light, ThemeMode::Dark] {
         let overlay = palette_for(theme).hover_overlay;
-        let shell = Shell::new(state(theme, true, false))?;
+        let shell = Shell::new(state(theme, true))?;
         let close = shell.bounds("desktop.settings.close")?;
         shell.check_hover(close, 4.0, overlay)?;
 
-        let shell = Shell::new(state(theme, false, false))?;
+        let shell = Shell::new(state(theme, false))?;
         let row = shell.bounds("desktop.inspector.backlink.doc-arch")?;
         shell.check_hover(row, row.width * 0.85, overlay)?;
     }
@@ -174,7 +174,7 @@ fn custom_property_menus_stay_within_narrow_viewports() -> Result<()> {
     // (viewport_width, expected_menu_width, expect_flush_left)
     let cases = [(1280, 220.0, false), (220, 220.0, true), (200, 200.0, true)];
     for (viewport_width, expected_width, expect_flush_left) in cases {
-        let mut app_state = state(ThemeMode::Light, false, false);
+        let mut app_state = state(ThemeMode::Light, false);
         let prop_id = app_state
             .store
             .create_custom_property(DOC, "Status", "text")
@@ -236,19 +236,30 @@ fn custom_property_menus_stay_within_narrow_viewports() -> Result<()> {
     Ok(())
 }
 
-fn state(theme: ThemeMode, settings: bool, readonly: bool) -> DesktopAppState {
+fn state(theme: ThemeMode, settings: bool) -> DesktopAppState {
     let mut state = DesktopAppState::seed_showcase(theme, "2026-12-02");
     state.navigate_active_pane(DesktopRoute::Doc(DOC.into()));
     state.inspector_tab = Some(DocInspectorTab::Info);
+    if settings {
+        state.open_settings();
+    }
+    state
+}
+
+fn page_width_state(theme: ThemeMode, settings: bool, readonly: bool) -> DesktopAppState {
+    let mut state = state(theme, settings);
+    assert!(state.store.edit_workspace_custom_property(
+        "pageWidth",
+        None,
+        Some("always-show"),
+        false,
+    ));
     if readonly {
         state.store.sqlite_backing = Some(SqliteLazyBacking::new(
             "readonly-preview.affine",
             "preview",
             0,
         ));
-    }
-    if settings {
-        state.open_settings();
     }
     state
 }

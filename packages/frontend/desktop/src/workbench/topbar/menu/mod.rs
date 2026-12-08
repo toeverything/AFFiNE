@@ -551,6 +551,13 @@ pub(in crate::workbench) fn render_header_overlay(
                 let disabled = (locked && action.edits_doc())
                     || (pane_locked && action.edits_locked_pane())
                     || (matches!(action, Duplicate) && !entry.is_hydrated());
+                let icon_color = if matches!(action, Trash) {
+                    palette.danger
+                } else if matches!(action, Favorite) && entry.meta.is_favorite {
+                    palette.accent
+                } else {
+                    palette.text_primary
+                };
                 let color = if matches!(action, Trash) {
                     palette.danger
                 } else {
@@ -580,7 +587,7 @@ pub(in crate::workbench) fn render_header_overlay(
                         .w_full()
                         .items_center()
                         .gap(px(8.0))
-                        .child(glyph(icon.svg.as_bytes(), color))
+                        .child(glyph(icon.svg.as_bytes(), icon_color))
                         .child(label),
                 );
                 row.interactivity()

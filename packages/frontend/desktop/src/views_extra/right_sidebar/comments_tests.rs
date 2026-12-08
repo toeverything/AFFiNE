@@ -504,35 +504,39 @@ fn cloud_comments_and_notifications_use_scoped_port_rows_and_actions() {
         desktop.click("desktop.comments.anchor.thread");
         desktop.save(&format!("comments-{label}.png"));
 
-        desktop.click("desktop.comments.filter.open");
-        assert!(desktop.has("desktop.comments.thread.thread"));
         assert!(!desktop.has("desktop.comments.thread.resolved"));
+        desktop.click("desktop.comments.filter");
         desktop.click("desktop.comments.filter.resolved");
-        assert!(!desktop.has("desktop.comments.thread.thread"));
+        assert!(desktop.has("desktop.comments.thread.thread"));
         assert!(desktop.has("desktop.comments.thread.resolved"));
-        desktop.click("desktop.comments.filter.all");
+        desktop.click("desktop.comments.filter");
+        desktop.click("desktop.comments.filter.resolved");
+        assert!(!desktop.has("desktop.comments.thread.resolved"));
 
         desktop.click("desktop.notifications.trigger");
         assert!(desktop.has("desktop.notifications.entry.mention"));
-        assert!(desktop.has("desktop.notifications.entry.comment"));
+        assert!(!desktop.has("desktop.notifications.entry.comment"));
         assert_eq!(
             desktop.update(|shell, _, _| shell.cloud.notifications.unread()),
             1
         );
         desktop.save(&format!("notifications-{label}.png"));
         if theme == ThemeMode::Dark {
+            desktop.click("desktop.notifications.actions");
             desktop.click("desktop.notifications.read_all");
-            assert_eq!(
-                desktop.update(|shell, _, _| shell.cloud.notifications.unread()),
-                0
-            );
+            assert!(!desktop.has("desktop.notifications.entry.mention"));
+            assert!(!desktop.has("desktop.notifications.actions"));
+        } else {
+            desktop.click("desktop.notifications.entry.mention");
+            assert!(!desktop.has("desktop.notifications"));
+            desktop.update(|shell, _, _| {
+                assert_eq!(shell.cloud.comments.focused.as_deref(), Some(THREAD));
+            });
         }
-        desktop.click("desktop.notifications.entry.mention");
-        assert!(!desktop.has("desktop.notifications"));
-        desktop.update(|shell, _, _| {
-            assert_eq!(shell.cloud.notifications.unread(), 0);
-            assert_eq!(shell.cloud.comments.focused.as_deref(), Some(THREAD));
-        });
+        assert_eq!(
+            desktop.update(|shell, _, _| shell.cloud.notifications.unread()),
+            0
+        );
     }
 }
 

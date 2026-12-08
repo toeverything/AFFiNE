@@ -471,7 +471,6 @@ impl RenderOnce for QuickSearchModal {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(palette.scrim)
                     .on_click(move |_, window, app| {
                         shell.update(app, |shell, cx| shell.dismiss_modal(window, cx));
                     }),
@@ -1447,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_search_backdrop_scrim_popover_shadow_and_scrollbar_clearance() {
+    fn quick_search_transparent_backdrop_popover_shadow_and_scrollbar_clearance() {
         use ui::Background;
 
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
@@ -1475,18 +1474,17 @@ mod tests {
                         let modal = snapshot.elements["desktop.qs.modal"].bounds;
                         let scene = window.rendered_scene();
 
-                        let scrim = Background::from(palette.scrim);
                         let backdrop_bounds = Bounds::new(
                             point(px(backdrop.x), px(backdrop.y)),
                             size(px(backdrop.width), px(backdrop.height)),
                         )
                         .scale(1.0);
                         assert!(
-                            scene
-                                .quads
-                                .iter()
-                                .any(|q| q.bounds == backdrop_bounds && q.background == scrim),
-                            "{theme:?}: desktop.qs.backdrop must paint palette.scrim"
+                            !scene.quads.iter().any(|q| {
+                                q.bounds == backdrop_bounds
+                                    && q.background == Background::from(palette.scrim)
+                            }),
+                            "{theme:?}: desktop.qs.backdrop must be transparent"
                         );
 
                         let expected_shadows: Vec<ui::BoxShadow> =

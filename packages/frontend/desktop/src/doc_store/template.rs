@@ -483,8 +483,16 @@ impl DesktopDocStore {
                 .is_some_and(|entry| !entry.meta.trashed)
             || !self.ensure_doc_hydrated(template_id).unwrap_or(false)
             || !self.ensure_doc_hydrated(target_id).unwrap_or(false)
-            || !self.is_doc_empty(target_id)
         {
+            return false;
+        }
+        let Some(snapshot) = self
+            .get_doc(target_id)
+            .and_then(|entry| entry.session.read_page_snapshot().ok())
+        else {
+            return false;
+        };
+        if !Self::is_snapshot_empty(&snapshot) {
             return false;
         }
         let tpl_title = self
@@ -626,6 +634,62 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn applying_template_requires_an_authoritative_empty_target() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-06");
+        let template = store.create_doc("Template", DocMode::Page, None, 100);
+        // A root-only template can still apply properties even if it has no body to clone.
+        let mut root_only = PageDocSession::new(&template, 96).expect("template session");
+        root_only
+            .add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Template".into(),
+                },
+                None,
+                None,
+                101,
+            )
+            .expect("template root");
+        store.docs.get_mut(&template).expect("template").session = root_only;
+        assert!(store.set_doc_page_width(&template, PageWidth::Full));
+        let target = store.create_doc("Target", DocMode::Page, None, 200);
+        let entry = store.docs.get_mut(&target).expect("target");
+        assert!(DesktopDocStore::is_snapshot_empty(&entry.snapshot));
+        let mut broken = DocSession::with_config(
+            DocOptions::from_identity(97, target.clone()),
+            SessionConfig {
+                undo: SessionUndoConfig::Custom,
+            },
+        );
+        broken
+            .ensure_root("blocks", YTypeKind::Text)
+            .expect("text root");
+        *entry.session.inner_mut() = broken;
+        assert!(entry.session.read_page_snapshot().is_err());
+        let before = entry.session.encode_update_v1().expect("target bytes");
+        let revision = entry.session.revision();
+        let property_row = |store: &DesktopDocStore| {
+            store
+                .directory
+                .db()
+                .db_table(DOC_PROPERTIES)
+                .and_then(|table| table.get_raw_row(&target))
+        };
+        let properties = property_row(&store);
+        let _ = store.directory.db_mut().drain_pending_updates();
+        assert!(!store.apply_template_to_empty_doc(&template, &target, 201));
+        let entry = store.get_doc(&target).expect("target");
+        assert_eq!(entry.session.revision(), revision);
+        assert_eq!(
+            entry.session.encode_update_v1().expect("target bytes"),
+            before
+        );
+        assert_eq!(property_row(&store), properties);
+        assert_eq!(entry.meta.title, "Target");
+        assert!(store.directory.db_mut().drain_pending_updates().is_empty());
+    }
 
     #[test]
     fn clone_template_body_checked_ignores_stale_entry_projection_and_uses_session_state() {

@@ -878,6 +878,16 @@ mod tests {
         app.click("desktop.header.menu.split");
         assert_eq!(widths(false).len(), 2);
 
+        app.shell(|shell, _, cx| {
+            assert!(shell.state.store.edit_workspace_custom_property(
+                "pageWidth",
+                None,
+                Some("always-show"),
+                false,
+            ));
+            cx.notify();
+        });
+        app.window.request_frame();
         app.click("desktop.pane.1.topbar.more");
         app.click("desktop.header.menu.doc_info");
         app.click("desktop.header.info.page_width.full");

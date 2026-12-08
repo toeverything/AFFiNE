@@ -951,8 +951,9 @@ mod tests {
                     let frame = window.frame_snapshot();
                     for width in ["standard", "full"] {
                         assert!(
-                            !frame.elements[&format!("desktop.header.info.page_width.{width}")]
-                                .interactive
+                            !frame
+                                .elements
+                                .contains_key(&format!("desktop.header.info.page_width.{width}"))
                         );
                     }
                     assert!(

@@ -18,7 +18,7 @@ use affine_client::remote::{
     CommentRows, comment_body, comment_plain_text, with_comment_plain_text,
 };
 pub use state::CommentContent;
-pub(crate) use state::{CommentAction, Comments, Composer, Filter};
+pub(crate) use state::{CommentAction, Comments, Composer};
 use state::{CommentDocUpdate, Response, apply_response, may_mutate, rejected};
 
 use crate::{
@@ -332,7 +332,6 @@ impl DesktopShellView {
         }
         self.state.inspector_tab = Some(DocInspectorTab::Comments);
         self.sync_comments_context(cx);
-        self.cloud.comments.filter = Filter::All;
         self.cloud.comments.focused = Some(id);
         cx.notify();
     }

@@ -2111,21 +2111,20 @@ mod others_and_footer {
         app.platform.run_until_parked();
         app.frame();
 
-        // Mark inbox busy, then click the right-side `notifications-read` check button.
+        // The bulk action belongs to the menu. A busy inbox ignores a hovered row action.
+        app.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(elements.contains_key("desktop.notifications.actions"));
+            assert!(!elements.contains_key("desktop.notifications.read_all"));
+        });
         let read_button_point = app.shell(|view, window, cx| {
-            assert!(
-                window
-                    .frame_snapshot()
-                    .elements
-                    .contains_key("desktop.notifications.read_all")
-            );
             view.cloud.notifications.busy = true;
             cx.notify();
             let entry =
                 window.frame_snapshot().elements["desktop.notifications.entry.n-busy"].bounds;
-            point(px(entry.right() - 22.0), px(entry.y + 22.0))
+            point(px(entry.right() - 20.0), px(entry.bottom() - 18.0))
         });
-        app.frame();
+        app.move_pointer(read_button_point);
         app.window.simulate_click(read_button_point);
         app.platform.run_until_parked();
         app.frame();
@@ -2158,25 +2157,26 @@ mod others_and_footer {
             assert_eq!(view.cloud.notifications.unread(), 0);
         });
 
-        // Non-empty list with `!has_more()` and `error.is_some()` renders Retry and reloads.
+        // A refresh failure beside a visible notification offers an inline retry.
         let list_before_retry = list_calls.load(Ordering::SeqCst);
-        let retry_point = app.shell(|view, window, cx| {
+        app.shell(|view, window, cx| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.notifications.entry.n-busy")
+            );
             assert!(!view.cloud.notifications.has_more());
+            view.cloud.notifications.entries[0].read = false;
             view.cloud.notifications.error = Some("Background refresh failed".to_owned());
             cx.notify();
-            let entry =
-                window.frame_snapshot().elements["desktop.notifications.entry.n-busy"].bounds;
-            // `inline_error` sits directly below the entry (`gap(4)` + `mt(4)` + `py(8)`).
-            point(px(entry.right() - 28.0), px(entry.bottom() + 28.0))
         });
         app.frame();
         app.shell(|_, window, _| {
             let violations = ui::audit_frame_snapshot(window.frame_snapshot());
             assert!(violations.is_empty(), "{violations:?}");
         });
-        app.window.simulate_click(retry_point);
-        app.platform.run_until_parked();
-        app.frame();
+        app.click("desktop.notifications.retry");
         app.shell(|view, _, _| {
             assert!(view.cloud.notifications.visible);
             assert!(view.cloud.notifications.error.is_none());
@@ -2184,7 +2184,7 @@ mod others_and_footer {
             assert!(!view.cloud.notifications.entries.is_empty());
         });
 
-        // When the inbox is empty, the header omits `desktop.notifications.read_all`.
+        // When the inbox is empty, the header omits `desktop.notifications.actions`.
         app.shell(|view, _, cx| {
             view.cloud.notifications.entries.clear();
             cx.notify();
@@ -2195,7 +2195,7 @@ mod others_and_footer {
                 !window
                     .frame_snapshot()
                     .elements
-                    .contains_key("desktop.notifications.read_all")
+                    .contains_key("desktop.notifications.actions")
             );
         });
     }

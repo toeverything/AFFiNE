@@ -54,6 +54,28 @@ pub(super) fn render(
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> AnyElement {
+    let copy = crate::i18n::import_dialog(&shell.state.display_language);
+    let card_width = (width - 32.0).clamp(0.0, 480.0);
+    let options = [
+        (
+            ImportFormat::Markdown,
+            "desktop.header.import.markdown",
+            copy.markdown,
+            icons::EXPORT_TO_MARKDOWN,
+        ),
+        (
+            ImportFormat::Html,
+            "desktop.header.import.html",
+            copy.html,
+            icons::EXPORT_TO_HTML,
+        ),
+        (
+            ImportFormat::Snapshot,
+            "desktop.header.import.snapshot",
+            copy.snapshot,
+            icons::PAGE,
+        ),
+    ];
     let mut card = div()
         .id("desktop.header.import")
         .snapshot(
@@ -61,11 +83,12 @@ pub(super) fn render(
             Some("desktop.shell.root"),
         )
         .track_focus(&shell.header_focus)
-        .w(px((width - 32.0).clamp(0.0, 480.0)))
+        .w(px(card_width))
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .p(px(20.0))
+        .px(px(24.0))
+        .py(px(20.0))
         .rounded(px(12.0))
         .bg(palette.bg_elevated)
         .shadow(crate::theme_shadow(
@@ -81,7 +104,7 @@ pub(super) fn render(
                 .justify_between()
                 .text_size(px(18.0))
                 .font_weight(ui::FontWeight::SEMIBOLD)
-                .child("Import")
+                .child(copy.title)
                 .child(icon_button(
                     "desktop.header.import.close",
                     icons::CLOSE.svg.as_bytes(),
@@ -91,28 +114,11 @@ pub(super) fn render(
                 )),
         )
         .child(
-            div().flex().flex_col().children(
-                [
-                    (
-                        ImportFormat::Markdown,
-                        "desktop.header.import.markdown",
-                        "Markdown",
-                        icons::PAGE,
-                    ),
-                    (
-                        ImportFormat::Html,
-                        "desktop.header.import.html",
-                        "HTML",
-                        icons::CODE_BLOCK,
-                    ),
-                    (
-                        ImportFormat::Snapshot,
-                        "desktop.header.import.snapshot",
-                        "AFFiNE Snapshot",
-                        icons::PAGE,
-                    ),
-                ]
-                .map(|(format, id, label, icon)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .children(options.into_iter().map(|(format, id, label, icon)| {
                     button(
                         id,
                         state.busy,
@@ -122,8 +128,14 @@ pub(super) fn render(
                         }),
                     )
                     .snapshot_text(label)
-                    .h(px(40.0))
-                    .px(px(8.0))
+                    .w_full()
+                    .min_w_0()
+                    .h(px(48.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(palette.bg_surface)
                     .text_size(px(14.0))
                     .child(
                         div()
@@ -132,10 +144,9 @@ pub(super) fn render(
                             .items_center()
                             .gap(px(8.0))
                             .child(glyph(icon.svg.as_bytes(), palette.text_primary))
-                            .child(label),
+                            .child(div().min_w_0().truncate().child(label)),
                     )
-                }),
-            ),
+                })),
         );
     card.style().max_size.height = Some(px((height - 32.0).max(0.0)).into());
     card.style().overflow.y = Some(ui::Overflow::Scroll);

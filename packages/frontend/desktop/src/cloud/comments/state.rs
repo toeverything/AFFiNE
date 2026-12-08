@@ -17,7 +17,6 @@ pub type CommentContent = Value;
 pub(crate) struct Comments {
     pub(crate) session: CommentPanelSession,
     pub(crate) rows: CommentRows,
-    pub(crate) filter: Filter,
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
     pub(crate) focused: Option<String>,
@@ -29,24 +28,6 @@ pub(crate) struct Comments {
     pub(super) account_epoch: Option<u64>,
     pub(super) retry: Option<(CommentAction, Option<String>)>,
     pub(super) tick: Option<ui::Task<()>>,
-}
-
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(crate) enum Filter {
-    #[default]
-    All,
-    Open,
-    Resolved,
-}
-
-impl Filter {
-    pub(crate) fn shows(self, comment: &Comment) -> bool {
-        match self {
-            Self::All => true,
-            Self::Open => !comment.resolved,
-            Self::Resolved => comment.resolved,
-        }
-    }
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -115,7 +96,6 @@ impl Comments {
     pub(super) fn clear_view(&mut self) {
         self.session.close();
         self.rows.clear();
-        self.filter = Filter::All;
         self.focused = None;
         self.composer = None;
         self.pending_delete = None;
@@ -193,7 +173,6 @@ pub(super) fn apply_response(
         }
         Response::NewComment(row, _) => {
             state.focused = Some(row.entry.id.clone());
-            state.filter = Filter::All;
             state.rows.threads.insert(0, row);
             state
                 .anchors

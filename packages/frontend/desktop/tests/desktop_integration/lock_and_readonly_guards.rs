@@ -28,7 +28,7 @@ use affine_desktop::{
     register_desktop_fonts,
     sqlite_loader::SqliteLazyBacking,
 };
-use affine_store::{AccountScope, CanonicalOrigin};
+use affine_store::{AccountScope, CanonicalOrigin, workspace_db::WorkspaceDbTableName};
 use blocksuite_playground_doc::{
     schema::{BlockSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec, ParagraphType},
     session::PageDocSession,
@@ -476,6 +476,12 @@ impl DesktopCloudHost for ReadonlyCloudHost {
     ) -> SourceFuture<'a, DesktopCloudWorkspace> {
         Box::pin(async move {
             let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+            assert!(store.edit_workspace_custom_property(
+                "pageWidth",
+                None,
+                Some("always-show"),
+                false,
+            ));
             if let Some(prop_id) = store.create_custom_property(DOC, "Status", "text") {
                 let _ = store.set_custom_property_value(DOC, &prop_id, "Ready");
             }
@@ -488,6 +494,20 @@ impl DesktopCloudHost for ReadonlyCloudHost {
                 scope.origin.as_str(),
                 1,
             )?;
+            let definitions = WorkspaceDbTableName::DocCustomPropertyInfo;
+            let definitions_update = store
+                .directory
+                .db()
+                .db_table(definitions)
+                .expect("seeded property definitions")
+                .encode_update_v1()
+                .expect("encode property definitions");
+            session
+                .directory()
+                .lock_directory()
+                .db_mut()
+                .load_db_table(definitions, &definitions_update)
+                .expect("seed replica property definitions");
             let bucket = WorkspaceBucket {
                 directory: store.directory,
                 docs: store.docs,
@@ -692,6 +712,12 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
 #[test]
 fn right_sidebar_properties_guards_locked_pane_and_readonly_workspace() {
     let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+    assert!(state.store.edit_workspace_custom_property(
+        "pageWidth",
+        None,
+        Some("always-show"),
+        false,
+    ));
     state.navigate_active_pane(DesktopRoute::Doc(DOC.into()));
     let prop_id = state
         .store

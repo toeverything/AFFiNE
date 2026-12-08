@@ -77,7 +77,7 @@ pub struct DesktopShellView {
     pub(crate) public_reader_runtime: crate::cloud::public_reader::PublicReaderRuntime,
     pub(crate) cloud_focus: FocusHandle,
     pub(crate) cloud_clock: (ui::BackgroundExecutor, ui::scheduler::Instant),
-    pub(in crate::workbench) local_zone: crate::views_extra::LocalZone,
+    pub(crate) local_zone: crate::views_extra::LocalZone,
     calendar_clock: Option<ui::Task<()>>,
     pub(in crate::workbench) page_header_property_rows:
         std::collections::BTreeMap<String, crate::doc_store::CustomPropertyRowsCache>,
@@ -280,7 +280,11 @@ impl Render for DesktopShellView {
                 self.state.split.sync_app_tab();
             }
             self.state.reconcile_doc_routes();
+            let showing_unavailable_inbox = self.cloud.notifications.visible
+                && !self.cloud.notifications.available()
+                && self.collab_runtime.notifications.is_none();
             self.sync_discussion_views(cx);
+            self.cloud.notifications.visible |= showing_unavailable_inbox;
             self.save_local_workspaces_if_changed();
             self.save_sidebar_if_changed();
             #[cfg(target_arch = "wasm32")]
@@ -668,6 +672,14 @@ impl Render for DesktopShellView {
         }
         let editor_focus = self.collection_editor_focus.clone();
         root = root.children(self.render_collection_editor(&editor_focus, window, cx));
+        root = root.children(crate::views_extra::notifications::unavailable_popup(
+            self,
+            (vp_w, vp_h),
+            (sidebar_w, native_tabs_h),
+            hide_header_overlays,
+            palette,
+            cx,
+        ));
         root = root.children(crate::cloud::workbench_overlays(
             self,
             (vp_w, vp_h),
