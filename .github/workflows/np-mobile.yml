@@ -156,10 +156,7 @@ jobs:
 
       - name: Install Linux fontconfig, Mesa Lavapipe Vulkan, and CJK fallback font
         if: needs.changes.outputs.desktop-leaf-only != 'true'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev fonts-wqy-zenhei
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev fonts-wqy-zenhei
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
@@ -211,10 +208,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Linux fontconfig, Mesa Lavapipe Vulkan, and CJK fallback font
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev fonts-wqy-zenhei
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev fonts-wqy-zenhei
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
@@ -294,9 +288,7 @@ jobs:
           if ! echo "$NOTO_SHA256  $FONT_CACHE_FILE" | sha256sum -c - >/dev/null 2>&1; then
             if ! curl -fsSL --retry 3 "$NOTO_URL" -o "$FONT_CACHE_FILE.tmp"; then
               rm -f "$FONT_CACHE_FILE.tmp"
-              sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends 'fonts-noto-cjk=1:20230817+repack1-3*'
+              bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" 'fonts-noto-cjk=1:20230817+repack1-3*'
               FOUND_FONT=$(find /usr/share/fonts -name 'NotoSansCJK-Regular.ttc' -print -quit)
               test -s "$FOUND_FONT"
               cp -f "$FOUND_FONT" "$FONT_CACHE_FILE.tmp"
@@ -645,10 +637,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Install Linux fontconfig and freetype headers for host tests
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" pkg-config libfontconfig1-dev libfreetype-dev
 
       - name: Compile Android thin host Kotlin sources with kotlinc and run real JNI parity check
         run: |

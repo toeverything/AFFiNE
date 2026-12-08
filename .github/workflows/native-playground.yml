@@ -238,10 +238,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Linux fontconfig headers
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype-dev
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" libfontconfig1-dev libfreetype-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
@@ -359,9 +356,7 @@ jobs:
       - name: Install Mesa Lavapipe Vulkan runtime and CJK and emoji fonts
         run: |
           t0=$(date +%s)
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 fonts-wqy-zenhei fonts-noto-color-emoji
+          bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" mesa-vulkan-drivers libvulkan1 fonts-wqy-zenhei fonts-noto-color-emoji
           echo "Install system packages	$(( $(date +%s) - t0 ))" >> /tmp/np-wasm-timings.tsv
 
       - name: Install Rust toolchain
@@ -536,9 +531,7 @@ jobs:
       - name: Install Mesa Lavapipe Vulkan driver, headers, and CJK/Emoji fallback fonts
         run: |
           t0=$(date +%s)
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev lld fonts-wqy-zenhei fonts-noto-color-emoji
+          bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" mesa-vulkan-drivers libvulkan1 libfontconfig1-dev libfreetype-dev lld fonts-wqy-zenhei fonts-noto-color-emoji
           echo "Install system packages	$(( $(date +%s) - t0 ))" >> /tmp/np-headless-timings.tsv
 
       - name: Install Rust toolchain
