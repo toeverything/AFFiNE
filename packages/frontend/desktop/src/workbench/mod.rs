@@ -8,6 +8,7 @@ pub(crate) mod editor_prefs;
 mod interaction;
 mod keys;
 mod local_workspace;
+mod motion;
 pub(crate) mod page_footer;
 pub(crate) mod page_header;
 pub(crate) mod preferences;
@@ -24,7 +25,8 @@ pub use registry::LOCAL_REGISTRY_WORKSPACE_ID;
 
 use blocksuite_editor::inline_input::Utf16ImeBuffer;
 pub(crate) use interaction::backdrop;
-use interaction::{ResizeDrag, ResizeTarget, pointer_capture};
+use interaction::{ResizeDrag, pointer_capture};
+use motion::WorkbenchMotion;
 pub(crate) use page_footer::{show_sync_reset_toast, show_workspace_move_complete};
 pub(crate) use search_input::search_input_handler;
 use topbar::{
@@ -48,7 +50,6 @@ use crate::{
     quick_search::{QUICK_SEARCH_HEIGHT, render_quick_search_modal},
     settings_modal::render_settings_modal,
     sidebar_tree::SidebarRowIndex,
-    views_extra::{WORKBENCH_SIDEBAR_WIDTH, render_doc_inspector},
 };
 
 struct PendingBlockLink {
@@ -110,7 +111,7 @@ pub struct DesktopShellView {
     resize: Option<ResizeDrag>,
     docked_sidebar_open: Option<bool>,
     saved_sidebar: preferences::SidebarPrefs,
-    sidebar_prevent_hover: bool,
+    motion: WorkbenchMotion,
     /// The width at the start of the app tab strip that the window buttons cover.
     window_controls_inset: f32,
     #[cfg(not(target_family = "wasm"))]
@@ -178,7 +179,7 @@ impl DesktopShellView {
             resize: None,
             docked_sidebar_open: None,
             saved_sidebar,
-            sidebar_prevent_hover: false,
+            motion: WorkbenchMotion::default(),
             window_controls_inset: 0.0,
             contributions,
         }
@@ -424,19 +425,9 @@ impl Render for DesktopShellView {
         }
         self.dnd.hits.clear();
         self.update_sidebar_hover_availability(vp_w);
-        let drawer_open = compact && self.state.sidebar.open;
-        let sidebar_w = if self.state.sidebar.open && !compact {
-            self.state.sidebar.width.min(vp_w - 390.0)
-        } else {
-            0.0
-        };
-        let inspector_w =
-            if self.state.inspector_tab.is_some() && vp_w - sidebar_w >= 640.0 && !compact {
-                WORKBENCH_SIDEBAR_WIDTH
-            } else {
-                0.0
-            };
-        let inspector_floating = inspector_w == 0.0 && self.state.inspector_tab.is_some();
+        let panels = self.step_workbench_motion(vp_w, compact, window, cx);
+        let (sidebar_w, inspector_w) = (panels.sidebar_w, panels.inspector_w);
+        let (drawer_open, inspector_floating) = (panels.drawer_open, panels.inspector_floating);
         let workbench_w = (vp_w - sidebar_w - inspector_w).max(0.0);
         let panes_shielded = cloud_open
             || crate::cloud::has_collab_overlay(self)
@@ -591,32 +582,18 @@ impl Render for DesktopShellView {
         if !self.state.web_chrome {
             root = root.child(render_app_tabs(self, palette, cx));
         }
-        let mut body = div().w_full().flex_1().min_h_0().flex().items_stretch();
-        if sidebar_w > 0.0 {
-            let panel = self.render_sidebar_panel(&active_route, sidebar_w, body_h, palette, cx);
-            let sidebar = div()
-                .w(px(sidebar_w))
-                .h_full()
-                .flex_shrink(0.0)
-                .flex()
-                .flex_col()
-                .bg(palette.bg_sidebar)
-                .child(div().flex_1().min_h_0().w_full().child(panel));
-            body = body.child(sidebar);
-        }
-        body = body.child(workbench);
-        if let Some(tab) = self.state.inspector_tab.filter(|_| inspector_w > 0.0) {
-            body = body.child(div().w(px(inspector_w)).h_full().overflow_hidden().child(
-                render_doc_inspector(tab, active_doc_id.as_deref(), self, palette, cx),
-            ));
-        }
-
-        root = root.child(body);
-        if sidebar_w > 0.0 {
-            let handle =
-                self.resize_handle(ResizeTarget::Sidebar, sidebar_w, native_tabs_h, palette, cx);
-            root = root.child(handle);
-        }
+        let doc_id = active_doc_id.as_deref();
+        let top = native_tabs_h + HEADER_HEIGHT;
+        root = self.mount_docked_panels(
+            root,
+            &panels,
+            workbench,
+            &active_route,
+            doc_id,
+            (body_h, native_tabs_h),
+            palette,
+            cx,
+        );
         if !folded {
             root = root.children(render_split_dividers(
                 self,
@@ -628,83 +605,16 @@ impl Render for DesktopShellView {
             ));
         }
 
-        if inspector_floating && let Some(tab) = self.state.inspector_tab {
-            root = root.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h_full()
-                    .child(backdrop(
-                        "desktop.inspector.backdrop",
-                        palette,
-                        cx.listener(|this, _, _, cx| {
-                            this.state.inspector_tab = None;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right(px(0.0))
-                            .w(px(WORKBENCH_SIDEBAR_WIDTH.min(vp_w)))
-                            .h_full()
-                            .occlude()
-                            .child(render_doc_inspector(
-                                tab,
-                                active_doc_id.as_deref(),
-                                self,
-                                palette,
-                                cx,
-                            )),
-                    ),
-            );
-        }
-
-        if self.state.sidebar.hover_floating {
-            let top = native_tabs_h + HEADER_HEIGHT;
-            let sidebar = self.render_floating_sidebar(&active_route, top, vp_h, palette, cx);
-            let edge = 4.0 + self.state.sidebar.width;
-            let handle = self.resize_handle(ResizeTarget::FloatingSidebar, edge, top, palette, cx);
-            root = root.child(sidebar).child(handle);
-        }
-
-        if drawer_open {
-            let sidebar = self.render_sidebar_panel(
-                &active_route,
-                (vp_w - 32.0).clamp(0.0, 320.0),
-                vp_h,
-                palette,
-                cx,
-            );
-            root = root.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h_full()
-                    .child(interaction::backdrop(
-                        "desktop.sidebar.backdrop",
-                        palette,
-                        cx.listener(|this, _, _, cx| {
-                            this.state.sidebar.open = false;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .h_full()
-                            .occlude()
-                            .child(sidebar),
-                    ),
-            );
-        }
+        root = self.mount_panel_overlays(
+            root,
+            &panels,
+            &active_route,
+            doc_id,
+            (vp_w, vp_h),
+            top,
+            palette,
+            cx,
+        );
 
         let panel = crate::contributions::render_anchored_panel(self, (vp_w, vp_h), window, cx);
         root = root.children(panel);
@@ -752,11 +662,7 @@ impl Render for DesktopShellView {
         ));
         root = root.child(self.dnd.preview.clone());
         root = root.children(crate::dnd::render_split_indicator(&self.dnd, palette));
-        root = root.child(pointer_capture(
-            self.resize.is_some(),
-            native_tabs_h + HEADER_HEIGHT,
-            cx,
-        ));
+        root = root.child(pointer_capture(self.resize.is_some(), top, cx));
         if cloud_open
             || quick_search_open
             || settings_open

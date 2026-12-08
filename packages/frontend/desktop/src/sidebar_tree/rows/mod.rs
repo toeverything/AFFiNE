@@ -15,7 +15,7 @@ use super::{
     SidebarRowKey, TreeGroup, click_open_mode,
     linked::can_expand,
     open_sidebar_route,
-    row_shell::{disclosure, icon_view, indent, nav_row, row_shell, title_label},
+    row_shell::{NodeIcon, chevron, icon_view, indent, nav_row, node_icon, row_shell, title_label},
 };
 use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopPalette, EDGELESS_ICON_SVG, FOLDER_ICON_SVG,
@@ -285,13 +285,6 @@ pub(super) fn render_row(
     }
 }
 
-#[derive(Clone)]
-enum NodeIcon {
-    Doc(Option<crate::doc_store::ExplorerIconData>, &'static [u8]),
-    Svg(&'static [u8]),
-    Dot(u32),
-}
-
 struct RowPresentation<'a, 'b> {
     sidebar: &'a SidebarState,
     store: &'a DesktopDocStore,
@@ -420,7 +413,7 @@ impl RowPresentation<'_, '_> {
         };
         let key = SidebarRowKey::Section(section);
         let palette = self.palette;
-        let arrow = disclosure(self.sidebar.expanded_sections.contains(&section));
+        let open = self.sidebar.expanded_sections.contains(&section);
         let row = div()
             .id(key.element_id())
             .snapshot(snap_id, Some("desktop.sidebar.scroll"))
@@ -440,7 +433,7 @@ impl RowPresentation<'_, '_> {
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover_overlay))
             .child(label)
-            .child(icon_view(arrow, palette).size(px(12.0)))
+            .child(chevron(open, 12.0, palette))
             .on_click(self.cx.listener(move |this, _, _, cx| {
                 this.state.sidebar.toggle_section(section);
                 this.state.sidebar.dismiss_popups();
@@ -679,28 +672,7 @@ impl RowPresentation<'_, '_> {
         icon: NodeIcon,
         expanded: Option<bool>,
     ) -> ui::AnyElement {
-        let palette = self.palette;
-        match (icon, expanded, self.show_actions(key)) {
-            (_, Some(open), true) => icon_view(disclosure(open), palette).into_any_element(),
-            (NodeIcon::Doc(c, fb), _, _) => {
-                crate::workbench::page_header::doc_icon::doc_icon_or_palette(
-                    c.as_ref(),
-                    fb,
-                    20.0,
-                    16.0,
-                    palette,
-                )
-            }
-            (NodeIcon::Svg(svg), _, _) => icon_view(svg, palette).into_any_element(),
-            (NodeIcon::Dot(color), _, _) => div()
-                .size(px(20.0))
-                .flex_shrink(0.0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().size(px(10.0)).rounded(px(5.0)).bg(ui::rgb(color)))
-                .into_any_element(),
-        }
+        node_icon(icon, expanded, self.show_actions(key), self.palette)
     }
 
     fn show_actions(&self, key: &SidebarRowKey) -> bool {

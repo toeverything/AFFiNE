@@ -7,15 +7,13 @@ use ui::{
 
 use crate::{
     DesktopFlexExt, DesktopModal, DesktopPalette, DocInspectorTab, split_view::DocViewMode,
-    theme_shadow, views_extra::capture_trash_confirm_key,
+    views_extra::capture_trash_confirm_key,
 };
 
 use super::{
     DesktopShellView,
     search_input::{ShellToastOverlay, show_shell_toast},
 };
-
-const SIDEBAR_HOVER_MIN_WIDTH: f32 = 768.0;
 
 pub(in crate::workbench) fn is_primary_cmd(m: Modifiers, is_mac: bool) -> bool {
     if is_mac {
@@ -32,100 +30,6 @@ fn tab_direction(event: &KeyDownEvent) -> Option<bool> {
 }
 
 impl DesktopShellView {
-    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.state.sidebar.toggle_open();
-        self.sidebar_prevent_hover = !self.state.sidebar.open;
-        cx.notify();
-    }
-
-    fn sidebar_can_float(&self, width: f32) -> bool {
-        let s = &self.state;
-        width >= SIDEBAR_HOVER_MIN_WIDTH
-            && !s.sidebar.open
-            && !s.quick_search.open
-            && !matches!(s.modal, Some(DesktopModal::Settings))
-            && !s.peek_view.is_open()
-    }
-
-    pub(super) fn update_sidebar_hover_availability(&mut self, width: f32) {
-        if self.state.sidebar.hover_floating && !self.sidebar_can_float(width) {
-            self.state.sidebar.hover_floating = false;
-            self.state.sidebar.dismiss_popups();
-        }
-        if width < SIDEBAR_HOVER_MIN_WIDTH || self.state.sidebar.open {
-            self.sidebar_prevent_hover = false;
-        }
-    }
-
-    pub(super) fn hover_sidebar(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if event.pressed_button.is_none()
-            && !window.last_input_was_touch()
-            && !self.sidebar_prevent_hover
-            && !self.state.sidebar.hover_floating
-            && self.sidebar_can_float(window.viewport_size().width.into())
-        {
-            self.state.sidebar.hover_floating = true;
-            cx.notify();
-        }
-    }
-
-    fn move_sidebar_pointer(
-        &mut self,
-        event: &MouseMoveEvent,
-        top: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pos = event.position;
-        if pos.x > px(56.0) || pos.y > px(top) {
-            self.sidebar_prevent_hover = false;
-        }
-        let sidebar = &mut self.state.sidebar;
-        if sidebar.hover_floating
-            && !sidebar.workspace_menu_open
-            && sidebar.popup.is_none()
-            && pos.x > px(sidebar.width + 20.0)
-        {
-            sidebar.hover_floating = false;
-            cx.notify();
-        } else if pos.x <= px(6.0) && pos.y >= px(top) {
-            self.hover_sidebar(event, window, cx);
-        }
-    }
-
-    pub(super) fn render_floating_sidebar(
-        &mut self,
-        route: &crate::split_view::DesktopRoute,
-        top: f32,
-        viewport_height: f32,
-        palette: DesktopPalette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let width = self.state.sidebar.width;
-        let height = (viewport_height - top - 8.0).max(120.0);
-        let panel = self.render_sidebar_panel(route, width, height, palette, cx);
-        div()
-            .id("desktop.sidebar.floating")
-            .snapshot("desktop.sidebar.floating", Some("desktop.shell.root"))
-            .absolute()
-            .left(px(4.0))
-            .top(px(top))
-            .w(px(width))
-            .h(px(height))
-            .rounded(px(6.0))
-            .bg(palette.bg_elevated)
-            .border(px(0.5))
-            .border_color(palette.border)
-            .shadow(theme_shadow(self.state.theme, "--affine-popover-shadow"))
-            .occlude()
-            .child(panel)
-    }
-
     pub(super) fn update_shell_focus(
         &mut self,
         modal: Option<FocusHandle>,
