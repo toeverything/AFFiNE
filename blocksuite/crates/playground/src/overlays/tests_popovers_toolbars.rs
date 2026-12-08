@@ -53,6 +53,59 @@ mod tests {
     }
 
     #[test]
+    fn bookmark_card_dialog_honors_paste_confirm_escape_and_mask() {
+        let session = open(1280, 800, PlaygroundTheme::Light);
+        let target = "showcase-intro";
+        let snapshot = || session.view(|view, _| view.page_snapshot().unwrap().clone());
+        let before = snapshot();
+        for dismiss_with_escape in [true, false] {
+            session.overlay(OverlayEvent::OpenBookmarkPrompt {
+                block_id: target.into(),
+            });
+            let frame = session.settle();
+            assert!(frame.elements.contains_key("overlay.bookmark_prompt.title"));
+            assert!(!element(&frame, "overlay.bookmark_prompt.apply").focused);
+            session.key("enter");
+            assert!(session.view(|view, _| view.overlays().bookmark_prompt().is_some()));
+            if dismiss_with_escape {
+                session.key("escape");
+            } else {
+                session.press(1100.0, 600.0, 1);
+                session.release(1100.0, 600.0);
+            }
+            let frame = session.settle();
+            assert!(!frame.elements.contains_key("overlay.bookmark_prompt"));
+            assert_eq!(snapshot(), before);
+        }
+
+        session.overlay(OverlayEvent::OpenBookmarkPrompt {
+            block_id: target.into(),
+        });
+        session.settle();
+        let url = "https://example.com/notes";
+        session.view(|_, cx| cx.write_to_clipboard(ui::ClipboardItem::new_string(url.into())));
+        session.command("v");
+        let frame = session.settle();
+        assert_eq!(
+            element(&frame, "overlay.bookmark_prompt.input")
+                .text
+                .as_deref(),
+            Some(url)
+        );
+        session.click(&frame, "overlay.bookmark_prompt.apply");
+        let frame = session.settle();
+        assert!(!frame.elements.contains_key("overlay.bookmark_prompt"));
+        let after = snapshot();
+        let children = &after.block("showcase-note").unwrap().children;
+        assert_eq!(
+            children.len(),
+            before.block("showcase-note").unwrap().children.len() + 1
+        );
+        assert!(children.iter().any(|child| matches!(&child.content,
+            BlockContent::Bookmark { url: submitted, .. } if submitted == url)));
+    }
+
+    #[test]
     fn link_hover_500ms_dual_field_and_reference_alias() {
         let session = open(1280, 800, PlaygroundTheme::Light);
         let mut state = DocState::new("popovers-links", 91).unwrap();

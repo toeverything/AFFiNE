@@ -382,6 +382,19 @@ impl PlaygroundView {
         }
     }
 
+    /// Drop the shown page and a failed parse of the embedded PDF card `block_id`, then render
+    /// it again from its blob (`Reload` in the attachment `More` menu).
+    pub(crate) fn reload_pdf_preview(&mut self, block_id: &str, source_id: &str) {
+        if let Some(prev) = self.pdf_previews.remove(block_id) {
+            self.retire_pdf_image_if_unreferenced(prev.image);
+        }
+        self.pdf_preview_keys.remove(block_id);
+        self.pdf_viewer.doc_sessions.failed.remove(source_id);
+        self.pdf_viewer.preview_rev = self.pdf_viewer.preview_rev.wrapping_add(1);
+        let attachments = self.active_pdf_attachments();
+        self.refresh_pdf_previews(&attachments);
+    }
+
     fn refresh_pdf_cards(&mut self, pdf_attachments: &[(String, String)]) {
         let mut delivered: Option<PdfDelivered> = None;
         for (block_id, source_id) in pdf_attachments {

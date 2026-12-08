@@ -141,7 +141,7 @@ pub use toolbar_chrome::*;
 pub use transform::OverlayScreenTransform;
 
 pub(crate) use paint_page::align_glyph;
-use paint_page::{caret_world_rect, emit, hover_block, icon, icon_rotated, place, text_len};
+use paint_page::{caret_world_rect, emit, hover_block, icon, place, text_len};
 use toolbar::{FormatToolbar, utf16_to_byte};
 
 use std::{
@@ -242,9 +242,6 @@ pub const TOOLBAR_BUTTON: f32 = 28.0;
 pub const TOOLBAR_RADIUS: f32 = 8.0;
 /// Padding between the toolbar's edge and its buttons.
 pub const TOOLBAR_PADDING: f32 = 4.0;
-pub(super) const TOOLBAR_GAP: f32 = 2.0;
-/// Space on either side of a separator line between toolbar button groups.
-pub(super) const TOOLBAR_SEPARATOR_MARGIN: f32 = 8.0;
 pub(super) const LINK_APPLY_WIDTH: f32 = 52.0;
 pub(super) const LINK_REMOVE_WIDTH: f32 = 64.0;
 pub(super) const LINK_GAP: f32 = 4.0;
@@ -324,6 +321,8 @@ pub struct OverlayScene<'a> {
     pub selected_image_block: Option<&'a str>,
     /// Whether the host saves blob bytes as a file (the Web, or a registered download callback).
     pub can_download_blobs: bool,
+    /// Whether the selected attachment can be rendered or fetched again.
+    pub can_reload_attachment: bool,
     /// Single `affine:attachment` block currently selected in whole-block selection, if any.
     pub selected_attachment_block: Option<&'a str>,
     /// Single `affine:bookmark` block currently selected in whole-block selection, if any.
@@ -752,6 +751,7 @@ mod pane_dismissal_tests {
                 focused_code_block: None,
                 selected_image_block: None,
                 can_download_blobs: false,
+                can_reload_attachment: false,
                 selected_attachment_block: None,
                 selected_bookmark_block: None,
                 selected_embed_block: None,

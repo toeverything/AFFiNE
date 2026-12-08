@@ -389,6 +389,7 @@ impl Overlays {
             | OverlayEvent::ToggleCodeCollapsed(_)
             | OverlayEvent::OpenImageLightbox(_)
             | OverlayEvent::ImageLightboxZoom(_)
+            | OverlayEvent::ImageLightboxActualSize
             | OverlayEvent::ImageLightboxPan { .. }
             | OverlayEvent::ImageLightboxDragStart { .. }
             | OverlayEvent::ImageLightboxDragMove { .. }
@@ -605,6 +606,8 @@ impl Overlays {
                 "+" | "=" => effects.redraw = self.set_image_lightbox_zoom(0.25),
                 "-" | "_" => effects.redraw = self.set_image_lightbox_zoom(-0.25),
                 "0" => effects.redraw = self.set_image_lightbox_zoom(0.0),
+                "left" => effects.redraw = self.step_image_lightbox(false, now_ms),
+                "right" => effects.redraw = self.step_image_lightbox(true, now_ms),
                 _ => {}
             }
             effects.handled = true;

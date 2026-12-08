@@ -3,13 +3,12 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use affine_client::{
-    IngestedBlobRecord, InsertedMediaBlock, PickedMediaInput, PickedMediaKind, Scope,
-    prepare_ingested_blob,
+    InsertedMediaBlock, PickedMediaInput, PickedMediaKind, Scope, prepare_ingested_blob,
 };
 use blocksuite_playground_doc::{
     read::BlockContent,
     schema::{BlockSpec, ParagraphType},
-    session::{PageDocSession, WorkspaceSession as DocWorkspaceSession},
+    session::WorkspaceSession as DocWorkspaceSession,
 };
 use playground::{
     FormFactor, PlaygroundMode, PlaygroundOptions, PlaygroundTheme, PlaygroundView,
@@ -18,6 +17,7 @@ use playground::{
 use ui::{Context, Entity, Window, prelude::*};
 use ui_tokens::ThemeMode;
 
+use super::media_ingest::PreparedMedia;
 use super::page_directory::{
     EditorShellEvent, MobileDirShared, MobileShellDocDirectory, drain_editor_events,
     sync_directory_snapshot,
@@ -685,6 +685,7 @@ impl EmbeddedPageEditor {
             record,
             cache: Some(Arc::new(input.bytes.clone())),
             caption: input.caption.clone(),
+            replace: None,
         };
         self.insert_media(state, editor, media, block_id, cx)
     }
@@ -704,7 +705,7 @@ impl EmbeddedPageEditor {
                 let page = doc.workspace.page_mut(&doc_id)?;
                 let inserted = media.insert_block(page, block_id)?;
                 if let Some(bytes) = &media.cache
-                    && media.record.kind == PickedMediaKind::Image
+                    && (media.record.kind == PickedMediaKind::Image || media.replace.is_some())
                 {
                     doc.blobs
                         .insert(media.record.key.clone(), Arc::clone(bytes));
@@ -733,69 +734,6 @@ fn state_vector(pv: &PlaygroundView, doc_id: &str) -> Vec<u8> {
     let page = pv.document().workspace.page(doc_id);
     page.and_then(|page| page.encode_state_vector_v1().ok())
         .unwrap_or_default()
-}
-
-pub(super) struct PreparedMedia {
-    pub(super) record: IngestedBlobRecord,
-    pub(super) cache: Option<Arc<Vec<u8>>>,
-    pub(super) caption: String,
-}
-
-impl PreparedMedia {
-    fn insert_block(
-        &self,
-        page: &mut PageDocSession,
-        block_id: &str,
-    ) -> Option<InsertedMediaBlock> {
-        let record = &self.record;
-        let snapshot = page.read_page_snapshot().ok()?;
-        let root = snapshot.root.as_ref()?;
-        let children = &root.children;
-        let note = children.iter().find(|node| node.is_page_visible_note());
-        let note_id = note
-            .map(|node| node.id.clone())
-            .unwrap_or_else(|| format!("note-{}", record.created_at_ms));
-        let spec = match record.kind {
-            PickedMediaKind::Image => {
-                let (width, height) = record.dimensions?;
-                BlockSpec::Image {
-                    source_id: record.key.clone(),
-                    caption: self.caption.clone(),
-                    width: f64::from(width),
-                    height: f64::from(height),
-                    xywh: None,
-                }
-            }
-            PickedMediaKind::Attachment => BlockSpec::Attachment {
-                name: record.filename.clone(),
-                size: record.byte_size as i64,
-                mime_type: record.mime_type.clone(),
-                source_id: record.key.clone(),
-                caption: self.caption.clone(),
-                embed: false,
-            },
-        };
-        let now = record.created_at_ms.max(0) as u64;
-        let root_id = root.id.as_str();
-        let commit = page
-            .structural_edit(now, |page| {
-                if note.is_none() {
-                    let note = BlockSpec::Note { xywh: None };
-                    page.add_block(&note_id, note, Some(root_id), None, now)?;
-                }
-                page.add_block(block_id, spec, Some(&note_id), None, now)?;
-                Ok(())
-            })
-            .ok()?;
-        Some(InsertedMediaBlock {
-            block_id: block_id.to_owned(),
-            parent_id: note_id,
-            blob: record.clone(),
-            update_v1: commit
-                .map(|commit| commit.update)
-                .unwrap_or_else(|| page.encode_update_v1().unwrap_or_default()),
-        })
-    }
 }
 
 #[cfg(test)]

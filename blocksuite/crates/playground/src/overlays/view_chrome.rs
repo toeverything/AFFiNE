@@ -83,6 +83,8 @@ impl PlaygroundView {
             selected_image_block,
             can_download_blobs: self
                 .toolbar_can_download(selected_attachment_block.and_then(|id| snapshot.block(id))),
+            can_reload_attachment: selected_attachment_block
+                .is_some_and(|id| self.can_reload_attachment(id)),
             selected_attachment_block,
             selected_bookmark_block,
             selected_embed_block,

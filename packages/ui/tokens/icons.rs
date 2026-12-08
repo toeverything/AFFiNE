@@ -383,6 +383,16 @@ pub const MOVE_RIGHT: IconDef = IconDef {
     svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M20.75 4a.75.75 0 0 0-1.5 0v16a.75.75 0 0 0 1.5 0zm-9.905 4.57a.75.75 0 1 1 .976-1.14l4.667 4a.75.75 0 0 1 0 1.14l-4.667 4a.75.75 0 1 1-.976-1.14l3.128-2.68H4a.75.75 0 0 1 0-1.5h9.973z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
 };
 
+pub const INSERT_ABOVE: IconDef = IconDef {
+    name: "InsertAboveIcon",
+    svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M9.5 6.75a.75.75 0 0 0 0 1.5h1.75V10a.75.75 0 0 0 1.5 0V8.25h1.75a.75.75 0 0 0 0-1.5h-1.75V5a.75.75 0 0 0-1.5 0v1.75zM3.75 18c0 .966.784 1.75 1.75 1.75h13A1.75 1.75 0 0 0 20.25 18v-4a1.75 1.75 0 0 0-1.75-1.75h-13A1.75 1.75 0 0 0 3.75 14zm1.75.25a.25.25 0 0 1-.25-.25v-4a.25.25 0 0 1 .25-.25h13a.25.25 0 0 1 .25.25v4a.25.25 0 0 1-.25.25z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
+};
+
+pub const INSERT_BELOW: IconDef = IconDef {
+    name: "InsertBelowIcon",
+    svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M20.25 6a1.75 1.75 0 0 0-1.75-1.75h-13A1.75 1.75 0 0 0 3.75 6v4c0 .966.784 1.75 1.75 1.75h13A1.75 1.75 0 0 0 20.25 10zm-1.75-.25a.25.25 0 0 1 .25.25v4a.25.25 0 0 1-.25.25h-13a.25.25 0 0 1-.25-.25V6a.25.25 0 0 1 .25-.25zm-4 11.5a.75.75 0 0 0 0-1.5h-1.75V14a.75.75 0 0 0-1.5 0v1.75H9.5a.75.75 0 0 0 0 1.5h1.75V19a.75.75 0 0 0 1.5 0v-1.75z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
+};
+
 pub const INSERT_LEFT: IconDef = IconDef {
     name: "InsertLeftIcon",
     svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M14 3.75a1.75 1.75 0 0 0-1.75 1.75v13c0 .966.784 1.75 1.75 1.75h4a1.75 1.75 0 0 0 1.75-1.75v-13A1.75 1.75 0 0 0 18 3.75zm-.25 1.75a.25.25 0 0 1 .25-.25h4a.25.25 0 0 1 .25.25v13a.25.25 0 0 1-.25.25h-4a.25.25 0 0 1-.25-.25zm-5.5 4a.75.75 0 0 0-1.5 0v1.75H5a.75.75 0 0 0 0 1.5h1.75v1.75a.75.75 0 0 0 1.5 0v-1.75H10a.75.75 0 0 0 0-1.5H8.25z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
@@ -541,6 +551,16 @@ pub const ARROW_RIGHT_SMALL: IconDef = IconDef {
 pub const CLOSE: IconDef = IconDef {
     name: "CloseIcon",
     svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M5.47 5.47a.75.75 0 0 1 1.06 0L12 10.94l5.47-5.47a.75.75 0 1 1 1.06 1.06L13.06 12l5.47 5.47a.75.75 0 1 1-1.06 1.06L12 13.06l-5.47 5.47a.75.75 0 0 1-1.06-1.06L10.94 12 5.47 6.53a.75.75 0 0 1 0-1.06\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
+};
+
+pub const DOWNLOAD: IconDef = IconDef {
+    name: "DownloadIcon",
+    svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M12.75 4.75a.75.75 0 0 0-1.5 0v8.69l-2.22-2.22a.75.75 0 0 0-1.06 1.06l3.5 3.5a.75.75 0 0 0 1.06 0l3.5-3.5a.75.75 0 1 0-1.06-1.06l-2.22 2.22zm-8 6A.25.25 0 0 1 5 10.5h1A.75.75 0 0 0 6 9H5a1.75 1.75 0 0 0-1.75 1.75v7A2.75 2.75 0 0 0 6 20.5h12a2.75 2.75 0 0 0 2.75-2.75v-7A1.75 1.75 0 0 0 19 9h-1a.75.75 0 0 0 0 1.5h1a.25.25 0 0 1 .25.25v7c0 .69-.56 1.25-1.25 1.25H6c-.69 0-1.25-.56-1.25-1.25z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
+};
+
+pub const REPLACE: IconDef = IconDef {
+    name: "ReplaceIcon",
+    svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M17.777 13.505a.75.75 0 0 1-1.115-.007l-2.223-2.5a.75.75 0 0 1 1.122-.996l.911 1.025V6a.25.25 0 0 0-.25-.25H10a.75.75 0 0 1 0-1.5h6.222c.967 0 1.75.784 1.75 1.75v5.063l.974-1.068a.75.75 0 0 1 1.108 1.01zm-11.054-3.01a.75.75 0 0 1 1.115.007l2.223 2.5a.75.75 0 0 1-1.122.996l-.911-1.025V18c0 .138.112.25.25.25H14.5a.75.75 0 0 1 0 1.5H8.278A1.75 1.75 0 0 1 6.528 18v-5.063l-.974 1.068a.75.75 0 1 1-1.108-1.01z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
 };
 
 pub const FAVORITED: IconDef = IconDef {
@@ -876,6 +896,7 @@ pub const ALL_ICONS: &[IconDef] = &[
     DIAMOND,
     DIVIDER,
     DONE,
+    DOWNLOAD,
     DRAG_HANDLE,
     DUPLICATE,
     EDGELESS,
@@ -913,6 +934,8 @@ pub const ALL_ICONS: &[IconDef] = &[
     IMAGE,
     IMPORT,
     INFORMATION,
+    INSERT_ABOVE,
+    INSERT_BELOW,
     INSERT_INTO_PAGE,
     INSERT_LEFT,
     INSERT_RIGHT,
@@ -950,6 +973,7 @@ pub const ALL_ICONS: &[IconDef] = &[
     PUBLISH,
     QUOTE,
     REDO,
+    REPLACE,
     RESET,
     RESIZE_TIDY_UP,
     RIGHT_TAB,

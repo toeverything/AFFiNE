@@ -6,6 +6,7 @@ use affine_desktop::{
 };
 use affine_store::directory::DocMode;
 use blocksuite_editor::overlays::OverlayEvent;
+use blocksuite_playground_doc::schema::BlockSpec;
 use ui::{
     AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, HeadlessPlatform,
     HeadlessWindow, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -381,18 +382,35 @@ fn escape_closes_the_editor_image_lightbox_before_the_shell() {
     });
     let lightbox =
         || shell.update(|_, _, cx| editor.read(cx).overlays().image_lightbox().is_some());
-    // The lightbox stays open while its block is laid out.
-    let block = shell
-        .ids("page.block.")
-        .into_iter()
-        .filter_map(|id| id.strip_prefix("page.block.").map(str::to_owned))
-        .find(|id| !id.contains('.'))
-        .expect("a laid out block");
-    // A double click on an image focuses the editor before the lightbox opens.
-    shell.click(&format!("page.block.{block}"));
+    shell.update(|_, _, cx| {
+        editor.update(cx, |view, cx| {
+            view.edit_page(cx, |page| {
+                page.add_block(
+                    "escape-test-image",
+                    BlockSpec::Image {
+                        source_id: "escape-test-blob".into(),
+                        caption: String::new(),
+                        width: 160.0,
+                        height: 90.0,
+                        xywh: None,
+                    },
+                    Some("note-arch"),
+                    Some(0),
+                    0,
+                )
+            })
+            .expect("insert image block");
+        });
+    });
+    shell.frame();
+    shell.click("page.block.escape-test-image.image_card");
     shell.update(|_, window, cx| {
         editor.update(cx, |view, cx| {
-            view.dispatch_overlay(OverlayEvent::OpenImageLightbox(block), window, cx);
+            view.dispatch_overlay(
+                OverlayEvent::OpenImageLightbox("escape-test-image".into()),
+                window,
+                cx,
+            );
         });
     });
     shell.frame();

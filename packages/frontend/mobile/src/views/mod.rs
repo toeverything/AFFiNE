@@ -21,6 +21,7 @@ pub(crate) mod journal_activity_sheet;
 mod journal_conflicts;
 mod journal_date_strip;
 mod journals;
+mod media_ingest;
 mod members_sheet;
 mod native_export;
 #[cfg(not(target_family = "wasm"))]

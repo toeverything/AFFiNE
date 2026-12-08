@@ -36,7 +36,7 @@ fn sniff_image_mime_and_ext(bytes: &[u8]) -> (&'static str, &'static str) {
 }
 
 impl PlaygroundView {
-    fn active_mode_readonly(&self) -> bool {
+    pub(super) fn active_mode_readonly(&self) -> bool {
         (self.mode == PlaygroundMode::Page && self.page_readonly)
             || (self.mode == PlaygroundMode::Edgeless && self.edgeless_readonly)
     }
@@ -86,7 +86,8 @@ impl PlaygroundView {
             || self.scrollbar_drag.is_some()
             || self.editor.dragging
             || self.touch_selection_menu_open
-            || self.pdf_viewer.is_open();
+            || self.pdf_viewer.is_open()
+            || self.overlays.image_lightbox().is_some();
         if self.flow.embeds_shielded != embeds_shielded {
             self.flow.embeds_shielded = embeds_shielded;
             self.env_rev += 1;
@@ -393,6 +394,7 @@ impl PlaygroundView {
                     request_id: pending.request_id,
                     page_id: self.page_id.clone(),
                     anchor: (fresh, false),
+                    replace: false,
                 });
             }
             return Ok(());
@@ -443,6 +445,20 @@ impl PlaygroundView {
             self.show_timed_context_toast("Attachment exceeds 64 MB limit", cx);
             return Ok(());
         }
+        let replacement = if ignore_pending {
+            None
+        } else {
+            self.pending_media_pick.take_if(|pending| pending.replace)
+        };
+        if let Some(pending) = &replacement
+            && (self.active_mode_readonly()
+                || !self
+                    .page_snapshot()
+                    .and_then(|page| page.block(&pending.anchor.0))
+                    .is_some_and(|node| matches!(node.content, BlockContent::Attachment { .. })))
+        {
+            return Ok(());
+        }
         let source_id = super::sha256_base64url(bytes);
         let shared_bytes = std::sync::Arc::new(bytes.to_vec());
         self.state
@@ -450,6 +466,9 @@ impl PlaygroundView {
             .insert(source_id.clone(), shared_bytes.clone());
         self.queue_blob_upload(source_id.clone(), shared_bytes, cx);
         let spec = attachment_spec(bytes, name, mime_type, source_id);
+        if let Some(pending) = replacement {
+            return self.replace_attachment_blob(&pending.anchor.0, spec, window, cx);
+        }
         self.commit_picked_media_block(spec, ignore_pending, true, window, cx)
     }
 
@@ -662,6 +681,8 @@ impl PlaygroundView {
                         let _ = self.convert_image_to_card_view(block_id, window, cx);
                     }
                     ImageToolbarAction::Delete => {
+                        let now_ms = self.now_ms(cx);
+                        self.overlays.image_lightbox_after_delete(block_id, now_ms);
                         let _ = self.execute_block_menu_action(
                             block_id,
                             BlockMenuAction::Delete,

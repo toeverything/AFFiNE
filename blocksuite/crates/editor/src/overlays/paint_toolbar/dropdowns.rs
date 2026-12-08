@@ -58,7 +58,8 @@ pub(super) fn render_turn_into_dropdown<V: OverlayHost>(
             icon(item.icon, TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
             selected,
             MenuActionVariant::Normal,
-            interactive,
+            // `editor-menu-action[data-selected]` takes no pointer events.
+            interactive && !selected,
             OverlayEvent::FormatTurnInto(item.command),
             palette,
             cx,

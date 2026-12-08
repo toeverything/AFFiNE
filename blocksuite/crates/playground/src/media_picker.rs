@@ -17,6 +17,8 @@ pub(crate) struct PendingMediaPick {
     pub request_id: u64,
     pub page_id: Option<String>,
     pub anchor: (String, bool),
+    /// The first picked file replaces the blob of the anchor attachment instead of adding a block.
+    pub replace: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -196,6 +198,84 @@ pub fn register_platform_file_pickers(win: ui::WindowHandle<PlaygroundView>, cx:
 }
 
 impl PlaygroundView {
+    /// Recognize the file signatures accepted by the editor's image decoder.
+    pub fn picked_image_mime(bytes: &[u8]) -> Option<&'static str> {
+        use image::ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
+        let format = image::guess_format(bytes).ok()?;
+        matches!(format, Bmp | Gif | Jpeg | Png | WebP).then(|| format.to_mime_type())
+    }
+
+    /// Shares the newest picker request ID with a native host when it takes a picker request.
+    pub fn media_picker_request_id(&self) -> std::rc::Rc<std::cell::Cell<u64>> {
+        self.last_media_pick_request_id.clone()
+    }
+
+    /// Complete the matching request and return its existing attachment target, if any.
+    pub fn complete_host_media_pick(
+        &mut self,
+        request_id: u64,
+    ) -> blocksuite_playground_doc::DocResult<Option<String>> {
+        use blocksuite_playground_doc::DocError;
+        let valid = self.is_media_pick_request_valid(request_id);
+        let pending = self
+            .pending_media_pick
+            .take_if(|pending| pending.request_id == request_id);
+        match pending {
+            Some(pending) if valid => Ok(pending.replace.then_some(pending.anchor.0)),
+            _ => Err(DocError::InvalidState(
+                "the media picker request is stale".into(),
+            )),
+        }
+    }
+
+    /// Update an attachment in the caller's structural transaction, preserving its identity and caption.
+    pub fn write_attachment_replacement(
+        page: &mut blocksuite_playground_doc::session::PageDocSession,
+        block_id: &str,
+        spec: blocksuite_playground_doc::schema::BlockSpec,
+        now: u64,
+    ) -> blocksuite_playground_doc::DocResult {
+        use blocksuite_playground_doc::{DocError, read::BlockContent, schema::BlockSpec};
+        use y_octo::{Any, SessionValue};
+
+        let BlockSpec::Attachment {
+            name,
+            size,
+            mime_type,
+            source_id,
+            embed: new_can_embed,
+            ..
+        } = spec
+        else {
+            return Err(DocError::InvalidState("expected an attachment".into()));
+        };
+        let snapshot = page.read_page_snapshot()?;
+        let Some(BlockContent::Attachment { embed, .. }) =
+            snapshot.block(block_id).map(|node| &node.content)
+        else {
+            return Err(DocError::BlockNotFound(block_id.to_owned()));
+        };
+        let size = i32::try_from(size).map_or(Any::Float64((size as f64).into()), Any::Integer);
+        let props = [
+            ("prop:name", Any::String(name)),
+            ("prop:size", size),
+            ("prop:type", Any::String(mime_type)),
+            ("prop:sourceId", Any::String(source_id)),
+            (
+                "prop:embed",
+                if *embed && new_can_embed {
+                    Any::True
+                } else {
+                    Any::False
+                },
+            ),
+        ];
+        for (key, value) in props {
+            page.set_block_prop(block_id, key, SessionValue::Any(value), now)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn begin_media_pick(
         &mut self,
         anchor: Option<(String, bool)>,
@@ -223,6 +303,7 @@ impl PlaygroundView {
             request_id,
             page_id: self.page_id.clone(),
             anchor: resolved_anchor,
+            replace: false,
         });
         Some(request_id)
     }
@@ -273,12 +354,34 @@ impl PlaygroundView {
         anchor: Option<(String, bool)>,
         cx: &mut Context<Self>,
     ) {
+        self.pick_attachment_file(anchor, false, cx);
+    }
+
+    /// Triggers the host attachment file picker for `Replace attachment`: the first picked file
+    /// becomes the blob of `block_id` (BlockSuite `AttachmentBlockComponent.replace`).
+    pub(crate) fn trigger_attachment_replace_picker(
+        &mut self,
+        block_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_attachment_file(Some((block_id, false)), true, cx);
+    }
+
+    fn pick_attachment_file(
+        &mut self,
+        anchor: Option<(String, bool)>,
+        replace: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_pick_attachments() {
             return;
         }
-        let Some(request_id) = self.begin_media_pick(anchor, true) else {
+        let Some(request_id) = self.begin_media_pick(anchor, !replace) else {
             return;
         };
+        if let Some(pending) = self.pending_media_pick.as_mut() {
+            pending.replace = replace;
+        }
         if let Some(picker) = self.attachment_picker.clone() {
             picker();
             return;

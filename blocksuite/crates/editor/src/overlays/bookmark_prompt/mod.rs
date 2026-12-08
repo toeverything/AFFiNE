@@ -10,13 +10,15 @@ use crate::{
 
 use super::*;
 
+mod modal;
+use modal::embed_card_modal_text;
+
 const BOOKMARK_FIELD_WIDTH: f32 = 220.0;
 const BOOKMARK_APPLY_WIDTH: f32 = 56.0;
 const BOOKMARK_CANCEL_WIDTH: f32 = 56.0;
 const BOOKMARK_PAD: f32 = 6.0;
 const BOOKMARK_GAP: f32 = 4.0;
 const BOOKMARK_LINK_PLACEHOLDER: &str = "Paste or type a bookmark link";
-
 fn prompt_http_url(raw: &str) -> Option<String> {
     if raw.trim().starts_with('/') {
         return None;
@@ -236,19 +238,24 @@ impl Overlays {
                     return;
                 }
             }
+            // `EmbedCardCreateModal` stays open on a link it cannot use.
             BookmarkPromptKind::BookmarkUrl { remove_empty_block } => {
-                if let Some(url) = prompt_http_url(&raw) {
-                    effects.edits.push(DocEdit::Bookmark {
-                        block_id,
-                        url,
-                        remove_empty_block: *remove_empty_block,
-                    });
-                }
+                let Some(url) = prompt_http_url(&raw) else {
+                    return;
+                };
+                effects.edits.push(DocEdit::Bookmark {
+                    block_id,
+                    url,
+                    remove_empty_block: *remove_empty_block,
+                });
             }
             BookmarkPromptKind::EmbedUrl {
                 remove_empty_block, ..
             } => {
-                if let Some(url) = prompt_http_url(&raw) {
+                let Some(url) = prompt_http_url(&raw) else {
+                    return;
+                };
+                {
                     let remove_empty_block = *remove_empty_block;
                     let kind = match card_embed_kind_for_url(&url)
                         .or_else(|| embed_view_kind_for_url(&url))
@@ -345,6 +352,13 @@ impl Overlays {
             .is_some_and(|p| matches!(p.kind, BookmarkPromptKind::CardAlias(_)))
         {
             return self.render_card_alias_prompt(scene, palette, now_ms, window, cx);
+        }
+        if self
+            .bookmark
+            .as_ref()
+            .is_some_and(|p| embed_card_modal_text(&p.kind).is_some())
+        {
+            return self.render_embed_card_create_modal(scene, palette, now_ms, window, cx);
         }
         let prompt = self.bookmark.as_mut()?;
         prompt.rect = None;

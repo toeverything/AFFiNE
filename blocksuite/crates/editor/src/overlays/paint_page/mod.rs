@@ -9,8 +9,8 @@ pub use geometry::{
     block_text_spans, bounding_rect, find_parent, selection_geometry_work, text_selection_rects,
 };
 pub(super) use geometry::{
-    add_block_button_rect, caret_world_rect, drag_handle_rect, emit, hover_block, icon,
-    icon_rotated, place, text_len,
+    add_block_button_rect, caret_world_rect, drag_handle_rect, emit, hover_block, icon, place,
+    text_len,
 };
 pub(super) use handle::effective_drag_handle_rect;
 

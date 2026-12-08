@@ -22,6 +22,8 @@ pub(crate) use view_pdf_viewer::{
     PDF_VIEWER_PHONE_HEADER_H, PdfViewerOverlay,
 };
 #[cfg(test)]
+mod tests_attachment_actions;
+#[cfg(test)]
 mod tests_b6;
 #[cfg(test)]
 mod tests_b6_r2;

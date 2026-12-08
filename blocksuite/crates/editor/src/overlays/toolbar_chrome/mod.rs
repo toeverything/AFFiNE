@@ -159,6 +159,7 @@ pub struct ToolbarTooltip {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BlockToolbarSubmenu {
     ImageMore(String),
+    AttachmentView(String),
     AttachmentMore(String),
     BookmarkView(String),
     BookmarkStyle(String),
@@ -489,7 +490,9 @@ impl Overlays {
                 scene.selected_image_block == Some(id.as_str())
                     || self.image_hover.active_target() == Some(id)
             }
-            Some(S::AttachmentMore(id)) => scene.selected_attachment_block == Some(id.as_str()),
+            Some(S::AttachmentView(id) | S::AttachmentMore(id)) => {
+                scene.selected_attachment_block == Some(id.as_str())
+            }
             Some(S::BookmarkView(id) | S::BookmarkStyle(id) | S::BookmarkMore(id)) => {
                 scene.selected_bookmark_block == Some(id.as_str())
             }

@@ -577,7 +577,7 @@ fn keyboard_toolbar_0275_local_dates_image_picker_bookmark_prompt_and_table_gate
     session.overlay(OverlayEvent::KeyboardToolbar(KeyboardToolbarAction::Undo));
     assert_eq!(session.block_count("showcase-note"), base_count);
 
-    // 3. Visible `Bookmark` button in `More` panel: Escape & Cancel write ZERO blocks; Apply inserts Bookmark!
+    // 3. Escape and a tap on the mask close the Bookmark dialog. Confirm inserts the card.
     session.overlay(OverlayEvent::KeyboardToolbar(
         KeyboardToolbarAction::ToggleMorePanel,
     ));
@@ -601,13 +601,15 @@ fn keyboard_toolbar_0275_local_dates_image_picker_bookmark_prompt_and_table_gate
     session.overlay(OverlayEvent::KeyboardToolbar(
         KeyboardToolbarAction::Bookmark,
     ));
-    let bm_cancel_snap = session.frame();
+    let _ = session.frame();
     session.type_into_field("https://ignored-on-cancel.example");
-    session.click_id(&bm_cancel_snap, "overlay.bookmark_prompt.cancel");
+    session.headless.simulate_click(point(px(20.0), px(100.0)));
+    session.platform.run_until_parked();
+    assert!(session.view(|view| view.overlays().bookmark_prompt().is_none()));
     assert_eq!(
         session.block_count("showcase-note"),
         base_count,
-        "clicking Cancel on bookmark prompt must write zero blocks"
+        "tapping the bookmark dialog mask leaves the document unchanged"
     );
 
     session.overlay(OverlayEvent::KeyboardToolbar(
@@ -617,6 +619,7 @@ fn keyboard_toolbar_0275_local_dates_image_picker_bookmark_prompt_and_table_gate
     session.type_into_field("/relative-only-path");
     let bm_rel = session.frame();
     session.click_id(&bm_rel, "overlay.bookmark_prompt.apply");
+    assert!(session.view(|view| view.overlays().bookmark_prompt().is_some()));
     assert_eq!(
         session.block_count("showcase-note"),
         base_count,

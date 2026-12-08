@@ -10,6 +10,7 @@ mod edgeless_selection_evidence;
 mod embed_preview_evidence;
 mod fps;
 mod media_evidence;
+mod page_media_menus_evidence;
 mod page_note_evidence;
 mod pdf_parity_evidence;
 mod probes;
@@ -610,6 +611,11 @@ fn main() -> Result<()> {
             } else {
                 db_visual_evidence::render_db_visual_evidence(&dir, &prefix, include_phone)
             }
+        }
+        "render-page-media-menus-evidence" => {
+            page_media_menus_evidence::render_page_media_menus_evidence(&PathBuf::from(
+                args.next().context("an output directory is required")?,
+            ))
         }
         "render-editor-media-evidence" => {
             media_evidence::render_editor_media_evidence(&PathBuf::from(

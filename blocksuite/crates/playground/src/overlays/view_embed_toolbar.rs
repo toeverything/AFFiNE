@@ -1,6 +1,7 @@
 //! PlaygroundView glue for the `overlay.embed_toolbar` actions on linked-doc, synced-doc,
 //! external embed, and Page-mode `affine:surface-ref` blocks, including the `Inline` / `Card` /
-//! `Embed` view conversions.
+//! `Embed` view conversions, and for the blob actions of `overlay.attachment_toolbar`
+//! (`Replace`, `Reload`).
 
 use blocksuite_editor::block_flow::{FlowKind, FlowLayout};
 use blocksuite_editor::clipboard::sanitize::sanitize_url;
@@ -570,6 +571,82 @@ impl PlaygroundView {
         self.editor.last_typing = None;
         self.did_edit(commit, None, window, cx);
         self.set_block_selection(vec![fresh], false, window, cx);
+    }
+}
+
+impl PlaygroundView {
+    /// Point attachment `block_id` at a picked file (BlockSuite `AttachmentBlockComponent.replace`):
+    /// name, size, type, and blob change in one undo step, and an embedded view stays embedded
+    /// only when the new file has one too.
+    pub(super) fn replace_attachment_blob(
+        &mut self,
+        block_id: &str,
+        spec: BlockSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> blocksuite_playground_doc::DocResult {
+        if self.active_mode_readonly() {
+            return Ok(());
+        }
+        let before = self.selection_snapshot();
+        let now = self.now_ms(cx) as u64;
+        let page = self.page_mut()?;
+        page.stop_capturing()?;
+        let commit = page.structural_edit(now, |page| {
+            Self::write_attachment_replacement(page, block_id, spec, now)
+        })?;
+        if commit.is_some()
+            && let Some(before) = before
+        {
+            page.set_undo_selection_snapshot(before)?;
+        }
+        page.stop_capturing()?;
+        self.editor.last_typing = None;
+        self.did_edit(commit, None, window, cx);
+        self.set_block_selection(vec![block_id.to_string()], false, window, cx);
+        Ok(())
+    }
+
+    pub(super) fn can_reload_attachment(&self, block_id: &str) -> bool {
+        self.page_snapshot()
+            .and_then(|page| page.block(block_id))
+            .is_some_and(|node| {
+                matches!(&node.content, BlockContent::Attachment { source_id, embed, .. }
+                    if !source_id.is_empty()
+                        && (self.room.is_some() || (*embed && self.has_blob_bytes(source_id))))
+            })
+    }
+
+    /// Load the blob of attachment `block_id` again (BlockSuite `AttachmentBlockComponent.reload`):
+    /// an embedded PDF renders its card again, and other attachments can be fetched from
+    /// the room now instead of after its retry backoff.
+    pub(super) fn reload_attachment(&mut self, block_id: &str, cx: &mut Context<Self>) {
+        let Some(BlockContent::Attachment {
+            source_id, embed, ..
+        }) = self
+            .page_snapshot()
+            .and_then(|page| page.block(block_id))
+            .map(|node| node.content.clone())
+        else {
+            return;
+        };
+        if !self.can_reload_attachment(block_id) {
+            return;
+        }
+        if embed && self.has_blob_bytes(&source_id) {
+            self.reload_pdf_preview(block_id, &source_id);
+        } else if let Some(room) = self.room.as_ref() {
+            let now = self.now_ms(cx) as u64;
+            let fetch = self.blob_fetches.entry(source_id.clone()).or_default();
+            fetch.misses = 0;
+            fetch.next_retry_ms = now;
+            if !fetch.in_flight {
+                fetch.in_flight = true;
+                room.link
+                    .send(crate::room_client::RoomCommand::FetchBlob(source_id));
+            }
+        }
+        cx.notify();
     }
 }
 

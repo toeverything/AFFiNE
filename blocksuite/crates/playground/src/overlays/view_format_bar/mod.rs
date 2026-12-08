@@ -324,7 +324,9 @@ fn turn_into_id_for_kind(kind: FlowKind) -> Option<&'static str> {
         FlowKind::List(ListType::Bulleted) => Some("bulleted"),
         FlowKind::List(ListType::Numbered) => Some("numbered"),
         FlowKind::List(ListType::Todo) => Some("todo"),
-        FlowKind::List(ListType::Toggle) => Some("toggle"),
+        // `Turn into` offers no toggle list; like `textConversionConfigs.find(..) ?? [0]`,
+        // the dropdown then marks `Text`.
+        FlowKind::List(ListType::Toggle) => Some("text"),
         FlowKind::Code => Some("code"),
         FlowKind::Callout => Some("callout"),
         _ => None,

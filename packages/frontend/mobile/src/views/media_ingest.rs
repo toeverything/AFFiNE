@@ -1,0 +1,92 @@
+//! Insert a prepared blob or replace the blob of an existing attachment.
+
+use std::sync::Arc;
+
+use affine_client::{IngestedBlobRecord, InsertedMediaBlock, PickedMediaKind};
+use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+use playground::PlaygroundView;
+
+pub(super) struct PreparedMedia {
+    pub(super) record: IngestedBlobRecord,
+    pub(super) cache: Option<Arc<Vec<u8>>>,
+    pub(super) caption: String,
+    pub(super) replace: Option<String>,
+}
+
+impl PreparedMedia {
+    pub(super) fn insert_block(
+        &self,
+        page: &mut PageDocSession,
+        block_id: &str,
+    ) -> Option<InsertedMediaBlock> {
+        let record = &self.record;
+        let snapshot = page.read_page_snapshot().ok()?;
+        let root = snapshot.root.as_ref()?;
+        let children = &root.children;
+        let note = children.iter().find(|node| node.is_page_visible_note());
+        let note_id = note
+            .map(|node| node.id.clone())
+            .unwrap_or_else(|| format!("note-{}", record.created_at_ms));
+        let spec = match record.kind {
+            PickedMediaKind::Image => {
+                let (width, height) = record.dimensions?;
+                BlockSpec::Image {
+                    source_id: record.key.clone(),
+                    caption: self.caption.clone(),
+                    width: f64::from(width),
+                    height: f64::from(height),
+                    xywh: None,
+                }
+            }
+            PickedMediaKind::Attachment => BlockSpec::Attachment {
+                name: record.filename.clone(),
+                size: record.byte_size as i64,
+                mime_type: record.mime_type.clone(),
+                source_id: record.key.clone(),
+                caption: self.caption.clone(),
+                embed: self.replace.is_some()
+                    && record.mime_type == "application/pdf"
+                    && self
+                        .cache
+                        .as_ref()
+                        .is_some_and(|bytes| bytes.starts_with(b"%PDF-")),
+            },
+        };
+        let now = record.created_at_ms.max(0) as u64;
+        if let Some(target) = self.replace.as_deref() {
+            let (parent, _) = playground::overlays::find_parent(root, target)?;
+            page.stop_capturing().ok()?;
+            let commit = page
+                .structural_edit(now, |page| {
+                    PlaygroundView::write_attachment_replacement(page, target, spec, now)
+                })
+                .ok()?;
+            page.stop_capturing().ok()?;
+            return Some(InsertedMediaBlock {
+                block_id: target.to_owned(),
+                parent_id: parent.id.clone(),
+                blob: record.clone(),
+                update_v1: commit.map_or_else(Vec::new, |commit| commit.update),
+            });
+        }
+        let root_id = root.id.as_str();
+        let commit = page
+            .structural_edit(now, |page| {
+                if note.is_none() {
+                    let note = BlockSpec::Note { xywh: None };
+                    page.add_block(&note_id, note, Some(root_id), None, now)?;
+                }
+                page.add_block(block_id, spec, Some(&note_id), None, now)?;
+                Ok(())
+            })
+            .ok()?;
+        Some(InsertedMediaBlock {
+            block_id: block_id.to_owned(),
+            parent_id: note_id,
+            blob: record.clone(),
+            update_v1: commit
+                .map(|commit| commit.update)
+                .unwrap_or_else(|| page.encode_update_v1().unwrap_or_default()),
+        })
+    }
+}

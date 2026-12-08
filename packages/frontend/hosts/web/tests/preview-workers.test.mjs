@@ -507,9 +507,24 @@ void test('pickImages and pickAttachments bind requestId, finish on change/cance
         },
       },
       {
+        type: 'text/plain',
         size: 4,
         async arrayBuffer() {
-          return new Uint8Array([1, 2, 3, 4]).buffer;
+          assert.fail('a typed non-image must be skipped');
+        },
+      },
+      {
+        type: '',
+        size: 10,
+        async arrayBuffer() {
+          throw new Error('file is unreadable');
+        },
+      },
+      {
+        type: '',
+        size: 8,
+        async arrayBuffer() {
+          return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer;
         },
       },
     ];
@@ -552,7 +567,7 @@ void test('pickImages and pickAttachments bind requestId, finish on change/cance
 
     assert.deepEqual(events, [
       { op: 'oversize', reqId: 101, isAttachment: false },
-      { op: 'img', reqId: 101, len: 4 },
+      { op: 'img', reqId: 101, len: 8 },
       { op: 'finish', reqId: 101 },
       { op: 'finish', reqId: 102 },
       { op: 'att', reqId: 201, len: 3, name: 'a.txt', mime: 'text/plain' },

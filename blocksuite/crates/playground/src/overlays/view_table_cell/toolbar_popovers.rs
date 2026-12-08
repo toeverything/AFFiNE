@@ -8,7 +8,7 @@ use crate::{
     PlaygroundView,
     block_flow::FlowRect,
     overlays::{
-        TOOLBAR_CHROME_BORDER, TOOLBAR_CHROME_RADIUS, TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING,
+        TOOLBAR_CHROME_BORDER, TOOLBAR_CHROME_RADIUS, TOOLBAR_MENU_ICON, TOOLBAR_MENU_PADDING,
         TOOLBAR_MENU_ROW_H, TableAxisMenu, chrome_border_color, chrome_error_bg, chrome_error_fg,
         chrome_panel_bg, menu_horizontal_separator,
     },
@@ -16,6 +16,7 @@ use crate::{
 };
 
 const AXIS_MENU_NATURAL_H: f32 = 327.0;
+const AXIS_MENU_WIDTH: f32 = 212.0;
 const AXIS_MENU_EDGE_MARGIN: f32 = 8.0;
 const AXIS_MENU_GAP: f32 = 4.0;
 /// The smallest height that still shows one menu row inside the panel padding.
@@ -91,7 +92,7 @@ impl PlaygroundView {
         palette: &Palette,
         cx: &mut ui::Context<Self>,
     ) -> AnyElement {
-        let menu_w = TOOLBAR_MENU_MIN_W.max(196.0);
+        let menu_w = AXIS_MENU_WIDTH;
         let max_height = (viewport_h - 2.0 * AXIS_MENU_EDGE_MARGIN).max(120.0);
         let menu_h = AXIS_MENU_NATURAL_H.min(max_height);
         let left = x
@@ -120,7 +121,7 @@ impl PlaygroundView {
         palette: &Palette,
         cx: &mut ui::Context<Self>,
     ) -> AnyElement {
-        let menu_w = TOOLBAR_MENU_MIN_W.max(196.0);
+        let menu_w = AXIS_MENU_WIDTH;
         let (left, top, max_height) =
             place_table_axis_menu(axis, anchor, menu_w, top_margin, viewport_w, viewport_h);
         self.build_table_axis_menu_at(axis, left, top, menu_w, Some(max_height), palette, cx)
@@ -181,52 +182,97 @@ impl PlaygroundView {
             )
             .child(table_axis_swatches(is_row, palette, cx))
             .child(menu_horizontal_separator(palette));
-        let pick = |row, column| if is_row { row } else { column };
-        let actions = [
+        // `table-cell.ts` `openRowOptions` / `openColumnOptions`: insert and move, then
+        // duplicate, clear, and delete, each group split by a separator. An icon keeps the icon
+        // color, and only `Delete` turns red under the pointer (`.delete-item:hover`).
+        let pick = |row: &'static str, column: &'static str| if is_row { row } else { column };
+        let turn = |row: f32, column: f32| if is_row { row } else { column };
+        let actions: [(&str, &str, f32, &str); 7] = [
             (
                 "insert_before",
-                "PlusIcon",
+                pick("InsertAboveIcon", "InsertLeftIcon"),
+                0.0,
                 pick("Insert Above", "Insert Left"),
             ),
             (
                 "insert_after",
-                "PlusIcon",
+                pick("InsertBelowIcon", "InsertRightIcon"),
+                0.0,
                 pick("Insert Below", "Insert Right"),
             ),
             (
                 "move_earlier",
-                pick("ArrowUpBigIcon", "MoveLeftIcon"),
+                pick("ArrowUpBigIcon", "ArrowRightBigIcon"),
+                turn(0.0, std::f32::consts::PI),
                 pick("Move Up", "Move Left"),
             ),
             (
                 "move_later",
-                pick("ArrowDownBigIcon", "MoveRightIcon"),
+                pick("ArrowDownBigIcon", "ArrowRightBigIcon"),
+                0.0,
                 pick("Move Down", "Move Right"),
             ),
-            (
-                "duplicate",
-                "DuplicateIcon",
-                pick("Duplicate row", "Duplicate column"),
-            ),
+            ("duplicate", "DuplicateIcon", 0.0, "Duplicate"),
             (
                 "clear",
-                "MinusIcon",
+                "CloseIcon",
+                0.0,
                 pick("Clear row contents", "Clear column contents"),
             ),
-            ("delete", "DeleteIcon", pick("Delete Row", "Delete Column")),
+            ("delete", "DeleteIcon", 0.0, "Delete"),
         ];
-        for (op, (snap, icon, label)) in actions.into_iter().enumerate() {
-            if snap == "clear" {
+        let icon_ink = palette.icon;
+        let error_bg = chrome_error_bg(palette);
+        let error_fg = chrome_error_fg(palette);
+        for (op, (snap, icon, turn, label)) in actions.into_iter().enumerate() {
+            if snap == "duplicate" {
                 contents = contents.child(menu_horizontal_separator(palette));
             }
-            let (h_bg, h_fg) = if snap == "delete" {
-                (chrome_error_bg(palette), chrome_error_fg(palette))
+            let destructive = snap == "delete";
+            let (h_bg, h_fg) = if destructive {
+                (error_bg, error_fg)
             } else {
                 (palette.hover, palette.text_primary)
             };
+            let glyph = move |color: ui::Hsla| {
+                ui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, win, cx| {
+                        crate::theme::IconPaint::named(icon)
+                            .rotated(turn)
+                            .paint(bounds, color, win, cx);
+                    },
+                )
+                .absolute()
+                .inset_0()
+            };
+            let group = "table-axis-menu-delete";
+            let mut icon_slot = div()
+                .relative()
+                .flex_none()
+                .w(px(TOOLBAR_MENU_ICON))
+                .h(px(TOOLBAR_MENU_ICON))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .when(destructive, |el| el.group_hover(group, |s| s.opacity(0.0)))
+                        .child(glyph(icon_ink)),
+                );
+            if destructive {
+                icon_slot = icon_slot.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(0.0)
+                        .group_hover(group, |s| s.opacity(1.0))
+                        .child(glyph(error_fg)),
+                );
+            }
             contents = contents.child(
                 div()
                     .id(snap)
+                    .when(destructive, |el| el.group(group))
                     .w_full()
                     .h(px(TOOLBAR_MENU_ROW_H))
                     .px(px(8.0))
@@ -263,16 +309,7 @@ impl PlaygroundView {
                     )
                     .snapshot_text(label)
                     .gap(px(8.0))
-                    .child(
-                        ui::canvas(
-                            |_, _, _| (),
-                            move |bounds, _, win, cx| {
-                                crate::theme::IconPaint::named(icon).paint(bounds, h_fg, win, cx);
-                            },
-                        )
-                        .w(px(16.0))
-                        .h(px(16.0)),
-                    )
+                    .child(icon_slot)
                     .child(label),
             );
         }
@@ -430,8 +467,8 @@ fn table_axis_swatches(
 #[cfg(test)]
 mod tests {
     use super::{
-        AXIS_MENU_EDGE_MARGIN, AXIS_MENU_GAP, AXIS_MENU_NATURAL_H, FlowRect, SWATCHES,
-        TableAxisMenu, place_table_axis_menu,
+        AXIS_MENU_EDGE_MARGIN, AXIS_MENU_GAP, AXIS_MENU_NATURAL_H, AXIS_MENU_WIDTH, FlowRect,
+        SWATCHES, TableAxisMenu, place_table_axis_menu,
     };
 
     #[test]
@@ -448,7 +485,7 @@ mod tests {
             let (left, top, max_h) = place_table_axis_menu(
                 TableAxisMenu::Column,
                 pill,
-                196.0,
+                AXIS_MENU_WIDTH,
                 top_margin,
                 320.0,
                 viewport_h,
@@ -456,7 +493,7 @@ mod tests {
             let bottom = top + max_h;
             assert!(max_h < AXIS_MENU_NATURAL_H, "{viewport_h} {pill_y}");
             assert!(top >= top_margin && bottom <= viewport_h - AXIS_MENU_EDGE_MARGIN);
-            assert!(left >= AXIS_MENU_EDGE_MARGIN && left + 196.0 <= 320.0);
+            assert!(left >= AXIS_MENU_EDGE_MARGIN && left + AXIS_MENU_WIDTH <= 320.0);
             if below {
                 assert_eq!(top, (pill.bottom() + AXIS_MENU_GAP).round());
             } else {

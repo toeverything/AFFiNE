@@ -664,6 +664,10 @@ impl PlaygroundView {
                         }
                     }
                     AttachmentToolbarAction::OpenViewer => self.open_pdf_viewer(block_id, cx),
+                    AttachmentToolbarAction::Replace if !readonly => {
+                        self.trigger_attachment_replace_picker(block_id.clone(), cx);
+                    }
+                    AttachmentToolbarAction::Reload => self.reload_attachment(block_id, cx),
                     AttachmentToolbarAction::Caption if !readonly => {
                         self.dispatch_overlay(
                             OverlayEvent::EditCaption {

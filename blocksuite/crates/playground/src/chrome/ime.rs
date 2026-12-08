@@ -283,6 +283,7 @@ mod tests {
                 request_id: 1,
                 page_id: None,
                 anchor: ("showcase-intro".into(), false),
+                replace: false,
             });
             v.set_mode_immediate(PlaygroundMode::Edgeless, cx);
             assert!(!v.keyboard_toolbar_dismissed);

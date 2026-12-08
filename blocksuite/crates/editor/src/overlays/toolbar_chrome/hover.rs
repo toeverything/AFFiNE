@@ -568,6 +568,7 @@ mod tests {
             focused_code_block: None,
             selected_image_block: None,
             can_download_blobs: false,
+            can_reload_attachment: false,
             selected_attachment_block: None,
             selected_bookmark_block: None,
             selected_embed_block: None,

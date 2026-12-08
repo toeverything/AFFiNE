@@ -646,11 +646,17 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
       try {
         const files = Array.from(input.files || []);
         for (const file of files) {
+          if (!isAttachment && file.type && !file.type.startsWith('image/')) continue;
           if (typeof file.size === 'number' && file.size > maxBytes) {
             wasmExports.report_oversized_picked_media(requestId, isAttachment);
             continue;
           }
-          const buf = await file.arrayBuffer();
+          let buf;
+          try {
+            buf = await file.arrayBuffer();
+          } catch {
+            continue;
+          }
           if (buf.byteLength > 0) {
             deliverFile(file, new Uint8Array(buf));
           }
@@ -721,6 +727,7 @@ export function installPlaygroundPreviewBridge(wasmExports, baseUrl = window.loc
       dropPdfWorker();
     },
     pickImages(requestId) {
+      // The Rust editor identifies untyped images from their bytes.
       openFilePicker(requestId, 'image/*', 32 * 1024 * 1024, false, (_file, bytes) => {
         wasmExports.deliver_picked_image_for(requestId, bytes);
       });

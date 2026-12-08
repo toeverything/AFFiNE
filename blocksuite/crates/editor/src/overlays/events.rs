@@ -8,7 +8,7 @@ use super::{
     CalloutAction, CodeMoreActionKind, ContextMenuAction, EmbedToolbarAction, EquationTarget,
     FormatAction, FormatMoreAction, HighlightColor, HostActionRequest, ImageResizeSide,
     ImageToolbarAction, KeyboardToolbarAction, LinkEditField, LinkPopupAction, LinkedDocSource,
-    PdfViewerEvent, SlashCommand, SlashEmbedKind, ToolbarTooltip,
+    Overlays, PdfViewerEvent, SlashCommand, SlashEmbedKind, ToolbarTooltip,
 };
 
 /// Actions available for the selected content.
@@ -225,8 +225,10 @@ pub enum OverlayEvent {
     SelectBlock(String),
     /// Open the fullscreen image Lightbox for `block_id`.
     OpenImageLightbox(String),
-    /// Adjust image Lightbox zoom (`0.0` resets to `100%`).
+    /// Adjust image Lightbox zoom (`0.0` fits the image to the screen again).
     ImageLightboxZoom(f32),
+    /// Show the Lightbox image at its natural size (`Reset scale`, the `100%` button).
+    ImageLightboxActualSize,
     /// Pan the zoomed image inside the open Lightbox by `(dx, dy)` logical px.
     ImageLightboxPan {
         dx: f32,
@@ -523,4 +525,40 @@ pub struct OverlayEffects {
     pub redraw: bool,
     /// Whether a key was consumed.
     pub handled: bool,
+}
+
+impl Overlays {
+    /// Close the topmost transient overlay for a platform Back action.
+    /// Returns `Some(true)` when text-input focus changed, `Some(false)` when a non-input
+    /// overlay closed, or `None` when no transient overlay was open.
+    pub fn dismiss_transient_for_back(&mut self, now_ms: f64) -> Option<bool> {
+        if self.close_image_lightbox(now_ms) || self.close_callout_icon_picker() {
+            return Some(false);
+        }
+        if self.close_code_lang_picker(now_ms) {
+            return Some(true);
+        }
+        if self.bookmark_prompt().is_some() {
+            self.close_bookmark_prompt_at(now_ms);
+            return Some(true);
+        }
+        if self.link_field().is_some() {
+            self.close_link_field();
+            return Some(true);
+        }
+        if self.close_toolbar_submenu() || self.close_link_popup(now_ms) {
+            return Some(false);
+        }
+        if self.keyboard_toolbar_active_panel().is_some() {
+            self.close_keyboard_toolbar_panel();
+            return Some(false);
+        }
+        if self.close_slash(now_ms)
+            | self.close_linked_doc(now_ms)
+            | self.close_context_menu(now_ms)
+        {
+            return Some(false);
+        }
+        None
+    }
 }

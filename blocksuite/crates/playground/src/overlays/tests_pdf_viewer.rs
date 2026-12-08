@@ -322,13 +322,19 @@ fn attachment_card_embed_toggle_undo_and_readonly_peek() {
     });
     let snap = session.frame();
     assert!(snap.elements.contains_key("overlay.attachment_toolbar"));
+    for id in [
+        "overlay.attachment_toolbar.rename",
+        "overlay.attachment_toolbar.view",
+        "overlay.attachment_toolbar.caption",
+        "overlay.attachment_toolbar.more",
+    ] {
+        assert!(snap.elements.contains_key(id), "{id}");
+    }
     assert!(
-        snap.elements
-            .contains_key("overlay.attachment_toolbar.card_view")
-    );
-    assert!(
-        snap.elements
-            .contains_key("overlay.attachment_toolbar.embed_view")
+        !snap
+            .elements
+            .contains_key("overlay.attachment_toolbar.open_viewer"),
+        "the Page toolbar has no peek button; a double click opens the viewer"
     );
 
     session.app.update(|cx| {
@@ -393,7 +399,7 @@ fn attachment_card_embed_toggle_undo_and_readonly_peek() {
         "single Undo must revert EmbedView back to Card view"
     );
 
-    // 3. Readonly mode blocks Card/Embed mutation but allows opening CenterPeek.
+    // 3. Readonly mode blocks Card/Embed mutation but still opens CenterPeek.
     let ro_session = open(
         1280,
         800,
@@ -416,14 +422,11 @@ fn attachment_card_embed_toggle_undo_and_readonly_peek() {
     assert!(
         !ro_tb
             .elements
-            .contains_key("overlay.attachment_toolbar.card_view")
+            .contains_key("overlay.attachment_toolbar.view")
             && !ro_tb
                 .elements
-                .contains_key("overlay.attachment_toolbar.embed_view")
-            && ro_tb
-                .elements
-                .contains_key("overlay.attachment_toolbar.open_viewer"),
-        "page_readonly attachment_toolbar must hide Card/Embed mutation pills and only expose Peek"
+                .contains_key("overlay.attachment_toolbar.rename"),
+        "page_readonly attachment_toolbar must hide the view switch and rename"
     );
     ro_session.app.update(|cx| {
         ro_session
