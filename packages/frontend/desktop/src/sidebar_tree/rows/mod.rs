@@ -20,7 +20,7 @@ use super::{
 use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopPalette, EDGELESS_ICON_SVG, FOLDER_ICON_SVG,
     JOURNAL_ICON_SVG, PLUS_ICON_SVG, TAG_ICON_SVG, TRASH_ICON_SVG,
-    doc_store::{DesktopDocStore, DocViews},
+    doc_store::{DesktopDocStore, DocViews, ExplorerIconKind},
     i18n::{WorkbenchStrings, localize_sidebar_empty},
     sidebar::{SidebarSection, SidebarState, TreeTarget, add_doc_or_folder, route_row},
     split_view::DesktopRoute,
@@ -30,6 +30,7 @@ use crate::{
 
 mod actions;
 mod folder_group;
+pub(super) mod template;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_row(
@@ -38,7 +39,7 @@ pub(super) fn render_row(
     store: &DesktopDocStore,
     views: &DocViews,
     active_route: &DesktopRoute,
-    t: &'static WorkbenchStrings,
+    (t, learn_more): (&'static WorkbenchStrings, &'static str),
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> ui::AnyElement {
@@ -86,6 +87,18 @@ pub(super) fn render_row(
                 });
             })
         }
+        SidebarRow::Templates => template::entrance(sidebar, t, palette, cx).into_any_element(),
+        SidebarRow::LearnMore => nav_row(
+            "desktop.sidebar.learn_more",
+            JOURNAL_ICON_SVG,
+            learn_more,
+            false,
+            palette,
+        )
+        .snapshot("desktop.sidebar.learn_more", Some("desktop.sidebar.scroll"))
+        .snapshot_text(learn_more)
+        .on_click(|_, _, app| app.open_url("https://affine.pro/blog/tag/release-note"))
+        .into_any_element(),
         SidebarRow::Section(section) => presentation.section(*section).into_any_element(),
         SidebarRow::Empty(message, depth) => {
             let theme = presentation.theme();
@@ -536,6 +549,7 @@ impl RowPresentation<'_, '_> {
     ) -> ui::AnyElement {
         let expanded = expand.is_open(self.sidebar);
         let palette = self.palette;
+        let icon = self.group_icon(&route, icon);
         let disclosure = div()
             .id("disclosure")
             .size(px(20.0))
@@ -578,7 +592,9 @@ impl RowPresentation<'_, '_> {
             .node(
                 &key,
                 snap_id,
-                NodeIcon::Svg(FOLDER_ICON_SVG),
+                self.store
+                    .explorer_icon(ExplorerIconKind::Folder, id)
+                    .map_or(NodeIcon::Svg(FOLDER_ICON_SVG), NodeIcon::Custom),
                 name,
                 depth,
                 Some(expanded),
@@ -673,6 +689,17 @@ impl RowPresentation<'_, '_> {
         expanded: Option<bool>,
     ) -> ui::AnyElement {
         node_icon(icon, expanded, self.show_actions(key), self.palette)
+    }
+
+    fn group_icon(&self, route: &DesktopRoute, fallback: NodeIcon) -> NodeIcon {
+        let (kind, id) = match route {
+            DesktopRoute::Tag(id) => (ExplorerIconKind::Tag, id),
+            DesktopRoute::Collection(id) => (ExplorerIconKind::Collection, id),
+            _ => return fallback,
+        };
+        self.store
+            .explorer_icon(kind, id)
+            .map_or(fallback, NodeIcon::Custom)
     }
 
     fn show_actions(&self, key: &SidebarRowKey) -> bool {

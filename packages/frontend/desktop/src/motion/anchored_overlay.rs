@@ -25,6 +25,7 @@ pub(crate) enum OverlayPlacement {
     Start,
     End,
     ScrollableEnd,
+    RightEnd,
     AtPoint,
 }
 
@@ -46,6 +47,16 @@ pub(crate) fn overlay_origin(
     let (vm, hm) = (fit_margin(h, vp.height), fit_margin(panel.width, vp.width));
     let pos = match anchor {
         OverlayAnchor::Trigger(b) => b.get().map_or_else(Point::default, |t| {
+            if placement == OverlayPlacement::RightEnd {
+                let right = t.right() + gap;
+                let left = t.left() - panel.width - gap;
+                let x = if right + panel.width > vp.width - hm && left >= hm {
+                    left
+                } else {
+                    right
+                };
+                return point(x, t.bottom() - h);
+            }
             let (above, below) = (t.top() - gap - vm, vp.height - vm - t.bottom() - gap);
             let end = matches!(
                 placement,

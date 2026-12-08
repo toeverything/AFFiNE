@@ -6,7 +6,9 @@ use ui::{
 };
 
 use crate::{
-    DesktopFlexExt, DesktopModal, DesktopPalette, DocInspectorTab, split_view::DocViewMode,
+    DesktopFlexExt, DesktopModal, DesktopPalette, DocInspectorTab,
+    sidebar::{Popup, icon_picker::SidebarIconPicker},
+    split_view::DocViewMode,
     views_extra::capture_trash_confirm_key,
 };
 
@@ -132,6 +134,16 @@ impl DesktopShellView {
             }
             window.prevent_default();
             cx.stop_propagation();
+        } else if event.keystroke.key == "escape"
+            && !self.has_blocking_modal()
+            && matches!(self.state.sidebar.popup, Some(Popup::Icon(_)))
+        {
+            if !event.keystroke.modifiers.modified()
+                && SidebarIconPicker::take_unfocused_escape(self, window, cx)
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
         } else if event.keystroke.key == "escape"
             && event.keystroke.modifiers.number_of_modifiers() == 0
             && !self.has_blocking_modal()

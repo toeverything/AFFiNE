@@ -22,6 +22,7 @@ mod page_header;
 mod page_header_a;
 mod page_header_b;
 mod share;
+mod shell_menu;
 mod sign_in;
 mod sign_in_a;
 mod sign_in_b;
@@ -34,6 +35,7 @@ pub use helpers::*;
 pub use labels::*;
 pub use page_header::*;
 pub use share::*;
+pub(crate) use shell_menu::shell_menu;
 pub use sign_in::*;
 use ui::SharedString;
 

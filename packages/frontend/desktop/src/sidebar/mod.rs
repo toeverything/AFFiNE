@@ -21,9 +21,12 @@ use crate::{
 };
 
 mod controls;
+pub(crate) mod icon_picker;
 mod link_picker;
 mod name_input;
 mod new_pages;
+pub(crate) mod popover;
+pub(crate) mod template_menu;
 mod tree_menu;
 mod user_info;
 use controls::{quick_actions, workspace_header};
@@ -149,7 +152,10 @@ impl SidebarState {
     pub(crate) fn popup_takes_escape(&self, cx: &App) -> bool {
         match &self.popup {
             Some(Popup::Tree(tree)) => !tree.composing(cx),
-            Some(Popup::NewDoc | Popup::UserMenu | Popup::LinkPicker(_)) => true,
+            Some(Popup::Icon(_)) => false,
+            Some(Popup::NewDoc | Popup::UserMenu | Popup::LinkPicker(_) | Popup::Template(_)) => {
+                true
+            }
             None => self.workspace_menu_open,
         }
     }
@@ -189,6 +195,11 @@ impl DesktopShellView {
         palette: crate::DesktopPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        if matches!(self.state.sidebar.popup, Some(Popup::Template(_)))
+            && (self.state.quick_search.open || self.has_blocking_modal())
+        {
+            self.state.sidebar.dismiss_popups();
+        }
         let scroll = self.state.sidebar.scroll_y;
         let previous_rows = self.sidebar_rows.row_count();
         let language = self.state.display_language.as_str();
@@ -215,7 +226,7 @@ impl DesktopShellView {
             (rows, &self.dnd),
             active_route,
             &contrib_nav,
-            (t, language),
+            (t, language, self.state.theme),
             width,
             height,
             palette,
@@ -235,7 +246,7 @@ impl DesktopShellView {
                 (rows, &self.dnd),
                 active_route,
                 &contrib_nav,
-                (t, language),
+                (t, language, self.state.theme),
                 width,
                 height,
                 palette,
@@ -256,7 +267,7 @@ pub(crate) fn render_sidebar(
     (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
     active_route: &DesktopRoute,
     contributed_nav: &[(&'static str, &'static [u8], &'static str)],
-    (t, language): (&'static WorkbenchStrings, &str),
+    (t, language, theme): (&'static WorkbenchStrings, &str, ui_tokens::ThemeMode),
     width: f32,
     viewport_height: f32,
     palette: DesktopPalette,
@@ -272,13 +283,16 @@ pub(crate) fn render_sidebar(
         + (nav_count - 1) as f32 * NAV_ROW_GAP
         + HEADER_BOTTOM_PAD;
     let tree_height = (viewport_height - header_height - 1.0).max(0.0);
+    if let Some(Popup::Template(popup)) = &sidebar.popup {
+        popup.bounds.set(None);
+    }
     let tree = render_tree_rows(
         rows,
         sidebar,
         store,
         dnd,
         active_route,
-        t,
+        (t, crate::i18n::shell_menu(language).learn_more),
         tree_height,
         palette,
         cx,
@@ -430,8 +444,24 @@ pub(crate) fn render_sidebar(
         .flex_col()
         .child(header)
         .child(body)
-        .children(tree_popup(sidebar, readonly, t, palette, cx))
-        .children(link_picker(sidebar, store, t, palette, cx));
+        .children(tree_popup(
+            sidebar, readonly, store, language, t, palette, cx,
+        ))
+        .children(link_picker(sidebar, store, t, palette, cx))
+        .children(match &sidebar.popup {
+            Some(Popup::Icon(picker)) if !readonly => {
+                picker.render(store, theme, language, palette, cx)
+            }
+            Some(Popup::Template(popup)) => Some(crate::sidebar_tree::render_template_menu(
+                popup,
+                store,
+                (theme, palette),
+                language,
+                readonly,
+                cx,
+            )),
+            _ => None,
+        });
     ViewElement::new(SidebarPanel { width, panel })
 }
 

@@ -1,17 +1,27 @@
 //! Bottom `<JournalTemplateSetting />` selector for the Right Sidebar `Journal` tab.
 
 use ui::{
-    App, Div, ElementId, Entity, FontWeight, InteractiveElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, ParentElement,
+    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, Window, div,
+    prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::icons;
 
 use super::PaneLocation;
-use crate::{DesktopFlexExt, DesktopPalette, i18n::page_header, workbench::DesktopShellView};
+use crate::{
+    DesktopFlexExt, DesktopPalette,
+    i18n::{page_header, shell_menu},
+    motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
+    sidebar::{
+        popover::{measure_trigger, menu_popover},
+        template_menu::template_doc_icon,
+    },
+    workbench::DesktopShellView,
+};
 
-#[derive(Default)]
 struct TemplateSettingMenu {
     open: bool,
+    focus: FocusHandle,
 }
 
 pub(super) fn render_journal_template_setting(
@@ -24,13 +34,20 @@ pub(super) fn render_journal_template_setting(
     let menu_state = window.use_keyed_state(
         location.tab_key("desktop.inspector.journal.template_setting.menu"),
         app,
-        |_, _| TemplateSettingMenu::default(),
+        |_, cx| TemplateSettingMenu {
+            open: false,
+            focus: cx.focus_handle(),
+        },
     );
-    let open = menu_state.read(app).open;
+    let menu = menu_state.read(app);
+    let open = menu.open;
+    let focus = menu.focus.clone();
+    let bounds = TriggerBounds::default();
     let view = shell.read(app);
     let store = &view.state.store;
     let writable = !view.is_workspace_readonly();
     let copy = page_header(&view.state.display_language);
+    let menu_copy = shell_menu(&view.state.display_language);
     let settings = store.template_settings();
     let tpl_id = settings.journal_template_id.clone();
     let tpl_entry = tpl_id.as_deref().and_then(|id| store.get_doc(id));
@@ -38,42 +55,54 @@ pub(super) fn render_journal_template_setting(
     let label: SharedString = match tpl_entry {
         Some(entry) if !entry.meta.title.trim().is_empty() => entry.meta.title.clone().into(),
         Some(_) => SharedString::new_static(copy.untitled),
-        None => SharedString::new_static("Journal Template"),
+        None => SharedString::new_static(menu_copy.journal_template),
     };
 
     let toggle = menu_state.clone();
-    let mut trigger = div()
-        .id("desktop.inspector.journal.template_setting")
-        .snapshot(
-            ui::snap_id!("desktop.inspector.journal.template_setting"),
-            Some("desktop.inspector"),
-        )
-        .snapshot_text(label.clone())
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .h(px(30.0))
-        .px(px(8.0))
-        .rounded(px(6.0))
-        .text_size(px(13.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if is_deleted {
-            palette.text_muted
-        } else {
-            palette.text_secondary
-        })
-        .child(
-            svg()
-                .data(icons::TEMPLATE.svg.as_bytes())
-                .size(px(16.0))
-                .flex_shrink(0.0)
-                .text_color(if is_deleted {
-                    palette.text_muted
-                } else {
-                    palette.text_secondary
-                }),
-        )
-        .child(div().min_w_0().flex_1().truncate().child(label));
+    let mut trigger =
+        div()
+            .id("desktop.inspector.journal.template_setting")
+            .snapshot(
+                ui::snap_id!("desktop.inspector.journal.template_setting"),
+                Some("desktop.inspector"),
+            )
+            .snapshot_text(label.clone())
+            .relative()
+            .child(measure_trigger(bounds.clone()))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(30.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if is_deleted {
+                palette.text_muted
+            } else {
+                palette.text_secondary
+            })
+            .child(
+                svg()
+                    .data(icons::TEMPLATE.svg.as_bytes())
+                    .size(px(16.0))
+                    .flex_shrink(0.0)
+                    .text_color(if is_deleted {
+                        palette.text_muted
+                    } else {
+                        palette.text_secondary
+                    }),
+            )
+            .child(div().min_w_0().flex_1().truncate().child(label).when(
+                is_deleted,
+                |mut title| {
+                    title.text_style().strikethrough = Some(StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(palette.text_muted),
+                    });
+                    title
+                },
+            ));
 
     if is_deleted {
         trigger = trigger.child(
@@ -83,7 +112,12 @@ pub(super) fn render_journal_template_setting(
                 .bg(palette.bg_pill)
                 .text_size(px(11.0))
                 .text_color(palette.text_muted)
-                .child("Deleted"),
+                .snapshot(
+                    ui::snap_id!("desktop.inspector.journal.template.deleted"),
+                    None,
+                )
+                .snapshot_text(menu_copy.deleted)
+                .child(menu_copy.deleted),
         );
     }
 
@@ -92,9 +126,12 @@ pub(super) fn render_journal_template_setting(
             .tab_stop(true)
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover_color))
-            .on_click(move |_, _, app| {
+            .on_click(move |_, window, app| {
                 toggle.update(app, |state, cx| {
                     state.open = !state.open;
+                    if state.open {
+                        window.focus(&state.focus, cx);
+                    }
                     cx.notify();
                 });
             });
@@ -119,6 +156,7 @@ pub(super) fn render_journal_template_setting(
                 ui::snap_id!("desktop.inspector.journal.template_menu"),
                 Some("desktop.inspector"),
             )
+            .w(px(280.0))
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -126,7 +164,13 @@ pub(super) fn render_journal_template_setting(
             .rounded(px(8.0))
             .border_1()
             .border_color(palette.border)
-            .bg(palette.bg_elevated);
+            .bg(palette.bg_elevated)
+            .shadow(crate::theme_shadow(
+                view.state.theme,
+                "--affine-menu-shadow",
+            ));
+        menu.style().max_size.height = Some(px(300.0).into());
+        menu.style().overflow.y = Some(ui::Overflow::Scroll);
         if templates.is_empty() {
             menu = menu.child(
                 div()
@@ -134,7 +178,7 @@ pub(super) fn render_journal_template_setting(
                     .py(px(6.0))
                     .text_size(px(12.0))
                     .text_color(palette.text_muted)
-                    .child(copy.empty),
+                    .child(menu_copy.no_templates),
             );
         } else {
             for tpl in templates {
@@ -164,19 +208,14 @@ pub(super) fn render_journal_template_setting(
                         .items_center()
                         .gap(px(6.0))
                         .h(px(28.0))
+                        .flex_shrink(0.0)
                         .px(px(8.0))
                         .rounded(px(6.0))
                         .cursor_pointer()
                         .text_size(px(13.0))
                         .text_color(palette.text_primary)
                         .hover(move |s| s.bg(palette.hover_color))
-                        .child(
-                            svg()
-                                .data(icons::TEMPLATE.svg.as_bytes())
-                                .size(px(16.0))
-                                .flex_shrink(0.0)
-                                .text_color(palette.text_muted),
-                        )
+                        .child(template_doc_icon(store, tpl, palette))
                         .child(div().min_w_0().flex_1().truncate().child(title))
                         .children(selected.then(|| {
                             svg()
@@ -224,6 +263,7 @@ pub(super) fn render_journal_template_setting(
                         .items_center()
                         .gap(px(6.0))
                         .h(px(28.0))
+                        .flex_shrink(0.0)
                         .px(px(8.0))
                         .rounded(px(6.0))
                         .cursor_pointer()
@@ -257,7 +297,18 @@ pub(super) fn render_journal_template_setting(
                         }),
                 );
         }
-        root = root.child(menu);
+        root = root.child(menu_popover(
+            bounds,
+            OverlayPlacement::End,
+            menu,
+            focus,
+            move |_, app| {
+                menu_state.update(app, |state, cx| {
+                    state.open = false;
+                    cx.notify();
+                });
+            },
+        ));
     }
 
     root

@@ -16,6 +16,7 @@ use ui_tokens::icons;
 use super::{
     Popup, SidebarSection, SidebarState, close_drawer,
     controls::popup_panel,
+    icon_picker::rename_icon_button,
     link_picker::LinkPicker,
     name_input::NameInput,
     new_pages::{create_linked_page, create_tagged_page},
@@ -23,6 +24,7 @@ use super::{
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, FOLDER_ICON_SVG, INFO_ICON_SVG, PLUS_ICON_SVG,
     TRASH_ICON_SVG,
+    doc_store::ExplorerIconKind,
     i18n::{WorkbenchStrings, tree_menu_label},
     motion::anchored_overlay::AnchoredOverlay,
     sidebar_tree::{DocPath, TreeGroup},
@@ -54,6 +56,17 @@ pub(crate) enum TreeTarget {
 }
 
 impl TreeTarget {
+    fn explorer_icon(&self) -> Option<(ExplorerIconKind, &str)> {
+        let (kind, id) = match self {
+            Self::Doc { id, .. } => (ExplorerIconKind::Doc, id),
+            Self::Folder(id) => (ExplorerIconKind::Folder, id),
+            Self::Group(DesktopRoute::Tag(id)) => (ExplorerIconKind::Tag, id),
+            Self::Group(DesktopRoute::Collection(id)) => (ExplorerIconKind::Collection, id),
+            _ => return None,
+        };
+        Some((kind, id))
+    }
+
     /// The collection or tag route of a group row or of a folder link row.
     fn group_route(&self) -> Option<&DesktopRoute> {
         match self {
@@ -261,7 +274,9 @@ impl TreeMenu {
 
 pub(super) fn tree_popup(
     sidebar: &SidebarState,
-    _readonly: bool,
+    readonly: bool,
+    store: &crate::doc_store::DesktopDocStore,
+    language: &str,
     t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
@@ -272,12 +287,16 @@ pub(super) fn tree_popup(
     let mut panel = popup_panel("desktop.sidebar.tree_menu", 214.0, palette, None, cx);
     let mut commands = Vec::new();
     if let Some(rename) = &tree.rename {
-        panel = panel.child(
-            div()
-                .id("desktop.sidebar.rename_menu")
-                .child(rename.clone())
-                .on_key_down(cx.listener(edit_name)),
-        );
+        let mut row = div()
+            .id("desktop.sidebar.rename_menu")
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .on_key_down(cx.listener(edit_name));
+        if !readonly && let Some((kind, id)) = tree.target.explorer_icon() {
+            row = row.child(rename_icon_button((kind, id), store, language, palette, cx));
+        }
+        panel = panel.child(row.child(div().flex_1().min_w_0().child(rename.clone())));
     } else {
         for &command in tree.commands() {
             if matches!(command, Command::RemovePlacement) && !tree.target.has_placement() {

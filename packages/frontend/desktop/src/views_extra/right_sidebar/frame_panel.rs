@@ -282,6 +282,7 @@ impl RenderOnce for FramePanel {
             active_editor,
             palette,
             theme,
+            &self.shell.read(app).state.display_language,
             app,
         );
         let header = div()

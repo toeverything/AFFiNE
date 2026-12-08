@@ -189,6 +189,9 @@ impl HeaderTarget {
                     anchor.get(),
                     this.new_page_header_search(cx),
                 );
+                if matches!(kind, PageHeaderOverlayKind::Icon) && overlay.is_current(this) {
+                    icon_picker::prepare(this, &overlay, cx);
+                }
                 this.open_page_header_overlay(overlay, window, cx);
             }))
     }
@@ -336,8 +339,10 @@ pub(crate) fn render_page_header_overlay(
     if !overlay.is_current(shell) {
         return None;
     }
-    Some(match overlay.kind {
-        PageHeaderOverlayKind::Icon => icon_picker::render(shell, overlay, viewport, palette, cx),
-        PageHeaderOverlayKind::Tag => tag_picker::render(shell, overlay, viewport, palette, cx),
-    })
+    match overlay.kind {
+        PageHeaderOverlayKind::Icon => icon_picker::render(shell, overlay, palette, cx),
+        PageHeaderOverlayKind::Tag => {
+            Some(tag_picker::render(shell, overlay, viewport, palette, cx))
+        }
+    }
 }

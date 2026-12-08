@@ -1,0 +1,211 @@
+use std::rc::Rc;
+
+use ui::{
+    App, Context, Div, InteractiveElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, canvas, div, px,
+};
+use ui_tokens::{ThemeMode, icons};
+
+use super::{RowOpenMode, nav_row, open_sidebar_route};
+use crate::{
+    DesktopPalette,
+    doc_store::DesktopDocStore,
+    i18n::{WorkbenchStrings, page_header, shell_menu},
+    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
+    sidebar::{
+        Popup, SidebarState, close_drawer,
+        popover::menu_panel,
+        template_menu::{TemplatePopup, create_template, template_doc_icon, template_row},
+    },
+    split_view::DesktopRoute,
+    workbench::DesktopShellView,
+};
+
+pub(super) fn entrance(
+    sidebar: &SidebarState,
+    copy: &'static WorkbenchStrings,
+    palette: DesktopPalette,
+    cx: &Context<DesktopShellView>,
+) -> Stateful<Div> {
+    let (open, bounds) = match &sidebar.popup {
+        Some(Popup::Template(menu)) => (true, menu.bounds.clone()),
+        _ => (false, TriggerBounds::default()),
+    };
+    let measured = bounds.clone();
+    nav_row(
+        "desktop.sidebar.templates",
+        icons::TEMPLATE.svg.as_bytes(),
+        copy.template,
+        open,
+        palette,
+    )
+    .snapshot("desktop.sidebar.templates", Some("desktop.sidebar.scroll"))
+    .snapshot_text(copy.template)
+    .relative()
+    .child(
+        canvas(
+            move |rect, window, _| {
+                measured.set(
+                    window
+                        .content_mask()
+                        .bounds
+                        .intersects(&rect)
+                        .then_some(rect),
+                )
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+    .on_click(cx.listener(move |shell, _, window, cx| {
+        let was_open = matches!(shell.state.sidebar.popup, Some(Popup::Template(_)));
+        shell.state.sidebar.dismiss_popups();
+        if !was_open {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            shell.state.sidebar.popup = Some(Popup::Template(TemplatePopup {
+                focus,
+                bounds: bounds.clone(),
+            }));
+        }
+        cx.notify();
+    }))
+}
+
+pub(crate) fn render_template_menu(
+    popup: &TemplatePopup,
+    store: &DesktopDocStore,
+    (theme, palette): (ThemeMode, DesktopPalette),
+    language: &str,
+    readonly: bool,
+    cx: &Context<DesktopShellView>,
+) -> AnchoredOverlay {
+    let workspace = store.active_workspace().id.clone();
+    let copy = page_header(language);
+    let labels = shell_menu(language);
+    let mut panel = div()
+        .id("desktop.sidebar.template_menu")
+        .snapshot("desktop.sidebar.template_menu", Some("desktop.sidebar"))
+        .w(px(280.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .p(px(6.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.bg_elevated)
+        .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"));
+    panel.style().max_size.height = Some(px(300.0).into());
+    panel.style().overflow.y = Some(ui::Overflow::Scroll);
+    let templates = store.template_docs();
+    if templates.is_empty() {
+        panel = panel.child(
+            div()
+                .px(px(8.0))
+                .py(px(6.0))
+                .text_size(px(12.0))
+                .text_color(palette.text_muted)
+                .child(labels.no_templates),
+        );
+    }
+    for template in templates {
+        let id = template.id.clone();
+        let title: SharedString = if template.title.trim().is_empty() {
+            copy.untitled.into()
+        } else {
+            template.title.clone().into()
+        };
+        let workspace = workspace.clone();
+        let source = popup.bounds.clone();
+        panel = panel.child(
+            template_row(
+                ("sidebar-template", ui::hash(&id)).into(),
+                ui::snap_id!("desktop.sidebar.template.{id}"),
+                title,
+                palette,
+                Some(template_doc_icon(store, template, palette)),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if close(view, &source, cx)
+                    && view.state.store.active_workspace().id == workspace
+                    && view.state.store.doc_is_template(&id)
+                    && view.state.is_openable_doc(&id)
+                {
+                    open_sidebar_route(
+                        view,
+                        &DesktopRoute::Doc(id.clone()),
+                        RowOpenMode::ActiveView,
+                        window,
+                        cx,
+                    );
+                }
+            })),
+        );
+    }
+    if !readonly {
+        let source = popup.bounds.clone();
+        panel = panel
+            .child(
+                div()
+                    .h(px(1.0))
+                    .flex_shrink(0.0)
+                    .my(px(4.0))
+                    .bg(palette.border),
+            )
+            .child(
+                template_row(
+                    "sidebar-new-template".into(),
+                    ui::snap_id!("desktop.sidebar.template.new"),
+                    labels.new_template.into(),
+                    palette,
+                    None,
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if close(view, &source, cx)
+                        && view.state.store.active_workspace().id == workspace
+                        && !view.is_workspace_readonly()
+                    {
+                        create_template(view, cx);
+                        close_drawer(&mut view.state.sidebar, window);
+                    }
+                })),
+            );
+    }
+    let weak = cx.weak_entity();
+    let source = popup.bounds.clone();
+    let dismiss = Rc::new(move |_: &mut ui::Window, app: &mut App| {
+        let _ = weak.update(app, |shell, cx| close(shell, &source, cx));
+    });
+    let escape = dismiss.clone();
+    let absent = dismiss.clone();
+    AnchoredOverlay::for_trigger(
+        popup.bounds.clone(),
+        OverlayPlacement::RightEnd,
+        menu_panel(panel, popup.focus.clone(), move |window, app| {
+            escape(window, app)
+        }),
+    )
+    .gap(px(16.0))
+    .on_dismiss(move |window, app| dismiss(window, app))
+    .on_missing_trigger(move |window, app| {
+        let absent = absent.clone();
+        window.defer(app, move |window, app| absent(window, app));
+    })
+}
+
+fn close(
+    view: &mut DesktopShellView,
+    source: &TriggerBounds,
+    cx: &mut Context<DesktopShellView>,
+) -> bool {
+    if matches!(&view.state.sidebar.popup, Some(Popup::Template(menu)) if Rc::ptr_eq(&menu.bounds, source))
+    {
+        view.state.sidebar.dismiss_popups();
+        cx.notify();
+        true
+    } else {
+        false
+    }
+}

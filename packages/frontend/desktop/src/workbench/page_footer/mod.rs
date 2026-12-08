@@ -27,9 +27,7 @@ pub(crate) use backlink_preview::expand_rich_text_plain;
 use backlink_preview::{
     BacklinkExcerpt, EXCERPT_ROW_HEIGHT, collect_backlink_excerpts, render_backlink_doc_section,
 };
-use starter_bar::{
-    STARTER_BAR_HEIGHT, TEMPLATE_MENU_ROW_HEIGHT, render_starter_bar, should_show_starter_bar,
-};
+use starter_bar::{STARTER_BAR_HEIGHT, render_starter_bar, should_show_starter_bar};
 
 const COLLAPSED_HEIGHT: f32 = 46.0;
 const SECTION_HEADER_HEIGHT: f32 = 24.0;
@@ -288,13 +286,7 @@ pub(crate) fn slot(
     );
 
     let starter_height = if show_starter {
-        let menu_height = if template_menu_open {
-            let count = shell.state.store.template_docs().len().max(1);
-            count as f32 * TEMPLATE_MENU_ROW_HEIGHT + 20.0
-        } else {
-            0.0
-        };
-        STARTER_BAR_HEIGHT + menu_height + 8.0
+        STARTER_BAR_HEIGHT + 8.0
     } else {
         0.0
     };

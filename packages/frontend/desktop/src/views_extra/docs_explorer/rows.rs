@@ -182,6 +182,7 @@ fn doc_item(
         palette,
         controls,
         &hover_only,
+        grid,
         app,
     );
 
@@ -219,24 +220,23 @@ fn doc_item(
             .into_any_element()
     };
 
+    let checkbox = || {
+        div()
+            .flex_shrink(0.0)
+            .when(selected, |icon| {
+                icon.snapshot(
+                    ui::snap_id!("desktop.explorer.selected.{id}"),
+                    Some("desktop.workbench"),
+                )
+            })
+            .child(selection_icon(selected, palette))
+    };
     let title_row = div()
         .flex()
         .items_center()
         .gap(px(8.0))
         .min_w_0()
-        .when(selecting, |row| {
-            row.child(
-                div()
-                    .flex_shrink(0.0)
-                    .when(selected, |icon| {
-                        icon.snapshot(
-                            ui::snap_id!("desktop.explorer.selected.{id}"),
-                            Some("desktop.workbench"),
-                        )
-                    })
-                    .child(selection_icon(selected, palette)),
-            )
-        })
+        .children((selecting && !grid).then(&checkbox))
         .when(prefs.show_doc_icon, |row| {
             row.child(crate::workbench::page_header::doc_icon::doc_icon_or_svg(
                 custom_icon.as_ref(),
@@ -284,6 +284,7 @@ fn doc_item(
         for act in actions {
             header_row = header_row.child(act);
         }
+        header_row = header_row.children(selecting.then(checkbox));
         base.flex()
             .size_full()
             .flex_col()
@@ -361,6 +362,7 @@ fn build_quick_actions(
     palette: DesktopPalette,
     controls: &Controls,
     hover_only: &impl Fn(ui::Stateful<Div>) -> ui::Stateful<Div>,
+    grid: bool,
     app: &App,
 ) -> Vec<AnyElement> {
     let mut actions = Vec::new();
@@ -512,6 +514,10 @@ fn build_quick_actions(
             })
             .child(selection_icon(selected, palette));
         actions.push(hover_only(btn).into_any_element());
+    }
+
+    if grid && selecting {
+        return actions;
     }
 
     let more = div()

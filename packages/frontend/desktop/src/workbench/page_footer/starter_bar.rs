@@ -8,10 +8,18 @@ use ui::{
 use ui_tokens::icons;
 
 use super::DesktopShellView;
-use crate::{DesktopFlexExt, DesktopPalette, i18n::PageHeaderStrings, split_view::DocViewMode};
+use crate::{
+    DesktopFlexExt, DesktopPalette,
+    i18n::{PageHeaderStrings, shell_menu},
+    motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
+    sidebar::{
+        popover::{measure_trigger, menu_popover},
+        template_menu::{create_template, template_doc_icon, template_row},
+    },
+    split_view::DocViewMode,
+};
 
 pub(super) const STARTER_BAR_HEIGHT: f32 = 34.0;
-pub(super) const TEMPLATE_MENU_ROW_HEIGHT: f32 = 28.0;
 
 /// Whether `doc_id` should show the empty non-template Page `StarterBar`.
 pub(super) fn should_show_starter_bar(shell: &DesktopShellView, doc_id: &str) -> bool {
@@ -53,6 +61,11 @@ pub(super) fn render_starter_bar(
     shell_entity: &Entity<DesktopShellView>,
     app: &App,
 ) -> impl IntoElement {
+    let shell = shell_entity.read(app);
+    let focus = shell.page_header_focus.clone();
+    let menu_focus = focus.clone();
+    let bounds = TriggerBounds::default();
+    let menu_copy = shell_menu(&shell.state.display_language);
     let tpl_shell = shell_entity.downgrade();
     let tpl_key = (pane_idx, ws_id.to_owned(), doc_id.to_owned());
     let edgeless_shell = shell_entity.downgrade();
@@ -104,12 +117,15 @@ pub(super) fn render_starter_bar(
         icons::TEMPLATE.svg.as_bytes(),
         template_menu_open,
     )
-    .on_click(move |_, _, app| {
+    .relative()
+    .child(measure_trigger(bounds.clone()))
+    .on_click(move |_, window, app| {
         let key = tpl_key.clone();
         let _ = tpl_shell.update(app, |view, cx| {
             let mut cache = view.page_footer_cache.borrow_mut();
             if !cache.starter_template_menu_open.remove(&key) {
                 cache.starter_template_menu_open.insert(key);
+                window.focus(&focus, cx);
             }
             cx.notify();
         });
@@ -184,12 +200,18 @@ pub(super) fn render_starter_bar(
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .w(px(240.0))
+            .w(px(280.0))
             .p(px(6.0))
             .rounded(px(8.0))
             .border_1()
             .border_color(palette.border)
-            .bg(palette.bg_elevated);
+            .bg(palette.bg_elevated)
+            .shadow(crate::theme_shadow(
+                shell.state.theme,
+                "--affine-menu-shadow",
+            ));
+        menu.style().max_size.height = Some(px(300.0).into());
+        menu.style().overflow.y = Some(ui::Overflow::Scroll);
         if templates.is_empty() {
             menu = menu.child(
                 div()
@@ -197,7 +219,7 @@ pub(super) fn render_starter_bar(
                     .py(px(6.0))
                     .text_size(px(12.0))
                     .text_color(palette.text_muted)
-                    .child(copy.empty),
+                    .child(menu_copy.no_templates),
             );
         } else {
             for tpl in templates {
@@ -221,20 +243,15 @@ pub(super) fn render_starter_bar(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .h(px(TEMPLATE_MENU_ROW_HEIGHT))
+                        .h(px(28.0))
+                        .flex_shrink(0.0)
                         .px(px(8.0))
                         .rounded(px(6.0))
                         .cursor_pointer()
                         .text_size(px(13.0))
                         .text_color(palette.text_primary)
                         .hover(move |s| s.bg(palette.hover_overlay))
-                        .child(
-                            svg()
-                                .data(icons::TEMPLATE.svg.as_bytes())
-                                .size(px(16.0))
-                                .flex_shrink(0.0)
-                                .text_color(palette.text_muted),
-                        )
+                        .child(template_doc_icon(&shell.state.store, tpl, palette))
                         .child(div().min_w_0().truncate().child(label))
                         .on_click(move |_, _, app| {
                             let tpl_id = tpl_id.clone();
@@ -244,6 +261,7 @@ pub(super) fn render_starter_bar(
                                     .borrow_mut()
                                     .starter_template_menu_open
                                     .remove(&close_key);
+                                cx.notify();
                                 let (target_pane, target_ws, target_doc) = &close_key;
                                 if view.is_workspace_readonly()
                                     || view.state.store.active_workspace().id != *target_ws
@@ -271,7 +289,64 @@ pub(super) fn render_starter_bar(
                 );
             }
         }
-        root = root.child(menu);
+        let create = shell_entity.downgrade();
+        let workspace = ws_id.to_owned();
+        let key = (pane_idx, workspace.clone(), doc_id.to_owned());
+        let close = shell_entity.downgrade();
+        menu = menu
+            .child(
+                div()
+                    .h(px(1.0))
+                    .flex_shrink(0.0)
+                    .my(px(4.0))
+                    .bg(palette.border),
+            )
+            .child(
+                template_row(
+                    starter_id(pane_idx, "starter-bar-new-template"),
+                    starter_snap(pane_idx, ".new_template"),
+                    menu_copy.new_template.into(),
+                    palette,
+                    None,
+                )
+                .on_click(move |_, _, app| {
+                    let _ = create.update(app, |view, cx| {
+                        if view.state.store.active_workspace().id != workspace
+                            || view
+                                .state
+                                .split
+                                .panes
+                                .get(pane_idx)
+                                .and_then(|pane| pane.active_route().doc_id())
+                                != Some(key.2.as_str())
+                        {
+                            return;
+                        }
+                        view.page_footer_cache
+                            .borrow_mut()
+                            .starter_template_menu_open
+                            .remove(&key);
+                        view.state.split.focus_pane(pane_idx);
+                        create_template(view, cx);
+                    });
+                }),
+            );
+        let key = (pane_idx, ws_id.to_owned(), doc_id.to_owned());
+        root = root.child(menu_popover(
+            bounds,
+            OverlayPlacement::Start,
+            menu,
+            menu_focus,
+            move |_, app| {
+                let _ = close.update(app, |view, cx| {
+                    view.page_footer_cache
+                        .borrow_mut()
+                        .starter_template_menu_open
+                        .remove(&key);
+                    cx.notify();
+                });
+            },
+        ));
     }
 
     root

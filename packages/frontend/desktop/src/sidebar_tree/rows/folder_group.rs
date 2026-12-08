@@ -62,7 +62,7 @@ impl RowPresentation<'_, '_> {
         let row = self.node(
             &key,
             snap_id,
-            icon,
+            self.group_icon(&route, icon),
             name,
             depth,
             None,

@@ -122,6 +122,7 @@ impl Element for Rotated {
 
 #[derive(Clone)]
 pub(super) enum NodeIcon {
+    Custom(crate::doc_store::ExplorerIconData),
     Doc(Option<crate::doc_store::ExplorerIconData>, &'static [u8]),
     Svg(&'static [u8]),
     Dot(u32),
@@ -137,6 +138,15 @@ pub(super) fn node_icon(
 ) -> AnyElement {
     match (icon, expanded.filter(|_| hovered)) {
         (_, Some(open)) => chevron(open, 20.0, palette),
+        (NodeIcon::Custom(icon), _) => {
+            crate::workbench::page_header::doc_icon::doc_icon_or_palette(
+                Some(&icon),
+                crate::DOC_ICON_SVG,
+                20.0,
+                16.0,
+                palette,
+            )
+        }
         (NodeIcon::Doc(c, fb), _) => crate::workbench::page_header::doc_icon::doc_icon_or_palette(
             c.as_ref(),
             fb,

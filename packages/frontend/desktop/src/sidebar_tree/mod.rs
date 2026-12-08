@@ -28,6 +28,7 @@ pub(crate) use linked::{DocPath, DocRoot, can_expand};
 use open::{RowOpenMode, click_open_mode, open_sidebar_route};
 pub(crate) use row_shell::nav_row;
 use rows::render_row;
+pub(crate) use rows::template::render_template_menu;
 
 const ROW_GAP: f32 = 2.0;
 const OVERSCAN_PX: f32 = 240.0;
@@ -38,6 +39,8 @@ pub(super) const SPLIT_BREAKPOINT: ui::Pixels = px(640.0);
 pub(crate) enum SidebarRow {
     Trash,
     Import,
+    Templates,
+    LearnMore,
     Empty(&'static str, usize),
     EmptySection(SidebarSection),
     Section(SidebarSection),
@@ -163,6 +166,8 @@ impl SidebarRowKey {
 enum RowRef {
     Trash,
     Import,
+    Templates,
+    LearnMore,
     Empty(&'static str, u16),
     EmptySection(SidebarSection),
     Section(SidebarSection),
@@ -531,6 +536,8 @@ fn build_row_refs_with_lookup(
             SidebarSection::Others => {
                 rows.push(RowRef::Trash);
                 rows.push(RowRef::Import);
+                rows.push(RowRef::Templates);
+                rows.push(RowRef::LearnMore);
             }
         }
         if start == rows.len() {
@@ -635,6 +642,8 @@ fn materialize_row(
     match row_ref {
         RowRef::Trash => Some(SidebarRow::Trash),
         RowRef::Import => Some(SidebarRow::Import),
+        RowRef::Templates => Some(SidebarRow::Templates),
+        RowRef::LearnMore => Some(SidebarRow::LearnMore),
         RowRef::EmptySection(section) => Some(SidebarRow::EmptySection(*section)),
         RowRef::Empty(msg, depth) => Some(SidebarRow::Empty(msg, usize::from(*depth))),
         RowRef::Section(section) => Some(SidebarRow::Section(*section)),
@@ -737,7 +746,7 @@ pub(crate) fn render_tree_rows(
     store: &DesktopDocStore,
     dnd: &DndState,
     active_route: &DesktopRoute,
-    t: &'static crate::i18n::WorkbenchStrings,
+    labels: (&'static crate::i18n::WorkbenchStrings, &'static str),
     viewport_height: f32,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
@@ -766,7 +775,16 @@ pub(crate) fn render_tree_rows(
         let Some(row) = materialize_row(row_ref, index, &views, store) else {
             continue;
         };
-        let element = render_row(&row, sidebar, store, &views, active_route, t, palette, cx);
+        let element = render_row(
+            &row,
+            sidebar,
+            store,
+            &views,
+            active_route,
+            labels,
+            palette,
+            cx,
+        );
         let row = sidebar_drop_row(&row, element, dnd, store, &views, sidebar, palette, cx);
         col = col.child(row);
     }

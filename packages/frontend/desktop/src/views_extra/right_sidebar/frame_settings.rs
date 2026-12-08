@@ -3,12 +3,17 @@
 
 use playground::PlaygroundView;
 use ui::{
-    App, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement,
+    App, Entity, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
-use crate::{DesktopFlexExt, DesktopPalette};
+use crate::{
+    DesktopFlexExt, DesktopPalette,
+    i18n::{page_header, shell_menu},
+    motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
+    sidebar::popover::{measure_trigger, menu_popover},
+};
 
 /// Persisted presentation settings controlled by the `All Frames Settings` menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -20,14 +25,19 @@ pub(super) struct FramePresentationSettings {
 
 impl Global for FramePresentationSettings {}
 
-#[derive(Default)]
 pub(super) struct FrameSettingsMenuState {
-    pub(super) open: bool,
+    open: bool,
+    focus: FocusHandle,
+    bounds: TriggerBounds,
 }
 
 pub(super) fn menu_state(window: &mut Window, app: &mut App) -> Entity<FrameSettingsMenuState> {
-    window.use_keyed_state("desktop.inspector.frame.settings.state", app, |_, _| {
-        FrameSettingsMenuState::default()
+    window.use_keyed_state("desktop.inspector.frame.settings.state", app, |_, cx| {
+        FrameSettingsMenuState {
+            open: false,
+            focus: cx.focus_handle(),
+            bounds: TriggerBounds::default(),
+        }
     })
 }
 
@@ -71,7 +81,8 @@ pub(super) fn settings_gear_button(
     palette: DesktopPalette,
     app: &App,
 ) -> impl IntoElement {
-    let open = state.read(app).open;
+    let menu = state.read(app);
+    let open = menu.open;
     let toggle = state.clone();
     div()
         .id("desktop.inspector.frame.settings")
@@ -80,6 +91,8 @@ pub(super) fn settings_gear_button(
             Some("desktop.inspector"),
         )
         .snapshot_text(label)
+        .relative()
+        .child(measure_trigger(menu.bounds.clone()))
         .tab_stop(true)
         .cursor_pointer()
         .size(px(24.0))
@@ -104,9 +117,12 @@ pub(super) fn settings_gear_button(
                     palette.text_secondary
                 }),
         )
-        .on_click(move |_, _, app| {
+        .on_click(move |_, window, app| {
             toggle.update(app, |s, cx| {
                 s.open = !s.open;
+                if s.open {
+                    window.focus(&s.focus, cx);
+                }
                 cx.notify();
             });
         })
@@ -117,11 +133,14 @@ pub(super) fn render_settings_popover(
     editor: Option<Entity<PlaygroundView>>,
     palette: DesktopPalette,
     theme: ThemeMode,
+    language: &str,
     app: &App,
 ) -> Option<impl IntoElement + use<>> {
-    if !state.read(app).open {
+    let menu = state.read(app);
+    if !menu.open {
         return None;
     }
+    let copy = shell_menu(language);
     let settings = read_settings(editor.as_ref(), app);
     let section_label = |label: &'static str| {
         div()
@@ -196,47 +215,57 @@ pub(super) fn render_settings_popover(
             })
     };
 
-    Some(
-        div()
-            .id("desktop.inspector.frame.settings_menu")
-            .snapshot(
-                ui::snap_id!("desktop.inspector.frame.settings_menu"),
-                Some("desktop.inspector"),
-            )
-            .mx(px(8.0))
-            .mb(px(6.0))
-            .p(px(8.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(palette.border)
-            .bg(palette.bg_elevated)
-            .shadow(crate::theme_shadow(theme, "--affine-shadow-2"))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(section_label("Preview Settings"))
-            .child(toggle_row(
-                "frame-setting-fill-screen",
-                "desktop.inspector.frame.setting.fill_screen",
-                "Fill Screen",
-                settings.fill_screen,
-                |s| s.fill_screen = !s.fill_screen,
-            ))
-            .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(palette.border))
-            .child(section_label("Playback Settings"))
-            .child(toggle_row(
-                "frame-setting-black-bg",
-                "desktop.inspector.frame.setting.black_background",
-                "Dark background",
-                settings.black_background,
-                |s| s.black_background = !s.black_background,
-            ))
-            .child(toggle_row(
-                "frame-setting-hide-toolbar",
-                "desktop.inspector.frame.setting.hide_toolbar",
-                "Hide toolbar",
-                settings.hide_toolbar,
-                |s| s.hide_toolbar = !s.hide_toolbar,
-            )),
-    )
+    let panel = div()
+        .id("desktop.inspector.frame.settings_menu")
+        .snapshot(
+            ui::snap_id!("desktop.inspector.frame.settings_menu"),
+            Some("desktop.inspector"),
+        )
+        .w(px(220.0))
+        .p(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.bg_elevated)
+        .shadow(crate::theme_shadow(theme, "--affine-shadow-2"))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(section_label(page_header(language).preview_settings))
+        .child(toggle_row(
+            "frame-setting-fill-screen",
+            "desktop.inspector.frame.setting.fill_screen",
+            copy.fill_screen,
+            settings.fill_screen,
+            |s| s.fill_screen = !s.fill_screen,
+        ))
+        .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(palette.border))
+        .child(section_label(copy.playback_settings))
+        .child(toggle_row(
+            "frame-setting-black-bg",
+            "desktop.inspector.frame.setting.black_background",
+            copy.dark_background,
+            settings.black_background,
+            |s| s.black_background = !s.black_background,
+        ))
+        .child(toggle_row(
+            "frame-setting-hide-toolbar",
+            "desktop.inspector.frame.setting.hide_toolbar",
+            copy.hide_toolbar,
+            settings.hide_toolbar,
+            |s| s.hide_toolbar = !s.hide_toolbar,
+        ));
+    let state = state.clone();
+    Some(menu_popover(
+        menu.bounds.clone(),
+        OverlayPlacement::End,
+        panel,
+        menu.focus.clone(),
+        move |_, app| {
+            state.update(app, |state, cx| {
+                state.open = false;
+                cx.notify();
+            })
+        },
+    ))
 }

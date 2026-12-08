@@ -3,16 +3,22 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode};
 use ui::{
-    App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
+    App, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    div, px, svg,
 };
 use ui_kit::{VirtualList, VirtualWindow};
 use ui_tokens::icons;
 
 use super::{ReorderList, section_title};
 use crate::{
-    DesktopFlexExt, DesktopPalette, doc_store::OutlineHeading, i18n::page_header,
-    workbench::DesktopShellView, workbench::page_footer::expand_rich_text_plain,
+    DesktopFlexExt, DesktopPalette,
+    doc_store::OutlineHeading,
+    i18n::page_header,
+    motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
+    sidebar::popover::{measure_trigger, menu_popover},
+    workbench::DesktopShellView,
+    workbench::page_footer::expand_rich_text_plain,
 };
 
 const EMPTY_OUTLINE_MESSAGE: &str = "Use headings to create a table of contents.";
@@ -45,9 +51,9 @@ struct OutlineScrollState {
     non_headings_height: Rc<Cell<Option<f32>>>,
 }
 
-#[derive(Default)]
 struct OutlineHeaderState {
     preview_settings_open: bool,
+    focus: FocusHandle,
     enable_card_preview: bool,
     sorting_enabled: bool,
 }
@@ -208,7 +214,12 @@ impl RenderOnce for OutlinePanel {
         let header_state = window.use_keyed_state(
             SharedString::new_static("inspector-outline-header-state"),
             app,
-            |_, _| OutlineHeaderState::default(),
+            |_, cx| OutlineHeaderState {
+                preview_settings_open: false,
+                focus: cx.focus_handle(),
+                enable_card_preview: false,
+                sorting_enabled: false,
+            },
         );
         let (preview_open, card_preview, sorting_enabled) = {
             let hs = header_state.read(app);
@@ -218,7 +229,14 @@ impl RenderOnce for OutlinePanel {
                 hs.sorting_enabled,
             )
         };
-        let copy = page_header(&self.shell.read(app).state.display_language);
+        let shell = self.shell.read(app);
+        let language = &shell.state.display_language;
+        let theme = shell.state.theme;
+        let copy = page_header(language);
+        let menu_copy = crate::i18n::shell_menu(language);
+        let bounds = TriggerBounds::default();
+        let focus = header_state.read(app).focus.clone();
+        let menu_focus = focus.clone();
         let settings_toggle = header_state.clone();
         let sort_toggle = header_state.clone();
         let preview_toggle = header_state.clone();
@@ -233,7 +251,7 @@ impl RenderOnce for OutlinePanel {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .child(section_title("Table of Contents", palette))
+                    .child(section_title(menu_copy.outline, palette))
                     .child(
                         div()
                             .id("desktop.inspector.outline.settings")
@@ -242,6 +260,8 @@ impl RenderOnce for OutlinePanel {
                                 Some("desktop.inspector"),
                             )
                             .snapshot_text(copy.preview_settings)
+                            .relative()
+                            .child(measure_trigger(bounds.clone()))
                             .tab_stop(true)
                             .cursor_pointer()
                             .size(px(24.0))
@@ -266,9 +286,12 @@ impl RenderOnce for OutlinePanel {
                                         palette.text_secondary
                                     }),
                             )
-                            .on_click(move |_, _, app| {
+                            .on_click(move |_, window, app| {
                                 settings_toggle.update(app, |s, cx| {
                                     s.preview_settings_open = !s.preview_settings_open;
+                                    if s.preview_settings_open {
+                                        window.focus(&focus, cx);
+                                    }
                                     cx.notify();
                                 });
                             }),
@@ -332,39 +355,51 @@ impl RenderOnce for OutlinePanel {
                 .pl(px(if card_preview { 16.0 } else { 2.0 }))
                 .flex()
                 .items_center();
-            body = body.child(
-                div()
-                    .id("desktop.inspector.outline.settings_menu")
-                    .snapshot(
-                        ui::snap_id!("desktop.inspector.outline.settings_menu"),
-                        Some("desktop.inspector"),
-                    )
-                    .p(px(8.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(palette.border)
-                    .bg(palette.bg_elevated)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover_overlay))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_primary)
-                            .child(copy.card_preview),
-                    )
-                    .child(switch.child(div().size(px(12.0)).rounded(px(6.0)).bg(ui::white())))
-                    .on_click(move |_, _, app| {
-                        preview_toggle.update(app, |s, cx| {
-                            s.enable_card_preview = !s.enable_card_preview;
-                            cx.notify();
-                        });
-                    }),
-            );
+            let panel = div()
+                .id("desktop.inspector.outline.settings_menu")
+                .w(px(220.0))
+                .snapshot(
+                    ui::snap_id!("desktop.inspector.outline.settings_menu"),
+                    Some("desktop.inspector"),
+                )
+                .p(px(8.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.bg_elevated)
+                .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover_overlay))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
+                        .child(copy.card_preview),
+                )
+                .child(switch.child(div().size(px(12.0)).rounded(px(6.0)).bg(ui::white())))
+                .on_click(move |_, _, app| {
+                    preview_toggle.update(app, |s, cx| {
+                        s.enable_card_preview = !s.enable_card_preview;
+                        cx.notify();
+                    });
+                });
+            body = body.child(menu_popover(
+                bounds,
+                OverlayPlacement::End,
+                panel,
+                menu_focus,
+                move |_, app| {
+                    header_state.update(app, |state, cx| {
+                        state.preview_settings_open = false;
+                        cx.notify();
+                    })
+                },
+            ));
         }
 
         if count == 0 {

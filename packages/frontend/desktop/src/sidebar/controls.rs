@@ -25,6 +25,8 @@ pub(crate) enum Popup {
     UserMenu,
     Tree(TreeMenu),
     LinkPicker(super::link_picker::LinkPicker),
+    Icon(super::icon_picker::SidebarIconPicker),
+    Template(super::template_menu::TemplatePopup),
 }
 
 /// The workspace switcher, `<UserInfo />` account avatar, and optional sidebar collapse button.
