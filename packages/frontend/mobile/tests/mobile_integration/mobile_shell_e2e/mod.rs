@@ -3,10 +3,12 @@
 
 mod crdt_media;
 mod editor_interaction;
+#[cfg(not(target_family = "wasm"))]
 mod remote_delete;
 mod sqlite_bridge;
 mod sqlite_doc_tags;
 mod sqlite_lifecycle;
+#[cfg(not(target_family = "wasm"))]
 mod sqlite_sync_tick;
 
 pub(crate) fn minimal_png_bytes(width: u32, height: u32) -> Vec<u8> {

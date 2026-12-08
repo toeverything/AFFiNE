@@ -27,7 +27,7 @@ use ui::{
 };
 use ui_tokens::ThemeMode;
 
-use crate::minimal_png_bytes;
+use super::minimal_png_bytes;
 
 #[test]
 fn search_doc_switch_media_undo_and_production_a11y_tree() {

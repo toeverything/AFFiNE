@@ -1,7 +1,5 @@
 //! Native picker coverage for shared previews, receipt replay, and durable media.
 
-#![cfg(not(target_family = "wasm"))]
-
 use std::{
     cell::Cell,
     path::PathBuf,

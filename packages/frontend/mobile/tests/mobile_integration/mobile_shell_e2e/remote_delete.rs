@@ -2,8 +2,6 @@
 //! leave the mobile projection, the CRDT cache, and the open page, while shell-only drafts and
 //! same-ID documents of other workspaces stay.
 
-#![cfg(not(target_family = "wasm"))]
-
 use affine_client::{EditorDocMode, HostKind, SqliteWorkspaceStore, WorkspaceSession};
 use affine_mobile::{
     MobileDocRecord, MobileLocale, MobileRoute, MobileWorkspaceBridge, seed_showcase_state,

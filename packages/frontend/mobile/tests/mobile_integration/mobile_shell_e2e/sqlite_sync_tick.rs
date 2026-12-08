@@ -1,8 +1,6 @@
 //! Host sync tick integration test: the periodic tick of the bridge pushes unopened offline
 //! documents to the server.
 
-#![cfg(not(target_family = "wasm"))]
-
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
