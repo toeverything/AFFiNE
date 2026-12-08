@@ -1132,7 +1132,7 @@
   "com.affine.payment.modal.downgrade.content": "Nous sommes sincèrement navrés de vous voir partir. Nous nous efforçons toujours de nous améliorer, et vos commentaires sont les bienvenus. Nous espérons vous revoir à l'avenir.",
   "com.affine.payment.modal.downgrade.title": "Êtes-vous sûr ?",
   "com.affine.payment.modal.end-checkout.confirm": "Mettre fin au paiement",
-  "com.affine.payment.modal.end-checkout.description": "Terminez votre paiement Stripe en cours avant d'en commencer un nouveau pour ce forfait.",
+  "com.affine.payment.modal.end-checkout.description": "Mettez fin à votre paiement Stripe en cours avant d'en commencer un nouveau pour ce forfait.",
   "com.affine.payment.modal.end-checkout.title": "Mettre fin au paiement précédent ?",
   "com.affine.payment.modal.resume.cancel": "Annuler",
   "com.affine.payment.modal.resume.confirm": "Confirmer",
