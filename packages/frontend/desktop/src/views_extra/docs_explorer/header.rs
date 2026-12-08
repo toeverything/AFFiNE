@@ -81,40 +81,111 @@ impl RenderOnce for DocsExplorerTopbarHeader {
         let controls = Controls::keyed(self.shell, location, window, app);
         let destination = controls.destination(app);
         let all_docs = controls.location.route == DesktopRoute::AllDocs;
+        let placeholder = collection_is_unconfigured(
+            &controls.location.route,
+            &controls.shell.read(app).state.store,
+        );
         let show_view_toggle = !matches!(controls.location.route, DesktopRoute::Tag(_));
-        let actions = (!all_docs || destination == Destination::Docs).then(|| {
-            let writable = !controls.shell.read(app).is_workspace_readonly();
-            div()
-                .flex()
-                .flex_shrink(0.0)
-                .items_center()
-                .gap(px(match density {
-                    Density::Full => 16.0,
-                    Density::Compact => 8.0,
-                    Density::Tight => 6.0,
-                }))
-                .when(show_view_toggle, |actions| {
-                    actions.child(view_toggle(&controls, density, palette, app))
-                })
-                .child(display_button(&controls, density, palette, app))
-                .when(all_docs, |actions| {
-                    actions.child(new_doc_button(&controls, density, palette, writable, app))
-                })
-        });
+        let actions =
+            (!placeholder && (!all_docs || destination == Destination::Docs)).then(|| {
+                let writable = !controls.shell.read(app).is_workspace_readonly();
+                div()
+                    .flex()
+                    .flex_shrink(0.0)
+                    .items_center()
+                    .gap(px(match density {
+                        Density::Full => 16.0,
+                        Density::Compact => 8.0,
+                        Density::Tight => 6.0,
+                    }))
+                    .when(show_view_toggle, |actions| {
+                        actions.child(view_toggle(&controls, density, palette, app))
+                    })
+                    .child(display_button(&controls, density, palette, app))
+                    .when(all_docs, |actions| {
+                        actions.child(new_doc_button(&controls, density, palette, writable, app))
+                    })
+            });
         self.frame
             .font_family(FONT_SANS)
             .on_key_down(controls.escape_key())
-            .child(navigation(
-                &controls,
-                destination,
-                density,
-                palette,
-                window,
-                app,
-            ))
+            .child(if placeholder {
+                placeholder_breadcrumb(&controls, palette, app)
+            } else {
+                navigation(&controls, destination, density, palette, window, app)
+            })
             .children(actions)
+            .children(
+                (all_docs
+                    && destination == Destination::Collections
+                    && controls.state.read(app).navigation_list.show_header_create
+                    && !controls.shell.read(app).state.store.collections.is_empty())
+                .then(|| {
+                    super::overview::header_create(
+                        &controls,
+                        palette,
+                        !controls.shell.read(app).is_workspace_readonly(),
+                    )
+                    .into_any_element()
+                }),
+            )
             .children(self.trailing)
     }
+}
+
+pub(super) fn collection_is_unconfigured(route: &DesktopRoute, store: &DesktopDocStore) -> bool {
+    let DesktopRoute::Collection(id) = route else {
+        return false;
+    };
+    store.collections.iter().find(|row| row.id == *id).is_some_and(|row| {
+        row.rules.iter().all(|rule| matches!(rule, affine_client::domain::CollectionRule::IncludeDocIds(ids) if ids.is_empty()))
+    })
+}
+
+fn placeholder_breadcrumb(controls: &Controls, palette: DesktopPalette, app: &App) -> Div {
+    let shell = controls.shell.read(app);
+    let t = crate::i18n::workbench(&shell.state.display_language);
+    let title = shell.state.route_title(&controls.location.route);
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(14.))
+        .text_color(palette.text_secondary)
+        .child(
+            div()
+                .id("desktop.explorer.breadcrumb.collections")
+                .snapshot(
+                    "desktop.explorer.breadcrumb.collections",
+                    Some("desktop.workbench"),
+                )
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .tab_stop(true)
+                .cursor_pointer()
+                .child(
+                    svg()
+                        .data(icons::VIEW_LAYERS.svg.as_bytes())
+                        .size(px(14.))
+                        .text_color(palette.text_secondary),
+                )
+                .child(t.collections)
+                .on_click(controls.navigate(DesktopRoute::AllDocs, Some(Destination::Collections))),
+        )
+        .child("/")
+        .child(
+            div()
+                .snapshot("desktop.explorer.heading", Some("desktop.workbench"))
+                .snapshot_text(title.clone())
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .child(title),
+        )
 }
 
 /// `ExplorerNavigation`: the document, collection, and tag overviews.
@@ -459,7 +530,10 @@ pub(super) fn tag_breadcrumb(
                     let shell = controls.shell.clone();
                     let search = app.new(|cx| {
                         TextField::tag_search(cx.focus_handle(), shell, move |_, app| {
-                            explorer.update(app, |_, cx| cx.notify());
+                            explorer.update(app, |state, cx| {
+                                state.tag_search_rev = state.tag_search_rev.wrapping_add(1);
+                                cx.notify();
+                            });
                         })
                     });
                     let focus = search.read(app).focus.clone();
@@ -541,7 +615,7 @@ pub(super) fn collection_header(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(16.0))
                 .children(collection_actions(
                     &controls.location.route,
                     controls,
@@ -589,6 +663,23 @@ pub(super) fn collection_actions(
             .snapshot(id, Some("desktop.workbench"))
             .border_1()
             .border_color(palette.border)
+            .when(rules.is_some(), |mut b| {
+                b.style().flex_direction = Some(ui::FlexDirection::RowReverse);
+                b.gap(px(6.))
+            })
+            .children(rules.map(|rules| {
+                svg()
+                    .data(
+                        if rules {
+                            icons::FILTER.svg
+                        } else {
+                            icons::ALL_DOCS.svg
+                        }
+                        .as_bytes(),
+                    )
+                    .size(px(16.))
+                    .text_color(palette.text_secondary)
+            }))
             .when(writable, |button| button.on_click(open(rules)))
     };
     let language = &controls.shell.read(app).state.display_language;

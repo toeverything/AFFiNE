@@ -1092,9 +1092,15 @@ mod tags_overview {
                     );
                 }
             });
+            let wheel = point(px(620.0), px(450.0));
             for (index, (_, _, expected_rgb)) in cases.iter().enumerate() {
+                let bounds = themed_shell.bounds(&format!("desktop.explorer.group.{index}"));
+                if bounds.bottom() > 1400.0 {
+                    themed_shell.scroll(wheel, -2.0 * bounds.height);
+                }
                 assert_row_tag_dot(&themed_shell, index, *expected_rgb, label);
             }
+            themed_shell.scroll(wheel, 1400.0);
             themed_shell.click("desktop.explorer.group.0");
             themed_shell.update(|s, _, _| {
                 assert_eq!(

@@ -1,7 +1,7 @@
 //! Project the workspace root's tag and collection definitions into the desktop store.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, TryLockError, Weak},
 };
 
@@ -35,6 +35,7 @@ pub(super) struct PropertiesKey {
 pub(super) struct NavigationProjection {
     pub(super) tags: Option<BTreeMap<String, WorkspaceTag>>,
     legacy_colors: BTreeMap<String, u32>,
+    pub(super) local_tag_colors: HashMap<String, (String, String)>,
 }
 
 struct NavigationSnapshot {
@@ -152,7 +153,25 @@ impl DesktopDocStore {
         let projection = self.derived.navigation.entry(workspace).or_default();
         let mut changed = false;
         if let Ok(tags) = snapshot.tags {
-            let tags = tags.map(|tags| tags.into_iter().map(|tag| (tag.id.clone(), tag)).collect());
+            let tags = tags.map(|tags| {
+                tags.into_iter()
+                    .map(|mut tag| {
+                        if let Some((original, local)) = projection.local_tag_colors.get(&tag.id) {
+                            if tag.color == *original {
+                                tag.color.clone_from(local);
+                            } else {
+                                projection.local_tag_colors.remove(&tag.id);
+                            }
+                        }
+                        (tag.id.clone(), tag)
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            });
+            if let Some(tags) = &tags {
+                projection
+                    .local_tag_colors
+                    .retain(|id, _| tags.contains_key(id));
+            }
             if projection.tags != tags {
                 if projection.tags.is_none() {
                     projection.legacy_colors = std::mem::take(&mut self.tag_colors);
@@ -347,14 +366,18 @@ impl DesktopDocStore {
     }
 
     pub(crate) fn create_tag(&mut self, name: &str) -> bool {
-        let Ok(id) = try_random_client_id() else {
-            return false;
-        };
+        self.create_tag_with_color(name, "var(--affine-palette-line-blue)")
+            .is_some()
+    }
+
+    pub(crate) fn create_tag_with_color(&mut self, name: &str, color: &str) -> Option<String> {
+        let id = format!("tag-{:x}", try_random_client_id().ok()?);
         self.edit_navigation(NavigationEdit::CreateTag(WorkspaceTag {
-            id: format!("tag-{id:x}"),
+            id: id.clone(),
             name: name.to_owned(),
-            color: "var(--affine-palette-line-blue)".to_owned(),
+            color: color.to_owned(),
         }))
+        .then_some(id)
     }
 
     pub(crate) fn rename_tag(&mut self, id: &str, name: &str) -> bool {
@@ -364,12 +387,58 @@ impl DesktopDocStore {
         })
     }
 
+    /// Edit the name in the workspace root and retain the color locally until the root can edit it.
+    pub(crate) fn edit_tag(&mut self, id: &str, name: &str, color: Option<&str>) -> bool {
+        if self.is_readonly_sqlite() {
+            return false;
+        }
+        let views = self.views();
+        let Some(tag) = views.tag(id) else {
+            return false;
+        };
+        if tag.definition.name != name && !self.rename_tag(id, name) {
+            return false;
+        }
+        if let Some(color) = color {
+            let legacy_rgb = self.tag_colors.get(id).unwrap_or(&Self::FALLBACK_TAG_RGB);
+            let workspace = self.active_workspace().id.clone();
+            let projection = self.derived.navigation.entry(workspace).or_default();
+            let projected = projection.tags.as_mut().and_then(|tags| tags.get_mut(id));
+            let (_, local) = projection
+                .local_tag_colors
+                .entry(id.into())
+                .or_insert_with(|| {
+                    let original = projected
+                        .as_deref()
+                        .map_or_else(|| format!("#{legacy_rgb:06x}"), |tag| tag.color.clone());
+                    (original, String::new())
+                });
+            color.clone_into(local);
+            if let Some(tag) = projected {
+                color.clone_into(&mut tag.color);
+                self.tag_colors
+                    .insert(id.into(), resolve_tag_color(color, &LIGHT_THEME));
+            }
+            self.touch_meta();
+        }
+        true
+    }
+
+    pub(crate) fn delete_tags(&mut self, ids: &[String]) -> bool {
+        ids.iter()
+            .fold(false, |changed, id| self.delete_tag(id) || changed)
+    }
+
     pub(crate) fn delete_tag(&mut self, id: &str) -> bool {
         self.edit_navigation(NavigationEdit::DeleteTag(id.to_owned()))
     }
 
     pub(crate) fn create_collection(&mut self, name: &str) -> bool {
-        self.create_filtered_collection(name, Vec::new()).is_some()
+        self.create_collection_returning_id(name).is_some()
+    }
+
+    pub(crate) fn create_collection_returning_id(&mut self, name: &str) -> Option<String> {
+        self.create_filtered_collection(name, Vec::new())
     }
 
     /// Create a collection with `filters` in one write and return its ID.
@@ -417,6 +486,11 @@ impl DesktopDocStore {
 
     pub(crate) fn delete_collection(&mut self, id: &str) -> bool {
         self.edit_navigation(NavigationEdit::DeleteCollection(id.to_owned()))
+    }
+
+    pub(crate) fn delete_collections(&mut self, ids: &[String]) -> bool {
+        ids.iter()
+            .fold(false, |changed, id| self.delete_collection(id) || changed)
     }
 
     fn edit_navigation(&mut self, edit: NavigationEdit) -> bool {
@@ -1024,6 +1098,55 @@ pub(super) mod tests {
                 "{color}"
             );
         }
+    }
+
+    #[test]
+    fn legacy_tag_color_only_edit_keeps_the_theme_token_through_the_first_tag_table() {
+        let storage = Rc::new(LocalUpdates::default());
+        storage.push_update(
+            SCRATCH_WORKSPACE_ID,
+            SCRATCH_WORKSPACE_ID,
+            legacy_root_update_v1(),
+        );
+        open_with_local_writes(&storage, 1, |store| {
+            let id = "legacy";
+            let doc = store.create_doc(id, DocMode::Page, None, 1_000);
+            let tags = vec![id.to_owned()];
+            store
+                .with_session(1_000, |session| {
+                    session.set_document_tags(&doc, &tags, 1_000)
+                })
+                .expect("bound writer")
+                .expect("write tags");
+            store.docs.get_mut(&doc).expect("document").meta.tags = tags;
+            store.touch_meta();
+
+            let token = "var(--affine-tag-blue)";
+            assert!(store.edit_tag(id, id, Some(token)));
+            let check = |store: &DesktopDocStore| {
+                let views = store.views();
+                let tag = views.tag(id).expect("legacy tag");
+                assert_eq!(tag.definition.name, id);
+                assert_eq!(tag.definition.color, token);
+                assert_eq!(tag.color(&LIGHT_THEME), 0xe1eeff);
+                assert_eq!(tag.color(&ui_tokens::DARK_THEME), 0x084388);
+            };
+            assert!(
+                store.derived.navigation[SCRATCH_WORKSPACE_ID]
+                    .tags
+                    .is_none()
+            );
+            check(store);
+            store.load_connected_navigation();
+            check(store);
+            assert!(store.create_tag("Fresh"));
+            assert!(
+                store.derived.navigation[SCRATCH_WORKSPACE_ID]
+                    .tags
+                    .is_some()
+            );
+            check(store);
+        });
     }
 
     #[test]

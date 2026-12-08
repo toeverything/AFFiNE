@@ -1,20 +1,22 @@
 use std::{
     borrow::Borrow,
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Deref,
     rc::Rc,
     sync::Arc,
 };
 
-use affine_store::directory::DocMode;
-use ui::SharedString;
+use affine_store::{directory::DocMode, workspace_db::FavoriteKind};
+use ui::{App, SharedString};
 use ui_tokens::ThemeMode;
 
 use super::{
-    DocOrder, DocRowKey, display_time,
+    Controls, Destination, DocOrder, DocRowKey, display_time,
     grouping::{ExplorerGroup, build_grouped_row_keys, group_display_order, group_docs},
-    order_docs, resolve_tag_color,
+    order_docs,
+    overview::OverviewRow,
+    overview_color, resolve_tag_color,
     rows::doc_title,
 };
 use crate::{
@@ -332,6 +334,109 @@ impl ExplorerOrderCache {
         self.selected_count = Some((selected.rev(), count));
         count
     }
+}
+
+pub(super) struct OverviewOrderCache {
+    views: Arc<DocViews>,
+    key: (Destination, Option<bool>, ThemeMode, bool, u64),
+    rows: Rc<[OverviewRow]>,
+    keys: Rc<Vec<DocRowKey>>,
+    selected_count: usize,
+}
+
+pub(super) fn favorite_kind(destination: Destination) -> FavoriteKind {
+    if destination == Destination::Collections {
+        FavoriteKind::Collection
+    } else {
+        FavoriteKind::Tag
+    }
+}
+
+pub(super) fn resolve_order(
+    controls: &Controls,
+    destination: Destination,
+    theme: ThemeMode,
+    writable: bool,
+    app: &App,
+) -> (Rc<[OverviewRow]>, Rc<Vec<DocRowKey>>, usize) {
+    let store = &controls.shell.read(app).state.store;
+    let views = store.views();
+    let state = controls.state.read(app);
+    let order = &state.navigation_list.order;
+    let sort = state.navigation_list.sort[usize::from(destination == Destination::Tags)];
+    let key = (
+        destination,
+        sort,
+        theme,
+        state.selecting && writable,
+        state.selected.rev(),
+    );
+    if let Some(cached) = order.borrow().as_ref()
+        && Arc::ptr_eq(&cached.views, &views)
+        && cached.key == key
+    {
+        return (
+            cached.rows.clone(),
+            cached.keys.clone(),
+            cached.selected_count,
+        );
+    }
+    let kind = favorite_kind(destination);
+    let favorites: HashSet<&str> = views
+        .favorites
+        .iter()
+        .filter(|favorite| favorite.kind == kind)
+        .map(|favorite| favorite.id.as_str())
+        .collect();
+    let make_row = |id: &str, title: &str, color| OverviewRow {
+        id: id.into(),
+        title: title.into(),
+        color,
+        favorite: favorites.contains(id),
+        selected: key.3 && state.selected.contains(id),
+    };
+    let mut rows: Vec<_> = match destination {
+        Destination::Collections => store
+            .collections
+            .iter()
+            .map(|entry| make_row(&entry.id, &entry.name, None))
+            .collect(),
+        Destination::Tags => views
+            .tags
+            .iter()
+            .map(|tag| {
+                let tag = &tag.definition;
+                make_row(&tag.id, &tag.name, Some(overview_color(&tag.color, theme)))
+            })
+            .collect(),
+        Destination::Docs => Vec::new(),
+    };
+    if let Some(ascending) = sort {
+        rows.sort_by(|a, b| {
+            let name = a.title.as_ref().cmp(b.title.as_ref());
+            (if ascending { name } else { name.reverse() })
+                .then_with(|| a.id.as_ref().cmp(b.id.as_ref()))
+        });
+    }
+    let keys = Rc::new(
+        std::iter::once(DocRowKey::overview_heading())
+            .chain(
+                rows.iter()
+                    .enumerate()
+                    .map(|(i, row)| DocRowKey::overview(row.id.to_string(), i)),
+            )
+            .collect(),
+    );
+    let selected_count = rows.iter().filter(|row| row.selected).count();
+    let rows: Rc<[OverviewRow]> = rows.into();
+    *order.borrow_mut() = Some(OverviewOrderCache {
+        views,
+        key,
+        rows: rows.clone(),
+        keys: Rc::clone(&keys),
+        selected_count,
+    });
+    (rows, keys, selected_count)
 }
 
 #[cfg(test)]

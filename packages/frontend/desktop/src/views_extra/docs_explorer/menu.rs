@@ -1,17 +1,16 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use affine_store::directory::DocMode;
 use ui::{
-    Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
+    App, Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
-
 use ui_tokens::{ThemeMode, icons};
 
 use super::{Controls, DocAction, Menu, Popup, button, vertical_scroll};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, PEEK_ICON_SVG,
-    STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG, split_view::DesktopRoute,
+    STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG, doc_store::DocViews, split_view::DesktopRoute,
 };
 
 const ITEM_HEIGHT: Pixels = px(30.0);
@@ -21,7 +20,7 @@ pub(super) fn render_menu(
     controls: &Controls,
     palette: DesktopPalette,
     (writable, can_split, favorite): (bool, bool, bool),
-    tags: Vec<(String, String, u32)>,
+    tags: &[TagMenuRow],
     order_ids: Rc<Vec<String>>,
     (theme, max_height): (ThemeMode, Pixels),
     app: &ui::App,
@@ -168,90 +167,90 @@ pub(super) fn render_menu(
                 );
         }
         Menu::TagSwitch(current, search) => {
-            let query = search.read(app);
-            let tags: Vec<_> = tags
-                .into_iter()
-                .filter(|(_, label, _)| query.matches(label))
-                .collect();
             let empty = tags.is_empty();
             menu.style().max_size.height = Some(max_height.min(px(400.0)).into());
-            menu =
-                menu.w(px(240.0))
-                    .p(px(0.0))
-                    .child(div().px(px(4.0)).pt(px(4.0)).child(search.clone()))
-                    .child(div().h(px(1.0)).mt(px(2.0)).bg(palette.border))
-                    .when(empty, |menu| {
-                        menu.child(
-                            div()
+            menu = menu
+                .w(px(240.0))
+                .p(px(0.0))
+                .child(div().px(px(4.0)).pt(px(4.0)).child(search.clone()))
+                .child(div().h(px(1.0)).mt(px(2.0)).bg(palette.border))
+                .when(empty, |menu| {
+                    menu.child(
+                        div()
+                            .snapshot(
+                                ui::snap_id!("desktop.explorer.tag_switch.empty"),
+                                Some("desktop.explorer.menu"),
+                            )
+                            .snapshot_text(crate::i18n::found_zero_results(locale))
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .text_size(px(14.0))
+                            .text_color(palette.text_secondary)
+                            .child(crate::i18n::found_zero_results(locale)),
+                    )
+                })
+                .child(vertical_scroll(
+                    "desktop.explorer.tag_switcher",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .p(px(4.0))
+                        .children(tags.iter().map(|(tag, label, color)| {
+                            let checked = tag.as_ref() == current;
+                            let mut row = div()
+                                .id(ElementId::NamedInteger(
+                                    SharedString::new_static("explorer-tag-switch"),
+                                    ui::hash(&tag),
+                                ))
                                 .snapshot(
-                                    ui::snap_id!("desktop.explorer.tag_switch.empty"),
+                                    ui::snap_id!("desktop.explorer.tag_switch.{tag}"),
                                     Some("desktop.explorer.menu"),
                                 )
-                                .snapshot_text(crate::i18n::found_zero_results(locale))
-                                .px(px(12.0))
-                                .py(px(8.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .h(ITEM_HEIGHT)
+                                .px(px(4.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
                                 .text_size(px(14.0))
-                                .text_color(palette.text_secondary)
-                                .child(crate::i18n::found_zero_results(locale)),
-                        )
-                    })
-                    .child(vertical_scroll(
-                        "desktop.explorer.tag_switcher",
-                        div().flex().flex_col().gap(px(2.0)).p(px(4.0)).children(
-                            tags.into_iter().map(|(tag, label, color)| {
-                                let checked = tag == *current;
-                                let mut row = div()
-                                    .id(ElementId::NamedInteger(
-                                        SharedString::new_static("explorer-tag-switch"),
-                                        ui::hash(&tag),
-                                    ))
-                                    .snapshot(
-                                        ui::snap_id!("desktop.explorer.tag_switch.{tag}"),
-                                        Some("desktop.explorer.menu"),
-                                    )
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .h(ITEM_HEIGHT)
-                                    .px(px(4.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .text_size(px(14.0))
-                                    .hover(move |style| style.bg(palette.hover_color))
-                                    .child(
-                                        div()
-                                            .w(px(18.0))
-                                            .flex()
+                                .hover(move |style| style.bg(palette.hover_color))
+                                .child(
+                                    div()
+                                        .w(px(18.0))
+                                        .flex()
+                                        .flex_shrink(0.0)
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .size(px(7.0))
+                                                .rounded(px(3.5))
+                                                .bg(ui::rgb(*color & 0x00ff_ffff)),
+                                        ),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                                .when(checked, |row| {
+                                    row.child(
+                                        svg()
+                                            .data(icons::DONE.svg.as_bytes())
+                                            .size(px(20.0))
                                             .flex_shrink(0.0)
-                                            .justify_center()
-                                            .child(
-                                                div()
-                                                    .size(px(7.0))
-                                                    .rounded(px(3.5))
-                                                    .bg(ui::rgb(color & 0x00ff_ffff)),
-                                            ),
+                                            .text_color(palette.accent),
                                     )
-                                    .child(div().flex_1().min_w_0().truncate().child(label))
-                                    .when(checked, |row| {
-                                        row.child(
-                                            svg()
-                                                .data(icons::DONE.svg.as_bytes())
-                                                .size(px(20.0))
-                                                .flex_shrink(0.0)
-                                                .text_color(palette.accent),
-                                        )
-                                    });
-                                if !checked {
-                                    row = row
-                                        .on_click(controls.navigate(DesktopRoute::Tag(tag), None));
-                                } else {
-                                    row = row
-                                        .on_click(controls.change(|state, _| state.popup = None));
-                                }
-                                row
-                            }),
-                        ),
-                    ));
+                                });
+                            if !checked {
+                                let tag = tag.clone();
+                                row = row.on_click(controls.navigate_with(
+                                    move || DesktopRoute::Tag(tag.to_string()),
+                                    None,
+                                ));
+                            } else {
+                                row = row.on_click(controls.change(|state, _| state.popup = None));
+                            }
+                            row
+                        })),
+                ));
         }
         Menu::Tag => {
             if tags.is_empty() {
@@ -266,24 +265,26 @@ pub(super) fn render_menu(
                     div()
                         .flex()
                         .flex_col()
-                        .children(tags.into_iter().map(|(tag, label, _)| {
+                        .children(tags.iter().map(|(tag, label, _)| {
                             let mut row = button(
                                 ElementId::NamedInteger(
                                     SharedString::new_static("explorer-tag-option"),
                                     ui::hash(&tag),
                                 ),
-                                label,
+                                label.clone(),
                                 palette,
                                 writable,
                             )
                             .h(ITEM_HEIGHT);
                             row.style().justify_content = Some(ui::JustifyContent::FlexStart);
                             row.w_full().when(writable, |button| {
-                                button.on_click(
-                                    controls.with_selected(Rc::clone(&order_ids), move |c, ids| {
-                                        c.doc_action(ids, DocAction::Tag(tag.clone()))
-                                    }),
-                                )
+                                let tag = tag.clone();
+                                button.on_click(controls.with_selected(
+                                    Rc::clone(&order_ids),
+                                    move |c, ids| {
+                                        c.doc_action(ids, DocAction::Tag(tag.to_string()))
+                                    },
+                                ))
                             })
                         })),
                 ));
@@ -369,4 +370,68 @@ pub(super) fn render_selection_bar(
                 btn.on_click(controls.with_selected(order_ids, |c, ids| c.trash(ids)))
             }),
         )
+}
+
+type TagMenuRow = (SharedString, SharedString, u32);
+
+#[derive(Default)]
+pub(super) struct TagMenuCache {
+    source: Option<(Arc<DocViews>, ThemeMode)>,
+    rows: Rc<[TagMenuRow]>,
+    matches: Option<(ui::EntityId, u64, Rc<[TagMenuRow]>)>,
+}
+
+impl TagMenuCache {
+    pub(super) fn rows(
+        &mut self,
+        controls: &Controls,
+        menu: &Menu,
+        theme: ThemeMode,
+        app: &App,
+    ) -> Rc<[TagMenuRow]> {
+        let search = match menu {
+            Menu::TagSwitch(_, search) => Some(search),
+            Menu::Tag => None,
+            _ => return Rc::default(),
+        };
+        let views = controls.shell.read(app).state.store.views();
+        if self
+            .source
+            .as_ref()
+            .is_none_or(|(source, old_theme)| *old_theme != theme || !Arc::ptr_eq(source, &views))
+        {
+            let tokens = crate::theme_tokens_for(theme);
+            self.rows = views
+                .tags
+                .iter()
+                .map(|tag| {
+                    (
+                        tag.definition.id.as_str().into(),
+                        tag.definition.name.as_str().into(),
+                        tag.color(tokens),
+                    )
+                })
+                .collect();
+            self.matches = None;
+            self.source = Some((views, theme));
+        }
+        let Some(search) = search else {
+            return self.rows.clone();
+        };
+        let (id, rev) = (search.entity_id(), controls.state.read(app).tag_search_rev);
+        if let Some((cached_id, cached_rev, matched)) = &self.matches
+            && (*cached_id, *cached_rev) == (id, rev)
+        {
+            return matched.clone();
+        }
+        let query = search.read(app);
+        let matches: Rc<[TagMenuRow]> = self
+            .rows
+            .iter()
+            .filter(|(_, name, _)| query.matches(name))
+            .cloned()
+            .collect();
+        self.matches = Some((id, rev, matches.clone()));
+        matches
+    }
 }

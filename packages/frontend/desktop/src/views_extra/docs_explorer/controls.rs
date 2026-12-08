@@ -1,26 +1,23 @@
-//! State, actions, and overview rendering for `DocsExplorer`.
+//! State and actions for `DocsExplorer`.
 
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use affine_store::directory::DocMode;
 use ui::{
-    App, ClickEvent, Div, Entity, FocusHandle, InteractiveElement, IntoElement as _, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, ClickEvent, Div, Entity, FocusHandle, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, px,
 };
-use ui_tokens::ThemeMode;
 
 use super::{
     ExplorerOrderCache, TrashPrompt,
     cache::RevSet,
     display_menu::DisplayMenuState,
-    empty,
     new_tab::open_in_new_tab,
     popup_anchor::{MenuAnchor, TriggerBounds},
     text_field::TextField,
     update_tag,
 };
 use crate::{
-    COLLECTION_ICON_SVG, DesktopPalette,
     doc_store::{
         DesktopDocStore, DisplayPreference, ExplorerPrefsStore, ExplorerRouteScope,
         ExplorerViewMode, RouteExplorerState,
@@ -55,14 +52,16 @@ pub(super) struct Popup {
 #[derive(Default)]
 pub(super) struct ExplorerState {
     pub(super) filter: Option<DocMode>,
+    pub(super) navigation_list: super::overview::OverviewState,
     pub(super) selecting: bool,
     pub(super) selected: RevSet,
-    /// The row that the last selection click toggled. `Shift+Click` selects from it.
     pub(super) anchor: Option<String>,
     pub(super) collapsed_groups: RevSet,
     pub(super) popup: Option<Popup>,
     pub(super) active_trigger_bounds: TriggerBounds,
     pub(super) order_cache: RefCell<Option<ExplorerOrderCache>>,
+    pub(super) tag_menu: RefCell<super::menu::TagMenuCache>,
+    pub(super) tag_search_rev: u64,
 }
 
 impl ExplorerState {
@@ -80,8 +79,6 @@ impl ExplorerState {
         self.anchor = None;
     }
 
-    /// Toggle every row from the anchor to `id` except the anchor itself, then move the anchor to
-    /// `id`. Without an anchor in `order`, toggle `id` alone.
     pub(super) fn select_range(&mut self, order: &[String], id: &str) {
         let anchor = self
             .anchor
@@ -134,7 +131,6 @@ pub(super) struct Controls {
     pub(super) pinned_menu_focus: FocusHandle,
     pub(super) prompt: Entity<TrashPrompt>,
     pub(super) collection_create: Entity<super::collection_create::CollectionCreate>,
-    /// The temporary filters of `All Docs` and the menu of their bar.
     pub(super) filters: Entity<super::all_docs_filters::AllDocsFilters>,
     pub(super) filter_menu: Entity<super::filters::FilterMenuState>,
 }
@@ -414,6 +410,14 @@ impl Controls {
         route: DesktopRoute,
         overview: Option<Destination>,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        self.navigate_with(move || route.clone(), overview)
+    }
+
+    pub(super) fn navigate_with(
+        &self,
+        route: impl Fn() -> DesktopRoute + 'static,
+        overview: Option<Destination>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let this = self.clone();
         move |_, _, app| {
             this.shell.update(app, |shell, cx| {
@@ -425,9 +429,10 @@ impl Controls {
                     this.state.update(cx, |state, cx| {
                         state.leave_selection();
                         state.popup = None;
+                        state.navigation_list.reset();
                         cx.notify();
                     });
-                    shell.state.navigate_active_pane(route.clone());
+                    shell.state.navigate_active_pane(route());
                     cx.notify();
                 }
             });
@@ -629,119 +634,4 @@ impl Controls {
             _ => menu(event, window, app),
         }
     }
-}
-
-enum OverviewIcon {
-    Svg(&'static [u8]),
-    TagDot(u32),
-}
-
-pub(super) fn render_overview(
-    destination: Destination,
-    store: &DesktopDocStore,
-    controls: &Controls,
-    (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
-    t: &'static crate::i18n::WorkbenchStrings,
-    mut content: Div,
-) -> Div {
-    let rows = match destination {
-        Destination::Collections => store
-            .collections
-            .iter()
-            .zip(&store.views().collection_counts)
-            .map(|(collection, &count)| {
-                (
-                    collection.name.clone(),
-                    count,
-                    DesktopRoute::Collection(collection.id.clone()),
-                    OverviewIcon::Svg(COLLECTION_ICON_SVG),
-                )
-            })
-            .collect::<Vec<_>>(),
-        Destination::Tags => store
-            .all_tags_with_counts()
-            .into_iter()
-            .map(|(tag, _, count)| {
-                let color = super::resolve_overview_tag_color(&tag, store, theme);
-                (
-                    store.tag_label(&tag),
-                    count,
-                    DesktopRoute::Tag(tag),
-                    OverviewIcon::TagDot(color),
-                )
-            })
-            .collect(),
-        Destination::Docs => Vec::new(),
-    };
-    if rows.is_empty() {
-        content = content.child(empty(
-            if destination == Destination::Tags {
-                t.no_tags
-            } else {
-                t.no_collections
-            },
-            palette,
-        ));
-    }
-    for (index, (title, count, route, icon)) in rows.into_iter().enumerate() {
-        let leading = match icon {
-            OverviewIcon::Svg(data) => svg()
-                .data(data)
-                .size(px(18.0))
-                .text_color(palette.text_muted)
-                .into_any_element(),
-            OverviewIcon::TagDot(rgb) => div()
-                .size(px(24.0))
-                .flex()
-                .flex_shrink(0.0)
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .size(px(8.0))
-                        .flex_shrink(0.0)
-                        .rounded(px(4.0))
-                        .bg(ui::rgb(rgb & 0x00ff_ffff)),
-                )
-                .into_any_element(),
-        };
-        let add = match &route {
-            DesktopRoute::Collection(id) if writable => {
-                Some(super::collection_create::add_doc_button(
-                    ("desktop.explorer.collection.add_doc", index),
-                    ui::snap_id!("desktop.explorer.collection.add_doc.{id}"),
-                    controls,
-                    id,
-                    palette,
-                ))
-            }
-            _ => None,
-        };
-        content = content.child(
-            div()
-                .id(("desktop.explorer.group", index))
-                .snapshot(
-                    ui::snap_id!("desktop.explorer.group.{index}"),
-                    Some("desktop.workbench"),
-                )
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .min_h(px(40.0))
-                .px(px(8.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(palette.hover_overlay))
-                .child(leading)
-                .child(div().flex_1().truncate().child(title))
-                .child(
-                    div()
-                        .text_color(palette.text_muted)
-                        .child(count.to_string()),
-                )
-                .children(add)
-                .on_click(controls.navigate(route, None)),
-        );
-    }
-    content
 }

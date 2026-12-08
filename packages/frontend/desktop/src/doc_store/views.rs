@@ -236,11 +236,14 @@ impl VisibleTag {
 }
 
 fn visible_tags(store: &DesktopDocStore, visible: &[&DesktopDocMeta]) -> Vec<VisibleTag> {
-    let definitions = store
-        .derived
-        .navigation
-        .get(&store.active_workspace().id)
-        .and_then(|navigation| navigation.tags.as_ref());
+    let navigation = store.derived.navigation.get(&store.active_workspace().id);
+    let definitions = navigation.and_then(|navigation| navigation.tags.as_ref());
+    let local_color = |id: &str| {
+        navigation?
+            .local_tag_colors
+            .get(id)
+            .map(|(_, color)| color.clone())
+    };
     let mut tags = BTreeMap::new();
     if let Some(definitions) = definitions {
         tags.extend(definitions.iter().map(|(id, tag)| {
@@ -261,7 +264,7 @@ fn visible_tags(store: &DesktopDocStore, visible: &[&DesktopDocMeta]) -> Vec<Vis
                     definition: WorkspaceTag {
                         id: id.clone(),
                         name: id.clone(),
-                        color: format!("#{rgb:06x}"),
+                        color: local_color(id).unwrap_or_else(|| format!("#{rgb:06x}")),
                     },
                     docs: Vec::new(),
                     explorer_ids: OnceLock::new(),
@@ -281,7 +284,7 @@ fn visible_tags(store: &DesktopDocStore, visible: &[&DesktopDocMeta]) -> Vec<Vis
                     definition: WorkspaceTag {
                         id: id.clone(),
                         name: id.clone(),
-                        color: String::new(),
+                        color: local_color(id).unwrap_or_default(),
                     },
                     docs: Vec::new(),
                     explorer_ids: OnceLock::new(),

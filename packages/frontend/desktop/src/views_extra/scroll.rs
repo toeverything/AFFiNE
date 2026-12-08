@@ -106,6 +106,23 @@ pub(super) struct DocRowKey {
 }
 
 impl DocRowKey {
+    pub(super) fn overview(id: String, index: usize) -> Self {
+        Self {
+            id,
+            content: index as u64,
+            full_width: false,
+        }
+    }
+
+    pub(super) fn overview_heading() -> Self {
+        Self::overview(String::new(), usize::MAX)
+    }
+
+    pub(super) fn overview_index(&self) -> Option<usize> {
+        let index = self.content as usize;
+        (index != usize::MAX).then_some(index)
+    }
+
     pub(super) fn explorer(doc: &DesktopDocMeta, views: &DocViews) -> Self {
         let mut tags = DefaultHasher::new();
         for tag in &doc.tags {
@@ -153,6 +170,7 @@ const LIST_GAP: f32 = 12.0;
 const GROUP_GAP: f32 = 12.0;
 const LIST_ROW_HEIGHT: f32 = 42.0;
 pub(super) const TRASH_ROW_HEIGHT: f32 = LIST_ROW_HEIGHT;
+const OVERVIEW_HEADING_HEIGHT: f32 = 130.0;
 
 /// The number of grid columns for an available width. Like the web `calcColumns`, the minimum
 /// widths and the gaps of all columns stay strictly narrower than the available width, and a
@@ -168,6 +186,7 @@ pub(super) enum RowStyle {
     List { selecting: bool },
     Grid { selecting: bool },
     Trash,
+    Overview,
 }
 
 impl RowStyle {
@@ -175,7 +194,7 @@ impl RowStyle {
         match self {
             Self::List { .. } => LIST_GAP,
             Self::Grid { .. } => GRID_GAP,
-            Self::Trash => 0.0,
+            Self::Trash | Self::Overview => 0.0,
         }
     }
 
@@ -261,6 +280,7 @@ impl RowGeometry {
             RowStyle::List { .. } => LIST_ROW_HEIGHT + LIST_GAP,
             RowStyle::Grid { .. } => self.track().item_height + GRID_GAP,
             RowStyle::Trash => TRASH_ROW_HEIGHT,
+            RowStyle::Overview => 54.0,
         }
     }
 }
@@ -343,7 +363,20 @@ impl RowLayout {
         let estimate = geometry.estimate();
         let row_count = spans.len();
         let mut measured = vec![false; row_count];
-        self.list = if same_geometry {
+        self.list = if geometry.style == RowStyle::Overview {
+            measured.fill(true);
+            VirtualList::variable(
+                (0..row_count)
+                    .map(|index| {
+                        if index == 0 {
+                            OVERVIEW_HEADING_HEIGHT
+                        } else {
+                            estimate
+                        }
+                    })
+                    .collect(),
+            )
+        } else if same_geometry {
             // A measured height includes the gap above the row, so the gap is part of the key.
             let heights: HashMap<_, _> = self
                 .spans
@@ -526,24 +559,41 @@ pub(super) fn virtual_scroll_at_width(
     style: RowStyle,
     render: impl Fn(&DocRowKey, Pixels, &App) -> AnyElement + 'static,
 ) -> impl IntoElement {
+    virtual_scroll_with_offset(id, state_key, documents, style, render, |_, _, _| {})
+}
+
+pub(super) fn virtual_scroll_with_offset(
+    id: impl Into<ElementId>,
+    state_key: impl Into<ElementId>,
+    documents: Rc<Vec<DocRowKey>>,
+    style: RowStyle,
+    render: impl Fn(&DocRowKey, Pixels, &App) -> AnyElement + 'static,
+    offset_changed: impl Fn(f32, &Window, &mut App) + 'static,
+) -> impl IntoElement {
     ui::ViewElement::new(VirtualScroll {
         id: id.into(),
         state_key: state_key.into(),
         documents,
         style,
         render,
+        offset_changed,
     })
 }
 
-struct VirtualScroll<F> {
+struct VirtualScroll<F, O> {
     id: ElementId,
     state_key: ElementId,
     documents: Rc<Vec<DocRowKey>>,
     style: RowStyle,
     render: F,
+    offset_changed: O,
 }
 
-impl<F: Fn(&DocRowKey, Pixels, &App) -> AnyElement + 'static> RenderOnce for VirtualScroll<F> {
+impl<F, O> RenderOnce for VirtualScroll<F, O>
+where
+    F: Fn(&DocRowKey, Pixels, &App) -> AnyElement + 'static,
+    O: Fn(f32, &Window, &mut App) + 'static,
+{
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.state_key, app, |_, _| {
             Rc::new(RefCell::new(RowLayout::default()))
@@ -627,7 +677,9 @@ impl<F: Fn(&DocRowKey, Pixels, &App) -> AnyElement + 'static> RenderOnce for Vir
                     let top = rows.list.item_offset(index).unwrap_or_default() - rows.scroll;
                     elements.push((element, bounds.origin + ui::point(px(0.0), px(top))));
                 }
+                let offset = rows.scroll;
                 drop(rows);
+                (self.offset_changed)(offset, window, app);
                 for (element, origin) in &mut elements {
                     element.prepaint_at(*origin, window, app);
                 }

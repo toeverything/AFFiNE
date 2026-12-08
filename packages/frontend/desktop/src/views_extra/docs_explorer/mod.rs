@@ -14,6 +14,8 @@ mod grouping;
 mod header;
 mod menu;
 mod new_tab;
+mod overview;
+mod overview_controls;
 mod pinned_collections;
 mod popup_anchor;
 pub(in crate::views_extra) mod rows;
@@ -36,9 +38,12 @@ use ui_tokens::FONT_SANS;
 
 use cache::ExplorerOrderCache;
 pub(super) use confirm::{TrashPrompt, render_trash_prompt};
-use controls::{Controls, Destination, DocAction, ExplorerState, Menu, Popup, render_overview};
+use controls::{Controls, Destination, DocAction, ExplorerState, Menu, Popup};
 use display_menu::{DisplayMenuState, render_display_menu};
-use header::{DocsExplorerTopbarHeader, collection_actions, collection_header, tag_breadcrumb};
+use header::{
+    DocsExplorerTopbarHeader, collection_actions, collection_header, collection_is_unconfigured,
+    tag_breadcrumb,
+};
 use menu::{render_menu, render_selection_bar};
 pub(super) use new_tab::open_in_new_tab;
 use pinned_collections::{render_add_pinned_menu, render_pinned_collections};
@@ -242,6 +247,7 @@ impl RenderOnce for DocsExplorer {
             )
         };
 
+        let placeholder = collection_is_unconfigured(&on_route, &self.shell.read(app).state.store);
         let destination = controls.destination(app);
         let overview = on_route == DesktopRoute::AllDocs && destination != Destination::Docs;
 
@@ -310,6 +316,12 @@ impl RenderOnce for DocsExplorer {
         let popup_menu = if let Some(popup) = controls.state.read(app).popup.as_ref() {
             let anchor = popup.anchor.clone();
             Some(match &popup.menu {
+                Menu::Row(_) | Menu::Tag if overview => overview_controls::render_popup(
+                    popup,
+                    &controls,
+                    (palette, theme, writable, can_split),
+                    app,
+                ),
                 Menu::Display => {
                     let custom_defs = cached
                         .as_ref()
@@ -341,19 +353,12 @@ impl RenderOnce for DocsExplorer {
                 }
                 menu => {
                     let store = &self.shell.read(app).state.store;
-                    let tags = if matches!(menu, Menu::Tag | Menu::TagSwitch(..)) {
-                        store
-                            .all_tags_with_counts()
-                            .into_iter()
-                            .map(|(tag, _, _)| {
-                                let label = store.tag_label(&tag);
-                                let color = resolve_tag_color(&tag, store, theme);
-                                (tag, label, color)
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                    let tags = controls
+                        .state
+                        .read(app)
+                        .tag_menu
+                        .borrow_mut()
+                        .rows(&controls, menu, theme, app);
                     let favorite = match menu {
                         Menu::Row(id) => store.get_doc(id).is_some_and(|doc| doc.meta.is_favorite),
                         _ => false,
@@ -368,7 +373,7 @@ impl RenderOnce for DocsExplorer {
                         &controls,
                         palette,
                         (writable, can_split, favorite),
-                        tags,
+                        &tags,
                         cached
                             .as_ref()
                             .map(|cached| Rc::clone(&cached.order_ids))
@@ -397,7 +402,7 @@ impl RenderOnce for DocsExplorer {
         if let DesktopRoute::Tag(tag) = &on_route {
             let store = &self.shell.read(app).state.store;
             root = root.child(tag_breadcrumb(tag, &controls, (palette, theme), store, app));
-        } else if matches!(on_route, DesktopRoute::Collection(_)) {
+        } else if !placeholder && matches!(on_route, DesktopRoute::Collection(_)) {
             root = root.child(collection_header(
                 self.heading,
                 &controls,
@@ -421,29 +426,31 @@ impl RenderOnce for DocsExplorer {
         }
 
         let mut content = div().flex().flex_col().pb(px(20.0)).w_full();
-        if overview {
-            let shell = self.shell.read(app);
-            content = render_overview(
-                destination,
-                &shell.state.store,
-                &controls,
-                (palette, theme, writable),
-                crate::i18n::workbench(&shell.state.display_language),
-                content,
-            );
-        } else if cached
+        if cached
             .as_ref()
             .is_some_and(|cached| cached.order_ids.is_empty())
         {
             content = content
                 .child(empty(crate::i18n::explorer_no_documents(locale), palette))
-                .children(collection_actions(
-                    &on_route, &controls, palette, writable, true, app,
-                ));
+                .children(
+                    placeholder
+                        .then(|| {
+                            collection_actions(&on_route, &controls, palette, writable, true, app)
+                        })
+                        .flatten(),
+                );
         }
 
         let scroll_key = ("desktop.explorer.scroll", self.pane_idx);
-        root = if let Some(cached) = cached.filter(|cached| !cached.order_ids.is_empty()) {
+        root = if overview {
+            root.px(px(0.)).pt(px(0.)).child(overview::render(
+                &controls,
+                destination,
+                (palette, theme, writable),
+                window,
+                app,
+            ))
+        } else if let Some(cached) = cached.filter(|cached| !cached.order_ids.is_empty()) {
             let render_controls = controls.clone();
             let selecting_rows = selecting && writable;
             let grouped = prefs.group_by.is_some();
@@ -632,47 +639,43 @@ pub(super) fn resolve_overview_tag_color(
     theme: ui_tokens::ThemeMode,
 ) -> u32 {
     if let Some(visible) = store.views().tag(tag) {
-        let color = visible.definition.color.trim();
-        if let Some(hex) = color.strip_prefix('#')
-            && hex.len() == 6
-            && let Ok(rgb) = u32::from_str_radix(hex, 16)
-        {
-            return rgb;
-        }
-        let name = color
-            .strip_prefix("var(")
-            .and_then(|inner| inner.strip_suffix(')'))
-            .map_or(color, str::trim);
-        let mapped = match name {
-            "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
-            "--affine-tag-teal" | "--affine-v2-chip-label-teal" => "--affine-palette-line-teal",
-            "--affine-tag-blue" | "--affine-v2-chip-label-blue" => "--affine-palette-line-blue",
-            "--affine-tag-yellow" | "--affine-v2-chip-label-yellow" => {
-                "--affine-palette-line-yellow"
-            }
-            "--affine-tag-pink" | "--affine-v2-chip-label-magenta" => {
-                "--affine-palette-line-magenta"
-            }
-            "--affine-tag-white" | "--affine-v2-chip-label-white" => "--affine-palette-line-white",
-            "--affine-tag-gray" | "--affine-v2-chip-label-grey" => "--affine-palette-line-grey",
-            "--affine-tag-orange" | "--affine-v2-chip-label-orange" => {
-                "--affine-palette-line-orange"
-            }
-            "--affine-tag-purple" | "--affine-v2-chip-label-purple" => {
-                "--affine-palette-line-purple"
-            }
-            "--affine-tag-green" | "--affine-v2-chip-label-green" => "--affine-palette-line-green",
-            _ => name,
-        };
-        return crate::theme_tokens_for(theme)
-            .color(mapped)
-            .map_or(crate::DesktopDocStore::FALLBACK_TAG_RGB, |rgba| {
-                rgba.to_u32() >> 8
-            });
+        return overview_color(&visible.definition.color, theme);
     }
     store
         .tag_colors
         .get(tag)
         .copied()
         .unwrap_or(crate::DesktopDocStore::FALLBACK_TAG_RGB)
+}
+
+fn overview_color(color: &str, theme: ui_tokens::ThemeMode) -> u32 {
+    let color = color.trim();
+    if let Some(hex) = color.strip_prefix('#')
+        && hex.len() == 6
+        && let Ok(rgb) = u32::from_str_radix(hex, 16)
+    {
+        return rgb;
+    }
+    let name = color
+        .strip_prefix("var(")
+        .and_then(|inner| inner.strip_suffix(')'))
+        .map_or(color, str::trim);
+    let mapped = match name {
+        "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
+        "--affine-tag-teal" | "--affine-v2-chip-label-teal" => "--affine-palette-line-teal",
+        "--affine-tag-blue" | "--affine-v2-chip-label-blue" => "--affine-palette-line-blue",
+        "--affine-tag-yellow" | "--affine-v2-chip-label-yellow" => "--affine-palette-line-yellow",
+        "--affine-tag-pink" | "--affine-v2-chip-label-magenta" => "--affine-palette-line-magenta",
+        "--affine-tag-white" | "--affine-v2-chip-label-white" => "--affine-palette-line-white",
+        "--affine-tag-gray" | "--affine-v2-chip-label-grey" => "--affine-palette-line-grey",
+        "--affine-tag-orange" | "--affine-v2-chip-label-orange" => "--affine-palette-line-orange",
+        "--affine-tag-purple" | "--affine-v2-chip-label-purple" => "--affine-palette-line-purple",
+        "--affine-tag-green" | "--affine-v2-chip-label-green" => "--affine-palette-line-green",
+        _ => name,
+    };
+    crate::theme_tokens_for(theme)
+        .color(mapped)
+        .map_or(crate::DesktopDocStore::FALLBACK_TAG_RGB, |rgba| {
+            rgba.to_u32() >> 8
+        })
 }
