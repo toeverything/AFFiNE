@@ -376,16 +376,26 @@ fn mobile_shell_locale_back_doc_actions_journals_settings_search_and_backlinks()
         MobileA11yAction::Activate,
         80.0
     ));
+    // `Move to trash` asks first and writes nothing until the confirmation.
+    assert_eq!(state.active_sheet, MobileSheet::ConfirmTrashDoc);
+    assert!(!state.doc_by_id("doc-sync").unwrap().trashed);
+    let scoped = affine_mobile::encode_scoped_doc_target(state.active_workspace_id(), "doc-sync");
+    assert!(perform_a11y_action(
+        &mut state,
+        &format!("app.sheet.trash_confirm.{scoped}"),
+        MobileA11yAction::Activate,
+        85.0
+    ));
     assert!(state.doc_by_id("doc-sync").unwrap().trashed);
     let trashed_tree = build_accessibility_tree(&mut state, 390.0, 844.0);
     assert!(!trashed_tree.nodes.contains_key("mobile.page.more_btn"));
 
-    // Journals week navigation + Today jump.
+    // Journals week navigation (a scroll of the week strip) + Today jump.
     state.switch_tab(MobileTab::Journals, 90.0);
     assert!(perform_a11y_action(
         &mut state,
-        "mobile.journals.prev_week_btn",
-        MobileA11yAction::Activate,
+        "mobile.journals.week_strip",
+        MobileA11yAction::ScrollBackward,
         100.0
     ));
     assert_eq!(state.selected_journal_date, "2026-11-18");

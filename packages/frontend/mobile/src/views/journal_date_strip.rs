@@ -46,7 +46,7 @@ pub(super) fn render_journal_date_strip(
     let week = week_days_for_date(&date);
     let expanded = state.page_session.journal_month_expanded;
     let month = super::shift_iso_month(if expanded { &date } else { &week[3].2 }, 0);
-    let month_label = month.get(..7).unwrap_or_default().to_string();
+    let month_label = strings.journal_month_title(state.locale(), &month);
     let weeks = if expanded {
         super::month_weeks(&date)
     } else {
@@ -114,7 +114,7 @@ pub(super) fn render_journal_date_strip(
                 .child(
                     svg()
                         .data(if expanded {
-                            icons::ARROW_UP_BIG.svg.as_bytes()
+                            icons::ARROW_UP_SMALL.svg.as_bytes()
                         } else {
                             icons::ARROW_DOWN_SMALL.svg.as_bytes()
                         })

@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
-    sheet_actions::action_row,
+    sheet_actions::{RowTone, action_row},
 };
 
 #[derive(Default)]
@@ -219,7 +219,7 @@ pub(super) fn render_sheet(
             format.id(),
             icon,
             format.label(),
-            false,
+            RowTone::Plain,
             palette,
             dir,
             a11y_bounds,

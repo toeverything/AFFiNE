@@ -310,15 +310,15 @@ impl MobileShellView {
 
     /// Open the `Notifications` sheet and read its first page again.
     pub(crate) fn open_notifications_action(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.state.discussion.inbox.available() {
-            return false;
-        }
         let now_ms = self.now_ms(cx);
         self.state.open_sheet_from(
             MobileSheet::Notifications,
             Some("mobile.home.notifications_btn"),
             now_ms,
         );
+        if !self.state.discussion.inbox.available() {
+            return true;
+        }
         if self.state.discussion.inbox.started {
             self.refresh_inbox(true, cx);
         } else {
@@ -461,6 +461,19 @@ impl MobileShellView {
         }
         if self.state.active_sheet != MobileSheet::Notifications {
             return false;
+        }
+        if node_id == crate::views::NOTIFICATIONS_SIGN_IN_ID {
+            if self.state.discussion.inbox.scope().is_some() {
+                return false;
+            }
+            let now_ms = self.now_ms(cx);
+            self.state.open_sign_in_sheet(
+                None,
+                Some(MobileSheet::Notifications),
+                Some(node_id),
+                now_ms,
+            );
+            return true;
         }
         let Some(rest) = node_id.strip_prefix("mobile.sheet.notifications.") else {
             return false;

@@ -22,8 +22,9 @@ pub(super) struct ExplorerEnv<'a> {
     pub a11y_bounds: &'a A11yBoundsMap,
 }
 
-pub(super) fn new_doc_button(
-    folder_id: Option<SharedString>,
+/// The `+` of a folder: a new document in that folder.
+fn new_doc_button(
+    folder_id: SharedString,
     env: ExplorerEnv<'_>,
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
@@ -45,7 +46,7 @@ pub(super) fn new_doc_button(
         .justify_center()
         .on_click(cx.listener(move |this, _, _, cx| {
             let t = this.now_ms(cx);
-            this.create_doc_action(folder_id.as_deref(), t);
+            this.create_doc_action(Some(folder_id.as_ref()), t);
             cx.notify();
         }))
         .child(a11y_bounds_probe(
@@ -204,7 +205,7 @@ pub(super) fn drilldown_header(
                 .child(title),
         );
     if let Some(fid) = new_doc_folder_id {
-        bar = bar.child(new_doc_button(Some(fid), env, cx));
+        bar = bar.child(new_doc_button(fid, env, cx));
     }
     bar
 }

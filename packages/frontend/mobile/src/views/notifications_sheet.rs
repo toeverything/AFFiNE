@@ -1,9 +1,10 @@
-//! `Notifications` sheet of the signed-in cloud account: unread and read notifications,
-//! `Mark all as read`, a `Mark as read` control on each unread row, and `Load more`. A tap on a
-//! row leads to the workspace, document, comment thread, or invitation of its typed target.
+//! `Notifications` sheet of the bell: a sign-in prompt without a signed-in account, else the
+//! unread and read notifications, `Mark all as read`, a `Mark as read` control on each unread row,
+//! and `Load more`. A tap on a row leads to the workspace, document, comment thread, or invitation of its typed target.
 
 use affine_client::remote::Notification;
-use ui::{Context, Direction, IntoElement, ParentElement, Styled, div, px};
+use ui::{Context, Direction, IntoElement, ParentElement, Styled, div, px, svg};
+use ui_tokens::icons;
 
 use crate::state::MobileAppState;
 use crate::strings::MobileStrings;
@@ -15,6 +16,7 @@ use super::{
 };
 
 const ROOT: &str = "mobile.sheet.notifications";
+pub(crate) const SIGN_IN_ID: &str = "mobile.sheet.notifications.sign_in";
 
 pub(super) fn render_notifications_content(
     state: &MobileAppState,
@@ -27,6 +29,16 @@ pub(super) fn render_notifications_content(
 ) -> ui::AnyElement {
     let d = strings.discussion;
     let inbox = &state.discussion.inbox;
+    if inbox.scope().is_none() {
+        return sign_in_prompt(accepts_input, palette, strings, a11y_bounds, cx);
+    }
+    if !inbox.available() {
+        return div()
+            .w_full()
+            .py(px(16.0))
+            .child(note(d.notifications_empty, palette, dir))
+            .into_any_element();
+    }
     let unread = inbox.unread();
     let mut body = column().child(
         row_dir(dir)
@@ -103,6 +115,67 @@ pub(super) fn render_notifications_content(
         ));
     }
     body.into_any_element()
+}
+
+/// `NotificationSignIn`: the bell of an account that is not signed in asks for a sign-in.
+fn sign_in_prompt(
+    accepts_input: bool,
+    palette: MobilePalette,
+    strings: &'static MobileStrings,
+    a11y_bounds: &A11yBoundsMap,
+    cx: &mut Context<MobileShellView>,
+) -> ui::AnyElement {
+    let d = strings.discussion;
+    column()
+        .items_center()
+        .gap(px(8.0))
+        .py(px(16.0))
+        .child(
+            div()
+                .size(px(48.0))
+                .rounded(px(24.0))
+                .bg(palette.bg_pill)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .data(icons::NOTIFICATION.svg.as_bytes())
+                        .size(px(24.0))
+                        .text_color(palette.icon_primary),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(15.0))
+                .font_weight(ui::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .child(d.notifications_sign_in_title),
+        )
+        .child(
+            div()
+                .w_full()
+                .text_size(px(13.0))
+                .text_color(palette.text_secondary)
+                .text_align(ui::TextAlign::Center)
+                .child(d.notifications_sign_in_text),
+        )
+        .child(
+            div().pt(px(8.0)).child(
+                button(
+                    SIGN_IN_ID,
+                    d.notifications_sign_in,
+                    ButtonKind::Primary,
+                    false,
+                    accepts_input,
+                    palette,
+                    a11y_bounds,
+                    cx,
+                )
+                .w(px(160.0)),
+            ),
+        )
+        .into_any_element()
 }
 
 /// The subject of a notification: its document, else its workspace.

@@ -15,8 +15,10 @@ use crate::{
     strings::MobileLocale,
 };
 
-/// Header (`56`) plus tab bar (`64`) heights around the Explorer scroll viewport.
-const CHROME_H: f32 = 56.0 + 64.0;
+/// Height of the app tab bar below the Explorer scroll viewport.
+const APP_TAB_BAR_H: f32 = 64.0;
+/// Height of a drill-down header with its back button.
+pub(crate) const DRILLDOWN_HEADER_H: f32 = 56.0;
 /// Content offset of the first row of a drill-down list (`16` padding + `1` card border).
 pub(crate) const LIST_TOP: f32 = 17.0;
 /// Row height of a drill-down list.
@@ -66,7 +68,10 @@ pub(crate) struct ExplorerModel {
 }
 
 pub(crate) const EXPLORER_CARD_GAP: f32 = 10.0;
+/// Height of the `AllDocsHeader` tab bar, the only header of the tab lists.
 pub(crate) const EXPLORER_TABS_H: f32 = 44.0;
+/// Gap between two tabs of the `AllDocsHeader`.
+pub(crate) const EXPLORER_TAB_GAP: f32 = 20.0;
 
 #[derive(Debug)]
 pub(crate) struct CardPlacement {
@@ -498,7 +503,7 @@ fn build_model(
 
 /// Height of the Explorer scroll viewport for the content height `effective_h`.
 pub(crate) fn explorer_avail_h(effective_h: f32) -> f32 {
-    (effective_h - CHROME_H).max(44.0)
+    (effective_h - APP_TAB_BAR_H).max(44.0)
 }
 
 /// Content geometry of the `All Docs` root for `effective_h` and its row counts.
@@ -590,6 +595,16 @@ impl ExplorerModel {
             })
     }
 
+    /// Height of the header above the scroll viewport: the tab bar of a tab list, else the
+    /// drill-down header.
+    pub(crate) fn header_h(&self) -> f32 {
+        if self.tabs {
+            EXPLORER_TABS_H
+        } else {
+            DRILLDOWN_HEADER_H
+        }
+    }
+
     /// Content height of the current target inside the scroll viewport.
     pub(crate) fn content_h(&self, effective_h: f32) -> f32 {
         if self.is_root {
@@ -601,8 +616,7 @@ impl ExplorerModel {
 
     /// `(avail_h, max_scroll)` of the Explorer scroll viewport.
     pub(crate) fn scroll_metrics(&self, effective_h: f32) -> (f32, f32) {
-        let tabs = if self.tabs { EXPLORER_TABS_H } else { 0.0 };
-        let avail_h = explorer_avail_h(effective_h - tabs);
+        let avail_h = explorer_avail_h(effective_h - self.header_h());
         (avail_h, (self.content_h(effective_h) - avail_h).max(0.0))
     }
 }
@@ -653,7 +667,7 @@ pub(crate) fn fully_visible(top: f32, h: f32, scroll_y: f32, avail_h: f32) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::{explorer_avail_h, row_window};
+    use super::{DRILLDOWN_HEADER_H, explorer_avail_h, row_window};
 
     #[test]
     fn row_window_mounts_only_viewport_rows_with_exact_spacers() {
@@ -666,7 +680,7 @@ mod tests {
             (1_000, 2_000.0, 0.0, 0..0),
             (0, 17.0, 0.0, 0..0),
         ];
-        let avail_h = explorer_avail_h(844.0);
+        let avail_h = explorer_avail_h(844.0 - DRILLDOWN_HEADER_H);
         for (count, top, scroll, expected) in cases {
             let w = row_window(count, 46.0, top, scroll, avail_h);
             assert_eq!(w.visible_range, expected, "{count} rows at {scroll}");

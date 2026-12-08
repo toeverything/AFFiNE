@@ -54,38 +54,37 @@ pub(super) fn floating_header(
             cx.notify();
         }),
     );
-    // The bell of the signed-in cloud account, with its unread count.
+    // The bell shows always; only the signed-in cloud account has an unread count.
     let inbox = &state.discussion.inbox;
-    let bell = inbox.available().then(|| {
-        button(
-            "mobile.home.notifications_btn",
-            icons::NOTIFICATION.svg.as_bytes(),
+    let badge = inbox.available().then(|| inbox.badge()).flatten();
+    let bell = button(
+        "mobile.home.notifications_btn",
+        icons::NOTIFICATION.svg.as_bytes(),
+    )
+    .when_some(badge, |bell, badge| {
+        bell.child(
+            div()
+                .absolute()
+                .top(px(4.0))
+                .inset_e(px(2.0), dir)
+                .min_w(px(18.0))
+                .h(px(18.0))
+                .px(px(5.0))
+                .rounded(px(9.0))
+                .bg(palette.button_primary)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.0))
+                .font_weight(ui::FontWeight::SEMIBOLD)
+                .text_color(ui::white())
+                .child(badge),
         )
-        .when_some(inbox.badge(), |bell, badge| {
-            bell.child(
-                div()
-                    .absolute()
-                    .top(px(4.0))
-                    .inset_e(px(2.0), dir)
-                    .min_w(px(18.0))
-                    .h(px(18.0))
-                    .px(px(5.0))
-                    .rounded(px(9.0))
-                    .bg(palette.button_primary)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.0))
-                    .font_weight(ui::FontWeight::SEMIBOLD)
-                    .text_color(ui::white())
-                    .child(badge),
-            )
-        })
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.open_notifications_action(cx);
-            cx.notify();
-        }))
-    });
+    })
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.open_notifications_action(cx);
+        cx.notify();
+    }));
     row_dir(dir)
         .id("mobile.home.header")
         .snapshot("mobile.home.header", Some("mobile.shell.root"))
@@ -103,7 +102,7 @@ pub(super) fn floating_header(
                 .border_color(palette.mobile_border)
         })
         .child(workspace)
-        .children(bell)
+        .child(bell)
         .child(settings)
 }
 

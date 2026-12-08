@@ -202,7 +202,12 @@ pub(super) fn perform_sheet_a11y_action(
                     true
                 }
                 DocAction::JournalActivity => state.open_journal_activity(now_ms),
-                DocAction::Trash => state.move_doc_to_trash_scoped(&ws_id, &doc_id, now_ms),
+                DocAction::Trash => state.request_trash_doc_scoped(
+                    &ws_id,
+                    &doc_id,
+                    Some("mobile.page.more_btn"),
+                    now_ms,
+                ),
                 // The shell runs it in `perform_context_a11y_action`.
                 DocAction::Contributed { .. } => false,
             }

@@ -17,6 +17,9 @@ pub(crate) struct MobilePalette {
     pub border: Hsla,
     pub mobile_border: Hsla,
     pub icon_primary: Hsla,
+    pub tab_active: Hsla,
+    pub tab_default: Hsla,
+    pub tab_indicator: Hsla,
     pub accent: Hsla,
     pub button_primary: Hsla,
     pub accent_soft: Hsla,
@@ -66,6 +69,9 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
     let border = rgba_to_hsla(tokens.border);
     let mobile_border = color("--affine-v2-layer-insideBorder-border", tokens.border);
     let icon_primary = color("--affine-v2-icon-primary", tokens.text_primary);
+    let tab_active = color("--affine-v2-tab-fontColor-active", tokens.text_primary);
+    let tab_default = color("--affine-v2-tab-fontColor-default", tokens.text_primary);
+    let tab_indicator = color("--affine-v2-tab-divider-indicator", tokens.link);
     MobilePalette {
         bg_canvas,
         bg_surface,
@@ -78,6 +84,9 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
         border,
         mobile_border,
         icon_primary,
+        tab_active,
+        tab_default,
+        tab_indicator,
         accent,
         button_primary,
         accent_soft: accent.opacity(soft_alpha),

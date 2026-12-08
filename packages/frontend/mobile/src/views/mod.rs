@@ -34,6 +34,8 @@ mod palette;
 mod public_doc_reader;
 mod recent_cards;
 mod search;
+pub(crate) use notifications_sheet::SIGN_IN_ID as NOTIFICATIONS_SIGN_IN_ID;
+pub(crate) use search::search_nav_matches;
 mod settings;
 mod share_sheet;
 mod sheet;
@@ -49,8 +51,9 @@ pub(crate) use doc_info_sheet::{
     doc_info_tag_id, doc_info_times,
 };
 pub(crate) use journals::{
-    JOURNAL_MONTH_VIEWPORT, format_utc_ms, journal_day_start_ms, journal_month_viewport_height,
-    month_weeks, shift_iso_date, shift_iso_month, week_days_for_date,
+    DAY_CELL_H, DAY_TARGET_H, JOURNAL_MONTH_VIEWPORT, JOURNALS_WEEK_STRIP, day_target_inset,
+    format_utc_ms, journal_day_start_ms, journal_month_viewport_height, month_weeks,
+    shift_iso_date, shift_iso_month, week_days_for_date,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use native_media::MAX_PICKED_MEDIA_BYTES;
@@ -149,6 +152,8 @@ pub struct MobileShellView {
     /// `PlaygroundView::keyboard_toolbar_notify_state` of the page editor at its last change.
     keyboard_toolbar_state: u8,
     pub(super) card_swipe: Option<(String, String, ui::Pixels)>,
+    /// Start of a horizontal pan on the week strip of `Journals`.
+    pub(super) journal_swipe: Option<ui::Pixels>,
     sheet_gesture: sheet_motion::SheetGesture,
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
     #[cfg(not(target_family = "wasm"))]
@@ -209,6 +214,7 @@ impl MobileShellView {
             page_editor: page_editor::EmbeddedPageEditor::default(),
             keyboard_toolbar_state: 0,
             card_swipe: None,
+            journal_swipe: None,
             sheet_gesture: sheet_motion::SheetGesture::default(),
             public_reader: None,
             #[cfg(not(target_family = "wasm"))]
@@ -492,6 +498,7 @@ impl Render for MobileShellView {
         }
         self.resume_invite_preview(cx);
         self.update_explorer_swipe(window, now_ms);
+        self.update_journal_swipe(window);
         self.sheet_gesture.update(&mut self.state, window, now_ms);
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);

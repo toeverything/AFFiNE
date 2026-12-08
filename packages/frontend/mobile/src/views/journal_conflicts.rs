@@ -14,7 +14,7 @@ use crate::{state::MobileAppState, strings::MobileStrings};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
-    sheet_actions::action_row,
+    sheet_actions::{RowTone, action_row},
 };
 
 pub(super) fn render_journal_conflicts_content(
@@ -169,7 +169,12 @@ pub(super) fn render_journal_conflict_ops_content(
             true,
         ),
     ] {
-        let mut row = action_row(id, icon, label, danger, palette, dir, a11y_bounds);
+        let tone = if danger {
+            RowTone::Danger
+        } else {
+            RowTone::Plain
+        };
+        let mut row = action_row(id, icon, label, tone, palette, dir, a11y_bounds);
         if danger {
             row = row.border_t(px(1.0)).border_color(palette.border);
         }

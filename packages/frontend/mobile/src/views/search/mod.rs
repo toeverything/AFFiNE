@@ -81,39 +81,61 @@ impl SearchFilterCache {
         self.query.clone_from(&state.search_query);
         let trimmed = state.search_query.trim();
         self.trimmed_empty = trimmed.is_empty();
-        self.matched_collections.clear();
-        self.matched_tags.clear();
+        let (collections, tags) = search_nav_matches(ws, trimmed);
+        self.matched_collections = collections
+            .into_iter()
+            .map(|(id, name)| NavSearchItem {
+                row_id: ui::SharedString::from(format!("mobile.search.collection.{id}")),
+                id: ui::SharedString::from(id),
+                name: ui::SharedString::from(name),
+            })
+            .collect();
+        self.matched_tags = tags
+            .into_iter()
+            .map(|(id, name)| NavSearchItem {
+                row_id: ui::SharedString::from(format!("mobile.search.tag.{id}")),
+                id: ui::SharedString::from(id),
+                name: ui::SharedString::from(name),
+            })
+            .collect();
         if trimmed.is_empty() {
             self.has_exact_title_hit = false;
             return;
         }
         let query_lower = trimmed.to_lowercase();
-        self.matched_collections.extend(
-            ws.collections
-                .iter()
-                .filter(|c| c.name.to_lowercase().contains(&query_lower))
-                .take(20)
-                .map(|c| NavSearchItem {
-                    row_id: ui::SharedString::from(format!("mobile.search.collection.{}", c.id)),
-                    id: ui::SharedString::from(c.id.as_str()),
-                    name: ui::SharedString::from(c.name.as_str()),
-                }),
-        );
-        self.matched_tags.extend(
-            ws.tags
-                .iter()
-                .filter(|(_, name)| name.to_lowercase().contains(&query_lower))
-                .take(20)
-                .map(|(id, name)| NavSearchItem {
-                    row_id: ui::SharedString::from(format!("mobile.search.tag.{id}")),
-                    id: ui::SharedString::from(id.as_str()),
-                    name: ui::SharedString::from(name.as_str()),
-                }),
-        );
         self.has_exact_title_hit = hits
             .iter()
             .any(|h| h.title.trim().to_lowercase() == query_lower);
     }
+}
+
+/// The `(id, name)` of the collections and tags that `Search` lists for the trimmed query
+/// `trimmed`: up to 20 of each whose name holds the query, or, for an empty query, the `Recent`
+/// list of `0.27.5` (the first 3 collections and the 3 newest tags).
+pub(crate) fn search_nav_matches<'a>(
+    ws: &'a crate::state::WorkspaceData,
+    trimmed: &str,
+) -> (Vec<(&'a str, &'a str)>, Vec<(&'a str, &'a str)>) {
+    let collections = ws
+        .collections
+        .iter()
+        .map(|c| (c.id.as_str(), c.name.as_str()));
+    let tags = ws
+        .tags
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()));
+    if trimmed.is_empty() {
+        return (collections.take(3).collect(), tags.rev().take(3).collect());
+    }
+    let query_lower = trimmed.to_lowercase();
+    let holds = |name: &str| name.to_lowercase().contains(&query_lower);
+    (
+        collections
+            .filter(|(_, name)| holds(name))
+            .take(20)
+            .collect(),
+        tags.filter(|(_, name)| holds(name)).take(20).collect(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -857,5 +879,43 @@ mod tests {
         cache.resolve(&state, &hits);
         assert_eq!(cache.builds, 5);
         assert!(cache.has_exact_title_hit);
+    }
+
+    #[test]
+    fn empty_query_lists_the_first_three_collections_and_the_three_newest_tags() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let ws = state.active_workspace_mut();
+        ws.collections = (0..5)
+            .map(|i| MobileCollection {
+                id: format!("col-{i}"),
+                name: format!("Collection {i}"),
+                doc_ids: Vec::new(),
+            })
+            .collect();
+        ws.tags = (0..5)
+            .map(|i| (format!("tag-{i}"), format!("Tag {i}")))
+            .collect();
+        let ws = state.active_workspace();
+        for (query, collections, tags) in [
+            (
+                "",
+                vec!["col-0", "col-1", "col-2"],
+                vec!["tag-4", "tag-3", "tag-2"],
+            ),
+            (
+                "  ",
+                vec!["col-0", "col-1", "col-2"],
+                vec!["tag-4", "tag-3", "tag-2"],
+            ),
+            ("collection 4", vec!["col-4"], vec![]),
+            ("TAG 1", vec![], vec!["tag-1"]),
+        ] {
+            let (found_collections, found_tags) = super::search_nav_matches(ws, query.trim());
+            assert_eq!(ids(found_collections), collections, "{query:?}");
+            assert_eq!(ids(found_tags), tags, "{query:?}");
+        }
+        fn ids<'a>(rows: Vec<(&'a str, &'a str)>) -> Vec<&'a str> {
+            rows.into_iter().map(|(id, _)| id).collect()
+        }
     }
 }

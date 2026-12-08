@@ -10,7 +10,9 @@ use ui_tokens::icons;
 
 use crate::{
     a11y::{a11y_bounds_probe_clipped, a11y_bounds_probe_clipped_border},
-    explorer_model::{CardPlacement, EXPLORER_CARD_GAP, ExplorerModel, RowAction, fully_visible},
+    explorer_model::{
+        CardPlacement, EXPLORER_CARD_GAP, EXPLORER_TAB_GAP, ExplorerModel, RowAction, fully_visible,
+    },
     state::{MobileAppState, MobileSheet},
 };
 
@@ -39,50 +41,63 @@ pub(crate) fn tabs(state: &MobileAppState) -> [(&'static str, &'static str, NavT
     ]
 }
 
+/// The `AllDocsHeader` of the `Docs`, `Collections`, and `Tags` lists: one 44 px bar with the
+/// tabs at their natural widths from the start edge, `20 px` apart.
 pub(super) fn render_tabs(
     state: &MobileAppState,
     env: ExplorerEnv<'_>,
     cx: &mut Context<MobileShellView>,
-) -> ui::Div {
+) -> ui::Stateful<ui::Div> {
+    let palette = env.palette;
     let mut row = row_dir(env.dir)
+        .id("mobile.explorer.header")
+        .snapshot(
+            ui::snap_id!("mobile.explorer.header"),
+            Some("mobile.shell.root"),
+        )
         .w_full()
         .h(px(crate::explorer_model::EXPLORER_TABS_H))
         .flex_shrink(0.0)
-        .px(px(12.0))
-        .gap(px(6.0));
+        .bg(palette.bg_canvas)
+        .border_b(px(0.5))
+        .border_color(palette.mobile_border)
+        .px(px(16.0))
+        .gap(px(EXPLORER_TAB_GAP));
     for (id, title, target) in tabs(state) {
         let selected = &target == crate::explorer_model::current_target(state);
-        row = row.child(
-            div()
-                .id(id)
-                .snapshot(ui::snap_id!("{id}"), Some("mobile.shell.root"))
-                .relative()
-                .flex_1()
-                .min_w(px(0.0))
-                .h(relative(1.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_b(px(if selected { 2.0 } else { 1.0 }))
-                .border_color(if selected {
-                    env.palette.accent
-                } else {
-                    env.palette.border
-                })
-                .text_size(px(14.0))
-                .text_color(if selected {
-                    env.palette.accent
-                } else {
-                    env.palette.text_secondary
-                })
-                .child(a11y_bounds_probe(id, env.a11y_bounds.clone()))
-                .child(title)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state
-                        .navigate_target(target.clone(), Origin::Direct(DirectKind::AllDocs));
-                    cx.notify();
-                })),
-        );
+        let mut tab = div()
+            .id(id)
+            .snapshot(ui::snap_id!("{id}"), Some("mobile.shell.root"))
+            .relative()
+            .flex_shrink(0.0)
+            .h(relative(1.0))
+            .flex()
+            .items_center()
+            .text_size(px(17.0))
+            .text_color(if selected {
+                palette.tab_active
+            } else {
+                palette.tab_default
+            })
+            .child(a11y_bounds_probe(id, env.a11y_bounds.clone()))
+            .child(title)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state
+                    .navigate_target(target.clone(), Origin::Direct(DirectKind::AllDocs));
+                cx.notify();
+            }));
+        if selected {
+            tab = tab.font_weight(ui::FontWeight::SEMIBOLD).child(
+                div()
+                    .absolute()
+                    .bottom(px(0.0))
+                    .inset_s(px(0.0), env.dir)
+                    .inset_e(px(0.0), env.dir)
+                    .h(px(2.0))
+                    .bg(palette.tab_indicator),
+            );
+        }
+        row = row.child(tab);
     }
     row
 }

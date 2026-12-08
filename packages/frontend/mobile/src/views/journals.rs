@@ -1,5 +1,6 @@
-//! Mobile `Journals` tab screen with prev/next week navigation, Today jump,
-//! journal-exists day indicators, and pure Gregorian calendar week derivation.
+//! Mobile `Journals` tab screen: the month of the selected date centered in the header, the week
+//! strip below it (a horizontal swipe moves it by one week), `Today`, journal day dots, and pure
+//! Gregorian calendar week derivation.
 
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -14,9 +15,22 @@ use crate::{
 };
 
 use super::{
-    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
-    a11y_bounds_probe_border, row_dir,
+    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
 };
+
+/// The swipe distance that moves the week strip by one week (`HORIZONTAL_SWIPE_THRESHOLD`).
+const WEEK_SWIPE_PX: f32 = 2.0 * DAY_CELL_H;
+/// Height of a day cell of the week strip (`CELL_HEIGHT`).
+pub(crate) const DAY_CELL_H: f32 = 34.0;
+/// Height of the touch target of a day.
+pub(crate) const DAY_TARGET_H: f32 = 44.0;
+
+/// Inline padding of the row of day targets: `14 px` puts each cell at its `WeekRow` place, and a
+/// width under `336 px` takes it down so that seven targets keep `44 pt`.
+pub(crate) fn day_target_inset(width: f32) -> f32 {
+    ((width - 7.0 * DAY_TARGET_H) / 2.0).clamp(0.0, 14.0)
+}
+pub(crate) const JOURNALS_WEEK_STRIP: &str = "mobile.journals.week_strip";
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_journals(
@@ -31,14 +45,38 @@ pub(super) fn render_journals(
 ) -> impl IntoElement {
     let locale = state.locale();
     let selected_date = state.selected_journal_date.clone();
-    let prev_week_date = shift_iso_date(&selected_date, -7);
-    let next_week_date = shift_iso_date(&selected_date, 7);
-    let is_today_selected = selected_date == state.today_date;
 
-    let mut header_actions = row_dir(dir).flex_shrink(0.0).gap(px(4.0));
-    if !is_today_selected {
+    // `PageHeader` with the month of the selected date centered (`i18nTime`, month accuracy).
+    let mut header = row_dir(dir)
+        .id("mobile.journals.header")
+        .snapshot("mobile.journals.header", Some("mobile.shell.root"))
+        .relative()
+        .w_full()
+        .h(px(44.0))
+        .flex_shrink(0.0)
+        .justify_end()
+        .bg(palette.bg_surface)
+        .ps(px(6.0), dir)
+        .pe(px(6.0), dir)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom(px(0.0))
+                .inset_s(px(100.0), dir)
+                .inset_e(px(100.0), dir)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(17.0))
+                .font_weight(ui::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .truncate()
+                .child(strings.journal_month_title(locale, &selected_date)),
+        );
+    if selected_date != state.today_date {
         let today_target = state.today_date.clone();
-        header_actions = header_actions.child(
+        header = header.child(
             div()
                 .id("mobile.journals.today_btn")
                 .snapshot("mobile.journals.today_btn", Some("mobile.shell.root"))
@@ -46,12 +84,10 @@ pub(super) fn render_journals(
                 .h(px(44.0))
                 .min_w(px(44.0))
                 .px(px(10.0))
-                .rounded(px(8.0))
-                .bg(palette.accent_soft)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.0))
+                .text_size(px(15.0))
                 .text_color(palette.accent)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.state.select_journal_date(&today_target);
@@ -64,200 +100,105 @@ pub(super) fn render_journals(
                 .child(strings.today_btn_label),
         );
     }
-    header_actions = header_actions
-        .child(
-            div()
-                .id("mobile.journals.prev_week_btn")
-                .snapshot("mobile.journals.prev_week_btn", Some("mobile.shell.root"))
-                .relative()
-                .w(px(44.0))
-                .h(px(44.0))
-                .rounded(px(8.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.select_journal_date(&prev_week_date);
-                    cx.notify();
-                }))
-                .child(a11y_bounds_probe(
-                    "mobile.journals.prev_week_btn",
-                    a11y_bounds.clone(),
-                ))
-                .child(
-                    svg()
-                        .data(icons::ARROW_LEFT_SMALL.svg.as_bytes())
-                        .mirror_in_rtl(true)
-                        .w(px(15.0))
-                        .h(px(15.0))
-                        .text_color(palette.text_secondary),
-                ),
-        )
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(8.0))
-                .bg(palette.accent_soft)
-                .text_size(px(12.0))
-                .text_color(palette.accent)
-                .child(selected_date.clone()),
-        )
-        .child(
-            div()
-                .id("mobile.journals.next_week_btn")
-                .snapshot("mobile.journals.next_week_btn", Some("mobile.shell.root"))
-                .relative()
-                .w(px(44.0))
-                .h(px(44.0))
-                .rounded(px(8.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.select_journal_date(&next_week_date);
-                    cx.notify();
-                }))
-                .child(a11y_bounds_probe(
-                    "mobile.journals.next_week_btn",
-                    a11y_bounds.clone(),
-                ))
-                .child(
-                    svg()
-                        .data(icons::ARROW_RIGHT_SMALL.svg.as_bytes())
-                        .mirror_in_rtl(true)
-                        .w(px(15.0))
-                        .h(px(15.0))
-                        .text_color(palette.text_secondary),
-                ),
-        );
 
-    let header = row_dir(dir)
-        .id("mobile.journals.header")
-        .snapshot("mobile.journals.header", Some("mobile.shell.root"))
-        .w_full()
-        .h(px(56.0))
-        .flex_shrink(0.0)
-        .justify_between()
-        .bg(palette.bg_surface)
-        .border_b_1()
-        .border_color(palette.border)
-        .ps(px(16.0), dir)
-        .pe(px(8.0), dir)
-        .child(
+    // `JournalDatePicker` in week mode: the weekday header and the week of the selected date,
+    // which a horizontal swipe moves by one week.
+    let compact = viewport_h < 460.0;
+    let mut weekdays = row_dir(dir).w_full().px(px(16.0)).gap(px(4.0));
+    for label in strings.weekday_short {
+        weekdays = weekdays.child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .text_size(px(18.0))
-                .text_color(palette.text_primary)
-                .align_start_for(dir)
-                .child(strings.tab_journals),
-        )
-        .child(header_actions);
-
-    let compact = viewport_h < 460.0;
-    let day_pill_h = if compact { 44.0 } else { 54.0 };
-    let week = week_days_for_date(&state.selected_journal_date);
-    let make_day_pill =
-        |idx: usize, day_num: String, iso_date: String, cx: &mut Context<MobileShellView>| {
-            let day_lbl = strings.weekday_short[idx];
-            let is_selected = iso_date == selected_date;
-            let is_today = iso_date == state.today_date;
-            let has_doc = state
-                .active_workspace()
-                .docs()
-                .iter()
-                .any(|d| !d.trashed && d.journal_date.as_deref() == Some(iso_date.as_str()));
-            let day_id = format!("mobile.journals.day.{iso_date}");
-            let click_date = iso_date.clone();
-            let mut pill = div()
+                .min_w(px(DAY_CELL_H))
+                .h(px(DAY_CELL_H))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(17.0))
+                .text_color(palette.text_secondary)
+                .child(label),
+        );
+    }
+    // A day is a 44 pt touch target around its 34 px cell: the targets split the row without a
+    // gap, so each cell sits where `WeekRow` puts it (`padding: 0 16px`, `gap: 4px`).
+    let target_inset = day_target_inset(viewport_w);
+    let cell_w = (viewport_w - 56.0) / 7.0;
+    let mut days = row_dir(dir).w_full().px(px(target_inset));
+    for (_, day_num, iso_date) in week_days_for_date(&selected_date) {
+        let is_selected = iso_date == selected_date;
+        let day_id = format!("mobile.journals.day.{iso_date}");
+        let mut cell = div()
+            .relative()
+            .w(px(cell_w))
+            .min_w(px(DAY_CELL_H))
+            .h(px(DAY_CELL_H))
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(17.0))
+            .text_color(palette.text_primary)
+            .child(day_num);
+        if is_selected {
+            cell = cell
+                .bg(palette.button_primary)
+                .text_color(ui::white())
+                .font_weight(ui::FontWeight::SEMIBOLD);
+        }
+        if state.has_journal_on(&iso_date) {
+            cell = cell.child(
+                div()
+                    .absolute()
+                    .bottom(px(3.0))
+                    .inset_s(px(0.0), dir)
+                    .inset_e(px(0.0), dir)
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(px(3.0))
+                            .rounded(px(1.5))
+                            .bg(palette.button_primary),
+                    ),
+            );
+        }
+        let click_date = iso_date;
+        days = days.child(
+            div()
                 .id(day_id.clone())
                 .snapshot(day_id.clone(), Some("mobile.shell.root"))
                 .relative()
                 .flex_1()
-                .min_w(px(44.0))
-                .h(px(day_pill_h))
-                .rounded(px(10.0))
-                .bg(if is_selected {
-                    palette.accent
-                } else {
-                    palette.bg_surface
-                })
-                .border_1()
-                .border_color(if is_selected || is_today {
-                    palette.accent
-                } else {
-                    palette.border
-                })
+                .min_w(px(0.0))
+                .h(px(DAY_TARGET_H))
+                .my(px((DAY_CELL_H - DAY_TARGET_H) / 2.0))
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(2.0))
+                .child(a11y_bounds_probe(day_id, a11y_bounds.clone()))
+                .child(cell)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.state.select_journal_date(&click_date);
                     cx.notify();
-                }))
-                .child(a11y_bounds_probe_border(day_id, a11y_bounds.clone(), 1.0))
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(if is_selected {
-                            ui::hsla(0.0, 0.0, 1.0, 0.85)
-                        } else {
-                            palette.text_secondary
-                        })
-                        .child(day_lbl),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(if is_selected {
-                            ui::white()
-                        } else {
-                            palette.text_primary
-                        })
-                        .child(day_num),
-                );
-            if has_doc {
-                pill = pill.child(div().w(px(4.0)).h(px(4.0)).rounded(px(2.0)).bg(
-                    if is_selected {
-                        ui::hsla(0.0, 0.0, 1.0, 0.95)
-                    } else {
-                        palette.accent
-                    },
-                ));
-            }
-            pill
-        };
-
-    let day_strip: ui::AnyElement = if viewport_w < 364.0 {
-        let mut top_row = row_dir(dir).w_full().gap(px(4.0));
-        let mut bottom_row = row_dir(dir).w_full().gap(px(4.0));
-        for (idx, (_, day_num, iso_date)) in week.into_iter().enumerate() {
-            let pill = make_day_pill(idx, day_num, iso_date, cx);
-            if idx < 4 {
-                top_row = top_row.child(pill);
-            } else {
-                bottom_row = bottom_row.child(pill);
-            }
-        }
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(top_row)
-            .child(bottom_row)
-            .into_any_element()
-    } else {
-        let mut single_row = row_dir(dir).w_full().justify_between().gap(px(4.0));
-        for (idx, (_, day_num, iso_date)) in week.into_iter().enumerate() {
-            single_row = single_row.child(make_day_pill(idx, day_num, iso_date, cx));
-        }
-        single_row.into_any_element()
-    };
+                })),
+        );
+    }
+    let day_strip = div()
+        .id(JOURNALS_WEEK_STRIP)
+        .snapshot(JOURNALS_WEEK_STRIP, Some("mobile.shell.root"))
+        .relative()
+        .w_full()
+        .flex_shrink(0.0)
+        .pb(px(10.0))
+        .bg(palette.bg_surface)
+        .border_b_1()
+        .border_color(palette.mobile_border)
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(a11y_bounds_probe(JOURNALS_WEEK_STRIP, a11y_bounds.clone()))
+        .child(weekdays)
+        .child(days);
 
     let selected_doc = state
         .active_workspace()
@@ -406,8 +347,7 @@ pub(super) fn render_journals(
         .flex()
         .flex_col()
         .gap(px(if compact { 10.0 } else { 14.0 }))
-        .overflow_hidden()
-        .child(day_strip);
+        .overflow_hidden();
     if compact {
         content = content.child(
             row_dir(dir)
@@ -430,7 +370,63 @@ pub(super) fn render_journals(
         .flex_col()
         .overflow_hidden()
         .child(header)
+        .child(day_strip)
         .child(content)
+}
+
+impl MobileShellView {
+    /// A horizontal swipe on the week strip of `Journals` longer than [`WEEK_SWIPE_PX`] selects
+    /// the day a week earlier (toward the reading end) or later (toward the reading start).
+    pub(super) fn update_journal_swipe(&mut self, window: &mut ui::Window) {
+        use ui::{ScrollAxis, TouchGesture};
+        if self.state.route != crate::state::MobileRoute::Journals
+            || self.state.active_sheet != MobileSheet::None
+        {
+            self.journal_swipe = None;
+            return;
+        }
+        let Some(strip) = self.published_a11y_tree.nodes.get(JOURNALS_WEEK_STRIP) else {
+            return;
+        };
+        let bounds = strip.bounds;
+        let rtl = self.state.locale().direction().is_rtl();
+        for gesture in window.take_touch_gestures() {
+            match gesture {
+                TouchGesture::PanStart {
+                    origin,
+                    axis: Some(ScrollAxis::Horizontal),
+                } => {
+                    let (x, y) = (f32::from(origin.x), f32::from(origin.y));
+                    let inside = x >= bounds.x
+                        && x <= bounds.x + bounds.width
+                        && y >= bounds.y
+                        && y <= bounds.y + bounds.height;
+                    self.journal_swipe = inside.then_some(origin.x);
+                }
+                TouchGesture::PanEnd {
+                    position,
+                    cancelled,
+                    ..
+                } => {
+                    let Some(start) = self.journal_swipe.take() else {
+                        continue;
+                    };
+                    let delta = f32::from(position.x - start);
+                    if cancelled || delta.abs() <= WEEK_SWIPE_PX {
+                        continue;
+                    }
+                    let toward_start = (delta > 0.0) != rtl;
+                    let date = shift_iso_date(
+                        &self.state.selected_journal_date,
+                        if toward_start { -7 } else { 7 },
+                    );
+                    self.state.select_journal_date(&date);
+                }
+                TouchGesture::PinchStart { .. } => self.journal_swipe = None,
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Shift an ISO `YYYY-MM-DD` date by `delta_days` days using pure civil calendar math.

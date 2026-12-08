@@ -8,10 +8,10 @@ use affine_client::{
 
 use crate::{
     state::{MobileAppState, MobileSheet},
-    views::week_days_for_date,
+    views::{DAY_CELL_H, DAY_TARGET_H, JOURNALS_WEEK_STRIP, day_target_inset, week_days_for_date},
 };
 
-/// Publish the Journals header buttons, week strip, and journal call-to-action.
+/// Publish `Today`, the week strip with its days, and the journal call-to-action of Journals.
 pub(super) fn insert_journals_a11y_nodes(
     state: &mut MobileAppState,
     content_left: f32,
@@ -22,86 +22,90 @@ pub(super) fn insert_journals_a11y_nodes(
     main_children: &mut Vec<String>,
 ) {
     let strings = state.locale().strings();
+    let node = |id: &str, role, name: String, selected: bool, bounds| AccessibilityNode {
+        id: id.to_string(),
+        role,
+        name,
+        value: None,
+        state: AccessibilityState {
+            selected,
+            ..AccessibilityState::default()
+        },
+        focused: false,
+        bounds,
+        children: Vec::new(),
+    };
+    let header_h = 44.0;
     if state.selected_journal_date != state.today_date {
-        let today_id = "mobile.journals.today_btn".to_string();
+        let today_id = "mobile.journals.today_btn";
+        let width = 60.0;
         nodes.insert(
-            today_id.clone(),
-            AccessibilityNode {
-                id: today_id.clone(),
-                role: AccessibilityRole::Button,
-                name: strings.today_btn_label.to_string(),
-                value: None,
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: content_left + (content_w - 224.0).max(0.0),
-                    y: safe_top + 6.0,
-                    width: 52.0,
-                    height: 44.0,
+            today_id.to_string(),
+            node(
+                today_id,
+                AccessibilityRole::Button,
+                strings.today_btn_label.to_string(),
+                false,
+                AccessibilityBounds {
+                    x: if is_rtl {
+                        content_left + 6.0
+                    } else {
+                        content_left + (content_w - 6.0 - width).max(0.0)
+                    },
+                    y: safe_top,
+                    width,
+                    height: header_h,
                 },
-                children: Vec::new(),
-            },
+            ),
         );
-        main_children.push(today_id);
-    }
-    for (btn_id, name, offset) in [
-        ("mobile.journals.prev_week_btn", "<", 168.0_f32),
-        ("mobile.journals.next_week_btn", ">", 52.0_f32),
-    ] {
-        nodes.insert(
-            btn_id.to_string(),
-            AccessibilityNode {
-                id: btn_id.to_string(),
-                role: AccessibilityRole::Button,
-                name: name.to_string(),
-                value: None,
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: content_left + (content_w - offset).max(0.0),
-                    y: safe_top + 6.0,
-                    width: 44.0,
-                    height: 44.0,
-                },
-                children: Vec::new(),
-            },
-        );
-        main_children.push(btn_id.to_string());
+        main_children.push(today_id.to_string());
     }
 
+    // The week strip: the weekday header, the week, and a 10 px foot. Scrolling it moves the
+    // selected day by one week, as a swipe does.
+    let strip_id = JOURNALS_WEEK_STRIP;
+    let strip_h = DAY_CELL_H + 4.0 + DAY_CELL_H + 10.0;
+    nodes.insert(
+        strip_id.to_string(),
+        node(
+            strip_id,
+            AccessibilityRole::Region,
+            strings.journal_month_title(state.locale(), &state.selected_journal_date),
+            false,
+            AccessibilityBounds {
+                x: content_left,
+                y: safe_top + header_h,
+                width: content_w,
+                height: strip_h,
+            },
+        ),
+    );
+    main_children.push(strip_id.to_string());
     let week = week_days_for_date(&state.selected_journal_date);
     let strip_w = (content_w - 32.0).max(44.0);
-    let day_w = ((strip_w - 24.0) / 7.0).max(32.0);
+    let inset = day_target_inset(content_w);
+    let day_w = (content_w - 2.0 * inset) / 7.0;
     for (idx, (_, _, iso_date)) in week.iter().enumerate() {
         let day_id = format!("mobile.journals.day.{iso_date}");
-        let day_x = if is_rtl {
-            content_left + 16.0 + ((6 - idx) as f32) * (day_w + 4.0)
-        } else {
-            content_left + 16.0 + (idx as f32) * (day_w + 4.0)
-        };
+        let column = if is_rtl { 6 - idx } else { idx };
         nodes.insert(
             day_id.clone(),
-            AccessibilityNode {
-                id: day_id.clone(),
-                role: AccessibilityRole::Button,
-                name: iso_date.clone(),
-                value: None,
-                state: AccessibilityState {
-                    selected: iso_date == &state.selected_journal_date,
-                    ..AccessibilityState::default()
-                },
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: day_x,
-                    y: safe_top + 72.0,
+            node(
+                &day_id,
+                AccessibilityRole::Button,
+                iso_date.clone(),
+                iso_date == &state.selected_journal_date,
+                AccessibilityBounds {
+                    x: content_left + inset + (column as f32) * day_w,
+                    y: safe_top + header_h + DAY_CELL_H + 4.0 - (DAY_TARGET_H - DAY_CELL_H) / 2.0,
                     width: day_w,
-                    height: 52.0,
+                    height: DAY_TARGET_H,
                 },
-                children: Vec::new(),
-            },
+            ),
         );
         main_children.push(day_id);
     }
+    let content_top = header_h + strip_h + 16.0;
 
     let has_entry = state.active_workspace().docs().iter().any(|d| {
         !d.trashed && d.journal_date.as_deref() == Some(state.selected_journal_date.as_str())
@@ -122,7 +126,7 @@ pub(super) fn insert_journals_a11y_nodes(
             focused: false,
             bounds: AccessibilityBounds {
                 x: content_left + 16.0,
-                y: safe_top + 250.0,
+                y: safe_top + content_top + 110.0,
                 width: strip_w,
                 height: 46.0,
             },
@@ -147,7 +151,7 @@ pub(super) fn insert_journals_a11y_nodes(
                 focused: false,
                 bounds: AccessibilityBounds {
                     x: content_left + 16.0,
-                    y: safe_top + 310.0,
+                    y: safe_top + content_top + 170.0,
                     width: strip_w,
                     height: 46.0,
                 },
@@ -296,71 +300,41 @@ pub(super) fn insert_search_a11y_nodes(
         y += 64.0;
     }
 
+    let (matched_collections, matched_tags) =
+        crate::views::search_nav_matches(state.active_workspace(), &trimmed);
+    let nav_rows = matched_collections
+        .into_iter()
+        .map(|(id, name)| (format!("mobile.search.collection.{id}"), name.to_owned()))
+        .chain(
+            matched_tags
+                .into_iter()
+                .map(|(id, name)| (format!("mobile.search.tag.{id}"), name.to_owned())),
+        )
+        .collect::<Vec<_>>();
+    for (row_id, name) in nav_rows {
+        nodes.insert(
+            row_id.clone(),
+            AccessibilityNode {
+                id: row_id.clone(),
+                role: AccessibilityRole::Button,
+                name,
+                value: None,
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: content_left + 16.0,
+                    y,
+                    width: (content_w - 32.0).max(44.0),
+                    height: 44.0,
+                },
+                children: Vec::new(),
+            },
+        );
+        main_children.push(row_id);
+        y += 48.0;
+    }
+
     if !query_lower.is_empty() {
-        let matched_collections: Vec<(String, String)> = state
-            .active_workspace()
-            .collections
-            .iter()
-            .filter(|c| c.name.to_lowercase().contains(&query_lower))
-            .take(20)
-            .map(|c| (c.id.clone(), c.name.clone()))
-            .collect();
-        for (col_id, col_name) in matched_collections {
-            let row_id = format!("mobile.search.collection.{col_id}");
-            nodes.insert(
-                row_id.clone(),
-                AccessibilityNode {
-                    id: row_id.clone(),
-                    role: AccessibilityRole::Button,
-                    name: col_name,
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0,
-                        y,
-                        width: (content_w - 32.0).max(44.0),
-                        height: 44.0,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(row_id);
-            y += 48.0;
-        }
-
-        let matched_tags: Vec<(String, String)> = state
-            .active_workspace()
-            .tags
-            .iter()
-            .filter(|(_, name)| name.to_lowercase().contains(&query_lower))
-            .take(20)
-            .cloned()
-            .collect();
-        for (tag_id, tag_name) in matched_tags {
-            let row_id = format!("mobile.search.tag.{tag_id}");
-            nodes.insert(
-                row_id.clone(),
-                AccessibilityNode {
-                    id: row_id.clone(),
-                    role: AccessibilityRole::Button,
-                    name: tag_name,
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: content_left + 16.0,
-                        y,
-                        width: (content_w - 32.0).max(44.0),
-                        height: 44.0,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(row_id);
-            y += 48.0;
-        }
-
         let has_exact = hits
             .iter()
             .any(|h| h.title.trim().to_lowercase() == query_lower);
@@ -437,7 +411,7 @@ pub(super) fn insert_home_a11y_nodes(
     let dense = geometry.scroll_y >= DENSE_AT;
     let content_y = HEADER_H - geometry.scroll_y;
     let inbox = &state.discussion.inbox;
-    let bell_w = if inbox.available() { 48.0 } else { 0.0 };
+    let bell_w = 48.0;
     add(
         "mobile.home.workspace_btn",
         &state.active_workspace().summary.name,
@@ -472,9 +446,9 @@ pub(super) fn insert_home_a11y_nodes(
         44.0,
         44.0,
     );
-    if inbox.available() {
+    {
         let d = strings.discussion;
-        let name = match inbox.badge() {
+        let name = match inbox.available().then(|| inbox.badge()).flatten() {
             Some(count) => format!(
                 "{}, {}",
                 d.notifications_title,

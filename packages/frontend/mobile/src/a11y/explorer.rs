@@ -8,13 +8,28 @@ use affine_client::{
 
 use crate::{
     explorer_model::{
-        EXPLORER_CARD_GAP, EXPLORER_TABS_H, ExplorerRow, LIST_ROW_H, LIST_TOP, RootGeometry,
-        current_target, explorer_model, row_window,
+        EXPLORER_CARD_GAP, EXPLORER_TAB_GAP, EXPLORER_TABS_H, ExplorerRow, LIST_ROW_H, LIST_TOP,
+        RootGeometry, current_target, explorer_model, row_window,
     },
     state::MobileAppState,
 };
 
 use super::SafeAreaMetrics;
+
+/// Estimated width of a 17 px tab label: the view replaces it with the laid-out bounds.
+fn tab_label_w(label: &str, selected: bool) -> f32 {
+    let narrow = if selected { 9.0 } else { 8.5 };
+    label
+        .chars()
+        .map(|ch| {
+            if u32::from(ch) >= 0x2E80 {
+                17.0
+            } else {
+                narrow
+            }
+        })
+        .sum()
+}
 
 /// Publish visible Explorer controls (drill-down back button and list rows) into `main_children`.
 pub(super) fn insert_explorer_a11y_nodes(
@@ -34,14 +49,12 @@ pub(super) fn insert_explorer_a11y_nodes(
     let scroll_y = state.explorer_scroll_y.max(0.0);
     let model = explorer_model(state);
     let (avail_h, max_scroll) = model.scroll_metrics(effective_h);
-    let header_h = 56.0 + if model.tabs { EXPLORER_TABS_H } else { 0.0 };
+    let header_h = model.header_h();
     if model.tabs {
-        let width = ((content_w - 36.0) / 3.0).max(44.0);
-        for (index, (id, label, target)) in crate::views::explorer_cards::tabs(state)
-            .into_iter()
-            .enumerate()
-        {
-            let offset = 12.0 + index as f32 * (width + 6.0);
+        let mut offset = 16.0;
+        for (id, label, target) in crate::views::explorer_cards::tabs(state) {
+            let selected = current_target(state) == &target;
+            let width = tab_label_w(label, selected);
             nodes.insert(
                 id.to_string(),
                 AccessibilityNode {
@@ -50,7 +63,7 @@ pub(super) fn insert_explorer_a11y_nodes(
                     name: label.to_string(),
                     value: None,
                     state: AccessibilityState {
-                        selected: current_target(state) == &target,
+                        selected,
                         ..AccessibilityState::default()
                     },
                     focused: false,
@@ -61,7 +74,7 @@ pub(super) fn insert_explorer_a11y_nodes(
                             } else {
                                 offset
                             },
-                        y: safe_top + 56.0,
+                        y: safe_top,
                         width,
                         height: EXPLORER_TABS_H,
                     },
@@ -69,10 +82,11 @@ pub(super) fn insert_explorer_a11y_nodes(
                 },
             );
             main_children.push(id.to_string());
+            offset += width + EXPLORER_TAB_GAP;
         }
     }
 
-    if !model.is_root {
+    if !model.tabs {
         let back_id = "mobile.explorer.back_btn".to_string();
         let back_w = 88.0_f32;
         nodes.insert(
@@ -100,10 +114,7 @@ pub(super) fn insert_explorer_a11y_nodes(
         main_children.push(back_id);
     }
 
-    if matches!(
-        current_target(state),
-        NavTarget::AllDocs | NavTarget::Folder(_)
-    ) {
+    if matches!(current_target(state), NavTarget::Folder(_)) {
         let new_doc_id = "mobile.explorer.new_doc_btn".to_string();
         nodes.insert(
             new_doc_id.clone(),

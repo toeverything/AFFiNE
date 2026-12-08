@@ -135,6 +135,18 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
         MobileSheet::Notifications => {
             const ROOT: &str = "mobile.sheet.notifications";
             let inbox = &state.discussion.inbox;
+            if inbox.scope().is_none() {
+                rows.push(row(
+                    crate::views::NOTIFICATIONS_SIGN_IN_ID,
+                    d.notifications_sign_in,
+                    false,
+                ));
+                cols.push(rows);
+                return disabled;
+            }
+            if !inbox.available() {
+                return disabled;
+            }
             rows.push(row(format!("{ROOT}.read_all"), d.mark_all_read, false));
             if inbox.unread() == 0 && !inbox.may_have_more_unread() {
                 disabled.push(format!("{ROOT}.read_all"));

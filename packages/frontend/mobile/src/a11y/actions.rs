@@ -220,6 +220,17 @@ pub(crate) fn perform_a11y_action_with_layout(
                 safe_area,
             );
         }
+        // The week strip of Journals: forward is the next week, as a swipe toward the start.
+        if node_id == crate::views::JOURNALS_WEEK_STRIP && state.route == MobileRoute::Journals {
+            let step = if action == MobileA11yAction::ScrollForward {
+                7
+            } else {
+                -7
+            };
+            let date = crate::views::shift_iso_date(&state.selected_journal_date, step);
+            state.select_journal_date(&date);
+            return true;
+        }
         if node_id == crate::views::JOURNAL_MONTH_VIEWPORT
             && state.page_session.journal_month_expanded
             && let Some(date) = state
@@ -439,16 +450,6 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.select_journal_date(&today);
             true
         }
-        "mobile.journals.prev_week_btn" => {
-            let prev = crate::views::shift_iso_date(&state.selected_journal_date, -7);
-            state.select_journal_date(&prev);
-            true
-        }
-        "mobile.journals.next_week_btn" => {
-            let next = crate::views::shift_iso_date(&state.selected_journal_date, 7);
-            state.select_journal_date(&next);
-            true
-        }
         _ if node_id.starts_with("mobile.home.doc.") => {
             let doc_id = &node_id["mobile.home.doc.".len()..];
             state.open_doc(doc_id, Origin::Direct(DirectKind::Home));
@@ -504,17 +505,17 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.navigate_target(NavTarget::Tag(tag_id), Origin::Direct(DirectKind::Search));
             true
         }
+        // Only a folder has a `+`; the `All Docs` tabs have none.
         "mobile.explorer.new_doc_btn" => {
-            let folder_id = match state
+            let Some(NavTarget::Folder(folder_id)) = state
                 .active_workspace()
                 .history
                 .current()
-                .map(|e| &e.target)
-            {
-                Some(NavTarget::Folder(fid)) => Some(fid.clone()),
-                _ => None,
+                .map(|e| e.target.clone())
+            else {
+                return false;
             };
-            state.create_doc(folder_id.as_deref(), now_ms);
+            state.create_doc(Some(&folder_id), now_ms);
             true
         }
         "mobile.journals.create_btn" => {

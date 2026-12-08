@@ -26,7 +26,7 @@ use super::{
     explorer_cards::{render_cards, render_tabs},
     explorer_rows::{
         ExplorerEnv, drilldown_header, explorer_doc_row, explorer_meta_row,
-        explorer_scroll_viewport, new_doc_button,
+        explorer_scroll_viewport,
     },
     row_dir,
 };
@@ -61,15 +61,11 @@ pub(super) fn render_explorer(
         avail_h,
     };
     let mut mounted = 0usize;
-    let (header, inner) = if model.is_root {
-        let header = root_header(env, cx).into_any_element();
-        (
-            header,
-            render_root(state, &model, viewport_h, vp, env, &mut mounted, cx),
-        )
+    let target = crate::explorer_model::current_target(state).clone();
+    let header = if model.tabs {
+        render_tabs(state, env, cx).into_any_element()
     } else {
-        let target = crate::explorer_model::current_target(state).clone();
-        let header = drilldown_header(
+        drilldown_header(
             model.title.clone(),
             model.parent_target.clone().unwrap_or(NavTarget::AllDocs),
             model.back_label.clone(),
@@ -80,9 +76,12 @@ pub(super) fn render_explorer(
             env,
             cx,
         )
-        .into_any_element();
-        let inner = render_drilldown(&model, &target, vp, env, &mut mounted, cx);
-        (header, inner)
+        .into_any_element()
+    };
+    let inner = if model.is_root {
+        render_root(state, &model, viewport_h, vp, env, &mut mounted, cx)
+    } else {
+        render_drilldown(&model, &target, vp, env, &mut mounted, cx)
     };
     state
         .active_workspace()
@@ -94,37 +93,7 @@ pub(super) fn render_explorer(
         .flex_col()
         .overflow_hidden()
         .child(header)
-        .children(model.tabs.then(|| render_tabs(state, env, cx)))
         .child(explorer_scroll_viewport(vp.scroll_y, max_scroll, inner, cx))
-}
-
-fn root_header(env: ExplorerEnv<'_>, cx: &mut Context<MobileShellView>) -> impl IntoElement {
-    let (palette, dir) = (env.palette, env.dir);
-    row_dir(dir)
-        .id("mobile.explorer.header")
-        .snapshot(
-            ui::snap_id!("mobile.explorer.header"),
-            Some("mobile.shell.root"),
-        )
-        .w_full()
-        .h(px(56.0))
-        .flex_shrink(0.0)
-        .justify_between()
-        .bg(palette.bg_surface)
-        .border_b_1()
-        .border_color(palette.border)
-        .ps(px(16.0), dir)
-        .pe(px(12.0), dir)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(18.0))
-                .text_color(palette.text_primary)
-                .align_start_for(dir)
-                .child(env.strings.tab_explorer),
-        )
-        .child(new_doc_button(None, env, cx))
 }
 
 fn list_card(palette: MobilePalette) -> ui::Div {

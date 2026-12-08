@@ -198,7 +198,7 @@ pub struct NotificationInbox {
 }
 
 impl NotificationInbox {
-    /// Whether the shell shows the bell of a signed-in cloud account.
+    /// Whether a signed-in cloud account has an inbox that the bell counts and lists.
     pub fn available(&self) -> bool {
         self.supported && self.scope.is_some()
     }
@@ -412,7 +412,7 @@ impl MobileAppState {
     }
 
     /// Follow the context of the frame: a changed context or active account checks the inbox
-    /// account, the open sheet, and the comment panel again. A steady frame allocates nothing.
+    /// account and the comment panel again. A steady frame allocates nothing.
     /// Return `true` when the inbox needs its first page.
     pub(crate) fn follow_discussion_context(&mut self, now_ms: f64) -> bool {
         let key = self.discussion_context_key();
@@ -427,10 +427,6 @@ impl MobileAppState {
             self.discussion.context = Some((key, self.cloud.active_account.clone()));
             self.follow_inbox_account();
             self.check_comment_panel(now_ms);
-            if self.active_sheet == MobileSheet::Notifications && !self.discussion.inbox.available()
-            {
-                self.close_sheet(now_ms);
-            }
         }
         let inbox = &self.discussion.inbox;
         inbox.available() && !inbox.started

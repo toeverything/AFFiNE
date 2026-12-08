@@ -480,17 +480,16 @@ impl MobileShellView {
                 Some(true)
             }
             "mobile.explorer.new_doc_btn" => {
-                let folder_id = match self
+                let Some(affine_client::NavTarget::Folder(folder_id)) = self
                     .state
                     .active_workspace()
                     .history
                     .current()
-                    .map(|e| &e.target)
-                {
-                    Some(affine_client::NavTarget::Folder(fid)) => Some(fid.clone()),
-                    _ => None,
+                    .map(|e| e.target.clone())
+                else {
+                    return Some(false);
                 };
-                self.create_doc_action(folder_id.as_deref(), now_ms);
+                self.create_doc_action(Some(&folder_id), now_ms);
                 Some(true)
             }
             "mobile.journals.card" | "mobile.journals.open_btn" | "mobile.journals.create_btn" => {
@@ -512,7 +511,12 @@ impl MobileShellView {
                 let crate::state::MobileRoute::Page(doc_id) = self.state.route.clone() else {
                     return Some(false);
                 };
-                Some(self.move_doc_to_trash_action(&ws_id, &doc_id, now_ms))
+                Some(self.state.request_trash_doc_scoped(
+                    &ws_id,
+                    &doc_id,
+                    Some("mobile.page.more_btn"),
+                    now_ms,
+                ))
             }
             "mobile.sheet.doc_action.default_mode"
                 if self.state.active_sheet == crate::state::MobileSheet::DocActions =>

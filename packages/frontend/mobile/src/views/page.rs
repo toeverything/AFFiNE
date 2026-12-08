@@ -95,15 +95,16 @@ pub(super) fn render_page(
         .pe(px(8.0), dir)
         .justify_between()
         .child(
-            row_dir(dir)
+            // `NavigationBackButton`: a 24 px icon with 10 px padding, no label.
+            div()
                 .id("mobile.page.back_btn")
                 .snapshot("mobile.page.back_btn", Some("mobile.shell.root"))
                 .relative()
-                .h(px(44.0))
-                .min_w(px(64.0))
-                .gap(px(4.0))
-                .ps(px(4.0), dir)
-                .pe(px(8.0), dir)
+                .size(px(44.0))
+                .flex_shrink(0.0)
+                .flex()
+                .items_center()
+                .justify_center()
                 .on_click(cx.listener(|this, _, _, cx| {
                     let t = this.now_ms(cx);
                     MobileBackCoordinator::handle_back(&mut this.state, t);
@@ -117,22 +118,23 @@ pub(super) fn render_page(
                     svg()
                         .data(icons::ARROW_LEFT_SMALL.svg.as_bytes())
                         .mirror_in_rtl(true)
-                        .w(px(15.0))
-                        .h(px(15.0))
-                        .text_color(palette.accent),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.0 * font_scale))
-                        .text_color(palette.accent)
-                        .child(strings.back_label),
+                        .size(px(24.0))
+                        .text_color(palette.icon_primary),
                 ),
         )
+        .relative()
+        // The title centers on the whole header (`PageHeader` `content.center`) and leaves
+        // 100 px on each side to the buttons (`headerContent`, `calc(100% - 200px)`).
         .child(
             div()
-                .flex_1()
-                .min_w(px(0.0))
-                .px(px(4.0))
+                .absolute()
+                .top_0()
+                .bottom(px(0.0))
+                .inset_s(px(100.0), dir)
+                .inset_e(px(100.0), dir)
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_align(ui::TextAlign::Center)
                 .text_size(px(15.0 * font_scale))
                 .font_weight(ui::FontWeight::SEMIBOLD)
@@ -224,9 +226,8 @@ pub(super) fn render_page(
                         .child(
                             svg()
                                 .data(icon.svg.as_bytes())
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .text_color(palette.text_secondary),
+                                .size(px(24.0))
+                                .text_color(palette.icon_primary),
                         ),
                 );
             }
@@ -270,9 +271,8 @@ pub(super) fn render_page(
                         .child(
                             svg()
                                 .data(icons::SHARE.svg.as_bytes())
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .text_color(palette.text_secondary),
+                                .size(px(24.0))
+                                .text_color(palette.icon_primary),
                         ),
                 );
             }
@@ -303,9 +303,8 @@ pub(super) fn render_page(
                         .child(
                             svg()
                                 .data(icons::MORE_HORIZONTAL.svg.as_bytes())
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .text_color(palette.text_secondary),
+                                .size(px(24.0))
+                                .text_color(palette.icon_primary),
                         ),
                 );
             }

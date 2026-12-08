@@ -652,8 +652,9 @@ fn explorer_collections_and_tags_index_filter_exact_members() {
         })
         .unwrap();
     assert_eq!(target_index, Some(NavTarget::Collection(String::new())));
+    // The tab lists have the tab bar as their only header, without a back button.
+    assert!(!t.has_element("mobile.explorer.back_btn"));
 
-    t.click_id("mobile.explorer.back_btn");
     t.click_id("mobile.explorer.tab.tags");
     t.click_id("mobile.explorer.tag.sync");
     let (tag_has_sync, tag_has_arch) = t
@@ -3740,7 +3741,8 @@ fn tall_landscape_card_has_clipped_semantic_bounds_and_a_swipe_action() {
         .doc_mut("doc-arch")
         .unwrap()
         .body_preview = "Four lines of body preview. ".repeat(8);
-    let t = TestApp::launch_with_state(568, 320, state);
+    // Below the 44 px tab bar, a 280 px window is too short for the whole 180 px card.
+    let t = TestApp::launch_with_state(568, 280, state);
     t.click_id("mobile.tab.explorer");
     let row = "mobile.explorer.doc.14:ws-mobile-rustdoc-arch";
     let menu = format!("mobile.explorer.card_menu.{row}");
@@ -3751,7 +3753,7 @@ fn tall_landscape_card_has_clipped_semantic_bounds_and_a_swipe_action() {
     assert!(card.height > 0.0 && card.height < 180.0);
     assert!(more.height > 0.0 && more.height <= 44.0);
     assert!(more.y >= card.y && more.y + more.height <= card.y + card.height + 1.0);
-    assert!(card.y >= 56.0 && card.y + card.height <= 320.0);
+    assert!(card.y >= 44.0 && card.y + card.height <= 280.0);
     let x = card.x + card.width * 0.75;
     let y = card.y + card.height * 0.6;
     for (phase, offset) in [

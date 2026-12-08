@@ -640,7 +640,8 @@ fn notification(id: &str, read: bool) -> Notification {
 }
 
 #[test]
-fn bell_counts_unread_refreshes_silently_every_60_seconds_and_opens_the_target() {
+fn bell_counts_unread_refreshes_silently_every_60_seconds_opens_the_target_and_asks_for_a_sign_in()
+{
     let ports = Ports::default();
     ports.server().inbox_pages = VecDeque::from([
         vec![notification("n1", false)],
@@ -731,7 +732,7 @@ fn bell_counts_unread_refreshes_silently_every_60_seconds_and_opens_the_target()
     );
     assert_eq!(shell.read(|v| v.state.discussion.inbox.unread()), 1);
 
-    // A sign-out stops the refresh and hides the bell.
+    // A sign-out stops the refresh and drops the badge; the bell stays.
     shell.update(|v, _| v.state.cloud.active_account = None);
     shell.settle();
     let calls = inbox_calls();
@@ -739,6 +740,26 @@ fn bell_counts_unread_refreshes_silently_every_60_seconds_and_opens_the_target()
     shell.frame();
     assert_eq!(inbox_calls(), calls);
     assert!(!shell.read(|v| v.state.discussion.inbox.available()));
+    shell.update(|v, _| {
+        v.state.close_sheet(0.0);
+        v.state.switch_tab(affine_mobile::MobileTab::Home, 0.0);
+    });
+    shell.settle();
+    assert_eq!(
+        shell.node_name("mobile.home.notifications_btn"),
+        "Notifications"
+    );
+    // Without an account the bell asks for a sign-in, as `NotificationSignIn` does.
+    shell.activate("mobile.home.notifications_btn");
+    assert_eq!(
+        shell.read(|v| v.state.active_sheet),
+        MobileSheet::Notifications
+    );
+    assert_eq!(inbox_calls(), calls);
+    assert!(shell.has_node("mobile.sheet.notifications.sign_in"));
+    assert!(!shell.has_node("mobile.sheet.notifications.read_all"));
+    shell.activate("mobile.sheet.notifications.sign_in");
+    assert_eq!(shell.read(|v| v.state.active_sheet), MobileSheet::SignIn);
 }
 
 #[test]

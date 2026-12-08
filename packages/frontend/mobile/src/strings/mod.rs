@@ -266,6 +266,53 @@ impl MobileStrings {
         }
     }
 
+    /// Year and month of the ISO date `date`, as `Intl.DateTimeFormat` writes them with
+    /// `{ year: 'numeric', month: 'short' }` (`i18nTime` with `accuracy: 'month'`).
+    pub fn journal_month_title(&self, locale: MobileLocale, date: &str) -> String {
+        const EN: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        const AR: [&str; 12] = [
+            "يناير",
+            "فبراير",
+            "مارس",
+            "أبريل",
+            "مايو",
+            "يونيو",
+            "يوليو",
+            "أغسطس",
+            "سبتمبر",
+            "أكتوبر",
+            "نوفمبر",
+            "ديسمبر",
+        ];
+        let mut parts = date.split('-');
+        let (Some(year), Some(month)) = (
+            parts.next().filter(|y| y.parse::<u32>().is_ok()),
+            parts.next().and_then(|m| m.parse::<usize>().ok()),
+        ) else {
+            return date.to_owned();
+        };
+        let Some(index) = month.checked_sub(1).filter(|i| *i < 12) else {
+            return date.to_owned();
+        };
+        match locale {
+            MobileLocale::En | MobileLocale::RtlFallback => format!("{} {year}", EN[index]),
+            MobileLocale::ZhHans => format!("{year}年{month}月"),
+            MobileLocale::Ar => {
+                let digits: String = year
+                    .chars()
+                    .map(|ch| {
+                        ch.to_digit(10)
+                            .and_then(|d| char::from_u32(0x0660 + d))
+                            .unwrap_or(ch)
+                    })
+                    .collect();
+                format!("{} {digits}", AR[index])
+            }
+        }
+    }
+
     pub fn flags_enabled(&self, locale: MobileLocale, enabled: usize, total: usize) -> String {
         match locale {
             MobileLocale::En | MobileLocale::RtlFallback => format!("{enabled} of {total} on"),
@@ -428,4 +475,27 @@ fn truncate_display_width(text: &str, max_units: usize) -> String {
         used += w;
     }
     format!("{}…", prefix.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MobileLocale;
+
+    #[test]
+    fn journal_month_title_follows_the_locale_month_format() {
+        for (locale, date, title) in [
+            (MobileLocale::En, "2026-12-08", "Dec 2026"),
+            (MobileLocale::RtlFallback, "2024-02-29", "Feb 2024"),
+            (MobileLocale::ZhHans, "2026-12-08", "2026年12月"),
+            (MobileLocale::Ar, "2026-01-31", "يناير ٢٠٢٦"),
+            (MobileLocale::En, "not-a-date", "not-a-date"),
+            (MobileLocale::En, "2026-13-01", "2026-13-01"),
+        ] {
+            assert_eq!(
+                locale.strings().journal_month_title(locale, date),
+                title,
+                "{locale:?} {date}"
+            );
+        }
+    }
 }

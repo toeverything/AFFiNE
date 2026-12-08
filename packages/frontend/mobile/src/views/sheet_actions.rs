@@ -109,11 +109,19 @@ pub(super) fn render_doc_actions_content(
             DocAction::Trash => icons::DELETE,
             DocAction::Contributed { icon, .. } => icon,
         };
+        let tone = if action.danger() {
+            RowTone::Danger
+        } else if matches!(action, DocAction::Favorite { favorited: true }) {
+            // `IsFavoriteIcon`: the filled star takes the primary color.
+            RowTone::Active
+        } else {
+            RowTone::Plain
+        };
         let mut row = action_row(
             id,
             icon,
             action.label(strings),
-            action.danger(),
+            tone,
             palette,
             dir,
             a11y_bounds,
@@ -166,7 +174,12 @@ pub(super) fn render_doc_actions_content(
                         this.state.open_journal_activity(t);
                     }
                     DocAction::Trash => {
-                        this.move_doc_to_trash_action(&ws_id, &doc_id, t);
+                        this.state.request_trash_doc_scoped(
+                            &ws_id,
+                            &doc_id,
+                            Some("mobile.page.more_btn"),
+                            t,
+                        );
                     }
                     DocAction::Contributed { id, .. } => {
                         this.run_context_action(id, &doc_id, cx);
@@ -188,21 +201,30 @@ pub(super) fn render_doc_actions_content(
         .into_any_element()
 }
 
+/// The colors of a sheet menu row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowTone {
+    Plain,
+    /// The start icon takes the accent color, as a filled favorite star does.
+    Active,
+    Danger,
+}
+
 /// A 48 px sheet menu row with a 20 px start icon, as `MobileMenuItem` lays out `prefixIcon`.
 pub(super) fn action_row(
     id: impl Into<String>,
     icon: IconDef,
     label: impl Into<ui::SharedString>,
-    danger: bool,
+    tone: RowTone,
     palette: MobilePalette,
     dir: Direction,
     a11y_bounds: &A11yBoundsMap,
 ) -> ui::Stateful<ui::Div> {
     let id: String = id.into();
-    let (fg, icon_fg) = if danger {
-        (palette.danger, palette.danger)
-    } else {
-        (palette.text_primary, palette.text_secondary)
+    let (fg, icon_fg) = match tone {
+        RowTone::Plain => (palette.text_primary, palette.text_secondary),
+        RowTone::Active => (palette.text_primary, palette.accent),
+        RowTone::Danger => (palette.danger, palette.danger),
     };
     row_dir(dir)
         .id(id.clone())
