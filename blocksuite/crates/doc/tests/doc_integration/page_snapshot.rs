@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use blocksuite_playground_doc::{
     client_id_from_seed,
     read::{BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, TextAlign},

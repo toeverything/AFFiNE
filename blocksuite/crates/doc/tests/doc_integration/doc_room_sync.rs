@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use std::net::SocketAddr;
 
 use blocksuite_playground_doc::{
