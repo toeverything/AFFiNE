@@ -3,13 +3,15 @@ use std::{
     rc::Rc,
 };
 
-use super::{FrameTitleInput, ReorderList, frame_order_updates, write_frame_order};
+use super::{
+    FrameTitleInput, ReorderList, frame_order_updates, frame_preview, frame_settings,
+    write_frame_order,
+};
 use blocksuite_editor::{
     block_flow::FormFactor,
     edgeless::{
-        EdgelessCamera, EdgelessCanvasState, EdgelessRenderInput, NavigatorMode,
-        PreparedEdgelessScene, PresentationFrame, WorldRect, parse_xywh, prepare_edgeless_scene,
-        presentation_frames,
+        EdgelessCanvasState, EdgelessRenderInput, PreparedEdgelessScene, PresentationFrame,
+        parse_xywh, prepare_edgeless_scene, presentation_frames,
     },
     scroll::{ScrollAxis, wheel_delta},
 };
@@ -20,10 +22,9 @@ use blocksuite_playground_doc::{
 };
 use playground::{PlaygroundMode, PlaygroundView, edgeless::PRESENTATION_ICON};
 use ui::{
-    App, Bounds, ContentMask, Context, Direction, ElementId, Entity, EntityId, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, RenderOnce, ScaledPixels, SharedString,
-    StatefulInteractiveElement, Styled, TransformationMatrix, Window, canvas, div, point, px, size,
-    svg,
+    App, Context, Direction, ElementId, Entity, EntityId, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, px, svg,
 };
 use ui_kit::VirtualList;
 use ui_tokens::ThemeMode;
@@ -42,7 +43,6 @@ const SELECTED_BORDER: u32 = 0x1e96eb;
 const PREVIEW_HEIGHT: f32 = 170.0;
 const ROW_HEIGHT: f32 = 198.0;
 const ROW_STRIDE: f32 = ROW_HEIGHT + 16.0;
-const FIT_PADDING: f32 = 20.0;
 
 /// Everything a frame preview depends on besides the document revision.
 #[derive(Clone, PartialEq)]
@@ -275,6 +275,15 @@ impl RenderOnce for FramePanel {
         let present_bg = crate::theme_color(tokens, "--affine-white", tokens.background_primary);
         let present_target = target.clone();
         let shell = self.shell.clone();
+        let active_editor = target.active_editor(self.shell.read(app), app);
+        let settings_menu = frame_settings::menu_state(window, app);
+        let settings_popover = frame_settings::render_settings_popover(
+            &settings_menu,
+            active_editor,
+            palette,
+            theme,
+            app,
+        );
         let header = div()
             .h(px(36.0))
             .px(px(8.0))
@@ -288,10 +297,24 @@ impl RenderOnce for FramePanel {
             .child(
                 div()
                     .min_w_0()
-                    .text_ellipsis()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("All frames"),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("All frames"),
+                    )
+                    .child(frame_settings::settings_gear_button(
+                        &settings_menu,
+                        crate::i18n::page_header(&self.shell.read(app).state.display_language)
+                            .all_frames_settings,
+                        palette,
+                        app,
+                    )),
             )
             .child(
                 div()
@@ -325,6 +348,7 @@ impl RenderOnce for FramePanel {
                         shell.update(app, |shell, cx| {
                             if let Some(editor) = present_target.active_editor(shell, cx) {
                                 Target::switch_mode(shell, &editor, cx);
+                                frame_settings::sync_to_editor(&editor, cx);
                                 shell.editor_host().toggle_pane_presentation(
                                     present_target.pane,
                                     &present_target.doc,
@@ -368,6 +392,7 @@ impl RenderOnce for FramePanel {
             .flex_1()
             .min_h_0()
             .child(header)
+            .children(settings_popover)
             .child(body)
     }
 }
@@ -654,7 +679,7 @@ fn frame_card(
                     frame
                         .bounds
                         .zip(preview)
-                        .map(|(frame, scene)| thumbnail(frame, scene, palette)),
+                        .map(|(frame, scene)| frame_preview::thumbnail(frame, scene, palette)),
                 )
                 // A double click also opens the canvas on the frame.
                 .on_click(move |event, window, app| {
@@ -684,9 +709,9 @@ fn frame_card(
                         editor.update(cx, |editor, cx| {
                             editor.edgeless_commit_inline_edit(window, cx);
                             editor.edgeless_set_selection(selection, cx);
-                            if let Some(camera) = bounds
-                                .and_then(|frame| fit_frame(frame, editor.canvas_rect(window).1))
-                            {
+                            if let Some(camera) = bounds.and_then(|frame| {
+                                frame_preview::fit_frame(frame, editor.canvas_rect(window).1)
+                            }) {
                                 editor.set_edgeless_camera(
                                     camera.pan_x,
                                     camera.pan_y,
@@ -735,58 +760,6 @@ fn click_selection(
     selection
 }
 
-fn thumbnail(
-    frame: WorldRect,
-    scene: Rc<PreparedEdgelessScene>,
-    palette: DesktopPalette,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| {
-            let zoom = (f32::from(bounds.size.width) / frame.w)
-                .min(f32::from(bounds.size.height) / frame.h);
-            if !zoom.is_finite() || zoom <= 0.0 {
-                return;
-            }
-            let viewport = size(px(frame.w * zoom), px(frame.h * zoom));
-            let origin = point(
-                bounds.origin.x + (bounds.size.width - viewport.width) / 2.0,
-                bounds.origin.y + (bounds.size.height - viewport.height) / 2.0,
-            );
-            let clip = Bounds::new(origin, viewport);
-            let world = Bounds::new(
-                point(px(frame.x), px(frame.y)),
-                size(px(frame.w), px(frame.h)),
-            );
-            let transform = TransformationMatrix::unit()
-                .translate(point(
-                    ScaledPixels(origin.x.into()),
-                    ScaledPixels(origin.y.into()),
-                ))
-                .scale(size(zoom, zoom))
-                .translate(point(ScaledPixels(-frame.x), ScaledPixels(-frame.y)));
-            window.paint_quad(ui::fill(clip, palette.bg_canvas));
-            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                window.with_paint_transformation(transform, |window| {
-                    scene.paint_frame_contents(world, window, cx);
-                });
-            });
-        },
-    )
-    .absolute()
-    .inset(px(2.0))
-}
-
-fn fit_frame(frame: WorldRect, viewport: ui::Size<ui::Pixels>) -> Option<EdgelessCamera> {
-    let padding = px(2.0 * FIT_PADDING);
-    let padded = size(viewport.width - padding, viewport.height - padding);
-    let mut camera = NavigatorMode::Fit.camera(frame, padded)?;
-    let inset = FIT_PADDING / camera.zoom;
-    camera.pan_x -= inset;
-    camera.pan_y -= inset;
-    Some(camera)
-}
-
 #[cfg(test)]
 mod tests {
     use blocksuite_playground_doc::{
@@ -795,7 +768,10 @@ mod tests {
         session::PageDocSession,
     };
     use playground::{HOME_PAGE_ID, SHOWCASE_IMAGE_ID};
-    use ui::{AppContext as _, Application, HeadlessPlatform, WindowBounds, WindowOptions};
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
+        size,
+    };
 
     use crate::{DesktopAppState, DocInspectorTab, doc_store::DesktopDocStore};
 

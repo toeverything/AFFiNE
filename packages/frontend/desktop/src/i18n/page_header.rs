@@ -46,6 +46,12 @@ pub struct PageHeaderStrings {
     pub copied_link_toast: &'static str,
     pub sync_reset_toast: &'static str,
     pub workspace_move_complete_toast: &'static str,
+    pub starter_bar_start: &'static str,
+    pub all_frames_settings: &'static str,
+    pub preview_settings: &'static str,
+    pub visibility_and_sort: &'static str,
+    pub card_preview: &'static str,
+    pub no_matching_workspace_tags: &'static str,
 }
 
 /// Return the static page header copy table for `language_code` with zero heap allocations.

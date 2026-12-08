@@ -1,14 +1,19 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode};
 use ui::{
     App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, svg,
 };
 use ui_kit::{VirtualList, VirtualWindow};
+use ui_tokens::icons;
 
 use super::{ReorderList, section_title};
-use crate::{DesktopPalette, doc_store::OutlineHeading, workbench::DesktopShellView};
+use crate::{
+    DesktopFlexExt, DesktopPalette, doc_store::OutlineHeading, i18n::page_header,
+    workbench::DesktopShellView, workbench::page_footer::expand_rich_text_plain,
+};
 
 const EMPTY_OUTLINE_MESSAGE: &str = "Use headings to create a table of contents.";
 const HEADING_ROW_HEIGHT: f32 = 28.0;
@@ -38,6 +43,13 @@ struct OutlineScrollState {
     viewport_height: Rc<Cell<Option<f32>>>,
     headings_top: Rc<Cell<Option<f32>>>,
     non_headings_height: Rc<Cell<Option<f32>>>,
+}
+
+#[derive(Default)]
+struct OutlineHeaderState {
+    preview_settings_open: bool,
+    enable_card_preview: bool,
+    sorting_enabled: bool,
 }
 
 #[derive(Default)]
@@ -193,13 +205,167 @@ impl RenderOnce for OutlinePanel {
             .unwrap_or_else(|| f32::from(window.viewport_size().height).max(800.0));
         let headings_top = measured_headings_top.unwrap_or(0.0);
 
+        let header_state = window.use_keyed_state(
+            SharedString::new_static("inspector-outline-header-state"),
+            app,
+            |_, _| OutlineHeaderState::default(),
+        );
+        let (preview_open, card_preview, sorting_enabled) = {
+            let hs = header_state.read(app);
+            (
+                hs.preview_settings_open,
+                hs.enable_card_preview,
+                hs.sorting_enabled,
+            )
+        };
+        let copy = page_header(&self.shell.read(app).state.display_language);
+        let settings_toggle = header_state.clone();
+        let sort_toggle = header_state.clone();
+        let preview_toggle = header_state.clone();
+        let outline_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(4.0))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(section_title("Table of Contents", palette))
+                    .child(
+                        div()
+                            .id("desktop.inspector.outline.settings")
+                            .snapshot(
+                                ui::snap_id!("desktop.inspector.outline.settings"),
+                                Some("desktop.inspector"),
+                            )
+                            .snapshot_text(copy.preview_settings)
+                            .tab_stop(true)
+                            .cursor_pointer()
+                            .size(px(24.0))
+                            .flex()
+                            .flex_shrink(0.0)
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .bg(if preview_open {
+                                palette.hover_color
+                            } else {
+                                ui::transparent_black()
+                            })
+                            .hover(move |s| s.bg(palette.hover_color))
+                            .child(
+                                svg()
+                                    .data(icons::SETTINGS.svg.as_bytes())
+                                    .size(px(18.0))
+                                    .text_color(if preview_open {
+                                        palette.text_primary
+                                    } else {
+                                        palette.text_secondary
+                                    }),
+                            )
+                            .on_click(move |_, _, app| {
+                                settings_toggle.update(app, |s, cx| {
+                                    s.preview_settings_open = !s.preview_settings_open;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("desktop.inspector.outline.sort")
+                    .snapshot(
+                        ui::snap_id!("desktop.inspector.outline.sort"),
+                        Some("desktop.inspector"),
+                    )
+                    .snapshot_text(copy.visibility_and_sort)
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .size(px(24.0))
+                    .flex()
+                    .flex_shrink(0.0)
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .hover(move |s| s.bg(palette.hover_color))
+                    .child(
+                        svg()
+                            .data(icons::VIEW_LAYERS.svg.as_bytes())
+                            .size(px(18.0))
+                            .text_color(if sorting_enabled {
+                                palette.accent
+                            } else {
+                                palette.text_secondary
+                            }),
+                    )
+                    .on_click(move |_, _, app| {
+                        sort_toggle.update(app, |s, cx| {
+                            s.sorting_enabled = !s.sorting_enabled;
+                            cx.notify();
+                        });
+                    }),
+            );
+
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(HEADING_ROW_GAP))
             .w_full()
             .p(px(16.0))
-            .child(section_title("Table of Contents", palette));
+            .child(outline_header);
+
+        if preview_open {
+            let preview_bg = if card_preview {
+                palette.accent
+            } else {
+                palette.border_strong
+            };
+            let switch = div()
+                .w(px(30.0))
+                .h(px(16.0))
+                .rounded(px(8.0))
+                .bg(preview_bg)
+                .p(px(2.0))
+                .pl(px(if card_preview { 16.0 } else { 2.0 }))
+                .flex()
+                .items_center();
+            body = body.child(
+                div()
+                    .id("desktop.inspector.outline.settings_menu")
+                    .snapshot(
+                        ui::snap_id!("desktop.inspector.outline.settings_menu"),
+                        Some("desktop.inspector"),
+                    )
+                    .p(px(8.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(palette.bg_elevated)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover_overlay))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_primary)
+                            .child(copy.card_preview),
+                    )
+                    .child(switch.child(div().size(px(12.0)).rounded(px(6.0)).bg(ui::white())))
+                    .on_click(move |_, _, app| {
+                        preview_toggle.update(app, |s, cx| {
+                            s.enable_card_preview = !s.enable_card_preview;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
 
         if count == 0 {
             headings_top_cell.set(None);
@@ -286,7 +452,7 @@ impl RenderOnce for OutlinePanel {
                         });
                     })
                     .child(h.text.clone());
-                if writable {
+                if writable && sorting_enabled {
                     let id = reorder_target.clone();
                     row = reorder.row(row, &id, palette.accent, move |source, after, _, app| {
                         let shell = reorder_shell.read(app);
@@ -346,6 +512,104 @@ impl RenderOnce for OutlinePanel {
             .absolute()
             .inset_0();
             body = body.child(reorder.container(items.child(measure_top)));
+        }
+
+        if card_preview || sorting_enabled {
+            let shell_read = self.shell.read(app);
+            let untitled = page_header(&shell_read.state.display_language).untitled;
+            if let Some(entry) = shell_read.state.store.get_doc(&self.doc)
+                && let Some(root) = entry.snapshot.root.as_ref()
+            {
+                let mut note_cards = Vec::new();
+                for child in &root.children {
+                    if let BlockContent::Note {
+                        display_mode,
+                        hidden,
+                        ..
+                    } = child.content
+                    {
+                        let edgeless_only = display_mode == NoteDisplayMode::EdgelessOnly;
+                        if !sorting_enabled && edgeless_only {
+                            continue;
+                        }
+                        let preview_text =
+                            note_preview_excerpt(&shell_read.state.store, child, untitled);
+                        note_cards.push((child.id.clone(), edgeless_only, hidden, preview_text));
+                    }
+                }
+                if !note_cards.is_empty() {
+                    let mut notes_box = div()
+                        .snapshot(
+                            ui::snap_id!("desktop.inspector.outline.notes"),
+                            Some("desktop.inspector"),
+                        )
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .pt(px(8.0))
+                        .border_t_1()
+                        .border_color(palette.border);
+                    for (note_id, edgeless_only, hidden, excerpt) in note_cards {
+                        let title_label = if edgeless_only {
+                            "Edgeless Note"
+                        } else {
+                            "Page Note"
+                        };
+                        let mut card = div()
+                            .id(ElementId::NamedInteger(
+                                SharedString::new_static("inspector-outline-note"),
+                                ui::hash(&note_id),
+                            ))
+                            .snapshot(
+                                ui::snap_id!("desktop.inspector.outline.note.{note_id}"),
+                                Some("desktop.inspector"),
+                            )
+                            .snapshot_text(excerpt.clone())
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .p(px(8.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.bg_surface)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(4.0))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text_muted)
+                                    .child(title_label)
+                                    .children((edgeless_only || hidden).then(|| {
+                                        div()
+                                            .px(px(5.0))
+                                            .rounded(px(4.0))
+                                            .bg(palette.bg_pill)
+                                            .child(if hidden { "Hidden" } else { "Edgeless" })
+                                    })),
+                            );
+                        if card_preview && !excerpt.is_empty() {
+                            card = card.child(
+                                div()
+                                    .snapshot(
+                                        ui::snap_id!("desktop.inspector.outline.card.{note_id}"),
+                                        Some("desktop.inspector"),
+                                    )
+                                    .snapshot_text(excerpt.clone())
+                                    .text_size(px(12.0))
+                                    .text_color(palette.text_secondary)
+                                    .truncate()
+                                    .child(excerpt),
+                            );
+                        }
+                        notes_box = notes_box.child(card);
+                    }
+                    body = body.child(notes_box);
+                }
+            }
         }
 
         let measured_limit = Rc::new(Cell::new(0.0_f32));
@@ -420,4 +684,26 @@ impl RenderOnce for OutlinePanel {
                     .child(measure),
             )
     }
+}
+
+fn note_preview_excerpt(
+    store: &crate::doc_store::DesktopDocStore,
+    note: &BlockNode,
+    untitled: &str,
+) -> String {
+    for child in &note.children {
+        let text = match &child.content {
+            BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
+                expand_rich_text_plain(store, text, untitled)
+            }
+            BlockContent::Code { text, .. } => text.lines().next().unwrap_or_default().to_owned(),
+            BlockContent::Database(db) => expand_rich_text_plain(store, &db.title, untitled),
+            _ => String::new(),
+        };
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(120).collect();
+        }
+    }
+    String::new()
 }

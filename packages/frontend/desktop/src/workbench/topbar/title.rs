@@ -14,7 +14,14 @@ pub(in crate::workbench) struct TitleEdit {
     pub(super) target: DocTarget,
     pub(super) input: Entity<TitleInput>,
     original: String,
+    in_dialog: bool,
     _blur: Subscription,
+}
+
+impl TitleEdit {
+    pub(super) fn is_dialog(&self) -> bool {
+        self.in_dialog
+    }
 }
 
 #[cfg(test)]
@@ -38,6 +45,33 @@ impl DesktopShellView {
         }
         self.finish_title_edit(true, cx);
         self.close_header_overlay(window, cx);
+        self.mount_title_edit(target, original, false, palette, window, cx);
+    }
+
+    pub(super) fn begin_dialog_title_edit(
+        &mut self,
+        target: DocTarget,
+        original: String,
+        palette: DesktopPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_edit_doc(&target.doc) {
+            return;
+        }
+        self.finish_title_edit(true, cx);
+        self.mount_title_edit(target, original, true, palette, window, cx);
+    }
+
+    fn mount_title_edit(
+        &mut self,
+        target: DocTarget,
+        original: String,
+        in_dialog: bool,
+        palette: DesktopPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focus = cx.focus_handle();
         let mut buffer = Utf16ImeBuffer::new(original.clone(), false);
         buffer.select_all();
@@ -46,6 +80,8 @@ impl DesktopShellView {
             buffer,
             bounds: None,
             focus: focus.clone(),
+            in_dialog,
+            focus_on_mount: in_dialog,
             palette,
             shell,
         });
@@ -56,9 +92,12 @@ impl DesktopShellView {
             target,
             input,
             original,
+            in_dialog,
             _blur: blur,
         });
-        window.focus(&focus, cx);
+        if !in_dialog {
+            window.focus(&focus, cx);
+        }
         cx.notify();
     }
 
@@ -94,6 +133,7 @@ impl DesktopShellView {
             if text != edit.original {
                 self.sync_editors(cx);
                 self.state.rename_header_doc(&edit.target.doc, &text);
+                self.flush_persistence();
             }
         }
         cx.notify();
@@ -104,6 +144,8 @@ pub(super) struct TitleInput {
     buffer: Utf16ImeBuffer,
     bounds: Option<Bounds<Pixels>>,
     focus: FocusHandle,
+    in_dialog: bool,
+    focus_on_mount: bool,
     palette: DesktopPalette,
     shell: ui::WeakEntity<DesktopShellView>,
 }
@@ -128,9 +170,12 @@ impl TitleInput {
             underline: None,
             strikethrough: None,
         };
-        let line = window
-            .text_system()
-            .shape_line(text.into(), px(16.0), &[run], None);
+        let line = window.text_system().shape_line(
+            text.into(),
+            px(if self.in_dialog { 18.0 } else { 16.0 }),
+            &[run],
+            None,
+        );
         let overflow = (line.x_for_index(byte) + px(1.0) - bounds.size.width).max(px(0.0));
         let origin = point(bounds.origin.x - overflow, bounds.origin.y);
         (line, origin)
@@ -146,7 +191,7 @@ impl TitleInput {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let is_mac = cx.platform_info().is_mac();
-        if !self.buffer.composing() && (mods.platform || mods.control) {
+        if !self.in_dialog && !self.buffer.composing() && (mods.platform || mods.control) {
             let text = self.buffer.clone().into_committed_text();
             if self
                 .shell
@@ -183,9 +228,28 @@ impl TitleInput {
                 cx.stop_propagation();
                 return;
             }
-        } else if (mods.control || mods.platform) && matches!(key, "a" | "c" | "x") {
+        } else if self.in_dialog && matches!(key, "enter" | "escape") {
+            let commit = key == "enter";
+            let text = self.buffer.clone().into_committed_text();
+            let _ = self.shell.update(cx, |shell, cx| {
+                if commit {
+                    shell.commit_title_edit_with_text(text, cx);
+                } else {
+                    shell.finish_title_edit(false, cx);
+                }
+                window.focus(&shell.header_focus, cx);
+            });
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        } else if (mods.control || mods.platform) && matches!(key, "a" | "c" | "x" | "v") {
             if key == "a" {
                 self.buffer.select_all();
+            } else if key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let single_line = text.replace(['\r', '\n'], " ");
+                    self.buffer.replace(None, &single_line);
+                }
             } else if !self.buffer.selected_text().is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     self.buffer.selected_text().to_owned(),
@@ -226,17 +290,36 @@ impl TitleInput {
 
 impl Render for TitleInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_on_mount {
+            self.focus_on_mount = false;
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| {
+                window.focus(&focus, cx);
+            });
+        }
         let entity = cx.entity();
         let focus = self.focus.clone();
         let palette = self.palette;
         let (selection, reversed) = self.buffer.shown_selection();
         let bounds_entity = entity.clone();
-        div()
-            .id("topbar-title-input")
-            .snapshot(
+        let (elem_id, snap_id, snap_parent, height) = if self.in_dialog {
+            (
+                "doc-info-title-input",
+                ui::snap_id!("desktop.header.info.title.input"),
+                Some("desktop.header.dialog"),
+                px(32.0),
+            )
+        } else {
+            (
+                "topbar-title-input",
                 ui::snap_id!("desktop.topbar.title_input"),
                 Some("desktop.workbench.topbar"),
+                px(30.0),
             )
+        };
+        div()
+            .id(elem_id)
+            .snapshot(snap_id, snap_parent)
             .snapshot_focused(self.focus.is_focused(window))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::handle_key))
@@ -253,7 +336,7 @@ impl Render for TitleInput {
             )
             .cursor(ui::CursorStyle::IBeam)
             .w_full()
-            .h(px(30.0))
+            .h(height)
             .relative()
             .rounded(px(4.0))
             .border_1()

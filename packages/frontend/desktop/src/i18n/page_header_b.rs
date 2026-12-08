@@ -45,6 +45,12 @@ pub(super) static IT: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "Link copiato negli appunti",
     sync_reset_toast: "Stato di sincronizzazione reimpostato",
     workspace_move_complete_toast: "Lo spazio di lavoro è ora su AFFiNE Cloud",
+    starter_bar_start: "Inizia",
+    all_frames_settings: "Impostazioni di tutti i frame",
+    preview_settings: "Impostazioni di anteprima",
+    visibility_and_sort: "Visibilità e ordinamento",
+    card_preview: "Anteprima schede",
+    no_matching_workspace_tags: "Nessun tag dell'area di lavoro corrispondente",
 };
 
 pub(super) static CA: PageHeaderStrings = PageHeaderStrings {
@@ -90,6 +96,12 @@ pub(super) static CA: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "S'ha copiat l'enllaç al porta-retalls",
     sync_reset_toast: "Estat de sincronització restablert",
     workspace_move_complete_toast: "L'espai de treball ara és a AFFiNE Cloud",
+    starter_bar_start: "Comença",
+    all_frames_settings: "Configuració de tots els marcs",
+    preview_settings: "Configuració de previsualització",
+    visibility_and_sort: "Visibilitat i ordenació",
+    card_preview: "Previsualització de targetes",
+    no_matching_workspace_tags: "Cap etiqueta d'espai de treball coincident",
 };
 
 pub(super) static DA: PageHeaderStrings = PageHeaderStrings {
@@ -135,6 +147,12 @@ pub(super) static DA: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "Link kopieret til udklipsholder",
     sync_reset_toast: "Synkroniseringsstatus nulstillet",
     workspace_move_complete_toast: "Arbejdsområdet er nu på AFFiNE Cloud",
+    starter_bar_start: "Start",
+    all_frames_settings: "Indstillinger for alle rammer",
+    preview_settings: "Indstillinger for forhåndsvisning",
+    visibility_and_sort: "Synlighed og sortering",
+    card_preview: "Kortforhåndsvisning",
+    no_matching_workspace_tags: "Ingen matchende arbejdsområdemærker",
 };
 
 pub(super) static NB_NO: PageHeaderStrings = PageHeaderStrings {
@@ -180,6 +198,12 @@ pub(super) static NB_NO: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "Kopiert link til utklippstavle",
     sync_reset_toast: "Synkroniseringsstatus tilbakestilt",
     workspace_move_complete_toast: "Arbeidsområdet er nå på AFFiNE Cloud",
+    starter_bar_start: "Start",
+    all_frames_settings: "Innstillinger for alle rammer",
+    preview_settings: "Innstillinger for forhåndsvisning",
+    visibility_and_sort: "Synlighet og sortering",
+    card_preview: "Kortforhåndsvisning",
+    no_matching_workspace_tags: "Ingen samsvarende arbeidsområdetagger",
 };
 
 pub(super) static SV_SE: PageHeaderStrings = PageHeaderStrings {
@@ -225,6 +249,12 @@ pub(super) static SV_SE: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "Länk kopierad till urklipp",
     sync_reset_toast: "Synkroniseringsstatus återställd",
     workspace_move_complete_toast: "Arbetsytan finns nu på AFFiNE Cloud",
+    starter_bar_start: "Starta",
+    all_frames_settings: "Inställningar för alla ramar",
+    preview_settings: "Förhandsgranskningsinställningar",
+    visibility_and_sort: "Synlighet och sortering",
+    card_preview: "Kortförhandsgranskning",
+    no_matching_workspace_tags: "Inga matchande arbetsyteetiketter",
 };
 
 pub(super) static AR: PageHeaderStrings = PageHeaderStrings {
@@ -270,6 +300,12 @@ pub(super) static AR: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "تم نسخ الرابط إلى الحافظة",
     sync_reset_toast: "تمت إعادة تعيين حالة المزامنة",
     workspace_move_complete_toast: "مساحة العمل الآن على AFFiNE Cloud",
+    starter_bar_start: "ابدأ",
+    all_frames_settings: "إعدادات جميع الإطارات",
+    preview_settings: "إعدادات المعاينة",
+    visibility_and_sort: "الرؤية والفرز",
+    card_preview: "معاينة البطاقة",
+    no_matching_workspace_tags: "لا توجد وسوم مطابقة في مساحة العمل",
 };
 
 pub(super) static FA: PageHeaderStrings = PageHeaderStrings {
@@ -315,6 +351,12 @@ pub(super) static FA: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "لینک به کلیپ بورد کپی شد",
     sync_reset_toast: "وضعیت همگام‌سازی بازنشانی شد",
     workspace_move_complete_toast: "فضای کاری اکنون در AFFiNE Cloud است",
+    starter_bar_start: "شروع",
+    all_frames_settings: "تنظیمات همه فریم‌ها",
+    preview_settings: "تنظیمات پیش‌نمایش",
+    visibility_and_sort: "نمایش و مرتب‌سازی",
+    card_preview: "پیش‌نمایش کارت",
+    no_matching_workspace_tags: "برچسب فضای کاری مطابقی یافت نشد",
 };
 
 pub(super) static TR: PageHeaderStrings = PageHeaderStrings {
@@ -360,6 +402,12 @@ pub(super) static TR: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "Bağlantı panoya kopyalandı",
     sync_reset_toast: "Senkronizasyon durumu sıfırlandı",
     workspace_move_complete_toast: "Çalışma alanı artık AFFiNE Cloud'da",
+    starter_bar_start: "Başla",
+    all_frames_settings: "Tüm Çerçeve Ayarları",
+    preview_settings: "Önizleme Ayarları",
+    visibility_and_sort: "Görünürlük ve sıralama",
+    card_preview: "Kart Önizleme",
+    no_matching_workspace_tags: "Eşleşen çalışma alanı etiketi yok",
 };
 
 pub(super) static HI: PageHeaderStrings = PageHeaderStrings {
@@ -405,6 +453,12 @@ pub(super) static HI: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "लिंक क्लिपबोर्ड पर कॉपी किया गया",
     sync_reset_toast: "सिंक स्थिति रीसेट हो गई",
     workspace_move_complete_toast: "कार्यक्षेत्र अब AFFiNE Cloud पर है",
+    starter_bar_start: "शुरू करें",
+    all_frames_settings: "सभी फ़्रेम सेटिंग्स",
+    preview_settings: "पूर्वावलोकन सेटिंग्स",
+    visibility_and_sort: "दृश्यता और क्रमबद्धता",
+    card_preview: "कार्ड पूर्वावलोकन",
+    no_matching_workspace_tags: "कोई मेल खाने वाला कार्यक्षेत्र टैग नहीं",
 };
 
 pub(super) static KK: PageHeaderStrings = PageHeaderStrings {
@@ -450,6 +504,12 @@ pub(super) static KK: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "Сілтеме алмасу буферіне көшірілді",
     sync_reset_toast: "Синхрондау күйі қалпына келтірілді",
     workspace_move_complete_toast: "Жұмыс кеңістігі енді AFFiNE Cloud-та",
+    starter_bar_start: "Бастау",
+    all_frames_settings: "Барлық фрейм баптаулары",
+    preview_settings: "Алдын ала қарау баптаулары",
+    visibility_and_sort: "Көрінуі және сұрыптау",
+    card_preview: "Картаны алдын ала қарау",
+    no_matching_workspace_tags: "Сәйкес жұмыс кеңістігі тегтері жоқ",
 };
 
 pub(super) static UR: PageHeaderStrings = PageHeaderStrings {
@@ -495,4 +555,10 @@ pub(super) static UR: PageHeaderStrings = PageHeaderStrings {
     copied_link_toast: "لنک کلپ بورڈ پر کاپی ہو گیا ہے",
     sync_reset_toast: "مطابقت پذیری کی حیثیت دوبارہ ترتیب دی گئی",
     workspace_move_complete_toast: "ورک اسپیس اب AFFiNE کلاؤڈ پر ہے",
+    starter_bar_start: "شروع کریں",
+    all_frames_settings: "تمام فریمز کی ترتیبات",
+    preview_settings: "پیش منظر کی ترتیبات",
+    visibility_and_sort: "مرئیت اور ترتیب",
+    card_preview: "کارڈ پیش منظر",
+    no_matching_workspace_tags: "کوئی مماثل ورک اسپیس ٹیگ نہیں",
 };

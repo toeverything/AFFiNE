@@ -1,4 +1,5 @@
 mod panel;
+mod template_setting;
 mod tz;
 
 pub(crate) use tz::LocalZone;

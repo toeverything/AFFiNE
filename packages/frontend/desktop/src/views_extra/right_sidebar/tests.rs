@@ -1005,6 +1005,17 @@ mod frame_regressions {
             let first = test.center("desktop.inspector.heading.h1-1");
             let second = test.center("desktop.inspector.heading.h2-1");
             let destination = point(first.x, first.y - px(5.0));
+            // Drag-reorder is gated behind `Visibility and sort` (off by default).
+            test.start_drag(second, destination);
+            test.end_drag(destination);
+            assert!(
+                order(),
+                "drag must not reorder headings before sorting is enabled"
+            );
+            test.click("desktop.inspector.outline.sort");
+            let first = test.center("desktop.inspector.heading.h1-1");
+            let second = test.center("desktop.inspector.heading.h2-1");
+            let destination = point(first.x, first.y - px(5.0));
             test.evidence(&format!("before-outline-{name}"));
             test.start_drag(second, destination);
             test.key("escape");
@@ -1577,6 +1588,284 @@ mod frame_regressions {
                 assert!((a - b).abs() < 0.01);
             }
             assert_eq!(initial.1.as_raw(), returned.1.as_raw());
+        }
+    }
+}
+
+#[cfg(test)]
+mod controls_tests {
+    use super::*;
+    use crate::DocViewMode;
+    use blocksuite_editor::edgeless::{NavigatorMode, WorldRect};
+
+    #[test]
+    fn right_sidebar_outline_frame_journal_and_doc_info_controls_work() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+        state.store.set_doc_is_template("doc-arch", true);
+        state.navigate_active_pane(DesktopRoute::Doc("doc-sync".into()));
+        state.inspector_tab = Some(DocInspectorTab::Info);
+        let shell = FramePanelTest::open(state, 1280);
+        let has = |s: &FramePanelTest, id: &str| {
+            s.inspect(|_, w, _| w.frame_snapshot().elements.contains_key(id))
+        };
+
+        // 1. Right sidebar open hides duplicate topbar toggle and shows active blue sidebar close button.
+        assert!(!has(&shell, "desktop.topbar.inspector_toggle"));
+        assert!(has(&shell, "desktop.inspector.close"));
+        assert!(has(&shell, "desktop.inspector.tab.info"));
+
+        // 2. Outline tab exposes Preview Settings and Visibility and sort buttons with real effects.
+        shell.click("desktop.inspector.tab.outline");
+        assert!(has(&shell, "desktop.inspector.outline.settings"));
+        assert!(has(&shell, "desktop.inspector.outline.sort"));
+        assert!(
+            !has(&shell, "desktop.inspector.outline.notes"),
+            "outline note preview cards must be hidden while both Card Preview and Visibility and sort are off"
+        );
+        shell.click("desktop.inspector.outline.settings");
+        assert!(has(&shell, "desktop.inspector.outline.settings_menu"));
+        shell.click("desktop.inspector.outline.settings_menu");
+        assert!(
+            has(&shell, "desktop.inspector.outline.notes"),
+            "Card Preview toggle must show note preview cards"
+        );
+        shell.click("desktop.inspector.outline.settings_menu");
+        assert!(!has(&shell, "desktop.inspector.outline.notes"));
+        shell.click("desktop.inspector.outline.sort");
+        assert!(
+            has(&shell, "desktop.inspector.outline.notes"),
+            "Visibility and sort toggle must show note cards"
+        );
+
+        // 3. Frame tab exposes All Frames Settings gear button and 3 playback/preview toggles
+        // wired bidirectionally to PlaygroundView presentation settings.
+        shell.click("desktop.inspector.tab.frame");
+        assert!(has(&shell, "desktop.inspector.frame.settings"));
+        shell.click("desktop.inspector.frame.settings");
+        assert!(has(&shell, "desktop.inspector.frame.settings_menu"));
+        assert!(has(&shell, "desktop.inspector.frame.setting.fill_screen"));
+        assert!(has(
+            &shell,
+            "desktop.inspector.frame.setting.black_background"
+        ));
+        assert!(has(&shell, "desktop.inspector.frame.setting.hide_toolbar"));
+        shell.click("desktop.inspector.frame.setting.fill_screen");
+        shell.click("desktop.inspector.frame.setting.black_background");
+        shell.click("desktop.inspector.frame.setting.hide_toolbar");
+        let (fill, black_bg, hide_bar) = shell.inspect(|view, _, cx| {
+            let pane = view.state.split.active();
+            view.editor_host()
+                .pane_entity(pane.id)
+                .unwrap()
+                .read(cx)
+                .presentation_settings()
+        });
+        assert_eq!(
+            (fill, black_bg, hide_bar),
+            (true, true, true),
+            "Frame settings toggles must update PlaygroundView presentation settings"
+        );
+
+        // Verify presentation actually applies Fill Screen camera and Hide toolbar on a framed doc.
+        {
+            let mut board = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+            board.open_doc_in_active_pane("doc-board");
+            board.split.active_mut().set_mode(DocViewMode::Page);
+            board.inspector_tab = Some(DocInspectorTab::Frame);
+            let board_shell = FramePanelTest::open(board, 1280);
+            board_shell.click("desktop.inspector.frame.settings");
+            board_shell.click("desktop.inspector.frame.setting.fill_screen");
+            board_shell.click("desktop.inspector.frame.setting.black_background");
+            board_shell.click("desktop.inspector.frame.setting.hide_toolbar");
+            board_shell.click("desktop.inspector.frame.present");
+            board_shell.frame();
+            assert!(
+                !has(&board_shell, "chrome.edgeless_toolbar.presentation.current"),
+                "Hide toolbar setting must hide the presentation toolbar"
+            );
+            board_shell.inspect(|view, window, cx| {
+                let editor = view
+                    .editor_host()
+                    .pane_entity(view.state.split.active().id)
+                    .unwrap()
+                    .read(cx);
+                assert_eq!(editor.presentation_settings(), (true, true, true));
+                let (_, viewport) = editor.canvas_rect(window);
+                let actual = editor.edgeless_camera();
+                let frame = WorldRect::new(0.0, 40.0, 520.0, 340.0);
+                let fill_cam = NavigatorMode::Fill.camera(frame, viewport).unwrap();
+                let fit_cam = NavigatorMode::Fit.camera(frame, viewport).unwrap();
+                assert!(
+                    (actual.zoom - fill_cam.zoom).abs() < 0.01,
+                    "Fill Screen must use Fill camera ({actual:?} vs {fill_cam:?})"
+                );
+                assert!(
+                    (actual.zoom - fit_cam.zoom).abs() > 0.05,
+                    "Fill camera must differ from Fit camera"
+                );
+            });
+        }
+
+        // 4. Journal tab exposes calendar dots and bottom JournalTemplateSetting picker.
+        shell.click("desktop.inspector.tab.journal");
+        assert!(has(&shell, "desktop.inspector.journal.template_setting"));
+        shell.click("desktop.inspector.journal.template_setting");
+        assert!(has(&shell, "desktop.inspector.journal.template_menu"));
+        shell.click("desktop.inspector.journal.template.option.doc-arch");
+        assert_eq!(
+            shell.inspect(|view, _, _| view.state.store.template_settings().journal_template_id),
+            Some("doc-arch".to_owned())
+        );
+
+        // 5. Topbar (i) opens DocInfoDialog with reusable TitleInput (paste, Escape cancel, Enter commit)
+        // and without any close button node.
+        shell.click("desktop.topbar.doc_info");
+        assert!(has(&shell, "desktop.header.dialog"));
+        assert!(has(&shell, "desktop.header.info.title"));
+        assert!(
+            !has(&shell, "desktop.header.dialog.close"),
+            "DocInfoDialog must render withoutCloseButton with no close node"
+        );
+        let original_title = shell.inspect(|view, _, _| {
+            view.state
+                .store
+                .get_doc("doc-sync")
+                .unwrap()
+                .meta
+                .title
+                .clone()
+        });
+        let send_key = |key: &'static str| {
+            shell.app.update(|cx| {
+                ui::AnyWindowHandle::from(shell.handle)
+                    .update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(ui::Keystroke::parse(key).unwrap(), cx);
+                    })
+                    .unwrap();
+            });
+            shell.frame();
+        };
+        shell.app.update(|cx| {
+            cx.write_to_clipboard(ui::ClipboardItem::new_string("Pasted Dialog Title".into()));
+        });
+        shell.click("desktop.header.info.title");
+        assert!(has(&shell, "desktop.header.info.title.input"));
+        send_key("ctrl-v");
+        send_key("escape");
+        assert!(
+            has(&shell, "desktop.header.dialog"),
+            "Escape while editing title must cancel title edit without closing DocInfoDialog"
+        );
+        assert_eq!(
+            shell.inspect(|view, _, _| {
+                view.state
+                    .store
+                    .get_doc("doc-sync")
+                    .unwrap()
+                    .meta
+                    .title
+                    .clone()
+            }),
+            original_title,
+            "Escape must discard edited title"
+        );
+        shell.click("desktop.header.info.title");
+        assert!(has(&shell, "desktop.header.info.title.input"));
+        send_key("ctrl-v");
+        send_key("enter");
+        assert!(
+            has(&shell, "desktop.header.dialog"),
+            "Enter must commit title edit while keeping DocInfoDialog open"
+        );
+        assert_eq!(
+            shell.inspect(|view, _, _| {
+                view.state
+                    .store
+                    .get_doc("doc-sync")
+                    .unwrap()
+                    .meta
+                    .title
+                    .clone()
+            }),
+            "Pasted Dialog Title",
+            "Cmd/Ctrl+V paste + Enter must commit new title"
+        );
+        send_key("escape");
+        assert!(
+            !has(&shell, "desktop.header.dialog"),
+            "Escape after title edit closes DocInfoDialog"
+        );
+
+        if let Some(dir) = std::env::var_os("AFFINE_PARITY_EVIDENCE").map(std::path::PathBuf::from)
+        {
+            std::fs::create_dir_all(&dir).expect("evidence folder");
+            let save = |shell: &FramePanelTest, path: std::path::PathBuf| {
+                shell.inspect(|_, window, _| {
+                    window
+                        .render_to_image()
+                        .expect("offscreen render")
+                        .save(path)
+                        .expect("save png");
+                });
+            };
+            for (theme_name, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+                // StarterBar on empty non-template page
+                {
+                    let mut st = DesktopAppState::seed_showcase(theme, "2026-12-08");
+                    st.store.set_doc_is_template("doc-arch", true);
+                    let empty_id = st.create_new_doc(DocMode::Page);
+                    st.open_doc_in_active_pane(&empty_id);
+                    let s = FramePanelTest::open(st, 1280);
+                    save(&s, dir.join(format!("starter-bar-{theme_name}.png")));
+                }
+                // Bi-Directional Links expanded + Right Sidebar Info / Outline / Frame / Journal + DocInfoDialog
+                {
+                    let mut st = DesktopAppState::seed_showcase(theme, "2026-12-08");
+                    st.store.set_doc_is_template("doc-arch", true);
+                    st.navigate_active_pane(DesktopRoute::Doc("doc-sync".into()));
+                    st.inspector_tab = Some(DocInspectorTab::Info);
+                    let s = FramePanelTest::open(st, 1280);
+                    save(&s, dir.join(format!("right-sidebar-info-{theme_name}.png")));
+
+                    s.click("desktop.page_footer.toggle");
+                    if let Some(toggle_id) = s.inspect(|_, w, _| {
+                        w.frame_snapshot()
+                            .elements
+                            .keys()
+                            .find(|k| k.starts_with("desktop.page_footer.backlink.toggle."))
+                            .cloned()
+                    }) {
+                        s.click(&toggle_id);
+                    }
+                    save(
+                        &s,
+                        dir.join(format!("bidirectional-links-{theme_name}.png")),
+                    );
+
+                    s.click("desktop.inspector.tab.outline");
+                    s.click("desktop.inspector.outline.settings");
+                    save(
+                        &s,
+                        dir.join(format!("right-sidebar-outline-{theme_name}.png")),
+                    );
+
+                    s.click("desktop.inspector.tab.frame");
+                    s.click("desktop.inspector.frame.settings");
+                    save(
+                        &s,
+                        dir.join(format!("right-sidebar-frame-{theme_name}.png")),
+                    );
+
+                    s.click("desktop.inspector.tab.journal");
+                    save(
+                        &s,
+                        dir.join(format!("right-sidebar-journal-{theme_name}.png")),
+                    );
+
+                    s.click("desktop.topbar.doc_info");
+                    save(&s, dir.join(format!("doc-info-dialog-{theme_name}.png")));
+                }
+            }
         }
     }
 }

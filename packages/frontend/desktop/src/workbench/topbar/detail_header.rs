@@ -184,7 +184,8 @@ pub(in crate::workbench) fn render_detail_header(
             .text_color(palette.text_primary)
             .child(name)
     };
-    let inspector_toggle = last.then(|| {
+    let show_inspector_toggle = last && shell.state.inspector_tab.is_none();
+    let inspector_toggle = show_inspector_toggle.then(|| {
         icon_button(
             id("inspector_toggle"),
             SIDEBAR_TOGGLE_SVG,
@@ -197,7 +198,8 @@ pub(in crate::workbench) fn render_detail_header(
         )
         .w(px(icon_width))
     });
-    let outer_controls = u8::from(show_sidebar_switch) + u8::from(split_visible) + u8::from(last);
+    let outer_controls =
+        u8::from(show_sidebar_switch) + u8::from(split_visible) + u8::from(show_inspector_toggle);
     let control_width = icon_width + gap;
     let remaining = width - 2.0 * inset - control_width * f32::from(outer_controls);
     let readonly = shell.is_workspace_readonly();
@@ -332,6 +334,7 @@ pub(in crate::workbench) fn render_detail_header(
     if !journal {
         let mut title = div().flex().items_center().min_w_0().gap(px(4.0));
         if let Some(edit) = &shell.title_edit
+            && !edit.is_dialog()
             && edit.target == target
         {
             title = title.flex_1().child(edit.input.clone());

@@ -228,15 +228,13 @@ impl Panel<'_> {
         }
         let hidden = rows.iter().filter(|row| row.hidden()).count();
         if hidden != 0 {
-            let noun = if hidden == 1 {
-                "property"
-            } else {
-                "properties"
-            };
+            let locale = crate::i18n::Locale::parse(
+                &self.properties.shell.read(self.app).state.display_language,
+            );
             let label = if expanded {
-                format!("Hide {hidden} {noun}")
+                crate::i18n::page_header_hide_properties(locale, hidden)
             } else {
-                format!("{hidden} more {noun}")
+                crate::i18n::page_header_more_properties(locale, hidden)
             };
             let (button, stop) = self.control("more", &label, Some(icons::ARROW_DOWN_SMALL));
             let controls = self.controls.clone();

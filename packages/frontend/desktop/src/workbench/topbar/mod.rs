@@ -483,6 +483,17 @@ mod tests {
                 .contains_key("desktop.topbar.template_badge")
         );
 
+        let mut open_sidebar = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        open_sidebar.navigate_active_pane(DesktopRoute::Doc("doc-arch".into()));
+        open_sidebar.inspector_tab = Some(crate::DocInspectorTab::Info);
+        let frame_with_sidebar = render_header(open_sidebar, 640);
+        assert!(
+            !frame_with_sidebar
+                .elements
+                .contains_key("desktop.topbar.inspector_toggle"),
+            "topbar must hide duplicate inspector_toggle while right sidebar is open"
+        );
+
         if let Some(dir) =
             std::env::var_os("AFFINE_SETTINGS_EVIDENCE").map(std::path::PathBuf::from)
         {

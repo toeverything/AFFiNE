@@ -4,6 +4,8 @@ mod comments_regressions;
 #[cfg(test)]
 mod comments_tests;
 mod frame_panel;
+mod frame_preview;
+mod frame_settings;
 mod frame_title_input;
 #[cfg(test)]
 mod nondoc_parity_tests;
@@ -26,15 +28,14 @@ use ui::{
 };
 use ui_tokens::{
     FONT_SANS, ThemeMode,
-    icons::{BULLETED_LIST, FRAME},
+    icons::{BULLETED_LIST, FRAME, PROPERTY, SIDEBAR},
 };
 
 pub(super) use super::{
     button, created_at, display_time, max_width, resolve_tag_color, update_tag, vertical_scroll,
 };
 use crate::{
-    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopRoute, INFO_ICON_SVG, JOURNAL_ICON_SVG,
-    SidebarTabPlacement,
+    DesktopFlexExt, DesktopPalette, DesktopRoute, JOURNAL_ICON_SVG, SidebarTabPlacement,
     peek_view::{TOOLTIP_GAP, tooltip_bubble},
     workbench::{DesktopShellView, DocInspectorTab},
 };
@@ -124,7 +125,11 @@ fn tab_meta(
     app: &App,
 ) -> (&'static str, &'static str, &'static [u8]) {
     match tab {
-        DocInspectorTab::Info => ("desktop.inspector.tab.info", "Properties", INFO_ICON_SVG),
+        DocInspectorTab::Info => (
+            "desktop.inspector.tab.info",
+            "Properties",
+            PROPERTY.svg.as_bytes(),
+        ),
         DocInspectorTab::Journal => ("desktop.inspector.tab.journal", "Journal", JOURNAL_ICON_SVG),
         DocInspectorTab::Outline => (
             "desktop.inspector.tab.outline",
@@ -311,11 +316,17 @@ impl RenderOnce for RightSidebar {
         let close_shell = self.shell.clone();
         header = header.child(div().flex_1()).child(
             button("desktop.inspector.close", "", self.palette, true)
+                .snapshot(
+                    ui::snap_id!("desktop.inspector.close"),
+                    Some("desktop.inspector"),
+                )
+                .size(px(28.0))
+                .px(px(0.0))
                 .child(
                     svg()
-                        .data(CLOSE_ICON_SVG)
-                        .size(px(16.0))
-                        .text_color(self.palette.text_secondary),
+                        .data(SIDEBAR.svg.as_bytes())
+                        .size(px(20.0))
+                        .text_color(self.palette.accent),
                 )
                 .on_click(move |_, _, app| {
                     close_shell.update(app, |this, cx| {

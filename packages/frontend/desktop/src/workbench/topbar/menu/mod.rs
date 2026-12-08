@@ -14,7 +14,7 @@ use ui::{
 };
 
 use crate::{
-    DesktopFlexExt, WorkspaceKind, split_view::DocViewMode, state::DocInspectorTab,
+    WorkspaceKind, split_view::DocViewMode, state::DocInspectorTab,
     views_extra::render_doc_info_body,
 };
 
@@ -143,11 +143,17 @@ impl DesktopShellView {
         {
             self.header_overlay = None;
         }
-        if self
-            .title_edit
-            .as_ref()
-            .is_some_and(|edit| edit.target.pane_index(self).is_none())
-        {
+        if self.title_edit.as_ref().is_some_and(|edit| {
+            if edit.is_dialog() {
+                !matches!(
+                    self.header_overlay.as_ref().map(|o| &o.kind),
+                    Some(OverlayKind::Info)
+                ) || self.state.store.active_workspace().id != edit.target.workspace
+                    || !self.state.is_openable_doc(&edit.target.doc)
+            } else {
+                edit.target.pane_index(self).is_none()
+            }
+        }) {
             self.finish_title_edit(true, cx);
         }
     }
@@ -179,6 +185,10 @@ impl DesktopShellView {
         &mut self,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.title_edit.as_ref().is_some_and(|e| e.is_dialog()) && !self.title_is_composing(cx) {
+            self.finish_title_edit(false, cx);
+            return true;
+        }
         let Some(overlay) = &mut self.header_overlay else {
             return false;
         };
@@ -209,6 +219,9 @@ impl DesktopShellView {
     }
 
     pub fn close_header_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.title_edit.as_ref().is_some_and(|e| e.is_dialog()) {
+            self.finish_title_edit(true, cx);
+        }
         if self.header_overlay.take().is_some() {
             self.update_shell_focus(None, window, cx);
             cx.notify();
@@ -627,21 +640,67 @@ pub(in crate::workbench) fn render_header_overlay(
         return None;
     }
     let page_info_title = crate::i18n::header_menu(&shell.state.display_language).page_information;
-    let heading = div()
-        .flex()
-        .flex_shrink(0.0)
-        .items_center()
-        .justify_between()
-        .text_size(px(18.0))
-        .font_weight(ui::FontWeight::SEMIBOLD)
-        .child(page_info_title)
-        .child(icon_button(
-            "desktop.header.dialog.close",
-            icons::CLOSE.svg.as_bytes(),
-            false,
-            palette,
-            cx.listener(|shell, _, window, cx| shell.close_header_overlay(window, cx)),
-        ));
+    let copy = crate::i18n::page_header(&shell.state.display_language);
+    let writable = shell.can_edit_doc(&target.doc);
+    let raw_title = shell
+        .state
+        .store
+        .get_doc(&target.doc)
+        .map(|e| e.meta.title.clone())
+        .unwrap_or_default();
+    let heading = if let Some(edit) = &shell.title_edit
+        && edit.is_dialog()
+        && edit.target.doc == target.doc
+        && edit.target.workspace == target.workspace
+        && writable
+    {
+        div().w_full().child(edit.input.clone()).into_any_element()
+    } else {
+        let display_title: ui::SharedString = if raw_title.trim().is_empty() {
+            ui::SharedString::new_static(copy.untitled)
+        } else {
+            raw_title.clone().into()
+        };
+        let mut el = div()
+            .id("desktop.header.info.title")
+            .snapshot(
+                ui::snap_id!("desktop.header.info.title"),
+                Some("desktop.header.dialog"),
+            )
+            .snapshot_text(display_title.clone())
+            .w_full()
+            .min_h(px(32.0))
+            .px(px(6.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .text_size(px(18.0))
+            .font_weight(ui::FontWeight::SEMIBOLD)
+            .text_color(if raw_title.trim().is_empty() {
+                palette.text_muted
+            } else {
+                palette.text_primary
+            })
+            .truncate()
+            .child(display_title);
+        if writable {
+            let target = target.clone();
+            let original = raw_title;
+            el = el
+                .tab_stop(true)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover_overlay))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.begin_dialog_title_edit(
+                        target.clone(),
+                        original.clone(),
+                        palette,
+                        window,
+                        cx,
+                    );
+                }));
+        }
+        el.into_any_element()
+    };
     let mut card = div()
         .id("desktop.header.dialog")
         .snapshot(

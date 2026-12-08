@@ -419,6 +419,131 @@ impl DesktopDocStore {
         self.touch_meta();
         Some(id)
     }
+
+    /// Returns `true` when `snapshot` has no authored body content (matching BlockSuite `doc.isEmpty`).
+    pub fn is_snapshot_empty(snapshot: &PageSnapshot) -> bool {
+        if !snapshot.detached.is_empty() {
+            return false;
+        }
+        let Some(root) = snapshot.root.as_ref() else {
+            return true;
+        };
+        for child in &root.children {
+            match &child.content {
+                BlockContent::Surface { element_count, .. } => {
+                    if *element_count > 0 || !child.children.is_empty() {
+                        return false;
+                    }
+                }
+                BlockContent::Note { .. } => {
+                    for note_child in &child.children {
+                        match &note_child.content {
+                            BlockContent::Paragraph { text, .. } => {
+                                if !text.is_empty() || !note_child.children.is_empty() {
+                                    return false;
+                                }
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Returns `true` when `doc_id` exists and its authoritative snapshot has no authored content.
+    pub fn is_doc_empty(&self, doc_id: &str) -> bool {
+        let Some(entry) = self.get_doc(doc_id) else {
+            return false;
+        };
+        let snapshot = entry
+            .session
+            .read_page_snapshot()
+            .unwrap_or_else(|_| entry.snapshot.clone());
+        Self::is_snapshot_empty(&snapshot)
+    }
+
+    /// Apply `template_id` in place onto an existing empty document `target_id` without creating
+    /// a new document ID (matching `0.27.5` `duplicateFromTemplate(templateId, doc.id)`).
+    pub fn apply_template_to_empty_doc(
+        &mut self,
+        template_id: &str,
+        target_id: &str,
+        now_ms: i64,
+    ) -> bool {
+        if self.is_readonly_sqlite()
+            || template_id == target_id
+            || !self
+                .get_doc(template_id)
+                .is_some_and(|entry| !entry.meta.trashed)
+            || !self
+                .get_doc(target_id)
+                .is_some_and(|entry| !entry.meta.trashed)
+            || !self.ensure_doc_hydrated(template_id).unwrap_or(false)
+            || !self.ensure_doc_hydrated(target_id).unwrap_or(false)
+            || !self.is_doc_empty(target_id)
+        {
+            return false;
+        }
+        let tpl_title = self
+            .get_doc(template_id)
+            .map(|e| e.meta.title.clone())
+            .unwrap_or_default();
+        let mut target_entry = match self.docs.remove(target_id) {
+            Some(entry) => entry,
+            None => return false,
+        };
+        let cloned = {
+            let Some(tpl_entry) = self.docs.get(template_id) else {
+                self.docs.insert(target_id.to_owned(), target_entry);
+                return false;
+            };
+            clone_template_body_checked(
+                tpl_entry,
+                &mut target_entry.session,
+                &mut self.next_seq,
+                now_ms.max(0) as u64,
+            )
+        };
+        let Ok(cloned_opt) = cloned else {
+            self.docs.insert(target_id.to_owned(), target_entry);
+            return false;
+        };
+        let mut diff_bytes = Vec::new();
+        if let Some((diff, summary)) = cloned_opt {
+            diff_bytes = diff;
+            if let Some(summary) = summary {
+                target_entry.meta.summary = summary;
+            }
+        }
+        if let Ok(snapshot) = target_entry.session.read_page_snapshot() {
+            target_entry.snapshot = snapshot;
+        }
+        target_entry.revision += 1;
+        target_entry.meta.updated_at_ms = now_ms;
+        let current_title_empty = target_entry.meta.title.trim().is_empty()
+            || target_entry
+                .meta
+                .title
+                .trim()
+                .eq_ignore_ascii_case("Untitled");
+        self.docs.insert(target_id.to_owned(), target_entry);
+
+        if !diff_bytes.is_empty() {
+            let _ = self.with_session(now_ms, |ws_session| {
+                let _ = ws_session.merge_local_doc_update(target_id, &diff_bytes, now_ms)?;
+                Ok(())
+            });
+        }
+        self.apply_copied_template_properties(template_id, target_id, now_ms);
+        if current_title_empty && !tpl_title.trim().is_empty() {
+            let _ = self.rename_doc(target_id, &tpl_title, now_ms);
+        }
+        self.touch_meta();
+        true
+    }
 }
 
 fn first_nonempty_block_text(snapshot: &PageSnapshot) -> Option<String> {

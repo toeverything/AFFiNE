@@ -302,7 +302,8 @@ fn non_english_locales_render_localized_tree_menu_filters_save_dialog_and_header
             "{code}"
         );
         assert_ne!(hm.page_information, en_hm.page_information, "{code}");
-        shell.click("desktop.header.dialog.close");
+        shell.window.simulate_click(point(px(10.0), px(10.0)));
+        shell.frame();
 
         // 3. All Docs filter bar: localized field names, operators, and choice values.
         shell.click("desktop.sidebar.all_docs");

@@ -882,7 +882,7 @@ mod tests {
         app.click("desktop.header.menu.doc_info");
         app.click("desktop.header.info.page_width.full");
         assert_eq!(widths(true).len(), 2);
-        app.click("desktop.header.dialog.close");
+        app.press_key("escape");
 
         app.shell(|shell, _, cx| {
             shell.state.inspector_tab = Some(crate::DocInspectorTab::Info);

@@ -115,6 +115,45 @@ impl PlaygroundView {
         }
     }
 
+    /// Current presentation settings `(fill_screen, black_background, hide_toolbar)`.
+    pub fn presentation_settings(&self) -> (bool, bool, bool) {
+        let state = &self.edgeless_presentation;
+        (
+            state.mode == NavigatorMode::Fill,
+            state.black_background,
+            state.hide_toolbar,
+        )
+    }
+
+    /// Update presentation settings and recenter immediately when presenting and mode changes.
+    pub fn set_presentation_settings(
+        &mut self,
+        fill_screen: bool,
+        black_background: bool,
+        hide_toolbar: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let next_mode = if fill_screen {
+            NavigatorMode::Fill
+        } else {
+            NavigatorMode::Fit
+        };
+        let state = &mut self.edgeless_presentation;
+        let mode_changed = state.mode != next_mode;
+        let changed = mode_changed
+            || state.black_background != black_background
+            || state.hide_toolbar != hide_toolbar;
+        state.mode = next_mode;
+        state.black_background = black_background;
+        state.hide_toolbar = hide_toolbar;
+        if mode_changed && self.edgeless.authoring.tool == EdgelessTool::Present {
+            self.center_presentation_frame(self.canvas_rect_cached().1);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_edgeless_authoring_tool(&mut self, tool: EdgelessTool) {
         if self.edgeless.authoring.tool == EdgelessTool::Present {
             self.reset_presentation();

@@ -1,4 +1,8 @@
-//! Bottom-of-page bi-directional links footer rendered via `PlaygroundView::set_page_footer_slot`.
+//! Bottom-of-page starter bar and bi-directional links footer rendered via
+//! `PlaygroundView::set_page_footer_slot`.
+
+mod backlink_preview;
+mod starter_bar;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,10 +23,17 @@ use crate::{
     doc_store::{DatabaseBacklink, DatabaseBacklinks},
     i18n::page_header,
 };
+pub(crate) use backlink_preview::expand_rich_text_plain;
+use backlink_preview::{
+    BacklinkExcerpt, EXCERPT_ROW_HEIGHT, collect_backlink_excerpts, render_backlink_doc_section,
+};
+use starter_bar::{
+    STARTER_BAR_HEIGHT, TEMPLATE_MENU_ROW_HEIGHT, render_starter_bar, should_show_starter_bar,
+};
 
 const COLLAPSED_HEIGHT: f32 = 46.0;
 const SECTION_HEADER_HEIGHT: f32 = 24.0;
-const LINK_ROW_HEIGHT: f32 = 28.0;
+pub(super) const LINK_ROW_HEIGHT: f32 = 28.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum FooterLinkKind {
@@ -56,13 +67,16 @@ struct FooterLinkItem {
     id: String,
     title: String,
     kind: FooterLinkKind,
+    excerpts: Vec<BacklinkExcerpt>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct FooterLinksKey {
     workspace_idx: usize,
     meta_rev: u64,
     link_index_rev: u64,
+    display_language: String,
+    backlink_revs: Vec<(String, u64)>,
 }
 
 struct CachedFooterEntry {
@@ -85,6 +99,8 @@ pub(crate) struct PageFooterCache {
     workspace_id: String,
     last_prune_rev: Option<(usize, u64)>,
     docs: BTreeMap<String, DocFooterCache>,
+    pub(super) expanded_backlink_docs: BTreeSet<(String, String, String)>,
+    pub(super) starter_template_menu_open: BTreeSet<(usize, String, String)>,
 }
 
 impl PageFooterCache {
@@ -164,6 +180,8 @@ fn prune_cache(shell: &DesktopShellView, ws_id: &str) {
     let mut cache = shell.page_footer_cache.borrow_mut();
     if cache.workspace_id != ws_id {
         cache.docs.clear();
+        cache.expanded_backlink_docs.clear();
+        cache.starter_template_menu_open.clear();
         cache.workspace_id = ws_id.to_owned();
         cache.last_prune_rev = Some(rev);
         return;
@@ -176,11 +194,15 @@ fn prune_cache(shell: &DesktopShellView, ws_id: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn footer_content_key(
     pane_idx: usize,
     ws_id: &str,
     doc_id: &str,
     expanded: bool,
+    show_starter: bool,
+    template_menu_rev: Option<u64>,
+    expanded_backlink_ids: &[String],
     display_language: &str,
     links: Option<&(Rc<[FooterLinkItem]>, Rc<[FooterLinkItem]>)>,
     dark: bool,
@@ -194,6 +216,9 @@ fn footer_content_key(
             ws_id,
             doc_id,
             expanded,
+            show_starter,
+            template_menu_rev,
+            expanded_backlink_ids,
             display_language,
             backlink_items,
             outgoing_items,
@@ -216,6 +241,14 @@ pub(crate) fn slot(
     }
     let ws_id = shell.state.store.active_workspace().id.as_str();
     prune_cache(shell, ws_id);
+    let show_starter = should_show_starter_bar(shell, doc_id);
+    let template_menu_open = show_starter
+        && shell
+            .page_footer_cache
+            .borrow()
+            .starter_template_menu_open
+            .iter()
+            .any(|(p, ws, doc)| *p == pane_idx && ws == ws_id && doc == doc_id);
     let expanded = is_footer_expanded(&shell.page_footer_expanded, ws_id, doc_id);
     let (links, settled) = if expanded {
         let Some(entry) = shell.state.store.get_doc(doc_id) else {
@@ -227,29 +260,63 @@ pub(crate) fn slot(
     } else {
         (None, true)
     };
+    let expanded_backlink_ids: Vec<String> = if expanded {
+        shell
+            .page_footer_cache
+            .borrow()
+            .expanded_backlink_docs
+            .iter()
+            .filter(|(ws, doc, _)| ws == ws_id && doc == doc_id)
+            .map(|(_, _, link_doc)| link_doc.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
 
+    let template_menu_rev = template_menu_open.then_some(shell.state.store.derived.meta_rev);
     let content_key = footer_content_key(
         pane_idx,
         ws_id,
         doc_id,
         expanded,
+        show_starter,
+        template_menu_rev,
+        &expanded_backlink_ids,
         shell.state.display_language.as_str(),
         links.as_ref(),
         shell.state.theme == ui_tokens::ThemeMode::Dark,
     );
 
-    let expected_height = match &links {
+    let starter_height = if show_starter {
+        let menu_height = if template_menu_open {
+            let count = shell.state.store.template_docs().len().max(1);
+            count as f32 * TEMPLATE_MENU_ROW_HEIGHT + 20.0
+        } else {
+            0.0
+        };
+        STARTER_BAR_HEIGHT + menu_height + 8.0
+    } else {
+        0.0
+    };
+    let links_height = match &links {
         None => COLLAPSED_HEIGHT,
         Some((backlinks, outgoing)) => {
             let bl_rows = backlinks.len().max(1);
             let out_rows = outgoing.len().max(1);
+            let excerpt_rows: usize = backlinks
+                .iter()
+                .filter(|item| expanded_backlink_ids.contains(&item.id))
+                .map(|item| item.excerpts.len())
+                .sum();
             COLLAPSED_HEIGHT
                 + 16.0
                 + (SECTION_HEADER_HEIGHT * 2.0)
                 + ((bl_rows + out_rows) as f32 * LINK_ROW_HEIGHT)
+                + (excerpt_rows as f32 * EXCERPT_ROW_HEIGHT)
                 + 12.0
         }
     };
+    let expected_height = starter_height + links_height;
 
     let doc_id = doc_id.to_owned();
     let shell = cx.weak_entity();
@@ -260,7 +327,10 @@ pub(crate) fn slot(
         render_footer(
             pane_idx,
             &doc_id,
+            show_starter,
+            template_menu_open,
             expanded,
+            &expanded_backlink_ids,
             links.as_ref().map(|(bl, out)| (&**bl, &**out)),
             palette,
             &entity,
@@ -277,10 +347,20 @@ fn resolve_links(
     outgoing_refs: &[String],
 ) -> (Rc<[FooterLinkItem]>, Rc<[FooterLinkItem]>, bool) {
     let store = &shell.state.store;
+    let backlink_revs: Vec<(String, u64)> = store
+        .backlinks_for(doc_id)
+        .into_iter()
+        .map(|meta| {
+            let rev = store.get_doc(&meta.id).map_or(0, |entry| entry.revision);
+            (meta.id.clone(), rev)
+        })
+        .collect();
     let key = FooterLinksKey {
         workspace_idx: store.active_workspace_idx,
         meta_rev: store.derived.meta_rev,
         link_index_rev: store.derived_work().link_index_updates,
+        display_language: shell.state.display_language.clone(),
+        backlink_revs,
     };
     let mut cache = shell.page_footer_cache.borrow_mut();
     if cache.workspace_id != ws_id {
@@ -322,12 +402,21 @@ fn collect_backlink_items(
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     let store = &shell.state.store;
+    let copy = page_header(&shell.state.display_language);
+    let target_title = store
+        .get_doc(doc_id)
+        .map(|entry| entry.meta.title.as_str())
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(copy.untitled);
     for meta in store.backlinks_for(doc_id) {
         if seen.insert(meta.id.clone()) {
+            let excerpts =
+                collect_backlink_excerpts(store, &meta.id, doc_id, target_title, copy.untitled);
             rows.push(FooterLinkItem {
                 id: meta.id.clone(),
                 title: meta.title.clone(),
                 kind: FooterLinkKind::from_meta(meta),
+                excerpts,
             });
         }
     }
@@ -340,6 +429,11 @@ fn collect_backlink_items(
                 id: entry.meta.id.clone(),
                 title: entry.meta.title.clone(),
                 kind: FooterLinkKind::from_meta(&entry.meta),
+                excerpts: vec![BacklinkExcerpt {
+                    block_id: db_row.database_id.clone(),
+                    preview: db_row.database_name.clone(),
+                    is_edgeless: false,
+                }],
             });
         }
     }
@@ -359,6 +453,7 @@ fn collect_outgoing_items(shell: &DesktopShellView, refs: &[String]) -> Vec<Foot
                 id: entry.meta.id.clone(),
                 title: entry.meta.title.clone(),
                 kind: FooterLinkKind::from_meta(&entry.meta),
+                excerpts: Vec::new(),
             });
         }
     }
@@ -373,7 +468,11 @@ fn footer_toggle_id(pane_idx: usize) -> ui::ElementId {
     ("desktop.page_footer.toggle", pane_idx).into()
 }
 
-fn link_row_element_id(pane_idx: usize, group_key: &'static str, doc_id: &str) -> ui::ElementId {
+pub(super) fn link_row_element_id(
+    pane_idx: usize,
+    group_key: &'static str,
+    doc_id: &str,
+) -> ui::ElementId {
     ui::ElementId::NamedInteger(
         SharedString::new_static("page-footer-link"),
         ui::hash(&(pane_idx, group_key, doc_id)),
@@ -384,7 +483,10 @@ fn link_row_element_id(pane_idx: usize, group_key: &'static str, doc_id: &str) -
 fn render_footer(
     pane_idx: usize,
     doc_id: &str,
+    show_starter: bool,
+    template_menu_open: bool,
     expanded: bool,
+    expanded_backlink_ids: &[String],
     links: Option<(&[FooterLinkItem], &[FooterLinkItem])>,
     palette: DesktopPalette,
     shell_entity: &ui::Entity<DesktopShellView>,
@@ -422,6 +524,19 @@ fn render_footer(
         .flex()
         .flex_col()
         .gap(px(8.0));
+
+    if show_starter {
+        container = container.child(render_starter_bar(
+            pane_idx,
+            ws_id,
+            doc_id,
+            template_menu_open,
+            copy,
+            palette,
+            shell_entity,
+            app,
+        ));
+    }
 
     if !expanded {
         container = container.child(div().w_full().h(px(1.0)).bg(palette.border));
@@ -472,23 +587,23 @@ fn render_footer(
     if let Some((backlinks, outgoing)) = links {
         container = container
             .child(div().w_full().h(px(1.0)).bg(palette.border))
-            .child(render_link_group(
+            .child(render_backlinks_section(
                 pane_idx,
+                ws_id,
+                doc_id,
                 copy.backlinks,
                 copy.no_backlinks,
                 copy.untitled,
-                "backlinks",
                 backlinks,
-                ws_id,
+                expanded_backlink_ids,
                 palette,
                 shell_entity,
             ))
-            .child(render_link_group(
+            .child(render_outgoing_group(
                 pane_idx,
                 copy.outgoing_links,
                 copy.no_outgoing_links,
                 copy.untitled,
-                "outgoing",
                 outgoing,
                 ws_id,
                 palette,
@@ -500,12 +615,59 @@ fn render_footer(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_link_group(
+fn render_backlinks_section(
+    pane_idx: usize,
+    ws_id: &str,
+    doc_id: &str,
+    title: &'static str,
+    empty_label: &'static str,
+    untitled_label: &'static str,
+    links: &[FooterLinkItem],
+    expanded_backlink_ids: &[String],
+    palette: DesktopPalette,
+    shell_entity: &ui::Entity<DesktopShellView>,
+) -> ui::Div {
+    let total_refs: usize = links.iter().map(|item| item.excerpts.len().max(1)).sum();
+    let mut section = div().flex().flex_col().gap(px(2.0)).child(
+        div()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.text_muted)
+            .py(px(2.0))
+            .child(format!("{title} · {total_refs}")),
+    );
+    if links.is_empty() {
+        return section.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(palette.text_muted)
+                .px(px(6.0))
+                .py(px(4.0))
+                .child(empty_label),
+        );
+    }
+    for item in links {
+        let is_open = expanded_backlink_ids.contains(&item.id);
+        section = section.child(render_backlink_doc_section(
+            pane_idx,
+            ws_id,
+            doc_id,
+            item,
+            untitled_label,
+            is_open,
+            palette,
+            shell_entity,
+        ));
+    }
+    section
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_outgoing_group(
     pane_idx: usize,
     title: &'static str,
     empty_label: &'static str,
     untitled_label: &'static str,
-    group_key: &'static str,
     links: &[FooterLinkItem],
     ws_id: &str,
     palette: DesktopPalette,
@@ -542,7 +704,7 @@ fn render_link_group(
         let target_id = id.clone();
         section = section.child(
             div()
-                .id(link_row_element_id(pane_idx, group_key, id.as_str()))
+                .id(link_row_element_id(pane_idx, "outgoing", id.as_str()))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -594,7 +756,7 @@ mod tests {
     use ui_tokens::ThemeMode;
 
     use super::*;
-    use crate::{DesktopAppState, palette_for, register_desktop_fonts};
+    use crate::{DesktopAppState, palette_for, register_desktop_fonts, split_view::DocViewMode};
 
     fn with_test_shell(
         theme: ThemeMode,
@@ -636,14 +798,58 @@ mod tests {
 
     #[test]
     fn language_switch_invalidates_footer_slot_content_key_across_states() {
-        let en_collapsed = footer_content_key(0, "ws-1", "doc-sync", false, "en", None, false);
-        let zh_collapsed = footer_content_key(0, "ws-1", "doc-sync", false, "zh-Hans", None, false);
+        let en_collapsed = footer_content_key(
+            0,
+            "ws-1",
+            "doc-sync",
+            false,
+            false,
+            None,
+            &[],
+            "en",
+            None,
+            false,
+        );
+        let zh_collapsed = footer_content_key(
+            0,
+            "ws-1",
+            "doc-sync",
+            false,
+            false,
+            None,
+            &[],
+            "zh-Hans",
+            None,
+            false,
+        );
         assert_ne!(
             en_collapsed, zh_collapsed,
             "collapsed footer content_key must change on display_language switch"
         );
-        let zh_expanded = footer_content_key(0, "ws-1", "doc-sync", true, "zh-Hans", None, false);
-        let fr_expanded = footer_content_key(0, "ws-1", "doc-sync", true, "fr", None, false);
+        let zh_expanded = footer_content_key(
+            0,
+            "ws-1",
+            "doc-sync",
+            true,
+            false,
+            None,
+            &[],
+            "zh-Hans",
+            None,
+            false,
+        );
+        let fr_expanded = footer_content_key(
+            0,
+            "ws-1",
+            "doc-sync",
+            true,
+            false,
+            None,
+            &[],
+            "fr",
+            None,
+            false,
+        );
         assert_ne!(
             zh_expanded, fr_expanded,
             "expanded footer content_key must change on display_language switch"
@@ -780,6 +986,141 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn starter_bar_shows_only_on_empty_non_template_page_and_switches_to_edgeless() {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut state =
+                            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+                        let empty_id = state.create_new_doc(DocMode::Page);
+                        state.open_doc_in_active_pane(&empty_id);
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("desktop window")
+        });
+        let window = platform.windows().into_iter().next().expect("window");
+        window.request_frame();
+        platform.run_until_parked();
+
+        let (has_starter, has_tpl, has_edgeless, edgeless_bounds) = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let els = &window.frame_snapshot().elements;
+                    (
+                        els.contains_key("desktop.page_footer.starter_bar"),
+                        els.contains_key("desktop.page_footer.starter_bar.template"),
+                        els.contains_key("desktop.page_footer.starter_bar.edgeless"),
+                        els.get("desktop.page_footer.starter_bar.edgeless")
+                            .map(|el| el.bounds),
+                    )
+                })
+                .expect("snapshot")
+        });
+        assert!(has_starter, "empty non-template page must show starter bar");
+        assert!(has_tpl, "starter bar must show Template badge");
+        assert!(has_edgeless, "starter bar must show Edgeless badge");
+
+        let b = edgeless_bounds.expect("edgeless bounds");
+        window.simulate_click(point(px(b.x + b.width / 2.0), px(b.y + b.height / 2.0)));
+        window.request_frame();
+        let mode = app.update(|cx| {
+            handle
+                .update(cx, |view, _, _| view.state.split.active().active_mode())
+                .expect("mode")
+        });
+        assert_eq!(mode, DocViewMode::Edgeless);
+        let default_mode = app.update(|cx| {
+            handle
+                .update(cx, |view, _, _| {
+                    let doc_id = view
+                        .state
+                        .split
+                        .active()
+                        .active_route()
+                        .doc_id()
+                        .expect("doc id")
+                        .to_owned();
+                    view.state
+                        .store
+                        .get_doc(&doc_id)
+                        .expect("doc")
+                        .meta
+                        .default_mode
+                })
+                .expect("default_mode")
+        });
+        assert_eq!(
+            default_mode,
+            DocMode::Edgeless,
+            "starter bar Edgeless badge must persist default_mode as Edgeless"
+        );
+    }
+
+    #[test]
+    fn starter_bar_template_applies_in_place_and_backlink_excerpt_expands_refs() {
+        with_test_shell(ThemeMode::Light, |view, cx, window| {
+            let store = &view.state.store;
+            let excerpts = collect_backlink_excerpts(
+                store,
+                "doc-arch",
+                "doc-sync",
+                "Offline Sync Protocol v1",
+                "Untitled",
+            );
+            assert!(
+                excerpts.iter().any(|e| {
+                    e.preview == "Reference: Offline Sync Protocol v1 and Release Spatial Board"
+                }),
+                "expected expanded ref title in backlink excerpt, got: {excerpts:?}"
+            );
+
+            // In-place template application keeps the same doc_id and hydrates template content.
+            assert!(view.state.store.set_doc_is_template("doc-arch", true));
+            let expected_title = view
+                .state
+                .store
+                .get_doc("doc-arch")
+                .expect("doc-arch")
+                .meta
+                .title
+                .clone();
+            let empty_id = view.state.create_new_doc(DocMode::Page);
+            view.state.open_doc_in_active_pane(&empty_id);
+            let applied = view.state.store.apply_template_to_empty_doc(
+                "doc-arch",
+                &empty_id,
+                1_765_000_001_000,
+            );
+            assert!(applied, "apply_template_to_empty_doc must succeed");
+            assert_eq!(
+                view.state.split.active().active_route().doc_id(),
+                Some(empty_id.as_str()),
+                "in-place template apply must keep the same doc_id open"
+            );
+            let entry = view.state.store.get_doc(&empty_id).expect("applied doc");
+            assert_eq!(entry.meta.title, expected_title);
+            assert!(
+                !view.state.store.doc_is_template(&empty_id),
+                "applied doc must remain a regular doc, not a template"
+            );
+            let _ = (cx, window);
+        });
     }
 
     #[test]

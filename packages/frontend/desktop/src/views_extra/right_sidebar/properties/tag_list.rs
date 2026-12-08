@@ -15,7 +15,7 @@ use super::{
 
 const TAG_HEIGHT: f32 = 22.0;
 const TAG_MAX_WIDTH: f32 = 128.0;
-const TAG_REMOVE_SIZE: f32 = 24.0;
+const TAG_REMOVE_SIZE: f32 = 20.0;
 const TAG_GAP: f32 = 6.0;
 
 impl Properties {
@@ -87,7 +87,7 @@ impl Properties {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(12.0))
+                        .rounded(px(TAG_REMOVE_SIZE / 2.0))
                         .cursor_pointer()
                         .hover(move |style| style.bg(palette.hover_color))
                         .child(
@@ -107,7 +107,14 @@ impl Properties {
         if writable {
             tags.child(self.add_tag_button(picker, scroll, window, app))
         } else if entry.meta.tags.is_empty() {
-            tags.child(div().text_color(palette.text_muted).child("Empty"))
+            let empty = crate::i18n::page_header(&shell.state.display_language).empty;
+            tags.child(
+                div()
+                    .snapshot(ui::snap_id!("{prefix}.tag.empty"), parent_snapshot)
+                    .snapshot_text(empty)
+                    .text_color(palette.text_muted)
+                    .child(empty),
+            )
         } else {
             tags
         }
@@ -119,7 +126,7 @@ mod tests {
     use ui::{point, px};
     use ui_tokens::ThemeMode;
 
-    use super::{TAG_GAP, TAG_HEIGHT};
+    use super::{TAG_GAP, TAG_HEIGHT, TAG_REMOVE_SIZE};
     use crate::{DesktopAppState, DocInspectorTab, editor_host::tests::open_test_shell};
 
     #[test]
@@ -133,7 +140,12 @@ mod tests {
             state.open_doc_in_active_pane(DOC);
             state.inspector_tab = Some(DocInspectorTab::Info);
             let meta = &mut state.store.docs.get_mut(DOC).unwrap().meta;
-            meta.tags = vec!["x".into(), "y".into()];
+            meta.tags = vec![
+                "x".into(),
+                "y".into(),
+                "architecture-notes".into(),
+                "design-system-tokens".into(),
+            ];
             meta.updated_at_ms = UPDATED_MS;
             let (_, app, handle, window) = open_test_shell(state, 1280, 800);
             window.request_frame();
@@ -164,9 +176,20 @@ mod tests {
             );
             let (x, _) = element(&format!("{prefix}.tag.attached.x"));
             let (y, _) = element(&format!("{prefix}.tag.attached.y"));
+            let (last, _) = element(&format!("{prefix}.tag.attached.design-system-tokens"));
             assert_eq!((x.height, y.height), (TAG_HEIGHT, TAG_HEIGHT), "{prefix}");
+            assert!(
+                TAG_REMOVE_SIZE <= TAG_HEIGHT,
+                "{prefix}: remove button size {TAG_REMOVE_SIZE} must not overflow {TAG_HEIGHT}"
+            );
             assert_eq!(x.y, y.y, "{prefix}: short tags share one line");
             assert!(y.x >= x.x + x.width + TAG_GAP, "{prefix}");
+            assert!(
+                last.y >= x.y + TAG_HEIGHT + TAG_GAP - 0.5,
+                "{prefix}: narrow column must wrap overflowing tags onto a second line (x.y={}, last.y={})",
+                x.y,
+                last.y
+            );
         }
     }
 }

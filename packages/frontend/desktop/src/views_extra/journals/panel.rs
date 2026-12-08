@@ -600,6 +600,9 @@ pub(super) fn journal_panel(
                     .child(list_top(scroll, 1, offset)),
             ),
     );
+    root = root.child(super::template_setting::render_journal_template_setting(
+        shell, location, palette, window, app,
+    ));
     if let Some(prompt) =
         render_trash_prompt(&prompt, shell, (palette, theme), window, app, |_, _| {})
     {
