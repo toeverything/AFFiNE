@@ -17,6 +17,7 @@ import {
 import { observeResize } from '../../utils';
 import { IconButton } from '../button';
 import * as styles from './week-date-picker.css';
+import { getWeekDayLabels } from './week-days';
 
 export interface WeekDatePickerHandle {
   /** control cursor manually */
@@ -43,17 +44,16 @@ export const WeekDatePicker = memo(function WeekDatePicker({
 }: WeekDatePickerProps) {
   const weekRef = useRef<HTMLDivElement | null>(null);
   const t = useI18n();
-  // Sunday-first, same labels as the calendar date picker
-  const weekDays = useMemo(
-    () =>
-      t['com.affine.calendar-date-picker.week-days']()
-        .split(/[,،]/)
-        .map(day => day.trim()),
-    [t]
-  );
+  // `t` keeps its identity across language changes, so key the memo on its output
+  const weekDaysText = t['com.affine.calendar-date-picker.week-days']();
+  const language = t.language;
 
   const [cursor, setCursor] = useState(dayjs(value));
   const [dense, setDense] = useState(false);
+  const weekDays = useMemo(() => {
+    const { short, narrow } = getWeekDayLabels(weekDaysText, language);
+    return dense ? narrow : short;
+  }, [weekDaysText, language, dense]);
   const [viewPortSize, setViewPortSize] = useState(7);
 
   useImperativeHandle(handleRef, () => ({
@@ -179,7 +179,6 @@ export const WeekDatePicker = memo(function WeekDatePicker({
         {displayDays.map(day => (
           <Cell
             key={day.toISOString()}
-            dense={dense}
             value={value}
             day={day}
             label={weekDays[day.day()]}
@@ -197,14 +196,13 @@ export const WeekDatePicker = memo(function WeekDatePicker({
 });
 
 interface CellProps {
-  dense: boolean;
   day: dayjs.Dayjs;
   label: string;
   cursor: dayjs.Dayjs;
   value?: string;
   onClick: (day: dayjs.Dayjs) => void;
 }
-const Cell = ({ day, label, dense, value, cursor, onClick }: CellProps) => {
+const Cell = ({ day, label, value, cursor, onClick }: CellProps) => {
   const isActive = day.format(format) === value;
   const isCurrentMonth = day.month() === cursor.month();
   const isToday = day.isSame(dayjs(), 'day');
@@ -222,9 +220,7 @@ const Cell = ({ day, label, dense, value, cursor, onClick }: CellProps) => {
       className={styles.dayCell}
       onClick={() => onClick(day)}
     >
-      <div className={styles.dayCellWeek}>
-        {dense ? label.slice(0, 1) : label}
-      </div>
+      <div className={styles.dayCellWeek}>{label}</div>
       <div className={styles.dayCellDate}>{day.format('D')}</div>
     </button>
   );
