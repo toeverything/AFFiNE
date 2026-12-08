@@ -51,6 +51,14 @@ impl PlaygroundView {
         self.edgeless.last_frame_relayouts
     }
 
+    pub fn edgeless_scroll_zoom(&self) -> bool {
+        self.edgeless_scroll_zoom
+    }
+
+    pub fn set_edgeless_scroll_zoom(&mut self, enabled: bool) {
+        self.edgeless_scroll_zoom = enabled;
+    }
+
     pub(crate) fn on_edgeless_scroll(
         &mut self,
         event: &ScrollEvent,
@@ -64,7 +72,7 @@ impl PlaygroundView {
         self.edgeless_pan_fling = None;
         let delta = event.delta.pixel_delta(px(SCROLL_LINE));
         let (vp_origin, _) = self.canvas_rect_cached();
-        if event.modifiers.control || event.modifiers.platform {
+        if event.modifiers.control || event.modifiers.platform || self.edgeless_scroll_zoom {
             let target_zoom = blocksuite_editor::edgeless::EdgelessCamera::normalize_wheel_delta_y(
                 -f32::from(delta.y),
                 self.edgeless.camera.zoom,
@@ -102,5 +110,64 @@ impl PlaygroundView {
             .zoom_at(target_zoom, event.position, vp_origin);
         self.edgeless.camera_initialized = true;
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{Modifiers, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px};
+
+    use crate::edgeless::edgeless_toolbar_tests::start_edgeless_toolbar_view;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn edgeless_scroll_zoom_toggles_unmodified_wheel_between_pan_and_zoom() {
+        let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+        hw.request_frame();
+
+        let wheel = |dy: f32| {
+            PlatformInput::Scroll(ScrollEvent {
+                position: point(px(400.0), px(300.0)),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+                modifiers: Modifiers::none(),
+                touch_phase: TouchPhase::Moved,
+                source: ui::ScrollSource::Pointer,
+            })
+        };
+
+        // Default (`edgeless_scroll_zoom == false`): unmodified wheel pans and keeps zoom constant.
+        let before = app
+            .update(|cx| {
+                win.update(cx, |v, _, _| {
+                    assert!(!v.edgeless_scroll_zoom());
+                    v.edgeless_camera()
+                })
+            })
+            .expect("read camera");
+        hw.dispatch_input(wheel(-60.0));
+        let after_pan = app
+            .update(|cx| win.update(cx, |v, _, _| v.edgeless_camera()))
+            .expect("read camera");
+        assert!((after_pan.zoom - before.zoom).abs() < 1e-5);
+        assert!((after_pan.pan_y - before.pan_y).abs() > 1.0);
+
+        // Enabled (`edgeless_scroll_zoom == true`): unmodified wheel zooms the canvas.
+        app.update(|cx| win.update(cx, |v, _, _| v.set_edgeless_scroll_zoom(true)))
+            .expect("enable scroll zoom");
+        hw.dispatch_input(wheel(-60.0));
+        let after_zoom = app
+            .update(|cx| {
+                win.update(cx, |v, _, _| {
+                    assert!(v.edgeless_scroll_zoom());
+                    v.edgeless_camera()
+                })
+            })
+            .expect("read camera");
+        assert!(
+            (after_zoom.zoom - after_pan.zoom).abs() > 1e-3,
+            "expected zoom change with edgeless_scroll_zoom=true: before={} after={}",
+            after_pan.zoom,
+            after_zoom.zoom
+        );
     }
 }

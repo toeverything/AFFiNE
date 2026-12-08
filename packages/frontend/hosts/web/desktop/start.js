@@ -5,6 +5,23 @@ import {
 } from '../src/idb-storage.js';
 import { createDesktopCloud } from './cloud.js';
 import { installDesktopExternalDrop } from './external-drop.js';
+import {
+  bootstrapOpenInApp,
+  buildDesktopAppDeepLink,
+  OPEN_LINK_MODE_KEY,
+  readOpenLinkMode,
+  resolveDesktopAppTarget,
+  writeOpenLinkMode,
+} from './open-in-app.js';
+
+export {
+  bootstrapOpenInApp,
+  buildDesktopAppDeepLink,
+  OPEN_LINK_MODE_KEY,
+  readOpenLinkMode,
+  resolveDesktopAppTarget,
+  writeOpenLinkMode,
+};
 
 const defaultFonts = [
   'Inter-VariableFont_slnt,wght.ttf',
@@ -1013,6 +1030,12 @@ export async function startDesktop(
   if (href && origin && wasm.is_web_desktop_public_url?.(href, origin)) {
     mountShell(undefined, href);
     return null;
+  }
+  if (href && origin) {
+    bootstrapOpenInApp(env, {
+      localWorkspaceIds: wasm.web_desktop_workspace_ids?.() ?? [],
+      ...resolveDesktopAppTarget(origin),
+    });
   }
 
   // Tabs of one origin read the stores and seed the empty workspaces one at a

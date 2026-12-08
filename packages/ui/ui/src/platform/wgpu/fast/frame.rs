@@ -81,6 +81,7 @@ pub(crate) struct FrameTarget<'a> {
     pub(crate) bind_group_layouts: &'a WgpuBindGroupLayouts,
     pub(crate) atlas: &'a WgpuAtlas,
     pub(crate) atlas_sampler: &'a wgpu::Sampler,
+    pub(crate) atlas_sampler_nearest: &'a wgpu::Sampler,
     pub(crate) globals_bind_group: &'a wgpu::BindGroup,
     pub(crate) path_globals_bind_group: &'a wgpu::BindGroup,
     pub(crate) path_intermediate_view: Option<&'a wgpu::TextureView>,
@@ -149,6 +150,7 @@ impl FrameHost for WgpuRendererCore {
             bind_group_layouts: &resources.bind_group_layouts,
             atlas: &self.atlas,
             atlas_sampler: &resources.atlas_sampler,
+            atlas_sampler_nearest: &resources.atlas_sampler_nearest,
             globals_bind_group: &resources.globals_bind_group,
             path_globals_bind_group: &resources.path_globals_bind_group,
             path_intermediate_view: resources.path_intermediate_view.as_ref(),
@@ -714,11 +716,17 @@ pub(crate) fn draw_scene(
     draw: &SceneDraw,
 ) {
     let pipelines = target.pipelines;
-    let texture_bind_group = |label: &str, view: &wgpu::TextureView| {
+    let texture_bind_group = |label: &str, view: &wgpu::TextureView, nearest: bool| {
+        let sampler = if nearest {
+            target.atlas_sampler_nearest
+        } else {
+            target.atlas_sampler
+        };
         state.bind_groups.texture(
             target.device,
             &target.bind_group_layouts.texture,
-            target.atlas_sampler,
+            sampler,
+            nearest,
             label,
             view,
         )
@@ -726,7 +734,7 @@ pub(crate) fn draw_scene(
     let intermediate = draw
         .path_targets
         .intermediate
-        .map(|view| texture_bind_group("path_intermediate_texture_bind_group", view));
+        .map(|view| texture_bind_group("path_intermediate_texture_bind_group", view, false));
 
     let mut steps = Vec::new();
     let mut clip_sets = Vec::new();
@@ -842,7 +850,8 @@ pub(crate) fn draw_scene(
                 range,
             ),
             PrimitiveBatch::MonochromeSprites { texture_id, range } => {
-                let Some(texture) = atlas_bind_group(target.atlas, &texture_bind_group, texture_id)
+                let Some(texture) =
+                    atlas_bind_group(target.atlas, &texture_bind_group, texture_id, false)
                 else {
                     continue;
                 };
@@ -857,7 +866,8 @@ pub(crate) fn draw_scene(
                 );
             }
             PrimitiveBatch::SubpixelSprites { texture_id, range } => {
-                let Some(texture) = atlas_bind_group(target.atlas, &texture_bind_group, texture_id)
+                let Some(texture) =
+                    atlas_bind_group(target.atlas, &texture_bind_group, texture_id, false)
                 else {
                     continue;
                 };
@@ -875,8 +885,12 @@ pub(crate) fn draw_scene(
                 );
             }
             PrimitiveBatch::PolychromeSprites { texture_id, range } => {
-                let Some(texture) = atlas_bind_group(target.atlas, &texture_bind_group, texture_id)
-                else {
+                let Some(texture) = atlas_bind_group(
+                    target.atlas,
+                    &texture_bind_group,
+                    texture_id,
+                    draw.scene.nearest_image_sampling,
+                ) else {
                     continue;
                 };
                 draw_batch(
@@ -902,13 +916,15 @@ pub(crate) fn draw_scene(
 /// view renders again, and is skipped, as upstream's `draw_sprites` does.
 fn atlas_bind_group(
     atlas: &WgpuAtlas,
-    texture_bind_group: &impl Fn(&str, &wgpu::TextureView) -> wgpu::BindGroup,
+    texture_bind_group: &impl Fn(&str, &wgpu::TextureView, bool) -> wgpu::BindGroup,
     texture_id: AtlasTextureId,
+    nearest: bool,
 ) -> Option<wgpu::BindGroup> {
     let texture_info = atlas.get_texture_info(texture_id)?;
     Some(texture_bind_group(
         "atlas_texture_bind_group",
         &texture_info.view,
+        nearest,
     ))
 }
 

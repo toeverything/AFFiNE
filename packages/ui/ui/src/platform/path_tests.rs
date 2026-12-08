@@ -412,3 +412,74 @@ fn path_pool_reuses_uploads_and_survives_turning_over() {
     let mut fresh = WgpuHeadlessRenderer::with_instance_texture(true).expect("renderer");
     assert!(render(&mut fresh, &paths) == first);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn polychrome_image_antialiasing_switches_between_linear_and_nearest() {
+    use std::borrow::Cow;
+
+    use crate::{AtlasKey, Corners, PaddedBool32, PolychromeSprite, RenderImageParams};
+
+    let mut renderer = WgpuHeadlessRenderer::new().expect("renderer");
+    let atlas = renderer.sprite_atlas();
+    // 2x2 BGRA checkerboard: top-left white, top-right black, bottom-left black, bottom-right white.
+    let pixels: [u8; 16] = [
+        255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255,
+    ];
+    let tile = atlas
+        .get_or_insert_with(
+            AtlasKey::Image(RenderImageParams {
+                image_id: crate::ImageId(900_001),
+                frame_index: 0,
+            }),
+            &mut || {
+                Ok(Some((
+                    size(DevicePixels(2), DevicePixels(2)),
+                    Cow::Borrowed(&pixels[..]),
+                )))
+            },
+        )
+        .expect("atlas insert")
+        .expect("tile");
+
+    let render_mode = |renderer: &mut WgpuHeadlessRenderer, nearest: bool| {
+        let mut scene = Scene::default();
+        scene.nearest_image_sampling = nearest;
+        let bounds = Bounds::new(
+            point(ScaledPixels(0.0), ScaledPixels(0.0)),
+            size(ScaledPixels(32.0), ScaledPixels(32.0)),
+        );
+        scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            tile,
+            grayscale: PaddedBool32::from(false),
+            opacity: 1.0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            corner_radii: Corners::default(),
+            transformation: TransformationMatrix::unit(),
+            local_content_mask: ContentMask { bounds },
+            pad2: [0; 2],
+        });
+        scene.finish();
+        renderer
+            .render_scene_to_image(&scene, size(DevicePixels(32), DevicePixels(32)))
+            .expect("render")
+    };
+
+    let linear = render_mode(&mut renderer, false);
+    let nearest = render_mode(&mut renderer, true);
+
+    let count_blended =
+        |img: &image::RgbaImage| img.pixels().filter(|px| px[0] > 10 && px[0] < 245).count();
+    assert!(
+        count_blended(&linear) > 0,
+        "linear image antialiasing must produce blended intermediate pixels across 2x2 upscale"
+    );
+    assert_eq!(
+        count_blended(&nearest),
+        0,
+        "nearest-neighbor image sampling must produce crisp unblended black/white pixels"
+    );
+}

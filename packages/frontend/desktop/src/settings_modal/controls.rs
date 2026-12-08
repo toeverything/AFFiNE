@@ -11,8 +11,29 @@ use ui::{
 
 use super::MODAL_ID;
 use crate::{
-    DesktopAppState, DesktopFlexExt, DesktopPalette, doc_store::PageWidth,
-    workbench::DesktopShellView,
+    DesktopAppState, DesktopFlexExt, DesktopPalette,
+    doc_store::PageWidth,
+    workbench::{DesktopShellView, editor_prefs},
+};
+
+pub(super) fn update_editor_setting(
+    shell: &WeakEntity<DesktopShellView>,
+    app: &mut App,
+    mutate: impl FnOnce(&mut DesktopAppState),
+) {
+    let _ = shell.update(app, |view, cx| {
+        mutate(&mut view.state);
+        editor_prefs::save_editor_settings_to(
+            view.state.prefs_path.as_deref(),
+            &view.state.editor_settings,
+        );
+        cx.notify();
+    });
+}
+
+pub(super) use super::editor_page::{
+    date_format_menu_state as settings_menu_state,
+    edgeless_dropdown::text_menu as settings_text_menu,
 };
 
 #[derive(Clone)]

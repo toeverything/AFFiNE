@@ -238,6 +238,7 @@ pub struct PlaygroundView {
     /// Window size of the latest frame, in logical pixels.
     pub(crate) window_size: (f32, f32),
     pub(crate) edgeless: edgeless::EdgelessCanvasState,
+    pub(crate) edgeless_scroll_zoom: bool,
     pub(crate) edgeless_presentation: edgeless::Presentation,
     pub(crate) edgeless_camera_transition: Option<edgeless::CameraTransition>,
     pub(crate) edgeless_shape_picker_presence: Option<edgeless::ShapePickerPresence>,
@@ -501,6 +502,7 @@ impl PlaygroundView {
             copied_timer: None,
             slash_preview_timer: None,
             edgeless_runtime: Default::default(),
+            edgeless_scroll_zoom: false,
             html_embed_scope_id: Self::alloc_html_embed_scope_id(),
             host_embeds_shielded: false,
             _tasks: tasks,

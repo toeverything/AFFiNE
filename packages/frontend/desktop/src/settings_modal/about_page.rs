@@ -249,33 +249,42 @@ impl SettingsModal {
     ) -> Vec<Div> {
         let palette = self.palette;
         let state = self.shell.read(app).state();
-        let web = cfg!(target_family = "wasm") || state.web_chrome;
         let about = about_strings(&state.display_language);
-        let versions = [("app", "AFFiNE"), ("editor", t.editor_version)]
-            .into_iter()
-            .map(|(id, name)| {
-                setting_row(name, APP_VERSION, palette)
+        let app_row = div()
+            .flex()
+            .items_center()
+            .gap(px(20.0))
+            .snapshot(
+                ui::snap_id!("desktop.settings.about.version.app"),
+                Some(MODAL_ID),
+            )
+            .snapshot_text(ui::snap_id!("AFFiNE\n{APP_VERSION}"))
+            .child(
+                div()
                     .snapshot(
-                        ui::snap_id!("desktop.settings.about.version.{id}"),
+                        ui::snap_id!("desktop.settings.about.app_icon"),
                         Some(MODAL_ID),
                     )
-                    .snapshot_text(ui::snap_id!("{name}\n{APP_VERSION}"))
-            })
-            .chain(std::iter::once(
-                setting_row(
-                    "Updates",
-                    if web {
-                        "Updates are managed by this site."
-                    } else {
-                        "Automatic updates are unavailable in this build."
-                    },
-                    palette,
-                )
-                .snapshot(
-                    ui::snap_id!("desktop.settings.about.updates"),
-                    Some(MODAL_ID),
-                ),
-            ));
+                    .size(px(56.0))
+                    .flex_shrink(0.0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .data(icons::LOGO_1.svg.as_bytes())
+                            .size(px(56.0))
+                            .text_color(palette.text_primary),
+                    ),
+            )
+            .child(setting_row("AFFiNE", APP_VERSION, palette));
+        let editor_row = setting_row(t.editor_version, APP_VERSION, palette)
+            .snapshot(
+                ui::snap_id!("desktop.settings.about.version.editor"),
+                Some(MODAL_ID),
+            )
+            .snapshot_text(ui::snap_id!("{}\n{APP_VERSION}", t.editor_version));
+        let versions = [app_row, editor_row];
         let contact: Vec<_> = [
             (
                 "desktop.settings.about.website",
@@ -348,6 +357,9 @@ mod tests {
                     .collect();
                 assert_eq!(violations, Vec::new(), "{theme:?}");
                 for id in [
+                    "desktop.settings.about.version.app",
+                    "desktop.settings.about.app_icon",
+                    "desktop.settings.about.version.editor",
                     "desktop.settings.about.website",
                     "desktop.settings.about.community",
                     "desktop.settings.about.github",
@@ -360,6 +372,24 @@ mod tests {
                 ] {
                     assert!(snap.elements.contains_key(id), "missing {id} in {theme:?}");
                 }
+                assert!(
+                    !snap.elements.contains_key("desktop.settings.about.updates"),
+                    "unexpected updates row in {theme:?}"
+                );
+                let row_bounds = snap.elements["desktop.settings.about.version.app"].bounds;
+                let icon_bounds = snap.elements["desktop.settings.about.app_icon"].bounds;
+                assert!(
+                    (icon_bounds.x - row_bounds.x).abs() <= 1.0,
+                    "app icon should sit at left edge of row in {theme:?}: icon={icon_bounds:?} row={row_bounds:?}"
+                );
+                assert!(
+                    (icon_bounds.width - 56.0).abs() <= 0.5,
+                    "{theme:?}: {icon_bounds:?}"
+                );
+                assert!(
+                    (icon_bounds.height - 56.0).abs() <= 0.5,
+                    "{theme:?}: {icon_bounds:?}"
+                );
             });
         }
     }

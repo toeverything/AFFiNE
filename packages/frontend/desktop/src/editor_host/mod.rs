@@ -35,7 +35,6 @@ use crate::{
     doc_store::DesktopDocStore,
     playground_theme_for,
     split_view::{DocViewMode, PaneId},
-    state::EditorFontPreferences,
     workbench::{DesktopShellView, LocalWorkspaces},
 };
 
@@ -71,9 +70,7 @@ pub struct DesktopEditorHost {
     focused_pane: Option<PaneId>,
     peek_rendered_this_frame: bool,
     syncing: bool,
-    editor_font: EditorFontPreferences,
-    hide_code_line_numbers: bool,
-    edgeless_defaults: blocksuite_editor::edgeless::EdgelessDefaults,
+    host_settings: settings_sync::HostEditorSettings,
     stage: Option<presentation::Stage>,
     pub(super) today: Option<affine_client::domain::CivilDate>,
     pub(super) last_state_today: Option<affine_client::domain::CivilDate>,
@@ -357,10 +354,11 @@ impl DesktopEditorHost {
         let last_synced_mode = Rc::new(Cell::new(pg_mode));
         let pending_open_doc = Rc::new(RefCell::new(None::<(String, bool)>));
         let reference_shift = self.reference_shift.clone();
+        let effective_theme = settings_sync::effective_doc_theme(pg_mode, doc_id, theme, store);
         let entity = cx.new(|cx| {
             PlaygroundView::with_options(
                 PlaygroundOptions {
-                    theme: playground_theme_for(theme),
+                    theme: playground_theme_for(effective_theme),
                     mode: pg_mode,
                     hide_chrome: true,
                     page_readonly: readonly,
@@ -374,17 +372,11 @@ impl DesktopEditorHost {
         let pending_open_cb = pending_open_doc.clone();
         let fullscreen_changed = Rc::new(Cell::new(false));
         let fullscreen_callback = fullscreen_changed.clone();
-        let font = self.editor_font;
-        let show_code_line_numbers = !self.hide_code_line_numbers;
-        let edgeless_defaults = self.edgeless_defaults.clone();
         let (view_rev, view_sv) = entity.update(cx, |view, cx| {
             view.set_block_link_origin(origin);
             view.set_web_desktop_link_mode(cfg!(target_arch = "wasm32"));
             view.set_embedded_bounds(width, height);
-            view.set_editor_font_style(font.style, cx);
-            view.set_editor_font_size(f32::from(font.size()), cx);
-            view.set_default_code_line_numbers(show_code_line_numbers, cx);
-            view.set_edgeless_defaults(edgeless_defaults, cx);
+            self.host_settings.apply_to_new_view(view, cx);
             if pane_id.is_some() {
                 view.set_on_presentation_fullscreen_change(move |_| fullscreen_callback.set(true));
             }
@@ -604,6 +596,7 @@ impl DesktopEditorHost {
             .get(&store.active_workspace().id)
             .map(String::as_str);
         let pg_mode = to_pg_mode(mode);
+        let effective_theme = settings_sync::effective_doc_theme(pg_mode, doc_id, theme, store);
         if let Some(mounted) = self.pane_editors.get_mut(&pane_id)
             && mounted.workspace_id == store.active_workspace().id
         {
@@ -612,7 +605,7 @@ impl DesktopEditorHost {
                 origin,
                 doc_id,
                 pg_mode,
-                theme,
+                effective_theme,
                 readonly,
                 pane_width,
                 pane_height,
@@ -666,11 +659,21 @@ impl DesktopEditorHost {
             .get(&store.active_workspace().id)
             .map(String::as_str);
         let pg_mode = to_pg_mode(mode);
+        let effective_theme = settings_sync::effective_doc_theme(pg_mode, doc_id, theme, store);
         if let Some(mounted) = self.peek_editor.as_mut()
             && mounted.workspace_id == store.active_workspace().id
         {
             let entity = Self::update_mounted(
-                mounted, origin, doc_id, pg_mode, theme, readonly, width, height, store, cx,
+                mounted,
+                origin,
+                doc_id,
+                pg_mode,
+                effective_theme,
+                readonly,
+                width,
+                height,
+                store,
+                cx,
             );
             if entity.is_some() {
                 self.peek_rendered_this_frame = true;

@@ -142,6 +142,8 @@ pub struct MetalRenderer {
     monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     pub(crate) polychrome_sprites_pipeline_state:
         Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    pub(crate) polychrome_sprites_nearest_pipeline_state:
+        Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     pub(crate) unit_vertices: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(crate) instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
@@ -364,6 +366,14 @@ impl MetalRenderer {
             "polychrome_sprite_fragment",
             MTLPixelFormat::BGRA8Unorm,
         )?;
+        let polychrome_sprites_nearest_pipeline_state = build_pipeline_state(
+            &device,
+            &library,
+            "polychrome_sprites_nearest",
+            "polychrome_sprite_vertex",
+            "polychrome_sprite_nearest_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        )?;
         let surfaces_pipeline_state = build_pipeline_state(
             &device,
             &library,
@@ -411,6 +421,7 @@ impl MetalRenderer {
             underlines_pipeline_state,
             monochrome_sprites_pipeline_state,
             polychrome_sprites_pipeline_state,
+            polychrome_sprites_nearest_pipeline_state,
             surfaces_pipeline_state,
             unit_vertices,
             instance_buffer_pool,
@@ -1154,6 +1165,7 @@ impl MetalRenderer {
         &self,
         texture_id: AtlasTextureId,
         sprites: Range<usize>,
+        nearest: bool,
         instance_bindings: &InstanceBindings,
         viewport_size: Size<DevicePixels>,
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
@@ -1170,7 +1182,12 @@ impl MetalRenderer {
             DevicePixels(texture.width() as i32),
             DevicePixels(texture.height() as i32),
         );
-        command_encoder.setRenderPipelineState(&self.polychrome_sprites_pipeline_state);
+        let pipeline = if nearest {
+            &self.polychrome_sprites_nearest_pipeline_state
+        } else {
+            &self.polychrome_sprites_pipeline_state
+        };
+        command_encoder.setRenderPipelineState(pipeline);
         // SAFETY: The scene's sprite range, six unit vertices, and copied sizes match the shader layouts and slots.
         // Metal retains the buffers and texture, and writer.finish publishes the instance writes.
         unsafe {

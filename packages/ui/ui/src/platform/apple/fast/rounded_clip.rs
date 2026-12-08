@@ -127,6 +127,7 @@ pub(crate) fn draw(
     encode(
         renderer,
         scene,
+        scene.nearest_image_sampling,
         bindings,
         writer,
         texture,
@@ -144,6 +145,7 @@ pub(crate) fn draw(
 fn encode(
     renderer: &mut MetalRenderer,
     scene: &Scene,
+    nearest_image_sampling: bool,
     bindings: &InstanceBindings,
     writer: &mut InstanceBufferWriter,
     texture: &ProtocolObject<dyn MTLTexture>,
@@ -196,6 +198,7 @@ fn encode(
                         encoder = encode(
                             renderer,
                             child,
+                            nearest_image_sampling || child.nearest_image_sampling,
                             &child_bindings,
                             writer,
                             texture,
@@ -208,8 +211,14 @@ fn encode(
                         clips.pop();
                     }
                 } else {
-                    renderer
-                        .draw_polychrome_sprites(texture_id, range, bindings, viewport, &encoder);
+                    renderer.draw_polychrome_sprites(
+                        texture_id,
+                        range,
+                        nearest_image_sampling || scene.nearest_image_sampling,
+                        bindings,
+                        viewport,
+                        &encoder,
+                    );
                 }
             }
             PrimitiveBatch::Paths(range) => {

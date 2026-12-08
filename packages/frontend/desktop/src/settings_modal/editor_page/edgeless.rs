@@ -1,5 +1,7 @@
 //! Edgeless default property settings section (Note, Text, Frame, Pen, Mind Map, Shapes, Connector).
 
+use std::rc::Rc;
+
 use blocksuite_editor::edgeless::{
     EdgelessDefaults, NOTE_BACKGROUND_PALETTES,
     defaults::{
@@ -21,7 +23,7 @@ use super::{
         font_weight_opts, line_width_slider, radio_group, reset_button, setting_group,
         setting_row_line, text_align_opts,
     },
-    edgeless_dropdown::{color_dropdown, dropdown_select},
+    edgeless_dropdown::{color_dropdown, dropdown_select, text_menu},
     edgeless_i18n::EdgelessStrings,
     edgeless_preview::{frame_preview, mindmap_preview, note_preview, pen_preview, text_preview},
     edgeless_shapes::{build_connector_group, build_shapes_group},
@@ -29,13 +31,20 @@ use super::{
 };
 use crate::{
     DesktopFlexExt, DesktopPalette,
-    settings_modal::{MODAL_ID, controls::FocusStops},
+    settings_modal::{
+        MODAL_ID,
+        controls::{FocusStops, control_row},
+        template_picker::toggle_switch_snap,
+    },
+    state::EdgelessDefaultTheme,
     workbench::DesktopShellView,
 };
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn edgeless_section(
     shell: &Entity<DesktopShellView>,
+    edgeless_default_theme: EdgelessDefaultTheme,
+    edgeless_scroll_zoom: bool,
     defaults: &EdgelessDefaults,
     t: &EdgelessStrings,
     mode: ThemeMode,
@@ -89,6 +98,77 @@ pub(super) fn edgeless_section(
                 d.connector = ConnectorProps::default();
             });
         },
+    );
+
+    let general_theme_row = control_row(
+        t.default_theme_title,
+        t.default_theme_desc,
+        text_menu(
+            "eg-default-theme",
+            ui::snap_id!("desktop.settings.editor.edgeless_default_theme"),
+            &[
+                (
+                    ui::snap_id!("desktop.settings.editor.edgeless_default_theme.specified"),
+                    t.default_theme_specified,
+                    EdgelessDefaultTheme::Specified,
+                ),
+                (
+                    ui::snap_id!("desktop.settings.editor.edgeless_default_theme.dark"),
+                    t.default_theme_dark,
+                    EdgelessDefaultTheme::Dark,
+                ),
+                (
+                    ui::snap_id!("desktop.settings.editor.edgeless_default_theme.light"),
+                    t.default_theme_light,
+                    EdgelessDefaultTheme::Light,
+                ),
+                (
+                    ui::snap_id!("desktop.settings.editor.edgeless_default_theme.auto"),
+                    t.default_theme_auto,
+                    EdgelessDefaultTheme::Auto,
+                ),
+            ],
+            edgeless_default_theme,
+            false,
+            mode,
+            palette,
+            menu,
+            stops,
+            window,
+            app,
+            {
+                let theme_shell = weak.clone();
+                move |next_theme, app| {
+                    update_editor_setting(&theme_shell, app, |state| {
+                        state.editor_settings.edgeless_default_theme = next_theme;
+                    });
+                }
+            },
+        ),
+        stacked,
+        palette,
+    );
+    let scroll_zoom_shell = weak.clone();
+    let general_scroll_row = control_row(
+        t.scroll_zoom_title,
+        t.scroll_zoom_desc,
+        toggle_switch_snap(
+            "eg-scroll-zoom",
+            ui::snap_id!("desktop.settings.editor.edgeless_scroll_zoom"),
+            edgeless_scroll_zoom,
+            false,
+            palette,
+            stops,
+            window,
+            app,
+            Rc::new(move |enabled, app| {
+                update_editor_setting(&scroll_zoom_shell, app, |state| {
+                    state.editor_settings.edgeless_scroll_zoom = enabled;
+                });
+            }),
+        ),
+        stacked,
+        palette,
     );
 
     let note_group = build_note_group(
@@ -152,6 +232,8 @@ pub(super) fn edgeless_section(
                     )
                     .child(reset_all_btn),
             )
+            .child(general_theme_row)
+            .child(general_scroll_row)
             .child(note_group)
             .child(text_group)
             .child(frame_group)

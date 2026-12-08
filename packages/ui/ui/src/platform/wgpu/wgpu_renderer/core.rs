@@ -7,6 +7,7 @@ pub(crate) struct WgpuResources {
     pub(crate) pipelines: WgpuPipelines,
     pub(crate) bind_group_layouts: WgpuBindGroupLayouts,
     pub(crate) atlas_sampler: wgpu::Sampler,
+    pub(crate) atlas_sampler_nearest: wgpu::Sampler,
     pub(crate) globals_buffer: wgpu::Buffer,
     pub(crate) globals_bind_group: wgpu::BindGroup,
     pub(crate) path_globals_bind_group: wgpu::BindGroup,
@@ -118,6 +119,12 @@ impl WgpuRendererCore {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let atlas_sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("atlas_sampler_nearest"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
         let uniform_alignment = device.limits().min_uniform_buffer_offset_alignment as u64;
         let globals_size = std::mem::size_of::<GlobalParams>() as u64;
         let gamma_size = std::mem::size_of::<GammaParams>() as u64;
@@ -202,6 +209,7 @@ impl WgpuRendererCore {
                 pipelines,
                 bind_group_layouts,
                 atlas_sampler,
+                atlas_sampler_nearest,
                 globals_buffer,
                 globals_bind_group,
                 path_globals_bind_group,

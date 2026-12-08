@@ -11,6 +11,7 @@ pub fn source(source: &str) -> String {
         "underline_fragment",
         "monochrome_sprite_fragment",
         "polychrome_sprite_fragment",
+        "polychrome_sprite_nearest_fragment",
         "path_sprite_fragment",
         "surface_fragment",
     ] {

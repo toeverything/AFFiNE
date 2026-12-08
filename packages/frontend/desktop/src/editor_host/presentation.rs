@@ -22,6 +22,7 @@ impl DesktopEditorHost {
         window: &mut Window,
         cx: &mut Context<DesktopShellView>,
     ) -> Option<Entity<PlaygroundView>> {
+        window.set_image_antialiasing(state.editor_settings.image_antialiasing);
         let pane = state.split.active();
         let tab = pane.active_tab();
         let eligible = self.pane_editors.get(&pane.id).filter(|mounted| {

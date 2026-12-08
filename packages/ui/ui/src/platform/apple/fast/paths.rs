@@ -279,6 +279,7 @@ pub(crate) fn draw_primitives_to_texture(
                 .draw_polychrome_sprites(
                     texture_id,
                     range,
+                    scene.nearest_image_sampling,
                     instance_bindings,
                     viewport_size,
                     &command_encoder,

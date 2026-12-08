@@ -1152,6 +1152,7 @@ pub struct Window {
     pub(crate) sprite_atlas: Arc<dyn PlatformAtlas>,
     pub(crate) text_system: Rc<WindowTextSystem>,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    image_antialiasing: bool,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
     ///
@@ -2129,6 +2130,7 @@ impl Window {
             sprite_atlas,
             text_system,
             text_rendering_mode: cx.text_rendering_mode.clone(),
+            image_antialiasing: true,
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
@@ -3273,6 +3275,20 @@ impl Window {
         self.capslock
     }
 
+    /// Sets whether scaled images use smooth linear filtering (`true`) or nearest-neighbor
+    /// pixel sampling (`false`).
+    pub fn set_image_antialiasing(&mut self, enabled: bool) {
+        if self.image_antialiasing != enabled {
+            self.image_antialiasing = enabled;
+            self.refresh();
+        }
+    }
+
+    /// Returns whether smooth linear image filtering is enabled for this window.
+    pub fn image_antialiasing(&self) -> bool {
+        self.image_antialiasing
+    }
+
     /// Produces a new frame and assigns it to `rendered_frame`. To actually show
     /// the contents of the new [`Scene`], use [`Self::present`].
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
@@ -3322,6 +3338,7 @@ impl Window {
         }
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
+        self.next_frame.scene.nearest_image_sampling = !self.image_antialiasing;
 
         // Register requested input handler with the platform window.
         // Use .take() instead of .pop() to preserve Vec length, so that cached

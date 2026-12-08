@@ -1327,6 +1327,212 @@ mod cases {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
+    fn edgeless_general_theme_applies_on_doc_creation_and_scroll_zoom_syncs_live() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use affine_store::directory::DocMode;
+
+        use crate::state::{EdgelessDefaultTheme, ThemePreference};
+
+        static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+        let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "affine-edgeless-general-settings-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let prefs_path = dir.join("preferences.json");
+
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        let existing_doc = session.shell(|view, _, cx| {
+            view.state.prefs_path = Some(prefs_path.clone());
+            let first_doc = view
+                .state
+                .store
+                .docs
+                .keys()
+                .next()
+                .expect("showcase doc")
+                .clone();
+            view.state.open_doc_in_active_pane(&first_doc);
+            view.state
+                .split
+                .active_mut()
+                .set_mode(crate::DocViewMode::Edgeless);
+            cx.notify();
+            first_doc
+        });
+        session.window.request_frame();
+        session.click(Page::Editor.id());
+
+        // 1. Changing global Edgeless default theme to Dark persists, does NOT alter existing
+        //    documents, and toggling Scroll wheel zoom syncs live to the mounted Edgeless view.
+        scroll_and_click(&session, "desktop.settings.editor.edgeless_default_theme");
+        session.click("desktop.settings.editor.edgeless_default_theme.dark");
+        scroll_and_click(&session, "desktop.settings.editor.edgeless_scroll_zoom");
+        session.window.request_frame();
+
+        session.shell(|view, _, cx| {
+            assert_eq!(
+                view.state.editor_settings.edgeless_default_theme,
+                EdgelessDefaultTheme::Dark
+            );
+            assert!(view.state.editor_settings.edgeless_scroll_zoom);
+            let pane_id = view.state.split.active().id;
+            let editor = view
+                .editor_host()
+                .pane_entity(pane_id)
+                .expect("mounted edgeless editor");
+            let pg = editor.read(cx);
+            assert_eq!(
+                pg.theme(),
+                playground::PlaygroundTheme::Light,
+                "existing doc without edgelessColorTheme must keep app_theme (Light)"
+            );
+            assert!(pg.edgeless_scroll_zoom());
+        });
+
+        let reloaded = editor_prefs::load_editor_settings_from(Some(&prefs_path));
+        assert_eq!(reloaded.edgeless_default_theme, EdgelessDefaultTheme::Dark);
+        assert!(reloaded.edgeless_scroll_zoom);
+
+        // 2. Creating new documents writes edgelessColorTheme across all 4 modes:
+        //    Dark -> "dark", Light -> "light", Specified -> creation-time app_theme, Auto -> "system".
+        let (doc_dark, doc_light, doc_specified, doc_auto) = session.shell(|view, _, _| {
+            view.state.set_theme_preference(ThemePreference::Light);
+            view.state.editor_settings.edgeless_default_theme = EdgelessDefaultTheme::Dark;
+            let d_dark = view.state.create_new_doc(DocMode::Edgeless);
+            assert_eq!(
+                view.state
+                    .store
+                    .doc_edgeless_color_theme(&d_dark)
+                    .as_deref(),
+                Some("dark")
+            );
+
+            view.state.editor_settings.edgeless_default_theme = EdgelessDefaultTheme::Light;
+            let d_light = view.state.create_new_doc(DocMode::Edgeless);
+            assert_eq!(
+                view.state
+                    .store
+                    .doc_edgeless_color_theme(&d_light)
+                    .as_deref(),
+                Some("light")
+            );
+
+            // Specified captures creation-time app_theme (Light) as explicit "light".
+            view.state.editor_settings.edgeless_default_theme = EdgelessDefaultTheme::Specified;
+            let d_spec = view.state.create_new_doc(DocMode::Edgeless);
+            assert_eq!(
+                view.state
+                    .store
+                    .doc_edgeless_color_theme(&d_spec)
+                    .as_deref(),
+                Some("light")
+            );
+
+            // Auto writes "system" so it dynamically follows app_theme.
+            view.state.editor_settings.edgeless_default_theme = EdgelessDefaultTheme::Auto;
+            let d_auto = view.state.create_new_doc(DocMode::Edgeless);
+            assert_eq!(
+                view.state
+                    .store
+                    .doc_edgeless_color_theme(&d_auto)
+                    .as_deref(),
+                Some("system")
+            );
+            (d_dark, d_light, d_spec, d_auto)
+        });
+
+        // 3. Switch app_theme to Dark and local setting to Light:
+        //    - doc_dark stays Dark;
+        //    - doc_light stays Light;
+        //    - doc_specified stays Light (fixed at creation time);
+        //    - doc_auto follows app_theme -> Dark;
+        //    - existing_doc (no property) follows app_theme -> Dark.
+        for (doc_id, expected) in [
+            (doc_dark, playground::PlaygroundTheme::Dark),
+            (doc_light, playground::PlaygroundTheme::Light),
+            (doc_specified, playground::PlaygroundTheme::Light),
+            (doc_auto, playground::PlaygroundTheme::Dark),
+            (existing_doc, playground::PlaygroundTheme::Dark),
+        ] {
+            session.shell(|view, _, cx| {
+                view.state.set_theme_preference(ThemePreference::Dark);
+                view.state.editor_settings.edgeless_default_theme = EdgelessDefaultTheme::Light;
+                view.state.open_doc_in_active_pane(&doc_id);
+                view.state
+                    .split
+                    .active_mut()
+                    .set_mode(crate::DocViewMode::Edgeless);
+                cx.notify();
+            });
+            session.window.request_frame();
+            session.shell(|view, _, cx| {
+                let pane_id = view.state.split.active().id;
+                let editor = view
+                    .editor_host()
+                    .pane_entity(pane_id)
+                    .expect("mounted edgeless editor");
+                assert_eq!(editor.read(cx).theme(), expected, "doc_id={doc_id}");
+            });
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    #[ignore]
+    fn capture_settings_general_about_screenshots() {
+        let out_dir = std::env::var("AFFINE_SETTINGS_SHOT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir().join("affine-settings-shots"));
+        std::fs::create_dir_all(&out_dir).expect("create shot dir");
+
+        for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            // 1. Settings -> Appearance (Web host showing Image antialiasing + Open AFFiNE links)
+            let session = Session::new(1280, 800, theme);
+            session.shell(|view, _, cx| {
+                view.state.web_chrome = true;
+                cx.notify();
+            });
+            session.window.request_frame();
+            session.shell(|_, window, _| {
+                window
+                    .render_to_image()
+                    .expect("render")
+                    .save(out_dir.join(format!("appearance-web-{tag}.png")))
+                    .expect("save");
+            });
+
+            // 2. Settings -> Editor -> Edgeless General section
+            session.click(Page::Editor.id());
+            scroll_settings(&session, -460.0);
+            session.shell(|_, window, _| {
+                window
+                    .render_to_image()
+                    .expect("render")
+                    .save(out_dir.join(format!("editor-edgeless-general-{tag}.png")))
+                    .expect("save");
+            });
+
+            // 3. Settings -> About (left-aligned 56x56 AFFiNE icon, no Updates row)
+            session.click(Page::About.id());
+            session.window.request_frame();
+            session.shell(|_, window, _| {
+                window
+                    .render_to_image()
+                    .expect("render")
+                    .save(out_dir.join(format!("about-{tag}.png")))
+                    .expect("save");
+            });
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
     #[ignore]
     fn capture_edgeless_settings_screenshots() {
         let out_dir = std::env::var("EDGELESS_SETTINGS_SHOT_DIR")

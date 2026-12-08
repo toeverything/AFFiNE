@@ -24,7 +24,10 @@ mod editor_settings;
 mod peek;
 
 pub(crate) use calendar::{day_noon_utc_ms, parse_day};
-pub use editor_settings::{EditorSettings, NewDocDateTitleFormat};
+pub use editor_settings::{
+    EdgelessDefaultTheme, EditorSettings, NewDocDateTitleFormat, OpenLinkMode,
+    resolve_doc_edgeless_theme,
+};
 
 /// Active tab of the right inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -480,6 +483,11 @@ impl DesktopAppState {
         let title = self.resolve_new_doc_title(mode);
         let id = self.store.create_doc(title, mode, None, now);
         if !id.is_empty() {
+            let theme = self
+                .editor_settings
+                .edgeless_default_theme
+                .to_doc_property_value(self.theme);
+            self.store.set_doc_edgeless_color_theme(&id, theme);
             self.open_doc_in_active_pane(&id);
         }
         id

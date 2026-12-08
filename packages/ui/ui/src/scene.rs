@@ -44,6 +44,9 @@ pub struct Scene {
     pub(crate) layers: SceneLayers,
     /// Set on a scratch scene whose operation stream the caller discards.
     pub(crate) skip_paint_operations: bool,
+    /// When `true`, polychrome image sprites sample with nearest-neighbor filtering instead of
+    /// linear antialiasing.
+    pub(crate) nearest_image_sampling: bool,
 }
 
 #[expect(missing_docs)]
@@ -62,6 +65,7 @@ impl Scene {
         self.polychrome_sprites.clear();
         self.surfaces.clear();
         self.layers.clear();
+        self.nearest_image_sampling = false;
     }
 
     pub fn len(&self) -> usize {

@@ -12,10 +12,16 @@ use ui_tokens::icons;
 use super::i18n::{BackupStrings, backup_strings};
 use super::{
     MODAL_ID, SettingsModal,
-    controls::{FocusStops, control_row, control_section, description_text, picker, section},
+    controls::{
+        FocusStops, control_row, control_section, description_text, picker, section,
+        settings_menu_state, settings_text_menu, update_editor_setting,
+    },
     i18n::{BillingStrings, SettingsStrings, billing_strings, strings_for},
 };
-use crate::{DesktopPalette, state::ThemePreference};
+use crate::{
+    DesktopPalette,
+    state::{OpenLinkMode, ThemePreference},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Page {
@@ -374,12 +380,32 @@ impl SettingsModal {
                 stacked,
                 palette,
             ));
-        let show_linked = self
-            .shell
-            .read(app)
-            .state()
-            .sidebar
-            .show_linked_doc_in_sidebar();
+        let state = self.shell.read(app).state();
+        let image_antialiasing = state.editor_settings.image_antialiasing;
+        let is_web = cfg!(target_family = "wasm") || state.web_chrome;
+        let open_link_mode = if is_web {
+            crate::workbench::editor_prefs::load_open_link_mode_from(state.prefs_path.as_deref())
+                .unwrap_or(state.editor_settings.open_link_mode)
+        } else {
+            state.editor_settings.open_link_mode
+        };
+        let show_linked = state.sidebar.show_linked_doc_in_sidebar();
+        let aa_shell = self.shell.downgrade();
+        let image_aa_toggle = super::template_picker::toggle_switch_snap(
+            "settings-appearance-image-antialiasing",
+            ui::snap_id!("desktop.settings.appearance.image_antialiasing"),
+            image_antialiasing,
+            false,
+            palette,
+            stops,
+            window,
+            app,
+            Rc::new(move |enabled, app| {
+                update_editor_setting(&aa_shell, app, |state| {
+                    state.editor_settings.image_antialiasing = enabled;
+                });
+            }),
+        );
         let shell = self.shell.downgrade();
         let show_linked = super::template_picker::toggle_switch_snap(
             "settings-appearance-show-linked-doc",
@@ -397,17 +423,79 @@ impl SettingsModal {
                 });
             }),
         );
-        vec![
+        let mut sections = vec![
             section(Some(t.theme_section), [rows], palette),
             control_section(
-                t.sidebar_section,
-                t.show_linked_doc,
-                t.show_linked_doc_desc,
-                show_linked,
+                t.rows.images_section,
+                t.rows.image_antialiasing,
+                t.rows.image_antialiasing_desc,
+                image_aa_toggle,
                 stacked,
                 palette,
             ),
-        ]
+        ];
+        if is_web {
+            let menu = settings_menu_state(window, app);
+            let link_shell = self.shell.downgrade();
+            let open_links_menu = settings_text_menu(
+                "settings-appearance-open-link-mode",
+                ui::snap_id!("desktop.settings.appearance.open_link_mode"),
+                &[
+                    (
+                        ui::snap_id!("desktop.settings.appearance.open_link_mode.always_ask"),
+                        t.rows.open_in_app_always_ask,
+                        OpenLinkMode::AlwaysAsk,
+                    ),
+                    (
+                        ui::snap_id!("desktop.settings.appearance.open_link_mode.open_in_web"),
+                        t.rows.open_in_app_open_in_web,
+                        OpenLinkMode::OpenInWeb,
+                    ),
+                    (
+                        ui::snap_id!(
+                            "desktop.settings.appearance.open_link_mode.open_in_desktop_app"
+                        ),
+                        t.rows.open_in_app_open_in_desktop_app,
+                        OpenLinkMode::OpenInDesktopApp,
+                    ),
+                ],
+                open_link_mode,
+                false,
+                mode,
+                palette,
+                &menu,
+                stops,
+                window,
+                app,
+                move |next_mode, app| {
+                    let _ = link_shell.update(app, |view, cx| {
+                        view.state.editor_settings.open_link_mode = next_mode;
+                        crate::workbench::editor_prefs::save_open_link_mode_to(
+                            view.state.prefs_path.as_deref(),
+                            next_mode,
+                        );
+                        cx.notify();
+                    });
+                },
+            );
+            sections.push(control_section(
+                t.rows.links_section,
+                t.rows.open_in_app,
+                t.rows.open_in_app_hint,
+                open_links_menu,
+                stacked,
+                palette,
+            ));
+        }
+        sections.push(control_section(
+            t.sidebar_section,
+            t.show_linked_doc,
+            t.show_linked_doc_desc,
+            show_linked,
+            stacked,
+            palette,
+        ));
+        sections
     }
 }
 
@@ -463,5 +551,88 @@ mod tests {
                 "{last_row}"
             );
         }
+    }
+
+    #[test]
+    fn appearance_image_antialiasing_without_editor_and_open_link_web_only() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+        let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "affine-appearance-settings-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let prefs_path = dir.join("preferences.json");
+
+        // Start on a non-editor route (`AllDocs`) to verify shell-level sync needs no mounted editor.
+        let app = Session::new(1280, 800, ThemeMode::Light);
+        app.shell(|view, window, cx| {
+            view.state.prefs_path = Some(prefs_path.clone());
+            view.state
+                .navigate_active_pane(crate::DesktopRoute::AllDocs);
+            assert!(view.state.editor_settings.image_antialiasing);
+            assert!(window.image_antialiasing());
+            assert!(!view.state.web_chrome);
+            cx.notify();
+        });
+        app.window.request_frame();
+
+        // Native desktop shows Image antialiasing and hides Web-only Open AFFiNE links.
+        app.shell(|view, window, _| {
+            let pane_id = view.state.split.active().id;
+            assert!(view.editor_host().pane_entity(pane_id).is_none());
+            let snap = window.frame_snapshot();
+            assert!(
+                snap.elements
+                    .contains_key("desktop.settings.appearance.image_antialiasing")
+            );
+            assert!(
+                !snap
+                    .elements
+                    .contains_key("desktop.settings.appearance.open_link_mode")
+            );
+        });
+
+        // External banner choice (`open-in-web`) is preserved when saving unrelated settings.
+        crate::workbench::editor_prefs::save_open_link_mode_to(
+            Some(&prefs_path),
+            OpenLinkMode::OpenInWeb,
+        );
+
+        // Toggle Image antialiasing off -> persists and updates Window::image_antialiasing()
+        // via single-source shell sync even with zero mounted editors, without clobbering
+        // persisted open_link_mode.
+        app.click("desktop.settings.appearance.image_antialiasing");
+        app.window.request_frame();
+        app.shell(|view, window, _| {
+            assert!(!view.state.editor_settings.image_antialiasing);
+            assert!(!window.image_antialiasing());
+        });
+        let loaded = crate::workbench::editor_prefs::load_editor_settings_from(Some(&prefs_path));
+        assert!(!loaded.image_antialiasing);
+        assert_eq!(loaded.open_link_mode, OpenLinkMode::OpenInWeb);
+
+        // Web host (`web_chrome = true`) reveals Open AFFiNE links and persists mode selection.
+        app.shell(|view, _, cx| {
+            view.state.web_chrome = true;
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.click("desktop.settings.appearance.open_link_mode");
+        app.click("desktop.settings.appearance.open_link_mode.open_in_desktop_app");
+        app.window.request_frame();
+        app.shell(|view, _, _| {
+            assert_eq!(
+                view.state.editor_settings.open_link_mode,
+                OpenLinkMode::OpenInDesktopApp
+            );
+        });
+        let loaded = crate::workbench::editor_prefs::load_editor_settings_from(Some(&prefs_path));
+        assert_eq!(loaded.open_link_mode, OpenLinkMode::OpenInDesktopApp);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -305,6 +305,34 @@ impl DesktopDocStore {
             == Some(true)
     }
 
+    /// Returns the persisted `db$docProperties.edgelessColorTheme` for `doc_id`, if set.
+    pub fn doc_edgeless_color_theme(&self, doc_id: &str) -> Option<String> {
+        self.directory
+            .db()
+            .db_table(DOC_PROPERTIES)
+            .and_then(|table| table.get_raw_row(doc_id))
+            .and_then(|row| {
+                row.get("edgelessColorTheme")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_owned)
+            })
+    }
+
+    /// Writes `db$docProperties.edgelessColorTheme` for `doc_id` (`"dark"`, `"light"`, or `"system"`).
+    pub fn set_doc_edgeless_color_theme(&mut self, doc_id: &str, theme: &str) -> bool {
+        let Some(entry) = self.get_doc(doc_id) else {
+            return false;
+        };
+        if self.is_readonly_sqlite()
+            || entry.meta.trashed
+            || self.doc_edgeless_color_theme(doc_id).as_deref() == Some(theme)
+        {
+            return false;
+        }
+        let default_mode = entry.meta.default_mode;
+        self.patch_doc_property_field(doc_id, "edgelessColorTheme", json!(theme), default_mode)
+    }
+
     /// Ensure `db$docProperties.journal` stores `date` for `doc_id` (and never marks it as a
     /// template), writing only when missing or different.
     pub(crate) fn ensure_doc_journal_property(&mut self, doc_id: &str, date: &str) -> bool {
@@ -328,11 +356,35 @@ impl DesktopDocStore {
             return false;
         }
         let default_mode = entry.meta.default_mode;
+        self.patch_doc_property_field(doc_id, "journal", json!(date), default_mode)
+    }
+
+    pub fn set_doc_is_template(&mut self, doc_id: &str, is_template: bool) -> bool {
+        let Some(entry) = self.get_doc(doc_id) else {
+            return false;
+        };
+        if self.is_readonly_sqlite()
+            || entry.meta.trashed
+            || self.doc_is_template(doc_id) == is_template
+        {
+            return false;
+        }
+        let default_mode = entry.meta.default_mode;
+        self.patch_doc_property_field(doc_id, "isTemplate", json!(is_template), default_mode)
+    }
+
+    fn patch_doc_property_field(
+        &mut self,
+        doc_id: &str,
+        key: &str,
+        value: JsonValue,
+        default_mode: DocMode,
+    ) -> bool {
         let now = self.writer_now();
         let session_sync = self.with_session(now, |session| {
             let diff = {
                 let mut dir = session.directory().lock_directory();
-                patch_local_property(dir.db_mut(), doc_id, "journal", json!(date), default_mode)?
+                patch_local_property(dir.db_mut(), doc_id, key, value.clone(), default_mode)?
             };
             if let Some(bytes) = diff {
                 let table_doc_id = DOC_PROPERTIES.local_doc_id();
@@ -359,79 +411,8 @@ impl DesktopDocStore {
             Some(Ok(None)) => {}
             Some(Err(_)) => return false,
             None => {
-                if patch_local_property(
-                    self.directory.db_mut(),
-                    doc_id,
-                    "journal",
-                    json!(date),
-                    default_mode,
-                )
-                .is_err()
-                {
-                    return false;
-                }
-            }
-        }
-        self.touch_meta();
-        true
-    }
-
-    pub fn set_doc_is_template(&mut self, doc_id: &str, is_template: bool) -> bool {
-        let Some(entry) = self.get_doc(doc_id) else {
-            return false;
-        };
-        if self.is_readonly_sqlite() || entry.meta.trashed {
-            return false;
-        }
-        if self.doc_is_template(doc_id) == is_template {
-            return false;
-        }
-        let default_mode = entry.meta.default_mode;
-        let now = self.writer_now();
-        let session_sync = self.with_session(now, |session| {
-            let diff = {
-                let mut dir = session.directory().lock_directory();
-                patch_local_property(
-                    dir.db_mut(),
-                    doc_id,
-                    "isTemplate",
-                    json!(is_template),
-                    default_mode,
-                )?
-            };
-            if let Some(bytes) = diff {
-                let doc_id = DOC_PROPERTIES.local_doc_id();
-                let _ = session.queue_doc_update(&doc_id, bytes.clone(), now);
-                session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
-                    doc_id,
-                    update: bytes,
-                }]);
-            }
-            Ok(session
-                .directory()
-                .lock_directory()
-                .db()
-                .db_table(DOC_PROPERTIES)
-                .and_then(|t| t.encode_update_v1().ok()))
-        });
-        match session_sync {
-            Some(Ok(Some(bytes))) => {
-                let _ = self
-                    .directory
-                    .db_mut()
-                    .load_db_table(DOC_PROPERTIES, &bytes);
-            }
-            Some(Ok(None)) => {}
-            Some(Err(_)) => return false,
-            None => {
-                if patch_local_property(
-                    self.directory.db_mut(),
-                    doc_id,
-                    "isTemplate",
-                    json!(is_template),
-                    default_mode,
-                )
-                .is_err()
+                if patch_local_property(self.directory.db_mut(), doc_id, key, value, default_mode)
+                    .is_err()
                 {
                     return false;
                 }

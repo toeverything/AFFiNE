@@ -1,13 +1,56 @@
-//! Editor font, code block line number, and Edgeless defaults sync across mounted views.
+//! Editor font, code block line number, Edgeless scroll/defaults, and image antialiasing
+//! sync across mounted views.
 
 use blocksuite_editor::edgeless::EdgelessDefaults;
+use playground::{PlaygroundMode, PlaygroundView};
 use ui::Context;
+use ui_tokens::ThemeMode;
 
 use super::DesktopEditorHost;
 use crate::{
-    state::{DesktopAppState, EditorFontPreferences},
+    doc_store::DesktopDocStore,
+    state::{DesktopAppState, EditorFontPreferences, resolve_doc_edgeless_theme},
     workbench::DesktopShellView,
 };
+
+#[derive(Default)]
+pub(super) struct HostEditorSettings {
+    pub(super) editor_font: EditorFontPreferences,
+    pub(super) hide_code_line_numbers: bool,
+    pub(super) edgeless_defaults: EdgelessDefaults,
+    pub(super) edgeless_scroll_zoom: bool,
+}
+
+impl HostEditorSettings {
+    pub(super) fn apply_to_new_view(
+        &self,
+        view: &mut PlaygroundView,
+        cx: &mut Context<PlaygroundView>,
+    ) {
+        view.set_editor_font_style(self.editor_font.style, cx);
+        view.set_editor_font_size(f32::from(self.editor_font.size()), cx);
+        view.set_default_code_line_numbers(!self.hide_code_line_numbers, cx);
+        view.set_edgeless_defaults(self.edgeless_defaults.clone(), cx);
+        view.set_edgeless_scroll_zoom(self.edgeless_scroll_zoom);
+    }
+}
+
+/// Resolve the rendered theme for `doc_id` in `mode`: Page mode uses `app_theme`, while Edgeless
+/// mode honors the document's `edgelessColorTheme` property (`"dark"` / `"light"` / `"system"`).
+pub(super) fn effective_doc_theme(
+    mode: PlaygroundMode,
+    doc_id: &str,
+    app_theme: ThemeMode,
+    store: &DesktopDocStore,
+) -> ThemeMode {
+    match mode {
+        PlaygroundMode::Page => app_theme,
+        PlaygroundMode::Edgeless => {
+            let doc_theme = store.doc_edgeless_color_theme(doc_id);
+            resolve_doc_edgeless_theme(doc_theme.as_deref(), app_theme)
+        }
+    }
+}
 
 impl DesktopEditorHost {
     pub(crate) fn sync_editor_settings(
@@ -18,6 +61,23 @@ impl DesktopEditorHost {
         self.sync_editor_font(state.editor_font, cx);
         self.sync_code_line_numbers(state.editor_settings.code_block_line_numbers, cx);
         self.sync_edgeless_defaults(&state.editor_settings.edgeless_defaults, cx);
+        self.sync_edgeless_scroll_zoom(state.editor_settings.edgeless_scroll_zoom, cx);
+    }
+
+    pub(crate) fn sync_edgeless_scroll_zoom(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<DesktopShellView>,
+    ) {
+        if self.host_settings.edgeless_scroll_zoom == enabled {
+            return;
+        }
+        self.host_settings.edgeless_scroll_zoom = enabled;
+        for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
+            mounted.entity.update(cx, |view, _| {
+                view.set_edgeless_scroll_zoom(enabled);
+            });
+        }
     }
 
     pub(crate) fn sync_edgeless_defaults(
@@ -25,10 +85,10 @@ impl DesktopEditorHost {
         defaults: &EdgelessDefaults,
         cx: &mut Context<DesktopShellView>,
     ) {
-        if &self.edgeless_defaults == defaults {
+        if &self.host_settings.edgeless_defaults == defaults {
             return;
         }
-        self.edgeless_defaults = defaults.clone();
+        self.host_settings.edgeless_defaults = defaults.clone();
         for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
             mounted.entity.update(cx, |view, cx| {
                 view.set_edgeless_defaults(defaults.clone(), cx);
@@ -41,10 +101,10 @@ impl DesktopEditorHost {
         font: EditorFontPreferences,
         cx: &mut Context<DesktopShellView>,
     ) {
-        if self.editor_font == font {
+        if self.host_settings.editor_font == font {
             return;
         }
-        self.editor_font = font;
+        self.host_settings.editor_font = font;
         for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
             mounted.entity.update(cx, |view, cx| {
                 view.set_editor_font_style(font.style, cx);
@@ -58,10 +118,10 @@ impl DesktopEditorHost {
         show: bool,
         cx: &mut Context<DesktopShellView>,
     ) {
-        if self.hide_code_line_numbers == !show {
+        if self.host_settings.hide_code_line_numbers == !show {
             return;
         }
-        self.hide_code_line_numbers = !show;
+        self.host_settings.hide_code_line_numbers = !show;
         for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
             mounted.entity.update(cx, |view, cx| {
                 view.set_default_code_line_numbers(show, cx);
