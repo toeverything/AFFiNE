@@ -3,6 +3,8 @@
  * and initial-load bootstrap matching AFFiNE Web 0.27.5 (`OpenInAppService.bootstrap()`).
  */
 
+import { getLocalWorkspaceIds } from '../src/idb-storage.js';
+
 export const OPEN_LINK_MODE_KEY = 'global-state:open-link-mode';
 
 /** @typedef {'always-ask' | 'open-in-web' | 'open-in-desktop-app'} OpenLinkMode */
@@ -121,53 +123,34 @@ export function resolveDesktopAppTarget(origin) {
 }
 
 /**
- * Collects local workspace IDs from storage and caller-supplied IDs so `bootstrapOpenInApp`
- * skips local-only workspaces while never excluding cloud workspaces, matching
- * `getLocalWorkspaceIds()` in 0.27.5.
+ * Use the Desktop workspace registry when it has valid entries.
+ * Otherwise, use the startup defaults and the legacy local workspace list.
  *
  * @param {Pick<Storage, 'getItem'> | null | undefined} storage
- * @param {Iterable<string>} [extraIds]
+ * @param {Iterable<string>} [fallbackIds]
  * @returns {Set<string>}
  */
-function collectLocalWorkspaceIds(storage, extraIds = []) {
-  const ids = new Set();
-  for (const id of extraIds) {
-    if (typeof id === 'string' && id && !id.startsWith('cloud:')) ids.add(id);
-  }
-  if (!storage) return ids;
+function collectLocalWorkspaceIds(storage, fallbackIds = []) {
   try {
     const registry = JSON.parse(
-      storage.getItem('affine.desktop.workspaceRegistry') || '[]'
+      storage?.getItem('affine.desktop.workspaceRegistry') || '[]'
     );
     if (Array.isArray(registry)) {
-      for (const entry of registry) {
-        if (
-          typeof entry?.id === 'string' &&
-          entry.id &&
-          !entry.id.startsWith('cloud:') &&
-          entry.kind !== 'cloud' &&
-          entry.flavour !== 'affine-cloud'
-        ) {
-          ids.add(entry.id);
-        }
+      const entries = registry.filter(
+        entry => typeof entry?.id === 'string' && entry.id.length > 0
+      );
+      if (entries.length > 0) {
+        return new Set(
+          entries.filter(entry => entry.cloud !== true).map(entry => entry.id)
+        );
       }
     }
   } catch {
     // Ignore malformed workspace registry.
   }
-  try {
-    const legacy = JSON.parse(
-      storage.getItem('affine-local-workspace') || '[]'
-    );
-    if (Array.isArray(legacy)) {
-      for (const id of legacy) {
-        if (typeof id === 'string' && id && !id.startsWith('cloud:')) {
-          ids.add(id);
-        }
-      }
-    }
-  } catch {
-    // Ignore malformed legacy workspace list.
+  const ids = new Set(getLocalWorkspaceIds(storage ?? null));
+  for (const id of fallbackIds) {
+    if (typeof id === 'string' && id.length > 0) ids.add(id);
   }
   return ids;
 }
@@ -196,6 +179,12 @@ export function buildDesktopAppDeepLink(url, options = {}) {
   const link = parseAffineDocLink(url, origin);
   if (!link) return null;
   const params = new URLSearchParams(link.parsed.searchParams);
+  let { pathname } = link.parsed;
+  if (/^\/+desktop\/*$/.test(pathname)) {
+    pathname = `/workspace/${encodeURIComponent(link.workspaceId)}/${encodeURIComponent(link.docId)}`;
+    params.delete('workspace');
+    params.delete('doc');
+  }
   if (newTab) {
     params.set('new-tab', '1');
   }
@@ -204,7 +193,7 @@ export function buildDesktopAppDeepLink(url, options = {}) {
   }
   const query = params.toString();
   const suffix = query ? `?${query}` : '';
-  return `${scheme}://${link.parsed.host}${link.parsed.pathname}${suffix}${link.parsed.hash}`;
+  return `${scheme}://${link.parsed.host}${pathname}${suffix}${link.parsed.hash}`;
 }
 
 /**
@@ -294,7 +283,7 @@ function mountOpenInAppBanner(doc, spec) {
  *   document?: Document,
  * }} [env]
  * @param {{
- *   localWorkspaceIds?: Iterable<string>,
+ *   fallbackLocalWorkspaceIds?: Iterable<string>,
  *   scheme?: string,
  *   selfHosted?: boolean,
  * }} [options]
@@ -312,7 +301,7 @@ export function bootstrapOpenInApp(env = globalThis, options = {}) {
   }
   const localIds = collectLocalWorkspaceIds(
     env.localStorage,
-    options.localWorkspaceIds
+    options.fallbackLocalWorkspaceIds
   );
   if (localIds.has(link.workspaceId)) {
     return {

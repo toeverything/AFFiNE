@@ -1033,8 +1033,8 @@ export async function startDesktop(
   }
   if (href && origin) {
     bootstrapOpenInApp(env, {
-      localWorkspaceIds: wasm.web_desktop_workspace_ids?.() ?? [],
       ...resolveDesktopAppTarget(origin),
+      fallbackLocalWorkspaceIds: wasm.web_desktop_workspace_ids?.() ?? [],
     });
   }
 

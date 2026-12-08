@@ -111,10 +111,10 @@ void test('buildDesktopAppDeepLink rewrites same-origin AFFiNE doc links and rej
   );
   assert.equal(
     buildDesktopAppDeepLink(
-      'https://app.affine.pro/desktop/?workspace=ws-1&doc=doc-1',
+      'https://app.affine.pro/desktop/?workspace=ws%2B1&doc=doc+1&mode=edgeless&blockIds=b1%2Cb2&elementIds=e1#blk',
       { origin }
     ),
-    'affine://app.affine.pro/desktop/?workspace=ws-1&doc=doc-1&new-tab=1'
+    'affine://app.affine.pro/workspace/ws%2B1/doc%201?mode=edgeless&blockIds=b1%2Cb2&elementIds=e1&new-tab=1#blk'
   );
   assert.equal(
     buildDesktopAppDeepLink('https://self.example.com/share/ws-2/doc-2', {
@@ -159,27 +159,24 @@ void test('bootstrapOpenInApp handles all three modes, excludes local workspaces
     assert.equal(doc.getElementById('affine-open-in-app-banner'), null);
   }
 
-  // 2. Local workspaces (via registry or localWorkspaceIds) are excluded.
+  // 2. The registry marks this workspace as local.
   {
     const assigned = [];
     const storage = createMemoryStorage({
       [OPEN_LINK_MODE_KEY]: JSON.stringify('open-in-desktop-app'),
       'affine.desktop.workspaceRegistry': JSON.stringify([
-        { id: 'local-ws-1' },
+        { id: 'local-ws-1', name: 'Local', cloud: false },
       ]),
     });
-    const res = bootstrapOpenInApp(
-      {
-        location: {
-          origin,
-          href: 'https://app.affine.pro/desktop/?workspace=local-ws-1&doc=doc-1',
-          assign: href => assigned.push(href),
-        },
-        localStorage: storage,
-        document: createFakeDocument(),
+    const res = bootstrapOpenInApp({
+      location: {
+        origin,
+        href: 'https://app.affine.pro/desktop/?workspace=local-ws-1&doc=doc-1',
+        assign: href => assigned.push(href),
       },
-      { localWorkspaceIds: ['showcase'] }
-    );
+      localStorage: storage,
+      document: createFakeDocument(),
+    });
     assert.equal(res.action, 'none');
     assert.equal(res.reason, 'local-workspace');
     assert.deepEqual(assigned, []);
@@ -283,61 +280,52 @@ void test('startDesktop forwards channel/selfHosted server param, triggers cloud
     selfHosted: true,
   });
 
-  // 1. Self-hosted cloud doc URL passes server=<origin> and is NOT excluded even if listed as cloud.
-  {
+  const origin = 'https://self.example.com';
+  const registry = [
+    { id: 'ws-local-1', name: 'Local', cloud: false },
+    { id: 'ws-cloud-1', name: 'Team', cloud: true },
+  ];
+  const selection = 'mode=edgeless&blockIds=b1%2Cb2&elementIds=e1';
+  const cloudDeepLink = `affine://self.example.com/workspace/ws-cloud-1/doc-42?${selection}&new-tab=1&server=https%3A%2F%2Fself.example.com`;
+  for (const { workspaceId, mode, showsBanner, redirects } of [
+    {
+      workspaceId: 'ws-cloud-1',
+      mode: 'always-ask',
+      showsBanner: true,
+      redirects: false,
+    },
+    {
+      workspaceId: 'ws-cloud-1',
+      mode: 'open-in-desktop-app',
+      showsBanner: true,
+      redirects: true,
+    },
+    {
+      workspaceId: 'ws-local-1',
+      mode: 'always-ask',
+      showsBanner: false,
+      redirects: false,
+    },
+    {
+      workspaceId: 'ws-local-1',
+      mode: 'open-in-desktop-app',
+      showsBanner: false,
+      redirects: false,
+    },
+  ]) {
     const assigned = [];
     const doc = createFakeDocument();
-    const storage = createMemoryStorage({
-      [OPEN_LINK_MODE_KEY]: JSON.stringify('open-in-desktop-app'),
-      'affine.desktop.workspaceRegistry': JSON.stringify([
-        { id: 'local-only-ws' },
-        { id: 'cloud-ws', kind: 'cloud' },
-      ]),
-    });
+    const search = `?workspace=${workspaceId}&doc=doc-42&${selection}`;
     const env = {
       location: {
-        origin: 'https://self.example.com',
-        href: 'https://self.example.com/workspace/cloud-ws/doc-42',
-        search: '',
-        assign: href => assigned.push(href),
-      },
-      localStorage: storage,
-      document: doc,
-    };
-    await startDesktop(
-      {
-        default: async () => {},
-        is_web_desktop_public_url: () => false,
-        mount_web_desktop_host: () => {},
-        web_desktop_workspace_ids: () => ['local-only-ws'],
-      },
-      [],
-      '',
-      false,
-      {},
-      async () => null,
-      undefined,
-      env
-    );
-    assert.deepEqual(assigned, [
-      'affine://self.example.com/workspace/cloud-ws/doc-42?new-tab=1&server=https%3A%2F%2Fself.example.com',
-    ]);
-    assert.ok(doc.getElementById('affine-open-in-app-banner'));
-  }
-
-  // 2. Local workspace URL is excluded in startDesktop.
-  {
-    const assigned = [];
-    const doc = createFakeDocument();
-    const env = {
-      location: {
-        origin: 'https://self.example.com',
-        href: 'https://self.example.com/workspace/local-only-ws/doc-1',
-        search: '',
+        origin,
+        href: `${origin}/desktop/${search}`,
+        search,
         assign: href => assigned.push(href),
       },
       localStorage: createMemoryStorage({
-        [OPEN_LINK_MODE_KEY]: JSON.stringify('open-in-desktop-app'),
+        [OPEN_LINK_MODE_KEY]: JSON.stringify(mode),
+        'affine.desktop.workspaceRegistry': JSON.stringify(registry),
       }),
       document: doc,
     };
@@ -346,34 +334,47 @@ void test('startDesktop forwards channel/selfHosted server param, triggers cloud
         default: async () => {},
         is_web_desktop_public_url: () => false,
         mount_web_desktop_host: () => {},
-        web_desktop_workspace_ids: () => ['local-only-ws'],
+        web_desktop_workspace_ids: () => registry.map(entry => entry.id),
       },
       [],
-      '',
+      search,
       false,
       {},
       async () => null,
       undefined,
       env
     );
-    assert.deepEqual(assigned, []);
-    assert.equal(doc.getElementById('affine-open-in-app-banner'), null);
+    assert.equal(
+      Boolean(doc.getElementById('affine-open-in-app-banner')),
+      showsBanner,
+      `${workspaceId} with ${mode}`
+    );
+    assert.deepEqual(assigned, redirects ? [cloudDeepLink] : []);
   }
 
-  // 3. Public share URL early-returns before web_desktop_workspace_ids and open-in-app bootstrap.
+  // Public share URLs do not read private storage.
   {
     const assigned = [];
     const doc = createFakeDocument();
+    const privateStorageReads = [];
     const env = {
       location: {
         origin: 'https://app.affine.pro',
-        href: 'https://app.affine.pro/share/public-ws/doc-1',
+        href: 'https://app.affine.pro/workspace/public-ws/doc-1',
         search: '',
         assign: href => assigned.push(href),
       },
-      localStorage: createMemoryStorage({
-        [OPEN_LINK_MODE_KEY]: JSON.stringify('open-in-desktop-app'),
-      }),
+      localStorage: {
+        getItem(key) {
+          if (
+            key !== 'affine:desktop:theme-preference' &&
+            key !== 'affine:desktop:default-doc-mode'
+          ) {
+            privateStorageReads.push(key);
+          }
+          return null;
+        },
+      },
       document: doc,
     };
     const res = await startDesktop(
@@ -393,7 +394,59 @@ void test('startDesktop forwards channel/selfHosted server param, triggers cloud
       env
     );
     assert.equal(res, null);
+    assert.deepEqual(privateStorageReads, []);
     assert.deepEqual(assigned, []);
     assert.equal(doc.getElementById('affine-open-in-app-banner'), null);
+  }
+});
+
+void test('startDesktop keeps a showcase document in the browser when the registry has no valid records', async () => {
+  const origin = 'https://app.affine.pro';
+  const search = '?workspace=ws-local-scratch&doc=doc-42';
+  for (const mode of ['always-ask', 'open-in-desktop-app']) {
+    for (const registry of [undefined, '[]', '[null,{"id":""}]']) {
+      const assigned = [];
+      const doc = createFakeDocument();
+      const localStorage = createMemoryStorage({
+        [OPEN_LINK_MODE_KEY]: JSON.stringify(mode),
+      });
+      if (registry !== undefined) {
+        localStorage.setItem('affine.desktop.workspaceRegistry', registry);
+      }
+      await startDesktop(
+        {
+          default: async () => {},
+          is_web_desktop_public_url: () => false,
+          mount_web_desktop_host: () => {},
+          web_desktop_workspace_ids: () => [
+            'ws-affine-desktop',
+            'ws-local-scratch',
+          ],
+        },
+        [],
+        search,
+        false,
+        {},
+        async () => null,
+        undefined,
+        {
+          location: {
+            origin,
+            href: `${origin}/desktop/${search}`,
+            search,
+            assign: href => assigned.push(href),
+          },
+          localStorage,
+          document: doc,
+        }
+      );
+      const scenario = `${mode} with registry ${registry}`;
+      assert.deepEqual(assigned, [], scenario);
+      assert.equal(
+        doc.getElementById('affine-open-in-app-banner'),
+        null,
+        scenario
+      );
+    }
   }
 });
