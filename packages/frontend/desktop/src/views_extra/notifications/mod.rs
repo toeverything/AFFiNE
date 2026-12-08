@@ -29,19 +29,18 @@ const POPOVER_LIST_VERTICAL_PAD: f32 = 12.0;
 const POPOVER_EDGE_MARGIN: f32 = 8.0;
 const POPOVER_SIDEBAR_GAP: f32 = 8.0;
 
-fn popover_chrome_height() -> f32 {
-    POPOVER_HEADER_HEIGHT + POPOVER_PADDING * 2.0 + POPOVER_BORDER * 2.0
-}
+const POPOVER_CHROME_HEIGHT: f32 =
+    POPOVER_HEADER_HEIGHT + POPOVER_PADDING * 2.0 + POPOVER_BORDER * 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct PopoverRect {
+pub(crate) struct PopoverRect {
     left: f32,
     top: f32,
     width: f32,
     height: f32,
 }
 
-fn popover_rect(
+pub(crate) fn popover_rect(
     viewport: (f32, f32),
     sidebar_width: f32,
     top_hint: f32,
@@ -60,7 +59,7 @@ fn popover_rect(
     } else {
         let rows_height = entry_count as f32 * POPOVER_ROW_ESTIMATE + POPOVER_LIST_VERTICAL_PAD;
         let footer_height = if has_footer { 48.0 } else { 4.0 };
-        (popover_chrome_height() + rows_height + footer_height).clamp(224.0, POPOVER_MAX_HEIGHT)
+        (POPOVER_CHROME_HEIGHT + rows_height + footer_height).clamp(224.0, POPOVER_MAX_HEIGHT)
     };
     let height = desired_height.min(max_height);
 
@@ -191,29 +190,15 @@ pub(crate) fn sidebar_row(
 pub(crate) fn popup(
     shell: &DesktopShellView,
     palette: DesktopPalette,
-    viewport: (f32, f32),
-    sidebar_width: f32,
-    top: f32,
+    rect: PopoverRect,
+    presence: crate::motion::OverlayPresenceStyle,
     cx: &mut Context<DesktopShellView>,
-) -> Option<AnyElement> {
+) -> AnyElement {
     let inbox = &shell.cloud.notifications;
-    if !inbox.visible || !inbox.available() {
-        return None;
-    }
     let language = shell.state.display_language.as_str();
     let t = comments_notifications(language);
-    let has_footer = inbox.has_more() || (inbox.error.is_some() && !inbox.entries.is_empty());
-    let rect = popover_rect(
-        viewport,
-        sidebar_width,
-        top,
-        shell.state.sidebar.notifications_trigger_bounds.get(),
-        inbox.entries.len(),
-        has_footer,
-    );
-    let body_min_h = (rect.height - popover_chrome_height()).max(160.0);
-    let unread = inbox.unread();
-    let can_mark_all = !inbox.busy && (unread > 0 || inbox.may_have_more_unread());
+    let body_min_h = (rect.height - POPOVER_CHROME_HEIGHT).max(160.0);
+    let can_mark_all = !inbox.busy && (inbox.unread() > 0 || inbox.may_have_more_unread());
 
     let content = if !inbox.entries.is_empty() {
         let mut rows = div()
@@ -231,7 +216,11 @@ pub(crate) fn popup(
         } else if inbox.has_more() {
             rows = rows.child(div().w_full().pt(px(4.0)).flex().justify_center().child(
                 action_pill("notifications-more", t.load_more, palette, !inbox.busy).on_click(
-                    cx.listener(|shell, _, _, cx| shell.run_inbox_action(InboxAction::List, cx)),
+                    cx.listener(|shell, _, _, cx| {
+                        if shell.cloud.notifications.visible {
+                            shell.run_inbox_action(InboxAction::List, cx);
+                        }
+                    }),
                 ),
             ));
         }
@@ -296,6 +285,9 @@ pub(crate) fn popup(
                                 s.bg(palette.hover_color).text_color(palette.text_primary)
                             })
                             .on_click(cx.listener(|shell, _, _, cx| {
+                                if !shell.cloud.notifications.visible {
+                                    return;
+                                }
                                 cx.stop_propagation();
                                 shell.run_inbox_action(InboxAction::ReadAll, cx);
                             }))
@@ -316,11 +308,11 @@ pub(crate) fn popup(
             )
         });
 
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .child(
+    div()
+        .absolute()
+        .inset_0()
+        .when(presence.accepts_input, |root| {
+            root.child(
                 div()
                     .absolute()
                     .inset_0()
@@ -330,7 +322,9 @@ pub(crate) fn popup(
                         cx.notify();
                     })),
             )
-            .child(
+        })
+        .child(
+            presence.wrap(
                 div()
                     .id(ROOT)
                     .snapshot(ui::snap_id!("{SNAPSHOT_ROOT}"), Some("desktop.shell.root"))
@@ -355,10 +349,12 @@ pub(crate) fn popup(
                     .font_family(ui_tokens::FONT_SANS)
                     .text_color(palette.text_primary)
                     .child(header)
-                    .child(vertical_scroll("notifications-scroll", content)),
-            )
-            .into_any_element(),
-    )
+                    .child(vertical_scroll("notifications-scroll", content))
+                    .into_any_element(),
+                crate::motion::OverlayTransform::POPOVER_SLIDE_FADE,
+            ),
+        )
+        .into_any_element()
 }
 
 fn state_icon_circle(icon: &'static [u8], color: ui::Hsla, palette: DesktopPalette) -> ui::Div {
@@ -461,7 +457,7 @@ fn empty_state(
 }
 
 fn retry_notifications(shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>) {
-    if shell.cloud.notifications.busy {
+    if shell.cloud.notifications.busy || !shell.cloud.notifications.visible {
         return;
     }
     if shell.cloud.notifications.has_more() {
@@ -679,7 +675,11 @@ fn row(
         .cursor_pointer()
         .hover(move |row| row.bg(palette.hover_overlay))
         .when(!entry.read, |row| row.bg(palette.bg_surface))
-        .on_click(cx.listener(move |shell, _, _, cx| shell.open_notification(&entry_id, cx)))
+        .on_click(cx.listener(move |shell, _, _, cx| {
+            if shell.cloud.notifications.visible {
+                shell.open_notification(&entry_id, cx);
+            }
+        }))
         .child(avatar)
         .child(
             div()
@@ -761,7 +761,7 @@ fn row(
                             .when(busy, |btn| btn.opacity(0.5))
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 cx.stop_propagation();
-                                if !busy {
+                                if !busy && shell.cloud.notifications.visible {
                                     shell.run_inbox_action(InboxAction::Read(read_id.clone()), cx);
                                 }
                             }))

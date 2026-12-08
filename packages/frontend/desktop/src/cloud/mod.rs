@@ -374,15 +374,50 @@ pub(crate) fn workbench_overlays(
     let mut overlays = Vec::new();
     if shell.cloud.dialog.is_some() {
         overlays.push(view::modal(palette, cx).into_any_element());
-    } else if !hide_popovers {
-        overlays.extend(crate::views_extra::notifications::popup(
-            shell,
-            palette,
-            viewport,
-            sidebar_width,
-            tab_height + 36.0,
-            cx,
-        ));
+    } else {
+        let superseded = hide_popovers
+            || shell.collab.invite.is_some()
+            || shell.collab.history.is_some()
+            || shell.public_reader.is_open();
+        if !superseded && shell.cloud.notifications.available() {
+            let inbox = &shell.cloud.notifications;
+            let current = inbox.visible.then(|| {
+                let has_footer =
+                    inbox.has_more() || (inbox.error.is_some() && !inbox.entries.is_empty());
+                crate::views_extra::notifications::popover_rect(
+                    viewport,
+                    sidebar_width,
+                    tab_height + 36.0,
+                    shell.state.sidebar.notifications_trigger_bounds.get(),
+                    inbox.entries.len(),
+                    has_footer,
+                )
+            });
+            let preset = ui_kit::motion::POPOVER_SLIDE_FADE;
+            if crate::motion::policy(cx).resolve_duration_ms(preset.duration_ms) == 0.0 {
+                if let Some(rect) = current {
+                    overlays.push(crate::views_extra::notifications::popup(
+                        shell,
+                        palette,
+                        rect,
+                        crate::motion::OverlayPresenceStyle::STATIC,
+                        cx,
+                    ));
+                }
+            } else {
+                overlays.push(crate::motion::overlay_presence_slot(
+                    ("notifications-presence", cx.entity_id()),
+                    current,
+                    preset,
+                    cx.entity(),
+                    move |shell, rect, presence, cx| {
+                        crate::views_extra::notifications::popup(
+                            shell, palette, *rect, presence, cx,
+                        )
+                    },
+                ));
+            }
+        }
     }
     overlays.extend(render_collab_overlays(shell, viewport, palette, cx));
     overlays
