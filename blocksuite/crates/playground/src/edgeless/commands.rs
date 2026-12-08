@@ -509,8 +509,8 @@ impl PlaygroundView {
             }
         }
 
-        if self.edgeless.authoring.editing_spatial_block().is_some() {
-            return false;
+        if let Some((_, is_note)) = self.edgeless.authoring.editing_spatial_block() {
+            return is_note && self.navigate_page_note(e, window, cx);
         }
 
         // In mobile read-only Edgeless mode (`enable_mobile_edgeless_editing == false`),

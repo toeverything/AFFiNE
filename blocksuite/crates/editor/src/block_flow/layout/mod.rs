@@ -1,3 +1,5 @@
+mod title;
+
 use std::{
     collections::{BTreeSet, HashMap},
     hash::{Hash, Hasher},
@@ -213,23 +215,7 @@ impl BlockFlow {
         };
 
         if let Some(root) = &input.snapshot.root {
-            let title = match &root.content {
-                BlockContent::Page { title } => title.plain.as_str(),
-                _ => "",
-            };
-            let body = pass.body("\u{0}title", &("title", title), |pass| {
-                pass.title_body(title)
-            });
-            pass.y = TITLE_SPEC.margin_top;
-            pass.blocks.push(FlowBlock {
-                block_id: root.id.clone(),
-                is_title_block: true,
-                x: 0.0,
-                y: pass.y,
-                has_gutter_chevron: false,
-                body: body.clone(),
-            });
-            pass.y += body.height + TITLE_SPEC.margin_bottom;
+            pass.push_title(root, TITLE_SPEC.margin_top, TITLE_SPEC.margin_bottom);
 
             for child in &root.children {
                 if child.is_edgeless_only() {
@@ -282,6 +268,23 @@ impl BlockFlow {
         self.layout_nodes_nested(nodes, input, window, 0, BTreeSet::new())
     }
 
+    /// Lay out the document title and children of the primary Page Note in one flow.
+    pub fn layout_page_note(
+        &mut self,
+        nodes: &[BlockNode],
+        input: &FlowInput<'_>,
+        window: &Window,
+    ) -> FlowLayout {
+        self.layout_scoped_nodes(
+            nodes,
+            input,
+            window,
+            0,
+            BTreeSet::new(),
+            input.snapshot.root.as_ref(),
+        )
+    }
+
     pub(super) fn layout_nodes_nested(
         &mut self,
         nodes: &[BlockNode],
@@ -289,6 +292,18 @@ impl BlockFlow {
         window: &Window,
         embed_depth: usize,
         visited_embeds: BTreeSet<String>,
+    ) -> FlowLayout {
+        self.layout_scoped_nodes(nodes, input, window, embed_depth, visited_embeds, None)
+    }
+
+    fn layout_scoped_nodes(
+        &mut self,
+        nodes: &[BlockNode],
+        input: &FlowInput<'_>,
+        window: &Window,
+        embed_depth: usize,
+        visited_embeds: BTreeSet<String>,
+        page_note_root: Option<&BlockNode>,
     ) -> FlowLayout {
         let direction = input.direction;
         let default_align = self
@@ -330,6 +345,14 @@ impl BlockFlow {
             embed_depth,
             visited_embeds,
         };
+        if let Some(root) = page_note_root {
+            const TITLE_PADDING: f32 = 26.0;
+            // The canvas supplies the outer Note padding through the flow origin.
+            let top = crate::edgeless::EdgelessCanvasState::PAGE_NOTE_HEADER_HEIGHT
+                - crate::edgeless::NOTE_CARD_PADDING
+                + TITLE_PADDING;
+            pass.push_title(root, top, TITLE_PADDING);
+        }
         pass.flow(nodes, 0.0, input.width, 0, default_align);
         pass.y += pass.pending_margin.take().unwrap_or(0.0);
         self.bodies = pass.next;
@@ -744,54 +767,5 @@ impl<'a> FlowPass<'a> {
     ) -> FlowTextLayout {
         let prepared = self.prepare_block_text(text, spec, ink, align);
         self.layout_block_text(prepared.as_ref(), &text.plain, spec, ink, width, align)
-    }
-
-    fn title_body(&mut self, title: &str) -> BlockBody {
-        let width = self.input.width;
-        let (text, color) = if title.is_empty() {
-            ("Title", self.palette.placeholder.opacity(0.5))
-        } else {
-            (title, self.palette.text_primary)
-        };
-        let style = InlineStyle::new(
-            self.input.typography.unwrap_or_default().style().family(),
-            TITLE_SPEC.font_size,
-            TITLE_SPEC.font_weight,
-            color,
-        );
-        let layout = Rc::new(layout_inline(
-            text,
-            &style,
-            width,
-            TITLE_SPEC.line_height,
-            InlineBaseline::At(TITLE_SPEC.baseline),
-            InlineAlign::Left,
-            self.window,
-        ));
-        BlockBody {
-            kind: FlowKind::Title,
-            width,
-            height: layout.height(),
-            margin_top: TITLE_SPEC.margin_top,
-            margin_bottom: TITLE_SPEC.margin_bottom,
-            plain: text.to_string(),
-            prims: vec![Prim::Text {
-                x: 0.0,
-                y: 0.0,
-                layout: layout.clone(),
-                clip: None,
-            }],
-            text: Some(FlowText {
-                x: 0.0,
-                y: 0.0,
-                layout: FlowTextLayout::Plain(layout),
-                plain_utf16_len: crate::inline_input::utf16_len(text),
-            }),
-            prefix: None,
-            code_scroll: None,
-            pdf_controls: None,
-            table_cells: Vec::new(),
-            caption_slot: None,
-        }
     }
 }

@@ -263,7 +263,7 @@ impl PlaygroundView {
         }
 
         // 6. Standard text caret / word / line / shift selection inside the Note/EdgelessText.
-        if let Some(pt) = Self::hit_test_flow_layout(&layout, flow_x, flow_y) {
+        if let Some(pt) = self.hit_edgeless_text(&layout, flow_x, flow_y) {
             let mut sel = DocumentSelection::caret(pt.clone());
             if event.click_count >= 2 {
                 let s = self.block_text(&pt.block_id).unwrap_or("");
@@ -277,6 +277,10 @@ impl PlaygroundView {
                 self.editor.dragging = false;
             } else if event.modifiers.shift
                 && let Some(old) = &self.editor.selection
+                && layout
+                    .block(&old.anchor.block_id)
+                    .map(|block| block.is_title_block)
+                    == layout.block(&pt.block_id).map(|block| block.is_title_block)
             {
                 sel.anchor = old.anchor.clone();
                 self.editor.dragging = true;

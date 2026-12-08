@@ -1,12 +1,15 @@
 //! Floating 36 px Edgeless `Element Toolbar` anchored `top-start` above the selected rotated AABB
 //! (flipping below while clearing south quick-connect arrows, or centered `top` when locked).
 
-use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
+use blocksuite_playground_doc::read::PageSnapshot;
 use ui::{AnyElement, Context, Window, div, point, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
-    edgeless::{note_collapse, note_collapsed_height},
+    edgeless::{
+        EdgelessCanvasState,
+        canvas::{NOTE_ORDER_BADGE_GAP, NOTE_ORDER_BADGE_SIZE},
+    },
     overlays::{PlacedPopover, PopoverSide},
     theme::{Palette, PlaygroundTheme},
 };
@@ -75,9 +78,6 @@ impl ToolbarRow {
     }
 }
 
-const PAGE_NOTE_HEADER_HEIGHT: f32 = 48.0;
-const PAGE_NOTE_HEADER_GAP: f32 = 4.0;
-
 /// Primary Page-visible root note header in screen coordinates, together with its block id.
 fn primary_page_note_header(
     snapshot: &PageSnapshot,
@@ -85,9 +85,7 @@ fn primary_page_note_header(
     camera: EdgelessCamera,
     viewport: FlowRect,
 ) -> Option<(String, FlowRect)> {
-    let note = snapshot.root.as_ref()?.children.iter().find(|node| {
-        matches!(node.content, BlockContent::Note { .. }) && !node.is_edgeless_only()
-    })?;
+    let note = EdgelessCanvasState::page_note(snapshot.root.as_ref()?)?;
     let item = authoring
         .painted_items
         .iter()
@@ -100,23 +98,11 @@ fn primary_page_note_header(
         return None;
     }
 
-    let body = FlowRect::new(f32::from(tl.x), f32::from(tl.y), w, h);
-    let cull = FlowRect::new(-80.0, -80.0, viewport.w + 160.0, viewport.h + 160.0);
-    if !rects_overlap(body, cull) {
-        return None;
-    }
-
     let unit = item.scale * camera.zoom;
-    let height = (PAGE_NOTE_HEADER_HEIGHT * unit).min(w).min(h);
-    let folded = note_collapse(note)
-        && note_collapsed_height(note)
-            .is_some_and(|h| (h - f64::from(PAGE_NOTE_HEADER_HEIGHT)).abs() < 1.0);
-    let top = if folded {
-        body.y
-    } else {
-        body.y - height - PAGE_NOTE_HEADER_GAP * unit
-    };
-    let header = FlowRect::new(body.x, top, w, height);
+    let height = (EdgelessCanvasState::PAGE_NOTE_HEADER_HEIGHT * unit)
+        .min(w)
+        .min(h);
+    let header = FlowRect::new(f32::from(tl.x), f32::from(tl.y), w, height);
     rects_overlap(header, viewport).then(|| (note.id.clone(), header))
 }
 
@@ -158,19 +144,13 @@ fn place_element_toolbar(
 fn place_element_toolbar_inner(
     authoring: &EdgelessAuthoringState,
     camera: EdgelessCamera,
-    mut anchor: FlowRect,
+    anchor: FlowRect,
     header: Option<FlowRect>,
     unselected_page_note_header: Option<FlowRect>,
     viewport: FlowRect,
     width: f32,
     is_locked: bool,
 ) -> Option<PlacedPopover> {
-    if let Some(header) = header
-        && header.y < anchor.y
-    {
-        anchor.h += anchor.y - header.y;
-        anchor.y = header.y;
-    }
     let vp_origin = point(px(0.0), px(0.0));
     let mut placed = place_toolbar_rect(
         authoring,
@@ -319,16 +299,52 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         (f32::from(br.y) - f32::from(tl.y)).max(2.0) + top_pad + bottom_pad,
     );
     let place = |width| {
-        place_element_toolbar_inner(
-            authoring,
-            camera,
-            anchor,
-            header,
-            unselected_note_header,
-            vp_rect,
-            width,
-            summary.is_locked,
-        )
+        let place_for = |anchor| {
+            place_element_toolbar_inner(
+                authoring,
+                camera,
+                anchor,
+                header,
+                unselected_note_header,
+                vp_rect,
+                width,
+                summary.is_locked,
+            )
+        };
+        let mut placed = place_for(anchor)?;
+        if let Some(header) = header.filter(|_| {
+            authoring
+                .single_selected()
+                .is_some_and(|item| item.kind == SpatialItemKind::Note)
+        }) {
+            let badge = FlowRect::new(
+                header.x,
+                header.y - NOTE_ORDER_BADGE_GAP - NOTE_ORDER_BADGE_SIZE,
+                NOTE_ORDER_BADGE_SIZE,
+                NOTE_ORDER_BADGE_SIZE,
+            );
+            if rects_overlap(placed.rect, badge) {
+                let shifted = FlowRect::new(
+                    badge.right() + 10.0,
+                    placed.rect.y,
+                    placed.rect.w,
+                    placed.rect.h,
+                );
+                let origin = point(px(0.0), px(0.0));
+                if shifted.right() <= vp_rect.right() - 10.0
+                    && frame_title_clear_top(authoring, camera, origin, shifted).is_none()
+                {
+                    placed.rect = shifted;
+                } else {
+                    let lifted =
+                        FlowRect::new(anchor.x, badge.y, anchor.w, anchor.bottom() - badge.y);
+                    placed = place_for(lifted)
+                        .filter(|candidate| !rects_overlap(candidate.rect, badge))
+                        .or(summary.is_locked.then_some(placed))?;
+                }
+            }
+        }
+        Some(placed)
     };
 
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
@@ -687,7 +703,7 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
 
 #[cfg(test)]
 mod tests {
-    use blocksuite_playground_doc::read::{BlockNode, NoteDisplayMode, RichText};
+    use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode, RichText};
     use serde_json::json;
 
     use crate::edgeless::{SpatialItemInfo, WorldRect};
@@ -762,22 +778,22 @@ mod tests {
             (
                 (0.5, 1.0, 0.0),
                 (NoteDisplayMode::Both, None),
-                (Some(74.0), 28.0),
+                (Some(100.0), 52.0),
             ),
             (
                 (1.0, 1.0, 0.0),
                 (NoteDisplayMode::Both, None),
-                (Some(148.0), 102.0),
+                (Some(200.0), 152.0),
             ),
             (
                 (1.5, 1.0, 0.0),
                 (NoteDisplayMode::Both, None),
-                (Some(222.0), 176.0),
+                (Some(300.0), 252.0),
             ),
             (
                 (1.0, 1.5, 0.0),
                 (NoteDisplayMode::Both, None),
-                (Some(122.0), 76.0),
+                (Some(200.0), 152.0),
             ),
             (
                 (1.0, 1.0, 0.0),
@@ -787,7 +803,7 @@ mod tests {
             (
                 (1.0, 1.0, 0.0),
                 (NoteDisplayMode::Both, Some(90.0)),
-                (Some(148.0), 102.0),
+                (Some(200.0), 152.0),
             ),
             (
                 (1.0, 1.0, 0.0),
@@ -797,12 +813,12 @@ mod tests {
             (
                 (1.0, 1.0, 135.0),
                 (NoteDisplayMode::Both, None),
-                (Some(13.0), 195.0),
+                (Some(65.0), 17.0),
             ),
             (
                 (1.0, 1.0, 199.0),
                 (NoteDisplayMode::Both, None),
-                (None, 131.0),
+                (Some(1.0), 131.0),
             ),
         ] {
             let camera = EdgelessCamera::new(0.0, pan_y, zoom);
@@ -830,7 +846,7 @@ mod tests {
             let placed =
                 place_element_toolbar(&authoring, camera, anchor, header, vp, 132.0, true).unwrap();
             assert_eq!(placed.rect.y, toolbar_y);
-            assert_eq!(placed.flipped, pan_y != 0.0);
+            assert_eq!(placed.flipped, pan_y > 150.0);
             assert!(!header.is_some_and(|header| rects_overlap(header, placed.rect)));
         }
     }
@@ -862,13 +878,13 @@ mod tests {
     }
 
     #[test]
-    fn mixed_selection_reserves_only_header_space_above_its_padded_bounds() {
+    fn mixed_selection_toolbar_uses_the_padded_selection_bounds() {
         let snapshot = note_snapshot(NoteDisplayMode::Both, None);
         let camera = EdgelessCamera::default();
         let vp = FlowRect::new(0.0, 0.0, 800.0, 600.0);
         for (other_kind, other_y, top_pad, toolbar_y) in [
-            (SpatialItemKind::Shape, 240.0, 2.0, 102.0),
-            (SpatialItemKind::Frame, 215.0, 30.0, 102.0),
+            (SpatialItemKind::Shape, 240.0, 2.0, 152.0),
+            (SpatialItemKind::Frame, 215.0, 30.0, 124.0),
             (SpatialItemKind::Group, 145.0, 22.0, 77.0),
             (SpatialItemKind::Shape, 130.0, 2.0, 82.0),
         ] {
@@ -943,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn tall_notes_keep_the_toolbar_next_to_the_header_when_vertical_anchors_are_blocked() {
+    fn tall_note_toolbar_uses_the_top_anchor_when_the_header_is_inside() {
         for (viewport_w, viewport_h, note_y, note_h, zoom) in [
             (1280.0, 800.0, 72.0, 950.0, 1.0),
             (800.0, 600.0, 90.0, 500.0, 1.0),
@@ -955,26 +971,22 @@ mod tests {
             for locked in [false, true] {
                 let (header, placed) = place_note_toolbar(bounds, viewport, zoom, None, locked);
                 let placed = placed.unwrap();
-                assert_eq!(placed.rect.x, header.right() + 10.0);
-                assert_eq!(placed.rect.y, header.y + (header.h - BAR_HEIGHT) / 2.0);
+                assert_eq!(placed.rect.bottom(), header.y - 12.0);
+                assert_eq!(placed.side, PopoverSide::Above);
                 assert_visible_toolbar(placed.rect, header, viewport);
             }
         }
     }
 
     #[test]
-    fn wide_headers_use_the_bottom_edge_only_when_the_toolbar_cannot_fit_beside_them() {
-        for (height, note_y, bottom_margin) in [(600.0, 90.0, 68.0), (100.0, 30.0, 10.0)] {
-            let viewport = FlowRect::new(0.0, 0.0, 400.0, height);
-            let bounds = WorldRect::new(20.0, note_y, 360.0, 700.0);
-            for locked in [false, true] {
-                let (header, placed) = place_note_toolbar(bounds, viewport, 1.0, None, locked);
-                let placed = placed.unwrap();
-                assert_eq!(placed.rect.bottom(), height - bottom_margin);
-                assert_eq!(placed.side, PopoverSide::Below);
-                assert!(placed.flipped);
-                assert_visible_toolbar(placed.rect, header, viewport);
-            }
+    fn inline_header_uses_a_side_anchor_when_vertical_space_is_blocked() {
+        let viewport = FlowRect::new(0.0, 0.0, 800.0, 100.0);
+        let bounds = WorldRect::new(60.0, 20.0, 280.0, 120.0);
+        for locked in [false, true] {
+            let (header, placed) = place_note_toolbar(bounds, viewport, 1.0, None, locked);
+            let rect = placed.unwrap().rect;
+            assert_eq!(rect.x, header.right() + 10.0);
+            assert_visible_toolbar(rect, header, viewport);
         }
     }
 
@@ -985,12 +997,12 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_skips_the_frame_title_and_uses_the_clear_bottom_position() {
+    fn toolbar_skips_a_frame_title_above_the_note() {
         let authoring = EdgelessAuthoringState {
             painted_items: vec![frame_with_title(
                 "frame",
-                WorldRect::new(390.0, 42.0, 700.0, 260.0),
-                WorldRect::new(390.0, 16.0, 91.0, 22.0),
+                WorldRect::new(20.0, 86.0, 320.0, 70.0),
+                WorldRect::new(20.0, 60.0, 160.0, 22.0),
             )]
             .into(),
             ..Default::default()
@@ -998,10 +1010,8 @@ mod tests {
         let camera = EdgelessCamera::default();
         let origin = point(px(0.0), px(0.0));
         let viewport = FlowRect::new(0.0, 0.0, 1280.0, 800.0);
-        let header = FlowRect::new(60.0, 20.0, 280.0, 48.0);
-        let anchor = FlowRect::new(60.0, 70.0, 280.0, 952.0);
-        let right = FlowRect::new(350.0, 26.0, 132.0, BAR_HEIGHT);
-        assert!(frame_title_clear_top(&authoring, camera, origin, right).is_some());
+        let header = FlowRect::new(60.0, 110.0, 280.0, 48.0);
+        let anchor = FlowRect::new(60.0, 108.0, 280.0, 270.0);
 
         let placed = place_element_toolbar(
             &authoring,
@@ -1010,11 +1020,11 @@ mod tests {
             Some(header),
             viewport,
             132.0,
-            true,
+            false,
         )
         .unwrap();
-        assert_eq!(placed.rect.y, 696.0);
-        assert_eq!(placed.side, PopoverSide::Below);
+        assert_eq!(placed.rect.bottom(), 50.0);
+        assert_eq!(placed.side, PopoverSide::Above);
         assert_visible_toolbar(placed.rect, header, viewport);
         assert!(frame_title_clear_top(&authoring, camera, origin, placed.rect).is_none());
     }
@@ -1115,7 +1125,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(placed.rect.bottom(), header.y - 10.0);
+        assert_eq!(placed.rect.bottom(), header.y - 32.0);
         assert_visible_toolbar(placed.rect, header, viewport);
     }
 

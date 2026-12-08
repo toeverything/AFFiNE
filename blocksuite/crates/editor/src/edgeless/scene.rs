@@ -62,6 +62,17 @@ pub struct PreparedEdgelessScene {
     pub(super) order: Rc<[PaintItem]>,
 }
 
+impl EdgelessCanvasState {
+    pub const PAGE_NOTE_HEADER_HEIGHT: f32 = 48.0;
+
+    /// The first root Note eligible for Page mode, as in `NoteBlockModel.isPageBlock`.
+    pub fn page_note(root: &BlockNode) -> Option<&BlockNode> {
+        root.children.iter().find(|node| {
+            matches!(node.content, BlockContent::Note { .. }) && !node.is_edgeless_only()
+        })
+    }
+}
+
 pub fn prepare_edgeless_scene(
     state: &mut EdgelessCanvasState,
     input: &EdgelessRenderInput<'_>,
@@ -83,6 +94,7 @@ pub fn prepare_edgeless_scene(
         let mut active_notes = Vec::new();
         let mut active_texts = Vec::new();
         let mut next_page_order = 1usize;
+        let page_note = EdgelessCanvasState::page_note(root).map(|note| note.id.as_str());
 
         for child in spatial_blocks(root) {
             match &child.content {
@@ -169,10 +181,15 @@ pub fn prepare_edgeless_scene(
                                 .flow
                                 .image_resize_preview
                                 .clone_from(&state.image_resize_preview);
-                            let laid_out =
+                            let laid_out = if page_note == Some(child.id.as_str()) {
                                 entry
                                     .flow
-                                    .layout_nodes(&child.children, &flow_input, window);
+                                    .layout_page_note(&child.children, &flow_input, window)
+                            } else {
+                                entry
+                                    .flow
+                                    .layout_nodes(&child.children, &flow_input, window)
+                            };
                             state.last_frame_relayouts += laid_out.stats.laid_out as u64;
                             let rc = Rc::new(laid_out);
                             entry.key = key;

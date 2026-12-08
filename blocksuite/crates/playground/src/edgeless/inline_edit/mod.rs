@@ -436,7 +436,7 @@ impl PlaygroundView {
                     let flow_x = (lx - info.rect.x) / info.scale - pad;
                     let flow_y = (ly - info.rect.y) / info.scale - pad;
                     let layout = self.edgeless.cached_block_layout(item_id, is_note)?;
-                    Self::hit_test_flow_layout(&layout, flow_x, flow_y)
+                    self.hit_edgeless_text(&layout, flow_x, flow_y)
                 });
                 let fallback_pt = || {
                     find_block(&snapshot, item_id).and_then(|node| {

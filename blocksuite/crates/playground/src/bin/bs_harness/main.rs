@@ -9,6 +9,7 @@ mod edgeless_selection_evidence;
 mod embed_preview_evidence;
 mod fps;
 mod media_evidence;
+mod page_note_evidence;
 mod pdf_parity_evidence;
 mod probes;
 mod render;
@@ -613,6 +614,12 @@ fn main() -> Result<()> {
             media_evidence::render_editor_media_evidence(&PathBuf::from(
                 args.next()
                     .context("render-editor-media-evidence requires an output directory")?,
+            ))
+        }
+        "render-page-note-evidence" => {
+            page_note_evidence::render_page_note_evidence(&PathBuf::from(
+                args.next()
+                    .context("render-page-note-evidence requires an output directory")?,
             ))
         }
         "render-edgeless-selection-evidence" => {

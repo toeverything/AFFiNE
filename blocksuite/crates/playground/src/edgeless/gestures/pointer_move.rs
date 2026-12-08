@@ -65,8 +65,12 @@ impl PlaygroundView {
                 let pad = if is_note { NOTE_CARD_PADDING } else { 0.0 };
                 let flow_x = (lx - info.rect.x) / info.scale - pad;
                 let flow_y = (ly - info.rect.y) / info.scale - pad;
-                if let Some(pt) = Self::hit_test_flow_layout(&layout, flow_x, flow_y)
+                if let Some(pt) = self.hit_edgeless_text(&layout, flow_x, flow_y)
                     && let Some(old) = self.editor.selection.clone()
+                    && layout
+                        .block(&old.anchor.block_id)
+                        .map(|block| block.is_title_block)
+                        == layout.block(&pt.block_id).map(|block| block.is_title_block)
                 {
                     let next = DocumentSelection {
                         anchor: old.anchor,

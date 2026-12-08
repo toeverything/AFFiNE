@@ -9,7 +9,7 @@ use ui::{
 
 use crate::{
     PlaygroundTheme, PlaygroundView,
-    edgeless::{self, SpatialItemInfo, SpatialItemKind},
+    edgeless::{self, SpatialItemInfo},
     theme::{IconPaint, Palette},
 };
 
@@ -119,8 +119,27 @@ pub(super) fn header_icon_button(
         .hover(move |s| s.bg(hover_bg));
     btn = btn
         .child(icon_canvas(icon.0, 24.0 * scale, icon.1))
-        .on_mouse_down(MouseButton::Left, listener);
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(listener);
     btn
+}
+
+pub(super) fn inline_header_row(
+    id: ElementId,
+    (x, y, width, height): (f32, f32, f32, f32),
+    unit: f32,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(width))
+        .h(px(height))
+        .px(px(8.0 * unit))
+        .flex()
+        .items_center()
+        .gap(px(4.0 * unit))
 }
 
 /// The title a header shows: the trimmed title, or `Untitled` when it is blank.
@@ -255,7 +274,7 @@ pub(super) fn paint_active_note_frame(style: ActiveNoteFrameStyle) -> AnyElement
                 Corners::all(px(style.card_r + spread * 0.45)),
                 ui::transparent_black(),
                 Edges::all(px((spread - prev).max(0.5))),
-                ui::hsla(0.0, 0.0, 0.0, alpha),
+                Hsla::black().opacity(alpha),
                 BorderStyle::Solid,
             ));
             prev = spread;
@@ -327,29 +346,5 @@ impl PlaygroundView {
             world_h: (item.rect.h / item.scale.max(0.1)).max(1.0),
             radius,
         }
-    }
-
-    /// Screen rects of the Frame title pills that a docked Page Note header steps around.
-    pub(super) fn frame_title_pill_rects(&self, zoom: f32) -> Vec<(f32, f32, f32, f32)> {
-        let origin = point(px(0.0), px(0.0));
-        self.edgeless
-            .authoring
-            .painted_items
-            .iter()
-            .filter(|item| item.kind == SpatialItemKind::Frame)
-            .filter_map(|item| {
-                let pill = item.title_pill_rect?;
-                let tl = self
-                    .edgeless
-                    .camera
-                    .world_to_screen(point(px(pill.x), px(pill.y)), origin);
-                Some((
-                    f32::from(tl.x),
-                    f32::from(tl.y),
-                    pill.w * zoom,
-                    pill.h * zoom,
-                ))
-            })
-            .collect()
     }
 }

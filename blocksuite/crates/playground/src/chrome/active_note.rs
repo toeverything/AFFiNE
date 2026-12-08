@@ -160,8 +160,18 @@ impl PlaygroundView {
             utc_offset_minutes: 0,
             utc_offset_at: Some(&offset_at),
         };
-        self.flow
-            .layout_nodes(&note_node.children, &flow_input, window);
+        if snapshot
+            .root
+            .as_ref()
+            .and_then(Self::page_note_with_header)
+            .is_some_and(|note| note.id == editing_id)
+        {
+            self.flow
+                .layout_page_note(&note_node.children, &flow_input, window);
+        } else {
+            self.flow
+                .layout_nodes(&note_node.children, &flow_input, window);
+        }
         // The pass replaced the Page bodies and hit caches, so the Page lays out again.
         self.layout = None;
         self.images.discard_dirty_tracking();

@@ -338,14 +338,30 @@ impl PlaygroundView {
                         self.edgeless.authoring.selection.clear();
                         self.edgeless.authoring.selection.insert(select_id.clone());
                     }
-                    let pending_dblclick = if (event.click_count >= 2 || edit_selected)
-                        && !event.modifiers.shift
-                        && !event.modifiers.alt
-                    {
-                        Some((hit.id.clone(), (wx, wy)))
-                    } else {
-                        None
-                    };
+                    let clicked_page_title = hit.kind == SpatialItemKind::Note
+                        && !hit.locked
+                        && select_id == hit.id
+                        && self
+                            .edgeless
+                            .cached_note_layout(&hit.id)
+                            .is_some_and(|layout| {
+                                layout.blocks.first().is_some_and(|block| {
+                                    block.is_title_block
+                                        && block.rect().contains(
+                                            (wx - hit.rect.x) / hit.scale - NOTE_CARD_PADDING,
+                                            (wy - hit.rect.y) / hit.scale - NOTE_CARD_PADDING,
+                                        )
+                                })
+                            });
+                    let pending_dblclick =
+                        if (event.click_count >= 2 || edit_selected || clicked_page_title)
+                            && !event.modifiers.shift
+                            && !event.modifiers.alt
+                        {
+                            Some((hit.id.clone(), (wx, wy)))
+                        } else {
+                            None
+                        };
                     let initial = if event.modifiers.alt {
                         self.collect_drag_initials()
                     } else {

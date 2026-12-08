@@ -305,7 +305,8 @@ impl PlaygroundView {
     /// AND belongs to an editing surface addressable in the current `PlaygroundMode`:
     /// - `PlaygroundMode::Page`: `root.id` or a descendant of a root-level `is_page_visible_note()`.
     /// - `PlaygroundMode::Edgeless`: a block inside the currently active spatial inline-edited
-    ///   `Note` or `EdgelessText` (or read-only touch selection target).
+    ///   `Note` or `EdgelessText` (or read-only touch selection target). The primary Note also
+    ///   addresses the document title while editing.
     pub(crate) fn is_block_addressable_in_current_mode(
         &self,
         snap: &blocksuite_playground_doc::read::PageSnapshot,
@@ -332,8 +333,16 @@ impl PlaygroundView {
                         .as_ref()
                         .map(|(id, _)| id.as_str())
                 })
-                .and_then(|active_id| snap.block(active_id))
-                .is_some_and(|sub| sub.walk().any(|n| n.id == block_id)),
+                .is_some_and(|active_id| {
+                    if block_id == root.id {
+                        self.edgeless.authoring.editing_spatial_block() == Some((active_id, true))
+                            && Self::page_note_with_header(root)
+                                .is_some_and(|note| note.id == active_id)
+                    } else {
+                        snap.block(active_id)
+                            .is_some_and(|sub| sub.walk().any(|node| node.id == block_id))
+                    }
+                }),
         }
     }
 

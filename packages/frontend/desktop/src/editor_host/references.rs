@@ -44,6 +44,7 @@ pub(crate) fn configure_open_doc_host(
         },
     );
     view.set_open_doc_host_caps(true, true, true, true, in_peek);
+    view.set_edgeless_inside_peek(in_peek);
 }
 
 pub(crate) fn reference_modifiers<E>(

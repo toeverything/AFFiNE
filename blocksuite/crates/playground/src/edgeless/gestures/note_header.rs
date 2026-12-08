@@ -2,15 +2,20 @@
 
 use std::collections::{HashMap, HashSet};
 
+use blocksuite_editor::edgeless::EdgelessCanvasState;
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, SurfaceElementKind};
 use ui::{Context, Window};
 use y_octo::{Any, SessionValue};
 
-use crate::{PlaygroundMode, PlaygroundView, directory::EditorDocId};
+use crate::{
+    PlaygroundMode, PlaygroundView,
+    directory::EditorDocId,
+    editor_session::{DocPoint, DocumentSelection},
+};
 
 use super::{note_collapse, note_collapsed_height, note_scale, prop_bool};
 
-const TITLE_ONLY_COLLAPSED_HEIGHT: f64 = 48.0;
+const TITLE_ONLY_COLLAPSED_HEIGHT: f64 = EdgelessCanvasState::PAGE_NOTE_HEADER_HEIGHT as f64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoteCollapseMode {
@@ -59,7 +64,7 @@ fn snapshot_note_is_locked(snap: &PageSnapshot, note_id: &str) -> bool {
 }
 
 impl PlaygroundView {
-    pub(crate) const PAGE_NOTE_HEADER_HEIGHT: f32 = TITLE_ONLY_COLLAPSED_HEIGHT as f32;
+    pub(crate) const PAGE_NOTE_HEADER_HEIGHT: f32 = EdgelessCanvasState::PAGE_NOTE_HEADER_HEIGHT;
 
     /// Lock state at write time. A collaborator can lock or unlock the Note or a parent Group
     /// after the last paint, so this reads the current snapshot and never the painted items.
@@ -132,9 +137,7 @@ impl PlaygroundView {
     }
 
     pub(crate) fn page_note_with_header(root: &BlockNode) -> Option<&BlockNode> {
-        root.children.iter().find(|node| {
-            matches!(node.content, BlockContent::Note { .. }) && !node.is_edgeless_only()
-        })
+        EdgelessCanvasState::page_note(root)
     }
 
     pub(crate) fn expand_page_note_for_edit(
@@ -282,45 +285,68 @@ impl PlaygroundView {
         rect: (f32, f32, f32, f32),
         scale: f32,
         zoom: f32,
-        flags: (bool, bool, bool),
-        frame_pills: &[(f32, f32, f32, f32)],
     ) -> Option<(f32, f32, f32, f32)> {
-        let (sx, sy, sw, sh) = rect;
-        if !(sw.is_finite() && sh.is_finite() && sw > 0.0 && sh > 0.0) {
+        let (x, y, width, height) = rect;
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return None;
         }
+        let header_height = (Self::PAGE_NOTE_HEADER_HEIGHT * scale * zoom)
+            .min(height)
+            .min(width);
+        Some((x, y, width, header_height))
+    }
 
-        let (folded_only, is_active, is_selected) = flags;
-        let unit = scale * zoom;
-        let hh = (Self::PAGE_NOTE_HEADER_HEIGHT * unit).min(sh).min(sw);
-        if folded_only {
-            return Some((sx, sy, sw, hh));
+    pub(crate) fn page_note_navigation_target(&self, key: &str) -> Option<DocPoint> {
+        if !matches!(key, "up" | "down" | "enter") {
+            return None;
         }
-
-        let extra_top = if is_active {
-            Self::ACTIVE_NOTE_EXTRA_PADDING * unit
-        } else {
-            0.0
-        };
-        let gap = 4.0 * unit;
-        let hy = sy - extra_top - hh - gap;
-        let right = sx + sw;
-        let mut hx = sx;
-        if is_selected && !is_active && sw >= 24.0 + hh {
-            hx += 24.0;
+        let selection = self.editor.selection.as_ref()?;
+        if !selection.empty() {
+            return None;
         }
-        for &(px0, py0, pw, ph) in frame_pills {
-            let shifted = px0 + pw + gap;
-            if hy < py0 + ph + gap
-                && hy + hh + gap > py0
-                && hx < shifted
-                && right > px0
-                && right - shifted >= hh
-            {
-                hx = shifted;
+        let layout = self.flow_layout()?;
+        let mut editable = layout.blocks.iter().filter(|block| block.editable());
+        let title = editable.next().filter(|block| block.is_title_block)?;
+        let first = editable.next();
+        let focus = &selection.focus;
+        let title_end = self.block_text(&title.block_id)?.encode_utf16().count() as u64;
+        match key {
+            "down" if focus.block_id == title.block_id => Some(DocPoint::new(&first?.block_id, 0)),
+            "enter" if focus.block_id == title.block_id && focus.offset() == title_end => {
+                Some(DocPoint::new(&first?.block_id, 0))
             }
+            "up" => {
+                let first = first.filter(|block| block.block_id == focus.block_id)?;
+                let caret = first.caret_rect(focus.caret)?;
+                let first_line = first.caret_rect(DocPoint::new(&first.block_id, 0).caret)?;
+                (caret.y == first_line.y).then(|| DocPoint::new(&title.block_id, title_end))
+            }
+            _ => None,
         }
-        Some((hx, hy, right - hx, hh))
+    }
+
+    pub(crate) fn navigate_page_note(
+        &mut self,
+        event: &ui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editor.preedit.is_some()
+            || event.prefer_character_input
+            || event.keystroke.modifiers.number_of_modifiers() != 0
+            || self.table_cell.is_some()
+            || self.caption_editor.is_some()
+            || self.database_input.is_some()
+        {
+            return false;
+        }
+        let Some(target) = self.page_note_navigation_target(event.keystroke.key.as_str()) else {
+            return false;
+        };
+        if !self.overlay_key_down(event, window, cx) {
+            self.change_selection(DocumentSelection::caret(target), window, cx);
+        }
+        true
     }
 
     pub(crate) fn resolve_embed_doc_title(&self, page_id: &str) -> String {

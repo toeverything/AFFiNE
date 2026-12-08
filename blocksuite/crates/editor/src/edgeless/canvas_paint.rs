@@ -411,8 +411,10 @@ pub fn build_edgeless_layer_prepared(
                                 if !capturing && let Some(ref badge_inline) = note.page_order_badge
                                 {
                                     let inv_zoom = 1.0 / camera.zoom.max(0.1);
-                                    let badge_box = 24.0_f32;
-                                    let header_y = note.rect.y - (badge_box + 6.0) * inv_zoom;
+                                    let badge_box = super::canvas::NOTE_ORDER_BADGE_SIZE;
+                                    let header_y = note.rect.y
+                                        - (badge_box + super::canvas::NOTE_ORDER_BADGE_GAP)
+                                            * inv_zoom;
                                     let hdr_xform = TransformationMatrix::unit()
                                         .translate(point(
                                             ScaledPixels(note.rect.x),
@@ -1084,7 +1086,7 @@ mod tests {
         }
     }
 
-    /// A white note with the given `prop:edgeless.style.*` entries.
+    /// A white canvas note with the given `prop:edgeless.style.*` entries.
     fn white_note(style: &[(&str, serde_json::Value)]) -> BlockNode {
         let mut props = BTreeMap::from([("prop:index".into(), serde_json::json!("a0"))]);
         for (key, value) in style {
@@ -1095,7 +1097,7 @@ mod tests {
             flavour: "affine:note".into(),
             version: None,
             content: BlockContent::Note {
-                display_mode: NoteDisplayMode::Both,
+                display_mode: NoteDisplayMode::EdgelessOnly,
                 xywh: "[40,30,120,60]".into(),
                 background: serde_json::json!("#ffffff"),
                 hidden: false,

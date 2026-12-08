@@ -23,6 +23,8 @@ use super::{EdgelessAuthoringState, EdgelessCamera, WorldRect, parse_xywh};
 pub const EDGELESS_VIEWPORT_ID: &str = "edgeless.viewport";
 /// Inner padding of an `affine:note` card on the Edgeless canvas (world px).
 pub const NOTE_CARD_PADDING: f32 = 24.0;
+pub(super) const NOTE_ORDER_BADGE_SIZE: f32 = 24.0;
+pub(super) const NOTE_ORDER_BADGE_GAP: f32 = 6.0;
 /// Minimum world width of an `affine:note` card on the Edgeless canvas (matching BlockSuite `0.27.5`).
 pub const NOTE_MIN_WIDTH: f32 = 218.0;
 /// Default corner radius of an `affine:note` card (world px).

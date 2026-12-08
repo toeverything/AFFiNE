@@ -81,6 +81,23 @@ use commands::{
 };
 
 impl crate::PlaygroundView {
+    fn hit_edgeless_text(
+        &self,
+        layout: &crate::block_flow::FlowLayout,
+        x: f32,
+        y: f32,
+    ) -> Option<crate::editor_session::DocPoint> {
+        let mut point = Self::hit_test_flow_layout(layout, x, y)?;
+        if layout
+            .block(&point.block_id)
+            .is_some_and(|block| block.is_title_block)
+        {
+            let length = self.block_text(&point.block_id)?.encode_utf16().count() as u64;
+            point.caret.utf16_offset = point.offset().min(length);
+        }
+        Some(point)
+    }
+
     pub fn edgeless_selection(&self) -> &std::collections::BTreeSet<String> {
         &self.edgeless.authoring.selection
     }

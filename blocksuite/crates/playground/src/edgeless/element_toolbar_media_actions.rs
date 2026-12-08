@@ -17,9 +17,10 @@ use crate::{
 
 use super::{EdgelessElementAction, SpatialItemInfo, SpatialItemKind, prop_f32};
 
-/// Runtime timer state owned by `PlaygroundView` for Edgeless quick-connect previews.
+/// Host and interaction state for the Edgeless view.
 #[derive(Default)]
 pub(crate) struct EdgelessHostRuntime {
+    pub(crate) inside_peek: bool,
     pub(crate) quick_connect_hover_timer: Option<ui::Task<()>>,
     pub(crate) quick_connect_hover_gen: u64,
 }

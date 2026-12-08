@@ -874,6 +874,8 @@ mod tests {
 
     #[test]
     fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_changes() {
+        // Each Note has one body block. The primary Note also lays out the page title.
+        let full_layout = NOTES + 1;
         let mut session = board();
         let first = session.read_page_snapshot().unwrap();
         session
@@ -884,7 +886,10 @@ mod tests {
         with_window(1.0, |window, cx| {
             let light = ThemeMode::Light;
             state.refresh("board", Some((1, &first)), light, 0, None, window);
-            assert_eq!(state.canvas.last_frame_relayouts, NOTES, "cold layout");
+            assert_eq!(
+                state.canvas.last_frame_relayouts, full_layout,
+                "cold layout"
+            );
             state.refresh("board", Some((2, &edited)), light, 0, None, window);
             assert_eq!(state.canvas.last_frame_relayouts, 1, "one edited note");
             let scene = state.preview.clone().unwrap();
@@ -895,7 +900,7 @@ mod tests {
             let mut restart = |label: &str, doc: &str, theme, editor: bool, window: &Window| {
                 let editor = editor.then(|| (view.entity_id(), view.read(cx)));
                 state.refresh(doc, Some((2, &edited)), theme, 0, editor, window);
-                assert_eq!(state.canvas.last_frame_relayouts, NOTES, "{label}");
+                assert_eq!(state.canvas.last_frame_relayouts, full_layout, "{label}");
             };
             restart("other doc, same revision", "other", light, false, window);
             restart("theme", "other", ThemeMode::Dark, false, window);
@@ -913,7 +918,10 @@ mod tests {
             let editor = Some((view.entity_id(), view.read(cx)));
             let dark = ThemeMode::Dark;
             state.refresh("other", Some((2, &edited)), dark, 0, editor, window);
-            assert_eq!(state.canvas.last_frame_relayouts, NOTES, "added fonts");
+            assert_eq!(
+                state.canvas.last_frame_relayouts, full_layout,
+                "added fonts"
+            );
             state.refresh("other", Some((3, &first)), dark, 0, editor, window);
             assert_eq!(state.canvas.last_frame_relayouts, 1, "edit with editor");
 
@@ -925,7 +933,10 @@ mod tests {
             });
             let editor = Some((view.entity_id(), view.read(cx)));
             state.refresh("other", Some((3, &first)), dark, 0, editor, window);
-            assert_eq!(state.canvas.last_frame_relayouts, NOTES, "renamed title");
+            assert_eq!(
+                state.canvas.last_frame_relayouts, full_layout,
+                "renamed title"
+            );
 
             let mut image = None;
             for label in ["image unloaded", "image loaded"] {
@@ -939,17 +950,26 @@ mod tests {
                 });
                 let editor = Some((view.entity_id(), view.read(cx)));
                 state.refresh("other", Some((3, &first)), dark, 0, editor, window);
-                assert_eq!(state.canvas.last_frame_relayouts, NOTES, "{label}");
+                assert_eq!(state.canvas.last_frame_relayouts, full_layout, "{label}");
             }
             let editor = Some((view.entity_id(), view.read(cx)));
             state.refresh("other", Some((3, &first)), dark, 1, editor, window);
-            assert_eq!(state.canvas.last_frame_relayouts, NOTES, "store metadata");
+            assert_eq!(
+                state.canvas.last_frame_relayouts, full_layout,
+                "store metadata"
+            );
             state.refresh("other", Some((3, &first)), dark, 1, None, window);
-            assert_eq!(state.canvas.last_frame_relayouts, NOTES, "editor detached");
+            assert_eq!(
+                state.canvas.last_frame_relayouts, full_layout,
+                "editor detached"
+            );
         });
         with_window(2.0, |window, _| {
             state.refresh("other", Some((3, &first)), ThemeMode::Dark, 1, None, window);
-            assert_eq!(state.canvas.last_frame_relayouts, NOTES, "scale and fonts");
+            assert_eq!(
+                state.canvas.last_frame_relayouts, full_layout,
+                "scale and fonts"
+            );
         });
     }
 

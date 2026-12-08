@@ -3,31 +3,27 @@
 
 mod paint;
 
-use ui::{AnyElement, Bounds, Context, FontWeight, MouseButton, div, point, prelude::*, px, size};
+use ui::{
+    AnyElement, Bounds, ClipboardItem, Context, FontWeight, MouseButton, SharedString, div, point,
+    prelude::*, px, size,
+};
 
 use crate::{
     DocPanelTab, PlaygroundTheme, PlaygroundView,
     edgeless::{self, EDGELESS_VIEWPORT_ID, NOTE_CARD_PADDING, SpatialItemKind, WorldRect},
-    theme::Palette,
+    theme::{Palette, icons},
 };
 
 use paint::{
     ActiveNoteFrameStyle, HeaderBarSpec, NoteScreenGeometry, chevron_canvas, docked_header_bar,
-    header_element_id, header_icon_button, header_title, icon_canvas, note_resolved_fill,
-    paint_active_note_frame, paint_note_collapse_fade,
+    header_element_id, header_icon_button, header_title, icon_canvas, inline_header_row,
+    note_resolved_fill, paint_active_note_frame, paint_note_collapse_fade,
 };
 
 const HEADER_HEIGHT: f32 = 26.0;
 const HEADER_GAP: f32 = 4.0;
 const HEADER_BTN_SIZE: f32 = 24.0;
 const MORE_BTN_SIZE: f32 = 28.0;
-
-// Keep the shifted header inside the card when the UI snaps its absolute bounds.
-fn shifted_header_span(note_left: f32, note_width: f32, header_left: f32, dpr: f32) -> (f32, f32) {
-    let right = ((note_left + note_width) * dpr).floor() / dpr;
-    let left = (header_left * dpr).ceil() / dpr;
-    (left, (right - left).max(0.0))
-}
 
 impl PlaygroundView {
     /// BlockSuite `0.27.5` Active Note expanded outer frame padding (`20px` unscaled world units).
@@ -87,150 +83,119 @@ impl PlaygroundView {
         pill.into_any_element()
     }
 
+    pub fn set_edgeless_inside_peek(&mut self, inside_peek: bool) {
+        self.edgeless_runtime.inside_peek = inside_peek;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_page_note_header(
         &self,
         note_id: &str,
         id_hash: u64,
         geom: NoteScreenGeometry,
-        flags: (bool, bool, bool),
+        folded: bool,
         can_fold: bool,
-        readonly: bool,
         doc_title: &str,
-        frame_pills: &[(f32, f32, f32, f32)],
         palette: &Palette,
         vp: (f32, f32),
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (folded_only, is_active, _) = flags;
-        let (mut hx, hy, mut hw, hh) = Self::compute_page_note_header_bounds(
+        let (x, y, width, height) = Self::compute_page_note_header_bounds(
             (geom.sx, geom.sy, geom.sw, geom.sh),
             geom.scale,
             geom.zoom,
-            flags,
-            frame_pills,
         )?;
-        let shifted = hx > geom.sx;
-        if shifted {
-            (hx, hw) = shifted_header_span(geom.sx, geom.sw, hx, self.last_scale_factor);
-            if hw < hh {
-                return None;
+        let visible = x >= 0.0 && y >= 0.0 && x + width <= vp.0 && y + height <= vp.1;
+        let unit = height / Self::PAGE_NOTE_HEADER_HEIGHT;
+        let color = palette
+            .theme
+            .css_var("--affine-v2-icon-transparentBlack")
+            .unwrap_or(palette.icon);
+        let mut buttons = Vec::new();
+        let mut button =
+            |name: &'static str,
+             icon: &'static str,
+             action: fn(&mut Self, &str, &mut ui::Window, &mut Context<Self>)| {
+                let target = note_id.to_owned();
+                let mut element = header_icon_button(
+                    header_element_id(name, id_hash),
+                    (icon, color),
+                    palette,
+                    unit,
+                    move |view, window, cx| action(view, &target, window, cx),
+                    cx,
+                );
+                if visible {
+                    element = element.snapshot(
+                        format_args!("edgeless.note.{note_id}.header.{name}"),
+                        Some(EDGELESS_VIEWPORT_ID),
+                    );
+                }
+                element.into_any_element()
+            };
+        let toggle = can_fold.then(|| {
+            button(
+                "toggle",
+                if folded {
+                    icons::TOGGLE_RIGHT.name
+                } else {
+                    icons::TOGGLE_DOWN.name
+                },
+                |view, note, window, cx| {
+                    view.toggle_note_header_collapse(note, Some(window), cx);
+                },
+            )
+        });
+        if width >= 176.0 * unit {
+            buttons.push(button(
+                "view_in_page",
+                icons::EXPAND_FULL.name,
+                |view, note, window, cx| {
+                    view.open_note_in_page(note, window, cx);
+                },
+            ));
+            if !self.edgeless_runtime.inside_peek {
+                buttons.push(button("info", icons::INFORMATION.name, |view, _, _, cx| {
+                    view.set_doc_panel_tab(Some(DocPanelTab::Info), cx);
+                }));
             }
+            buttons.push(button("link", icons::LINK.name, |view, note, _, cx| {
+                if let Some(doc) = view.active_doc_id() {
+                    let url =
+                        view.workspace_link_url(doc, Some("edgeless"), &[note], &[] as &[&str]);
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                }
+            }));
         }
 
-        let vis = hx >= 0.0 && hy >= 0.0 && hx + hw <= vp.0 && hy + hh <= vp.1;
-        let scale = hh / Self::PAGE_NOTE_HEADER_HEIGHT;
-        let model_width = hw / scale;
-        let leading = can_fold.then(|| {
-            let id_fold = note_id.to_string();
-            let mut btn = header_icon_button(
-                header_element_id("note-hdr-toggle", id_hash),
-                (
-                    if folded_only {
-                        "ToggleRightIcon"
-                    } else {
-                        "ToggleDownIcon"
-                    },
-                    palette.icon,
-                ),
-                palette,
-                scale,
-                move |this, window, cx| {
-                    this.toggle_note_header_collapse(&id_fold, Some(window), cx);
-                },
-                cx,
+        let title = folded.then(|| header_title(doc_title));
+        let label = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .px(px(4.0 * unit))
+            .mr(px(8.0 * unit))
+            .text_size(px(16.0 * unit))
+            .line_height(px(30.0 * unit))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(palette.text_primary)
+            .truncate()
+            .children(title.map(SharedString::from));
+        let mut bar = inline_header_row(
+            header_element_id("note-hdr-bar", id_hash),
+            (x, y, width, height),
+            unit,
+        )
+        .children(toggle)
+        .child(label)
+        .children(buttons);
+        if visible {
+            bar = bar.snapshot(
+                format_args!("edgeless.note.{note_id}.header"),
+                Some(EDGELESS_VIEWPORT_ID),
             );
-            if vis {
-                btn = btn.snapshot(
-                    format_args!("edgeless.note.{note_id}.header.toggle"),
-                    Some(EDGELESS_VIEWPORT_ID),
-                );
+            if let Some(title) = title {
+                bar = bar.snapshot_text(title);
             }
-            btn.into_any_element()
-        });
-        let mut trailing = Vec::new();
-        if model_width >= 156.0 {
-            let mut btn = header_icon_button(
-                header_element_id("note-hdr-info", id_hash),
-                ("InformationIcon", palette.icon),
-                palette,
-                scale,
-                move |this, _, cx| {
-                    this.set_doc_panel_tab(Some(DocPanelTab::Info), cx);
-                },
-                cx,
-            );
-            if vis {
-                btn = btn.snapshot(
-                    format_args!("edgeless.note.{note_id}.header.info"),
-                    Some(EDGELESS_VIEWPORT_ID),
-                );
-            }
-            trailing.push(btn.into_any_element());
-        }
-        if model_width >= 120.0 {
-            let id_page = note_id.to_string();
-            let mut btn = header_icon_button(
-                header_element_id("note-hdr-page", id_hash),
-                (
-                    "LinkedPageIcon",
-                    if is_active {
-                        palette.brand
-                    } else {
-                        palette.icon
-                    },
-                ),
-                palette,
-                scale,
-                move |this, window, cx| {
-                    this.open_note_in_page(&id_page, window, cx);
-                },
-                cx,
-            );
-            if vis {
-                btn = btn.snapshot(
-                    format_args!("edgeless.note.{note_id}.header.view_in_page"),
-                    Some(EDGELESS_VIEWPORT_ID),
-                );
-            }
-            trailing.push(btn.into_any_element());
-        }
-        let mut bar = docked_header_bar(
-            HeaderBarSpec {
-                id: header_element_id("note-hdr-bar", id_hash),
-                block_id: note_id,
-                readonly,
-                bounds: (hx, hy, hw, hh),
-                scale,
-                px_pad: 7.0,
-                title_size: 16.0,
-                icon_size: 20.0,
-                border_col: if is_active {
-                    palette.brand.opacity(0.65)
-                } else {
-                    palette.border
-                },
-                icon_name: "PageIcon",
-                title: doc_title,
-                title_color: if is_active || folded_only {
-                    palette.text_primary
-                } else {
-                    palette.text_secondary
-                },
-                bold: is_active || folded_only,
-                leading,
-                trailing,
-            },
-            palette,
-            cx,
-        );
-        if vis {
-            bar = bar
-                .snapshot(
-                    format_args!("edgeless.note.{note_id}.header"),
-                    Some(EDGELESS_VIEWPORT_ID),
-                )
-                .snapshot_text(header_title(doc_title));
         }
         Some(bar.into_any_element())
     }
@@ -371,7 +336,6 @@ impl PlaygroundView {
             vis.w + margin * 2.0,
             vis.h + margin * 2.0,
         );
-        let mut frame_pills: Option<Vec<(f32, f32, f32, f32)>> = None;
         let readonly = this.is_edgeless_write_readonly();
         let dark = this.theme == PlaygroundTheme::Dark;
 
@@ -391,7 +355,6 @@ impl PlaygroundView {
                     let geom = this.note_screen_geometry(item, edgeless::note_border_radius(node));
                     let note_bg = note_resolved_fill(node, this.theme, palette);
                     let is_active = active_edit_id == Some(item.id.as_str());
-                    let is_selected = this.edgeless.authoring.selection.contains(&item.id);
                     let collapse = edgeless::note_collapse(node);
                     let collapsed_h = edgeless::note_collapsed_height(node);
                     let can_fold = !readonly && !item.locked;
@@ -443,20 +406,46 @@ impl PlaygroundView {
                     if !has_header {
                         continue;
                     }
-                    let pills: &[(f32, f32, f32, f32)] = if folded_only {
-                        &[]
-                    } else {
-                        frame_pills.get_or_insert_with(|| this.frame_title_pill_rects(zoom))
-                    };
+                    if !folded_only
+                        && let Some(layout) = this.edgeless.cached_note_layout(&item.id)
+                        && let Some(title) =
+                            layout.blocks.first().filter(|block| block.is_title_block)
+                    {
+                        let unit = geom.scale * geom.zoom;
+                        let bounds = title.rect();
+                        let x = geom.sx + (NOTE_CARD_PADDING + bounds.x) * unit;
+                        let y = geom.sy + (NOTE_CARD_PADDING + bounds.y) * unit;
+                        let w = bounds.w * unit;
+                        let h = bounds.h * unit;
+                        if x >= 0.0
+                            && y >= 0.0
+                            && x + w <= viewport_width
+                            && y + h <= viewport_height
+                            && y + h <= geom.sy + geom.sh - NOTE_CARD_PADDING * unit
+                        {
+                            elements.push(
+                                div()
+                                    .absolute()
+                                    .left(px(x))
+                                    .top(px(y))
+                                    .w(px(w))
+                                    .h(px(h))
+                                    .snapshot(
+                                        format_args!("edgeless.note.{}.document_title", item.id),
+                                        Some(EDGELESS_VIEWPORT_ID),
+                                    )
+                                    .snapshot_text(title.body.plain.as_str())
+                                    .into_any_element(),
+                            );
+                        }
+                    }
                     if let Some(hdr) = this.build_page_note_header(
                         &item.id,
                         entry.id_hash,
                         geom,
-                        (folded_only, is_active, is_selected),
+                        folded_only,
                         can_fold,
-                        readonly,
                         doc_title,
-                        pills,
                         palette,
                         (viewport_width, viewport_height),
                         cx,
@@ -486,46 +475,5 @@ impl PlaygroundView {
             }
         }
         elements
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shifted_note_header_stays_inside_the_card_after_pixel_snapping() {
-        let (note_left, note_top, note_width, note_height) = (30.25, 100.0, 210.5, 125.0);
-        let note = (note_left, note_top, note_width, note_height);
-        for dpr in [1.0, 1.25, 2.0] {
-            for pill_width in [55.0, 80.0, 150.0] {
-                let ((left, _, width, height), pill_right) = {
-                    let pill = (note_left, 60.0, pill_width, 32.0);
-                    (
-                        PlaygroundView::compute_page_note_header_bounds(
-                            note,
-                            1.0,
-                            1.0,
-                            (false, false, false),
-                            &[pill],
-                        )
-                        .unwrap(),
-                        pill.0 + pill.2,
-                    )
-                };
-                assert!(left > pill_right);
-                assert!(left + width <= note_left + note_width);
-                let (x, w) = shifted_header_span(note_left, note_width, left, dpr);
-                assert!(x >= left);
-                assert!(w >= height);
-                assert!(x + w <= note_left + note_width);
-            }
-
-            let (x, w) =
-                shifted_header_span(note_left, note_width, note_left + note_width - 48.0, dpr);
-            assert!(x >= note_left + note_width - 48.0);
-            assert!((0.0..48.0).contains(&w));
-            assert!(x + w <= note_left + note_width);
-        }
     }
 }

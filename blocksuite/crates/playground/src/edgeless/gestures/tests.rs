@@ -431,8 +431,6 @@ mod cases {
                             ),
                             item.scale,
                             zoom,
-                            (true, false, false),
-                            &[],
                         )
                         .expect("folded note must keep its header at the current zoom");
                         assert!((hh - 48.0 * zoom).abs() < 0.00001);
@@ -445,6 +443,7 @@ mod cases {
                             TOGGLE,
                             "edgeless.note.showcase-note.header.info",
                             "edgeless.note.showcase-note.header.view_in_page",
+                            "edgeless.note.showcase-note.header.link",
                         ] {
                             let target = &frame.elements[id];
                             assert!(target.interactive, "{id}, zoom {zoom}");
@@ -463,7 +462,7 @@ mod cases {
                             }),
                             "folded arrow must paint at zoom {zoom}"
                         );
-                        let title_left = toggle.right() + 28.0 * zoom;
+                        let title_left = toggle.right();
                         let title_right = title_left + 220.0 * zoom;
                         let in_title = |p: ui::Point<ui::ScaledPixels>| {
                             (title_left..title_right).contains(&p.x.as_f32())
@@ -573,8 +572,6 @@ mod cases {
         const NOTE: &str = "note-page";
         const HEADER: &str = "edgeless.note.note-page.header";
         const TOGGLE: &str = "edgeless.note.note-page.header.toggle";
-        let header_fill =
-            ui::Background::from(PlaygroundTheme::Light.palette().panel.opacity(0.95));
         for (width, height) in [(460.0, 10.0), (0.0, 10.0), (460.0, 0.0)] {
             let mut state = build_scene1_doc();
             let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
@@ -597,13 +594,8 @@ mod cases {
             );
             let sw = width as f32 * 0.25;
             let sh = height as f32 * 0.25;
-            let bounds = PlaygroundView::compute_page_note_header_bounds(
-                (200.0, 144.0, sw, sh),
-                1.0,
-                0.25,
-                (true, false, false),
-                &[],
-            );
+            let bounds =
+                PlaygroundView::compute_page_note_header_bounds((200.0, 144.0, sw, sh), 1.0, 0.25);
             let expand = app
                 .update(|cx| {
                     win.update(cx, |_, window, _| {
@@ -621,14 +613,6 @@ mod cases {
                         assert!((2.0..=3.0).contains(&header.height));
                         assert!(toggle.interactive);
                         assert!(toggle.bounds.width > 0.0 && toggle.bounds.height > 0.0);
-                        assert!(window.rendered_scene().quads.iter().any(|quad| {
-                            let bounds = quad.bounds;
-                            quad.background == header_fill
-                                && bounds.origin.x.as_f32() == header.x
-                                && bounds.origin.y.as_f32() == header.y
-                                && bounds.size.width.as_f32() == header.width
-                                && bounds.size.height.as_f32() == header.height
-                        }));
                         let violations = audit_frame_snapshot(frame);
                         assert!(violations.is_empty(), "{violations:?}");
                         Some(snap_center(frame, TOGGLE))
@@ -853,6 +837,174 @@ mod cases {
         platform.advance_clock(std::time::Duration::from_millis(170));
         hw.request_frame();
         assert_fit("Alt+1");
+    }
+
+    #[test]
+    fn expanded_page_note_header_buttons_open_info_copy_link_and_switch_modes() {
+        const HEADER: &str = "edgeless.note.note-page.header";
+        let (platform, app, win, hw) =
+            open_edgeless_headless(build_scene1_doc(), PlaygroundTheme::Light);
+        let button = |suffix: &str| {
+            app.update(|cx| {
+                win.update(cx, |view, window, _| {
+                    let snapshot = window.frame_snapshot();
+                    let header = &snapshot.elements[HEADER];
+                    assert!(header.text.as_deref().is_none_or(str::is_empty));
+                    let note = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == "note-page")
+                        .unwrap();
+                    let (origin, _) = view.canvas_rect(window);
+                    let top = view
+                        .edgeless
+                        .camera
+                        .world_to_screen(point(px(note.rect.x), px(note.rect.y)), origin);
+                    assert!((header.bounds.y - f32::from(top.y)).abs() <= 1.0);
+                    let id = format!("{HEADER}.{suffix}");
+                    let button = &snapshot.elements[&id];
+                    assert!(button.interactive);
+                    assert!(header.bounds.x <= button.bounds.x);
+                    assert!(header.bounds.right() >= button.bounds.right());
+                    snap_center(snapshot, &id)
+                })
+            })
+            .unwrap()
+        };
+        let page = button("view_in_page");
+        let info = button("info");
+        let link = button("link");
+        assert!(page.x < info.x && info.x < link.x);
+        click_screen_pt(&hw, &platform, info);
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                assert_eq!(view.doc_panel_tab(), Some(crate::DocPanelTab::Info));
+                view.set_doc_panel_tab(None, cx);
+                view.set_edgeless_inside_peek(true);
+                cx.notify();
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                assert!(
+                    !window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key(&format!("{HEADER}.info"))
+                );
+            })
+        })
+        .unwrap();
+        click_screen_pt(&hw, &platform, button("link"));
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let link = cx.read_from_clipboard().unwrap().text().unwrap();
+                assert_eq!(
+                    link,
+                    view.workspace_link_url(
+                        HOME_PAGE_ID,
+                        Some("edgeless"),
+                        &["note-page"],
+                        &[] as &[&str]
+                    ),
+                );
+            })
+        })
+        .unwrap();
+        click_screen_pt(&hw, &platform, button("view_in_page"));
+        app.update(|cx| win.update(cx, |view, _, _| assert_eq!(view.mode, PlaygroundMode::Page)))
+            .unwrap();
+    }
+
+    #[test]
+    fn page_note_title_uses_document_selection_for_ime_history_and_body_navigation() {
+        use ui::EntityInputHandler;
+
+        const DOCUMENT_TITLE: &str = "edgeless.note.note-page.document_title";
+        let (platform, app, win, hw) =
+            open_edgeless_headless(build_scene1_doc(), PlaygroundTheme::Light);
+        let title = app
+            .update(|cx| {
+                win.update(cx, |view, window, _| {
+                    let frame = window.frame_snapshot();
+                    let title = &frame.elements[DOCUMENT_TITLE];
+                    assert_eq!(title.text.as_deref(), Some("Architecture Design Spec"));
+                    assert!(
+                        !frame
+                            .elements
+                            .contains_key("edgeless.note.note-active.document_title")
+                    );
+                    let layout = view.edgeless_note_layout("note-page").unwrap();
+                    assert!(
+                        layout.block("np-1").unwrap().y
+                            > layout.block("root").unwrap().rect().bottom()
+                    );
+                    snap_center(frame, DOCUMENT_TITLE)
+                })
+            })
+            .unwrap();
+        click_screen_pt(&hw, &platform, title);
+        let key = |key: &str| {
+            hw.dispatch_input(PlatformInput::KeyDown(ui::KeyDownEvent {
+                keystroke: ui::Keystroke {
+                    key: key.into(),
+                    key_char: None,
+                    modifiers: Modifiers::default(),
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }));
+            platform.run_until_parked();
+            hw.request_frame();
+        };
+        let assert_selection = |id: &str, offset: u64| {
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    let focus = &view.editor.selection.as_ref().unwrap().focus;
+                    assert_eq!(focus.block_id, id);
+                    assert_eq!(focus.offset(), offset);
+                })
+            })
+            .unwrap();
+        };
+        key("end");
+        assert_selection("root", 24);
+        key("down");
+        assert_selection("np-1", 0);
+        key("up");
+        assert_selection("root", 24);
+        key("enter");
+        assert_selection("np-1", 0);
+        key("up");
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                view.replace_and_mark_text_in_range(None, "nihon", None, window, cx);
+                assert_eq!(
+                    view.page_snapshot().unwrap().title(),
+                    "Architecture Design Spec"
+                );
+                assert!(
+                    view.edgeless_spatial_block_caret_bounds("root", 24)
+                        .is_some()
+                );
+                view.replace_text_in_range(None, " 日本", window, cx);
+                assert_eq!(
+                    view.page_snapshot().unwrap().title(),
+                    "Architecture Design Spec 日本"
+                );
+                view.history(false, window, cx).unwrap();
+                assert_eq!(
+                    view.page_snapshot().unwrap().title(),
+                    "Architecture Design Spec"
+                );
+            })
+        })
+        .unwrap();
+        assert_selection("root", 24);
     }
 
     #[test]

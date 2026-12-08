@@ -97,7 +97,7 @@ fn minimum_hit_target(snapshot: &FrameSnapshot, el: &DebugElementSnapshot) -> f3
   {
     let header = match part {
       "" => Some(el),
-      ".toggle" | ".info" | ".view_in_page" => snapshot.elements.get(&el.id[..el.id.len() - part.len()]),
+      ".toggle" | ".info" | ".view_in_page" | ".link" => snapshot.elements.get(&el.id[..el.id.len() - part.len()]),
       _ => None,
     };
     if let Some(header) = header.filter(|h| h.bounds.height > 0.0) {

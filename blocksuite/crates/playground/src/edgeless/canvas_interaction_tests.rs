@@ -186,15 +186,25 @@ fn selected_text_click_and_enter_dispatch_follow_the_element_and_utf16_caret() {
         app.update(|cx| {
             win.update(cx, |v, w, cx| {
                 v.edgeless_set_selection([], cx);
-                let rect = v
+                let item = v
                     .edgeless
                     .authoring
                     .painted_items
                     .iter()
-                    .find(|i| i.id == id)
-                    .unwrap()
-                    .rect;
-                let position = pointer(v, w, rect.center());
+                    .find(|item| item.id == id)
+                    .unwrap();
+                let world = if id == "note-main" {
+                    let layout = v.edgeless_note_layout(id).unwrap();
+                    let body = layout.block("note-p1").unwrap().rect();
+                    let inset = super::NOTE_CARD_PADDING;
+                    (
+                        item.rect.x + (inset + body.x + body.w * 0.5) * item.scale,
+                        item.rect.y + (inset + body.y + body.h * 0.5) * item.scale,
+                    )
+                } else {
+                    item.rect.center()
+                };
+                let position = pointer(v, w, world);
                 for expected in [false, true] {
                     v.on_edgeless_left_down(&press(position, 1), w, cx);
                     v.on_edgeless_left_up(&release(position), w, cx);

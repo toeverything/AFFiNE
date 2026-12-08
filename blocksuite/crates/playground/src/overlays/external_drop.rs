@@ -1282,7 +1282,13 @@ mod tests {
                 .expect("canvas bookmark");
             let frame = parse_xywh(bookmark.props["prop:xywh"].as_str().expect("frame"))
                 .expect("coordinates");
-            assert_eq!((frame.x, frame.y), expected);
+            let expected = blocksuite_playground_doc::session::PageDocSession::format_xywh([
+                f64::from(expected.0),
+                f64::from(expected.1),
+                f64::from(frame.w),
+                f64::from(frame.h),
+            ]);
+            assert_eq!(frame, parse_xywh(&expected).expect("wire coordinates"));
         });
     }
 

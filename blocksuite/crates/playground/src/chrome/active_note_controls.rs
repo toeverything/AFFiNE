@@ -685,7 +685,10 @@ mod tests {
         hw.request_frame();
         app.update(|cx| {
             win.update(cx, |view, window, cx| {
-                view.set_edgeless_camera(-80.0, 76.5, 0.45, cx);
+                let layout = view.edgeless_note_layout("note-1").unwrap();
+                let code = layout.block("code-1").unwrap().rect();
+                let pan_y = crate::edgeless::NOTE_CARD_PADDING + code.y + code.h * 0.25;
+                view.set_edgeless_camera(-80.0, pan_y, 0.45, cx);
                 assert!(view.edgeless_begin_inline_edit("note-1", window, cx));
             })
             .unwrap()
