@@ -1,0 +1,27 @@
+{
+  "total": 57,
+  "files": {
+    "packages/frontend/desktop/src/cloud/chrome.rs": 1,
+    "packages/frontend/desktop/src/import_export/web.rs": 2,
+    "packages/frontend/desktop/src/peek_view/mod.rs": 2,
+    "packages/frontend/desktop/src/settings_modal/members.rs": 7,
+    "packages/frontend/desktop/src/settings_modal/members_rows.rs": 5,
+    "packages/frontend/desktop/src/settings_modal/workspace_profile.rs": 1,
+    "packages/frontend/desktop/src/views_extra/docs_explorer/collection_editor/rules_mode.rs": 1,
+    "packages/frontend/desktop/src/views_extra/docs_explorer/pinned_collections.rs": 1,
+    "packages/frontend/desktop/src/views_extra/docs_explorer/text_field.rs": 1,
+    "packages/frontend/desktop/src/views_extra/history_modal.rs": 10,
+    "packages/frontend/desktop/src/views_extra/invite_modal.rs": 3,
+    "packages/frontend/desktop/src/views_extra/journals/mod.rs": 2,
+    "packages/frontend/desktop/src/views_extra/outline_rail.rs": 2,
+    "packages/frontend/desktop/src/views_extra/public_reader.rs": 6,
+    "packages/frontend/desktop/src/views_extra/right_sidebar/frame_panel.rs": 1,
+    "packages/frontend/desktop/src/views_extra/right_sidebar/mod.rs": 1,
+    "packages/frontend/desktop/src/views_extra/right_sidebar/properties/database_backlinks/options.rs": 1,
+    "packages/frontend/desktop/src/views_extra/right_sidebar/properties/mod.rs": 2,
+    "packages/frontend/desktop/src/views_extra/right_sidebar/properties/tag_input.rs": 2,
+    "packages/frontend/desktop/src/workbench/interaction.rs": 1,
+    "packages/frontend/desktop/src/workbench/topbar/menu/import_dialog.rs": 3,
+    "packages/frontend/desktop/src/workbench/topbar/menu/share_publish.rs": 2
+  }
+}

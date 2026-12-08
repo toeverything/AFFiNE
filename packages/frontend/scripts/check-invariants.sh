@@ -909,4 +909,8 @@ fi
 echo "==> Checking snapshot prefix liveness"
 node "$SCRIPT_DIR/check-snapshot-prefixes.mjs" --source-only
 
+echo "==> Checking desktop hardcoded English UI literals ratchet"
+node --test "$SCRIPT_DIR/check-i18n-literals.test.mjs"
+node "$SCRIPT_DIR/check-i18n-literals.mjs"
+
 echo "All invariants passed."
