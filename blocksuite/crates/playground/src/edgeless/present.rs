@@ -1,33 +1,9 @@
-use ui::{AnyElement, Context, Pixels, Size, Window, div, prelude::*, px, size};
+use ui::{AnyElement, Context, Pixels, Size, Window, div, prelude::*, px};
 
 use super::{
-    EdgelessCamera, EdgelessTool, NavigatorMode, PresentationFrame, WorldRect, presentation_frames,
-    presentation_mask,
+    EdgelessTool, NavigatorMode, PresentationFrame, presentation_frames, presentation_mask,
 };
 use crate::{PlaygroundMode, PlaygroundView, theme::Palette};
-
-const FIT_SIDE: f32 = 16.0;
-const FIT_VERTICAL: f32 = 60.0;
-
-fn presentation_camera(
-    mode: NavigatorMode,
-    frame: WorldRect,
-    viewport: Size<Pixels>,
-) -> Option<EdgelessCamera> {
-    if mode == NavigatorMode::Fill {
-        return mode.camera(frame, viewport);
-    }
-    let side = px(FIT_SIDE).min(viewport.width / 4.0);
-    let vertical = px(FIT_VERTICAL).min(viewport.height / 4.0);
-    let inner = size(
-        viewport.width - 2.0 * side,
-        viewport.height - 2.0 * vertical,
-    );
-    let mut camera = mode.camera(frame, inner)?;
-    camera.pan_x -= f32::from(side) / camera.zoom;
-    camera.pan_y -= f32::from(vertical) / camera.zoom;
-    Some(camera)
-}
 
 #[derive(Default)]
 pub(crate) struct Presentation {
@@ -227,7 +203,7 @@ impl PlaygroundView {
         let state = &mut self.edgeless_presentation;
         if let Some(camera) = state
             .current()
-            .and_then(|frame| presentation_camera(state.mode, frame.bounds?, viewport))
+            .and_then(|frame| state.mode.camera(frame.bounds?, viewport))
         {
             self.edgeless.camera = camera;
             self.edgeless.camera_initialized = true;
@@ -330,57 +306,59 @@ pub const PRESENTATION_ICON: &[u8] = crate::theme::icons::PRESENTATION.svg.as_by
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HOME_PAGE_ID;
+    use crate::{
+        HOME_PAGE_ID,
+        edgeless::{EdgelessCamera, WorldRect},
+    };
     use blocksuite_playground_doc::schema::BlockSpec;
-    use ui::{KeyDownEvent, Keystroke};
+    use ui::{KeyDownEvent, Keystroke, size};
 
     #[test]
-    fn presentation_fit_reserves_clearance_and_shared_fit_uses_the_entire_viewport() {
+    fn presentation_fit_uses_full_viewport_without_padding() {
         let bounds = WorldRect::new(0.0, 0.0, 500.0, 200.0);
         let viewport = size(px(500.0), px(200.0));
-        let shared = NavigatorMode::Fit.camera(bounds, viewport).unwrap();
-        assert_eq!(shared, EdgelessCamera::new(0.0, 0.0, 1.0));
-        let slide = presentation_camera(NavigatorMode::Fit, bounds, viewport).unwrap();
-        assert_eq!(slide.zoom, 0.5);
-        assert_eq!(slide.viewport_center_world(viewport), bounds.center());
-        let margins = presentation_mask(bounds, slide, viewport);
-        assert_eq!((margins[0].h, margins[1].h), (50.0, 50.0));
-        assert_eq!((margins[2].w, margins[3].w), (125.0, 125.0));
+        let expected = NavigatorMode::Fit.camera(bounds, viewport).unwrap();
+        assert_eq!(expected, EdgelessCamera::new(0.0, 0.0, 1.0));
+        assert!(
+            presentation_mask(bounds, expected, viewport)
+                .into_iter()
+                .all(|rect| rect.is_empty())
+        );
+
         let (_, app, handle, hw) =
             super::super::edgeless_toolbar_tests::start_edgeless_toolbar_view();
         app.update(|cx| {
             handle
                 .update(cx, |view, window, cx| {
-                    view.edit_document(cx, |doc| {
-                        let page = doc.workspace.page_mut(HOME_PAGE_ID).unwrap();
-                        page.add_frame_with_children(
-                            Some("surf"),
-                            "spatial-notes",
-                            "Spatial notes",
-                            "a3",
-                            [60.0, 120.0, 280.0, 420.0],
-                            &["note-main"],
-                            9999,
-                        )
-                        .unwrap();
-                    });
-                    view.edgeless_set_selection(["spatial-notes".into()], cx);
+                    view.edgeless_set_selection(["frame-outer".into()], cx);
                     view.toggle_presentation(window, cx);
+                    let (_, canvas_viewport) = view.canvas_rect(window);
+                    let frame = view
+                        .edgeless_presentation
+                        .current()
+                        .and_then(|frame| frame.bounds)
+                        .unwrap();
+                    assert_eq!(
+                        view.edgeless_camera(),
+                        NavigatorMode::Fit.camera(frame, canvas_viewport).unwrap()
+                    );
                 })
                 .unwrap();
         });
         hw.request_frame();
         app.update(|cx| {
             handle
-                .update(cx, |_, window, _| {
-                    let frame = window.frame_snapshot();
-                    let viewport = frame.elements["edgeless.viewport"].bounds;
-                    let slide = frame.elements["edgeless.frame.spatial-notes"].bounds;
-                    let note = frame.elements["edgeless.note.note-main"].bounds;
-                    let toolbar = frame.elements["chrome.edgeless_toolbar.presentation"].bounds;
-                    assert!(slide.y >= viewport.y + 59.0);
-                    assert!(note.y - 30.0 >= viewport.y + 29.0);
-                    assert!(slide.bottom() + 7.0 <= toolbar.y);
+                .update(cx, |view, window, _| {
+                    let (_, canvas_viewport) = view.canvas_rect(window);
+                    let frame = view
+                        .edgeless_presentation
+                        .current()
+                        .and_then(|frame| frame.bounds)
+                        .unwrap();
+                    assert_eq!(
+                        view.edgeless_camera(),
+                        NavigatorMode::Fit.camera(frame, canvas_viewport).unwrap()
+                    );
                 })
                 .unwrap();
         });
