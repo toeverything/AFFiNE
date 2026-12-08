@@ -921,7 +921,8 @@ mod cases {
     }
 
     #[test]
-    fn page_note_title_uses_document_selection_for_ime_history_and_body_navigation() {
+    fn page_note_selection_and_title_editing_support_ime_history_and_body_navigation() {
+        use blocksuite_playground_doc::read::BlockContent;
         use ui::EntityInputHandler;
 
         const DOCUMENT_TITLE: &str = "edgeless.note.note-page.document_title";
@@ -948,6 +949,35 @@ mod cases {
             })
             .unwrap();
         click_screen_pt(&hw, &platform, title);
+        app.update(|cx| {
+            assert!(
+                win.update(cx, |view, window, _| {
+                    assert!(view.edgeless.authoring.selection.contains("note-page"));
+                    assert!(view.edgeless.authoring.inline_edit.is_none());
+                    assert!(
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .contains_key("edgeless.selection_box")
+                    );
+                })
+                .is_ok()
+            );
+        });
+        click_screen_pt(&hw, &platform, title);
+        app.update(|cx| {
+            assert!(
+                win.update(cx, |_, window, _| {
+                    assert!(
+                        !window
+                            .frame_snapshot()
+                            .elements
+                            .contains_key("edgeless.selection_box")
+                    );
+                })
+                .is_ok()
+            );
+        });
         let key = |key: &str| {
             hw.dispatch_input(PlatformInput::KeyDown(ui::KeyDownEvent {
                 keystroke: ui::Keystroke {
@@ -978,7 +1008,20 @@ mod cases {
         key("up");
         assert_selection("root", 24);
         key("enter");
-        assert_selection("np-1", 0);
+        app.update(|cx| {
+            assert!(win.update(cx, |view, _, _| {
+                let snapshot = view.page_snapshot();
+                let note = snapshot.and_then(|snapshot| snapshot.block("note-page"));
+                let paragraph = note.and_then(|note| note.children.first());
+                assert!(paragraph.is_some_and(|block| {
+                    block.id != "np-1"
+                        && matches!(&block.content, BlockContent::Paragraph {text, ..} if text.plain.is_empty())
+                        && view.editor.selection.as_ref().is_some_and(|selection| {
+                            selection.focus.block_id == block.id && selection.focus.offset() == 0
+                        })
+                }));
+            }).is_ok());
+        });
         key("up");
         app.update(|cx| {
             win.update(cx, |view, window, cx| {

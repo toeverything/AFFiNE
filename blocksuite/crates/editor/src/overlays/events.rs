@@ -1,5 +1,5 @@
 use blocksuite_playground_doc::read::TextAlign as BlockAlign;
-use y_octo::Any;
+use y_octo::{Any, SessionValue};
 
 use crate::block_flow::FlowRect;
 
@@ -106,8 +106,11 @@ pub enum DocEdit {
         url: String,
         remove_empty_block: bool,
     },
-    /// Set or clear `prop:icon` (`IconData` Map `{"type":"emoji","unicode":...}` or `Null`) on a Callout.
-    SetCalloutIcon { block_id: String, unicode: String },
+    /// Set or clear the Callout's BlockSuite `IconData`.
+    SetCalloutIcon {
+        block_id: String,
+        value: SessionValue,
+    },
     /// Update custom alias (`reference.title`) on an inline `@reference` chip as one undo step.
     SetReferenceAlias {
         block_id: String,

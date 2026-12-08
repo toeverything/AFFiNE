@@ -1,3 +1,5 @@
+mod header;
+
 use std::{ops::Range, rc::Rc};
 
 use ui::{
@@ -17,16 +19,14 @@ use super::{
     Placement, TOOLBAR_RADIUS, icon, place, place_popover,
 };
 use super::{
-    LinkBar, SingleLineInputSpec,
-    data::{DEFAULT_ICON, matching_emoji},
-    paint_single_line_input_inner_sized, single_line_scroll_x,
+    LinkBar, SingleLineInputSpec, data::matching_emoji, paint_single_line_input_inner_sized,
+    single_line_scroll_x,
 };
 
 const PICKER_ID: &str = "overlay.callout_icon_picker";
 const PAD: f32 = 8.0;
 const COMPACT_PAD: f32 = 2.0;
 const SEARCH_PAD: f32 = 8.0;
-const COMPACT_ACTION_WIDTH: f32 = 52.0;
 const GAP: f32 = 4.0;
 const SCROLL_GUTTER: f32 = 6.0;
 const ICON_SIZE: f32 = 16.0;
@@ -39,13 +39,13 @@ pub(super) struct PickerPanel<V: OverlayHost> {
     trigger: FlowRect,
     block_id: String,
     current_icon: String,
+    glyph_color: Option<String>,
     scope: (u64, u64),
     palette: Palette,
     columns: usize,
     tile: f32,
     field_height: f32,
     grid_height: f32,
-    compact: bool,
     pad: f32,
     view: ui::WeakEntity<V>,
     doc_id: String,
@@ -83,11 +83,7 @@ impl<V: OverlayHost> PickerPanel<V> {
                 < regular_chrome + field_height + 2.0 * tile + 2.0 * GAP;
         let pad = if compact { COMPACT_PAD } else { PAD };
         let chrome = 2.0 * (pad + POPOVER_BORDER);
-        let fixed_h = if compact {
-            chrome + field_height + GAP
-        } else {
-            chrome + field_height + tile + 2.0 * GAP
-        };
+        let fixed_h = chrome + 2.0 * field_height + 2.0 * GAP;
         if compact && viewport.h < fixed_h + tile + 2.0 * POPOVER_EDGE_MARGIN {
             // Use the full space above the keyboard if the editor bars leave too little room.
             viewport.y = 0.0;
@@ -120,31 +116,83 @@ impl<V: OverlayHost> PickerPanel<V> {
         rect.y = rect
             .y
             .min((viewport.bottom() - POPOVER_EDGE_MARGIN - rect.h).floor());
+        let glyph_color = scene
+            .snapshot
+            .block(&block_id)
+            .and_then(|block| block.props.get("prop:icon"))
+            .filter(|icon| icon.get("type").and_then(|ty| ty.as_str()) == Some("affine-icon"))
+            .and_then(|icon| icon.get("color").and_then(|color| color.as_str()))
+            .filter(|color| !color.trim().is_empty())
+            .map(str::to_owned);
         Self {
             rect,
             toolbar: toolbar.translated(scene.pane_origin.x.into(), scene.pane_origin.y.into()),
             trigger: trigger.translated(scene.pane_origin.x.into(), scene.pane_origin.y.into()),
             block_id,
             current_icon,
+            glyph_color,
             scope,
             palette,
             columns,
             tile,
             field_height,
             grid_height,
-            compact,
             pad,
             view: cx.weak_entity(),
             doc_id: scene.snapshot.doc_id.clone(),
         }
     }
 
-    fn select(&self, unicode: &'static str) -> OverlayEvent {
+    fn select(&self, item: PickerItem) -> OverlayEvent {
         OverlayEvent::CalloutAction {
             block_id: self.block_id.clone(),
-            action: CalloutAction::SetIcon(unicode.to_string()),
+            action: match item {
+                PickerItem::Emoji(unicode) => CalloutAction::SetIcon(unicode.to_owned()),
+                PickerItem::Glyph(glyph) => CalloutAction::SetGlyph {
+                    name: glyph.name,
+                    color: self.glyph_color.clone(),
+                },
+            },
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum PickerItem {
+    Emoji(&'static str),
+    Glyph(&'static ui_tokens::icons::IconDef),
+}
+
+impl PickerItem {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Emoji(unicode) => unicode,
+            Self::Glyph(glyph) => glyph.name.strip_suffix("Icon").unwrap_or(glyph.name),
+        }
+    }
+}
+
+fn matching_icons(query: &str) -> impl Iterator<Item = (usize, PickerItem)> {
+    use ui_tokens::icons;
+    let query = query.trim().to_ascii_lowercase();
+    [
+        &icons::INFORMATION,
+        &icons::WARNING,
+        &icons::QUOTE,
+        &icons::DONE,
+        &icons::TODAY,
+        &icons::FOLDER,
+        &icons::PAGE,
+        &icons::LINK,
+        &icons::EDIT,
+        &icons::PALETTE,
+        &icons::SEARCH,
+        &icons::SMILE_SOLID,
+    ]
+    .into_iter()
+    .map(PickerItem::Glyph)
+    .enumerate()
+    .filter(move |(_, item)| item.label().to_ascii_lowercase().contains(&query))
 }
 
 struct SearchHitTest {
@@ -165,6 +213,7 @@ impl SearchHitTest {
 struct PickerState {
     field: LinkBar,
     search_hit_test: Option<SearchHitTest>,
+    show_icons: bool,
     scroll_y: f32,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
@@ -273,6 +322,7 @@ impl<V: OverlayHost> PickerPanel<V> {
             PickerState {
                 field: LinkBar::default(),
                 search_hit_test: None,
+                show_icons: false,
                 scroll_y: 0.0,
                 focus,
                 previous_focus,
@@ -297,17 +347,16 @@ impl<V: OverlayHost> PickerPanel<V> {
         let mut emoji_font = ui::font(FONT_SANS);
         emoji_font.fallbacks = Some(crate::default_font_fallbacks());
         let shown: SharedString = search.field.text().into();
-        let matches: Vec<_> = matching_emoji(&shown).collect();
-        let first = matches.first().map(|&(_, emoji)| self.select(emoji));
-        let remove = !self.current_icon.is_empty();
-        let reset = self.current_icon != DEFAULT_ICON;
-        let action_count = usize::from(remove) + usize::from(reset);
-        let header_actions_width = if self.compact {
-            action_count as f32 * (COMPACT_ACTION_WIDTH + GAP)
+        let matches: Vec<_> = if search.show_icons {
+            matching_icons(&shown).collect()
         } else {
-            0.0
+            matching_emoji(&shown)
+                .map(|(index, emoji)| (index, PickerItem::Emoji(emoji)))
+                .collect()
         };
-        let input_width = self.rect.w - 2.0 * (self.pad + POPOVER_BORDER) - header_actions_width;
+        let show_icons = search.show_icons;
+        let first = matches.first().map(|&(_, item)| self.select(item));
+        let input_width = self.rect.w - 2.0 * (self.pad + POPOVER_BORDER);
         let text_room =
             (input_width - 2.0 * (SEARCH_PAD + POPOVER_BORDER) - ICON_SIZE - GAP).max(0.0);
         let input_height = self.field_height - 2.0 * POPOVER_BORDER;
@@ -319,7 +368,11 @@ impl<V: OverlayHost> PickerPanel<V> {
                 inner_height: input_height,
                 caret_height: SEARCH_CARET_HEIGHT,
                 caret_top: (input_height - SEARCH_CARET_HEIGHT) * 0.5,
-                placeholder: "Search emoji",
+                placeholder: if show_icons {
+                    "Search icons"
+                } else {
+                    "Search emoji"
+                },
                 focused,
             },
             SEARCH_FONT,
@@ -417,17 +470,25 @@ impl<V: OverlayHost> PickerPanel<V> {
             .flex_none()
             .h(px(self.grid_height))
             .overflow_hidden();
-        for (slot, (index, emoji)) in matches.into_iter().enumerate() {
+        for (slot, (index, choice)) in matches.into_iter().enumerate() {
             let y = (slot / self.columns) as f32 * step - offset;
             if y + self.tile <= 0.0 || y >= self.grid_height {
                 continue;
             }
             let x = (slot % self.columns) as f32 * step;
-            let selected = self.current_icon == emoji;
-            let event = self.select(emoji);
+            let label = choice.label();
+            let selected = self.current_icon == label;
+            let event = self.select(choice);
             let item_dispatch = dispatch.clone();
             let mut item = place(FlowRect::new(x, y, self.tile, self.tile))
-                .id(("callout-emoji", index))
+                .id((
+                    if show_icons {
+                        "callout-glyph"
+                    } else {
+                        "callout-emoji"
+                    },
+                    index,
+                ))
                 .rounded(px(4.0))
                 .flex()
                 .items_center()
@@ -444,18 +505,32 @@ impl<V: OverlayHost> PickerPanel<V> {
                 .on_click(move |_, window, cx| {
                     item_dispatch(&event, window, cx);
                 })
-                .child(emoji);
+                .child(match choice {
+                    PickerItem::Emoji(emoji) => div().child(emoji).into_any_element(),
+                    PickerItem::Glyph(glyph) => {
+                        icon(glyph.name, 20.0, palette.icon).into_any_element()
+                    }
+                });
             if y >= 0.0 && y + self.tile <= self.grid_height {
                 item = item
                     .snapshot(
-                        format_args!("overlay.callout_icon_picker.item.{index}"),
+                        format_args!(
+                            "overlay.callout_icon_picker.{}.{index}",
+                            if show_icons { "glyph" } else { "item" }
+                        ),
                         Some(PICKER_ID),
                     )
-                    .snapshot_text(emoji);
+                    .snapshot_focused(selected)
+                    .snapshot_text(label);
             }
             grid = grid.child(item);
         }
         if count == 0 {
+            let empty = if show_icons {
+                "No icons found"
+            } else {
+                "No emoji found"
+            };
             grid = grid.child(
                 div()
                     .size_full()
@@ -465,8 +540,8 @@ impl<V: OverlayHost> PickerPanel<V> {
                     .text_size(px(SEARCH_FONT))
                     .text_color(palette.text_secondary)
                     .snapshot("overlay.callout_icon_picker.empty", Some(PICKER_ID))
-                    .snapshot_text("No emoji found")
-                    .child("No emoji found"),
+                    .snapshot_text(empty)
+                    .child(empty),
             );
         }
         if max_scroll > 0.0 {
@@ -486,64 +561,11 @@ impl<V: OverlayHost> PickerPanel<V> {
             );
         }
 
-        let footer_button = |label: &'static str, symbol, snapshot| {
-            let dispatch = dispatch.clone();
-            let event = self.select(symbol);
-            div()
-                .id(label)
-                .when(self.compact, |el| {
-                    el.flex_none().w(px(COMPACT_ACTION_WIDTH))
-                })
-                .when(!self.compact, |el| el.flex_1())
-                .h(px(self.tile))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .text_size(px(TYPOGRAPHY.font_xs_px))
-                .text_color(palette.text_secondary)
-                .on_click(move |_, window, cx| {
-                    dispatch(&event, window, cx);
-                })
-                .snapshot(snapshot, Some(PICKER_ID))
-                .snapshot_text(label)
-                .child(label)
-        };
-        let actions = div()
-            .flex()
-            .flex_none()
-            .gap(px(GAP))
-            .when(remove, |el| {
-                el.child(footer_button(
-                    "Remove",
-                    "",
-                    "overlay.callout_icon_picker.remove",
-                ))
-            })
-            .when(reset, |el| {
-                el.child(footer_button(
-                    "Reset",
-                    DEFAULT_ICON,
-                    "overlay.callout_icon_picker.reset",
-                ))
-            });
-
-        let (header, footer) = if self.compact {
-            (
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(GAP))
-                    .child(input)
-                    .child(actions)
-                    .into_any_element(),
-                None,
-            )
-        } else {
-            (input.into_any_element(), Some(actions))
-        };
+        let remove_dispatch = dispatch.clone();
+        let remove_event = self.select(PickerItem::Emoji(""));
+        let header = self.header(&state, show_icons, move |_, window, cx| {
+            remove_dispatch(&remove_event, window, cx);
+        });
 
         let keys = state.clone();
         let key_dispatch = dispatch.clone();
@@ -607,8 +629,8 @@ impl<V: OverlayHost> PickerPanel<V> {
             .gap(px(GAP))
             .snapshot(PICKER_ID, Some("root.canvas"))
             .child(header)
+            .child(input)
             .child(grid)
-            .children(footer)
     }
 }
 
@@ -796,6 +818,7 @@ mod tests {
                     let state = cx.new(|cx| PickerState {
                         field: LinkBar::default(),
                         search_hit_test: None,
+                        show_icons: false,
                         scroll_y: 0.0,
                         focus: cx.focus_handle(),
                         previous_focus: None,

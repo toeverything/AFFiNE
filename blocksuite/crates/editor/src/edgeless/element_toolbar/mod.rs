@@ -94,6 +94,7 @@ pub enum ElementSubMenu {
     NoteShadow,
     NoteScale,
     MediaStyle,
+    MediaView,
     MediaScale,
     MindmapStyle,
     MindmapLayout,

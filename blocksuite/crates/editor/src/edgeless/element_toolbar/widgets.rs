@@ -501,7 +501,7 @@ pub(super) fn text_action_btn<V: EdgelessElementToolbarHost>(
                 .h(px(ICON_SIZE)),
             )
         })
-        .child(label);
+        .child(div().min_w(px(0.0)).truncate().child(label));
     if has_chevron {
         btn = btn.child(chevron_down_glyph(chevron_col));
     }

@@ -309,7 +309,7 @@ impl PlaygroundView {
     }
 
     pub(crate) fn page_note_navigation_target(&self, key: &str) -> Option<DocPoint> {
-        if !matches!(key, "up" | "down" | "enter") {
+        if !matches!(key, "up" | "down") {
             return None;
         }
         let selection = self.editor.selection.as_ref()?;
@@ -329,9 +329,6 @@ impl PlaygroundView {
                     title.caret_rect(DocPoint::new(&title.block_id, title_end).caret)?;
                 let first = first?;
                 (caret.y == last_line.y).then(|| DocPoint::new(&first.block_id, 0))
-            }
-            "enter" if focus.block_id == title.block_id && focus.offset() == title_end => {
-                Some(DocPoint::new(&first?.block_id, 0))
             }
             "up" => {
                 let first = first.filter(|block| block.block_id == focus.block_id)?;

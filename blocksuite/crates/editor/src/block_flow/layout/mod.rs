@@ -347,11 +347,7 @@ impl BlockFlow {
         };
         if let Some(root) = page_note_root {
             const TITLE_PADDING: f32 = 26.0;
-            // The canvas supplies the outer Note padding through the flow origin.
-            let top = crate::edgeless::EdgelessCanvasState::PAGE_NOTE_HEADER_HEIGHT
-                - crate::edgeless::NOTE_CARD_PADDING
-                + TITLE_PADDING;
-            pass.push_title(root, top, TITLE_PADDING);
+            pass.push_title(root, TITLE_PADDING, TITLE_PADDING);
         }
         pass.flow(nodes, 0.0, input.width, 0, default_align);
         pass.y += pass.pending_margin.take().unwrap_or(0.0);
@@ -548,6 +544,12 @@ impl<'a> FlowPass<'a> {
             },
             _ => 0,
         };
+        let callout_icon_style = match &node.content {
+            BlockContent::Callout { .. } => node.props.get("prop:icon").map(|icon| {
+                ["type", "color"].map(|key| icon.get(key).and_then(serde_json::Value::as_str))
+            }),
+            _ => None,
+        };
         let linked_doc_alias =
             matches!(&node.content, BlockContent::EmbedLinkedDoc { .. }).then(|| {
                 ["prop:title", "prop:description"]
@@ -589,7 +591,13 @@ impl<'a> FlowPass<'a> {
                 embed_card_state,
                 folded,
                 image_preview_sig,
-                (extra_prop_sig, linked_doc_alias, doc_display_sig, image_sig),
+                (
+                    extra_prop_sig,
+                    linked_doc_alias,
+                    callout_icon_style,
+                    doc_display_sig,
+                    image_sig,
+                ),
                 caption_draft_for_node,
             ),
         );

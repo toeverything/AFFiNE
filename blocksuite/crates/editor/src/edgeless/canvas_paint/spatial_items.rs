@@ -6,7 +6,43 @@ use ui::{
 use crate::block_flow::BlockPaint;
 
 use super::PaintSurfaceBlock;
-use super::{NOTE_CARD_PADDING, PaintItem, PreparedEdgelessScene, world_rect};
+use super::{
+    EdgelessCanvasState, NOTE_CARD_PADDING, PaintItem, PaintNote, PreparedEdgelessScene, WorldRect,
+    world_rect,
+};
+
+impl EdgelessCanvasState {
+    /// Active Note background padding in unscaled world units.
+    pub const ACTIVE_NOTE_EXTRA_PADDING: f32 = 20.0;
+}
+
+impl PaintNote {
+    pub(super) fn card_rect(&self, active: bool) -> WorldRect {
+        if active {
+            self.rect
+                .dilate(EdgelessCanvasState::ACTIVE_NOTE_EXTRA_PADDING * self.scale)
+        } else {
+            self.rect
+        }
+    }
+
+    pub(super) fn paint_card(&self, rect: WorldRect, window: &mut Window) {
+        let bounds = Bounds::new(point(px(rect.x), px(rect.y)), size(px(rect.w), px(rect.h)));
+        let corners = Corners::all(px(self.border_radius));
+        if !self.shadows.is_empty() {
+            window.paint_drop_shadows(bounds, corners, &self.shadows);
+        }
+        let (style, width) = self.border.unwrap_or((BorderStyle::Solid, 0.0));
+        window.paint_quad(ui::quad(
+            bounds,
+            corners,
+            self.fill,
+            Edges::all(px(width)),
+            self.border_color,
+            style,
+        ));
+    }
+}
 
 impl PaintSurfaceBlock {
     /// Paint the content top-aligned and clipped to the block frame, rotated about its center,
@@ -100,23 +136,7 @@ impl PreparedEdgelessScene {
                     if !note.rect.intersects(visible) {
                         continue;
                     }
-                    let bounds = Bounds::new(
-                        point(px(note.rect.x), px(note.rect.y)),
-                        size(px(note.rect.w), px(note.rect.h)),
-                    );
-                    let corners = Corners::all(px(note.border_radius));
-                    if !note.shadows.is_empty() {
-                        window.paint_drop_shadows(bounds, corners, &note.shadows);
-                    }
-                    let (style, width) = note.border.unwrap_or((BorderStyle::Solid, 0.0));
-                    window.paint_quad(ui::quad(
-                        bounds,
-                        corners,
-                        note.fill,
-                        Edges::all(px(width)),
-                        note.border_color,
-                        style,
-                    ));
+                    note.paint_card(note.rect, window);
                     (note.rect, note.scale, 0.0, &note.layout, NOTE_CARD_PADDING)
                 }
                 PaintItem::Text(i) => {

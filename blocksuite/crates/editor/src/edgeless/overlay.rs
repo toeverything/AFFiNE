@@ -27,6 +27,7 @@ pub fn build_edgeless_authoring_overlay(
     palette: &Palette,
     theme: PlaygroundTheme,
     window: &ui::Window,
+    is_editing_page_note: bool,
 ) -> Vec<AnyElement> {
     let mut elements = Vec::new();
     let vp_origin = point(px(0.0), px(0.0));
@@ -108,7 +109,8 @@ pub fn build_edgeless_authoring_overlay(
             .unwrap_or(0.0);
 
         let is_single_connector = single.is_some_and(|s| s.kind == SpatialItemKind::Connector);
-        let hide_selection_box = is_single_connector
+        let hide_selection_box = is_editing_page_note
+            || is_single_connector
             || authoring
                 .label_editor()
                 .is_some_and(|ed| matches!(ed.target, super::LabelTarget::Connector { .. }));
@@ -306,7 +308,8 @@ pub fn build_edgeless_authoring_overlay(
         }
 
         // 2x3 6-dot 14px Edgeless gfx drag handle for Note / Frame / EdgelessText.
-        if let Some(single) = authoring.single_selected()
+        if !is_editing_page_note
+            && let Some(single) = authoring.single_selected()
             && single.kind.has_gfx_drag_handle()
         {
             let hx = (x0 - 20.0)

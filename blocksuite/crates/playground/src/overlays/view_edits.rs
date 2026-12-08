@@ -211,7 +211,7 @@ impl PlaygroundView {
                 window,
                 cx,
             ),
-            DocEdit::SetCalloutIcon { block_id, unicode } => {
+            DocEdit::SetCalloutIcon { block_id, value } => {
                 if !matches!(
                     self.snapshot
                         .as_ref()
@@ -224,12 +224,7 @@ impl PlaygroundView {
                 let before = self.selection_snapshot();
                 let page = self.page_mut()?;
                 page.stop_capturing()?;
-                let commit = page.set_block_prop(
-                    &block_id,
-                    "prop:icon",
-                    blocksuite_playground_doc::schema::callout_icon_value(&unicode),
-                    now,
-                )?;
+                let commit = page.set_block_prop(&block_id, "prop:icon", value, now)?;
                 if commit.is_some()
                     && let Some(before) = before
                 {

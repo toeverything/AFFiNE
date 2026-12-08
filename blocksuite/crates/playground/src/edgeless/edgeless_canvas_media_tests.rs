@@ -428,6 +428,15 @@ fn canvas_card_style_and_view_switches_write_standard_frames_in_one_undo_step() 
         "chrome.edgeless_element_toolbar.media_view",
     );
     frame(&app, win, &hw);
+    evidence::capture_media_toolbar(&app, win, &hw);
+    click(
+        &app,
+        win,
+        &hw,
+        &platform,
+        "chrome.edgeless_element_toolbar.sub.view_embed",
+    );
+    frame(&app, win, &hw);
     let embed_id = app
         .update(|cx| {
             win.update(cx, |v, _, _| {
@@ -451,6 +460,14 @@ fn canvas_card_style_and_view_switches_write_standard_frames_in_one_undo_step() 
         &hw,
         &platform,
         "chrome.edgeless_element_toolbar.media_view",
+    );
+    frame(&app, win, &hw);
+    click(
+        &app,
+        win,
+        &hw,
+        &platform,
+        "chrome.edgeless_element_toolbar.sub.view_card",
     );
     frame(&app, win, &hw);
     app.update(|cx| {
@@ -772,6 +789,34 @@ fn canvas_media_download_requires_host_channel_and_cached_bytes() {
                     received.borrow().is_empty(),
                     "{block_id}/{label}: hidden download must not deliver"
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod evidence {
+    use super::{Win, frame};
+    use crate::{PlaygroundTheme, edgeless::edgeless_toolbar_tests::maybe_save_png};
+
+    pub(super) fn capture_media_toolbar(
+        app: &ui::ApplicationHandle,
+        win: Win,
+        hw: &ui::HeadlessWindow,
+    ) {
+        if std::env::var_os("EDGELESS_EVIDENCE_DIR").is_some() {
+            for (theme, name) in [
+                (PlaygroundTheme::Light, "light"),
+                (PlaygroundTheme::Dark, "dark"),
+            ] {
+                app.update(|cx| {
+                    assert!(
+                        win.update(cx, |view, _, cx| view.set_theme(theme, cx))
+                            .is_ok()
+                    );
+                });
+                frame(app, win, hw);
+                maybe_save_png(app, win, &format!("edgeless-media-view-{name}.png"));
             }
         }
     }

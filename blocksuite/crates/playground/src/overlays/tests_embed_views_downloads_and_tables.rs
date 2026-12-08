@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn image_download_needs_bytes_and_a_host_channel() {
+    fn image_download_needs_bytes_and_a_host_channel_in_editable_and_readonly_pages() {
         let png = tiny_png();
         let bytes = png.clone();
         let session = open_page(800, PlaygroundOptions::default(), move |state| {
@@ -885,6 +885,22 @@ mod tests {
             session.view(|v, _| v.overlays().context_toast_message().map(str::to_string)),
             Some("Image downloaded".to_string())
         );
+        session.view(|view, cx| view.set_page_readonly(true, cx));
+        session.overlay(OverlayEvent::SelectImageBlock("img".into()));
+        let readonly = session.settle();
+        for action in ["caption", "align_right", "delete", "duplicate"] {
+            assert!(
+                !readonly
+                    .elements
+                    .contains_key(&format!("overlay.image_toolbar.{action}"))
+            );
+        }
+        session.click(&readonly, "overlay.image_toolbar.download");
+        assert_eq!(received.borrow().len(), 2);
+        session.click(&session.settle(), "overlay.image_toolbar.more");
+        let menu = session.settle();
+        assert!(menu.elements.contains_key("overlay.image_toolbar.copy"));
+        assert!(!menu.elements.contains_key("overlay.image_toolbar.delete"));
     }
 
     #[test]

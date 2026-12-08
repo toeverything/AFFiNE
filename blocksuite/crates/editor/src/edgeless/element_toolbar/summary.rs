@@ -82,7 +82,8 @@ pub fn summarize_element_toolbar(
             )
         })
         .count();
-    let can_align = alignable_count >= 2 && selected_items.iter().all(|item| !item.in_mindmap);
+    let has_mindmap_node = selected_items.iter().any(|item| item.in_mindmap);
+    let can_align = alignable_count >= 2 && !has_mindmap_node;
     let can_group = selected_count >= 2
         && can_group_section
         && selected_items
@@ -182,7 +183,7 @@ pub fn summarize_element_toolbar(
         }
         match item.kind {
             SpatialItemKind::Shape => {
-                if mindmap.is_none() {
+                if !has_mindmap_node {
                     has_fill = true;
                     has_non_note_fill = true;
                     has_stroke = true;
@@ -360,17 +361,23 @@ pub fn summarize_element_toolbar(
             match &el.kind {
                 SurfaceElementKind::Shape(s) => {
                     let has_txt = !s.text.plain.is_empty();
-                    if has_txt {
-                        can_copy_markdown = true;
-                        typography.get_or_insert_with(|| {
-                            ElementTypography::new(&s.font_family, &s.font_weight, &s.font_style)
-                        });
-                        shape_has_text = true;
-                        has_text_color = true;
-                        has_text_align = true;
-                        has_font_size = true;
-                    } else if single.is_some() && mindmap.is_none() {
-                        can_add_text = true;
+                    can_copy_markdown |= has_txt;
+                    if !has_mindmap_node {
+                        if has_txt {
+                            typography.get_or_insert_with(|| {
+                                ElementTypography::new(
+                                    &s.font_family,
+                                    &s.font_weight,
+                                    &s.font_style,
+                                )
+                            });
+                            shape_has_text = true;
+                            has_text_color = true;
+                            has_text_align = true;
+                            has_font_size = true;
+                        } else if single.is_some() {
+                            can_add_text = true;
+                        }
                     }
                     take_first_color_val(
                         &mut got_fill,

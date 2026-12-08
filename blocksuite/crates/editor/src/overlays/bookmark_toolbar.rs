@@ -19,9 +19,9 @@ use super::{
     TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON,
     TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING, TOOLBAR_MENU_ROW_H, TOOLBAR_SEP_SLOT,
     append_toolbar_groups, block_copy_rows, chrome_icon, chrome_link_color,
-    dismiss_submenu_outside, embed_view_kind_for_url, emit, hostname_preview, icon,
-    menu_horizontal_separator, place_popover, toolbar_chrome_container, toolbar_dropdown_panel,
-    toolbar_icon_button, toolbar_menu_row,
+    dismiss_submenu_outside, embed_toolbar::choice_row, embed_view_kind_for_url, emit,
+    hostname_preview, icon, menu_horizontal_separator, place_popover, toolbar_chrome_container,
+    toolbar_dropdown_panel, toolbar_icon_button, toolbar_menu_row,
 };
 
 /// Card visual style for `affine:bookmark` (`prop:style`).
@@ -465,15 +465,12 @@ impl Overlays {
                         block_id_owned.clone(),
                     )),
                 };
-                panel = panel.child(toolbar_menu_row(
+                panel = panel.child(choice_row(
                     format!("bm-view-{suffix}"),
                     ui::snap_id!("overlay.bookmark_toolbar.{suffix}"),
                     "overlay.bookmark_toolbar.view_menu",
                     label,
-                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
                     selected,
-                    MenuActionVariant::Normal,
-                    true,
                     ev,
                     palette,
                     cx,
@@ -484,10 +481,10 @@ impl Overlays {
             let rows = [
                 (
                     "horizontal",
-                    "Large horizontal",
+                    "Large horizontal style",
                     BookmarkCardStyle::Horizontal,
                 ),
-                ("list", "Small horizontal", BookmarkCardStyle::List),
+                ("list", "Small horizontal style", BookmarkCardStyle::List),
             ];
             let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
                 + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
@@ -517,15 +514,12 @@ impl Overlays {
                 palette,
             );
             for (suffix, label, style) in rows {
-                panel = panel.child(toolbar_menu_row(
+                panel = panel.child(choice_row(
                     format!("bm-style-{suffix}"),
                     ui::snap_id!("overlay.bookmark_toolbar.style.{suffix}"),
                     "overlay.bookmark_toolbar.style_menu",
                     label,
-                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
                     current_style == style,
-                    MenuActionVariant::Normal,
-                    true,
                     OverlayEvent::BookmarkToolbarAction {
                         block_id: block_id_owned.clone(),
                         action: BookmarkToolbarAction::SetStyle(style),

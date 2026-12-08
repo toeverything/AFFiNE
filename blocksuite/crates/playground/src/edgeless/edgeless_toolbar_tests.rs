@@ -789,11 +789,27 @@ fn edgeless_brush_panel_quick_connect_mindmap_remote_and_note_slicer() {
         snap.elements
             .contains_key("edgeless.remote_selection.9001.shape-b")
     );
-    assert!(
-        snap.elements
-            .contains_key("chrome.edgeless_element_toolbar.mindmap_collapse")
-    );
+    mindmap_toolbar::assert_actions(&snap);
     assert!(audit_frame_snapshot(&snap).is_empty());
     maybe_save_png(&app, win, "after-mindmap-remote-light.png");
     let _ = ElementColorSlot::Text;
+}
+
+#[cfg(test)]
+mod mindmap_toolbar {
+    pub(super) fn assert_actions(snap: &ui::FrameSnapshot) {
+        for suffix in ["mindmap_child", "mindmap_sibling", "mindmap_collapse"] {
+            assert!(
+                !snap
+                    .elements
+                    .contains_key(&format!("chrome.edgeless_element_toolbar.{suffix}"))
+            );
+        }
+        for suffix in ["mindmap_style", "mindmap_layout"] {
+            assert!(
+                snap.elements
+                    .contains_key(&format!("chrome.edgeless_element_toolbar.{suffix}"))
+            );
+        }
+    }
 }

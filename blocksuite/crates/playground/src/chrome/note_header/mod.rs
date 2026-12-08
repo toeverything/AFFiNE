@@ -4,8 +4,8 @@
 mod paint;
 
 use ui::{
-    AnyElement, Bounds, ClipboardItem, Context, FontWeight, MouseButton, SharedString, Window, div,
-    point, prelude::*, px, size,
+    AnyElement, Bounds, ClipboardItem, Context, FontWeight, MouseButton, Render, SharedString,
+    Window, div, point, prelude::*, px, size,
 };
 
 use crate::{
@@ -25,6 +25,21 @@ use paint::{
 
 const MORE_BTN_SIZE: f32 = 28.0;
 
+struct HeaderTooltip(&'static str, Palette);
+
+impl Render for HeaderTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .bg(self.1.text_primary)
+            .text_color(self.1.panel)
+            .text_size(px(12.0))
+            .child(self.0)
+    }
+}
+
 fn page_note_action_capacity(width: f32, folded: bool, can_fold: bool) -> usize {
     // Outer padding and title margins use 32 px. Each control has a 4 px gap.
     let control_width = page_note_control_width(width);
@@ -39,7 +54,8 @@ fn page_note_control_width(width: f32) -> f32 {
 
 impl PlaygroundView {
     /// BlockSuite `0.27.5` Active Note expanded outer frame padding (`20px` unscaled world units).
-    pub(crate) const ACTIVE_NOTE_EXTRA_PADDING: f32 = 20.0;
+    pub(crate) const ACTIVE_NOTE_EXTRA_PADDING: f32 =
+        edgeless::EdgelessCanvasState::ACTIVE_NOTE_EXTRA_PADDING;
 
     /// Route header Info actions to the host, using the target document ID.
     pub fn set_on_open_doc_info(&mut self, callback: Box<dyn FnMut(&str)>) {
@@ -133,13 +149,24 @@ impl PlaygroundView {
         geom: NoteScreenGeometry,
         folded: bool,
         can_fold: bool,
+        active: bool,
         doc_title: &str,
         palette: &Palette,
         vp: (f32, f32),
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let extra = if active {
+            Self::ACTIVE_NOTE_EXTRA_PADDING * geom.scale * geom.zoom
+        } else {
+            0.0
+        };
         let (x, y, width, height) = Self::compute_page_note_header_bounds(
-            (geom.sx, geom.sy, geom.sw, geom.sh),
+            (
+                geom.sx - extra,
+                geom.sy - extra,
+                geom.sw + 2.0 * extra,
+                geom.sh,
+            ),
             geom.scale,
             geom.zoom,
         )?;
@@ -154,6 +181,7 @@ impl PlaygroundView {
         let mut button =
             |name: &'static str,
              icon: &'static str,
+             label: &'static str,
              action: fn(&mut Self, &str, &mut ui::Window, &mut Context<Self>)| {
                 let target = note_id.to_owned();
                 let mut element = header_icon_button(
@@ -165,6 +193,10 @@ impl PlaygroundView {
                     cx,
                 )
                 .w(px(control_width));
+                let palette = *palette;
+                element
+                    .interactivity()
+                    .tooltip(move |_, cx| cx.new(|_| HeaderTooltip(label, palette)).into());
                 if visible {
                     element = element.snapshot(
                         format_args!("edgeless.note.{note_id}.header.{name}"),
@@ -181,34 +213,47 @@ impl PlaygroundView {
                 } else {
                     icons::TOGGLE_DOWN.name
                 },
+                "Fold page block",
                 |view, note, window, cx| {
                     view.toggle_note_header_collapse(note, Some(window), cx);
                 },
             )
         });
         let actions = page_note_action_capacity(width / unit, folded, can_fold);
+        let info_available = !self.edgeless_runtime.inside_peek;
         if actions >= 1 {
             buttons.push(button(
                 "view_in_page",
                 icons::EXPAND_FULL.name,
+                "Open in Page",
                 |view, note, window, cx| {
                     view.open_note_in_page(note, window, cx);
                 },
             ));
-            if actions >= 3 && !self.edgeless_runtime.inside_peek {
-                buttons.push(button("info", icons::INFORMATION.name, |view, _, _, cx| {
-                    if let Some(doc) = view.active_doc_id().map(str::to_owned) {
-                        view.open_header_doc_info(&doc, cx);
-                    }
-                }));
+            if actions >= 2 && info_available {
+                buttons.push(button(
+                    "info",
+                    icons::INFORMATION.name,
+                    "View Info",
+                    |view, _, _, cx| {
+                        if let Some(doc) = view.active_doc_id().map(str::to_owned) {
+                            view.open_header_doc_info(&doc, cx);
+                        }
+                    },
+                ));
             }
         }
-        if actions >= 2 {
-            buttons.push(button("link", icons::LINK.name, |view, note, _, cx| {
-                if let Some(doc) = view.active_doc_id().map(str::to_owned) {
-                    view.copy_header_link(&doc, Some("edgeless"), &[note], cx);
-                }
-            }));
+        if actions >= 3 || (actions >= 2 && !info_available) {
+            buttons.push(button(
+                "link",
+                icons::LINK.name,
+                "Copy Link",
+                |view, note, _, cx| {
+                    if let Some(doc) = view.active_doc_id().map(str::to_owned) {
+                        view.copy_header_link(&doc, Some("edgeless"), &[note], cx);
+                    }
+                },
+            ));
         }
 
         let title = folded.then(|| header_title(doc_title));
@@ -228,6 +273,9 @@ impl PlaygroundView {
             (x, y, width, height),
             unit,
         )
+        .when(active, |bar| {
+            bar.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
         .children(toggle)
         .child(label)
         .children(buttons);
@@ -274,6 +322,7 @@ impl PlaygroundView {
             .theme
             .css_var("--affine-v2-text-secondary")
             .unwrap_or(palette.text_secondary);
+        let control_width = page_note_control_width(width / unit) * unit;
         let mut button =
             |name: &'static str,
              icon: &'static str,
@@ -287,7 +336,8 @@ impl PlaygroundView {
                     unit,
                     move |view, window, cx| action(view, &target, window, cx),
                     cx,
-                );
+                )
+                .w(px(control_width));
                 if visible {
                     element = element.snapshot(
                         format_args!("edgeless.block.{block_id}.header.{name}"),
@@ -306,7 +356,7 @@ impl PlaygroundView {
                 view.toggle_embed_synced_doc_fold(id, cx);
             })
         });
-        let actions = page_note_action_capacity(width / unit - 28.0, true, can_fold);
+        let actions = page_note_action_capacity(width / unit, true, can_fold);
         let open = (actions >= 1).then(|| {
             let mut open = button(
                 "open",
@@ -327,19 +377,18 @@ impl PlaygroundView {
             }
             open
         });
-        let info =
-            (actions >= 3 && !self.edgeless_runtime.inside_peek && self.on_open_doc_info.is_some())
-                .then(|| {
-                    button(
-                        "info",
-                        icons::INFORMATION.name,
-                        page_id,
-                        |view, doc, _, cx| {
-                            view.open_header_doc_info(doc, cx);
-                        },
-                    )
-                });
-        let link = (actions >= 2).then(|| {
+        let info_available = !self.edgeless_runtime.inside_peek && self.on_open_doc_info.is_some();
+        let info = (actions >= 2 && info_available).then(|| {
+            button(
+                "info",
+                icons::INFORMATION.name,
+                page_id,
+                |view, doc, _, cx| {
+                    view.open_header_doc_info(doc, cx);
+                },
+            )
+        });
+        let link = (actions >= 3 || (actions >= 2 && !info_available)).then(|| {
             button("link", icons::LINK.name, page_id, |view, doc, _, cx| {
                 view.copy_header_link(doc, None, &[], cx);
             })
@@ -467,10 +516,14 @@ impl PlaygroundView {
 
                     if is_active {
                         let extra = Self::ACTIVE_NOTE_EXTRA_PADDING * geom.scale * geom.zoom;
+                        let card_inset = if has_header { extra } else { 0.0 };
                         elements.push(paint_active_note_frame(ActiveNoteFrameStyle {
                             bounds: Bounds::new(
-                                point(px(geom.sx), px(geom.sy)),
-                                size(px(geom.sw.max(1.0)), px(geom.sh.max(1.0))),
+                                point(px(geom.sx - card_inset), px(geom.sy - card_inset)),
+                                size(
+                                    px((geom.sw + 2.0 * card_inset).max(1.0)),
+                                    px((geom.sh + 2.0 * card_inset).max(1.0)),
+                                ),
                             ),
                             card_r: geom.radius * geom.scale * geom.zoom,
                             extra,
@@ -544,6 +597,7 @@ impl PlaygroundView {
                         geom,
                         folded_only,
                         can_fold,
+                        is_active,
                         doc_title,
                         palette,
                         (viewport_width, viewport_height),

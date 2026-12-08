@@ -756,3 +756,115 @@ fn embedded_controls_boundary_and_center_peek_virtual_scroll_thumbnails_escape()
         "Escape must close CenterPeek PDF viewer"
     );
 }
+
+#[cfg(test)]
+mod titlebar {
+    use super::*;
+
+    #[test]
+    fn desktop_pdf_titlebar_downloads_from_both_actions() {
+        let _lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let _reset = ResetPdfProvider;
+        crate::block_flow::restore_native_pdf_page_provider();
+
+        let bytes = include_bytes!("../../../../../tests/fixtures/lorem-ipsum.pdf");
+        let mut doc = make_pdf_doc(true);
+        doc.blobs
+            .insert("blob-pdf".into(), Arc::new(bytes.to_vec()));
+        assert!(doc.workspace.page_mut(HOME_PAGE_ID).is_some_and(|page| {
+            page.set_block_prop(
+                "b-pdf",
+                "prop:size",
+                y_octo::SessionValue::Any(y_octo::Any::Float64((bytes.len() as f64).into())),
+                100,
+            )
+            .is_ok()
+        }));
+
+        let session = open(1280, 800, PlaygroundOptions::default());
+        let downloads = Rc::new(std::cell::RefCell::new(Vec::new()));
+        session.view(|view, cx| {
+            view.set_document(doc, cx);
+            let received = downloads.clone();
+            view.set_on_blob_download(Some(Box::new(move |blob| received.borrow_mut().push(blob))));
+        });
+        crate::block_flow::flush_native_pdf_previews();
+        session.platform.run_until_parked();
+        let _ = session.frame();
+
+        session.app.update(|cx| {
+            assert!(
+                session
+                    .window
+                    .update(cx, |view, window, cx| view.dispatch_overlay(
+                        OverlayEvent::PdfViewer(PdfViewerEvent::Open {
+                            block_id: "b-pdf".into()
+                        }),
+                        window,
+                        cx,
+                    ))
+                    .is_ok()
+            );
+        });
+
+        crate::block_flow::flush_native_pdf_previews();
+        session.platform.run_until_parked();
+        while !crate::block_flow::native_pdf_is_idle() {
+            crate::block_flow::flush_native_pdf_previews();
+            session.platform.run_until_parked();
+        }
+        let _ = session.frame();
+        assert!(session.view(|view, _| view.pdf_viewer.pages.keys().any(|(index, _)| *index == 0)));
+
+        let click = |id| {
+            let frame = session.frame();
+            let bounds = frame.elements[id].bounds;
+            session.headless.simulate_click(point(
+                px(bounds.x + bounds.width * 0.5),
+                px(bounds.y + bounds.height * 0.5),
+            ));
+        };
+        let frame = session.frame();
+        assert!(frame.elements.contains_key("overlay.pdf_viewer.filename"));
+        assert!(
+            !frame
+                .elements
+                .contains_key("overlay.pdf_viewer.header_title")
+        );
+        click("overlay.pdf_viewer.download");
+        click("overlay.pdf_viewer.more");
+        if let Some(output) = std::env::var_os("EDGELESS_EVIDENCE_DIR") {
+            let output = std::path::PathBuf::from(output);
+            assert!(std::fs::create_dir_all(&output).is_ok());
+            for (theme, name) in [
+                (crate::PlaygroundTheme::Light, "light"),
+                (crate::PlaygroundTheme::Dark, "dark"),
+            ] {
+                session.view(|view, cx| view.set_theme(theme, cx));
+                let _ = session.frame();
+                session.app.update(|cx| {
+                    let result = session.window.update(cx, |_, window, _| {
+                        window.render_to_image().is_ok_and(|image| {
+                            image
+                                .save(output.join(format!("pdf-viewer-{name}.png")))
+                                .is_ok()
+                        })
+                    });
+                    assert!(result.is_ok_and(|saved| saved));
+                });
+            }
+        }
+        click("overlay.pdf_viewer.more.download");
+        assert_eq!(downloads.borrow().len(), 2);
+        assert!(
+            !session
+                .frame()
+                .elements
+                .contains_key("overlay.pdf_viewer.more_menu")
+        );
+        click("overlay.pdf_viewer.close");
+        assert!(!session.frame().elements.contains_key("overlay.pdf_viewer"));
+    }
+}

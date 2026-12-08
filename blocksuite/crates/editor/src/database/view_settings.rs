@@ -25,6 +25,7 @@ use super::{
 };
 
 const ROW: f32 = 28.0;
+const LAYOUT_CARD: f32 = 58.0;
 
 pub(super) fn commit_name(
     page: &mut PageDocSession,
@@ -50,7 +51,7 @@ pub(super) fn measure(data: &DatabaseData, menu: &ViewMenuState) -> (f32, f32) {
         .find(|view| view.id == menu.view_id)
         .is_some_and(|view| view.mode == DatabaseViewMode::Calendar);
     let rows = if calendar { 6 } else { 5 } + usize::from(data.views.len() > 1);
-    (268.0, 126.0 + rows as f32 * ROW)
+    (268.0, 126.0 + LAYOUT_CARD - ROW + rows as f32 * ROW)
 }
 
 fn label(
@@ -98,19 +99,26 @@ pub(super) fn render_rows(
         (DatabaseViewMode::Calendar, "Calendar", &icons::TODAY),
     ];
     let inner = bounds.w - 12.0;
+    prims.push(DatabasePrim::Icon {
+        rect: FlowRect::new(bounds.x + 12.0, input_bottom + 4.0, 16.0, 16.0),
+        icon: IconPaint::from_def(&icons::LAYOUT),
+        color: ctx.palette.icon,
+    });
     prims.push(label(
         ctx,
-        FlowRect::new(bounds.x + 12.0, input_bottom + 2.0, inner, 20.0),
+        FlowRect::new(bounds.x + 34.0, input_bottom + 2.0, inner - 28.0, 20.0),
         "Layout",
         ctx.palette.text_secondary,
         InlineAlign::Left,
     ));
+    const CARD_GAP: f32 = 4.0;
+    let card_w = (inner - 2.0 * CARD_GAP) / 3.0;
     for (index, (mode, title, icon)) in options.into_iter().enumerate() {
         let rect = FlowRect::new(
-            bounds.x + 6.0 + index as f32 * inner / 3.0,
+            bounds.x + 6.0 + index as f32 * (card_w + CARD_GAP),
             input_bottom + 24.0,
-            inner / 3.0,
-            ROW,
+            card_w,
+            LAYOUT_CARD,
         );
         let selected = mode == ctx.view.mode;
         let available = mode != DatabaseViewMode::Kanban || kanban_group(ctx.data).is_some();
@@ -121,17 +129,28 @@ pub(super) fn render_rows(
         } else {
             ctx.palette.placeholder
         };
+        prims.push(DatabasePrim::Quad {
+            rect,
+            fill: Some(if selected {
+                ctx.palette.hover
+            } else {
+                ctx.palette.panel
+            }),
+            border: Some(ctx.palette.border),
+            radius: 6.0,
+            dashed: false,
+        });
         prims.push(DatabasePrim::Icon {
-            rect: FlowRect::new(rect.x + 5.0, rect.y + 6.0, 16.0, 16.0),
+            rect: FlowRect::new(rect.x + (rect.w - 24.0) * 0.5, rect.y + 6.0, 24.0, 24.0),
             icon: IconPaint::from_def(icon),
             color: ink,
         });
         prims.push(label(
             ctx,
-            FlowRect::new(rect.x + 25.0, rect.y, rect.w - 27.0, rect.h),
+            FlowRect::new(rect.x, rect.y + 30.0, rect.w, 22.0),
             title,
             ink,
-            InlineAlign::Left,
+            InlineAlign::Center,
         ));
         if available && !selected {
             hits.push(DatabaseAuthoringHit {
@@ -209,7 +228,7 @@ pub(super) fn render_rows(
         ]);
     } else {
         rows.push((
-            "Group by",
+            "Group",
             &icons::GROUPING,
             group_name.into(),
             Hit::ToolbarToggleGroupBy,
@@ -232,7 +251,7 @@ pub(super) fn render_rows(
     for (i, (title, icon, detail, kind)) in rows.into_iter().enumerate() {
         let rect = FlowRect::new(
             bounds.x + 6.0,
-            input_bottom + 56.0 + i as f32 * ROW,
+            input_bottom + 28.0 + LAYOUT_CARD + i as f32 * ROW,
             inner,
             ROW,
         );

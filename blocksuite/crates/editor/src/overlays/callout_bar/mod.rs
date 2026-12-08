@@ -6,11 +6,13 @@ mod picker;
 
 pub use data::CALLOUT_ICON_PRESETS;
 
-use blocksuite_playground_doc::read::BlockContent;
+use blocksuite_playground_doc::{read::BlockContent, schema::callout_icon_value};
 use ui::{
     AnyElement, ClickEvent, Context, FontWeight, MouseButton, ScrollEvent, SharedString, div,
     prelude::*, px,
 };
+
+use y_octo::{Any, SessionValue};
 
 use crate::{
     block_flow::FlowRect,
@@ -22,12 +24,12 @@ use super::{
     BlockToolbarSubmenu, ChromeIcon, DocEdit, LinkBar, MenuActionVariant, OverlayEffects,
     OverlayEvent, OverlayHost, OverlayScene, Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN,
     Placement, SingleLineInputSpec, TOOLBAR_BUTTON, TOOLBAR_CHROME_BORDER, TOOLBAR_CHROME_BTN,
-    TOOLBAR_CHROME_BTN_RADIUS, TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON,
-    TOOLBAR_CHROME_OFFSET, TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W,
-    TOOLBAR_MENU_PADDING, TOOLBAR_MENU_ROW_H, TOOLBAR_PADDING, TOOLBAR_RADIUS, TOOLBAR_SEP_SLOT,
-    append_toolbar_groups, chrome_border_color, chrome_icon, dismiss_submenu_outside,
-    duotone_text_badge, emit, icon, paint_single_line_input_inner_sized, place, place_popover,
-    toolbar_chrome_container, toolbar_dropdown_panel, toolbar_icon_button, toolbar_menu_row,
+    TOOLBAR_CHROME_GAP, TOOLBAR_CHROME_HEIGHT, TOOLBAR_CHROME_ICON, TOOLBAR_CHROME_OFFSET,
+    TOOLBAR_CHROME_PX, TOOLBAR_MENU_ICON, TOOLBAR_MENU_MIN_W, TOOLBAR_MENU_PADDING,
+    TOOLBAR_MENU_ROW_H, TOOLBAR_PADDING, TOOLBAR_RADIUS, TOOLBAR_SEP_SLOT, append_toolbar_groups,
+    chrome_border_color, chrome_icon, dismiss_submenu_outside, duotone_text_badge, emit, icon,
+    paint_single_line_input_inner_sized, place, place_popover, toolbar_chrome_container,
+    toolbar_dropdown_panel, toolbar_icon_button, toolbar_menu_row,
 };
 
 /// 9 semantic Callout background color options matching JS `0.27.5` `callout/configs/toolbar.ts:26-36`.
@@ -48,6 +50,10 @@ pub const CALLOUT_BG_COLORS: [(&str, &str); 9] = [
 pub enum CalloutAction {
     ToggleIconPicker,
     SetIcon(String),
+    SetGlyph {
+        name: &'static str,
+        color: Option<String>,
+    },
     SetBackground(String),
     Delete,
 }
@@ -91,11 +97,39 @@ impl Overlays {
             CalloutAction::ToggleIconPicker => {
                 effects.redraw = self.toggle_callout_icon_picker(block_id.to_string());
             }
-            CalloutAction::SetIcon(icon_val) => {
+            CalloutAction::SetIcon(_) | CalloutAction::SetGlyph { .. } => {
+                let value = match action {
+                    CalloutAction::SetIcon(emoji) => callout_icon_value(emoji),
+                    CalloutAction::SetGlyph { name, color } => {
+                        let Some(name) = name.strip_suffix("Icon") else {
+                            return;
+                        };
+                        SessionValue::Map(
+                            [
+                                ("type", "affine-icon"),
+                                ("name", name),
+                                (
+                                    "color",
+                                    color
+                                        .as_deref()
+                                        .unwrap_or("var(--affine-v2-block-callout-icon-blue)"),
+                                ),
+                            ]
+                            .map(|(key, value)| {
+                                (
+                                    key.to_owned(),
+                                    SessionValue::Any(Any::String(value.to_owned())),
+                                )
+                            })
+                            .to_vec(),
+                        )
+                    }
+                    _ => return,
+                };
                 self.callout_icon_picker_block = None;
                 effects.edits.push(DocEdit::SetCalloutIcon {
                     block_id: block_id.to_string(),
-                    unicode: icon_val.clone(),
+                    value,
                 });
                 effects.redraw = true;
             }
@@ -221,7 +255,9 @@ impl Overlays {
             .snapshot_focused(picker_open)
             .snapshot_text(icon_snap_label);
         icon_btn = if current_icon.is_empty() {
-            icon_btn.child(icon("InformationIcon", 16.0, palette.icon))
+            icon_btn.child(chrome_icon(ChromeIcon::Smile, 16.0, palette.icon))
+        } else if let Some(glyph) = ui_tokens::icons::icon_by_name(&format!("{current_icon}Icon")) {
+            icon_btn.child(icon(glyph.name, 16.0, palette.icon))
         } else {
             icon_btn.child(current_icon.clone())
         };
@@ -377,7 +413,7 @@ impl Overlays {
             out.push(bar.into_any_element());
             rect
         } else {
-            // Desktop `ToolbarChrome`: [Emoji/Smile ▾] │ [Palette ▾] │ ⋮ More
+            // Desktop toolbar for background, icon, and more actions.
             let btn = TOOLBAR_CHROME_BTN;
             let menu_btn_w = btn + 12.0;
             let group_gap = TOOLBAR_CHROME_GAP;
@@ -413,86 +449,53 @@ impl Overlays {
             let mut cursor_x = rect.x + TOOLBAR_CHROME_BORDER + TOOLBAR_CHROME_PX;
             let btn_y = rect.y + (TOOLBAR_CHROME_HEIGHT - btn) * 0.5;
 
-            let emoji_ink = if picker_open {
-                palette.brand
-            } else {
-                palette.icon
+            let dropdown_icon = |symbol, active| {
+                let ink = if active { palette.brand } else { palette.icon };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(1.0))
+                    .child(chrome_icon(symbol, TOOLBAR_CHROME_ICON, ink))
+                    .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, ink))
+                    .into_any_element()
             };
-            let emoji_ev = OverlayEvent::CalloutAction {
-                block_id: block_id_owned.clone(),
-                action: CalloutAction::ToggleIconPicker,
-            };
-            let emoji_btn = div()
-                .id("callout-tb-icon")
-                .flex_none()
-                .w(px(menu_btn_w))
-                .h(px(btn))
-                .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(1.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .text_size(px(14.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, move |_: &ClickEvent| emoji_ev.clone()))
-                .snapshot(
-                    "overlay.callout_toolbar.icon",
-                    Some("overlay.callout_toolbar"),
-                )
-                .snapshot_focused(picker_open)
-                .snapshot_text(if current_icon.is_empty() {
-                    "Icon"
-                } else {
-                    current_icon.as_str()
-                })
-                .child(if current_icon.is_empty() {
-                    chrome_icon(ChromeIcon::Smile, TOOLBAR_CHROME_ICON, emoji_ink)
-                } else {
-                    div().child(current_icon.clone()).into_any_element()
-                })
-                .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, emoji_ink))
-                .into_any_element();
+            let color_btn = self.toolbar_bounds.button(
+                "callout-tb-color",
+                color_open,
+                toolbar_icon_button(
+                    "callout-tb-color",
+                    ui::snap_id!("overlay.callout_toolbar.color"),
+                    "overlay.callout_toolbar",
+                    "Background Color",
+                    FlowRect::new(cursor_x, btn_y, menu_btn_w, btn),
+                    color_open,
+                    true,
+                    dropdown_icon(ChromeIcon::Palette, color_open),
+                    OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::CalloutColor(
+                        block_id_owned.clone(),
+                    )),
+                    palette,
+                    cx,
+                ),
+            );
             cursor_x += menu_btn_w + group_gap + sep_w + group_gap;
 
-            let color_ink = if color_open {
-                palette.brand
-            } else {
-                palette.icon
-            };
-            let color_ev = OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::CalloutColor(
-                block_id_owned.clone(),
-            ));
-            let color_btn = div()
-                .id("callout-tb-color")
-                .relative()
-                .child(self.toolbar_bounds.measure("callout-tb-color", color_open))
-                .flex_none()
-                .w(px(menu_btn_w))
-                .h(px(btn))
-                .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(1.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(emit(cx, move |_: &ClickEvent| color_ev.clone()))
-                .snapshot(
-                    "overlay.callout_toolbar.color",
-                    Some("overlay.callout_toolbar"),
-                )
-                .snapshot_focused(color_open)
-                .snapshot_text("Background")
-                .child(chrome_icon(
-                    ChromeIcon::Palette,
-                    TOOLBAR_CHROME_ICON,
-                    color_ink,
-                ))
-                .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, color_ink))
-                .into_any_element();
+            let emoji_btn = toolbar_icon_button(
+                "callout-tb-icon",
+                ui::snap_id!("overlay.callout_toolbar.icon"),
+                "overlay.callout_toolbar",
+                "Change Icon",
+                FlowRect::new(cursor_x, btn_y, menu_btn_w, btn),
+                picker_open,
+                true,
+                dropdown_icon(ChromeIcon::Smile, picker_open),
+                OverlayEvent::CalloutAction {
+                    block_id: block_id_owned.clone(),
+                    action: CalloutAction::ToggleIconPicker,
+                },
+                palette,
+                cx,
+            );
             cursor_x += menu_btn_w + group_gap + sep_w + group_gap;
 
             let more_ink = if more_open {
@@ -533,7 +536,7 @@ impl Overlays {
                     self.toolbar_bounds
                         .measure("callout", color_open || more_open),
                 ),
-                vec![vec![emoji_btn], vec![color_btn], vec![more_btn]],
+                vec![vec![color_btn], vec![emoji_btn], vec![more_btn]],
                 palette,
             );
             out.push(bar.into_any_element());

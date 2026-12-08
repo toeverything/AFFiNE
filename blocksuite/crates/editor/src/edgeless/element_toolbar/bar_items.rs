@@ -1,9 +1,9 @@
 //! Per-type button group builders for `chrome.edgeless_element_toolbar`.
 
-use blocksuite_playground_doc::read::{ConnectorMode, StrokeStyle};
-use ui::{BorderStyle, Bounds, Context, Corners, Edges, Hsla, point, prelude::*, px, size};
+use blocksuite_playground_doc::read::{ConnectorMode, MindmapLayoutType, StrokeStyle};
+use ui::{BorderStyle, Bounds, Context, Corners, Edges, Hsla, canvas, point, prelude::*, px, size};
 
-use crate::theme::Palette;
+use crate::theme::{IconPaint, Palette};
 
 use super::{
     EdgelessElementAction, EdgelessElementToolbarHost, ElementColorSlot, ElementSubMenu,
@@ -13,8 +13,8 @@ use super::{
     media_toolbar::append_media_toolbar_items,
     render::ToolbarRow,
     widgets::{
-        BTN_SIZE, ColorDotTokens, align_action_btn, icon_action_btn, paint_color_dot,
-        stroke_style_btn, swatch_btn, text_action_btn, text_color_btn,
+        BTN_SIZE, ColorDotTokens, ICON_SIZE, align_action_btn, custom_icon_btn, icon_action_btn,
+        paint_color_dot, stroke_style_btn, swatch_btn, text_action_btn, text_color_btn,
     },
 };
 
@@ -130,7 +130,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
                 "el-tb-mm-style",
                 ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_style"),
                 "Style",
-                ui_tokens::icons::PALETTE.name,
+                ui_tokens::icons::STYLE.name,
                 open_sub == Some(ElementSubMenu::MindmapStyle),
                 show_tooltips,
                 palette,
@@ -139,65 +139,34 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
             ),
         );
         if mm.is_root {
+            let layout_icon = match mm.layout_type {
+                MindmapLayoutType::Left => IconPaint::from_def(&ui_tokens::icons::RIGHT_LAYOUT)
+                    .rotated(std::f32::consts::PI),
+                MindmapLayoutType::Balance => IconPaint::from_def(&ui_tokens::icons::RADIANT),
+                MindmapLayoutType::Right => IconPaint::from_def(&ui_tokens::icons::RIGHT_LAYOUT),
+            };
+            let color = if open_sub == Some(ElementSubMenu::MindmapLayout) {
+                palette.brand
+            } else {
+                palette.icon
+            };
             row.submenu(
                 ElementSubMenu::MindmapLayout,
                 BTN_SIZE,
-                icon_action_btn(
+                custom_icon_btn(
                     "el-tb-mm-layout",
                     ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_layout"),
                     "Layout",
-                    ui_tokens::icons::MINDMAP.name,
-                    open_sub == Some(ElementSubMenu::MindmapLayout),
+                    BTN_SIZE,
                     show_tooltips,
                     palette,
                     EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MindmapLayout),
-                    cx,
-                ),
-            );
-        }
-        row.push(
-            BTN_SIZE,
-            icon_action_btn(
-                "el-tb-mm-child",
-                ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_child"),
-                "Add child",
-                ui_tokens::icons::PLUS.name,
-                false,
-                show_tooltips,
-                palette,
-                EdgelessElementAction::AddMindmapChild,
-                cx,
-            ),
-        );
-        if !mm.is_root {
-            row.push(
-                BTN_SIZE,
-                icon_action_btn(
-                    "el-tb-mm-sibling",
-                    ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_sibling"),
-                    "Add sibling",
-                    ui_tokens::icons::PLUS.name,
-                    false,
-                    show_tooltips,
-                    palette,
-                    EdgelessElementAction::AddMindmapSibling,
-                    cx,
-                ),
-            );
-        }
-        if mm.has_children {
-            row.push(
-                54.0,
-                text_action_btn(
-                    "el-tb-mm-fold",
-                    ui::snap_id!("chrome.edgeless_element_toolbar.mindmap_collapse"),
-                    if mm.collapsed { "Expand" } else { "Fold" },
-                    54.0,
-                    mm.collapsed,
-                    false,
-                    show_tooltips,
-                    palette,
-                    EdgelessElementAction::ToggleMindmapCollapse,
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| layout_icon.paint(bounds, color, window, cx),
+                    )
+                    .w(px(ICON_SIZE))
+                    .h(px(ICON_SIZE)),
                     cx,
                 ),
             );
@@ -325,7 +294,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         );
     }
 
-    if summary.has_shape_type {
+    if summary.has_shape_type || summary.has_rough_style {
         row.submenu(
             ElementSubMenu::RoughStyle,
             BTN_SIZE,
@@ -342,29 +311,6 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
                 show_tooltips,
                 palette,
                 EdgelessElementAction::ToggleSubMenu(ElementSubMenu::RoughStyle),
-                cx,
-            ),
-        );
-    } else if summary.has_rough_style {
-        row.push(
-            BTN_SIZE,
-            icon_action_btn(
-                "el-tb-rough",
-                ui::snap_id!("chrome.edgeless_element_toolbar.rough_style"),
-                if summary.scribbled {
-                    "Scribbled"
-                } else {
-                    "General"
-                },
-                if summary.scribbled {
-                    "PenIcon"
-                } else {
-                    "SquareIcon"
-                },
-                summary.scribbled,
-                show_tooltips,
-                palette,
-                EdgelessElementAction::ToggleRoughStyle,
                 cx,
             ),
         );

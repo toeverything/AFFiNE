@@ -48,7 +48,7 @@ impl FlowPass<'_> {
         icon: &str,
         text: &str,
         background_color: Option<&str>,
-        has_children: bool,
+        node: &blocksuite_playground_doc::read::BlockNode,
         first_child_heading_level: Option<u8>,
         width: f32,
     ) -> BlockBody {
@@ -66,58 +66,76 @@ impl FlowPass<'_> {
                 _ => 0.0,
             };
             let icon_y = CALLOUT_PAD_Y + heading_shift;
-            let icon_style = InlineStyle::new(
-                ".SystemUIFont",
-                (TYPOGRAPHY.font_base_px * 1.2).round(),
-                400.0,
-                self.palette.text_primary,
-            );
-            let icon_layout = self.plain_inline(
-                icon_trimmed,
-                icon_style,
-                CALLOUT_ICON_SLOT,
-                CALLOUT_ICON_SLOT,
-                InlineAlign::Center,
-            );
-            let mut glyph_count = 0usize;
-            let mut has_notdef = false;
-            for piece in &icon_layout.pieces {
-                for run in &piece.shaped.runs {
-                    #[cfg(target_arch = "wasm32")]
-                    let is_web_canvas_fallback =
-                        (run.font_id.0 & (1usize << (usize::BITS - 1))) != 0;
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let is_web_canvas_fallback = false;
-                    for glyph in &run.glyphs {
-                        glyph_count += 1;
-                        if glyph.id.0 == 0 && !glyph.is_emoji && !is_web_canvas_fallback {
-                            has_notdef = true;
+            let glyph = node.props.get("prop:icon").filter(|value| {
+                value.get("type").and_then(serde_json::Value::as_str) == Some("affine-icon")
+            });
+            if let Some(glyph) = glyph {
+                let color = glyph
+                    .get("color")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|color| self.input.theme.css_color(color))
+                    .unwrap_or(self.palette.icon);
+                let icon = ui_tokens::icons::icon_by_name(&format!("{icon_trimmed}Icon"))
+                    .unwrap_or(&ui_tokens::icons::QUOTE);
+                Some(Prim::Icon {
+                    rect: FlowRect::new(icon_x + 2.0, icon_y + 2.0, 20.0, 20.0),
+                    icon: IconPaint::from_def(icon),
+                    color,
+                })
+            } else {
+                let icon_style = InlineStyle::new(
+                    ".SystemUIFont",
+                    (TYPOGRAPHY.font_base_px * 1.2).round(),
+                    400.0,
+                    self.palette.text_primary,
+                );
+                let icon_layout = self.plain_inline(
+                    icon_trimmed,
+                    icon_style,
+                    CALLOUT_ICON_SLOT,
+                    CALLOUT_ICON_SLOT,
+                    InlineAlign::Center,
+                );
+                let mut glyph_count = 0usize;
+                let mut has_notdef = false;
+                for piece in &icon_layout.pieces {
+                    for run in &piece.shaped.runs {
+                        #[cfg(target_arch = "wasm32")]
+                        let is_web_canvas_fallback =
+                            (run.font_id.0 & (1usize << (usize::BITS - 1))) != 0;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let is_web_canvas_fallback = false;
+                        for glyph in &run.glyphs {
+                            glyph_count += 1;
+                            if glyph.id.0 == 0 && !glyph.is_emoji && !is_web_canvas_fallback {
+                                has_notdef = true;
+                            }
                         }
                     }
                 }
-            }
-            Some(if glyph_count > 0 && !has_notdef {
-                Prim::Text {
-                    x: icon_x,
-                    y: icon_y,
-                    layout: icon_layout,
-                    clip: None,
-                }
-            } else {
-                let fallback_name = match icon_trimmed {
-                    "\u{1F4A1}" | "info" | "tip" | "bulb" | "\u{2139}" | "\u{2139}\u{FE0F}" => {
-                        "InformationIcon"
+                Some(if glyph_count > 0 && !has_notdef {
+                    Prim::Text {
+                        x: icon_x,
+                        y: icon_y,
+                        layout: icon_layout,
+                        clip: None,
                     }
-                    "\u{26A0}" | "\u{26A0}\u{FE0F}" | "\u{1F525}" | "\u{2757}" | "warn"
-                    | "warning" => "WarningIcon",
-                    _ => "QuoteIcon",
-                };
-                Prim::Icon {
-                    rect: FlowRect::new(icon_x + 2.0, icon_y + 2.0, 20.0, 20.0),
-                    icon: IconPaint::named(fallback_name),
-                    color: self.palette.icon,
-                }
-            })
+                } else {
+                    let fallback_name = match icon_trimmed {
+                        "\u{1F4A1}" | "info" | "tip" | "bulb" | "\u{2139}" | "\u{2139}\u{FE0F}" => {
+                            "InformationIcon"
+                        }
+                        "\u{26A0}" | "\u{26A0}\u{FE0F}" | "\u{1F525}" | "\u{2757}" | "warn"
+                        | "warning" => "WarningIcon",
+                        _ => "QuoteIcon",
+                    };
+                    Prim::Icon {
+                        rect: FlowRect::new(icon_x + 2.0, icon_y + 2.0, 20.0, 20.0),
+                        icon: IconPaint::named(fallback_name),
+                        color: self.palette.icon,
+                    }
+                })
+            }
         } else {
             None
         };
@@ -185,7 +203,11 @@ impl FlowPass<'_> {
             width,
             height,
             margin_top: CALLOUT_MARGIN_Y,
-            margin_bottom: if has_children { 0.0 } else { CALLOUT_MARGIN_Y },
+            margin_bottom: if node.children.is_empty() {
+                CALLOUT_MARGIN_Y
+            } else {
+                0.0
+            },
             plain: match (has_icon, title_trimmed.is_empty()) {
                 (true, true) => icon_trimmed.to_string(),
                 (true, false) => format!("{icon_trimmed} {title_trimmed}"),
@@ -354,7 +376,7 @@ impl FlowPass<'_> {
                     icon,
                     &text.plain,
                     background_color.as_deref(),
-                    !node.children.is_empty(),
+                    node,
                     first_heading,
                     width,
                 )

@@ -5,7 +5,7 @@
 //! `_initHover`).
 
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot, SurfaceElementKind};
-use ui::{AnyElement, Context, FontWeight, div, prelude::*, px};
+use ui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px};
 
 use crate::{
     block_flow::{FlowKind, FlowRect, FormFactor},
@@ -176,20 +176,18 @@ impl Overlays {
         let pinned = btn + sep_w + 2.0 * group_gap;
         let chrome_x = 2.0 * (TOOLBAR_CHROME_PX + TOOLBAR_CHROME_BORDER);
         let max_w = (vp.w - 2.0 * POPOVER_EDGE_MARGIN).max(1.0);
-        let width = (inner_w + pinned + chrome_x).min(max_w).round();
+        let block_screen = scene.world_to_screen(&block_world);
+        let width = if touch {
+            (inner_w + pinned + chrome_x).min(max_w)
+        } else {
+            block_screen.w
+        }
+        .round();
         let height = btn.max(TOOLBAR_CHROME_HEIGHT) + 2.0 * TOOLBAR_CHROME_BORDER;
         let rect = if touch {
             super::helpers::place_touch_docked_toolbar(vp, width, height)
         } else {
-            place_popover(
-                scene.world_to_screen(&block_world),
-                (width, height),
-                vp,
-                Placement::AboveStart,
-                TOOLBAR_CHROME_OFFSET,
-                POPOVER_EDGE_MARGIN,
-            )
-            .rect
+            FlowRect::new(block_screen.x, block_screen.y, width, height)
         };
         self.embed_toolbar_rect = Some(rect);
 
@@ -353,8 +351,13 @@ impl Overlays {
         let strip = self.scroll_toolbar(
             "embed",
             (
-                (width - chrome_x - pinned).max(1.0),
-                height - 2.0 * TOOLBAR_CHROME_BORDER,
+                (width - chrome_x - pinned).max(1.0).min(inner_w),
+                height
+                    - if touch {
+                        2.0 * TOOLBAR_CHROME_BORDER
+                    } else {
+                        4.0
+                    },
             ),
             inner_w,
             scene.direction.is_rtl(),
@@ -368,14 +371,26 @@ impl Overlays {
             ),
             cx,
         );
-        let bar = toolbar_chrome_container(
-            "embed-toolbar",
-            rect,
-            1.0,
-            true,
-            ui::snap_id!("overlay.embed_toolbar"),
-            palette,
-        )
+        let bar = if touch {
+            toolbar_chrome_container(
+                "embed-toolbar",
+                rect,
+                1.0,
+                true,
+                ui::snap_id!("overlay.embed_toolbar"),
+                palette,
+            )
+        } else {
+            place(rect)
+                .id("embed-toolbar")
+                .pt(px(4.0))
+                .px(px(TOOLBAR_CHROME_PX))
+                .flex()
+                .items_center()
+                .child(div().flex_1())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .snapshot("overlay.embed_toolbar", Some("root.canvas"))
+        }
         .child(
             self.toolbar_bounds
                 .measure("embed", more_open || open_menu_open),

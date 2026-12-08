@@ -267,8 +267,16 @@ pub fn find_bar(
     let FindBarLayout {
         count, match_case, ..
     } = layout;
-    let badge = format!("{} / {}", count.0, count.1);
-    let count_width = 12.0 + badge.len() as f32 * 7.0;
+    let badge = if input.read(cx).query().is_empty() {
+        None
+    } else if count.1 == 0 {
+        Some("No matches".to_owned())
+    } else {
+        Some(format!("{} / {}", count.0, count.1))
+    };
+    let count_width = badge
+        .as_ref()
+        .map_or(0.0, |text| 12.0 + text.len() as f32 * 7.0 + ROW_GAP);
     let toggle_width = if layout.can_replace {
         BUTTON_WIDTH + ROW_GAP
     } else {
@@ -437,18 +445,18 @@ pub fn find_bar(
                 .child(icon(icons::SEARCH, palette.icon))
                 .child(field),
         )
-        .child(
+        .children(badge.map(|badge| {
             div()
                 .flex_none()
-                .w(px(count_width))
+                .w(px(count_width - ROW_GAP))
                 .text_size(px(12.0))
                 .flex()
                 .justify_center()
                 .text_color(palette.text_secondary)
                 .snapshot(ui::snap_id!("overlay.page_find.count"), Some(PANEL))
                 .snapshot_text(badge.as_str())
-                .child(badge),
-        )
+                .child(badge)
+        }))
         .child(button(
             "pf-case",
             ui::snap_id!("overlay.page_find.case"),
@@ -474,7 +482,7 @@ pub fn find_bar(
             ui::snap_id!("overlay.page_find.previous"),
             "Previous match",
             FindBarAction::Previous,
-            icon(icons::ARROW_UP_BIG, palette.icon),
+            icon(icons::ARROW_UP_SMALL, palette.icon),
             false,
             count.1 > 0,
         ))
@@ -483,7 +491,7 @@ pub fn find_bar(
             ui::snap_id!("overlay.page_find.next"),
             "Next match",
             FindBarAction::Next,
-            icon(icons::ARROW_DOWN_BIG, palette.icon),
+            icon(icons::ARROW_DOWN_SMALL, palette.icon),
             false,
             count.1 > 0,
         ))

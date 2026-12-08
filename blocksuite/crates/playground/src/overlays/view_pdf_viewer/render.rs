@@ -1,7 +1,4 @@
-//! Rendering for the independent `CenterPeek` multi-page `PDFViewer` modal/sheet and collapsible
-//! thumbnail navigation strip, following iOS 27 pane chrome (`pane_corner=38pt`, phone root
-//! bottom sheet with grabber + centered fixed short title, desktop/tablet `×` close control, and
-//! content-area document metadata subbar).
+//! Rendering for the PDF preview, its phone sheet, and its collapsible thumbnail strip.
 
 use ui::{
     AnyElement, ClickEvent, Context, Corners, FontWeight, MouseButton, ScrollEvent, SharedString,
@@ -17,10 +14,7 @@ use crate::{
     theme::{FONT_SANS, IconPaint, Palette, TYPOGRAPHY},
 };
 
-use super::{
-    PDF_VIEWER_DESKTOP_HEADER_H, PDF_VIEWER_PHONE_GRABBER_H, PDF_VIEWER_PHONE_HEADER_H,
-    cache::pdf_viewer_scale_tier,
-};
+use super::{PDF_VIEWER_PHONE_GRABBER_H, PDF_VIEWER_PHONE_HEADER_H, cache::pdf_viewer_scale_tier};
 
 const PDF_THUMB_ACTIVE_BLUE: u32 = 0x29A3FA;
 const PANE_CORNER_PT: f32 = 38.0;
@@ -31,7 +25,7 @@ impl PlaygroundView {
     pub(crate) fn render_pdf_viewer(
         &mut self,
         palette: &Palette,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = self.pdf_viewer.state.clone()?;
@@ -41,12 +35,6 @@ impl PlaygroundView {
         let visible_pages = visible_page_range(&layout, state.scroll_y, geom.body_h, 1);
         let (tier, _) = pdf_viewer_scale_tier(state.zoom);
 
-        let close_sz = if geom.touch_ui { 44.0_f32 } else { 36.0_f32 };
-        let header_h = if geom.is_phone {
-            PDF_VIEWER_PHONE_HEADER_H
-        } else {
-            PDF_VIEWER_DESKTOP_HEADER_H
-        };
         let hover_bg = palette.hover;
 
         let mut page_els: Vec<AnyElement> = Vec::new();
@@ -293,10 +281,10 @@ impl PlaygroundView {
         } else {
             "0 / 0".to_string()
         };
-        let toggle_icon = IconPaint::named(if state.thumbnails_open {
-            "ToggleDownIcon"
+        let toggle_icon = IconPaint::from_def(if state.thumbnails_open {
+            &crate::theme::icons::COLLAPSE
         } else {
-            "ToggleRightIcon"
+            &crate::theme::icons::EXPAND
         });
         let toggle_color = palette.text_primary;
         let toggle_btn_sz = if geom.touch_ui { 44.0_f32 } else { 24.0_f32 };
@@ -355,7 +343,7 @@ impl PlaygroundView {
             );
         thumb_panel = thumb_panel.child(indicator);
 
-        let header = if geom.is_phone {
+        let phone_header = geom.is_phone.then(|| {
             // Root bottom sheet on Phone: top grabber + centered fixed short title ONLY (no `<`
             // back chevron since there is no parent sub-page inside the sheet; swipe-down on the
             // grabber/header or tapping the backdrop dismisses).
@@ -364,7 +352,7 @@ impl PlaygroundView {
                 .relative()
                 .flex_none()
                 .w_full()
-                .h(px(header_h))
+                .h(px(PDF_VIEWER_PHONE_HEADER_H))
                 .px(px(16.0))
                 .border_b_1()
                 .border_color(palette.border)
@@ -393,63 +381,8 @@ impl PlaygroundView {
                         .child("PDF Preview"),
                 )
                 .into_any_element()
-        } else {
-            let close_btn = div()
-                .id("pdf-viewer-close")
-                .flex_none()
-                .w(px(close_sz))
-                .h(px(close_sz))
-                .rounded(px(close_sz / 2.0))
-                .bg(palette.background_secondary)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .font_family(FONT_SANS)
-                .text_size(px(16.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.text_primary)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                    this.dispatch_overlay(OverlayEvent::PdfViewer(PdfViewerEvent::Close), w, cx);
-                }))
-                .snapshot("overlay.pdf_viewer.close", Some("overlay.pdf_viewer"))
-                .child("\u{00D7}");
-
-            div()
-                .flex_none()
-                .w_full()
-                .h(px(header_h))
-                .px(px(20.0))
-                .border_b_1()
-                .border_color(palette.border)
-                .bg(palette.panel)
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .font_family(FONT_SANS)
-                        .text_size(px(TYPOGRAPHY.font_sm_px))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .snapshot(
-                            "overlay.pdf_viewer.header_title",
-                            Some("overlay.pdf_viewer"),
-                        )
-                        .snapshot_text("PDF Preview")
-                        .child("PDF Preview"),
-                )
-                .child(close_btn)
-                .into_any_element()
-        };
-
-        let subbar = self.render_pdf_viewer_subbar(&geom, &state, palette, window, cx);
+        });
+        let titlebar = self.render_pdf_viewer_titlebar(&geom, &state, palette, cx);
 
         let can_pan = layout.max_scroll_x > 0.0 || layout.max_scroll > 0.0;
         let body = div()
@@ -619,19 +552,19 @@ impl PlaygroundView {
                     }),
                 )
                 .child(grabber)
-                .child(header)
-                .child(subbar)
+                .children(phone_header)
+                .child(titlebar)
                 .child(body);
             modal.style().corner_radii.top_left = Some(px(PANE_CORNER_PT).into());
             modal.style().corner_radii.top_right = Some(px(PANE_CORNER_PT).into());
         } else {
             modal = modal
-                .rounded(px(PANE_CORNER_PT))
+                .rounded(px(12.0))
                 .border_1()
                 .border_color(palette.border)
-                .child(header)
-                .child(subbar)
-                .child(body);
+                .child(titlebar)
+                .child(body)
+                .children(self.render_pdf_viewer_more(&geom, &state, palette, cx));
         }
 
         let backdrop = div()

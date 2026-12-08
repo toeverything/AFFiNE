@@ -13,8 +13,9 @@ use super::{
     EDGELESS_VIEWPORT_ID, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, EdgelessInlineEdit,
     EdgelessRenderInput, EdgelessTool, FRAME_RADIUS, NOTE_CARD_PADDING, PaintItem,
     PaintSurfaceBlock, PreparedEdgelessScene, WorldRect, bg_grid_gap,
-    build_edgeless_authoring_overlay, canvas::SyncedDocCard, canvas_caption_shift,
-    prepare_edgeless_scene, world_rect,
+    build_edgeless_authoring_overlay,
+    canvas::{PaintNote, SyncedDocCard},
+    canvas_caption_shift, prepare_edgeless_scene, world_rect,
 };
 
 /// Resolve the default canvas hover cursor for active authoring creation tools.
@@ -194,6 +195,19 @@ pub fn build_edgeless_layer_prepared(
     let frame_border_active = theme
         .css_var("--affine-v2-edgeless-frame-border-active")
         .unwrap_or(palette.brand);
+    let editing_page_note_id = state
+        .authoring
+        .editing_spatial_block()
+        .filter(|(_, is_note)| *is_note && !capturing)
+        .and_then(|(id, _)| {
+            input
+                .snapshot
+                .root
+                .as_ref()
+                .and_then(EdgelessCanvasState::page_note)
+                .filter(|note| note.id == id)
+                .map(|note| note.id.clone())
+        });
     let (
         hovered_frame_id,
         remote_presence_overlays,
@@ -230,6 +244,7 @@ pub fn build_edgeless_layer_prepared(
             &palette,
             theme,
             window,
+            editing_page_note_id.is_some(),
         );
         let editing: Option<(String, bool, Vec<FlowRect>, Option<FlowRect>)> = input
             .editing_selection
@@ -385,53 +400,35 @@ pub fn build_edgeless_layer_prepared(
                             ),
                             PaintItem::Note(i) => {
                                 let note = &notes[i];
-                                if !note.rect.intersects(cull_world) {
+                                let card = note.card_rect(
+                                    editing_page_note_id.as_deref() == Some(note.id.as_str()),
+                                );
+                                if !card.intersects(cull_world) {
                                     return;
                                 }
-                                let nb = Bounds::new(
-                                    point(px(note.rect.x), px(note.rect.y)),
-                                    size(px(note.rect.w), px(note.rect.h)),
-                                );
-                                if !note.shadows.is_empty() {
-                                    window.paint_drop_shadows(
-                                        nb,
-                                        Corners::all(px(note.border_radius)),
-                                        &note.shadows,
-                                    );
-                                }
-                                let (border_widths, border_color, border_style) = match note.border
-                                {
-                                    Some((style, width)) => {
-                                        (Edges::all(px(width)), note.border_color, style)
-                                    }
-                                    None => (
-                                        Edges::default(),
-                                        Hsla::transparent_black(),
-                                        BorderStyle::Solid,
-                                    ),
-                                };
+                                note.paint_card(card, window);
                                 // Compact Page reading-order badge, rendered ONLY when this Page Note is selected.
                                 if !capturing && let Some(ref badge_inline) = note.page_order_badge
                                 {
                                     let inv_zoom = 1.0 / camera.zoom.max(0.1);
                                     let badge_box = super::canvas::NOTE_ORDER_BADGE_SIZE;
-                                    let header_y = note.rect.y
+                                    let header_y = card.y
                                         - (badge_box + super::canvas::NOTE_ORDER_BADGE_GAP)
                                             * inv_zoom;
                                     let hdr_xform = TransformationMatrix::unit()
                                         .translate(point(
-                                            ScaledPixels(note.rect.x),
+                                            ScaledPixels(card.x),
                                             ScaledPixels(header_y),
                                         ))
                                         .scale(size(inv_zoom, inv_zoom))
                                         .translate(point(
-                                            ScaledPixels(-note.rect.x),
+                                            ScaledPixels(-card.x),
                                             ScaledPixels(-header_y),
                                         ));
                                     window.with_paint_transformation(hdr_xform, |window| {
                                         window.paint_quad(ui::quad(
                                             Bounds::new(
-                                                point(px(note.rect.x), px(header_y)),
+                                                point(px(card.x), px(header_y)),
                                                 size(px(badge_box), px(badge_box)),
                                             ),
                                             Corners::all(px(6.0)),
@@ -443,10 +440,7 @@ pub fn build_edgeless_layer_prepared(
                                         window.paint_quad(
                                             ui::fill(
                                                 Bounds::new(
-                                                    point(
-                                                        px(note.rect.x + 3.0),
-                                                        px(header_y + 3.0),
-                                                    ),
+                                                    point(px(card.x + 3.0), px(header_y + 3.0)),
                                                     size(px(18.0), px(18.0)),
                                                 ),
                                                 palette.brand.opacity(0.16),
@@ -454,20 +448,12 @@ pub fn build_edgeless_layer_prepared(
                                             .corner_radii(px(4.0)),
                                         );
                                         badge_inline.paint(
-                                            point(px(note.rect.x + 3.0), px(header_y + 3.0)),
+                                            point(px(card.x + 3.0), px(header_y + 3.0)),
                                             window,
                                             cx,
                                         );
                                     });
                                 }
-                                window.paint_quad(ui::quad(
-                                    nb,
-                                    Corners::all(px(note.border_radius)),
-                                    note.fill,
-                                    border_widths,
-                                    border_color,
-                                    border_style,
-                                ));
 
                                 let scale_transform = TransformationMatrix::unit()
                                     .translate(point(

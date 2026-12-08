@@ -474,7 +474,7 @@ fn table_find_paints_in_cell_bounds_and_never_spans_cells() {
     let (frame, _) = session.frame();
     assert_eq!(
         frame.elements["overlay.page_find.count"].text.as_deref(),
-        Some("0 / 0")
+        Some("No matches")
     );
     assert!(!frame.elements.keys().any(|id| id.starts_with("page.find.")));
 }

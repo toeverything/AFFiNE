@@ -15,8 +15,8 @@ use crate::{
 
 use super::{
     PDF_DEFAULT_PAGE_PT, PDF_VIEWER_DESKTOP_HEADER_H, PDF_VIEWER_INDICATOR_HEIGHT,
-    PDF_VIEWER_PHONE_GRABBER_H, PDF_VIEWER_PHONE_HEADER_H, PDF_VIEWER_SUBBAR_H,
-    PDF_VIEWER_TOUCH_INDICATOR_H, PDF_VIEWER_TOUCH_SUBBAR_H, PdfViewerEvent, PdfViewerGeometry,
+    PDF_VIEWER_PHONE_GRABBER_H, PDF_VIEWER_PHONE_HEADER_H, PDF_VIEWER_TOUCH_INDICATOR_H,
+    PDF_VIEWER_TOUCH_SUBBAR_H, PdfViewerEvent, PdfViewerGeometry,
 };
 
 const ZOOM_DEBOUNCE_MS: u64 = 120;
@@ -26,10 +26,10 @@ impl PlaygroundView {
         let (win_w, win_h) = self.window_size;
         let touch_ui = self.is_touch_host();
         let is_phone = self.form_factor == crate::FormFactor::Phone || (touch_ui && win_w < 600.0);
-        let subbar_h = if touch_ui {
+        let subbar_h = if is_phone {
             PDF_VIEWER_TOUCH_SUBBAR_H
         } else {
-            PDF_VIEWER_SUBBAR_H
+            0.0
         };
         let indicator_h = if touch_ui {
             PDF_VIEWER_TOUCH_INDICATOR_H
@@ -57,7 +57,7 @@ impl PlaygroundView {
                 ((win_h - h) / 2.0).round().max(16.0),
                 w,
                 h,
-                PDF_VIEWER_DESKTOP_HEADER_H + subbar_h + 2.0,
+                PDF_VIEWER_DESKTOP_HEADER_H + 2.0,
             )
         };
         let body_left = modal_x + if is_phone { 0.0 } else { 1.0 };
@@ -193,6 +193,10 @@ impl PlaygroundView {
         let geom = self.pdf_viewer_geometry();
         let layout = self.pdf_viewer_layout(&geom, &state);
         match e.keystroke.key.as_str() {
+            "escape" if self.pdf_viewer.more_open => {
+                self.pdf_viewer.more_open = false;
+                cx.notify();
+            }
             "escape" => self.close_pdf_viewer(cx),
             "down" | "pagedown" => {
                 let next = (state.current_page + 1).min(state.page_count.saturating_sub(1));

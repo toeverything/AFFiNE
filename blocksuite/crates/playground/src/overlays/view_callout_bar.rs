@@ -121,7 +121,7 @@ impl PlaygroundView {
             }
             OverlayEvent::CalloutAction {
                 block_id,
-                action: CalloutAction::SetIcon(_),
+                action: CalloutAction::SetIcon(_) | CalloutAction::SetGlyph { .. },
             } if !self.overlays.callout_icon_picker_is_open_for(block_id)
                 && self.editor.block_selection.as_slice() != [block_id.as_str()] =>
             {
@@ -867,8 +867,23 @@ mod tests {
         session.click(&session.frame(), "overlay.callout_icon_picker.item.2");
         assert_eq!(icon(&session), "⚠️");
         session.click(&session.frame(), TRIGGER);
-        session.click(&session.frame(), "overlay.callout_icon_picker.reset");
-        assert_eq!(icon(&session), "💡");
+        session.click(&session.frame(), "overlay.callout_icon_picker.tab.Icons");
+        session.click(&session.frame(), "overlay.callout_icon_picker.glyph.0");
+        assert_eq!(icon(&session), "Information");
+        session.view(|view, _| {
+            let wire = view
+                .page_snapshot()
+                .and_then(|snapshot| snapshot.block("callout"))
+                .and_then(|block| block.props.get("prop:icon"));
+            assert_eq!(
+                wire,
+                Some(&serde_json::json!({
+                    "type": "affine-icon",
+                    "name": "Information",
+                    "color": "var(--affine-v2-block-callout-icon-blue)",
+                }))
+            );
+        });
         session.undo();
         assert_eq!(icon(&session), "⚠️");
         session.undo();
@@ -883,6 +898,68 @@ mod tests {
         assert!(reopened.elements.contains_key(first));
         session.click(&reopened, TRIGGER);
         assert!(!session.frame().elements.contains_key(PICKER));
+    }
+
+    #[test]
+    fn changing_a_callout_glyph_keeps_its_color_and_undo_restores_the_original() {
+        use y_octo::{Any, SessionValue};
+
+        let session = open_with_options(900, 620, PlaygroundOptions::default());
+        let mut document = callout_document("callout-color");
+        let color = "#8d3347";
+        assert!(
+            document
+                .workspace
+                .page_mut(HOME_PAGE_ID)
+                .is_some_and(|page| {
+                    page.set_block_prop(
+                        "callout",
+                        "prop:icon",
+                        SessionValue::Map(
+                            [("type", "affine-icon"), ("name", "Quote"), ("color", color)]
+                                .map(|(key, value)| {
+                                    (key.into(), SessionValue::Any(Any::String(value.into())))
+                                })
+                                .to_vec(),
+                        ),
+                        3,
+                    )
+                    .is_ok()
+                })
+        );
+        session.view(|view, cx| view.set_document(document, cx));
+
+        let assert_glyph = |name: &str| {
+            session.view(|view, _| {
+                let wire = view
+                    .page_snapshot()
+                    .and_then(|snapshot| snapshot.block("callout"))
+                    .and_then(|block| block.props.get("prop:icon"));
+                assert_eq!(
+                    wire,
+                    Some(&serde_json::json!({
+                        "type": "affine-icon",
+                        "name": name,
+                        "color": color,
+                    }))
+                );
+            });
+        };
+        let information = "overlay.callout_icon_picker.glyph.0";
+        let icons_tab = "overlay.callout_icon_picker.tab.Icons";
+        assert_glyph("Quote");
+        session.click(&session.settle(), TRIGGER);
+        session.click(&session.frame(), icons_tab);
+        session.click(&session.frame(), information);
+        assert_glyph("Information");
+
+        session.click(&session.frame(), TRIGGER);
+        session.click(&session.frame(), icons_tab);
+        assert!(element(&session.frame(), information).focused);
+        assert_glyph("Information");
+        session.key("escape");
+        session.undo();
+        assert_glyph("Quote");
     }
     fn tap(session: &Session, position: Point<Pixels>) {
         for phase in [TouchPhase::Started, TouchPhase::Ended] {

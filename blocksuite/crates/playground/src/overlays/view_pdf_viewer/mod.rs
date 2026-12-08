@@ -7,25 +7,19 @@ mod render;
 mod sessions;
 #[cfg(test)]
 mod tests_sharing;
+mod titlebar;
 
 pub(crate) use render::GRABBER_DISMISS_THRESHOLD_PT;
 
 use std::collections::{HashMap, HashSet};
 
 use blocksuite_playground_doc::read::BlockContent;
-use ui::{
-    AnyElement, ClickEvent, Context, FontWeight, ImageId, InertialDecay, MouseButton, Window,
-    canvas, div, prelude::*, px,
-};
+use ui::{Context, ImageId, InertialDecay, Window};
 
 use crate::{
     PlaygroundMode, PlaygroundView,
-    block_flow::{
-        FlowKind, FlowLayout, InlineAlign, InlineBaseline, InlineStyle, PdfPreviewPage,
-        format_attachment_byte_size, layout_inline,
-    },
+    block_flow::{FlowKind, FlowLayout, PdfPreviewPage},
     image_cache::ImageStore,
-    theme::{FONT_SANS, IconPaint, Palette, TYPOGRAPHY},
 };
 
 use super::{
@@ -56,6 +50,7 @@ pub(crate) struct PdfViewerOverlay {
     pub(super) failed_pages: HashSet<(usize, u16)>,
     pub(crate) page_sizes: HashMap<usize, (f32, f32)>,
     pub(super) pending_previews: HashSet<(String, String, usize, u64)>,
+    pub(super) more_open: bool,
     pub(crate) grabber_drag_start_y: Option<f32>,
     pub(crate) grabber_drag_delta_y: f32,
     pub(crate) pan_drag_last: Option<(f32, f32)>,
@@ -91,6 +86,7 @@ impl Default for PdfViewerOverlay {
             failed_pages: HashSet::new(),
             page_sizes: HashMap::new(),
             pending_previews: HashSet::new(),
+            more_open: false,
             grabber_drag_start_y: None,
             grabber_drag_delta_y: 0.0,
             pan_drag_last: None,
@@ -167,6 +163,7 @@ impl PdfViewerOverlay {
         }
         self.failed_pages.clear();
         self.page_sizes.clear();
+        self.more_open = false;
         self.grabber_drag_start_y = None;
         self.grabber_drag_delta_y = 0.0;
         self.pan_drag_last = None;
@@ -197,7 +194,6 @@ impl PdfViewerOverlay {
 pub(crate) const PDF_VIEWER_DESKTOP_HEADER_H: f32 = 48.0;
 pub(crate) const PDF_VIEWER_PHONE_HEADER_H: f32 = 52.0;
 pub(crate) const PDF_VIEWER_PHONE_GRABBER_H: f32 = 15.0;
-pub(super) const PDF_VIEWER_SUBBAR_H: f32 = 40.0;
 pub(super) const PDF_VIEWER_TOUCH_SUBBAR_H: f32 = 48.0;
 pub(super) const PDF_VIEWER_INDICATOR_HEIGHT: f32 = 36.0;
 pub(super) const PDF_VIEWER_TOUCH_INDICATOR_H: f32 = 48.0;
@@ -258,230 +254,6 @@ impl PlaygroundView {
     /// Active `CenterPeek` PDF viewer state, if open.
     pub fn pdf_viewer(&self) -> Option<&PdfViewerState> {
         self.pdf_viewer.state.as_ref()
-    }
-
-    pub(super) fn render_pdf_viewer_subbar(
-        &self,
-        geom: &PdfViewerGeometry,
-        state: &PdfViewerState,
-        palette: &Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let measure_w = |text: &str, style: &InlineStyle| -> f32 {
-            layout_inline(
-                text,
-                style,
-                10_000.0,
-                20.0,
-                InlineBaseline::Of(style),
-                InlineAlign::Left,
-                window,
-            )
-            .content_width()
-        };
-        let zoom_pct = format!("{}%", (state.zoom * 100.0).round() as i32);
-        let size_str = format_attachment_byte_size(state.size_bytes);
-        let title_style = InlineStyle::new(
-            FONT_SANS,
-            TYPOGRAPHY.font_xs_px,
-            600.0,
-            palette.text_primary,
-        );
-        let size_style = InlineStyle::new(
-            FONT_SANS,
-            TYPOGRAPHY.font_xs_px,
-            400.0,
-            palette.text_secondary,
-        );
-        let zoom_btn_sz = if geom.touch_ui { 44.0_f32 } else { 28.0_f32 };
-        let zoom_reset_w = if geom.touch_ui { 52.0_f32 } else { 46.0_f32 };
-        let zoom_cluster_w = zoom_btn_sz * 2.0 + zoom_reset_w + 16.0;
-        let size_w = measure_w(&size_str, &size_style).ceil();
-        let avail_name_w = (geom.body_w - 36.0 - 24.0 - size_w - zoom_cluster_w).max(40.0);
-        let fitted_name = if avail_name_w <= 12.0 {
-            String::new()
-        } else if measure_w(&state.title, &title_style) <= avail_name_w {
-            state.title.clone()
-        } else {
-            let ellipsis = "\u{2026}";
-            let mut acc = String::new();
-            for ch in state.title.chars() {
-                let mut candidate = acc.clone();
-                candidate.push(ch);
-                candidate.push_str(ellipsis);
-                if measure_w(&candidate, &title_style) > avail_name_w {
-                    break;
-                }
-                acc.push(ch);
-            }
-            format!("{acc}{ellipsis}")
-        };
-        let header_icon = IconPaint::named("AttachmentIcon");
-        let zoom_minus_icon = IconPaint::named("MinusIcon");
-        let zoom_plus_icon = IconPaint::named("PlusIcon");
-        let icon_color = palette.icon;
-        let hover_bg = palette.hover;
-        div()
-            .id("pdf-viewer-titlebar")
-            .flex_none()
-            .w_full()
-            .h(px(geom.subbar_h))
-            .pl(px(16.0))
-            .pr(px(if geom.touch_ui { 8.0 } else { 16.0 }))
-            .border_b_1()
-            .border_color(palette.border)
-            .bg(palette.panel)
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .snapshot("overlay.pdf_viewer.titlebar", Some("overlay.pdf_viewer"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, _, window, cx| {
-                                header_icon.paint(bounds, icon_color, window, cx);
-                            },
-                        )
-                        .w(px(15.0))
-                        .h(px(15.0))
-                        .flex_none(),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_SANS)
-                            .text_size(px(TYPOGRAPHY.font_xs_px))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .snapshot(
-                                "overlay.pdf_viewer.filename",
-                                Some("overlay.pdf_viewer.titlebar"),
-                            )
-                            .snapshot_text(fitted_name.clone())
-                            .child(fitted_name),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(FONT_SANS)
-                            .text_size(px(TYPOGRAPHY.font_xs_px))
-                            .text_color(palette.text_secondary)
-                            .child(size_str),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(if geom.touch_ui { 2.0 } else { 4.0 }))
-                    .child(
-                        div()
-                            .id("pdf-viewer-zoom-out")
-                            .w(px(zoom_btn_sz))
-                            .h(px(zoom_btn_sz))
-                            .rounded(px(if geom.touch_ui { 8.0 } else { 6.0 }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.dispatch_overlay(
-                                    OverlayEvent::PdfViewer(PdfViewerEvent::ZoomDelta(-0.25)),
-                                    w,
-                                    cx,
-                                );
-                            }))
-                            .snapshot(
-                                "overlay.pdf_viewer.zoom_out",
-                                Some("overlay.pdf_viewer.titlebar"),
-                            )
-                            .child(
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, window, cx| {
-                                        zoom_minus_icon.paint(bounds, icon_color, window, cx);
-                                    },
-                                )
-                                .w(px(14.0))
-                                .h(px(14.0)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("pdf-viewer-zoom-reset")
-                            .w(px(zoom_reset_w))
-                            .h(px(zoom_btn_sz))
-                            .rounded(px(if geom.touch_ui { 8.0 } else { 6.0 }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .font_family(FONT_SANS)
-                            .text_size(px(TYPOGRAPHY.font_xs_px))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_secondary)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.dispatch_overlay(
-                                    OverlayEvent::PdfViewer(PdfViewerEvent::ResetZoom),
-                                    w,
-                                    cx,
-                                );
-                            }))
-                            .snapshot(
-                                "overlay.pdf_viewer.zoom_reset",
-                                Some("overlay.pdf_viewer.titlebar"),
-                            )
-                            .snapshot_text(zoom_pct.clone())
-                            .child(zoom_pct),
-                    )
-                    .child(
-                        div()
-                            .id("pdf-viewer-zoom-in")
-                            .w(px(zoom_btn_sz))
-                            .h(px(zoom_btn_sz))
-                            .rounded(px(if geom.touch_ui { 8.0 } else { 6.0 }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.dispatch_overlay(
-                                    OverlayEvent::PdfViewer(PdfViewerEvent::ZoomDelta(0.25)),
-                                    w,
-                                    cx,
-                                );
-                            }))
-                            .snapshot(
-                                "overlay.pdf_viewer.zoom_in",
-                                Some("overlay.pdf_viewer.titlebar"),
-                            )
-                            .child(
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, window, cx| {
-                                        zoom_plus_icon.paint(bounds, icon_color, window, cx);
-                                    },
-                                )
-                                .w(px(14.0))
-                                .h(px(14.0)),
-                            ),
-                    ),
-            )
-            .into_any_element()
     }
 
     fn open_pdf_viewer(&mut self, block_id: &str, cx: &mut Context<Self>) {

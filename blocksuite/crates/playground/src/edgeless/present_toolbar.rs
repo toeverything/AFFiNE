@@ -83,10 +83,6 @@ impl PlaygroundView {
                 .child(count),
         );
 
-        let size_label = match state.mode {
-            NavigatorMode::Fit => "Fit",
-            NavigatorMode::Fill => "Fill",
-        };
         let (fullscreen_label, fullscreen_icon) = if self.is_presentation_fullscreen() {
             ("Exit Full Screen", &icons::EXPAND_CLOSE)
         } else {
@@ -124,22 +120,20 @@ impl PlaygroundView {
                 })
                 .child(icon_def(&icons::END_POINT_ARROW, palette.icon)),
             )
-            .when(!compact, |strip| {
-                strip
-                    .child(divider(palette))
-                    .child(
-                        action("size", "Toggle Fit or Fill", palette, cx, |this, cx| {
-                            this.toggle_presentation_size(cx);
-                        })
-                        .w(px(36.0))
-                        .child(size_label),
-                    )
-                    .child(
-                        action("order", "Frame Order", palette, cx, |this, cx| {
-                            this.toggle_presentation_menu(Menu::Frames, cx);
-                        })
-                        .child(icon_def(&icons::LAYER, palette.icon)),
-                    )
+            .when(!compact, |strip| strip.child(divider(palette)))
+            .child(
+                action("fullscreen", fullscreen_label, palette, cx, |this, cx| {
+                    this.set_presentation_fullscreen(!this.is_presentation_fullscreen(), cx);
+                })
+                .child(icon_def(fullscreen_icon, palette.icon)),
+            )
+            .when(!dense, |strip| {
+                strip.child(
+                    action("order", "Frame Order", palette, cx, |this, cx| {
+                        this.toggle_presentation_menu(Menu::Frames, cx);
+                    })
+                    .child(icon_def(&icons::LAYER, palette.icon)),
+                )
             })
             .child(
                 action("settings", "Playback Settings", palette, cx, |this, cx| {
@@ -147,7 +141,7 @@ impl PlaygroundView {
                 })
                 .child(icon_def(&icons::SETTINGS, palette.icon)),
             )
-            .when(!compact, |strip| strip.child(divider(palette)))
+            .child(divider(palette))
             .child(
                 action(
                     "stop",
@@ -160,19 +154,10 @@ impl PlaygroundView {
                     |this, cx| this.stop_presentation(cx),
                 )
                 .h(px(32.0))
-                .w(px(if compact { 32.0 } else { 56.0 }))
+                .w(px(32.0))
                 .rounded(px(8.0))
                 .bg(warning)
-                .child(icon_def(&icons::STOP_AI, ui::white()))
-                .when(!compact, |button| {
-                    button.text_color(ui::white()).child("Stop")
-                }),
-            )
-            .child(
-                action("fullscreen", fullscreen_label, palette, cx, |this, cx| {
-                    this.set_presentation_fullscreen(!this.is_presentation_fullscreen(), cx);
-                })
-                .child(icon_def(fullscreen_icon, palette.icon)),
+                .child(icon_def(&icons::STOP_AI, ui::white())),
             );
 
         let menu = state.menu.map(|kind| {
@@ -226,24 +211,23 @@ impl PlaygroundView {
                             cx.notify();
                         },
                     ))
-                    .when(compact, |content| {
-                        content
-                            .child(setting(
-                                "size",
-                                "Fill screen",
-                                state.mode == NavigatorMode::Fill,
-                                palette,
-                                cx,
-                                |this, cx| this.toggle_presentation_size(cx),
-                            ))
-                            .child(
-                                action("order", "Frame Order", palette, cx, |this, cx| {
-                                    this.toggle_presentation_menu(Menu::Frames, cx);
-                                })
-                                .w_full()
-                                .h(px(32.0))
-                                .child("Frame Order"),
-                            )
+                    .child(setting(
+                        "size",
+                        "Fill screen",
+                        state.mode == NavigatorMode::Fill,
+                        palette,
+                        cx,
+                        |this, cx| this.toggle_presentation_size(cx),
+                    ))
+                    .when(dense, |content| {
+                        content.child(
+                            action("order", "Frame Order", palette, cx, |this, cx| {
+                                this.toggle_presentation_menu(Menu::Frames, cx);
+                            })
+                            .w_full()
+                            .h(px(32.0))
+                            .child("Frame Order"),
+                        )
                     })
                     .child(setting(
                         "hide",

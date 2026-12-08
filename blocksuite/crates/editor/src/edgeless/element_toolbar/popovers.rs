@@ -28,7 +28,7 @@ use super::{
         build_align_grid_popover, build_font_size_dropdown, build_line_width_panel,
     },
     connector_endpoint_icon,
-    media_toolbar::build_media_style_menu,
+    media_toolbar::build_media_menu,
     more_menu::build_more_menu,
     note_style_panel::{build_note_style_panel, build_scale_dropdown},
     widgets::{attach_tooltip, isolate_floating_chrome, toolbar_chrome_tokens},
@@ -287,17 +287,20 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 cx,
             )
         }),
-        ElementSubMenu::MediaStyle => summary.surface_block.as_ref().map(|sb| {
-            build_media_style_menu(
-                sb,
-                trigger_rect,
-                viewport_width,
-                viewport_height,
-                palette,
-                theme,
-                cx,
-            )
-        }),
+        ElementSubMenu::MediaStyle | ElementSubMenu::MediaView => {
+            summary.surface_block.as_ref().map(|sb| {
+                build_media_menu(
+                    menu,
+                    sb,
+                    trigger_rect,
+                    viewport_width,
+                    viewport_height,
+                    palette,
+                    theme,
+                    cx,
+                )
+            })
+        }
         ElementSubMenu::LineWidth if summary.has_stroke_width => Some(build_line_width_panel(
             summary,
             trigger_rect,
@@ -399,7 +402,7 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 cx,
             ))
         }
-        ElementSubMenu::RoughStyle if summary.has_shape_type => {
+        ElementSubMenu::RoughStyle if summary.has_shape_type || summary.has_rough_style => {
             let items = vec![
                 (
                     "general",

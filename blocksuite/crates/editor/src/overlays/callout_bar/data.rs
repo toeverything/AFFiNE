@@ -5,8 +5,6 @@ pub const CALLOUT_ICON_PRESETS: [&str; 12] = [
     "💡", "ℹ️", "⚠️", "🔥", "✅", "❌", "📌", "📝", "🚀", "⭐", "🎯", "🔒",
 ];
 
-pub(super) const DEFAULT_ICON: &str = CALLOUT_ICON_PRESETS[0];
-
 const EMOJI: &[(&str, &str)] = &[
     // Callout shortcuts.
     (CALLOUT_ICON_PRESETS[0], "light bulb idea tip hint"),
@@ -120,7 +118,7 @@ mod tests {
             ("  launch   ROCKET  ", "🚀"),
             ("book", "📚"),
             ("bug", "🐛"),
-            ("", DEFAULT_ICON),
+            ("", CALLOUT_ICON_PRESETS[0]),
         ] {
             assert_eq!(
                 matching_emoji(query).next().map(|(_, emoji)| emoji),

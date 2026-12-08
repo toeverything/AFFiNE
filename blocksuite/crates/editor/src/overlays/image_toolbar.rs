@@ -129,7 +129,7 @@ impl Overlays {
     ) -> Vec<AnyElement> {
         self.image_toolbar_rect = None;
         self.image_submenu_rect = None;
-        if scene.page_readonly || self.image_lightbox().is_some() {
+        if self.image_lightbox().is_some() {
             return Vec::new();
         }
         let touch = scene.is_touch || scene.form_factor != crate::block_flow::FormFactor::Desktop;
@@ -182,24 +182,18 @@ impl Overlays {
             .css_var("--affine-error-color")
             .unwrap_or(palette.icon);
 
-        let host_actions = self.host_image_toolbar_actions().to_vec();
+        let readonly = scene.page_readonly;
+        let can_download = has_blob && scene.can_download_blobs;
+        let can_convert = has_blob && !readonly;
+        let host_actions = if readonly {
+            Vec::new()
+        } else {
+            self.host_image_toolbar_actions().to_vec()
+        };
         if touch {
             let btn = 44.0_f32;
             let gap = 2.0_f32;
             let sep_slot = 9.0_f32;
-            let scroll_btn_count = host_actions.len() + if has_blob { 7usize } else { 6usize };
-            let content_w = scroll_btn_count as f32 * btn + (scroll_btn_count - 1) as f32 * gap;
-            let pinned_right_w = sep_slot + btn + 2.0 * gap;
-            let width = (content_w + pinned_right_w + chrome).min(max_w).round();
-            let height = (btn + chrome).round();
-            let avail_w = (width - chrome - pinned_right_w).max(btn);
-            let max_scroll = (content_w - avail_w).max(0.0).ceil();
-            let scroll_key = format!("img:{block_id}");
-            let scroll_x = self.sync_touch_bar_scroll(&scroll_key, max_scroll);
-
-            let rect = super::helpers::place_touch_docked_toolbar(vp, width, height);
-            self.image_toolbar_rect = Some(rect);
-
             let make_touch_ev_btn = |id_suffix: &'static str,
                                      active: bool,
                                      ev: OverlayEvent,
@@ -257,48 +251,64 @@ impl Overlays {
             };
 
             let mut items: Vec<(f32, Box<dyn FnOnce(bool) -> AnyElement>)> = Vec::new();
-            for (index, action) in host_actions.iter().enumerate() {
+            if !readonly {
+                for (index, action) in host_actions.iter().enumerate() {
+                    items.push((
+                        btn,
+                        make_touch_ev_btn(
+                            action.id,
+                            false,
+                            OverlayEvent::ImageToolbarHostAction {
+                                block_id: block_id.to_string(),
+                                index,
+                            },
+                            icon(action.icon, 16.0, palette.icon).into_any_element(),
+                            cx,
+                        ),
+                    ));
+                }
+            }
+            if can_download {
                 items.push((
                     btn,
-                    make_touch_ev_btn(
-                        action.id,
+                    make_touch_btn(
+                        "download",
                         false,
-                        OverlayEvent::ImageToolbarHostAction {
-                            block_id: block_id.to_string(),
-                            index,
-                        },
-                        icon(action.icon, 16.0, palette.icon).into_any_element(),
+                        ImageToolbarAction::Download,
+                        chrome_icon(ChromeIcon::Download, 16.0, palette.icon),
                         cx,
                     ),
                 ));
             }
-            items.push((
-                btn,
-                make_touch_btn(
-                    "caption",
-                    false,
-                    ImageToolbarAction::Caption,
-                    icon("CaptionIcon", 16.0, palette.icon).into_any_element(),
-                    cx,
-                ),
-            ));
-            for (id_suffix, align) in [
-                ("align_left", BlockAlign::Left),
-                ("align_center", BlockAlign::Center),
-                ("align_right", BlockAlign::Right),
-            ] {
-                let active = current_align == align;
+            if !readonly {
                 items.push((
                     btn,
                     make_touch_btn(
-                        id_suffix,
-                        active,
-                        ImageToolbarAction::Align(align),
-                        align_glyph(align, if active { palette.brand } else { palette.icon })
-                            .into_any_element(),
+                        "caption",
+                        false,
+                        ImageToolbarAction::Caption,
+                        icon("CaptionIcon", 16.0, palette.icon).into_any_element(),
                         cx,
                     ),
                 ));
+                for (id_suffix, align) in [
+                    ("align_left", BlockAlign::Left),
+                    ("align_center", BlockAlign::Center),
+                    ("align_right", BlockAlign::Right),
+                ] {
+                    let active = current_align == align;
+                    items.push((
+                        btn,
+                        make_touch_btn(
+                            id_suffix,
+                            active,
+                            ImageToolbarAction::Align(align),
+                            align_glyph(align, if active { palette.brand } else { palette.icon })
+                                .into_any_element(),
+                            cx,
+                        ),
+                    ));
+                }
             }
             items.push((
                 btn,
@@ -310,37 +320,58 @@ impl Overlays {
                     cx,
                 ),
             ));
-            items.push((
-                btn,
-                make_touch_btn(
-                    "duplicate",
-                    false,
-                    ImageToolbarAction::Duplicate,
-                    icon("DuplicateIcon", 16.0, palette.icon).into_any_element(),
-                    cx,
-                ),
-            ));
-            if has_blob {
+            if !readonly {
+                items.push((
+                    btn,
+                    make_touch_btn(
+                        "duplicate",
+                        false,
+                        ImageToolbarAction::Duplicate,
+                        icon("DuplicateIcon", 16.0, palette.icon).into_any_element(),
+                        cx,
+                    ),
+                ));
+            }
+            if can_convert {
                 items.push((
                     btn,
                     make_touch_btn(
                         "card_view",
                         false,
                         ImageToolbarAction::TurnIntoCardView,
-                        icon("PageIcon", 16.0, palette.icon).into_any_element(),
+                        chrome_icon(ChromeIcon::Bookmark, 16.0, palette.icon),
                         cx,
                     ),
                 ));
             }
 
+            let scroll_btn_count = items.len();
+            let content_w =
+                scroll_btn_count as f32 * btn + scroll_btn_count.saturating_sub(1) as f32 * gap;
+            let pinned_right_w = if readonly {
+                0.0
+            } else {
+                sep_slot + btn + 2.0 * gap
+            };
+            let width = (content_w + pinned_right_w + chrome).min(max_w).round();
+            let height = (btn + chrome).round();
+            let avail_w = (width - chrome - pinned_right_w).max(btn);
+            let max_scroll = (content_w - avail_w).max(0.0).ceil();
+            let scroll_x = self.sync_touch_bar_scroll(&format!("img:{block_id}"), max_scroll);
+
+            let rect = super::helpers::place_touch_docked_toolbar(vp, width, height);
+            self.image_toolbar_rect = Some(rect);
+
             let strip = Self::build_touch_scroll_strip(avail_w, btn, gap, scroll_x, palette, items);
-            let del_btn = make_touch_btn(
-                "delete",
-                false,
-                ImageToolbarAction::Delete,
-                icon("DeleteIcon", 16.0, danger).into_any_element(),
-                cx,
-            )(true);
+            let del_btn = (!readonly).then(|| {
+                make_touch_btn(
+                    "delete",
+                    false,
+                    ImageToolbarAction::Delete,
+                    icon("DeleteIcon", 16.0, danger).into_any_element(),
+                    cx,
+                )(true)
+            });
 
             let root = place(rect)
                 .id("image-toolbar")
@@ -362,17 +393,19 @@ impl Overlays {
                 .gap(px(gap))
                 .snapshot("overlay.image_toolbar", Some("root.canvas"))
                 .child(strip)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(sep_slot))
-                        .h(px(btn))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().w(px(1.0)).h(px(16.0)).bg(palette.divider)),
-                )
-                .child(del_btn);
+                .when_some(del_btn, |root, delete| {
+                    root.child(
+                        div()
+                            .flex_none()
+                            .w(px(sep_slot))
+                            .h(px(btn))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().w(px(1.0)).h(px(16.0)).bg(palette.divider)),
+                    )
+                    .child(delete)
+                });
             return vec![root.into_any_element()];
         }
 
@@ -384,8 +417,8 @@ impl Overlays {
         );
         let chip = TOOLBAR_CHROME_BTN;
         let chip_gap = 4.0_f32;
-        let can_download = has_blob && scene.can_download_blobs;
-        let chip_count = host_actions.len() + if can_download { 6usize } else { 5usize };
+        let chip_count =
+            host_actions.len() + 1 + usize::from(can_download) + 4 * usize::from(!readonly);
         let width = chip_count as f32 * chip + (chip_count - 1) as f32 * chip_gap;
         let height = chip;
         let img_screen = scene.world_to_screen(&img_world);
@@ -488,39 +521,41 @@ impl Overlays {
             ));
             slot += 1;
         }
-        row = row.child(make_chip(
-            "caption",
-            "Caption",
-            slot,
-            false,
-            OverlayEvent::ImageToolbarAction {
-                block_id: block_id_owned.clone(),
-                action: ImageToolbarAction::Caption,
-            },
-            chrome_icon(ChromeIcon::Caption, 16.0, palette.icon),
-            cx,
-        ));
-        slot += 1;
-        for (id_suffix, label, align) in [
-            ("align_left", "Align Left", BlockAlign::Left),
-            ("align_center", "Align Center", BlockAlign::Center),
-            ("align_right", "Align Right", BlockAlign::Right),
-        ] {
-            let active = current_align == align;
+        if !readonly {
             row = row.child(make_chip(
-                id_suffix,
-                label,
+                "caption",
+                "Caption",
                 slot,
-                active,
+                false,
                 OverlayEvent::ImageToolbarAction {
                     block_id: block_id_owned.clone(),
-                    action: ImageToolbarAction::Align(align),
+                    action: ImageToolbarAction::Caption,
                 },
-                align_glyph(align, if active { palette.brand } else { palette.icon })
-                    .into_any_element(),
+                chrome_icon(ChromeIcon::Caption, 16.0, palette.icon),
                 cx,
             ));
             slot += 1;
+            for (id_suffix, label, align) in [
+                ("align_left", "Align Left", BlockAlign::Left),
+                ("align_center", "Align Center", BlockAlign::Center),
+                ("align_right", "Align Right", BlockAlign::Right),
+            ] {
+                let active = current_align == align;
+                row = row.child(make_chip(
+                    id_suffix,
+                    label,
+                    slot,
+                    active,
+                    OverlayEvent::ImageToolbarAction {
+                        block_id: block_id_owned.clone(),
+                        action: ImageToolbarAction::Align(align),
+                    },
+                    align_glyph(align, if active { palette.brand } else { palette.icon })
+                        .into_any_element(),
+                    cx,
+                ));
+                slot += 1;
+            }
         }
         row = row.child(self.toolbar_bounds.button(
             "img-tb-more",
@@ -548,9 +583,12 @@ impl Overlays {
 
         let mut out = vec![row.into_any_element()];
         if more_open {
-            let rows = block_copy_rows(scene);
-            let row_count = rows.len() + 1 + usize::from(has_blob);
-            let sep_count = if has_blob { 2 } else { 1 };
+            let rows = block_copy_rows(scene)
+                .into_iter()
+                .filter(|row| !readonly || matches!(row, BlockCopyRow::Copy))
+                .collect::<Vec<_>>();
+            let row_count = rows.len() + usize::from(!readonly) + usize::from(can_convert);
+            let sep_count = usize::from(!readonly) + usize::from(can_convert);
             let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
                 + row_count as f32 * TOOLBAR_MENU_ROW_H
                 + sep_count as f32 * 9.0)
@@ -605,7 +643,7 @@ impl Overlays {
                     cx,
                 ));
             }
-            if has_blob {
+            if can_convert {
                 panel = panel.child(menu_horizontal_separator(palette));
                 panel = panel.child(toolbar_menu_row(
                     "img-more-card-view",
@@ -624,23 +662,25 @@ impl Overlays {
                     cx,
                 ));
             }
-            panel = panel.child(menu_horizontal_separator(palette));
-            panel = panel.child(toolbar_menu_row(
-                "img-more-delete",
-                ui::snap_id!("overlay.image_toolbar.delete"),
-                "overlay.image_toolbar.more_menu",
-                "Delete",
-                icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
-                false,
-                MenuActionVariant::Destructive,
-                true,
-                OverlayEvent::ImageToolbarAction {
-                    block_id: block_id_owned,
-                    action: ImageToolbarAction::Delete,
-                },
-                palette,
-                cx,
-            ));
+            if !readonly {
+                panel = panel.child(menu_horizontal_separator(palette));
+                panel = panel.child(toolbar_menu_row(
+                    "img-more-delete",
+                    ui::snap_id!("overlay.image_toolbar.delete"),
+                    "overlay.image_toolbar.more_menu",
+                    "Delete",
+                    icon("DeleteIcon", TOOLBAR_MENU_ICON, palette.icon).into_any_element(),
+                    false,
+                    MenuActionVariant::Destructive,
+                    true,
+                    OverlayEvent::ImageToolbarAction {
+                        block_id: block_id_owned,
+                        action: ImageToolbarAction::Delete,
+                    },
+                    palette,
+                    cx,
+                ));
+            }
             out.push(dismiss_submenu_outside(panel, bar_rect, cx).into_any_element());
         }
         out

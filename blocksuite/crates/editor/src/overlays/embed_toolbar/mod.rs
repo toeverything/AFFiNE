@@ -3,6 +3,8 @@
 //! Page-mode `affine:surface-ref` blocks (`surface_ref`), built on the shared `ToolbarChrome`.
 
 mod card_edit;
+mod choice_row;
+pub(super) use choice_row::choice_row;
 mod more_menu;
 
 pub use card_edit::{CardAliasEdit, CardAliasField};
@@ -672,15 +674,12 @@ impl Overlays {
                 palette,
             );
             for (suffix, label, selected, action) in rows {
-                panel = panel.child(toolbar_menu_row(
+                panel = panel.child(choice_row(
                     format!("embed-view-{suffix}"),
                     ui::snap_id!("overlay.embed_toolbar.view.{suffix}"),
                     "overlay.embed_toolbar.view_menu",
                     label,
-                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
                     selected,
-                    MenuActionVariant::Normal,
-                    true,
                     OverlayEvent::EmbedToolbarAction {
                         block_id: block_id_owned.clone(),
                         action,
@@ -694,10 +693,10 @@ impl Overlays {
             let rows = [
                 (
                     "horizontal",
-                    "Large horizontal",
+                    "Large horizontal style",
                     BookmarkCardStyle::Horizontal,
                 ),
-                ("list", "Small horizontal", BookmarkCardStyle::List),
+                ("list", "Small horizontal style", BookmarkCardStyle::List),
             ];
             let menu_h = (2.0 * (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER)
                 + rows.len() as f32 * TOOLBAR_MENU_ROW_H)
@@ -727,15 +726,12 @@ impl Overlays {
                 palette,
             );
             for (suffix, label, style) in rows {
-                panel = panel.child(toolbar_menu_row(
+                panel = panel.child(choice_row(
                     format!("embed-style-{suffix}"),
                     ui::snap_id!("overlay.embed_toolbar.style.{suffix}"),
                     "overlay.embed_toolbar.style_menu",
                     label,
-                    chrome_icon(ChromeIcon::Bookmark, TOOLBAR_MENU_ICON, palette.icon),
                     current_style == style,
-                    MenuActionVariant::Normal,
-                    true,
                     OverlayEvent::EmbedToolbarAction {
                         block_id: block_id_owned.clone(),
                         action: EmbedToolbarAction::SetStyle(style),
