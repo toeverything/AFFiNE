@@ -325,7 +325,7 @@ async fn save_as_collection_readonly_guard_error_retry_and_cancel_cleanup() {
     // 4. Failed save followed by switching to read-only, clicking Cancel, and closing the window
     //    directly without returning to writable must perform zero writes while read-only and
     //    leave zero `DroppedReadonly` entry when SQLite is cold-reopened.
-    block_persistence("desktop.explorer.display.view_grid");
+    block_persistence("desktop.explorer.display.icon");
     shell.click("desktop.explorer.filters.save");
     shell.type_text("DroppedReadonly");
     shell.click("desktop.explorer.save_filters.confirm");

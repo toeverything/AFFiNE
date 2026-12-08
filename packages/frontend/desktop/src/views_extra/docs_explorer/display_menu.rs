@@ -1,10 +1,10 @@
-//! `ExplorerDisplayMenuButton` popover: View toggle, Grouping, Ordering, Display Properties,
-//! List/Card view options (`Icon` / `Body`), and Quick actions, with viewport clamping and
-//! wheel + keyboard (`Tab`/`↑`/`↓`/`Enter`/`Space`/`Esc`) navigation.
+//! `ExplorerDisplayMenuButton` popover: Grouping, Ordering, Filter, Display Properties,
+//! List/Card view options (`Icon` / `Body`), Quick actions, and the selection mode, with viewport
+//! clamping and wheel + keyboard (`Tab`/`↑`/`↓`/`Enter`/`Space`/`Esc`) navigation.
 
 use std::{cell::Cell, rc::Rc};
 
-use affine_store::workspace_db::DocCustomPropertyInfoRow;
+use affine_store::{directory::DocMode, workspace_db::DocCustomPropertyInfoRow};
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     App, Bounds, Div, Entity, FocusHandle, InteractiveElement, ParentElement, Pixels, SharedString,
@@ -15,20 +15,22 @@ use ui_tokens::ThemeMode;
 use super::{
     Controls,
     display_sections::{
-        StopSlot, accordion_header, menu_divider, property_pill, render_grouping_list,
-        render_ordering_list, render_quick_actions_list, render_view_row, section_label,
-        toggle_section_handler,
+        StopSlot, accordion_header, menu_divider, property_pill, render_filter_list,
+        render_grouping_list, render_ordering_list, render_quick_actions_list, render_select_row,
+        section_label, toggle_section_handler,
     },
 };
 use crate::{
     DesktopPalette,
     doc_store::{ExplorerGroupBy, ExplorerOrder, ExplorerRouteScope, ExplorerViewMode},
+    split_view::DesktopRoute,
 };
 
 #[derive(Default)]
 pub(super) struct DisplayMenuState {
     pub(super) grouping_open: bool,
     pub(super) ordering_open: bool,
+    filter_open: bool,
     pub(super) quick_actions_open: bool,
     scroll_offset: f32,
     scroll_max: Rc<Cell<f32>>,
@@ -68,16 +70,25 @@ pub(super) fn render_display_menu(
     let menu_w = (vp_w - 16.0).clamp(220.0, 288.0);
 
     let (view, prefs) = controls.read_prefs(scope, app);
-    let (grouping_open, ordering_open, quick_open, scroll_offset, should_focus_first) = {
+    let (grouping_open, ordering_open, filter_open, quick_open, scroll_offset, should_focus_first) = {
         let m = menu_entity.read(app);
         (
             m.grouping_open,
             m.ordering_open,
+            m.filter_open,
             m.quick_actions_open,
             m.scroll_offset,
             m.focus_first_next_frame,
         )
     };
+
+    let (selecting, filter) = {
+        let state = controls.state.read(app);
+        (state.selecting, state.filter)
+    };
+    // Only `All docs` has the filter bar, and a short window hides it.
+    let with_rules =
+        controls.location.route == DesktopRoute::AllDocs && !super::compact_height(window);
 
     let language = &controls.shell.read(app).state.display_language;
     let locale = crate::i18n::Locale::parse(language);
@@ -115,13 +126,17 @@ pub(super) fn render_display_menu(
             ui::snap_id!("desktop.explorer.display.prop.system:journal"),
         ),
     ];
-    let mut stop_count = 2 + 1 + 1 + builtin_properties.len() + custom_defs.len() + 1;
+    // The menu shows the sections Grouping, Ordering, Filter, and Quick actions.
+    let mut stop_count = 4 + builtin_properties.len() + custom_defs.len() + usize::from(writable);
     stop_count += if view == ExplorerViewMode::List { 2 } else { 1 };
     if grouping_open {
         stop_count += 8 + custom_defs.len();
     }
     if ordering_open {
         stop_count += 3;
+    }
+    if filter_open {
+        stop_count += 3 + usize::from(with_rules);
     }
     if quick_open {
         stop_count += 2 + usize::from(can_split) + 2 * usize::from(writable);
@@ -176,16 +191,6 @@ pub(super) fn render_display_menu(
     };
 
     let mut content = div().flex().flex_col().gap(px(2.0)).p(px(6.0)).w_full();
-    content = content.child(render_view_row(
-        view,
-        scope,
-        controls,
-        locale,
-        t,
-        palette,
-        &mut next_stop,
-    ));
-
     let group_label = prefs.group_by.as_ref().map_or_else(
         || crate::i18n::none_label(locale).to_owned(),
         |g| match g {
@@ -250,6 +255,30 @@ pub(super) fn render_display_menu(
         ));
     }
 
+    content = content.child(accordion_header(
+        "desktop.explorer.display.filter",
+        t.filter,
+        match filter {
+            None => t.all_types,
+            Some(DocMode::Page) => t.page,
+            Some(DocMode::Edgeless) => t.edgeless,
+        },
+        filter_open,
+        palette,
+        next_stop(),
+        toggle_section_handler(menu_entity, |m| &mut m.filter_open),
+    ));
+    if filter_open {
+        content = content.child(render_filter_list(
+            filter,
+            with_rules,
+            controls,
+            t,
+            palette,
+            &mut next_stop,
+        ));
+    }
+
     content = content
         .child(menu_divider(palette))
         .child(section_label(t.display_properties, palette));
@@ -268,7 +297,7 @@ pub(super) fn render_display_menu(
             active,
             palette,
             next_stop(),
-            move |app| {
+            move |_, app| {
                 controls.update_display_prefs(scope, app, move |p| p.toggle_property(key));
             },
         ));
@@ -300,7 +329,7 @@ pub(super) fn render_display_menu(
                 active,
                 palette,
                 next_stop(),
-                move |app| {
+                move |_, app| {
                     controls.update_display_prefs(scope, app, |p| p.toggle_custom_property(&id));
                 },
             ));
@@ -333,7 +362,7 @@ pub(super) fn render_display_menu(
                         next_stop(),
                         {
                             let controls = controls.clone();
-                            move |app| {
+                            move |_, app| {
                                 controls.update_display_prefs(scope, app, |p| {
                                     p.show_doc_icon = !p.show_doc_icon;
                                 });
@@ -351,7 +380,7 @@ pub(super) fn render_display_menu(
                         next_stop(),
                         {
                             let controls = controls.clone();
-                            move |app| {
+                            move |_, app| {
                                 controls.update_display_prefs(scope, app, |p| {
                                     p.show_doc_preview = !p.show_doc_preview;
                                 });
@@ -383,7 +412,7 @@ pub(super) fn render_display_menu(
                         next_stop(),
                         {
                             let controls = controls.clone();
-                            move |app| {
+                            move |_, app| {
                                 controls.update_display_prefs(scope, app, |p| {
                                     p.show_doc_preview = !p.show_doc_preview;
                                 });
@@ -394,6 +423,15 @@ pub(super) fn render_display_menu(
     }
 
     content = content.child(menu_divider(palette));
+    if writable {
+        content = content.child(render_select_row(
+            selecting,
+            controls,
+            locale,
+            palette,
+            next_stop(),
+        ));
+    }
     let qa_count = usize::from(prefs.quick_favorite)
         + usize::from(can_split && prefs.quick_split)
         + usize::from(prefs.quick_tab)

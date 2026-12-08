@@ -262,6 +262,7 @@ fn italian_explorer_trash_and_french_all_docs_header_follow_official_copy() -> R
     host.update_state(|state| {
         state.navigate_active_pane(DesktopRoute::AllDocs);
     })?;
+    host.click("desktop.explorer.display")?;
     assert_eq!(
         host.snap_text("desktop.explorer.select")?.as_deref(),
         Some("Seleziona")

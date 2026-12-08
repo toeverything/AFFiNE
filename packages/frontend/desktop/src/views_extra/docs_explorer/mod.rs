@@ -28,10 +28,9 @@ use std::{
     sync::Arc,
 };
 
-use affine_store::directory::DocMode;
 use ui::{
-    App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, Context, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, px,
 };
 use ui_tokens::FONT_SANS;
 
@@ -39,7 +38,7 @@ use cache::ExplorerOrderCache;
 pub(super) use confirm::{TrashPrompt, render_trash_prompt};
 use controls::{Controls, Destination, DocAction, ExplorerState, Menu, Popup, render_overview};
 use display_menu::{DisplayMenuState, render_display_menu};
-use header::{collection_actions, collection_header, new_doc_button, tag_breadcrumb};
+use header::{DocsExplorerTopbarHeader, collection_actions, collection_header, tag_breadcrumb};
 use menu::{render_menu, render_selection_bar};
 pub(super) use new_tab::open_in_new_tab;
 use pinned_collections::{render_add_pinned_menu, render_pinned_collections};
@@ -55,7 +54,7 @@ use super::{
     selection_icon, update_tag, vertical_scroll,
 };
 use crate::{
-    DesktopFlexExt as _, DesktopPalette,
+    DesktopPalette,
     doc_store::{ExplorerOrder, ExplorerRouteScope, ExplorerViewMode, PageWidth},
     split_view::DesktopRoute,
     workbench::DesktopShellView,
@@ -70,14 +69,31 @@ pub(crate) fn render_doc_list_view(
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement {
-    ui::ViewElement::new(DocsExplorer {
+    ui::ViewElement::new(DocsExplorerPart::Body(DocsExplorer {
         pane_idx,
         pane_width,
         heading: heading.into(),
         ids,
         palette,
         shell: cx.entity(),
-    })
+    }))
+}
+
+/// The pane header and the body of a list. A view without an entity keys its subtree with its
+/// type name, so both parts render as this one type to reach [`Controls::keyed`] on the same
+/// element path below their pane.
+enum DocsExplorerPart {
+    Header(DocsExplorerTopbarHeader),
+    Body(DocsExplorer),
+}
+
+impl RenderOnce for DocsExplorerPart {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        match self {
+            Self::Header(header) => header.render(window, app).into_any_element(),
+            Self::Body(body) => body.render(window, app).into_any_element(),
+        }
+    }
 }
 
 struct DocsExplorer {
@@ -89,17 +105,25 @@ struct DocsExplorer {
     shell: ui::Entity<DesktopShellView>,
 }
 
-impl RenderOnce for DocsExplorer {
-    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
-        let Some(location) = PaneLocation::read(self.shell.read(app), self.pane_idx) else {
-            return div().into_any_element();
-        };
+/// A short window drops the pinned collections and tightens the body, so that the rows keep their
+/// height.
+fn compact_height(window: &Window) -> bool {
+    window.viewport_size().height < px(280.0)
+}
+
+impl Controls {
+    /// The state of the list at `location`. An element state takes its key from the identified
+    /// elements around it, so the header and the body must both call this directly below their
+    /// pane to share one state.
+    fn keyed(
+        shell: ui::Entity<DesktopShellView>,
+        location: PaneLocation,
+        window: &mut Window,
+        app: &mut App,
+    ) -> Self {
         let state = window.use_keyed_state(location.key("desktop.explorer.state"), app, |_, _| {
             ExplorerState::default()
         });
-        let active_trigger_bounds = state.read(app).active_trigger_bounds.clone();
-        active_trigger_bounds.set(None);
-        let prefs_entity = self.shell.read(app).explorer_prefs.clone();
         let display_menu = window.use_keyed_state(
             location.key("desktop.explorer.display_menu"),
             app,
@@ -110,10 +134,12 @@ impl RenderOnce for DocsExplorer {
             app,
             |_, _| Destination::Docs,
         );
-        let focus = window.use_keyed_state(location.key("desktop.explorer.focus"), app, |_, cx| {
-            cx.focus_handle()
-        });
-        let focus = focus.read(app).clone();
+        let focus = window
+            .use_keyed_state(location.key("desktop.explorer.focus"), app, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(app)
+            .clone();
         let (pinned_add_focus, pinned_menu_focus) = window
             .use_keyed_state(
                 location.key("desktop.explorer.pinned.focus"),
@@ -126,12 +152,12 @@ impl RenderOnce for DocsExplorer {
         let collection_create = collection_create::CollectionCreate::keyed(&location, window, app);
         let (filters, filter_menu) =
             all_docs_filters::AllDocsFilters::keyed(&location, window, app);
-        let controls = Controls {
-            shell: self.shell.clone(),
+        Self {
+            active_trigger_bounds: state.read(app).active_trigger_bounds.clone(),
+            prefs: shell.read(app).explorer_prefs.clone(),
+            shell,
             location,
             state,
-            active_trigger_bounds,
-            prefs: prefs_entity,
             display_menu,
             overview,
             focus,
@@ -141,7 +167,50 @@ impl RenderOnce for DocsExplorer {
             collection_create,
             filters,
             filter_menu,
+        }
+    }
+
+    fn destination(&self, app: &App) -> Destination {
+        match &self.location.route {
+            DesktopRoute::Collection(_) => Destination::Collections,
+            DesktopRoute::Tag(_) => Destination::Tags,
+            DesktopRoute::AllDocs => *self.overview.read(app),
+            _ => Destination::Docs,
+        }
+    }
+
+    /// Keys of the list and its header. The open filter menu gets a key first. Then a first
+    /// `Escape` closes the open menu, and a second one ends the selection.
+    fn escape_key(&self) -> impl Fn(&ui::KeyDownEvent, &mut Window, &mut App) + 'static {
+        let this = self.clone();
+        move |event, window, app| {
+            let key = &event.keystroke.key;
+            let handled = this.filter_menu_key(key, window, app)
+                || key == "escape"
+                    && this.state.update(app, |state, cx| {
+                        let handled = state.popup.take().is_some()
+                            || state.selecting && {
+                                state.leave_selection();
+                                true
+                            };
+                        cx.notify();
+                        handled
+                    });
+            if handled {
+                window.prevent_default();
+                app.stop_propagation();
+            }
+        }
+    }
+}
+
+impl RenderOnce for DocsExplorer {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let Some(location) = PaneLocation::read(self.shell.read(app), self.pane_idx) else {
+            return div().into_any_element();
         };
+        let controls = Controls::keyed(self.shell.clone(), location, window, app);
+        controls.active_trigger_bounds.set(None);
         let palette = self.palette;
         let on_route = controls.location.route.clone();
         let scope = ExplorerRouteScope::from_route(&on_route);
@@ -172,12 +241,7 @@ impl RenderOnce for DocsExplorer {
             )
         };
 
-        let destination = match &on_route {
-            DesktopRoute::Collection(_) => Destination::Collections,
-            DesktopRoute::Tag(_) => Destination::Tags,
-            DesktopRoute::AllDocs => *controls.overview.read(app),
-            _ => Destination::Docs,
-        };
+        let destination = controls.destination(app);
         let overview = on_route == DesktopRoute::AllDocs && destination != Destination::Docs;
 
         let all_docs = on_route == DesktopRoute::AllDocs && !overview;
@@ -190,57 +254,7 @@ impl RenderOnce for DocsExplorer {
         };
 
         let viewport_size = window.viewport_size();
-        let compact_width = viewport_size.width <= px(720.0);
-        let compact_height = viewport_size.height < px(280.0);
-        // A narrow pane wraps the controls. A short pane makes them smaller so that the rows
-        // keep their height, but every control keeps its full width.
-        let compact = |button: ui::Stateful<ui::Div>| {
-            button.when(compact_height, |button| button.min_h(px(24.0)).px(px(4.0)))
-        };
-        let mut header = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(2.0))
-            .w_full()
-            .min_w_0();
-        for (id, name, target) in [
-            ("desktop.explorer.nav.docs", t.all_docs, Destination::Docs),
-            (
-                "desktop.explorer.nav.collections",
-                t.collections,
-                Destination::Collections,
-            ),
-            ("desktop.explorer.nav.tags", t.tags, Destination::Tags),
-        ] {
-            let active = destination == target;
-            let clear_hidden_filter = compact_height
-                && on_route == DesktopRoute::AllDocs
-                && target == Destination::Docs
-                && active_pinned_col.is_some();
-            let navigate = controls.navigate(DesktopRoute::AllDocs, Some(target));
-            let controls = controls.clone();
-            header = header.child(
-                compact(button(id, name, palette, true))
-                    .snapshot(id, Some("desktop.workbench"))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .bg(if active {
-                        palette.bg_pill
-                    } else {
-                        ui::transparent_black()
-                    })
-                    .on_click(move |event, window, app| {
-                        if clear_hidden_filter {
-                            controls.set_active_pinned(None, app);
-                        }
-                        navigate(event, window, app);
-                    }),
-            );
-        }
+        let compact_height = compact_height(window);
 
         let (selecting, filter) = {
             let st = controls.state.read(app);
@@ -270,38 +284,10 @@ impl RenderOnce for DocsExplorer {
             })
         });
 
-        let escape = {
-            let (state, keys) = (controls.state.clone(), controls.clone());
-            move |event: &ui::KeyDownEvent, window: &mut Window, app: &mut App| {
-                if keys.filter_menu_key(&event.keystroke.key, window, app) {
-                    window.prevent_default();
-                    app.stop_propagation();
-                    return;
-                }
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                let handled = state.update(app, |state, cx| {
-                    // A first Escape closes the open menu, and a second one ends the selection.
-                    let handled = state.popup.take().is_some() || {
-                        let selecting = state.selecting;
-                        state.leave_selection();
-                        selecting
-                    };
-                    cx.notify();
-                    handled
-                });
-                if handled {
-                    window.prevent_default();
-                    app.stop_propagation();
-                }
-            }
-        };
-
         let mut root = div()
             .id("desktop.explorer")
             .track_focus(&controls.focus)
-            .on_key_down(escape)
+            .on_key_down(controls.escape_key())
             .relative()
             .flex()
             .flex_col()
@@ -313,156 +299,10 @@ impl RenderOnce for DocsExplorer {
                 width if width > 393.0 => 20.0,
                 _ => 16.0,
             }))
-            .pt(px(if compact_height { 4.0 } else { 14.0 }))
+            .pt(px(if compact_height { 4.0 } else { 12.0 }))
             .gap(px(if compact_height { 4.0 } else { 12.0 }))
             .font_family(FONT_SANS)
             .text_color(palette.text_primary);
-
-        if !overview {
-            header = header
-                .child(div().flex_1())
-                .child(
-                    compact(button("desktop.explorer.list", t.view_list, palette, true))
-                        .bg(if grid {
-                            ui::transparent_black()
-                        } else {
-                            palette.bg_pill
-                        })
-                        .on_click({
-                            let controls = controls.clone();
-                            let state = controls.state.clone();
-                            move |_, window, app| {
-                                app.stop_propagation();
-                                window.focus(&controls.focus, app);
-                                controls.update_route_prefs(scope, app, |r| {
-                                    r.view = ExplorerViewMode::List;
-                                });
-                                state.update(app, |s, cx| {
-                                    s.popup = None;
-                                    cx.notify();
-                                });
-                            }
-                        }),
-                )
-                .child(
-                    compact(button("desktop.explorer.grid", t.view_grid, palette, true))
-                        .snapshot(
-                            ui::snap_id!("desktop.explorer.grid"),
-                            Some("desktop.workbench"),
-                        )
-                        .bg(if grid {
-                            palette.bg_pill
-                        } else {
-                            ui::transparent_black()
-                        })
-                        .on_click({
-                            let controls = controls.clone();
-                            let state = controls.state.clone();
-                            move |_, window, app| {
-                                app.stop_propagation();
-                                window.focus(&controls.focus, app);
-                                controls.update_route_prefs(scope, app, |r| {
-                                    r.view = ExplorerViewMode::Grid;
-                                });
-                                state.update(app, |s, cx| {
-                                    s.popup = None;
-                                    cx.notify();
-                                });
-                            }
-                        }),
-                )
-                .child(
-                    controls.popup_button(
-                        compact(menu_button(
-                            "desktop.explorer.sort",
-                            crate::i18n::sort_label(locale),
-                            palette,
-                            true,
-                        ))
-                        .snapshot(
-                            ui::snap_id!("desktop.explorer.sort"),
-                            Some("desktop.workbench"),
-                        ),
-                        Menu::Order,
-                        app,
-                    ),
-                )
-                .child(
-                    controls.popup_button(
-                        compact(menu_button(
-                            "desktop.explorer.display",
-                            crate::i18n::display_label(locale),
-                            palette,
-                            true,
-                        ))
-                        .snapshot(
-                            ui::snap_id!("desktop.explorer.display"),
-                            Some("desktop.workbench"),
-                        ),
-                        Menu::Display,
-                        app,
-                    ),
-                )
-                .child(
-                    controls.popup_button(
-                        compact(menu_button(
-                            "desktop.explorer.filter",
-                            match filter {
-                                None => t.all_types,
-                                Some(DocMode::Page) => t.page,
-                                Some(DocMode::Edgeless) => t.edgeless,
-                            },
-                            palette,
-                            true,
-                        ))
-                        .snapshot(
-                            ui::snap_id!("desktop.explorer.filter"),
-                            Some("desktop.workbench"),
-                        ),
-                        Menu::Filter,
-                        app,
-                    ),
-                )
-                .child({
-                    let select_label = if selecting {
-                        crate::i18n::done_label(locale)
-                    } else {
-                        crate::i18n::select_label(locale)
-                    };
-                    compact(button(
-                        "desktop.explorer.select",
-                        select_label,
-                        palette,
-                        writable,
-                    ))
-                    .snapshot(
-                        ui::snap_id!("desktop.explorer.select"),
-                        Some("desktop.workbench"),
-                    )
-                    .snapshot_text(select_label)
-                    .when(writable, |button| {
-                        button.on_click(controls.change(|state, _| {
-                            if state.selecting {
-                                state.leave_selection();
-                            } else {
-                                state.selecting = true;
-                            }
-                            state.popup = None;
-                        }))
-                    })
-                })
-                .when(on_route == DesktopRoute::AllDocs, |header| {
-                    header.child(
-                        div()
-                            .pl(px(if compact_width || compact_height {
-                                2.0
-                            } else {
-                                8.0
-                            }))
-                            .child(new_doc_button(&controls, palette, writable, app)),
-                    )
-                });
-        }
 
         let can_split = viewport_size.width >= px(640.0);
         let popup_menu = if let Some(popup) = controls.state.read(app).popup.as_ref() {
@@ -524,7 +364,6 @@ impl RenderOnce for DocsExplorer {
                     let menu = render_menu(
                         popup,
                         &controls,
-                        (scope, &prefs),
                         palette,
                         (writable, can_split, favorite),
                         tags,
@@ -544,7 +383,6 @@ impl RenderOnce for DocsExplorer {
             None
         };
 
-        root = root.child(header);
         let mut filter_menu = None;
         if all_docs && !compact_height {
             root = root.child(render_pinned_collections(&controls, palette, writable, app));

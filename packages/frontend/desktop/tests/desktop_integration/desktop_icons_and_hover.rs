@@ -101,6 +101,7 @@ fn explorer_grid_hover_keeps_card_fill_and_highlights_the_edge() -> Result<()> {
             (true, primary, primary),
         ] {
             if selected {
+                shell.click("desktop.explorer.display")?;
                 shell.click("desktop.explorer.select")?;
                 shell.click(card)?;
             }

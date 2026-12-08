@@ -157,6 +157,7 @@ fn explorer_duplicate_and_move_to_trash_wait_for_the_row_menu_and_confirmation()
     assert!(app.doc(&docs[0], |doc| doc.trashed));
     assert!(!app.contains("desktop.trash_prompt"));
 
+    app.click("desktop.explorer.display");
     app.click("desktop.explorer.select");
     app.click(&format!("desktop.list.doc.{}", docs[1]));
     app.click(&format!("desktop.list.doc.{}", docs[2]));
@@ -280,6 +281,7 @@ fn all_docs_new_doc_button_creates_the_default_or_chosen_mode_only_when_writable
 #[test]
 fn explorer_escape_closes_the_menu_or_prompt_before_it_ends_the_selection() {
     let (app, docs) = explorer(false, DesktopRoute::AllDocs);
+    app.click("desktop.explorer.display");
     app.click("desktop.explorer.select");
     app.click(&format!("desktop.list.doc.{}", docs[0]));
     app.click(&format!("desktop.list.doc.{}", docs[1]));

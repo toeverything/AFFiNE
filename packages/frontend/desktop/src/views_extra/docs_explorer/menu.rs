@@ -11,9 +11,7 @@ use ui_tokens::{ThemeMode, icons};
 use super::{Controls, DocAction, Menu, Popup, button, vertical_scroll};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, PEEK_ICON_SVG,
-    STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG,
-    doc_store::{DisplayPreference, ExplorerOrder, ExplorerRouteScope},
-    split_view::DesktopRoute,
+    STAR_FILLED_SVG, STAR_ICON_SVG, TRASH_ICON_SVG, split_view::DesktopRoute,
 };
 
 const ITEM_HEIGHT: Pixels = px(30.0);
@@ -21,7 +19,6 @@ const ITEM_HEIGHT: Pixels = px(30.0);
 pub(super) fn render_menu(
     popup: &Popup,
     controls: &Controls,
-    (scope, prefs): (ExplorerRouteScope, &DisplayPreference),
     palette: DesktopPalette,
     (writable, can_split, favorite): (bool, bool, bool),
     tags: Vec<(String, String, u32)>,
@@ -57,29 +54,6 @@ pub(super) fn render_menu(
             cx.notify();
         });
     });
-    let option = |key: &'static str, label: &'static str, checked| {
-        let id = ui::snap_id!("desktop.explorer.menu.option.{key}");
-        let mut row = button(key, label, palette, true).h(ITEM_HEIGHT);
-        row.style().justify_content = Some(ui::JustifyContent::FlexStart);
-        row.snapshot(id, Some("desktop.explorer.menu"))
-            .snapshot_text(label)
-            .when(checked, |row| {
-                row.justify_between().child(
-                    div()
-                        .snapshot(
-                            ui::snap_id!("desktop.explorer.menu.option.{key}.check"),
-                            Some("desktop.explorer.menu"),
-                        )
-                        .flex_shrink(0.0)
-                        .child(
-                            svg()
-                                .data(icons::DONE.svg.as_bytes())
-                                .size(px(20.0))
-                                .text_color(palette.accent),
-                        ),
-                )
-            })
-    };
     let item =
         |id: &'static str, label: &'static str, icon: &'static [u8], enabled: bool| {
             let color = if id == "trash" && enabled {
@@ -124,85 +98,6 @@ pub(super) fn render_menu(
                 .child(div().min_w_0().truncate().child(label))
         };
     match &popup.menu {
-        Menu::Order => {
-            for (key, label, order, ascending) in [
-                (
-                    "Updated ascending",
-                    t.updated_ascending,
-                    ExplorerOrder::Updated,
-                    true,
-                ),
-                (
-                    "Updated descending",
-                    t.updated_descending,
-                    ExplorerOrder::Updated,
-                    false,
-                ),
-                (
-                    "Created ascending",
-                    t.created_ascending,
-                    ExplorerOrder::Created,
-                    true,
-                ),
-                (
-                    "Created descending",
-                    t.created_descending,
-                    ExplorerOrder::Created,
-                    false,
-                ),
-                (
-                    "Title ascending",
-                    crate::i18n::title_order_label(locale, true),
-                    ExplorerOrder::Title,
-                    true,
-                ),
-                (
-                    "Title descending",
-                    crate::i18n::title_order_label(locale, false),
-                    ExplorerOrder::Title,
-                    false,
-                ),
-            ] {
-                let controls_for_click = controls.clone();
-                let state_for_click = controls.state.clone();
-                menu = menu.child(
-                    option(
-                        key,
-                        label,
-                        (prefs.order, prefs.ascending) == (order, ascending),
-                    )
-                    .on_click(move |_, window, app| {
-                        app.stop_propagation();
-                        window.focus(&controls_for_click.focus, app);
-                        controls_for_click.update_display_prefs(scope, app, move |p| {
-                            p.order = order;
-                            p.ascending = ascending;
-                        });
-                        state_for_click.update(app, |state, cx| {
-                            state.popup = None;
-                            cx.notify();
-                        });
-                    }),
-                );
-            }
-        }
-        Menu::Filter => {
-            let current = controls.state.read(app).filter;
-            for (key, label, filter) in [
-                ("All", t.all, None),
-                ("Page", t.page, Some(DocMode::Page)),
-                ("Edgeless", t.edgeless, Some(DocMode::Edgeless)),
-            ] {
-                menu = menu.child(
-                    option(key, label, filter == current).on_click(controls.change(
-                        move |state, _| {
-                            state.filter = filter;
-                            state.popup = None;
-                        },
-                    )),
-                );
-            }
-        }
         Menu::Row(id) => {
             let info_label = t.view_info;
             let one = || vec![id.clone()];

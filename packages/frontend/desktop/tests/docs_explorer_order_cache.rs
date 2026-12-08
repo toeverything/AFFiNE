@@ -191,49 +191,31 @@ impl Shell {
         self.window.request_frame();
     }
 
-    /// Click an item (0-indexed) in the explorer Sort menu.
-    fn select_sort_option(&self, index: usize) {
+    /// Click rows of a Display menu section, then close the menu on the empty part of the header.
+    fn choose_display(&self, section: &str, row: &str, clicks: usize) {
+        let row = format!("desktop.explorer.display.{row}");
+        self.click("desktop.explorer.display");
+        if !self.contains(&row) {
+            self.click(&format!("desktop.explorer.display.{section}"));
+        }
+        for _ in 0..clicks {
+            self.click(&row);
+        }
         let grid = self.bounds("desktop.explorer.grid");
-        let sort_pos = point(
-            px(grid.x + grid.width + 20.0),
-            px(grid.y + grid.height / 2.0),
-        );
-        self.click_point(sort_pos);
-        assert!(
-            self.contains("desktop.explorer.menu"),
-            "sort menu must open"
-        );
-        let menu = self.bounds("desktop.explorer.menu");
-        let item_pos = point(
-            px(menu.x + 60.0),
-            px(menu.y + 4.0 + 14.0 + index as f32 * 28.0),
-        );
-        self.click_point(item_pos);
+        self.click_point(point(px(grid.x - 20.0), px(grid.y + grid.height / 2.0)));
         assert!(
             !self.contains("desktop.explorer.menu"),
-            "sort menu must close"
+            "display menu must close"
         );
     }
 
-    /// Click an item (0: All, 1: Page, 2: Edgeless) in the explorer Filter menu.
-    fn select_filter_option(&self, index: usize) {
-        let select = self.bounds("desktop.explorer.select");
-        let filter_pos = point(px(select.x - 20.0), px(select.y + select.height / 2.0));
-        self.click_point(filter_pos);
-        assert!(
-            self.contains("desktop.explorer.menu"),
-            "filter menu must open"
-        );
-        let menu = self.bounds("desktop.explorer.menu");
-        let item_pos = point(
-            px(menu.x + 60.0),
-            px(menu.y + 4.0 + 14.0 + index as f32 * 28.0),
-        );
-        self.click_point(item_pos);
-        assert!(
-            !self.contains("desktop.explorer.menu"),
-            "filter menu must close"
-        );
+    /// The first click orders by `key` in its default direction, and each further click turns it.
+    fn sort(&self, key: &str, clicks: usize) {
+        self.choose_display("ordering", &format!("order.{key}"), clicks);
+    }
+
+    fn filter(&self, mode: &str) {
+        self.choose_display("filter", &format!("filter.{mode}"), 1);
     }
 
     fn measure_frame<F: FnMut()>(&self, mut trigger: F) -> (f64, u64, u64) {
@@ -300,12 +282,12 @@ fn bench_1024_docs_explorer_scroll_and_redraw_frames() {
     let shell = Shell::with_state(1280, state);
 
     let mut redraw_allocs_by_mode = Vec::new();
-    for (label, sort_index) in [
+    for (label, sort) in [
         ("Updated descending", None),
-        ("Title ascending", Some(4usize)),
+        ("Title ascending", Some("title")),
     ] {
-        if let Some(index) = sort_index {
-            shell.select_sort_option(index);
+        if let Some(key) = sort {
+            shell.sort(key, 1);
         }
 
         // Warmup frames after mode switch.
@@ -458,16 +440,16 @@ fn explorer_order_sort_filter_mutations_routes_grid_and_selection_stay_accurate(
     shell.hover_point(row.x + 24.0, row.y + row.height / 2.0);
     assert_eq!(shell.visible_doc_ids_in_order(), initial);
 
-    // Sort by Title ascending (index 4): Alpha Doc comes before Beta Board and Gamma Doc.
-    shell.select_sort_option(4);
+    // Sort by Title ascending: Alpha Doc comes before Beta Board and Gamma Doc.
+    shell.sort("title", 1);
     let by_title = shell.visible_doc_ids_in_order();
     let pos_alpha = by_title.iter().position(|id| id == &doc_alpha).unwrap();
     let pos_beta = by_title.iter().position(|id| id == &doc_beta).unwrap();
     let pos_gamma = by_title.iter().position(|id| id == &doc_gamma).unwrap();
     assert!(pos_alpha < pos_beta && pos_beta < pos_gamma);
 
-    // Sort by Title descending (index 5): Gamma comes before Beta and Alpha.
-    shell.select_sort_option(5);
+    // Sort by Title descending: Gamma comes before Beta and Alpha.
+    shell.sort("title", 1);
     let by_title_desc = shell.visible_doc_ids_in_order();
     let pos_alpha = by_title_desc
         .iter()
@@ -480,24 +462,24 @@ fn explorer_order_sort_filter_mutations_routes_grid_and_selection_stay_accurate(
         .unwrap();
     assert!(pos_gamma < pos_beta && pos_beta < pos_alpha);
 
-    // Sort by Created ascending (index 2) and descending (index 3).
-    shell.select_sort_option(2);
+    // Sort by Created ascending and descending.
+    shell.sort("created", 2);
     let by_created_asc = shell.visible_doc_ids_in_order();
     assert!(!by_created_asc.is_empty());
-    shell.select_sort_option(3);
+    shell.sort("created", 1);
     let by_created_desc = shell.visible_doc_ids_in_order();
     assert_eq!(by_created_desc[0], doc_beta);
 
-    // Filter to Edgeless (index 2): Page docs vanish, Edgeless remains.
-    shell.select_filter_option(2);
+    // Filter to Edgeless: Page docs vanish, Edgeless remains.
+    shell.filter("edgeless");
     let edgeless_only = shell.visible_doc_ids_in_order();
     assert!(edgeless_only.contains(&doc_beta));
     assert!(!edgeless_only.contains(&doc_alpha));
     assert!(!edgeless_only.contains(&doc_gamma));
 
-    // Back to All filter (index 0) and Updated descending (index 1).
-    shell.select_filter_option(0);
-    shell.select_sort_option(1);
+    // Back to All filter and Updated descending.
+    shell.filter("all");
+    shell.sort("updated", 1);
     assert_eq!(
         &shell.visible_doc_ids_in_order()[..3],
         &[doc_beta.clone(), doc_gamma.clone(), doc_alpha.clone()]
@@ -588,6 +570,7 @@ fn explorer_order_sort_filter_mutations_routes_grid_and_selection_stay_accurate(
             .height
             >= 148.0
     );
+    shell.click("desktop.explorer.display");
     shell.click("desktop.explorer.select");
     let shift = Modifiers {
         shift: true,

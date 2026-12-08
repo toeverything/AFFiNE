@@ -150,6 +150,7 @@ fn explorer_select_all_includes_every_document_in_the_collection() {
     state.navigate_active_pane(DesktopRoute::Collection("virtual-list-test".into()));
     let app = Shell::with_state(1280, state);
     assert!(!app.contains(&format!("desktop.list.doc.{}", selected[0])));
+    app.click("desktop.explorer.display");
     app.click("desktop.explorer.select");
     app.click("desktop.explorer.select_all");
     app.click("desktop.explorer.trash");

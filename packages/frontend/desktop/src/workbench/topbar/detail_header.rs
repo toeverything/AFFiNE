@@ -1,10 +1,11 @@
-//! The header of a document pane: the mode switch, the title, and the document actions.
+//! The header of a pane: the mode switch, the title, and the actions of a document, or the
+//! navigation and the actions of a document list.
 
 use std::{cell::Cell, rc::Rc};
 
 use ui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    Styled, canvas, div, prelude::FluentBuilder, px, svg,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Stateful, Styled, canvas, div, prelude::FluentBuilder, px, svg,
 };
 
 use super::{
@@ -24,7 +25,7 @@ pub(in crate::workbench) fn render_detail_header(
     position: HeaderPosition,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
-) -> impl IntoElement + use<> {
+) -> AnyElement {
     let HeaderPosition {
         index,
         first,
@@ -235,6 +236,26 @@ pub(in crate::workbench) fn render_detail_header(
         } else {
             let title = SharedString::from(shell.state.route_title(route));
             header = header.snapshot_text(title.clone());
+            if matches!(
+                route,
+                DesktopRoute::AllDocs | DesktopRoute::Collection(_) | DesktopRoute::Tag(_)
+            ) {
+                let badge_width = if readonly { 84.0 } else { 0.0 };
+                let trailing = [
+                    readonly.then(|| readonly_badge().into_any_element()),
+                    inspector_toggle.map(IntoElement::into_any_element),
+                    close_split.map(IntoElement::into_any_element),
+                    split_indicator.map(IntoElement::into_any_element),
+                ];
+                return DesktopShellView::docs_explorer_header(
+                    header,
+                    trailing.into_iter().flatten().collect(),
+                    index,
+                    remaining - badge_width,
+                    palette,
+                    cx,
+                );
+            }
             content
                 .child(title_label(title))
                 .children(readonly.then(readonly_badge))
@@ -243,7 +264,8 @@ pub(in crate::workbench) fn render_detail_header(
             .child(content)
             .children(inspector_toggle)
             .children(close_split)
-            .children(split_indicator);
+            .children(split_indicator)
+            .into_any_element();
     };
     let share_width = 72.0;
     let mode_button_width = if tight_split_journal {
@@ -554,6 +576,7 @@ pub(in crate::workbench) fn render_detail_header(
         .children(inspector_toggle)
         .children(close_split)
         .children(split_indicator)
+        .into_any_element()
 }
 
 /// The primary web `Button` of the share menu: 32px tall, an 8px radius, 6px 8px padding,

@@ -331,21 +331,27 @@ fn explorer_grid_columns_and_display_menu_follow_the_window_size() {
 }
 
 #[test]
-fn explorer_controls_wrap_and_stay_clickable_in_short_windows() {
+fn explorer_controls_stay_on_one_row_and_clickable_in_small_windows() {
     const CONTROLS: [&str; 7] = [
         "desktop.explorer.nav.docs",
         "desktop.explorer.nav.collections",
         "desktop.explorer.nav.tags",
+        "desktop.explorer.grid",
+        "desktop.explorer.list",
         "desktop.explorer.display",
-        "desktop.explorer.select",
-        "desktop.explorer.new_doc",
         "desktop.explorer.new_doc.menu",
     ];
-    for size in [(400, 279), (400, 250), (320, 250), (640, 204)] {
+    for size in [(400, 279), (400, 250), (320, 250), (640, 204), (640, 800)] {
         let open = || Shell::with_docs(ThemeMode::Light, 0, DesktopRoute::AllDocs, size, 8);
         let shell = open();
+        let header = shell.bounds("desktop.workbench.topbar");
+        let mut right = header.x;
         for id in CONTROLS {
-            shell.visible_center(id, size);
+            let (_, y) = shell.visible_center(id, size);
+            assert!((y - header.center_y()).abs() <= 1.0, "{size:?}: {id}");
+            let control = shell.bounds(id);
+            assert!(control.x >= right, "{size:?}: {id} overlaps at {control:?}");
+            right = control.right();
         }
         // A short window still shows the center of the first document row under the controls.
         let first = shell.column("desktop.list.doc.")[0];
@@ -353,20 +359,10 @@ fn explorer_controls_wrap_and_stay_clickable_in_short_windows() {
             first.y + first.height / 2.0 < size.1 as f32,
             "{size:?}: {first:?}"
         );
-        if size == (640, 204) {
-            // The controls stay on one line, so that the rows keep the space.
-            let line = shell.bounds("desktop.explorer.nav.docs").y;
-            assert_eq!(shell.bounds("desktop.explorer.select").y, line, "{size:?}");
-            assert!(
-                shell.bounds("desktop.explorer.new_doc").y < line + 12.0,
-                "{size:?}"
-            );
-        }
 
         for (id, shows) in [
             ("desktop.explorer.display", "desktop.explorer.menu"),
             ("desktop.explorer.new_doc.menu", "desktop.explorer.menu"),
-            ("desktop.explorer.select", "desktop.explorer.selected"),
             (
                 "desktop.explorer.nav.collections",
                 "desktop.explorer.group.0",

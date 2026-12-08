@@ -1,23 +1,292 @@
-//! The `New doc` button of All Docs and the `Tags / <tag>` breadcrumb of a tag page.
+//! The pane header of the document lists (`AllDocsHeader`), and the breadcrumbs of a collection
+//! and a tag.
 
 use ui::{
-    App, AppContext as _, Div, InteractiveElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder as _, px, svg,
+    AnyElement, App, AppContext as _, Context, Div, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, svg,
 };
-use ui_tokens::{ThemeMode, icons::ARROW_DOWN_SMALL};
+use ui_tokens::{FONT_SANS, ThemeMode, icons, icons::ARROW_DOWN_SMALL};
 
-use super::{Controls, Destination, Menu, text_field::TextField};
+use super::{Controls, Destination, Menu, PaneLocation, compact_height, text_field::TextField};
 use crate::{
-    COLLECTION_ICON_SVG, DesktopFlexExt, DesktopPalette,
-    doc_store::DesktopDocStore,
+    COLLECTION_ICON_SVG, DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG,
+    doc_store::{DesktopDocStore, ExplorerRouteScope, ExplorerViewMode},
     split_view::DesktopRoute,
     views_extra::{button, resolve_tag_color},
+    workbench::DesktopShellView,
 };
+
+/// How much the header controls shrink in a narrow pane.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Density {
+    /// The sizes of the web header.
+    Full,
+    /// Smaller navigation, and a plus icon in place of the `New doc` label.
+    Compact,
+    /// `Display` is an icon too, and `New doc` keeps only its menu.
+    Tight,
+}
+
+impl Density {
+    fn for_width(width: f32) -> Self {
+        match width {
+            width if width >= 520.0 => Self::Full,
+            width if width >= 400.0 => Self::Compact,
+            _ => Self::Tight,
+        }
+    }
+}
+
+impl DesktopShellView {
+    /// The navigation and the actions of the document list in pane `pane_idx`, inside the pane
+    /// header `frame` and before its `trailing` controls. `width` is the space that the other
+    /// controls leave.
+    pub(crate) fn docs_explorer_header(
+        frame: Stateful<Div>,
+        trailing: Vec<AnyElement>,
+        pane_idx: usize,
+        width: f32,
+        palette: DesktopPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        ui::ViewElement::new(super::DocsExplorerPart::Header(DocsExplorerTopbarHeader {
+            frame,
+            trailing,
+            pane_idx,
+            density: Density::for_width(width),
+            palette,
+            shell: cx.entity(),
+        }))
+        .into_any_element()
+    }
+}
+
+/// Holds the identified `frame`, not the other way around: see [`Controls::keyed`].
+pub(super) struct DocsExplorerTopbarHeader {
+    frame: Stateful<Div>,
+    trailing: Vec<AnyElement>,
+    pane_idx: usize,
+    density: Density,
+    palette: DesktopPalette,
+    shell: ui::Entity<DesktopShellView>,
+}
+
+impl RenderOnce for DocsExplorerTopbarHeader {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let Some(location) = PaneLocation::read(self.shell.read(app), self.pane_idx) else {
+            return self.frame.children(self.trailing);
+        };
+        let (density, palette) = (self.density, self.palette);
+        let controls = Controls::keyed(self.shell, location, window, app);
+        let destination = controls.destination(app);
+        let all_docs = controls.location.route == DesktopRoute::AllDocs;
+        let actions = (!all_docs || destination == Destination::Docs).then(|| {
+            let writable = !controls.shell.read(app).is_workspace_readonly();
+            div()
+                .flex()
+                .flex_shrink(0.0)
+                .items_center()
+                .gap(px(match density {
+                    Density::Full => 16.0,
+                    Density::Compact => 8.0,
+                    Density::Tight => 6.0,
+                }))
+                .child(view_toggle(&controls, density, palette, app))
+                .child(display_button(&controls, density, palette, app))
+                .when(all_docs, |actions| {
+                    actions.child(new_doc_button(&controls, density, palette, writable, app))
+                })
+        });
+        self.frame
+            .font_family(FONT_SANS)
+            .on_key_down(controls.escape_key())
+            .child(navigation(
+                &controls,
+                destination,
+                density,
+                palette,
+                window,
+                app,
+            ))
+            .children(actions)
+            .children(self.trailing)
+    }
+}
+
+/// `ExplorerNavigation`: the document, collection, and tag overviews.
+fn navigation(
+    controls: &Controls,
+    destination: Destination,
+    density: Density,
+    palette: DesktopPalette,
+    window: &Window,
+    app: &mut App,
+) -> Div {
+    // A short window hides the pinned collections, so `All docs` also drops a selected one.
+    let clear_pinned = compact_height(window)
+        && controls.location.route == DesktopRoute::AllDocs
+        && controls.update_ws_prefs(app, |prefs, ws, _| {
+            prefs.workspace_prefs(ws).active_pinned_collection.is_some()
+        });
+    let t = crate::i18n::workbench(&controls.shell.read(app).state.display_language);
+    let (size, gap, inset) = match density {
+        Density::Full => (18.0, 12.0, 8.0),
+        Density::Compact => (14.0, 8.0, 0.0),
+        Density::Tight => (13.0, 6.0, 0.0),
+    };
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(gap))
+        .pl(px(inset))
+        .text_size(px(size))
+        .line_height(px(26.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .children(
+            [
+                ("desktop.explorer.nav.docs", t.all_docs, Destination::Docs),
+                (
+                    "desktop.explorer.nav.collections",
+                    t.collections,
+                    Destination::Collections,
+                ),
+                ("desktop.explorer.nav.tags", t.tags, Destination::Tags),
+            ]
+            .map(|(id, label, target)| {
+                let navigate = controls.navigate(DesktopRoute::AllDocs, Some(target));
+                let controls = controls.clone();
+                div()
+                    .id(id)
+                    .snapshot(id, Some("desktop.workbench"))
+                    .snapshot_text(label)
+                    .tab_stop(true)
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .text_color(if destination == target {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    })
+                    .hover(move |style| style.text_color(palette.text_primary))
+                    .child(label)
+                    .on_click(move |event, window, app| {
+                        if clear_pinned && target == Destination::Docs {
+                            controls.set_active_pinned(None, app);
+                        }
+                        navigate(event, window, app);
+                    })
+            }),
+        )
+}
+
+/// `ViewToggle`: one icon button for each view of the list.
+fn view_toggle(
+    controls: &Controls,
+    density: Density,
+    palette: DesktopPalette,
+    app: &mut App,
+) -> Div {
+    let scope = ExplorerRouteScope::from_route(&controls.location.route);
+    let (view, _) = controls.read_prefs(scope, app);
+    let tokens = crate::theme_tokens_for(controls.shell.read(app).state.theme);
+    let color = crate::theme_color(tokens, "--affine-v2-icon-primary", tokens.icon);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(if density == Density::Full { 8.0 } else { 4.0 }))
+        .children(
+            [
+                (
+                    "desktop.explorer.grid",
+                    icons::RESIZE_TIDY_UP.svg.as_bytes(),
+                    ExplorerViewMode::Grid,
+                ),
+                (
+                    "desktop.explorer.list",
+                    icons::PROPERTY.svg.as_bytes(),
+                    ExplorerViewMode::List,
+                ),
+            ]
+            .map(|(id, icon, target)| {
+                let controls = controls.clone();
+                div()
+                    .id(id)
+                    .snapshot(id, Some("desktop.workbench"))
+                    .tab_stop(true)
+                    .size(px(24.0))
+                    .flex()
+                    .flex_shrink(0.0)
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(view == target, |button| button.bg(palette.hover_overlay))
+                    .hover(move |style| style.bg(palette.hover_overlay))
+                    .child(svg().data(icon).size(px(16.0)).text_color(color))
+                    .on_click(move |_, window, app| {
+                        app.stop_propagation();
+                        window.focus(&controls.focus, app);
+                        controls.update_route_prefs(scope, app, |route| route.view = target);
+                        controls.state.update(app, |state, cx| {
+                            state.popup = None;
+                            cx.notify();
+                        });
+                    })
+            }),
+        )
+}
+
+/// `ExplorerDisplayMenuButton`, a small secondary web `Button`.
+fn display_button(
+    controls: &Controls,
+    density: Density,
+    palette: DesktopPalette,
+    app: &App,
+) -> Stateful<Div> {
+    let id = "desktop.explorer.display";
+    let language = &controls.shell.read(app).state.display_language;
+    let label = crate::i18n::display_label(crate::i18n::Locale::parse(language));
+    let button = div()
+        .id(id)
+        .snapshot(id, Some("desktop.workbench"))
+        .snapshot_text(label)
+        .tab_stop(true)
+        .flex()
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.bg_elevated)
+        .text_size(px(12.0))
+        .line_height(px(20.0))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(move |style| style.bg(palette.hover_color));
+    let button = match density {
+        Density::Full => button.px(px(12.0)).child(label),
+        Density::Compact => button.px(px(8.0)).child(label),
+        Density::Tight => button.w(px(28.0)).child(
+            svg()
+                .data(icons::SETTINGS.svg.as_bytes())
+                .size(px(16.0))
+                .text_color(palette.text_secondary),
+        ),
+    };
+    controls.popup_button(button, Menu::Display, app)
+}
 
 /// `PageListNewPageButton`: the label creates a document of the default mode, and the arrow
 /// opens the Page and Edgeless choices.
-pub(super) fn new_doc_button(
+fn new_doc_button(
     controls: &Controls,
+    density: Density,
     palette: DesktopPalette,
     writable: bool,
     app: &App,
@@ -41,22 +310,29 @@ pub(super) fn new_doc_button(
     } else {
         t.new_doc
     };
+    let icon = |data: &'static [u8]| {
+        svg()
+            .data(data)
+            .size(px(16.0))
+            .text_color(palette.text_secondary)
+    };
     let label = segment("desktop.explorer.new_doc")
-        .px(px(8.0))
+        .px(px(if density == Density::Full { 8.0 } else { 4.0 }))
         .text_size(px(12.0))
-        .font_weight(ui::FontWeight::MEDIUM)
+        .font_weight(FontWeight::MEDIUM)
         .snapshot_text(label_text)
-        .child(label_text)
+        .map(|label| match density {
+            Density::Full => label.child(label_text),
+            _ => label.child(icon(PLUS_ICON_SVG)),
+        })
         .when(writable, |label| label.on_click(controls.new_doc(None)));
     let arrow = segment("desktop.explorer.new_doc.menu")
         .w(px(24.0))
         .justify_center()
-        .child(
-            svg()
-                .data(ARROW_DOWN_SMALL.svg.as_bytes())
-                .size(px(16.0))
-                .text_color(palette.text_secondary),
-        )
+        .child(icon(match density {
+            Density::Tight => PLUS_ICON_SVG,
+            _ => ARROW_DOWN_SMALL.svg.as_bytes(),
+        }))
         .when(writable, |arrow| {
             controls.popup_button(arrow, Menu::NewDoc, app)
         });
@@ -72,8 +348,11 @@ pub(super) fn new_doc_button(
         .bg(palette.bg_elevated)
         .text_color(palette.text_primary)
         .when(!writable, |button| button.opacity(0.55))
-        .child(label)
-        .child(div().w(px(1.0)).h(px(16.0)).bg(palette.border))
+        .when(density != Density::Tight, |button| {
+            button
+                .child(label)
+                .child(div().w(px(1.0)).h(px(16.0)).bg(palette.border))
+        })
         .child(arrow)
 }
 
@@ -263,7 +542,13 @@ pub(super) fn collection_header(
                     false,
                     app,
                 ))
-                .child(new_doc_button(controls, palette, writable, app)),
+                .child(new_doc_button(
+                    controls,
+                    Density::Full,
+                    palette,
+                    writable,
+                    app,
+                )),
         )
 }
 

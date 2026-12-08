@@ -461,8 +461,8 @@ async fn sqlite_explorer_prefs_child() {
         DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-04"),
     );
     let configure_display = || {
+        shell.click("desktop.explorer.grid");
         shell.click("desktop.explorer.display");
-        shell.click("desktop.explorer.display.view_grid");
         shell.click("desktop.explorer.display.grouping");
         shell.click("desktop.explorer.display.group.docPrimaryMode");
         shell.click("desktop.explorer.display.grouping");
@@ -1118,14 +1118,21 @@ mod menu_popups {
             DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
         );
         for (trigger_id, align_end) in [
-            ("desktop.explorer.sort", false),
-            ("desktop.explorer.filter", false),
+            ("desktop.explorer.display", true),
             ("desktop.explorer.new_doc.menu", true),
             ("desktop.explorer.pinned.add", false),
         ] {
             let trigger = shell.bounds(trigger_id);
             shell.click(trigger_id);
             let menu = shell.bounds("desktop.explorer.menu");
+            // The clip of the pane header does not cut a menu that opens from it.
+            let mask = shell.update(|_, window, _| {
+                window.frame_snapshot().elements["desktop.explorer.menu"].content_mask
+            });
+            assert!(
+                mask.y <= menu.y && mask.bottom() >= menu.bottom(),
+                "{trigger_id}: menu {menu:?} is clipped to {mask:?}"
+            );
             assert!(
                 menu.y >= trigger.y + trigger.height + 7.0,
                 "{trigger_id}: menu {menu:?} overlaps trigger {trigger:?}"
@@ -1149,51 +1156,78 @@ mod menu_popups {
     }
 
     #[test]
-    fn explorer_sort_and_filter_mark_only_the_active_option() {
-        let shell = ExplorerShell::open(
-            1280,
-            800,
-            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
-        );
-        for (trigger, options, initial, next) in [
-            (
-                "desktop.explorer.sort",
-                &[
-                    "Updated ascending",
-                    "Updated descending",
-                    "Created ascending",
-                    "Created descending",
-                    "Title ascending",
-                    "Title descending",
-                ][..],
-                "Updated descending",
-                "Title ascending",
-            ),
-            (
-                "desktop.explorer.filter",
-                &["All", "Page", "Edgeless"][..],
-                "All",
-                "Edgeless",
-            ),
+    fn pane_header_switches_views_and_display_filters_and_selects_on_every_list() {
+        for (route, doc) in [
+            (DesktopRoute::AllDocs, "doc-sync"),
+            (DesktopRoute::Collection("col-rust-core".into()), "doc-sync"),
+            (DesktopRoute::Tag("architecture".into()), "doc-arch"),
         ] {
-            shell.click(trigger);
-            for selected in [initial, next] {
-                for label in options {
-                    let row = format!("desktop.explorer.menu.option.{label}");
-                    assert!(shell.contains(&row), "{label} is missing");
-                    assert_eq!(
-                        shell.contains(&format!("{row}.check")),
-                        *label == selected,
-                        "{label} when {selected} is active"
-                    );
-                }
-                if selected == initial {
-                    shell.click(&format!("desktop.explorer.menu.option.{next}"));
-                    assert!(!shell.contains("desktop.explorer.menu"));
-                    shell.click(trigger);
-                }
+            let shell = ExplorerShell::open(
+                1280,
+                800,
+                DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
+            );
+            shell.update(|view, _, cx| {
+                view.state.navigate_active_pane(route.clone());
+                cx.notify();
+            });
+            shell.window.request_frame();
+
+            let header = shell.bounds("desktop.workbench.topbar");
+            assert_eq!(header.height, 52.0);
+            for id in [
+                "nav.docs",
+                "nav.collections",
+                "nav.tags",
+                "grid",
+                "list",
+                "display",
+            ] {
+                let control = shell.bounds(&format!("desktop.explorer.{id}"));
+                assert!(
+                    (control.center_y() - header.center_y()).abs() <= 1.0,
+                    "{route:?}: {id} at {control:?} is not on the header row {header:?}"
+                );
             }
-            shell.key("escape");
+            for id in ["desktop.explorer.grid", "desktop.explorer.list"] {
+                let button = shell.bounds(id);
+                assert_eq!((button.width, button.height), (24.0, 24.0), "{id}");
+            }
+
+            let row = format!("desktop.list.doc.{doc}");
+            shell.click("desktop.explorer.grid");
+            assert!(shell.bounds(&row).height >= 148.0, "{route:?}: grid");
+            shell.click("desktop.explorer.list");
+            assert!(shell.bounds(&row).height < 148.0, "{route:?}: list");
+
+            // The keyboard reaches the filter section below Grouping and Ordering.
+            shell.click("desktop.explorer.display");
+            for key in ["down", "down", "enter", "down", "down", "down", "enter"] {
+                shell.key(key);
+            }
+            assert!(!shell.contains(&row), "{route:?}: Edgeless hides a page");
+            shell.click("desktop.explorer.display.filter.page");
+            assert!(shell.contains(&row), "{route:?}: Page shows a page");
+            shell.click("desktop.explorer.display.filter.all");
+            assert!(shell.contains(&row), "{route:?}: all types show a page");
+
+            shell.click("desktop.explorer.select");
+            assert!(!shell.contains("desktop.explorer.menu"));
+            assert!(shell.contains("desktop.explorer.selected"), "{route:?}");
+            shell.click("desktop.explorer.display");
+            shell.click("desktop.explorer.select");
+            assert!(!shell.contains("desktop.explorer.selected"), "{route:?}");
+
+            // Only All docs has a bar for filter rules.
+            shell.click("desktop.explorer.display");
+            let rule = "desktop.explorer.display.filter.rule";
+            assert_eq!(shell.contains(rule), route == DesktopRoute::AllDocs);
+            if route == DesktopRoute::AllDocs {
+                shell.click(rule);
+                assert!(!shell.contains("desktop.explorer.menu"));
+                shell.key("escape");
+                assert!(shell.contains("desktop.explorer.filters.cancel"));
+            }
         }
     }
 
@@ -1249,6 +1283,7 @@ mod menu_popups {
             800,
             DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05"),
         );
+        shell.click("desktop.explorer.display");
         shell.click("desktop.explorer.select");
         shell.click("desktop.explorer.select_all");
         let tag_action = "desktop.explorer.add_tag";
@@ -1283,6 +1318,7 @@ mod explorer_interactions {
             state.sidebar.width = 440.0;
             let shell = ExplorerShell::open(1280, 800, state);
             if trigger == "desktop.explorer.add_tag" {
+                shell.click("desktop.explorer.display");
                 shell.click("desktop.explorer.select");
                 shell.click("desktop.explorer.select_all");
             }

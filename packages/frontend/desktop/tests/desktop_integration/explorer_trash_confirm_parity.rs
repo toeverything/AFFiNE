@@ -70,6 +70,7 @@ fn explorer_trash_prompt_traps_focus_and_dispatches_each_key_once() -> Result<()
 fn explorer_trash_prompt_returns_focus_to_the_selection_on_cancel() -> Result<()> {
     for cancel in ["escape", "enter"] {
         let (desktop, doc) = Desktop::explorer(ThemeMode::Light, 1280, 800)?;
+        desktop.click("desktop.explorer.display")?;
         desktop.click("desktop.explorer.select")?;
         desktop.click(&format!("desktop.list.doc.{doc}"))?;
         desktop.click("desktop.explorer.trash")?;

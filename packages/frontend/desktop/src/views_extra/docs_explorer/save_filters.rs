@@ -538,6 +538,7 @@ mod tests {
         };
         let open_create: Open = |shell| shell.click("desktop.explorer.new_doc");
         let open_trash: Open = |shell| {
+            shell.click("desktop.explorer.display");
             shell.click("desktop.explorer.select");
             let row = shell.update(|_, window, _| {
                 let snapshot = window.frame_snapshot();

@@ -40,8 +40,6 @@ pub(super) enum Destination {
 #[derive(Clone, PartialEq)]
 pub(super) enum Menu {
     Row(SharedString),
-    Order,
-    Filter,
     Display,
     AddPinnedCollection,
     Tag,
@@ -356,9 +354,21 @@ impl Controls {
             .is_some_and(|popup| popup.anchor.tracks_trigger() && &popup.menu == menu)
         {
             let bounds = self.active_trigger_bounds.clone();
+            // The canvas fills the padding box, so add the border back to anchor at the outer edge.
+            let mut button = button;
+            let border = button.style().border_widths.clone();
             button.relative().child(
                 ui::canvas(
                     move |rect, window, _| {
+                        let width = |edge: Option<ui::AbsoluteLength>| {
+                            edge.map_or(px(0.0), |edge| edge.to_pixels(window.rem_size()))
+                        };
+                        let rect = rect.extend(ui::Edges {
+                            top: width(border.top),
+                            right: width(border.right),
+                            bottom: width(border.bottom),
+                            left: width(border.left),
+                        });
                         let visible = !rect.intersect(&window.content_mask().bounds).is_empty();
                         bounds.set(visible.then_some(rect));
                     },
