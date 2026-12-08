@@ -30,6 +30,7 @@ pub mod sqlite_loader;
 pub mod state;
 pub mod views_extra;
 pub mod wasm_entry;
+pub(crate) mod widgets;
 pub mod workbench;
 
 #[cfg(not(target_arch = "wasm32"))]

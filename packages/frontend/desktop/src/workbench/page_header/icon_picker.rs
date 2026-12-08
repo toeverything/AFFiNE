@@ -1,17 +1,12 @@
 //! Curated emoji/icon picker popover for the Page Header (`db$explorerIcon`).
 
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
 
-use blocksuite_editor::{
-    inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte},
-    scroll::{ScrollAxis, wheel_delta},
-};
+use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, Entity, EntityId,
-    EntityInputHandler, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, ShapedLine, SharedString, SnapshotId,
-    StatefulInteractiveElement, Styled, TextAlign, TextRun, UTF16Selection, Window, canvas, div,
-    fill, point, prelude::FluentBuilder as _, px, size, svg,
+    AnyElement, App, Context, Div, Entity, EntityId, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, SnapshotId, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::icons;
 
@@ -19,12 +14,20 @@ use super::{PageHeaderOverlay, emoji_font};
 use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::{ExplorerIconData, matching_explorer_emoji},
+    widgets::{
+        ClickPreedit, LinePaint, input_canvas, single_line_ime,
+        single_line_input::{
+            EditKeyOutcome, LineStyle, SingleLineCore, SingleLineHost, notify_ime,
+        },
+    },
     workbench::DesktopShellView,
 };
 
 const PICKER_WIDTH: f32 = 300.0;
 const PICKER_HEIGHT: f32 = 316.0;
 const GRID_COLUMNS: usize = 8;
+
+static PICKER_FONT: LazyLock<ui::Font> = LazyLock::new(emoji_font);
 
 pub(super) fn render(
     shell: &DesktopShellView,
@@ -295,10 +298,9 @@ fn set_icon(
 pub(super) struct PickerSearch {
     owner: EntityId,
     focus: FocusHandle,
-    pub(super) buffer: Utf16ImeBuffer,
+    pub(super) buffer: SingleLineCore,
     pub(super) selected: Option<usize>,
     scroll: f32,
-    bounds: Option<Bounds<Pixels>>,
 }
 
 impl PickerSearch {
@@ -306,10 +308,9 @@ impl PickerSearch {
         Self {
             owner,
             focus,
-            buffer: Utf16ImeBuffer::new(String::new(), false),
+            buffer: SingleLineCore::default(),
             selected: None,
             scroll: 0.0,
-            bounds: None,
         }
     }
 
@@ -318,78 +319,36 @@ impl PickerSearch {
             self.selected = None;
             self.scroll = 0.0;
         }
-        window.notify_text_input_changed(&self.focus);
-        window.notify_text_selection_changed(&self.focus);
+        notify_ime(&self.focus, window);
         App::notify(cx, self.owner);
     }
+}
 
-    fn caret(&self) -> usize {
-        let (range, reversed) = self.buffer.shown_selection();
-        if reversed { range.start } else { range.end }
+impl SingleLineHost for PickerSearch {
+    fn input(&self) -> &SingleLineCore {
+        &self.buffer
     }
-}
-
-struct PickerLine {
-    line: ShapedLine,
-    origin: Point<Pixels>,
-    bounds: Bounds<Pixels>,
-}
-
-impl PickerLine {
-    fn new(
-        text: SharedString,
-        caret: usize,
-        color: ui::Hsla,
-        bounds: Bounds<Pixels>,
-        window: &Window,
-    ) -> Self {
-        let run = TextRun {
-            len: text.len(),
-            font: emoji_font(),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window
-            .text_system()
-            .shape_line(text, px(12.0), &[run], None);
-        let x = line.x_for_index(utf16_to_byte(&line.text, caret));
-        let origin = point(
-            bounds.left() - (x - bounds.size.width + px(1.0)).max(px(0.0)),
-            bounds.top(),
-        );
-        Self {
-            line,
-            origin,
-            bounds,
+    fn input_mut(&mut self) -> &mut SingleLineCore {
+        &mut self.buffer
+    }
+    fn line_style(&self) -> LineStyle {
+        LineStyle {
+            font: Some(|| PICKER_FONT.clone()),
+            ..LineStyle::new(px(12.0))
         }
     }
-
-    fn range_bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
-        let x = |offset| {
-            self.origin.x
-                + self
-                    .line
-                    .x_for_index(utf16_to_byte(&self.line.text, offset))
-        };
-        let start = x(range.start);
-        let end = x(range.end);
-        let left = self.bounds.left();
-        let right = self.bounds.right().max(left + px(1.0));
-        let start_clamped = start.min(end).clamp(left, right - px(1.0));
-        let end_clamped = start.max(end).clamp(start_clamped + px(1.0), right);
-        Bounds::new(
-            point(start_clamped, self.bounds.top()),
-            size(end_clamped - start_clamped, self.bounds.size.height),
-        )
-    }
-
-    fn index_at(&self, x: Pixels) -> usize {
-        let byte = self.line.closest_index_for_x(x - self.origin.x);
-        utf16_len(&self.line.text[..byte])
+    fn ime_edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut SingleLineCore),
+    ) {
+        let before = self.buffer.display_text();
+        edit(&mut self.buffer);
+        self.changed(&before, window, cx);
     }
 }
+single_line_ime!(PickerSearch);
 
 pub(super) fn picker_search_bar(
     entity: &Entity<PickerSearch>,
@@ -401,13 +360,11 @@ pub(super) fn picker_search_bar(
     cx: &App,
 ) -> impl IntoElement {
     let search = entity.read(cx);
-    let shown = search.buffer.display_text();
-    let selection = search.buffer.shown_selection().0;
-    let marked = search.buffer.marked_range();
-    let caret = search.caret();
-    let focus = search.focus.clone();
-    let empty = shown.is_empty();
-    let input = entity.clone();
+    let empty = search.buffer.text().is_empty() && !search.buffer.composing();
+    let style = LineStyle {
+        text: palette.text_primary,
+        ..search.line_style()
+    };
     let mouse = entity.clone();
     div()
         .id(id)
@@ -444,54 +401,17 @@ pub(super) fn picker_search_bar(
                         .child(placeholder)
                 }))
                 .child(
-                    canvas(
-                        move |bounds, window, _| {
-                            PickerLine::new(
-                                shown.clone().into(),
-                                caret,
-                                palette.text_primary,
-                                bounds,
-                                window,
-                            )
+                    input_canvas(
+                        entity.clone(),
+                        search.focus.clone(),
+                        style,
+                        LinePaint {
+                            solid_selection: true,
+                            mark: palette.text_primary,
+                            ..palette.into()
                         },
-                        move |bounds, layout, window, cx| {
-                            input.update(cx, |search, _| search.bounds = Some(bounds));
-                            window.handle_input(
-                                &focus,
-                                ElementInputHandler::new(bounds, input.clone()),
-                                cx,
-                            );
-                            if !selection.is_empty() {
-                                window.paint_quad(fill(
-                                    layout.range_bounds(selection.clone()),
-                                    palette.accent_soft,
-                                ));
-                            }
-                            let _ = layout.line.paint(
-                                layout.origin,
-                                bounds.size.height,
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            );
-                            if let Some(range) = &marked {
-                                let mark = layout.range_bounds(range.clone());
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(mark.left(), mark.bottom() - px(1.0)),
-                                        size(mark.size.width, px(1.0)),
-                                    ),
-                                    palette.text_primary,
-                                ));
-                            }
-                            if focus.is_focused(window) && selection.is_empty() {
-                                window.paint_quad(fill(
-                                    layout.range_bounds(caret..caret),
-                                    palette.accent,
-                                ));
-                            }
-                        },
+                        true,
+                        false,
                     )
                     .absolute()
                     .inset_0(),
@@ -499,123 +419,20 @@ pub(super) fn picker_search_bar(
         )
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             mouse.update(cx, |search, cx| {
-                window.focus(&search.focus, cx);
-                window.request_virtual_keyboard();
-                if let Some(bounds) = search.bounds {
-                    let before = search.buffer.display_text();
-                    let line = PickerLine::new(
-                        before.clone().into(),
-                        search.caret(),
-                        palette.text_primary,
-                        bounds,
-                        window,
-                    );
-                    search.buffer.unmark();
-                    search
-                        .buffer
-                        .move_caret(line.index_at(event.position.x), event.modifiers.shift);
+                let before = search.buffer.display_text();
+                if search.buffer.click(
+                    event,
+                    &search.focus,
+                    style,
+                    ClickPreedit::Commit,
+                    window,
+                    cx,
+                ) {
                     search.changed(&before, window, cx);
                 }
             });
             cx.stop_propagation();
         })
-}
-
-impl EntityInputHandler for PickerSearch {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        adjusted: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let (text, actual) = self.buffer.text_for_range(range);
-        *adjusted = Some(actual);
-        Some(text)
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let (range, reversed) = self.buffer.shown_selection();
-        Some(UTF16Selection { range, reversed })
-    }
-
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.buffer.marked_range()
-    }
-
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.buffer.display_text();
-        self.buffer.unmark();
-        self.changed(&before, window, cx);
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.buffer.display_text();
-        self.buffer.replace(range, text);
-        self.changed(&before, window, cx);
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        selection: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let before = self.buffer.display_text();
-        self.buffer.mark(range, text, selection);
-        self.changed(&before, window, cx);
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range: Range<usize>,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        Some(
-            PickerLine::new(
-                self.buffer.display_text().into(),
-                self.caret(),
-                ui::transparent_black(),
-                bounds,
-                window,
-            )
-            .range_bounds(range),
-        )
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        let bounds = self.bounds?;
-        bounds.contains(&point).then(|| {
-            PickerLine::new(
-                self.buffer.display_text().into(),
-                self.caret(),
-                ui::transparent_black(),
-                bounds,
-                window,
-            )
-            .index_at(point.x)
-        })
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -717,7 +534,17 @@ pub(super) fn handle_picker_key(
     let composing = overlay.search.read(cx).buffer.composing();
     match key {
         "escape" if !composing => shell.close_page_header_overlay(window, cx),
-        _ if composing && key != "escape" => return,
+        _ if composing => {
+            overlay.search.update(cx, |search, cx| {
+                let before = search.buffer.display_text();
+                if search.buffer.handle_edit_key(&event.keystroke, window, cx)
+                    == EditKeyOutcome::Handled
+                {
+                    search.changed(&before, window, cx);
+                }
+            });
+            return;
+        }
         "enter" => submit(shell, selected, window, cx),
         _ => {
             let handled = overlay.search.update(cx, |search, cx| {
@@ -734,29 +561,11 @@ pub(super) fn handle_picker_key(
                     return true;
                 }
                 let before = search.buffer.display_text();
-                match key {
-                    "escape" => search.buffer.cancel_preedit(),
-                    "v" if command => {
-                        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                        else {
-                            return false;
-                        };
-                        search.buffer.replace(None, &text);
-                    }
-                    "c" | "x" if command => {
-                        let text = search.buffer.selected_text();
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                            if key == "x" {
-                                search.buffer.replace(None, "");
-                            }
-                        }
-                    }
-                    _ if search
-                        .buffer
-                        .key_with_modifiers(key, modifiers, command)
-                        .is_some() => {}
-                    _ => return false,
+                if !matches!(
+                    search.buffer.handle_edit_key(&event.keystroke, window, cx),
+                    EditKeyOutcome::Edited | EditKeyOutcome::Handled
+                ) {
+                    return false;
                 }
                 search.changed(&before, window, cx);
                 true

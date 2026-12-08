@@ -23,7 +23,6 @@ pub(crate) use local_workspace::StoredBlobs;
 pub use local_workspace::{LocalDocStore, LocalWorkspaces, StoredDocs, StoredWorkspaces};
 pub use registry::LOCAL_REGISTRY_WORKSPACE_ID;
 
-use blocksuite_editor::inline_input::Utf16ImeBuffer;
 pub(crate) use interaction::backdrop;
 use interaction::{ResizeDrag, pointer_capture};
 use motion::WorkbenchMotion;
@@ -107,7 +106,7 @@ pub struct DesktopShellView {
     was_split: bool,
     modal_return_focus: Option<FocusHandle>,
     pub(crate) peek_focus: PeekFocus,
-    search_input: Utf16ImeBuffer,
+    search_input: crate::widgets::single_line_input::SingleLineCore,
     resize: Option<ResizeDrag>,
     docked_sidebar_open: Option<bool>,
     saved_sidebar: preferences::SidebarPrefs,
@@ -175,7 +174,7 @@ impl DesktopShellView {
             was_split: false,
             modal_return_focus: None,
             peek_focus: PeekFocus::new(cx),
-            search_input: Utf16ImeBuffer::default(),
+            search_input: Default::default(),
             resize: None,
             docked_sidebar_open: None,
             saved_sidebar,

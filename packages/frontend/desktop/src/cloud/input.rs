@@ -1,17 +1,22 @@
 //! Single-line IME input for account dialogs.
 
-use std::{ops::Range, rc::Rc};
+use std::rc::Rc;
 
-use blocksuite_editor::inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte};
 use ui::{
-    App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, EntityInputHandler,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Point, Render, ShapedLine, Styled, TextAlign, TextRun, UTF16Selection, Window, canvas,
-    div, fill, point, px, size,
+    App, Context, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Render, Styled, Window, div, px,
 };
 
 use super::view::MODAL_ID;
-use crate::{DesktopFlexExt, DesktopPalette};
+use crate::{
+    DesktopFlexExt, DesktopPalette,
+    widgets::{
+        ClickPreedit, LinePaint, input_canvas, single_line_ime,
+        single_line_input::{
+            EditKeyOutcome, LineStyle, SingleLineCore, SingleLineHost, consume_key, notify_ime,
+        },
+    },
+};
 
 type SubmitCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 type EditCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
@@ -27,15 +32,12 @@ pub(crate) struct SignInInputTheme {
 pub(crate) struct CloudTextInput {
     id: ElementId,
     snapshot: ui::SnapshotId,
-    buffer: Utf16ImeBuffer,
-    secret: bool,
-    password_visible: bool,
+    core: SingleLineCore,
     invalid: bool,
     focus: FocusHandle,
     placeholder: &'static str,
     palette: DesktopPalette,
     sign_in_theme: Option<SignInInputTheme>,
-    bounds: Option<Bounds<Pixels>>,
     disabled: bool,
     on_submit: Option<SubmitCallback>,
     on_edit: Option<EditCallback>,
@@ -54,15 +56,16 @@ impl CloudTextInput {
         Self {
             id,
             snapshot,
-            secret,
-            password_visible: false,
             invalid: false,
             placeholder,
             palette,
             sign_in_theme: None,
-            buffer: Utf16ImeBuffer::new(text.to_owned(), false),
+            core: SingleLineCore {
+                secret,
+                hide_glyphs: secret,
+                ..SingleLineCore::new(text.to_owned())
+            },
             focus: cx.focus_handle(),
-            bounds: None,
             disabled: false,
             on_submit: None,
             on_edit: None,
@@ -115,36 +118,35 @@ impl CloudTextInput {
     }
 
     pub(crate) fn text(&self) -> &str {
-        self.buffer.text()
+        self.core.buffer.text()
     }
 
     pub(crate) fn clear(&mut self) {
-        self.buffer = Utf16ImeBuffer::new(String::new(), false);
+        self.core.buffer = Default::default();
     }
 
     pub(super) fn submission(&self) -> Option<String> {
-        (!self.disabled && !self.buffer.composing()).then(|| self.text().to_owned())
+        (!self.disabled && !self.core.composing()).then(|| self.text().to_owned())
     }
 
     pub(super) fn password_visible(&self) -> bool {
-        self.password_visible
+        self.core.secret && !self.core.hide_glyphs
     }
 
     pub(super) fn toggle_password_visibility(&mut self) {
-        self.password_visible = !self.password_visible;
+        self.core.hide_glyphs = self.core.secret && !self.core.hide_glyphs;
     }
 
     fn notify_edited(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(edit) = &self.on_edit {
             // Only the email field needs to expose its draft to the dialog.
-            edit(if self.secret { "" } else { self.text() }, window, cx);
+            edit(self.core.edit_payload(), window, cx);
         }
         self.notify_changed(window, cx);
     }
 
     fn notify_changed(&self, window: &Window, cx: &mut Context<Self>) {
-        window.notify_text_input_changed(&self.focus);
-        window.notify_text_selection_changed(&self.focus);
+        notify_ime(&self.focus, window);
         cx.notify();
     }
 
@@ -153,171 +155,40 @@ impl CloudTextInput {
             return;
         }
         let stroke = &event.keystroke;
-        let key = stroke.key.as_str();
-        let command = stroke.modifiers.platform || stroke.modifiers.control;
-        if self.buffer.composing() {
-            match key {
-                "escape" => {
-                    self.buffer.cancel_preedit();
-                    self.notify_changed(window, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
-                "enter" => cx.stop_propagation(),
-                _ => {}
+        match self.core.handle_edit_key(stroke, window, cx) {
+            EditKeyOutcome::Edited => self.notify_edited(window, cx),
+            EditKeyOutcome::Handled
+                if matches!(stroke.key.as_str(), "backspace" | "delete")
+                    || (stroke.key == "x"
+                        && !self.core.secret
+                        && (stroke.modifiers.platform || stroke.modifiers.control)) =>
+            {
+                self.notify_edited(window, cx);
             }
-            return;
-        }
-
-        match key {
-            "enter" if !stroke.modifiers.modified() => {
+            EditKeyOutcome::Handled => self.notify_changed(window, cx),
+            EditKeyOutcome::Unhandled if stroke.key == "enter" && !stroke.modifiers.modified() => {
                 if let Some(submit) = self.on_submit.clone()
                     && let Some(value) = self.submission()
                 {
                     submit(value, window, cx);
                 }
-                window.prevent_default();
-                cx.stop_propagation();
-                return;
+                consume_key(window, cx);
             }
-            "c" | "x" if command && !self.secret => {
-                let selection = self.buffer.selected_text();
-                if !selection.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(selection.to_owned()));
-                    if key == "x" {
-                        self.buffer.replace(None, "");
-                    }
-                }
+            EditKeyOutcome::Unhandled
+                if stroke.key != "tab"
+                    && stroke.key != "v"
+                    && (stroke.modifiers.control || stroke.modifiers.platform) =>
+            {
+                consume_key(window, cx)
             }
-            "v" if command => {
-                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                    return;
-                };
-                self.buffer.replace(None, &text);
-            }
-            _ if self
-                .buffer
-                .key_with_word(
-                    key,
-                    stroke.modifiers.shift,
-                    command,
-                    stroke.modifiers.alt
-                        || (stroke.modifiers.control && !stroke.modifiers.platform),
-                )
-                .is_some() => {}
-            _ if command => {
-                window.prevent_default();
-                cx.stop_propagation();
-                return;
-            }
-            _ => return,
+            _ => {}
         }
-        if matches!(key, "backspace" | "delete") || (command && matches!(key, "x" | "v")) {
-            self.notify_edited(window, cx);
-        } else {
-            self.notify_changed(window, cx);
-        }
-        window.prevent_default();
-        cx.stop_propagation();
-    }
-
-    fn line(&self, bounds: Bounds<Pixels>, window: &Window) -> InputLine {
-        let mut shown = self.buffer.display_text();
-        if self.secret && !self.password_visible {
-            shown = "•".repeat(utf16_len(&shown));
-        }
-        let (selection, reversed) = self.buffer.shown_selection();
-        let caret = if reversed {
-            selection.start
-        } else {
-            selection.end
-        };
-        let mut font = ui::font(ui_tokens::FONT_SANS);
-        font.fallbacks = Some(blocksuite_editor::default_font_fallbacks());
-        let empty = shown.is_empty();
-        let text = if empty {
-            self.placeholder.to_owned()
-        } else {
-            shown
-        };
-        let font_size = if self.sign_in_theme.is_some() {
-            px(15.0)
-        } else {
-            px(13.0)
-        };
-        let placeholder_color = self
-            .sign_in_theme
-            .map_or(self.palette.text_secondary, |theme| theme.placeholder);
-        let run = TextRun {
-            len: text.len(),
-            font,
-            color: if empty {
-                placeholder_color
-            } else if self.disabled {
-                self.palette.text_secondary
-            } else {
-                self.palette.text_primary
-            },
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window
-            .text_system()
-            .shape_line(text.into(), font_size, &[run], None);
-        let x = line.x_for_index(utf16_to_byte(&line.text, caret));
-        let scroll = (x - (bounds.size.width - px(1.0)).max(px(0.0))).max(px(0.0));
-        let origin = point(bounds.origin.x - scroll, bounds.origin.y);
-        InputLine {
-            line,
-            origin,
-            bounds,
-            empty,
-        }
-    }
-}
-
-struct InputLine {
-    line: ShapedLine,
-    origin: Point<Pixels>,
-    bounds: Bounds<Pixels>,
-    empty: bool,
-}
-
-impl InputLine {
-    fn index_at_x(&self, x: Pixels) -> usize {
-        if self.empty {
-            return 0;
-        }
-        let index = self.line.closest_index_for_x(x - self.origin.x);
-        utf16_len(&self.line.text[..index])
-    }
-
-    fn range_bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
-        let x_at =
-            |index| self.origin.x + self.line.x_for_index(utf16_to_byte(&self.line.text, index));
-        let (start, end) = (x_at(range.start), x_at(range.end));
-        let right = self.bounds.right();
-        let left = start.min(end).clamp(
-            self.bounds.origin.x,
-            (right - px(1.0)).max(self.bounds.origin.x),
-        );
-        let width = end.max(start).max(left + px(1.0)).min(right) - left;
-        Bounds::new(
-            point(left, self.bounds.origin.y),
-            size(width, self.bounds.size.height),
-        )
     }
 }
 
 impl Render for CloudTextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (selection, _) = self.buffer.shown_selection();
-        let marked = self.buffer.marked_range();
         let focused = !self.disabled && self.focus.is_focused(window);
-        let entity = cx.entity();
-        let layout_entity = entity.clone();
-        let focus = self.focus.clone();
         let palette = self.palette;
         let disabled = self.disabled;
         let (height, pad_x, bg_color, border_idle, border_error) = match self.sign_in_theme {
@@ -363,71 +234,20 @@ impl Render for CloudTextInput {
             .flex()
             .items_center()
             .child(
-                canvas(
-                    move |bounds, window, cx| layout_entity.read(cx).line(bounds, window),
-                    move |bounds, layout, window, cx| {
-                        entity.update(cx, |field, _| field.bounds = Some(bounds));
-                        if !disabled {
-                            window.handle_input(
-                                &focus,
-                                ElementInputHandler::new(bounds, entity),
-                                cx,
-                            );
-                        }
-                        if focused && !selection.is_empty() {
-                            let bytes = utf16_to_byte(&layout.line.text, selection.start)
-                                ..utf16_to_byte(&layout.line.text, selection.end);
-                            for rect in layout.line.selection_rects_for_range(bytes) {
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(
-                                            layout.origin.x + rect.origin.x,
-                                            bounds.origin.y + px(5.0),
-                                        ),
-                                        size(
-                                            rect.size.width,
-                                            (bounds.size.height - px(10.0)).max(px(1.0)),
-                                        ),
-                                    ),
-                                    palette.accent_soft,
-                                ));
-                            }
-                        }
-                        let y = layout.origin.y
-                            + (bounds.size.height - layout.line.font_size) / 2.0
-                            - px(1.0);
-                        let _ = layout.line.paint(
-                            point(layout.origin.x, y),
-                            layout.line.font_size,
-                            TextAlign::Left,
-                            Some(bounds.size.width),
-                            window,
-                            cx,
-                        );
-                        if let Some(marked) = marked.filter(|range| !range.is_empty()) {
-                            let mark = layout.range_bounds(marked);
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(mark.origin.x, bounds.bottom() - px(4.0)),
-                                    size(mark.size.width, px(1.0)),
-                                ),
-                                palette.accent,
-                            ));
-                        }
-                        if focused && selection.is_empty() {
-                            let caret = layout.range_bounds(selection.start..selection.start);
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(caret.origin.x, bounds.origin.y + caret_inset),
-                                    size(
-                                        px(1.5),
-                                        (bounds.size.height - caret_inset * 2.0).max(px(1.0)),
-                                    ),
-                                ),
-                                palette.accent,
-                            ));
-                        }
+                input_canvas(
+                    cx.entity(),
+                    self.focus.clone(),
+                    self.line_style(),
+                    LinePaint {
+                        caret_inset,
+                        caret_width: px(1.5),
+                        selection_inset: px(5.0),
+                        mark_inset: px(4.0),
+                        centered: true,
+                        ..palette.into()
                     },
+                    false,
+                    false,
                 )
                 .w_full()
                 .h_full(),
@@ -441,11 +261,15 @@ impl Render for CloudTextInput {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, event: &ui::MouseDownEvent, window, cx| {
-                        window.focus(&this.focus, cx);
-                        if let Some(bounds) = this.bounds {
-                            let line = this.line(bounds, window);
-                            let index = line.index_at_x(event.position.x);
-                            this.buffer.move_caret(index, event.modifiers.shift);
+                        let style = this.line_style();
+                        if this.core.click(
+                            event,
+                            &this.focus,
+                            style,
+                            ClickPreedit::Discard,
+                            window,
+                            cx,
+                        ) {
                             this.notify_changed(window, cx);
                         }
                         cx.stop_propagation();
@@ -457,94 +281,45 @@ impl Render for CloudTextInput {
     }
 }
 
-impl EntityInputHandler for CloudTextInput {
-    fn text_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        adjusted_range: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let len = utf16_len(self.buffer.text());
-        let range = range_utf16.start.min(len)..range_utf16.end.min(len);
-        *adjusted_range = Some(range.clone());
-        if self.secret {
-            return Some("•".repeat(range.len()));
+impl SingleLineHost for CloudTextInput {
+    const REPLACE_EMPTY_PREEDIT: bool = true;
+    fn input(&self) -> &SingleLineCore {
+        &self.core
+    }
+    fn input_mut(&mut self) -> &mut SingleLineCore {
+        &mut self.core
+    }
+    fn line_style(&self) -> LineStyle {
+        LineStyle {
+            placeholder: self.placeholder,
+            text: if self.disabled {
+                self.palette.text_secondary
+            } else {
+                self.palette.text_primary
+            },
+            muted: self
+                .sign_in_theme
+                .map_or(self.palette.text_secondary, |theme| theme.placeholder),
+            ..LineStyle::new(px(if self.sign_in_theme.is_some() {
+                15.0
+            } else {
+                13.0
+            }))
         }
-        let start = utf16_to_byte(self.buffer.text(), range.start);
-        let end = utf16_to_byte(self.buffer.text(), range.end);
-        Some(self.buffer.text()[start..end].to_owned())
     }
-
-    fn selected_text_range(
+    fn ime_active(&self) -> bool {
+        !self.disabled
+    }
+    fn ime_edit(
         &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let (range, reversed) = self.buffer.shown_selection();
-        Some(UTF16Selection { range, reversed })
-    }
-
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.buffer.marked_range()
-    }
-
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.unmark();
-        self.notify_edited(window, cx);
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut SingleLineCore),
     ) {
-        if self.disabled {
-            return;
+        if self.ime_active() {
+            edit(&mut self.core);
+            self.notify_edited(window, cx);
         }
-        self.buffer.replace(range_utf16, text);
-        self.notify_edited(window, cx);
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range_utf16: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.disabled {
-            return;
-        }
-        if new_text.is_empty() {
-            self.buffer.replace(range_utf16, "");
-        } else {
-            self.buffer
-                .mark(range_utf16, new_text, new_selected_range_utf16);
-        }
-        self.notify_edited(window, cx);
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        Some(self.line(bounds, window).range_bounds(range_utf16))
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        Some(self.line(self.bounds?, window).index_at_x(point.x))
     }
 }
+single_line_ime!(CloudTextInput);

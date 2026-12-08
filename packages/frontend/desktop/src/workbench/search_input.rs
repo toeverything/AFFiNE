@@ -1,86 +1,23 @@
-use std::{collections::HashMap, ops::Range, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
-use blocksuite_editor::inline_input::{Utf16ImeBuffer, sanitize_input, utf16_len, utf16_to_byte};
+use blocksuite_editor::inline_input::{Utf16ImeBuffer, sanitize_input};
 use ui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityId, FocusHandle,
-    FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
-    MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, ShapedLine, SharedString, Styled,
-    Task, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, px, size,
+    App, Bounds, Context, Entity, EntityId, FocusHandle, FontWeight, Global, InteractiveElement,
+    IntoElement, KeyDownEvent, Modifiers, MouseDownEvent, ParentElement, Pixels, RenderOnce,
+    Styled, Task, Window, div, px,
 };
 
 use crate::{
     DesktopPalette, DesktopRoute, palette_for,
     quick_search::{QUICK_SEARCH_HEIGHT, QuickCommandId, QuickSearchItem},
     theme_shadow,
+    widgets::{
+        ClickPreedit, input_canvas, single_line_ime,
+        single_line_input::{EditKeyOutcome, LineStyle, SingleLineCore, SingleLineHost},
+    },
 };
 
 use super::{DesktopShellView, SPLIT_BREAKPOINT, interaction::modal_size};
-
-struct SearchLine {
-    line: ShapedLine,
-    bounds: Bounds<Pixels>,
-    origin: Point<Pixels>,
-}
-
-impl SearchLine {
-    fn new(
-        text: SharedString,
-        caret: usize,
-        bounds: Bounds<Pixels>,
-        color: Hsla,
-        window: &Window,
-    ) -> Self {
-        let mut font = ui::font(ui_tokens::FONT_SANS);
-        font.fallbacks = Some(blocksuite_editor::default_font_fallbacks());
-        let run = TextRun {
-            len: text.len(),
-            font,
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window.text_system().shape_line(
-            text,
-            px(ui_tokens::TYPOGRAPHY.font_h6_px),
-            &[run],
-            None,
-        );
-        let caret_x = line.x_for_index(utf16_to_byte(&line.text, caret));
-        let room = (bounds.size.width - px(1.0)).max(px(0.0));
-        let scroll = (caret_x - room).max(px(0.0));
-        let origin = point(bounds.origin.x - scroll, bounds.origin.y);
-        Self {
-            line,
-            bounds,
-            origin,
-        }
-    }
-
-    fn index_at_x(&self, x: Pixels) -> usize {
-        let x = x.clamp(self.bounds.origin.x, self.bounds.right());
-        let byte = self.line.closest_index_for_x(x - self.origin.x);
-        utf16_len(&self.line.text[..byte])
-    }
-
-    fn bounds_for_range(&self, range: Range<usize>) -> Bounds<Pixels> {
-        let x_at = |offset| {
-            self.origin.x
-                + self
-                    .line
-                    .x_for_index(utf16_to_byte(&self.line.text, offset))
-        };
-        let (start, end) = (x_at(range.start), x_at(range.end));
-        let min_x = self.bounds.origin.x;
-        let max_x = self.bounds.right();
-        let left = start.min(end).clamp(min_x, (max_x - px(1.0)).max(min_x));
-        let right = end.max(start).max(left + px(1.0)).min(max_x);
-        Bounds::new(
-            point(left, self.origin.y),
-            size(right - left, self.bounds.size.height),
-        )
-    }
-}
 
 impl DesktopShellView {
     pub(crate) fn show_toast(&self, message: &'static str, cx: &mut Context<Self>) {
@@ -168,23 +105,8 @@ impl DesktopShellView {
         let qs = &mut self.state.quick_search;
         if qs.open && self.search_input.display_text() != qs.query {
             qs.query = sanitize_input(&qs.query, false);
-            self.search_input = Utf16ImeBuffer::new(qs.query.clone(), false);
+            self.search_input = SingleLineCore::new(qs.query.clone());
         }
-    }
-
-    fn search_line(&self, bounds: Bounds<Pixels>, window: &Window) -> SearchLine {
-        let (selection, reversed) = self.search_input.shown_selection();
-        SearchLine::new(
-            self.search_input.display_text().into(),
-            if reversed {
-                selection.start
-            } else {
-                selection.end
-            },
-            bounds,
-            Hsla::default(),
-            window,
-        )
     }
 
     pub(crate) fn click_search_input(
@@ -193,16 +115,18 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.quick_search_focus, cx);
-        if let Some(bounds) = self.state.quick_search.text_bounds {
-            let index = self
-                .search_line(bounds, window)
-                .index_at_x(event.position.x);
-            self.search_input.unmark();
-            self.search_input.move_caret(index, event.modifiers.shift);
+        self.search_input.bounds = self.state.quick_search.text_bounds;
+        let style = self.line_style();
+        if self.search_input.click(
+            event,
+            &self.quick_search_focus,
+            style,
+            ClickPreedit::Commit,
+            window,
+            cx,
+        ) {
             self.search_input_changed(window, cx);
         }
-        window.request_virtual_keyboard();
     }
 
     fn search_input_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -232,8 +156,8 @@ impl DesktopShellView {
     }
 
     fn reset_search_input_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = !self.search_input.display_text().is_empty() || self.search_input.composing();
-        self.search_input = Utf16ImeBuffer::new(String::new(), false);
+        let changed = !self.search_input.text().is_empty() || self.search_input.composing();
+        self.search_input = SingleLineCore::default();
         window.focus(&self.quick_search_focus, cx);
         if changed {
             window.notify_text_input_changed(&self.quick_search_focus);
@@ -251,11 +175,26 @@ impl DesktopShellView {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let command = modifiers.platform || modifiers.control;
-        if key == "escape" {
-            if self.search_input.composing() {
-                self.search_input.cancel_preedit();
+        if self.search_input.composing() {
+            if self
+                .search_input
+                .handle_edit_key(&event.keystroke, window, cx)
+                == EditKeyOutcome::Handled
+            {
                 self.search_input_changed(window, cx);
-            } else if self.state.quick_search.tag_filter_mode {
+                return true;
+            }
+            let refocus = !self.quick_search_focus.is_focused(window);
+            if refocus {
+                window.focus(&self.quick_search_focus, cx);
+            }
+            return refocus;
+        }
+        if key == "tab" {
+            return false;
+        }
+        if key == "escape" {
+            if self.state.quick_search.tag_filter_mode {
                 self.exit_tag_filter_mode(window, cx);
             } else {
                 self.dismiss_modal(window, cx);
@@ -265,9 +204,6 @@ impl DesktopShellView {
         let refocus = !self.quick_search_focus.is_focused(window);
         if refocus {
             window.focus(&self.quick_search_focus, cx);
-        }
-        if self.search_input.composing() {
-            return refocus;
         }
         if key == "backspace"
             && !command
@@ -297,40 +233,25 @@ impl DesktopShellView {
                     self.submit_search_item(item, modifiers, window, cx);
                 }
             }
-            "c" | "x" if command => {
-                let selected = self.search_input.selected_text();
-                if !selected.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
-                    if key == "x" {
-                        self.search_input.replace(None, "");
+            _ => match self
+                .search_input
+                .handle_edit_key(&event.keystroke, window, cx)
+            {
+                EditKeyOutcome::Handled | EditKeyOutcome::Edited => {
+                    self.search_input_changed(window, cx)
+                }
+                EditKeyOutcome::Unhandled if key == "v" && command => return refocus,
+                EditKeyOutcome::Unhandled
+                    if refocus && !command && event.keystroke.key_char.is_some() =>
+                {
+                    if let Some(text) = &event.keystroke.key_char {
+                        // The previous editor owns the input handler until the next draw.
+                        self.search_input.buffer.replace(None, text);
                         self.search_input_changed(window, cx);
                     }
                 }
-            }
-            "v" if command => return refocus,
-            _ => {
-                if self
-                    .search_input
-                    .key_with_word(
-                        key,
-                        modifiers.shift,
-                        command,
-                        modifiers.alt || (modifiers.control && !modifiers.platform),
-                    )
-                    .is_some()
-                {
-                    self.search_input_changed(window, cx);
-                } else if refocus
-                    && !command
-                    && let Some(text) = &event.keystroke.key_char
-                {
-                    // The previous editor owns the input handler until the next draw.
-                    self.search_input.replace(None, text);
-                    self.search_input_changed(window, cx);
-                } else {
-                    return event.keystroke.key_char.is_none() || command;
-                }
-            }
+                _ => return event.keystroke.key_char.is_none() || command,
+            },
         }
         true
     }
@@ -402,141 +323,54 @@ impl DesktopShellView {
 }
 
 pub(crate) fn search_input_handler(
-    input: &Utf16ImeBuffer,
+    _: &Utf16ImeBuffer,
     focus: FocusHandle,
     palette: DesktopPalette,
-    entity: ui::Entity<DesktopShellView>,
+    entity: Entity<DesktopShellView>,
 ) -> impl IntoElement + use<> {
-    let shown = input.display_text().into();
-    let (selection, reversed) = input.shown_selection();
-    let caret = if reversed {
-        selection.start
-    } else {
-        selection.end
+    let style = LineStyle {
+        text: palette.text_primary,
+        ..search_line_style()
     };
-    canvas(
-        move |bounds, window, _| {
-            SearchLine::new(shown, caret, bounds, palette.text_primary, window)
-        },
-        move |bounds, layout, window, cx| {
-            entity.update(cx, |view, _| {
-                view.state.quick_search.text_bounds = Some(bounds);
-            });
-            window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
-
-            if !selection.is_empty() {
-                let byte_range = utf16_to_byte(&layout.line.text, selection.start)
-                    ..utf16_to_byte(&layout.line.text, selection.end);
-                for rect in layout.line.selection_rects_for_range(byte_range) {
-                    let origin = point(layout.origin.x + rect.origin.x, bounds.origin.y);
-                    window.paint_quad(fill(
-                        Bounds::new(origin, size(rect.size.width, bounds.size.height)),
-                        palette.accent_soft,
-                    ));
-                }
-            }
-            let _ = layout.line.paint(
-                layout.origin,
-                bounds.size.height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-            if selection.is_empty() {
-                window.paint_quad(fill(layout.bounds_for_range(caret..caret), palette.accent));
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
+    input_canvas(entity, focus, style, palette.into(), true, true)
+        .absolute()
+        .inset_0()
 }
 
-impl ui::EntityInputHandler for DesktopShellView {
-    fn text_for_range(
+fn search_line_style() -> LineStyle {
+    LineStyle::new(px(ui_tokens::TYPOGRAPHY.font_h6_px))
+}
+
+impl SingleLineHost for DesktopShellView {
+    fn input(&self) -> &SingleLineCore {
+        &self.search_input
+    }
+    fn input_mut(&mut self) -> &mut SingleLineCore {
+        &mut self.search_input
+    }
+    fn line_style(&self) -> LineStyle {
+        search_line_style()
+    }
+    fn set_input_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.state.quick_search.text_bounds = Some(bounds);
+        self.search_input.bounds = Some(bounds);
+    }
+    fn ime_active(&self) -> bool {
+        self.state.quick_search.open
+    }
+    fn ime_edit(
         &mut self,
-        range: Range<usize>,
-        adjusted_range: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let (text, range) = self.search_input.text_for_range(range);
-        *adjusted_range = Some(range);
-        Some(text)
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let (range, reversed) = self.search_input.shown_selection();
-        Some(UTF16Selection { range, reversed })
-    }
-
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.search_input.marked_range()
-    }
-
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.quick_search.open {
-            self.search_input.unmark();
-            self.search_input_changed(window, cx);
-        }
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut SingleLineCore),
     ) {
-        if self.state.quick_search.open {
-            self.search_input.replace(range, text);
+        if self.ime_active() {
+            edit(&mut self.search_input);
             self.search_input_changed(window, cx);
         }
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        selection: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.state.quick_search.open {
-            self.search_input.mark(range, text, selection);
-            self.search_input_changed(window, cx);
-        }
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        self.state.quick_search.open.then(|| {
-            self.search_line(bounds, window)
-                .bounds_for_range(range_utf16)
-        })
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        let bounds = self.state.quick_search.text_bounds?;
-        (self.state.quick_search.open && bounds.contains(&point))
-            .then(|| self.search_line(bounds, window).index_at_x(point.x))
     }
 }
+single_line_ime!(DesktopShellView);
 
 struct ShellToast {
     generation: u64,
@@ -629,6 +463,7 @@ impl RenderOnce for ShellToastOverlay {
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
+    use ui::{ClipboardItem, Hsla, SharedString, TextRun, point, size};
 
     use ui::{
         AnyWindowHandle, AppContext, Application, ApplicationHandle, HeadlessPlatform,
