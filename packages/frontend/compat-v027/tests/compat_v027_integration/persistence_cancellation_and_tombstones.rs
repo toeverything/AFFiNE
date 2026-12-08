@@ -3,8 +3,6 @@
 //! rejection, skeletonless partial-row baseline guard, read-only backup compatibility, and
 //! `WorkspaceRootDoc` reused-`client_id` rotation.
 
-#![cfg(not(target_family = "wasm"))]
-
 use std::{
     future::Future,
     pin::pin,

@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,

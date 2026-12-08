@@ -3,8 +3,6 @@
 //! coalesced 50 ms invalidation timestamp repair, root pull on join, bidirectional pull-and-push
 //! across restarts, and durable permanent-delete tombstone replay.
 
-#![cfg(not(target_family = "wasm"))]
-
 use std::collections::BTreeSet;
 
 use affine_client::{

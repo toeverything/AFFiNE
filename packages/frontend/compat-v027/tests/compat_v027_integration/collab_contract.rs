@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use std::collections::VecDeque;
 
 use affine_client::remote::{
@@ -1409,7 +1407,7 @@ async fn revoked_member_cannot_use_any_collaboration_port() {
     );
 }
 
-#[path = "../../client/tests/support/document_peer.rs"]
+#[path = "../../../client/tests/support/document_peer.rs"]
 mod document_peer;
 
 #[tokio::test]

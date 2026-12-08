@@ -3,8 +3,6 @@
 //! broadcast isolation, zero subdoc seeding for local workspaces without a server, and atomic
 //! flush rollback/retry on storage errors.
 
-#![cfg(not(target_family = "wasm"))]
-
 use affine_client::{
     ClientError, EditorDocMode, HostKind, MemoryHostBridge, SqliteWorkspaceStore, WorkspaceSession,
 };

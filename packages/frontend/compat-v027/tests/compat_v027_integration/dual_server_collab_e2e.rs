@@ -4,8 +4,6 @@
 //! Set AFFINE_COLLAB_SEAT_SEED to a fixture command that adds seven members to a workspace.
 //! Use the server compactor with a zero history interval to record each test edit.
 
-#![cfg(not(target_family = "wasm"))]
-
 use std::{
     cell::RefCell,
     io::{BufRead, BufReader, Write},
@@ -76,7 +74,7 @@ struct Driver {
 impl Driver {
     fn start(origin: &CanonicalOrigin) -> Rc<RefCell<Self>> {
         let modules = std::env::var("AFFINE_NODE_MODULES_ROOT").expect("Socket.IO SDK directory");
-        let source = include_str!("support/collab-socket.mjs");
+        let source = include_str!("../support/collab-socket.mjs");
         let mut child = Command::new("node")
             .args([
                 "--input-type=module",

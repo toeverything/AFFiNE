@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use affine_client::{
     ClientError, ClientResult, EditorDocMode, HostBridge, HostKind, WorkspaceSession, WsHandle,
 };

@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use affine_client::session::{MAX_UNVERIFIED_REMOTE_BYTES, MAX_UNVERIFIED_REMOTE_DOCS};
 use std::sync::{Arc, Mutex};
 

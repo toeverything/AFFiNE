@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use std::{
     collections::VecDeque,
     future::Future,
@@ -173,7 +171,7 @@ fn notification() -> Value {
 macro_rules! document {
     ($name:literal) => {
         include_str!(concat!(
-            "../../../common/graphql/src/graphql/",
+            "../../../../common/graphql/src/graphql/",
             $name,
             ".gql"
         ))
