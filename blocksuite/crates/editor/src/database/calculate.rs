@@ -371,10 +371,7 @@ pub(super) fn render_calc_footer(
             });
         }
     }
-    prims.push(DbRenderCtx::hairline(
-        FlowRect::new(start_x, y + CALC_ROW_HEIGHT - 1.0, x - start_x, 1.0),
-        ctx.inside_border(),
-    ));
+    // `column-stats-bar.ts`: the statistics row has no border of its own.
     CALC_ROW_HEIGHT
 }
 

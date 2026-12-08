@@ -25,6 +25,19 @@ pub(super) fn column_name_for<'a>(view_cols: &'a [DatabaseColumn], col_id: &'a s
         .map_or(col_id, |c| c.name.as_str())
 }
 
+/// The `ui-tokens` icon of a toolbar button. The `0.27.5` search tool is the `SearchIcon`
+/// button, so `Search` shows that icon. `Filter` and `Sort` keep their labels until `ui-tokens`
+/// carries `FilterIcon` and `SortIcon`. `Group by` and `Properties` are rows of the `0.27.5`
+/// view options menu, not toolbar icons, so they keep their labels too.
+pub(super) fn toolbar_icon(
+    panel: ActiveToolbarPanel,
+) -> Option<&'static ui_tokens::icons::IconDef> {
+    match panel {
+        ActiveToolbarPanel::Search => Some(&ui_tokens::icons::SEARCH),
+        _ => None,
+    }
+}
+
 pub(super) fn toolbar_buttons<'a>(
     ctx: &DbRenderCtx<'a>,
     view: &DatabaseView,

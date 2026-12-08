@@ -13,7 +13,7 @@ use std::{
 mod hover;
 mod icons;
 
-pub use hover::{HoverController, HoverPhase, safe_bridge_contains};
+pub use hover::{HoverController, HoverPhase, TableScreenBox, safe_bridge_contains};
 pub use icons::{ChromeIcon, chrome_icon, duotone_text_badge};
 
 use ui::{

@@ -296,13 +296,18 @@ impl Overlays {
             .rounded(px(4.0))
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.text_secondary)
+            .text_color(palette.text_primary)
             .child(lang_display.clone());
         if !scene.page_readonly {
-            lang_btn = lang_btn.child(icon("ArrowDownSmallIcon", 16.0, palette.icon));
+            // `lang-button.ts`: `icon-button` text in `text-primary`, chevron in `icon/primary`.
+            let chevron = palette
+                .theme
+                .css_var("--affine-v2-icon-primary")
+                .unwrap_or(palette.icon);
+            lang_btn = lang_btn.child(icon("ArrowDownSmallIcon", 16.0, chevron));
             if interactive {
                 lang_btn = lang_btn
                     .cursor_pointer()

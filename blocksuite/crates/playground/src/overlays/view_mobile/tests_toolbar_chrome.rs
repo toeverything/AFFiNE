@@ -382,10 +382,12 @@ fn simple_table_hover_affordances_and_axis_pills_replace_text_bar() {
     load_state(&s, state);
     let f0 = s.frame();
     let tbl = by_id(&f0, "page.block.t1").expect("table block");
+    // The first cell: neither in the last row nor in the last column. The table is only as
+    // wide as its columns, so a point beside it would hover the last column.
     move_to(
         &s,
-        tbl.bounds.x + tbl.bounds.width * 0.5,
-        tbl.bounds.y + tbl.bounds.height * 0.5,
+        tbl.bounds.x + 24.0,
+        tbl.bounds.y + tbl.bounds.height * 0.25,
         false,
     );
     s.platform.advance_clock(Duration::from_millis(250));
@@ -399,7 +401,10 @@ fn simple_table_hover_affordances_and_axis_pills_replace_text_bar() {
         .into_iter()
         .filter(|id| by_id(&f_hover, &format!("overlay.table_hover.{id}")).is_some())
         .count();
-    assert!(active <= 1, "only the nearby edge can be active");
+    assert_eq!(
+        active, 0,
+        "only a cell of the last row or column shows an add bar"
+    );
     let col_pill = by_id(&f_hover, "overlay.table_hover.col_pill").expect("top 28x16 col pill");
     assert!(by_id(&f_hover, "overlay.table_hover.row_pill").is_some());
 

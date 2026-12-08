@@ -4,11 +4,13 @@
 mod json_ops;
 mod panels;
 
+use std::rc::Rc;
+
 use blocksuite_playground_doc::read::DatabaseView;
 
 use crate::{
-    block_flow::{FlowRect, InlineAlign, InlineStyle},
-    theme::{FONT_SANS, TYPOGRAPHY},
+    block_flow::{FlowRect, InlineAlign, InlineLayout, InlineStyle},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
@@ -29,7 +31,7 @@ pub use json_ops::{
     remove_filter_condition_json, remove_sort_rule_json, rule_to_condition_json,
     toggle_sort_rule_dir_json, upsert_sort_rule_json,
 };
-use panels::{column_name_for, toolbar_buttons};
+use panels::{column_name_for, toolbar_buttons, toolbar_icon};
 
 /// Transient draft rule inside the Filter panel before clicking Apply.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -86,17 +88,18 @@ pub(super) fn render_inline_toolbar_triggers(
         };
         let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 500.0, ink);
         let (_, layout) = ctx.truncate_text(&label, style, 150.0, btn_h);
-        let btn_w = (layout.content_width().ceil() + 14.0).clamp(44.0, 160.0);
+        let tool = ToolFace::new(toolbar_icon(panel_kind), is_active_rule, layout);
+        let btn_w = tool.width();
         if idx > 0 {
             total_w += gap;
         }
         total_w += btn_w;
-        measured.push((is_open, is_active_rule, hit_kind, layout, btn_w));
+        measured.push((is_open, is_active_rule, hit_kind, tool, btn_w, ink));
     }
 
     let mut cursor = (strip_right - total_w).max(8.0);
     let mut panel_anchor = None;
-    for (is_open, is_active_rule, hit_kind, layout, btn_w) in measured {
+    for (is_open, is_active_rule, hit_kind, tool, btn_w, ink) in measured {
         let rect = axis.map_rect(FlowRect::new(cursor, btn_y, btn_w, btn_h));
         let fill = if is_open {
             Some(ctx.palette.brand.opacity(0.14))
@@ -114,17 +117,7 @@ pub(super) fn render_inline_toolbar_triggers(
                 dashed: false,
             });
         }
-        prims.push(DatabasePrim::Text {
-            x: rect.x + 7.0,
-            y: rect.y,
-            layout,
-            clip: Some(FlowRect::new(
-                rect.x + 3.0,
-                rect.y,
-                (rect.w - 6.0).max(1.0),
-                btn_h,
-            )),
-        });
+        tool.paint(rect, ink, prims);
         authoring_hits.push(DatabaseAuthoringHit {
             rect,
             kind: hit_kind,
@@ -137,6 +130,79 @@ pub(super) fn render_inline_toolbar_triggers(
     }
 
     (total_w, panel_anchor)
+}
+
+const TOOL_ICON: f32 = 16.0;
+const TOOL_ICON_GAP: f32 = 4.0;
+/// `0.27.5` data-view tool buttons are a 16 px icon in 6 px padding.
+const TOOL_ICON_BUTTON: f32 = TOOL_ICON + 12.0;
+
+/// What a toolbar button shows: a tool with a `ui-tokens` icon shows only that icon, as the
+/// `0.27.5` data-view tools do, and adds its label while it carries a state (`Search: <query>`);
+/// a tool without an icon shows its label.
+struct ToolFace {
+    icon: Option<&'static ui_tokens::icons::IconDef>,
+    label: Option<Rc<InlineLayout>>,
+}
+
+impl ToolFace {
+    fn new(
+        icon: Option<&'static ui_tokens::icons::IconDef>,
+        stateful: bool,
+        layout: Rc<InlineLayout>,
+    ) -> Self {
+        let label = (icon.is_none() || stateful).then_some(layout);
+        Self { icon, label }
+    }
+
+    fn width(&self) -> f32 {
+        let icon_w = if self.icon.is_some() {
+            TOOL_ICON + TOOL_ICON_GAP
+        } else {
+            0.0
+        };
+        match &self.label {
+            Some(label) => {
+                (label.content_width().ceil() + 14.0 + icon_w).clamp(44.0, 160.0 + icon_w)
+            }
+            None => TOOL_ICON_BUTTON,
+        }
+    }
+
+    fn paint(self, rect: FlowRect, ink: ui::Hsla, prims: &mut Vec<DatabasePrim>) {
+        let icon_x = if self.label.is_some() {
+            rect.x + 7.0
+        } else {
+            rect.x + (rect.w - TOOL_ICON) * 0.5
+        };
+        let mut text_x = rect.x + 7.0;
+        if let Some(def) = self.icon {
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(
+                    icon_x,
+                    rect.y + (rect.h - TOOL_ICON) * 0.5,
+                    TOOL_ICON,
+                    TOOL_ICON,
+                ),
+                icon: IconPaint::from_def(def),
+                color: ink,
+            });
+            text_x += TOOL_ICON + TOOL_ICON_GAP;
+        }
+        if let Some(layout) = self.label {
+            prims.push(DatabasePrim::Text {
+                x: text_x,
+                y: rect.y,
+                layout,
+                clip: Some(FlowRect::new(
+                    rect.x + 3.0,
+                    rect.y,
+                    (rect.w - 6.0).max(1.0),
+                    rect.h,
+                )),
+            });
+        }
+    }
 }
 
 /// Render active Filter / Sort rule chips below the toolbar row when at least one rule exists.
@@ -333,7 +399,8 @@ pub(super) fn render_view_toolbar(
         };
         let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, ink);
         let (_, layout) = ctx.truncate_text(&label, style, 150.0, btn_h);
-        let btn_w = (layout.content_width().ceil() + 14.0).clamp(44.0, 160.0);
+        let tool = ToolFace::new(toolbar_icon(panel_kind), is_active_rule, layout);
+        let btn_w = tool.width();
         if cursor + btn_w > strip_right && cursor > strip_left {
             cursor = strip_left;
             y += btn_h + 4.0;
@@ -355,17 +422,7 @@ pub(super) fn render_view_toolbar(
                 dashed: false,
             });
         }
-        prims.push(DatabasePrim::Text {
-            x: rect.x + 7.0,
-            y: rect.y,
-            layout,
-            clip: Some(FlowRect::new(
-                rect.x + 3.0,
-                rect.y,
-                (rect.w - 6.0).max(1.0),
-                btn_h,
-            )),
-        });
+        tool.paint(rect, ink, prims);
         authoring_hits.push(DatabaseAuthoringHit {
             rect,
             kind: hit_kind,

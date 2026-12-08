@@ -13,7 +13,7 @@ use crate::{
     block_flow::{FlowLayout, FlowRect, PageViewport},
     overlays::{
         TOOLBAR_CHROME_BORDER, TableAddDrag, TableAddDragKind, TableAxisMenu, TableColResizeDrag,
-        chrome_border_color, chrome_panel_bg,
+        TableScreenBox, chrome_border_color, chrome_panel_bg,
     },
     theme::{Palette, TYPOGRAPHY},
 };
@@ -60,33 +60,17 @@ impl PlaygroundView {
         }
 
         let scroll_x = self.overlays.code_scroll_x(active_block_id);
-        let (min_x, min_y, max_r, max_b) = block.body.table_cells.iter().fold(
-            (f32::INFINITY, f32::INFINITY, 0.0_f32, 0.0_f32),
-            |(lx, ty, mr, mb), c| {
-                (
-                    lx.min(c.rect.x),
-                    ty.min(c.rect.y),
-                    mr.max(c.rect.right()),
-                    mb.max(c.rect.bottom()),
-                )
-            },
-        );
-        if !min_x.is_finite() || !min_y.is_finite() {
-            return None;
-        }
-        let table_screen_left = (v.column_x + block.x + min_x - scroll_x).round();
-        let table_screen_right = (v.column_x + block.x + max_r - scroll_x)
-            .min(v.column_x + block.x + block.body.width)
-            .round();
-        let table_screen_top = (block.y + min_y - v.scroll_y).round();
-        let table_screen_bottom = (block.y + max_b - v.scroll_y).round();
-        if table_screen_bottom < 0.0 || table_screen_top > v.height {
-            return None;
-        }
-        let vis_top = table_screen_top.max(0.0).ceil();
-        let vis_bottom = table_screen_bottom.min(v.height).floor();
-        let table_vis_h = (vis_bottom - vis_top).max(0.0);
-        let table_vis_w = (table_screen_right - table_screen_left).max(0.0);
+        let grid = TableScreenBox::new(
+            block,
+            scroll_x,
+            v.column_x,
+            v.scroll_y,
+            (viewport_width, v.height),
+        )?;
+        let (table_screen_left, table_screen_right) = (grid.left, grid.right);
+        let (vis_top, table_screen_bottom) = (grid.top, grid.bottom);
+        let table_vis_h = (grid.bottom - grid.top).max(0.0);
+        let table_vis_w = grid.right - grid.left;
 
         let now_ms = self.now_ms(cx);
         let fade = if focused_cell.is_some() {
@@ -193,17 +177,19 @@ impl PlaygroundView {
             }
         }
 
-        // 2. Hover-revealed 16 px add-column bar (right), add-row bar (bottom), and 16 × 16 corner.
-        let bar_idle = palette
-            .theme
-            .css_var("--affine-v2-table-indicator-hover")
-            .unwrap_or(palette.hover);
-        let bar_hover = palette
-            .theme
-            .css_var("--affine-v2-table-indicator-drag")
-            .unwrap_or(palette.border);
-        let plus_ink = palette.text_secondary;
+        // 2. Hover-revealed 16 px add-column bar (right), add-row bar (bottom), and 16 × 16 corner
+        //    (BlockSuite `add-button-css.ts`: `hoverOverlay` + `icon.secondary` at rest,
+        //    `table.indicator.drag` + `icon.primary` while hovered or dragged).
+        let token = |name: &str, fallback| palette.theme.css_var(name).unwrap_or(fallback);
+        let bar_idle = token("--affine-v2-layer-background-hoverOverlay", palette.hover);
+        let bar_hot = token("--affine-v2-table-indicator-drag", palette.border);
+        let ink_idle = token("--affine-v2-icon-secondary", palette.icon);
+        let ink_hot = token("--affine-v2-icon-primary", palette.text_secondary);
         let bid_owned = active_block_id.to_string();
+        let pointer = hover
+            .pointer
+            .filter(|_| hover.block_id.as_deref() == Some(active_block_id));
+        let drag_kind = hover.add_drag.as_ref().map(|d| d.kind);
 
         let make_add_bar = |id: &'static str,
                             snap_suffix: &'static str,
@@ -211,6 +197,13 @@ impl PlaygroundView {
                             cursor: CursorStyle,
                             kind: TableAddDragKind,
                             cx: &mut ui::Context<Self>| {
+            let hot = drag_kind == Some(kind)
+                || pointer.and_then(|p| grid.add_bar_at(p)) == Some((kind, true));
+            let (bg, ink) = if hot {
+                (bar_hot, ink_hot)
+            } else {
+                (bar_idle, ink_idle)
+            };
             let bid = bid_owned.clone();
             let (init_r, init_c) = match kind {
                 TableAddDragKind::Row => (1, 0),
@@ -224,17 +217,13 @@ impl PlaygroundView {
                 .top(px(rect.y))
                 .w(px(rect.w))
                 .h(px(rect.h))
-                .rounded(px(4.0))
-                .bg(bar_idle)
+                .rounded(px(2.0))
+                .bg(bg)
                 .opacity(fade)
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor(cursor)
-                .hover(move |s| s.bg(bar_hover))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(plus_ink)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -273,37 +262,56 @@ impl PlaygroundView {
                             Some("root.canvas"),
                         )
                         .snapshot_text("+")
-                        .child("+"),
+                        .child(
+                            ui::canvas(
+                                |_, _, _| (),
+                                move |bounds, (), window, cx| {
+                                    crate::theme::IconPaint::from_def(&crate::theme::icons::PLUS)
+                                        .paint(bounds, ink, window, cx);
+                                },
+                            )
+                            .w(px(16.0))
+                            .h(px(16.0)),
+                        ),
                 )
         };
 
+        // BlockSuite `add-button.ts` (`tdMouseEnter`): on the cell grid, a cell of the last
+        // column, the last row, or both reveals that bar. Off the grid, only the bar under the
+        // pointer shows, so the pills and the gaps beside the grid reveal none.
         let dragging_axis = self.table_axis_dragging(active_block_id);
-        let active = hover.add_drag.as_ref().map(|d| d.kind).or_else(|| {
-            if dragging_axis
-                || pinned.is_some()
-                || hover.block_id.as_deref() != Some(active_block_id)
-            {
-                return None;
+        let last_column_id = block
+            .body
+            .table_cells
+            .iter()
+            .max_by(|a, b| a.rect.right().total_cmp(&b.rect.right()))
+            .map(|c| c.column_id.as_str());
+        let last_row_id = block
+            .body
+            .table_cells
+            .iter()
+            .max_by(|a, b| a.rect.bottom().total_cmp(&b.rect.bottom()))
+            .map(|c| c.row_id.as_str());
+        let shown = |kind: TableAddDragKind| -> bool {
+            if let Some(drag) = drag_kind {
+                return drag == kind;
             }
-            let (x, y) = hover.pointer?;
-            let near_right = (table_screen_right - 12.0..=table_screen_right + 20.0).contains(&x);
-            let near_bottom =
-                (table_screen_bottom - 12.0..=table_screen_bottom + 20.0).contains(&y);
-            match (near_right, near_bottom) {
-                (true, true) => Some(TableAddDragKind::Both),
-                (true, false) if (vis_top..=vis_bottom).contains(&y) => {
-                    Some(TableAddDragKind::Column)
-                }
-                (false, true) if (table_screen_left..=table_screen_right).contains(&x) => {
-                    Some(TableAddDragKind::Row)
-                }
-                _ => None,
+            if dragging_axis || pinned.is_some() || pointer.is_none() {
+                return false;
             }
-        });
-        if active == Some(TableAddDragKind::Column)
-            && table_vis_h > 0.0
-            && table_screen_right + 18.0 <= viewport_width
-        {
+            if let Some(p) = pointer.filter(|&p| !grid.grid_contains(p)) {
+                return grid.add_bar_at(p).map(|(bar, _)| bar) == Some(kind);
+            }
+            let last_col =
+                hover.column_id.is_some() && hover.column_id.as_deref() == last_column_id;
+            let last_row = hover.row_id.is_some() && hover.row_id.as_deref() == last_row_id;
+            match kind {
+                TableAddDragKind::Column => last_col,
+                TableAddDragKind::Row => last_row,
+                TableAddDragKind::Both => last_col && last_row,
+            }
+        };
+        if shown(TableAddDragKind::Column) && table_vis_h > 0.0 && grid.right_fits {
             layer = layer.child(make_add_bar(
                 "tbl-hover-add-col",
                 "add_col",
@@ -313,10 +321,7 @@ impl PlaygroundView {
                 cx,
             ));
         }
-        if active == Some(TableAddDragKind::Row)
-            && table_vis_w > 0.0
-            && table_screen_bottom + 18.0 <= v.height
-        {
+        if shown(TableAddDragKind::Row) && grid.bottom_fits {
             layer = layer.child(make_add_bar(
                 "tbl-hover-add-row",
                 "add_row",
@@ -331,10 +336,7 @@ impl PlaygroundView {
                 cx,
             ));
         }
-        if active == Some(TableAddDragKind::Both)
-            && table_screen_right + 18.0 <= viewport_width
-            && table_screen_bottom + 18.0 <= v.height
-        {
+        if shown(TableAddDragKind::Both) && grid.right_fits && grid.bottom_fits {
             layer = layer.child(make_add_bar(
                 "tbl-hover-add-corner",
                 "add_corner",
@@ -408,8 +410,8 @@ impl PlaygroundView {
         let pill_bg = chrome_panel_bg(palette);
         let pill_border = chrome_border_color(palette);
         let pill_shadow = palette.theme.shadows("--affine-button-shadow");
-        let mut col_pill_anchor = FlowRect::new(table_screen_left, table_screen_top, 28.0, 16.0);
-        let mut row_pill_anchor = FlowRect::new(table_screen_left, table_screen_top, 16.0, 28.0);
+        let mut col_pill_anchor = FlowRect::new(table_screen_left, vis_top, 28.0, 16.0);
+        let mut row_pill_anchor = FlowRect::new(table_screen_left, vis_top, 16.0, 28.0);
 
         if !dragging_axis
             && let (Some(rid), Some(cid)) = (target_row_id, target_col_id)
@@ -423,7 +425,7 @@ impl PlaygroundView {
             let col_x = (col_cx - 14.0)
                 .clamp(4.0, (viewport_width - 32.0).max(4.0))
                 .round();
-            let col_y = (table_screen_top - 18.0).max(4.0).round();
+            let col_y = (vis_top - 18.0).max(4.0).round();
             col_pill_anchor = FlowRect::new(col_x, col_y, 28.0, 16.0);
 
             let (bid_c, rid_c, cid_c) = (bid_owned.clone(), rid.to_string(), cid.to_string());

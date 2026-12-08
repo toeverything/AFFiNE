@@ -1812,7 +1812,7 @@ mod tests {
             let first = &block.body.table_cells.first().unwrap().rect;
             let last = &block.body.table_cells.last().unwrap().rect;
             let x = if bar.ends_with("add_row") {
-                (first.x + last.right()) * 0.5
+                first.x + 2.0
             } else {
                 last.right() - 2.0
             };
@@ -2077,12 +2077,15 @@ mod tests {
             let (x, y) = table_edge(&session, &id);
             session.pointer(x, y, false);
             let frame = session.settle();
+            // The last row reveals the row bar, the last column the column bar, and the last
+            // cell all three (`add-button.ts`).
             for other in ["add_row", "add_col", "add_corner"] {
                 assert_eq!(
                     frame
                         .elements
                         .contains_key(&format!("overlay.table_hover.{other}")),
-                    other == bar
+                    other == bar || bar == "add_corner",
+                    "{bar} hover shows {other}"
                 );
             }
             let (x, y) = center(&frame, &id);
@@ -3430,5 +3433,199 @@ mod tests {
                 .elements
                 .contains_key("overlay.embed_toolbar.open_menu_trigger")
         );
+    }
+
+    #[test]
+    fn table_add_bars_follow_the_last_row_and_column_in_both_themes() {
+        let bars = [
+            "overlay.table_hover.add_row",
+            "overlay.table_hover.add_col",
+            "overlay.table_hover.add_corner",
+        ];
+        for (theme, label) in [
+            (PlaygroundTheme::Light, "light"),
+            (PlaygroundTheme::Dark, "dark"),
+        ] {
+            let options = PlaygroundOptions {
+                theme,
+                ..PlaygroundOptions::default()
+            };
+            let session = open_page(800, options, |state| {
+                add(home(state), "t", table(&[["a0", "b0"], ["a1", "b1"]]));
+            });
+            // (hovered cell, shown bars as `add_row`, `add_col`, `add_corner`)
+            for ((row, col), shown) in [
+                ((0, 0), [false, false, false]),
+                ((1, 0), [true, false, false]),
+                ((0, 1), [false, true, false]),
+                ((1, 1), [true, true, true]),
+            ] {
+                let (x, y) = cell_center(&session, row, col);
+                session.pointer(x, y, false);
+                let frame = session.settle();
+                for (bar, expected) in bars.iter().zip(shown) {
+                    assert_eq!(
+                        frame.elements.contains_key(*bar),
+                        expected,
+                        "{label}: cell ({row}, {col}) shows {bar}"
+                    );
+                }
+                if (row, col) == (1, 1) {
+                    save_editor_interaction_evidence(
+                        &session,
+                        &format!("table-add-bars-{label}.png"),
+                    );
+                    let (bx, by) = center(&frame, "overlay.table_hover.add_col");
+                    session.pointer(bx, by, false);
+                    let frame = session.settle();
+                    assert!(frame.elements.contains_key("overlay.table_hover.add_col"));
+                    save_editor_interaction_evidence(
+                        &session,
+                        &format!("table-add-col-hot-{label}.png"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The shown add bars and axis pills, as (`add_row`, `add_col`, `add_corner`, pills).
+    fn table_controls(frame: &ui::FrameSnapshot) -> [bool; 4] {
+        [
+            "overlay.table_hover.add_row",
+            "overlay.table_hover.add_col",
+            "overlay.table_hover.add_corner",
+            "overlay.table_hover.col_pill",
+        ]
+        .map(|id| frame.elements.contains_key(id))
+    }
+
+    #[test]
+    fn table_add_bars_off_the_cell_grid_show_only_the_bar_under_the_pointer() {
+        let session = open_page(800, PlaygroundOptions::default(), |state| {
+            add(home(state), "t", table(&[["a0", "b0"], ["a1", "b1"]]));
+        });
+        let (x01, y01) = cell_center(&session, 0, 1);
+        session.pointer(x01, y01, false);
+        let frame = session.settle();
+        assert_eq!(table_controls(&frame), [false, true, false, true]);
+        let col_bar = element(&frame, "overlay.table_hover.add_col").bounds;
+        let col_pill = center(&frame, "overlay.table_hover.col_pill");
+        let block_right = session.view(|v, _| {
+            let layout = v.flow_layout().unwrap();
+            let block = layout.block("t").unwrap();
+            v.current_page_geometry(1280.0).column_x + block.x + block.body.width
+        });
+        for (case, (x, y), shown) in [
+            (
+                "the lower half of the add-column bar beside the last row",
+                (
+                    col_bar.x + col_bar.width * 0.5,
+                    col_bar.y + col_bar.height * 0.75,
+                ),
+                [false, true, false, true],
+            ),
+            ("the column pill", col_pill, [false, false, false, true]),
+            (
+                "the empty block area beside the narrow table",
+                (block_right - 24.0, y01),
+                [false, false, false, false],
+            ),
+        ] {
+            session.pointer(x, y, false);
+            assert_eq!(table_controls(&session.settle()), shown, "{case}");
+        }
+    }
+
+    #[test]
+    fn wide_table_add_bars_stay_inside_the_block_and_add_columns_only_at_its_real_end() {
+        let wide: Vec<String> = (0..10).map(|i| format!("col{i} alpha beta")).collect();
+        let session = open_page(800, PlaygroundOptions::default(), |state| {
+            add(
+                home(state),
+                "t",
+                BlockSpec::Table {
+                    rows: vec![wide.clone(), wide],
+                },
+            );
+        });
+        // (part of the horizontal scroll range, whether the last column is in view)
+        for (part, at_end) in [(0.0, false), (0.5, false), (1.0, true)] {
+            let case = format!("scrolled {part}");
+            let (left, right, first_y, last_y) = session.view(|v, cx| {
+                let layout = v.flow_layout().unwrap();
+                let block = layout.block("t").unwrap();
+                let cells = &block.body.table_cells;
+                let content_right = cells.iter().map(|c| c.rect.right()).fold(0.0_f32, f32::max);
+                assert!(
+                    content_right > block.body.width + 200.0,
+                    "the table is wide"
+                );
+                let row_y = |r: crate::block_flow::FlowRect| {
+                    crate::TOPBAR_HEIGHT + block.y + r.y + r.h * 0.5 - v.scroll_y
+                };
+                let first = cells
+                    .iter()
+                    .min_by(|a, b| a.rect.y.total_cmp(&b.rect.y))
+                    .unwrap();
+                let last = cells
+                    .iter()
+                    .max_by(|a, b| a.rect.bottom().total_cmp(&b.rect.bottom()))
+                    .unwrap();
+                let left = v.current_page_geometry(1280.0).column_x + block.x;
+                let out = (
+                    left,
+                    left + block.body.width,
+                    row_y(first.rect),
+                    row_y(last.rect),
+                );
+                let scroll_x = (content_right - block.body.width) * part;
+                drop(layout);
+                v.overlays.set_code_scroll_x("t", scroll_x);
+                cx.notify();
+                out
+            });
+            session.settle();
+
+            // Beside the end of the block, level with the first row.
+            session.pointer(right + 10.0, first_y, false);
+            let frame = session.settle();
+            assert_eq!(
+                frame.elements.contains_key("overlay.table_hover.add_col"),
+                at_end,
+                "{case}: add-column bar"
+            );
+            assert!(
+                !frame
+                    .elements
+                    .contains_key("overlay.table_hover.add_corner"),
+                "{case}: corner handle"
+            );
+
+            // A cell of the last row in view.
+            session.pointer(left + 40.0, last_y, false);
+            let frame = session.settle();
+            let bar = element(&frame, "overlay.table_hover.add_row").bounds;
+            assert!(
+                bar.x >= left && bar.x + bar.width <= right,
+                "{case}: add-row bar {bar:?} leaves the visible table {left}..{right}"
+            );
+            if at_end {
+                let rows = table_data(&session).rows.len();
+                session.click(&frame, "overlay.table_hover.add_row");
+                session.settle();
+                assert_eq!(table_data(&session).rows.len(), rows + 1, "{case}: add row");
+
+                session.pointer(right + 10.0, first_y, false);
+                let frame = session.settle();
+                let columns = table_data(&session).columns.len();
+                session.click(&frame, "overlay.table_hover.add_col");
+                session.settle();
+                assert_eq!(
+                    table_data(&session).columns.len(),
+                    columns + 1,
+                    "{case}: add column"
+                );
+            }
+        }
     }
 }

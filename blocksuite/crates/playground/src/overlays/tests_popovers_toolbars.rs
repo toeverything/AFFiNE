@@ -2347,4 +2347,67 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn format_highlight_menu_stays_inside_the_viewport_for_low_selections() {
+        // `createButtonPopper`: the menu takes the side with more room and scrolls inside
+        // `availableHeight`, so its last `Background` row stays reachable in short windows.
+        for (width, height, theme, label) in [
+            (1280_u32, 800_u32, PlaygroundTheme::Light, "light"),
+            (1280, 800, PlaygroundTheme::Dark, "dark"),
+            // The narrowest short window that keeps the floating toolbar: below 600 px the
+            // standalone view docks the keyboard toolbar instead.
+            (640, 400, PlaygroundTheme::Light, "light"),
+        ] {
+            let session = open(width, height, theme);
+            let block = "showcase-numbered-2";
+            let target = height as f32 * 0.72;
+            session.view(|v, cx| {
+                let y = v.flow_layout().unwrap().block(block).unwrap().y;
+                v.scroll_y = (y - (target - crate::TOPBAR_HEIGHT)).max(0.0);
+                cx.notify();
+            });
+            session.settle();
+            let screen_y = session.view(|v, _| {
+                crate::TOPBAR_HEIGHT + v.flow_layout().unwrap().block(block).unwrap().y
+                    - v.scroll_offset()
+            });
+            assert!(
+                screen_y > height as f32 * 0.5,
+                "{width}x{height}: selection at {screen_y} is not in the lower half"
+            );
+            session.overlay(OverlayEvent::SetSelection(Some(ActiveSelection {
+                block_id: block.into(),
+                start_utf16: 0,
+                end_utf16: 6,
+            })));
+            let frame = session.settle();
+            session.click(&frame, "overlay.format_toolbar.highlight");
+            session.settle();
+            session.overlay(OverlayEvent::HighlightMenuScroll(-10_000.0));
+            let frame = session.settle();
+            let ctx = format!("{width}x{height} {label}");
+            maybe_save_evidence(
+                &session,
+                &format!("highlight-menu-{width}x{height}-{label}.png"),
+            );
+            let menu = element(&frame, "overlay.format_toolbar.highlight_menu").bounds;
+            assert!(
+                menu.y >= crate::TOPBAR_HEIGHT && menu.y + menu.height <= height as f32,
+                "{ctx}: menu {menu:?} leaves the viewport"
+            );
+            let last = element(&frame, "overlay.format_toolbar.highlight.background.grey").bounds;
+            assert!(
+                last.y >= menu.y && last.y + last.height <= menu.y + menu.height,
+                "{ctx}: last background row {last:?} is cut by the menu {menu:?}"
+            );
+            session.click(&frame, "overlay.format_toolbar.highlight.background.grey");
+            assert!(
+                marks_in_range(&session.text(block), 0, 6)
+                    .background
+                    .is_some(),
+                "{ctx}: the last background row is not clickable"
+            );
+        }
+    }
 }

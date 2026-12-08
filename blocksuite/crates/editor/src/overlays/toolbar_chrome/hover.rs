@@ -7,76 +7,120 @@ use crate::{
     overlays::{OverlayScene, Overlays, TableAddDragKind, TableHoverState},
 };
 
-struct TableAddZones {
-    left: f32,
-    right: f32,
-    bottom: f32,
-    vis_top: f32,
-    vis_bottom: f32,
-    right_fits: bool,
-    bottom_fits: bool,
+/// The screen box of a Simple Table's cell grid, clipped to its block (a wide table scrolls
+/// sideways inside it) and to the viewport. The hover tracker and the add bars share it, so a
+/// bar is drawn where it is hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableScreenBox {
+    /// Visible grid edges on the pixel grid, viewport-relative (`y` below the top bar).
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+    /// Whether the 16 px add bar 2 px past the end or bottom grid edge shows: that edge is the
+    /// table's own (not cut by the block or the viewport) and the bar fits in the viewport.
+    pub right_fits: bool,
+    pub bottom_fits: bool,
+    /// Where the block-local origin of the cells lies on the screen, and the unrounded
+    /// block-local extent of the cells.
+    origin: (f32, f32),
+    cells: (f32, f32, f32, f32),
 }
 
-fn table_add_zones(
-    block: &FlowBlock,
-    scroll_x: f32,
-    scene: &OverlayScene<'_>,
-) -> Option<TableAddZones> {
-    let (min_x, min_y, max_r, max_b) = block.body.table_cells.iter().fold(
-        (f32::INFINITY, f32::INFINITY, 0.0_f32, 0.0_f32),
-        |(lx, ty, mr, mb), c| {
+impl TableScreenBox {
+    /// `None` for a table without cells or one completely outside the viewport.
+    pub fn new(
+        block: &FlowBlock,
+        scroll_x: f32,
+        column_x: f32,
+        scroll_y: f32,
+        (viewport_w, viewport_h): (f32, f32),
+    ) -> Option<Self> {
+        let (min_x, min_y, max_r, max_b) = block.body.table_cells.iter().fold(
             (
-                lx.min(c.rect.x),
-                ty.min(c.rect.y),
-                mr.max(c.rect.right()),
-                mb.max(c.rect.bottom()),
-            )
-        },
-    );
-    if !min_x.is_finite() || !min_y.is_finite() {
-        return None;
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ),
+            |(lx, ty, mr, mb), c| {
+                (
+                    lx.min(c.rect.x),
+                    ty.min(c.rect.y),
+                    mr.max(c.rect.right()),
+                    mb.max(c.rect.bottom()),
+                )
+            },
+        );
+        if !min_x.is_finite() || !min_y.is_finite() {
+            return None;
+        }
+        let block_left = column_x + block.x;
+        let origin = (block_left - scroll_x, block.y - scroll_y);
+        let block_right = (block_left + block.body.width).round();
+        let left = (origin.0 + min_x).max(block_left).round();
+        let raw_right = (origin.0 + max_r).round();
+        let right = raw_right.min(block_right);
+        let top = (origin.1 + min_y).round();
+        let bottom = (origin.1 + max_b).round();
+        if bottom < 0.0 || top > viewport_h || right <= left {
+            return None;
+        }
+        Some(Self {
+            left,
+            right,
+            top: top.max(0.0).ceil(),
+            bottom: bottom.min(viewport_h).floor(),
+            right_fits: raw_right <= block_right && right + 18.0 <= viewport_w,
+            bottom_fits: bottom + 18.0 <= viewport_h,
+            origin,
+            cells: (min_x, min_y, max_r, max_b),
+        })
     }
-    let viewport_width = scene.window.0;
-    let viewport_height = (scene.window.1 - scene.topbar_height).max(0.0);
-    let table_screen_left = (scene.geometry.column_x + block.x + min_x - scroll_x).round();
-    let table_screen_right = (scene.geometry.column_x + block.x + max_r - scroll_x)
-        .min(scene.geometry.column_x + block.x + block.body.width)
-        .round();
-    let table_screen_top = (block.y + min_y - scene.scroll_y).round();
-    let table_screen_bottom = (block.y + max_b - scene.scroll_y).round();
-    if table_screen_bottom < 0.0 || table_screen_top > viewport_height {
-        return None;
-    }
-    Some(TableAddZones {
-        left: table_screen_left,
-        right: table_screen_right,
-        bottom: table_screen_bottom,
-        vis_top: table_screen_top.max(0.0).ceil(),
-        vis_bottom: table_screen_bottom.min(viewport_height).floor(),
-        right_fits: table_screen_right + 18.0 <= viewport_width,
-        bottom_fits: table_screen_bottom + 18.0 <= viewport_height,
-    })
-}
 
-impl TableAddZones {
-    fn at(&self, (x, y): (f32, f32)) -> Option<TableAddDragKind> {
-        let near_right = (self.right - 12.0..=self.right + 20.0).contains(&x);
-        let near_bottom = (self.bottom - 12.0..=self.bottom + 20.0).contains(&y);
-        match (near_right, near_bottom) {
-            (true, true) if self.right_fits && self.bottom_fits => Some(TableAddDragKind::Both),
+    /// Whether `(x, y)` lies on the visible cell grid.
+    pub fn grid_contains(&self, (x, y): (f32, f32)) -> bool {
+        (self.left..=self.right).contains(&x) && (self.top..=self.bottom).contains(&y)
+    }
+
+    /// Where the table takes the hover: the grid with its top and start pills (24 px / 22 px)
+    /// and its end and bottom add bars (20 px).
+    fn hover_contains(&self, (x, y): (f32, f32)) -> bool {
+        (self.left - 24.0..=self.right + 20.0).contains(&x)
+            && (self.top - 22.0..=self.bottom + 20.0).contains(&y)
+    }
+
+    /// The block-local point of the cell level with `(x, y)`: the pointer clamped to the
+    /// visible grid, then to the unrounded cell extent, so a fractional scroll or block
+    /// position never lands it outside every cell.
+    pub fn cell_point(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let (min_x, min_y, max_r, max_b) = self.cells;
+        (
+            (x.clamp(self.left, self.right) - self.origin.0).clamp(min_x, max_r),
+            (y.clamp(self.top, self.bottom) - self.origin.1).clamp(min_y, max_b),
+        )
+    }
+
+    /// The add bar under the pointer or in the 2 px gap before it (`add-button-css.ts`: a
+    /// 16 px bar 2 px past the grid edge), and whether the pointer is on the bar itself.
+    pub fn add_bar_at(&self, (x, y): (f32, f32)) -> Option<(TableAddDragKind, bool)> {
+        let past_right = x > self.right && x <= self.right + 18.0;
+        let past_bottom = y > self.bottom && y <= self.bottom + 18.0;
+        let on_right = x >= self.right + 2.0;
+        let on_bottom = y >= self.bottom + 2.0;
+        match (past_right, past_bottom) {
+            (true, true) if self.right_fits && self.bottom_fits => {
+                Some((TableAddDragKind::Both, on_right && on_bottom))
+            }
             (true, false)
-                if self.vis_bottom > self.vis_top
-                    && (self.vis_top..=self.vis_bottom).contains(&y)
+                if self.bottom > self.top
+                    && (self.top..=self.bottom).contains(&y)
                     && self.right_fits =>
             {
-                Some(TableAddDragKind::Column)
+                Some((TableAddDragKind::Column, on_right))
             }
-            (false, true)
-                if self.right > self.left
-                    && (self.left..=self.right).contains(&x)
-                    && self.bottom_fits =>
-            {
-                Some(TableAddDragKind::Row)
+            (false, true) if (self.left..=self.right).contains(&x) && self.bottom_fits => {
+                Some((TableAddDragKind::Row, on_bottom))
             }
             _ => None,
         }
@@ -334,49 +378,47 @@ impl Overlays {
         }
 
         if self.table_hover.add_drag.is_none() {
+            // The pointer in the frame of `TableScreenBox`: the page viewport below the top bar,
+            // or the edited note's own frame inside an Edgeless camera, which has no viewport
+            // edges of its own.
             let (wx, wy) = scene.screen_to_world(x, y);
-            let pointer = (x, y - scene.topbar_height);
+            let column_x = scene.geometry.column_x;
+            let pointer = (wx + column_x, wy - scene.scroll_y);
+            let viewport = if scene.screen_transform.is_none() {
+                (
+                    scene.window.0,
+                    (scene.window.1 - scene.topbar_height).max(0.0),
+                )
+            } else {
+                (f32::INFINITY, f32::INFINITY)
+            };
             let hit_table = scene.layout.blocks.iter().find_map(|b| {
                 if b.body.kind != FlowKind::Table {
                     return None;
                 }
-                let r = b.rect();
-                let expanded = FlowRect::new(r.x - 24.0, r.y - 22.0, r.w + 48.0, r.h + 44.0);
-                if !expanded.contains(wx, wy) {
+                let scroll_x = self.code_scroll_x(&b.block_id);
+                let grid = TableScreenBox::new(b, scroll_x, column_x, scene.scroll_y, viewport)?;
+                if !grid.hover_contains(pointer) {
                     return None;
                 }
-                let scroll_x = self.code_scroll_x(&b.block_id);
-                let lx = wx - b.x + scroll_x;
-                let ly = wy - b.y;
-                let cell = b
-                    .body
-                    .table_cells
-                    .iter()
-                    .find(|c| c.rect.contains(lx, ly))
-                    .or_else(|| {
-                        b.body.table_cells.iter().min_by(|a, c| {
-                            let da = (a.rect.x + a.rect.w * 0.5 - lx)
-                                .hypot(a.rect.y + a.rect.h * 0.5 - ly);
-                            let dc = (c.rect.x + c.rect.w * 0.5 - lx)
-                                .hypot(c.rect.y + c.rect.h * 0.5 - ly);
-                            da.total_cmp(&dc)
-                        })
-                    });
-                let zones = table_add_zones(b, scroll_x, scene);
-                let new_zone = zones.as_ref().and_then(|zones| zones.at(pointer));
-                let prev_zone = if self.table_hover.block_id.as_deref() == Some(b.block_id.as_str())
-                {
-                    self.table_hover
-                        .pointer
-                        .and_then(|prev| zones.as_ref()?.at(prev))
-                } else {
-                    None
-                };
+                // A pointer beside the grid hovers the cell it is level with: its row on the
+                // start or end side, its column above or below.
+                let (lx, ly) = grid.cell_point(pointer);
+                let cell = b.body.table_cells.iter().find(|c| {
+                    (c.rect.x..=c.rect.right()).contains(&lx)
+                        && (c.rect.y..=c.rect.bottom()).contains(&ly)
+                });
+                let state = |p: (f32, f32)| (grid.grid_contains(p), grid.add_bar_at(p));
+                let prev_state = (self.table_hover.block_id.as_deref()
+                    == Some(b.block_id.as_str()))
+                .then_some(self.table_hover.pointer)
+                .flatten()
+                .map(state);
                 Some((
                     b.block_id.clone(),
                     cell.map(|c| c.row_id.clone()),
                     cell.map(|c| c.column_id.clone()),
-                    new_zone != prev_zone,
+                    prev_state != Some(state(pointer)),
                 ))
             });
             match hit_table {
@@ -435,8 +477,14 @@ mod tests {
         assert_eq!(ctrl.active_target().map(String::as_str), Some("ref"));
     }
 
-    #[test]
-    fn table_hover_center_moves_do_not_trigger_redraw_and_edge_zone_transitions_do() {
+    /// A 1 × 2 Simple Table, 200 × 120 in a 400 px wide block, on a 1280 × 800 desktop page
+    /// with a 52 px top bar.
+    fn with_table_scene(
+        block_y: f32,
+        column_x: f32,
+        scroll_y: f32,
+        f: impl FnOnce(&OverlayScene<'_>),
+    ) {
         let platform = HeadlessPlatform::new(1280, 800, 1.0);
         let app = Application::with_platform(platform).run_embedded(|_| {});
         let win = app
@@ -482,7 +530,7 @@ mod tests {
                 block_id: "tbl-1".into(),
                 is_title_block: false,
                 x: 0.0,
-                y: 100.0,
+                y: block_y,
                 has_gutter_chevron: false,
                 body: Rc::new(body),
             }],
@@ -505,14 +553,14 @@ mod tests {
             geometry: PageGeometry {
                 viewport_width: 1280.0,
                 side_padding: 76.0,
-                column_x: 100.0,
+                column_x,
                 column_width: 752.0,
             },
             window: (1280.0, 800.0),
             pane_origin: point(px(0.0), px(0.0)),
             bottom_inset: 0.0,
             bottom_toolbar_inset: 0.0,
-            scroll_y: 0.0,
+            scroll_y,
             direction: Direction::Ltr,
             form_factor: FormFactor::Desktop,
             default_code_line_numbers: None,
@@ -533,39 +581,107 @@ mod tests {
             local_collapsed: &local_collapsed,
             topbar_height: 52.0,
         };
-        let mut overlays = Overlays::default();
-        use TableAddDragKind::{Both, Column, Row};
+        f(&scene);
+    }
 
-        let zones = table_add_zones(&layout.blocks[0], 0.0, &scene).expect("table bounds");
-        for (x, y, zone, redraw) in [
-            (200.0, 180.0, None, true),
-            (201.0, 180.0, None, false),
-            (215.0, 180.0, None, false),
-            (295.0, 180.0, Some(Column), true),
-            (298.0, 182.0, Some(Column), false),
-            (298.0, 270.0, Some(Both), true),
-            (296.0, 271.0, Some(Both), false),
-            (200.0, 270.0, Some(Row), true),
-            (205.0, 271.0, Some(Row), false),
-            (200.0, 250.0, None, true),
-            (205.0, 249.0, None, false),
+    #[test]
+    fn table_hover_redraws_on_cell_grid_and_add_bar_transitions_and_ignores_empty_block_area() {
+        with_table_scene(100.0, 100.0, 0.0, |scene| {
+            let mut overlays = Overlays::default();
+            use TableAddDragKind::{Both, Column, Row};
+
+            // The grid is 200 px wide in a 400 px block: x 100..300, y 100..220 below the top bar.
+            let grid = TableScreenBox::new(
+                &scene.layout.blocks[0],
+                0.0,
+                scene.geometry.column_x,
+                scene.scroll_y,
+                (1280.0, 800.0 - scene.topbar_height),
+            )
+            .expect("table bounds");
+            assert_eq!(
+                (grid.left, grid.right, grid.top, grid.bottom),
+                (100.0, 300.0, 100.0, 220.0)
+            );
+            for (x, y, zone, redraw) in [
+                (200.0, 180.0, None, true),
+                (201.0, 180.0, None, false),
+                (295.0, 180.0, None, false),
+                // The 2 px gap before the add bar belongs to the bar, which lights up only
+                // under the pointer, both ways.
+                (301.0, 180.0, Some((Column, false)), true),
+                (305.0, 182.0, Some((Column, true)), true),
+                (317.0, 190.0, Some((Column, true)), false),
+                (301.0, 185.0, Some((Column, false)), true),
+                (310.0, 280.0, Some((Both, true)), true),
+                (312.0, 282.0, Some((Both, true)), false),
+                (200.0, 280.0, Some((Row, true)), true),
+                (205.0, 281.0, Some((Row, true)), false),
+                (200.0, 250.0, None, true),
+                (205.0, 249.0, None, false),
+                // The empty block area 20 px past the grid takes no hover.
+                (321.0, 180.0, None, true),
+                (360.0, 180.0, None, false),
+                (700.0, 500.0, None, false),
+            ] {
+                assert_eq!(
+                    grid.add_bar_at((x, y - scene.topbar_height)),
+                    zone,
+                    "at ({x}, {y})"
+                );
+                assert_eq!(
+                    overlays.sync_hover_affordances(scene, x, y, 100.0),
+                    redraw,
+                    "at ({x}, {y})",
+                );
+            }
+            assert_eq!(overlays.table_hover, TableHoverState::default());
+        });
+    }
+
+    #[test]
+    fn table_hover_keeps_an_edge_cell_on_pills_and_add_bars_at_fractional_positions() {
+        // (block y, column x, scroll y, scroll x): fractional layout, scrolls, and the half
+        // pixel column origin of an odd viewport width.
+        for (block_y, column_x, scroll_y, scroll_x) in [
+            (100.4, 100.0, 0.0, 0.0),
+            (100.0, 100.5, 0.0, 0.0),
+            (100.0, 100.0, 10.6, 0.0),
+            (100.0, 100.0, 10.4, 0.0),
+            (100.4, 100.5, 10.6, 3.6),
         ] {
-            assert_eq!(
-                zones.at((x, y - scene.topbar_height)),
-                zone,
-                "at ({x}, {y})"
-            );
-            assert_eq!(
-                overlays.sync_hover_affordances(&scene, x, y, 100.0),
-                redraw,
-                "at ({x}, {y})",
-            );
+            with_table_scene(block_y, column_x, scroll_y, |scene| {
+                let case = format!(
+                    "block y {block_y}, column x {column_x}, scroll {scroll_x}, {scroll_y}"
+                );
+                let mut overlays = Overlays::default();
+                overlays.set_code_scroll_x("tbl-1", scroll_x);
+                let grid = TableScreenBox::new(
+                    &scene.layout.blocks[0],
+                    scroll_x,
+                    column_x,
+                    scroll_y,
+                    (1280.0, 800.0 - scene.topbar_height),
+                )
+                .expect("table bounds");
+                let mid_x = (grid.left + grid.right) * 0.5;
+                let top = scene.topbar_height;
+                for (place, x, y) in [
+                    ("column pill", mid_x, grid.top - 10.0),
+                    ("row pill", grid.left - 10.0, grid.top + 10.0),
+                    ("grid top start corner", grid.left, grid.top),
+                    ("grid bottom end corner", grid.right, grid.bottom),
+                    ("add-column bar", grid.right + 10.0, grid.top + 10.0),
+                    ("add-row bar", mid_x, grid.bottom + 10.0),
+                ] {
+                    overlays.sync_hover_affordances(scene, x, y + top, 100.0);
+                    assert!(
+                        overlays.table_hover.row_id.is_some()
+                            && overlays.table_hover.column_id.is_some(),
+                        "{case}: the {place} at ({x}, {y}) hovers no cell"
+                    );
+                }
+            });
         }
-        assert!(overlays.sync_hover_affordances(&scene, 700.0, 500.0, 120.0));
-        assert_eq!(overlays.table_hover.block_id, None);
-        assert_eq!(overlays.table_hover.row_id, None);
-        assert_eq!(overlays.table_hover.column_id, None);
-        assert_eq!(overlays.table_hover.pointer, None);
-        assert!(!overlays.sync_hover_affordances(&scene, 701.0, 500.0, 130.0));
     }
 }
