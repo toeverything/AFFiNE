@@ -56,16 +56,14 @@ async fn rebind_restored_db(
     old_id: &str,
     new_id: &str,
 ) -> Result<()> {
-    let dst = SqliteDocStorage::new(db_path.to_string_lossy().into_owned());
+    let dst = SqliteDocStorage::open_single_file(db_path).await?;
     let res = async {
-        dst.connect().await?;
         if source_space_id != Some(old_id) {
             dst.set_space_id(old_id).await?;
         }
         if old_id != new_id || source_space_id != Some(new_id) {
             dst.set_space_id(new_id).await?;
         }
-        dst.checkpoint().await?;
         Ok::<_, anyhow::Error>(())
     }
     .await;

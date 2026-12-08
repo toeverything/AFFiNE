@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use sqlx::{
     Pool, Row,
@@ -37,15 +37,19 @@ pub struct SqliteDocStorage {
 }
 
 impl SqliteDocStorage {
+    fn writable_options(path: &str) -> SqliteConnectOptions {
+        SqliteConnectOptions::new()
+            .filename(path)
+            .foreign_keys(true)
+            .synchronous(SqliteSynchronous::Full)
+            .busy_timeout(std::time::Duration::from_millis(5_000))
+    }
+
     /// Prepare a lazy SQLite connection pool configured with WAL, `synchronous = FULL`,
     /// and `foreign_keys = ON`.
     pub fn new(path: impl Into<String>) -> Self {
         let path = path.into();
-        let base_options = SqliteConnectOptions::new()
-            .filename(&path)
-            .foreign_keys(true)
-            .synchronous(SqliteSynchronous::Full)
-            .busy_timeout(std::time::Duration::from_millis(5_000));
+        let base_options = Self::writable_options(&path);
 
         if path == ":memory:" {
             let pool = SqlitePoolOptions::new()
@@ -69,6 +73,28 @@ impl SqliteDocStorage {
                 read_only: false,
             }
         }
+    }
+
+    /// Open a database with one connection and a rollback journal for archive staging.
+    pub async fn open_single_file(path: &Path) -> StoreResult<Self> {
+        let path = path.to_string_lossy().into_owned();
+        let options = Self::writable_options(&path)
+            .journal_mode(SqliteJournalMode::Delete)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        let storage = Self {
+            pool,
+            path,
+            read_only: false,
+        };
+        if let Err(err) = storage.initialize().await {
+            storage.close().await;
+            return Err(err);
+        }
+        Ok(storage)
     }
 
     /// Open an existing SQLite database in read-only mode (`read_only(true)`, `immutable(false)`,
@@ -167,6 +193,10 @@ impl SqliteDocStorage {
         if self.path != ":memory:" && !Sqlite::database_exists(&self.path).await? {
             Sqlite::create_database(&self.path).await?;
         }
+        self.initialize().await
+    }
+
+    async fn initialize(&self) -> StoreResult<()> {
         self.migrate().await?;
         if !self.is_read_only() {
             self.cleanup_retired_search_objects().await?;
@@ -309,6 +339,35 @@ mod tests {
         sqlite::{SetBlob, millis_to_naive_utc},
         workspace_db::{PageIdSource, WorkspaceDb, WorkspaceDbTableName},
     };
+
+    #[tokio::test]
+    async fn single_file_storage_closes_without_wal_or_shm_and_preserves_writes() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().unwrap();
+        let dir = std::env::temp_dir().join(format!("affine-store-single-file-{nonce:x}"));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("storage.db");
+        let storage = SqliteDocStorage::open_single_file(&path).await.unwrap();
+        storage.set_space_id("archived-workspace").await.unwrap();
+
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&storage.pool)
+            .await
+            .unwrap();
+        assert_eq!(journal_mode, "delete");
+        storage.close().await;
+        assert_eq!(storage.pool.size(), 0);
+        for name in ["storage.db-wal", "storage.db-shm"] {
+            assert!(!dir.join(name).try_exists().unwrap(), "{name}");
+        }
+
+        let archive = SqliteDocStorage::open_backup_immutable(storage.path()).unwrap();
+        assert_eq!(
+            archive.get_space_id().await.unwrap().as_deref(),
+            Some("archived-workspace")
+        );
+        archive.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn upgrades_0274_db_with_legacy_migration_3_checksum_and_preserves_data() {

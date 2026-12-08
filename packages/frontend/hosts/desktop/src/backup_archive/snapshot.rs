@@ -82,14 +82,11 @@ async fn apply_pending_to_vacuumed_db(
     pending_writes: Vec<PendingWrite>,
     archived_at_ms: i64,
 ) -> Result<usize> {
-    let dst = SqliteDocStorage::new(staging_db.to_string_lossy().into_owned());
+    let dst = SqliteDocStorage::open_single_file(staging_db).await?;
     let apply_res = async {
-        dst.connect().await?;
         dst.set_space_id(space_id).await?;
         apply_pending_writes(&dst, pending_writes, archived_at_ms).await?;
-        let doc_count = count_pages_from_storage(&dst, space_id).await?;
-        dst.checkpoint().await?;
-        Ok::<_, anyhow::Error>(doc_count)
+        count_pages_from_storage(&dst, space_id).await
     }
     .await;
     dst.close().await;
@@ -103,8 +100,7 @@ async fn write_sqlite_snapshot(
     pending_writes: Vec<PendingWrite>,
     timestamp_ms: i64,
 ) -> Result<usize> {
-    let dst = SqliteDocStorage::new(dst_path.to_string_lossy().into_owned());
-    dst.connect().await?;
+    let dst = SqliteDocStorage::open_single_file(dst_path).await?;
     let timestamp = millis_to_naive_utc(timestamp_ms);
     let write_res = async {
         dst.set_space_id(space_id).await?;
@@ -117,9 +113,7 @@ async fn write_sqlite_snapshot(
             .await?;
         }
         apply_pending_writes(&dst, pending_writes, timestamp_ms).await?;
-        let doc_count = count_pages_from_storage(&dst, space_id).await?;
-        dst.checkpoint().await?;
-        Ok::<_, anyhow::Error>(doc_count)
+        count_pages_from_storage(&dst, space_id).await
     }
     .await;
     dst.close().await;

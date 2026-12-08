@@ -306,8 +306,13 @@ mod cases {
         let archive_id = listed[0].archive_id.clone();
 
         archive.test_hooks.borrow_mut().fail_staged_cleanup = true;
-        let err = block_on(archive.restore_archived_workspace(&archive_id));
-        assert!(err.is_err(), "cleanup failure must be propagated");
+        let Err(err) = block_on(archive.restore_archived_workspace(&archive_id)) else {
+            panic!("cleanup failure must be propagated");
+        };
+        assert!(
+            format!("{err:#}").contains("injected staged archive cleanup failure"),
+            "{err:#}"
+        );
         assert!(
             block_on(archive.list_archived_workspaces())
                 .unwrap()
