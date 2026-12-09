@@ -3,11 +3,17 @@
 //! `pushed_clock` inside its write transaction from row metadata alone. Content checks for gaps
 //! of other writers run in a separate deferred transaction.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+};
 
 use chrono::{DateTime, NaiveDateTime};
 use sqlx::Row;
-use y_octo::{Doc, DocOptions, StateVector, encode_state_vector_from_update_v1};
+use y_octo::{
+    DeleteSet, Doc, DocOptions, OrderRange, StateVector, Update, diff_update_v1,
+    encode_state_vector_from_update_v1,
+};
 
 use super::{
     SqliteDocStorage, doc::is_empty_update, receipts::reconcile_watermark_with_pushed_on_tx,
@@ -183,7 +189,64 @@ pub(super) async fn advance_on_tx(
     Ok((pushed_clocks, behind))
 }
 
-/// True when `doc` already holds every struct and every deletion of `update`.
+/// True when the sorted, disjoint ranges of `existing` cover all of `needle`.
+fn order_range_covers(existing: &OrderRange, needle: Range<u64>) -> bool {
+    let mut covered = needle.start;
+    for range in existing {
+        if covered >= needle.end {
+            break;
+        }
+        if range.end <= covered {
+            continue;
+        }
+        if range.start > covered {
+            return false;
+        }
+        covered = range.end;
+    }
+    covered >= needle.end
+}
+
+/// Structs and deletions of the document that the peer state holds.
+struct HeldState {
+    state: StateVector,
+    state_v1: Vec<u8>,
+    /// Read from the document on the first row with deletions.
+    deleted: Option<DeleteSet>,
+}
+
+impl HeldState {
+    /// True when the state holds all structs and deletions in `update`. The diff against
+    /// the state vector finds structs outside the state without a document apply. Deletions are
+    /// compared with the deleted ranges of the document. A deletion that the state vector does
+    /// not reach goes to the pending part of the diff and fails the check.
+    fn contains(&mut self, doc: &Doc, update: &[u8]) -> bool {
+        let Ok(diff) = diff_update_v1(update, &self.state_v1) else {
+            return false;
+        };
+        if is_empty_update(&diff) {
+            return true;
+        }
+        if diff.first() != Some(&0) {
+            return false;
+        }
+        let Ok(mut deletes) = Update::decode_v1(&diff) else {
+            return false;
+        };
+        let deleted = self.deleted.get_or_insert_with(|| doc.get_delete_sets());
+        let all_deleted = deletes
+            .delete_set_iter(self.state.clone())
+            .all(|(client, range)| {
+                deleted
+                    .get(&client)
+                    .is_some_and(|existing| order_range_covers(existing, range))
+            });
+        all_deleted && deletes.is_pending_empty()
+    }
+}
+
+/// True when `doc` already holds every struct and every deletion of `update`. Applies `update`
+/// and encodes the whole document again.
 fn doc_contains_update(doc: &mut Doc, encoded: &[u8], update: &[u8]) -> bool {
     let state = doc.get_state_vector();
     let structs_known = encode_state_vector_from_update_v1(update)
@@ -194,16 +257,12 @@ fn doc_contains_update(doc: &mut Doc, encoded: &[u8], update: &[u8]) -> bool {
         && doc.encode_update_v1().is_ok_and(|after| after == encoded)
 }
 
-/// Newest timestamp of the oldest run of rows that `state_v1` contains. Rows that share one
+/// Newest timestamp of the oldest run of rows that `contains` accepts. Rows that share one
 /// timestamp pass or fail together, because `pushed_clock` holds whole timestamps.
-fn held_through(
-    doc_id: &str,
-    state_v1: &[u8],
+fn held_run(
     rows: &[(NaiveDateTime, Vec<u8>)],
+    mut contains: impl FnMut(&[u8]) -> bool,
 ) -> Option<NaiveDateTime> {
-    let mut doc = DocOptions::from_identity(1, doc_id.to_string()).build();
-    doc.apply_update_from_binary_v1(state_v1).ok()?;
-    let encoded = doc.encode_update_v1().ok()?;
     let mut held = None;
     let mut batch_ts = None;
     for (ts, data) in rows {
@@ -211,11 +270,35 @@ fn held_through(
             held = batch_ts;
             batch_ts = Some(*ts);
         }
-        if !is_empty_update(data) && !doc_contains_update(&mut doc, &encoded, data) {
+        if !is_empty_update(data) && !contains(data) {
             return held;
         }
     }
     batch_ts
+}
+
+/// Newest timestamp of the oldest run of rows that `state_v1` contains. The state vector and
+/// the deleted ranges of the document answer the check. A state with a gap keeps structs in
+/// the pending part of the document, which these two do not show, so that state uses the
+/// apply and encode check.
+fn held_through(
+    doc_id: &str,
+    state_v1: &[u8],
+    rows: &[(NaiveDateTime, Vec<u8>)],
+) -> Option<NaiveDateTime> {
+    let mut doc = DocOptions::from_identity(1, doc_id.to_string()).build();
+    doc.apply_update_from_binary_v1(state_v1).ok()?;
+    if doc.has_pending_updates() {
+        let encoded = doc.encode_update_v1().ok()?;
+        return held_run(rows, |data| doc_contains_update(&mut doc, &encoded, data));
+    }
+    let state = doc.get_state_vector();
+    let mut held_state = HeldState {
+        state_v1: state.encode_v1().ok()?,
+        state,
+        deleted: None,
+    };
+    held_run(rows, |data| held_state.contains(&doc, data))
 }
 
 /// Read the rows of `doc_id` newer than `pushed_clock` of `peer` and return the newest
@@ -353,6 +436,179 @@ mod tests {
         .execute(&storage.pool)
         .await
         .unwrap();
+    }
+
+    /// The apply and encode check for every row, as a reference for [`held_through`].
+    fn held_through_reencoded(
+        state_v1: &[u8],
+        rows: &[(NaiveDateTime, Vec<u8>)],
+    ) -> Option<NaiveDateTime> {
+        let mut doc = DocOptions::from_identity(1, "doc-ref".into()).build();
+        doc.apply_update_from_binary_v1(state_v1).ok()?;
+        let encoded = doc.encode_update_v1().ok()?;
+        held_run(rows, |data| doc_contains_update(&mut doc, &encoded, data))
+    }
+
+    /// Applies `edit` to `doc` and returns the update since the state before the edit.
+    fn edit(doc: &Doc, edit: impl FnOnce(&mut y_octo::Text)) -> Vec<u8> {
+        let before = doc.get_state_vector();
+        edit(&mut doc.get_or_create_text("content").unwrap());
+        doc.encode_state_as_update_v1(&before).unwrap()
+    }
+
+    /// A document state that `updates` give.
+    fn state_of(updates: &[&[u8]]) -> Vec<u8> {
+        let mut doc = DocOptions::from_identity(1, "doc-state".into()).build();
+        for update in updates {
+            doc.apply_update_from_binary_v1(update).unwrap();
+        }
+        doc.encode_update_v1().unwrap()
+    }
+
+    #[test]
+    fn held_through_matches_the_reencode_check_for_typing_deletions_and_gaps() {
+        let doc = DocOptions::from_identity(1, "doc-a".into()).build();
+        let abc = edit(&doc, |t| t.insert(0, "abc").unwrap());
+        let def = edit(&doc, |t| t.insert(3, "def").unwrap());
+        let del_cde = edit(&doc, |t| t.remove(2, 3).unwrap());
+        let ghi = edit(&doc, |t| t.insert(3, "ghi").unwrap());
+        let other = DocOptions::from_identity(2, "doc-a".into()).build();
+        let xyz = edit(&other, |t| t.insert(0, "xyz").unwrap());
+        let del_x = edit(&other, |t| t.remove(0, 1).unwrap());
+        // Deletes clock 2 of client 1 only.
+        let mut c_deleted = DocOptions::from_identity(3, "doc-a".into()).build();
+        c_deleted.apply_update_from_binary_v1(&abc).unwrap();
+        let del_c = edit(&c_deleted, |t| t.remove(2, 1).unwrap());
+        assert!(def[0] != 0 && del_cde[0] == 0 && del_x[0] == 0);
+
+        let ms = millis_to_naive_utc;
+        let typed = [(ms(1), abc.clone()), (ms(2), def.clone())];
+        let deleted = [
+            (ms(1), abc.clone()),
+            (ms(2), def.clone()),
+            (ms(3), del_cde.clone()),
+        ];
+        // (case, state, rows, expected, state has a gap)
+        let cases: [(
+            &str,
+            Vec<u8>,
+            &[(NaiveDateTime, Vec<u8>)],
+            Option<i64>,
+            bool,
+        ); 11] = [
+            (
+                "typing held",
+                state_of(&[&abc, &def]),
+                &typed,
+                Some(2),
+                false,
+            ),
+            (
+                "typing at a nonzero clock not held",
+                state_of(&[&abc]),
+                &typed,
+                Some(1),
+                false,
+            ),
+            (
+                "typing of one timestamp",
+                state_of(&[&abc]),
+                &[(ms(1), abc.clone()), (ms(1), def.clone())],
+                None,
+                false,
+            ),
+            (
+                "deletion held",
+                state_of(&[&abc, &def, &del_cde]),
+                &deleted,
+                Some(3),
+                false,
+            ),
+            (
+                "deletion not held",
+                state_of(&[&abc, &def]),
+                &deleted,
+                Some(2),
+                false,
+            ),
+            (
+                "deletion held in part",
+                state_of(&[&abc, &def, &del_c]),
+                &deleted,
+                Some(2),
+                false,
+            ),
+            (
+                "deletion past the state clock",
+                state_of(&[&abc, &del_c]),
+                &[(ms(1), del_cde.clone())],
+                None,
+                false,
+            ),
+            (
+                "deletion of an unknown client",
+                state_of(&[&abc, &def]),
+                &[(ms(1), del_x.clone())],
+                None,
+                false,
+            ),
+            (
+                "deletion of a second client held",
+                state_of(&[&abc, &xyz, &del_x]),
+                &[(ms(1), xyz.clone()), (ms(2), del_x.clone())],
+                Some(2),
+                false,
+            ),
+            (
+                "state with a gap",
+                ghi.clone(),
+                &[(ms(1), ghi.clone()), (ms(2), abc.clone())],
+                Some(1),
+                true,
+            ),
+            (
+                "invalid row",
+                state_of(&[&abc]),
+                &[(ms(1), abc.clone()), (ms(2), vec![1, 2, 3])],
+                Some(1),
+                false,
+            ),
+        ];
+        for (case, state, rows, expected, gap) in cases {
+            let mut probe = DocOptions::from_identity(1, "doc-a".into()).build();
+            probe.apply_update_from_binary_v1(&state).unwrap();
+            assert_eq!(probe.has_pending_updates(), gap, "{case}");
+            let expected = expected.map(ms);
+            assert_eq!(
+                held_through_reencoded(&state, rows),
+                expected,
+                "{case}: reference"
+            );
+            assert_eq!(held_through("doc-a", &state, rows), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn order_range_covers_needs_every_clock_of_the_needle() {
+        let existing = OrderRange::from(vec![0..2, 4..6, 6..9]);
+        for (needle, covers) in [
+            (0..2, true),
+            (1..2, true),
+            (4..9, true),
+            (5..8, true),
+            (0..3, false),
+            (1..5, false),
+            (3..4, false),
+            (8..10, false),
+            (9..12, false),
+            (3..3, true),
+        ] {
+            assert_eq!(
+                order_range_covers(&existing, needle.clone()),
+                covers,
+                "{needle:?}"
+            );
+        }
     }
 
     #[tokio::test]

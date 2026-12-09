@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::NaiveDateTime;
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row};
 
 use super::{
     DocClock, PeerWorkspaceState, SqliteDocStorage, WorkspaceDocInventory, millis_to_naive_utc,
@@ -288,39 +288,48 @@ impl SqliteDocStorage {
         .execute(&mut *tx)
         .await?;
 
-        for (doc_id, timestamp) in clocks {
-            sqlx::query(
-                "INSERT INTO peer_clocks (peer, doc_id, remote_clock, inventory_kind) \
-                 VALUES ($1, $2, $3, 'reserved') \
-                 ON CONFLICT(peer, doc_id) DO UPDATE SET \
-                   remote_clock = MAX(remote_clock, excluded.remote_clock), \
-                   inventory_kind = 'reserved'",
-            )
-            .bind(peer)
-            .bind(doc_id)
-            .bind(millis_to_naive_utc(*timestamp))
-            .execute(&mut *tx)
-            .await?;
+        // Each statement binds at most 750 values, below the SQLite limit of 999.
+        let clocks: Vec<(&String, &i64)> = clocks.iter().collect();
+        for chunk in clocks.chunks(250) {
+            let mut qb = QueryBuilder::new(
+                "INSERT INTO peer_clocks (peer, doc_id, remote_clock, inventory_kind) ",
+            );
+            qb.push_values(chunk, |mut row, (doc_id, timestamp)| {
+                row.push_bind(peer)
+                    .push_bind(doc_id.as_str())
+                    .push_bind(millis_to_naive_utc(**timestamp))
+                    .push("'reserved'");
+            });
+            qb.push(
+                " ON CONFLICT(peer, doc_id) DO UPDATE SET \
+                 remote_clock = MAX(peer_clocks.remote_clock, excluded.remote_clock), \
+                 inventory_kind = 'reserved'",
+            );
+            qb.build().execute(&mut *tx).await?;
         }
 
-        for doc in docs {
-            sqlx::query(
+        for chunk in docs.chunks(150) {
+            let mut qb = QueryBuilder::new(
                 "INSERT INTO peer_clocks (\
                    peer, doc_id, remote_clock, inventory_kind, lifecycle, lifecycle_changed_at\
-                 ) VALUES ($1, $2, $3, 'doc', $4, $5) \
-                 ON CONFLICT(peer, doc_id) DO UPDATE SET \
-                   remote_clock = MAX(remote_clock, excluded.remote_clock), \
-                   inventory_kind = 'doc', \
-                   lifecycle = excluded.lifecycle, \
-                   lifecycle_changed_at = excluded.lifecycle_changed_at",
-            )
-            .bind(peer)
-            .bind(&doc.doc_id)
-            .bind(millis_to_naive_utc(doc.timestamp))
-            .bind(&doc.lifecycle)
-            .bind(doc.lifecycle_changed_at)
-            .execute(&mut *tx)
-            .await?;
+                 ) ",
+            );
+            qb.push_values(chunk, |mut row, doc| {
+                row.push_bind(peer)
+                    .push_bind(doc.doc_id.as_str())
+                    .push_bind(millis_to_naive_utc(doc.timestamp))
+                    .push("'doc'")
+                    .push_bind(doc.lifecycle.as_deref())
+                    .push_bind(doc.lifecycle_changed_at);
+            });
+            qb.push(
+                " ON CONFLICT(peer, doc_id) DO UPDATE SET \
+                 remote_clock = MAX(peer_clocks.remote_clock, excluded.remote_clock), \
+                 inventory_kind = 'doc', \
+                 lifecycle = excluded.lifecycle, \
+                 lifecycle_changed_at = excluded.lifecycle_changed_at",
+            );
+            qb.build().execute(&mut *tx).await?;
         }
 
         tx.commit().await?;
@@ -497,6 +506,78 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cleared.docs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn install_peer_workspace_state_writes_every_chunk_and_keeps_the_newer_remote_clock() {
+        // (reserved clocks, documents): none, one chunk, and more than one chunk of each.
+        for (clock_count, doc_count) in [(0, 0), (3, 2), (600, 400)] {
+            let storage = SqliteDocStorage::new(":memory:");
+            storage.connect().await.unwrap();
+            // A newer remote clock that the install must keep, and a document in both lists.
+            storage
+                .set_peer_remote_clock("acct-1", "c-0", millis_to_naive_utc(90_000))
+                .await
+                .unwrap();
+            let clocks: HashMap<String, i64> = (0..clock_count)
+                .map(|i| (format!("c-{i}"), 10_000 + i as i64))
+                .chain((doc_count > 0).then(|| ("d-0".to_string(), 1_000)))
+                .collect();
+            let mut docs: Vec<WorkspaceDocInventory> = (0..doc_count)
+                .map(|i| WorkspaceDocInventory {
+                    doc_id: format!("d-{i}"),
+                    timestamp: 20_000 + i as i64,
+                    lifecycle: (i % 2 == 0).then(|| "trashed".to_string()),
+                    lifecycle_changed_at: (i % 2 == 0).then_some(21_000),
+                    pending_create: false,
+                })
+                .collect();
+            if doc_count > 0 {
+                // A second entry of one document: the newer clock and the last lifecycle stay.
+                docs.push(WorkspaceDocInventory {
+                    doc_id: "d-0".into(),
+                    timestamp: 5_000,
+                    lifecycle: None,
+                    lifecycle_changed_at: None,
+                    pending_create: false,
+                });
+            }
+            let token = storage
+                .get_peer_workspace_state("acct-1", "ws-root")
+                .await
+                .unwrap()
+                .cache_token;
+            assert!(
+                storage
+                    .install_peer_workspace_state("acct-1", "ws-root", token, &docs, &clocks)
+                    .await
+                    .unwrap()
+            );
+
+            let state = storage
+                .get_peer_workspace_state("acct-1", "ws-root")
+                .await
+                .unwrap();
+            assert!(state.ready);
+            assert_eq!(state.clocks.len(), clock_count, "{clock_count}");
+            assert_eq!(state.docs.len(), doc_count, "{doc_count}");
+            for i in 0..clock_count {
+                let expected = if i == 0 { 90_000 } else { 10_000 + i as i64 };
+                assert_eq!(state.clocks.get(&format!("c-{i}")), Some(&expected));
+            }
+            for doc in &state.docs {
+                let i: i64 = doc.doc_id[2..].parse().unwrap();
+                assert_eq!(doc.timestamp, 20_000 + i, "{}", doc.doc_id);
+                let trashed = i % 2 == 0 && i != 0;
+                assert_eq!(doc.lifecycle.is_some(), trashed, "{}", doc.doc_id);
+                assert_eq!(
+                    doc.lifecycle_changed_at.is_some(),
+                    trashed,
+                    "{}",
+                    doc.doc_id
+                );
+            }
+        }
     }
 
     #[tokio::test]
