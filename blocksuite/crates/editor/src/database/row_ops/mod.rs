@@ -1,5 +1,7 @@
-//! Row / card and Kanban lane `…` context menu popovers, single-transaction atomic row mutations,
-//! and Calendar event duration resize helpers.
+//! Single-transaction atomic row mutations for the row / card and Kanban lane `…` context
+//! menus, and Calendar event duration resize helpers.
+
+use std::borrow::Cow;
 
 use blocksuite_playground_doc::{
     DocResult,
@@ -8,20 +10,23 @@ use blocksuite_playground_doc::{
     session::PageDocSession,
 };
 
-use crate::{
-    block_flow::{FlowRect, InlineStyle},
-    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
-};
-
 use super::{
     AuthoringActionResult, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseFlowState,
-    DatabasePrim,
+    DatabasePopoverAnchor, DatabasePrim, InlineAxis,
     authoring::resolve_active_view,
     authoring_id::fresh_database_id,
     calendar_edit::{resolve_calendar_date_columns, timestamp_on_day},
     group::UNGROUPS_KEY,
+    group_view_rows_with_titles,
     render::DbRenderCtx,
     resolve_effective_group_by,
+};
+
+mod menus;
+
+pub(super) use menus::{
+    ROW_MENU_ITEM_H, ROW_MENU_PAD, ROW_MENU_W, maybe_set_row_menu_anchor, measure_lane_menu_size,
+    push_add_view_button, push_menu_item, render_lane_menu_at, render_row_menu_at,
 };
 
 /// Active row or Kanban card `…` context menu popover state.
@@ -40,167 +45,6 @@ pub struct LaneMenuState {
     pub bucket_key: String,
 }
 
-pub(super) const ROW_MENU_W: f32 = 176.0;
-pub(super) const ROW_MENU_ITEM_H: f32 = 30.0;
-pub(super) const ROW_MENU_PAD: f32 = 4.0;
-
-pub(super) fn push_menu_item(
-    ctx: &DbRenderCtx<'_>,
-    menu_rect: FlowRect,
-    y: f32,
-    label: &str,
-    icon: Option<IconPaint>,
-    kind: DatabaseAuthoringHitKind,
-    is_destructive: bool,
-    prims: &mut Vec<DatabasePrim>,
-    hits: &mut Vec<DatabaseAuthoringHit>,
-) {
-    let item_rect = FlowRect::new(
-        menu_rect.x + ROW_MENU_PAD,
-        y,
-        (menu_rect.w - ROW_MENU_PAD * 2.0).max(1.0),
-        ROW_MENU_ITEM_H,
-    );
-    let pointer = ctx.window.mouse_position();
-    let danger = is_destructive
-        && !ctx.form_factor.is_touch_form_factor()
-        && item_rect.contains(pointer.x.into(), pointer.y.into());
-    let ink = if danger {
-        ctx.theme
-            .css_var("--affine-v2-status-error")
-            .unwrap_or(ctx.palette.text_primary)
-    } else {
-        ctx.palette.text_primary
-    };
-    let inset = if icon.is_some() { 28.0 } else { 8.0 };
-    if let Some(icon) = icon {
-        prims.push(DatabasePrim::Icon {
-            rect: FlowRect::new(item_rect.x + 8.0, item_rect.y + 8.0, 14.0, 14.0),
-            icon,
-            color: if danger { ink } else { ctx.palette.icon },
-        });
-    }
-    let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 400.0, ink);
-    let (_, layout) = ctx.truncate_text(
-        label,
-        style,
-        (item_rect.w - inset - 8.0).max(1.0),
-        ROW_MENU_ITEM_H,
-    );
-    prims.push(DatabasePrim::Text {
-        x: item_rect.x + inset,
-        y: item_rect.y,
-        layout,
-        clip: Some(item_rect),
-    });
-    hits.push(DatabaseAuthoringHit {
-        rect: item_rect,
-        kind,
-        scrolls_x: false,
-    });
-}
-
-pub(super) fn render_row_menu_at(
-    ctx: &DbRenderCtx<'_>,
-    menu: &RowMenuState,
-    menu_rect: FlowRect,
-    prims: &mut Vec<DatabasePrim>,
-    hits: &mut Vec<DatabaseAuthoringHit>,
-) {
-    prims.push(DatabasePrim::Quad {
-        rect: menu_rect,
-        fill: Some(ctx.palette.panel),
-        border: Some(ctx.palette.border),
-        radius: 8.0,
-        dashed: false,
-    });
-    use DatabaseAuthoringHitKind as Hit;
-    use ui_tokens::icons;
-
-    let is_kanban = menu.origin_bucket_key.is_some();
-    let row_id = || menu.row_id.clone();
-    let expand = if is_kanban {
-        "Expand Card"
-    } else {
-        "Expand Row"
-    };
-    let delete = if is_kanban {
-        "Delete Card"
-    } else {
-        "Delete Row"
-    };
-    let before = (
-        "Insert Before",
-        &icons::INSERT_ABOVE,
-        Hit::RowMenuInsertAbove { row_id: row_id() },
-    );
-    let after = (
-        "Insert After",
-        &icons::INSERT_BELOW,
-        Hit::RowMenuInsertBelow { row_id: row_id() },
-    );
-    let expand = (
-        expand,
-        &icons::EXPAND_FULL,
-        Hit::OpenRowPeek { row_id: row_id() },
-    );
-    let delete = (
-        delete,
-        &icons::DELETE,
-        Hit::RowMenuDelete { row_id: row_id() },
-    );
-    let items = if is_kanban {
-        [
-            expand,
-            ("Move To", &icons::ARROW_RIGHT_BIG, Hit::RowMenuOpenMoveTo),
-            before,
-            after,
-            delete,
-        ]
-    } else {
-        [
-            expand,
-            before,
-            after,
-            (
-                "Duplicate",
-                &icons::DUPLICATE,
-                Hit::RowMenuDuplicate { row_id: row_id() },
-            ),
-            delete,
-        ]
-    };
-    let mut y = menu_rect.y + ROW_MENU_PAD;
-    for (idx, (label, icon, kind)) in items.into_iter().enumerate() {
-        if idx == 4 || (is_kanban && idx == 2) {
-            prims.push(DbRenderCtx::hairline(
-                FlowRect::new(menu_rect.x + 6.0, y + 2.0, menu_rect.w - 12.0, 1.0),
-                ctx.palette.border,
-            ));
-            y += 5.0;
-        }
-        if matches!(kind, Hit::RowMenuOpenMoveTo) {
-            prims.push(DatabasePrim::Icon {
-                rect: FlowRect::new(menu_rect.right() - 22.0, y + 8.0, 14.0, 14.0),
-                icon: IconPaint::from_def(&icons::ARROW_RIGHT_SMALL),
-                color: ctx.palette.icon,
-            });
-        }
-        push_menu_item(
-            ctx,
-            menu_rect,
-            y,
-            label,
-            Some(IconPaint::from_def(icon)),
-            kind,
-            idx == 4,
-            prims,
-            hits,
-        );
-        y += ROW_MENU_ITEM_H;
-    }
-}
-
 fn resolve_lane_seed_value(
     data: &DatabaseData,
     column_id: &str,
@@ -215,91 +59,6 @@ fn resolve_lane_seed_value(
         "multi-select" => Some(DatabaseCellSpec::MultiSelect(vec![bucket_key.to_string()])),
         "checkbox" => Some(DatabaseCellSpec::Bool(bucket_key == "true")),
         _ => None,
-    }
-}
-
-pub(super) fn measure_lane_menu_size(menu: &LaneMenuState, touch: bool) -> (f32, f32) {
-    let rows =
-        1.0 + f32::from(u8::from(menu.bucket_key != UNGROUPS_KEY)) + f32::from(u8::from(touch));
-    (ROW_MENU_W, ROW_MENU_PAD * 2.0 + rows * ROW_MENU_ITEM_H)
-}
-
-pub(super) fn render_lane_menu_at(
-    ctx: &DbRenderCtx<'_>,
-    menu: &LaneMenuState,
-    menu_rect: FlowRect,
-    prims: &mut Vec<DatabasePrim>,
-    hits: &mut Vec<DatabaseAuthoringHit>,
-) {
-    prims.push(DatabasePrim::Quad {
-        rect: menu_rect,
-        fill: Some(ctx.palette.panel),
-        border: Some(ctx.palette.border),
-        radius: 8.0,
-        dashed: false,
-    });
-    let mut y = menu_rect.y + ROW_MENU_PAD;
-    if ctx.form_factor.is_touch_form_factor() {
-        push_menu_item(
-            ctx,
-            menu_rect,
-            y,
-            "Insert Card",
-            Some(IconPaint::from_def(&ui_tokens::icons::PLUS)),
-            DatabaseAuthoringHitKind::KanbanLaneMenuAddCard {
-                column_id: menu.column_id.clone(),
-                bucket_key: menu.bucket_key.clone(),
-            },
-            false,
-            prims,
-            hits,
-        );
-        y += ROW_MENU_ITEM_H;
-    }
-    let Some(group) = resolve_effective_group_by(ctx.view, ctx.data) else {
-        return;
-    };
-    let buckets = super::group_view_rows_with_titles(
-        ctx.rows,
-        ctx.view,
-        &group,
-        ctx.data,
-        ctx.now_ms,
-        ctx.offset_at_ms,
-        ctx.page_titles,
-    );
-    let rows: Vec<String> = buckets
-        .into_iter()
-        .find(|b| b.key == menu.bucket_key)
-        .into_iter()
-        .flat_map(|b| b.rows)
-        .map(|r| r.row_id)
-        .collect();
-    for (label, delete) in [("Ungroup", false), ("Delete Cards", true)] {
-        if !delete && menu.bucket_key == UNGROUPS_KEY {
-            continue;
-        }
-        push_menu_item(
-            ctx,
-            menu_rect,
-            y,
-            label,
-            Some(IconPaint::from_def(if delete {
-                &ui_tokens::icons::DELETE
-            } else {
-                &ui_tokens::icons::GROUPING
-            })),
-            DatabaseAuthoringHitKind::KanbanLaneCards {
-                column_id: menu.column_id.clone(),
-                bucket_key: menu.bucket_key.clone(),
-                rows: rows.clone(),
-                delete,
-            },
-            delete,
-            prims,
-            hits,
-        );
-        y += ROW_MENU_ITEM_H;
     }
 }
 
@@ -327,18 +86,22 @@ fn inherited_group_cells(
     let Some(view) = resolve_active_view(data, flow_state, block_id) else {
         return Vec::new();
     };
-    let group_col_id = match view.mode {
-        DatabaseViewMode::Kanban => resolve_effective_group_by(view, data).map(|g| g.column_id),
-        DatabaseViewMode::Table => view.group_by.as_ref().map(|g| g.column_id.clone()),
+    let group_col_id: Option<Cow<'_, str>> = match view.mode {
+        DatabaseViewMode::Kanban => {
+            resolve_effective_group_by(view, data).map(|g| Cow::Owned(g.column_id))
+        }
+        DatabaseViewMode::Table => view
+            .group_by
+            .as_ref()
+            .map(|g| Cow::Borrowed(g.column_id.as_str())),
         _ => None,
     };
     let Some(col_id) = group_col_id else {
         return Vec::new();
     };
-    data.cells
-        .get(&(source_row_id.to_string(), col_id.clone()))
+    data.cell(source_row_id, &col_id)
         .and_then(cell_value_to_spec)
-        .map_or_else(Vec::new, |spec| vec![(col_id, spec)])
+        .map_or_else(Vec::new, |spec| vec![(col_id.into_owned(), spec)])
 }
 
 /// Execute `Insert Before`, `Insert After`, `Duplicate`, or `Delete Row` for a database row/card
@@ -578,11 +341,7 @@ pub fn resize_calendar_event_day(
     if start_col == end_col {
         return Ok(false);
     }
-    let cell_ms = |col: &str| {
-        data.cells
-            .get(&(row_id.to_string(), col.to_string()))
-            .and_then(DatabaseCellValue::as_i64)
-    };
+    let cell_ms = |col: &str| data.cell(row_id, col).and_then(DatabaseCellValue::as_i64);
     let Some(cur_start_ms) = cell_ms(start_col) else {
         return Ok(false);
     };
@@ -736,61 +495,6 @@ fn focus_new_row_title(
         error: None,
         select_filter: String::new(),
         calendar_day_index: None,
-    });
-}
-
-/// Record `popover_anchor` when `row_menu` is open for `row_id`.
-pub(super) fn maybe_set_row_menu_anchor(
-    ctx: &DbRenderCtx<'_>,
-    row_id: &str,
-    is_kanban: bool,
-    host_rect: FlowRect,
-    popover_anchor: &mut Option<super::DatabasePopoverAnchor>,
-) {
-    if !ctx.mobile_readonly
-        && ctx
-            .ui_state
-            .authoring
-            .row_menu
-            .as_ref()
-            .is_some_and(|m| m.origin_bucket_key.is_some() == is_kanban && m.row_id == row_id)
-    {
-        *popover_anchor = Some(super::DatabasePopoverAnchor {
-            rect: FlowRect::new(
-                (host_rect.right() - 28.0).max(host_rect.x),
-                host_rect.y + if is_kanban { 4.0 } else { 0.0 },
-                24.0,
-                if is_kanban { 24.0 } else { host_rect.h },
-            ),
-            scrolls_x: true,
-        });
-    }
-}
-
-/// Append the desktop `+` add-view trigger right after the view tab strip.
-pub(super) fn push_add_view_button(
-    axis: super::InlineAxis,
-    cursor: f32,
-    y: f32,
-    tab_h: f32,
-    tabs_right: f32,
-    icon_color: ui::Hsla,
-    prims: &mut Vec<DatabasePrim>,
-    authoring_hits: &mut Vec<DatabaseAuthoringHit>,
-) {
-    if cursor + 26.0 > tabs_right {
-        return;
-    }
-    let rect = axis.map_rect(FlowRect::new(cursor, y, 26.0, tab_h));
-    prims.push(DatabasePrim::Icon {
-        rect: FlowRect::new(rect.x + 6.0, rect.y + (tab_h - 14.0) * 0.5, 14.0, 14.0),
-        icon: IconPaint::from_def(&ui_tokens::icons::PLUS),
-        color: icon_color,
-    });
-    authoring_hits.push(DatabaseAuthoringHit {
-        rect,
-        kind: DatabaseAuthoringHitKind::AddView,
-        scrolls_x: false,
     });
 }
 

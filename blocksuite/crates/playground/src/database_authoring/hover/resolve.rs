@@ -1,235 +1,27 @@
-//! Paint-only hover resolution and cursor mapping for `affine:database` (`Table`, `Kanban`,
-//! `Calendar`, and open database popovers).
+//! Pointer-to-hover resolution for `affine:database` blocks and open database popovers.
 //!
-//! Hover state lives solely on [`PlaygroundView`] and never mutates `DatabaseUiState`,
-//! `DatabaseFlowState::revision`, or `env_rev`, so pointer motion causes zero block relayouts.
+//! The resolver borrows every string of the hover target from the hit caches and copies one
+//! only when the stored hover changes.
 
 use blocksuite_editor::{
     block_flow::FlowRect,
     database::{
-        self, DatabaseAuthoringHitKind, DatabaseHitKind, DatabaseViewAction, ROW_SELECT_GUTTER_W,
-        database_authoring_hit_cursor, database_hit_cursor,
+        self, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseHitKind, DatabaseViewAction,
+        ROW_SELECT_GUTTER_W, database_authoring_hit_cursor, database_hit_cursor,
     },
 };
-use blocksuite_playground_doc::schema::DatabaseCellSpec;
 use ui::{Context, CursorStyle, Window};
 
 use crate::{PlaygroundMode, PlaygroundView};
 
-use super::dnd_table::{collect_table_column_rects, collect_table_row_rects};
-
-/// Hovered sub-control on a Table row.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum RowOpHover {
-    Grip,
-    Peek,
-    Menu,
-    LinkEdit {
-        column_id: String,
-        cell_rect: FlowRect,
-    },
-}
-
-/// Hovered sub-control on a Kanban lane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KanbanLaneOpHover {
-    AddStart,
-    Menu,
-    FooterAdd,
-}
-
-/// Hovered sub-control on a Kanban card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CardOpHover {
-    Peek,
-    Menu,
-}
-
-/// Resolved paint-only hover target for one `affine:database` block or open database popover.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum DatabaseHoverTargetKind {
-    /// Pointer is over an item inside an open database popover (blocks underlying hover).
-    PopoverItem {
-        index: usize,
-        rect: FlowRect,
-    },
-    /// Pointer is inside an open database popover's background (blocks underlying hover).
-    PopoverBackground,
-    TableHeader {
-        column_id: String,
-        rect: FlowRect,
-    },
-    TableResizeHandle {
-        column_id: String,
-        rect: FlowRect,
-    },
-    TableRow {
-        row_id: String,
-        row_rect: FlowRect,
-        title_rect: Option<FlowRect>,
-        link_cell: Option<(String, FlowRect)>,
-        op_hover: Option<RowOpHover>,
-    },
-    KanbanLane {
-        column_id: String,
-        bucket_key: String,
-        lane_rect: FlowRect,
-        footer_rect: Option<FlowRect>,
-        seed_value: Option<DatabaseCellSpec>,
-        op_hover: Option<KanbanLaneOpHover>,
-    },
-    KanbanCard {
-        row_id: String,
-        column_id: String,
-        bucket_key: String,
-        card_rect: FlowRect,
-        lane_rect: FlowRect,
-        footer_rect: Option<FlowRect>,
-        seed_value: Option<DatabaseCellSpec>,
-        op_hover: Option<CardOpHover>,
-    },
-    CalendarDay {
-        day_index: i64,
-        day_rect: FlowRect,
-        is_today: bool,
-        new_row_hovered: bool,
-    },
-    CalendarEvent {
-        row_id: String,
-        day_index: i64,
-        event_rect: FlowRect,
-        start_handle: bool,
-        end_handle: bool,
-        resize_edge: Option<bool>,
-    },
-    ControlRect {
-        rect: FlowRect,
-        scrolls_x: bool,
-        radius: f32,
-    },
-}
-
-/// Unified paint-only hover state for all `affine:database` views.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct DatabaseHoverState {
-    pub block_id: Option<String>,
-    pub target: Option<DatabaseHoverTargetKind>,
-    pub cursor: Option<CursorStyle>,
-    pub last_pointer: Option<(f32, f32)>,
-    pub doc_rev: u64,
-    /// `(block_id, row_id, column_id)` of the cell the last press landed on, so a double click
-    /// counts only when both presses land on the same cell.
-    pub last_press_cell: Option<(String, String, String)>,
-}
-
-/// Left gutter of a Table row: the row checkbox right beside the row, the drag grip beyond it.
-/// The grip ends 20 px left of the block, where the page still routes a press to the database
-/// block, so the grip cursor and a press agree on every pixel.
-pub(crate) const GRIP_GUTTER_W: f32 = ROW_SELECT_GUTTER_W + 10.0;
-
-/// Shared square button size (`24×24`, `4px` padding + `16px` SVG) matching `0.27.5` `.row-op`.
-pub(crate) const HOVER_BTN_H: f32 = 24.0;
-
-/// Geometry of the `Expand` and `…` icon buttons at the top-inline-end of a Table title cell
-/// (`0.27.5` `table/pc/row/row.ts`: `24×24`, `margin-top: 4px`, `gap: 4px`, `margin-right: 8px`).
-pub(crate) fn table_row_ops_rects(title_rect: FlowRect) -> (FlowRect, FlowRect) {
-    let h = HOVER_BTN_H.min((title_rect.h - 8.0).max(18.0));
-    let y = title_rect.y + 4.0;
-    let menu_x = (title_rect.right() - HOVER_BTN_H - 8.0).max(title_rect.x + 2.0);
-    let peek_x = (menu_x - HOVER_BTN_H - 4.0).max(title_rect.x + 2.0);
-    (
-        FlowRect::new(peek_x, y, HOVER_BTN_H, h),
-        FlowRect::new(menu_x, y, HOVER_BTN_H, h),
-    )
-}
-
-/// Geometry of the `Expand` and `…` buttons at the top-right of a Kanban card.
-pub(crate) fn kanban_card_ops_rects(card_rect: FlowRect) -> (FlowRect, FlowRect) {
-    let sz = HOVER_BTN_H;
-    let y = card_rect.y + 6.0;
-    let menu_x = (card_rect.right() - sz - 6.0).max(card_rect.x + 2.0);
-    let peek_x = (menu_x - sz - 4.0).max(card_rect.x + 2.0);
-    (
-        FlowRect::new(peek_x, y, sz, sz),
-        FlowRect::new(menu_x, y, sz, sz),
-    )
-}
-
-/// Geometry of the `+` (add at start) and `…` (lane menu) buttons in a Kanban lane header.
-pub(crate) fn kanban_lane_header_ops_rects(lane_rect: FlowRect) -> (FlowRect, FlowRect) {
-    let sz = HOVER_BTN_H;
-    let y = lane_rect.y + 8.0;
-    let menu_x = (lane_rect.right() - sz - 8.0).max(lane_rect.x + 2.0);
-    let add_x = (menu_x - sz - 4.0).max(lane_rect.x + 2.0);
-    (
-        FlowRect::new(add_x, y, sz, sz),
-        FlowRect::new(menu_x, y, sz, sz),
-    )
-}
-
-/// Geometry of the bottom full-width `+ New row` button inside a Desktop Calendar day cell.
-pub(crate) fn calendar_day_new_row_rect(day_rect: FlowRect) -> FlowRect {
-    let h = 22.0_f32.min((day_rect.h - 24.0).max(16.0));
-    FlowRect::new(
-        day_rect.x + 4.0,
-        (day_rect.bottom() - h - 4.0).max(day_rect.y + 20.0),
-        (day_rect.w - 8.0).max(16.0),
-        h,
-    )
-}
-
-/// Geometry of the Link cell inline-end edit icon button.
-pub(crate) fn link_cell_edit_rect(cell_rect: FlowRect) -> FlowRect {
-    let sz = HOVER_BTN_H;
-    FlowRect::new(
-        (cell_rect.right() - sz - 4.0).max(cell_rect.x + 2.0),
-        cell_rect.y + (cell_rect.h - sz) * 0.5,
-        sz,
-        sz,
-    )
-}
+use super::{
+    CardOpHover, GRIP_GUTTER_W, HoverTargetRef, KanbanLaneOpHover, RowOpHover,
+    calendar_day_new_row_rect, collect_table_row_rects, kanban_card_ops_rects,
+    kanban_lane_header_ops_rects, link_cell_edit_rect, table_row_ops_rects,
+};
 
 impl PlaygroundView {
-    /// Active mouse cursor requested by the database hover or drag state (Page mode).
-    pub(crate) fn database_hover_cursor(&self) -> Option<CursorStyle> {
-        if self.mode != PlaygroundMode::Page {
-            return None;
-        }
-        if let Some(drag) = &self.database_drag {
-            return Some(drag.cursor());
-        }
-        self.database_hover.cursor
-    }
-
-    /// Clear paint-only database hover (e.g. on window leave, mode switch, or modal open).
-    pub(crate) fn clear_database_hover(&mut self, cx: &mut Context<Self>) {
-        if self.database_hover.block_id.is_some()
-            || self.database_hover.target.is_some()
-            || self.database_hover.cursor.is_some()
-        {
-            self.database_hover.block_id = None;
-            self.database_hover.target = None;
-            self.database_hover.cursor = None;
-            cx.notify();
-        }
-    }
-
-    /// Recompute database hover from the last known screen pointer position (used after scroll).
-    pub(crate) fn refresh_database_hover(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let pos = self.database_hover.last_pointer;
-        self.update_database_hover(pos, window, cx);
-    }
-
-    /// True when a fullscreen modal or global command/language menu blocks underlying database hover.
-    pub(crate) fn database_hover_suppressed_by_modal_or_menu(&self) -> bool {
-        self.pdf_viewer.is_open()
-            || self.overlays.image_lightbox().is_some()
-            || self.database_record_sheet.is_some()
-            || self.overlays.slash_menu().is_some()
-            || self.overlays.code_lang_picker().is_some()
-    }
-
-    /// Resolve paint-only [`DatabaseHoverState`] and cursor from cached hits and open popovers.
+    /// Resolve paint-only [`super::DatabaseHoverState`] and cursor from cached hits and open popovers.
     /// Zero writes to `DatabaseUiState` or `env_rev` → zero block relayouts.
     pub(crate) fn update_database_hover(
         &mut self,
@@ -285,23 +77,26 @@ impl PlaygroundView {
                         self.update_card_move_submenu(&pop_block, &hit.kind, cx);
                     }
                     (
-                        DatabaseHoverTargetKind::PopoverItem {
+                        HoverTargetRef::PopoverItem {
                             index,
                             rect: hit.rect,
                         },
                         database_authoring_hit_cursor(&hit.kind, readonly),
                     )
                 }
-                PopoverTarget::Input => (
-                    DatabaseHoverTargetKind::PopoverBackground,
-                    CursorStyle::IBeam,
-                ),
-                PopoverTarget::Background => (
-                    DatabaseHoverTargetKind::PopoverBackground,
-                    CursorStyle::Arrow,
-                ),
+                PopoverTarget::Input => (HoverTargetRef::PopoverBackground, CursorStyle::IBeam),
+                PopoverTarget::Background => {
+                    (HoverTargetRef::PopoverBackground, CursorStyle::Arrow)
+                }
             };
-            self.apply_database_hover(Some(pop_block), Some(target), Some(cursor), cx);
+            if self.database_hover.store(
+                Some(pop_block.as_str()),
+                Some(target),
+                Some(cursor),
+                self.doc_rev,
+            ) {
+                cx.notify();
+            }
             return;
         }
 
@@ -325,23 +120,23 @@ impl PlaygroundView {
             return;
         };
 
-        let block_id = block.block_id.clone();
+        let block_id = block.block_id.as_str();
         let lx = world_x - block.x;
         let ly = world_y - block.y;
         let code_scroll = block.body.code_scroll;
-        let scroll_x = code_scroll.map_or(0.0, |cs| self.overlays.code_scroll_x_for(&block_id, cs));
+        let scroll_x = code_scroll.map_or(0.0, |cs| self.overlays.code_scroll_x_for(block_id, cs));
         let sx = lx + scroll_x;
         let in_scroll_area = code_scroll.is_none_or(|cs| cs.area.contains(lx, ly));
 
         let editing_row_id = self
             .flow
             .database_state
-            .ui_state(&block_id)
+            .ui_state(block_id)
             .and_then(|st| st.authoring.active_cell.as_ref())
             .map(|e| e.row_id.as_str());
         let is_editing = editing_row_id.is_some() || self.database_input.is_some();
-        let auth_hits = self.flow.database_authoring_hits(&block_id);
-        let base_hits = self.flow.database_hits(&block_id);
+        let auth_hits = self.flow.database_authoring_hits(block_id);
+        let base_hits = self.flow.database_hits(block_id);
 
         // 3. Top-bar / chrome controls: view tabs, N More, + AddView, Filter/Sort/Group,
         //    Calendar nav buttons, Table + AddColumn / + New record / Group header.
@@ -368,16 +163,18 @@ impl PlaygroundView {
                 _ => 4.0,
             };
             let cursor = database_hit_cursor(&hit.kind, readonly);
-            self.apply_database_hover(
+            if self.database_hover.store(
                 Some(block_id),
-                Some(DatabaseHoverTargetKind::ControlRect {
+                Some(HoverTargetRef::ControlRect {
                     rect: hit.rect,
                     scrolls_x: hit.scrolls_x,
                     radius,
                 }),
                 Some(cursor),
-                cx,
-            );
+                self.doc_rev,
+            ) {
+                cx.notify();
+            }
             return;
         }
 
@@ -403,12 +200,17 @@ impl PlaygroundView {
                 )
         }) {
             let cursor = database_authoring_hit_cursor(&hit.kind, readonly);
-            let target = (!readonly).then_some(DatabaseHoverTargetKind::ControlRect {
+            let target = (!readonly).then_some(HoverTargetRef::ControlRect {
                 rect: hit.rect,
                 scrolls_x: hit.scrolls_x,
                 radius: 4.0,
             });
-            self.apply_database_hover(Some(block_id), target, Some(cursor), cx);
+            if self
+                .database_hover
+                .store(Some(block_id), target, Some(cursor), self.doc_rev)
+            {
+                cx.notify();
+            }
             return;
         }
 
@@ -421,77 +223,80 @@ impl PlaygroundView {
             })
             && let DatabaseAuthoringHitKind::ResizeColumnHandle { column_id, .. } = &hit.kind
         {
-            self.apply_database_hover(
+            if self.database_hover.store(
                 Some(block_id),
-                Some(DatabaseHoverTargetKind::TableResizeHandle {
-                    column_id: column_id.clone(),
+                Some(HoverTargetRef::TableResizeHandle {
+                    column_id,
                     rect: hit.rect,
                 }),
                 Some(CursorStyle::ResizeLeftRight),
-                cx,
-            );
+                self.doc_rev,
+            ) {
+                cx.notify();
+            }
             return;
         }
 
         if !readonly
-            && let Some((col_id, col_rect)) = collect_table_column_rects(auth_hits)
-                .into_iter()
-                .find(|(_, r)| {
-                    let scrolls = self.table_rect_scrolls(&block_id, *r);
+            && let Some((col_id, col_rect)) = auth_hits
+                .iter()
+                .filter_map(|h| match &h.kind {
+                    DatabaseAuthoringHitKind::OpenColumnMenu { column_id } => {
+                        Some((column_id.as_str(), h.rect))
+                    }
+                    _ => None,
+                })
+                .filter(|(_, r)| {
+                    let scrolls = self.table_rect_scrolls(block_id, *r);
                     (!scrolls || in_scroll_area) && r.contains(if scrolls { sx } else { lx }, ly)
                 })
+                .min_by(|a, b| a.1.x.total_cmp(&b.1.x))
         {
-            self.apply_database_hover(
+            if self.database_hover.store(
                 Some(block_id),
-                Some(DatabaseHoverTargetKind::TableHeader {
+                Some(HoverTargetRef::TableHeader {
                     column_id: col_id,
                     rect: col_rect,
                 }),
                 Some(CursorStyle::PointingHand),
-                cx,
-            );
+                self.doc_rev,
+            ) {
+                cx.notify();
+            }
             return;
         }
 
         // 5. Table rows (including left gutter grip, title cell OPEN / … ops, link edit, cell cursors).
-        if let Some((row_id, row_rect)) =
-            collect_table_row_rects(auth_hits)
-                .into_iter()
-                .find(|(_, r)| {
-                    ly >= r.y && ly <= r.bottom() && lx >= r.x - GRIP_GUTTER_W && sx <= r.right()
-                })
-        {
-            let row_id = row_id.to_string();
-            let title_rect = auth_hits.iter().find_map(|h| match &h.kind {
-                DatabaseAuthoringHitKind::EditCell {
-                    row_id: rid,
-                    col_type,
-                    ..
-                } if rid == &row_id
-                    && col_type == "title"
-                    && (h.rect.y - row_rect.y).abs() < 2.0 =>
-                {
-                    Some(h.rect)
-                }
-                _ => None,
-            });
-            let link_cell = auth_hits.iter().find_map(|h| match &h.kind {
-                DatabaseAuthoringHitKind::EditCell {
+        if let Some((row_id, row_rect)) = table_row_at(auth_hits, lx, sx, ly) {
+            let (mut title_rect, mut link_cell) = (None, None);
+            for h in auth_hits {
+                let DatabaseAuthoringHitKind::EditCell {
                     row_id: rid,
                     column_id,
                     col_type,
-                } if rid == &row_id
+                } = &h.kind
+                else {
+                    continue;
+                };
+                let in_band = rid == row_id && (h.rect.y - row_rect.y).abs() < 2.0;
+                if !in_band {
+                    continue;
+                }
+                if title_rect.is_none() && col_type == "title" {
+                    title_rect = Some(h.rect);
+                } else if link_cell.is_none()
                     && in_scroll_area
                     && col_type == "link"
-                    && (h.rect.y - row_rect.y).abs() < 2.0
-                    && h.rect.contains(sx, ly) =>
+                    && h.rect.contains(sx, ly)
                 {
-                    Some((column_id.clone(), h.rect))
+                    link_cell = Some((column_id.as_str(), h.rect));
                 }
-                _ => None,
-            });
+                if title_rect.is_some() && link_cell.is_some() {
+                    break;
+                }
+            }
 
-            let row_editing = editing_row_id == Some(row_id.as_str());
+            let row_editing = editing_row_id == Some(row_id);
             let mut op_hover = None;
             let mut cursor = CursorStyle::Arrow;
             if !row_editing {
@@ -503,7 +308,7 @@ impl PlaygroundView {
                     cursor = CursorStyle::OpenHand;
                 } else if let Some(tr) = title_rect {
                     let (peek_r, menu_r) = table_row_ops_rects(tr);
-                    let tx = if self.table_rect_scrolls(&block_id, tr) {
+                    let tx = if self.table_rect_scrolls(block_id, tr) {
                         sx
                     } else {
                         lx
@@ -518,11 +323,11 @@ impl PlaygroundView {
                 }
                 if op_hover.is_none()
                     && !readonly
-                    && let Some((ref col_id, lr)) = link_cell
+                    && let Some((col_id, lr)) = link_cell
                     && link_cell_edit_rect(lr).contains(sx, ly)
                 {
                     op_hover = Some(RowOpHover::LinkEdit {
-                        column_id: col_id.clone(),
+                        column_id: col_id,
                         cell_rect: lr,
                     });
                     cursor = CursorStyle::PointingHand;
@@ -541,14 +346,19 @@ impl PlaygroundView {
                     cursor = database_authoring_hit_cursor(&hit.kind, readonly);
                 }
             }
-            let target = (!row_editing).then_some(DatabaseHoverTargetKind::TableRow {
+            let target = (!row_editing).then_some(HoverTargetRef::TableRow {
                 row_id,
                 row_rect,
                 title_rect,
                 link_cell,
                 op_hover,
             });
-            self.apply_database_hover(Some(block_id), target, Some(cursor), cx);
+            if self
+                .database_hover
+                .store(Some(block_id), target, Some(cursor), self.doc_rev)
+            {
+                cx.notify();
+            }
             return;
         }
 
@@ -562,7 +372,7 @@ impl PlaygroundView {
             &hit.kind
         {
             let row_editing = editing_row_id == Some(row_id.as_str());
-            let range = self.calendar_event_range(&block_id, row_id);
+            let range = self.calendar_event_range(block_id, row_id);
             let segment_contains = |day| {
                 auth_hits.iter().any(|h| {
                     let DatabaseAuthoringHitKind::CalendarDayDropTarget { day_index } = h.kind
@@ -579,7 +389,7 @@ impl PlaygroundView {
             // A view with an end date column stretches one-day events too; a view with a start
             // column only keeps them single points.
             let stretchable =
-                |(start, end): (i64, i64)| start < end || self.calendar_has_end_column(&block_id);
+                |(start, end): (i64, i64)| start < end || self.calendar_has_end_column(block_id);
             let start_handle = range.is_some_and(|r| stretchable(r) && segment_contains(r.0));
             let end_handle = range.is_some_and(|r| stretchable(r) && segment_contains(r.1));
             let rtl = window.layout_direction().is_rtl();
@@ -599,10 +409,10 @@ impl PlaygroundView {
             } else {
                 database_authoring_hit_cursor(&hit.kind, readonly)
             };
-            self.apply_database_hover(
+            if self.database_hover.store(
                 Some(block_id),
-                (!row_editing).then_some(DatabaseHoverTargetKind::CalendarEvent {
-                    row_id: row_id.clone(),
+                (!row_editing).then_some(HoverTargetRef::CalendarEvent {
+                    row_id,
                     day_index: range.map_or(*day_index, |(start, end)| {
                         if resize_edge == Some(true) {
                             end
@@ -616,8 +426,10 @@ impl PlaygroundView {
                     resize_edge,
                 }),
                 Some(cursor),
-                cx,
-            );
+                self.doc_rev,
+            ) {
+                cx.notify();
+            }
             return;
         }
 
@@ -630,7 +442,7 @@ impl PlaygroundView {
         }) && let DatabaseAuthoringHitKind::CalendarDayDropTarget { day_index } = &hit.kind
         {
             let (year, month, _) = crate::block_flow::civil_from_days(*day_index);
-            if self.resolve_database_calendar_month(&block_id, cx) != (year as i32, month) {
+            if self.resolve_database_calendar_month(block_id, cx) != (year as i32, month) {
                 self.clear_database_hover(cx);
                 return;
             }
@@ -645,17 +457,19 @@ impl PlaygroundView {
             } else {
                 CursorStyle::Arrow
             };
-            self.apply_database_hover(
+            if self.database_hover.store(
                 Some(block_id),
-                (!is_editing).then_some(DatabaseHoverTargetKind::CalendarDay {
+                (!is_editing).then_some(HoverTargetRef::CalendarDay {
                     day_index: *day_index,
                     day_rect: hit.rect,
                     is_today,
                     new_row_hovered,
                 }),
                 Some(cursor),
-                cx,
-            );
+                self.doc_rev,
+            ) {
+                cx.notify();
+            }
             return;
         }
 
@@ -710,21 +524,23 @@ impl PlaygroundView {
                         database_authoring_hit_cursor(&card_hit.kind, readonly),
                     )
                 };
-                self.apply_database_hover(
+                if self.database_hover.store(
                     Some(block_id),
-                    (!row_editing).then_some(DatabaseHoverTargetKind::KanbanCard {
-                        row_id: row_id.clone(),
-                        column_id: column_id.clone(),
-                        bucket_key: bucket_key.clone(),
+                    (!row_editing).then_some(HoverTargetRef::KanbanCard {
+                        row_id,
+                        column_id,
+                        bucket_key,
                         card_rect: card_hit.rect,
                         lane_rect: lane_hit.rect,
                         footer_rect,
-                        seed_value: seed_value.clone(),
+                        seed_value: seed_value.as_ref(),
                         op_hover,
                     }),
                     Some(cursor),
-                    cx,
-                );
+                    self.doc_rev,
+                ) {
+                    cx.notify();
+                }
                 return;
             }
 
@@ -742,19 +558,21 @@ impl PlaygroundView {
             } else {
                 (None, CursorStyle::Arrow)
             };
-            self.apply_database_hover(
+            if self.database_hover.store(
                 Some(block_id),
-                (!is_editing).then_some(DatabaseHoverTargetKind::KanbanLane {
-                    column_id: column_id.clone(),
-                    bucket_key: bucket_key.clone(),
+                (!is_editing).then_some(HoverTargetRef::KanbanLane {
+                    column_id,
+                    bucket_key,
                     lane_rect: lane_hit.rect,
                     footer_rect,
-                    seed_value: seed_value.clone(),
+                    seed_value: seed_value.as_ref(),
                     op_hover,
                 }),
                 Some(cursor),
-                cx,
-            );
+                self.doc_rev,
+            ) {
+                cx.notify();
+            }
             return;
         }
 
@@ -767,26 +585,164 @@ impl PlaygroundView {
                 h.rect.contains(tx, ly)
             })
             .map(|h| database_hit_cursor(&h.kind, readonly));
-        self.apply_database_hover(Some(block_id), None, fallback_cursor, cx);
+        if self
+            .database_hover
+            .store(Some(block_id), None, fallback_cursor, self.doc_rev)
+        {
+            cx.notify();
+        }
+    }
+}
+
+/// The first Table row band in visual order whose box holds block-local `ly` and spans `lx`
+/// (with the left grip gutter) and the scrolled `sx`. The bands are the ones that
+/// [`collect_table_row_rects`] builds: one pass merges the cells of each band in place and
+/// allocates nothing. Cells out of visual order take the allocating path of that function.
+fn table_row_at(
+    hits: &[DatabaseAuthoringHit],
+    lx: f32,
+    sx: f32,
+    ly: f32,
+) -> Option<(&str, FlowRect)> {
+    let holds = |band: &FlowRect| {
+        ly >= band.y && ly <= band.bottom() && lx >= band.x - GRIP_GUTTER_W && sx <= band.right()
+    };
+    let unordered = || {
+        collect_table_row_rects(hits)
+            .into_iter()
+            .find(|(_, band)| holds(band))
+    };
+    let mut has_columns = false;
+    let mut found = None;
+    let mut earlier_y: Option<f32> = None;
+    let mut current: Option<(&str, FlowRect)> = None;
+    for hit in hits {
+        let DatabaseAuthoringHitKind::EditCell { row_id, .. } = &hit.kind else {
+            has_columns |= matches!(hit.kind, DatabaseAuthoringHitKind::OpenColumnMenu { .. });
+            continue;
+        };
+        let rect = hit.rect;
+        if let Some((last_id, last)) = &mut current {
+            let dy = rect.y - last.y;
+            if *last_id == row_id && dy.abs() < 2.0 {
+                if dy < 0.0 && earlier_y.is_some_and(|y| rect.y <= y) {
+                    return unordered();
+                }
+                let (left, top) = (last.x.min(rect.x), last.y.min(rect.y));
+                let right = last.right().max(rect.right());
+                let bottom = last.bottom().max(rect.bottom());
+                *last = FlowRect::new(left, top, right - left, bottom - top);
+                continue;
+            }
+            // A band never changes again once a band 2 px or more below it starts.
+            if dy < 2.0 || dy.is_nan() {
+                return unordered();
+            }
+            if found.is_none() && holds(last) {
+                found = Some((*last_id, *last));
+            }
+            earlier_y = Some(last.y);
+        }
+        current = Some((row_id.as_str(), rect));
+    }
+    if !has_columns {
+        return None;
+    }
+    found.or(current.filter(|(_, band)| holds(band)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(x: f32) -> DatabaseAuthoringHit {
+        DatabaseAuthoringHit {
+            rect: FlowRect::new(x, 0.0, 200.0, 40.0),
+            kind: DatabaseAuthoringHitKind::OpenColumnMenu {
+                column_id: format!("c{x}"),
+            },
+            scrolls_x: true,
+        }
     }
 
-    fn apply_database_hover(
-        &mut self,
-        block_id: Option<String>,
-        target: Option<DatabaseHoverTargetKind>,
-        cursor: Option<CursorStyle>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.database_hover.block_id != block_id
-            || self.database_hover.target != target
-            || self.database_hover.cursor != cursor
-            || self.database_hover.doc_rev != self.doc_rev
-        {
-            self.database_hover.block_id = block_id;
-            self.database_hover.target = target;
-            self.database_hover.cursor = cursor;
-            self.database_hover.doc_rev = self.doc_rev;
-            cx.notify();
+    fn cell(row: &str, x: f32, y: f32, h: f32) -> DatabaseAuthoringHit {
+        DatabaseAuthoringHit {
+            rect: FlowRect::new(x, y, 200.0, h),
+            kind: DatabaseAuthoringHitKind::EditCell {
+                row_id: row.into(),
+                column_id: format!("c{x}"),
+                col_type: if x == 0.0 { "title" } else { "text" }.into(),
+            },
+            scrolls_x: true,
+        }
+    }
+
+    /// Three 200 px columns. Row `r1` wraps its title to 80 px beside two 40 px cells.
+    fn table() -> Vec<DatabaseAuthoringHit> {
+        let mut hits: Vec<_> = [0.0, 200.0, 400.0].into_iter().map(header).collect();
+        for (row, y, title_h) in [("r0", 40.0, 40.0), ("r1", 80.0, 80.0), ("r2", 160.0, 40.0)] {
+            hits.push(cell(row, 0.0, y, title_h));
+            hits.push(cell(row, 200.0, y, 40.0));
+            hits.push(cell(row, 400.0, y + 0.5, 40.0));
+        }
+        hits
+    }
+
+    #[test]
+    fn table_row_at_matches_collected_row_bands_with_horizontal_scroll() {
+        let ordered = table();
+        let mut reversed = ordered.clone();
+        reversed[3..].reverse();
+        let mut grouped = ordered.clone();
+        grouped.push(cell("r0", 0.0, 220.0, 40.0));
+        grouped.push(cell("r0", 200.0, 219.0, 40.0));
+        let mut crossed = ordered.clone();
+        crossed.push(cell("r2", 200.0, 120.0, 40.0));
+        let mut no_columns = ordered.clone();
+        no_columns.drain(..3);
+        let sets = [ordered, reversed, grouped, crossed, no_columns];
+        for (set, hits) in sets.iter().enumerate() {
+            for scroll_x in [0.0, 150.0] {
+                for lx in (-60..660).step_by(7).map(|x| x as f32) {
+                    for ly in (0..280).step_by(3).map(|y| y as f32 + 0.5) {
+                        let sx = lx + scroll_x;
+                        let want = collect_table_row_rects(hits).into_iter().find(|(_, r)| {
+                            ly >= r.y
+                                && ly <= r.bottom()
+                                && lx >= r.x - GRIP_GUTTER_W
+                                && sx <= r.right()
+                        });
+                        assert_eq!(
+                            table_row_at(hits, lx, sx, ly),
+                            want,
+                            "set {set} scroll {scroll_x} at ({lx}, {ly})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn table_row_at_spans_grip_gutter_scrolled_columns_and_short_cells_of_wrapped_rows() {
+        let hits = table();
+        let r0 = Some(("r0", FlowRect::new(0.0, 40.0, 600.0, 40.5)));
+        let r1 = Some(("r1", FlowRect::new(0.0, 80.0, 600.0, 80.0)));
+        // (lx, scroll_x, ly, row): the grip gutter left of the first cell while the grid scrolls,
+        // the last column while the grid scrolls, and below the short cells of a wrapped row.
+        let cases = [
+            (2.0 - GRIP_GUTTER_W, 150.0, 60.0, r0),
+            (430.0, 150.0, 60.0, r0),
+            (300.0, 0.0, 140.0, r1),
+            (500.0, 0.0, 150.0, r1),
+            (500.0, 150.0, 150.0, None),
+        ];
+        for (lx, scroll_x, ly, want) in cases {
+            assert_eq!(
+                table_row_at(&hits, lx, lx + scroll_x, ly),
+                want,
+                "({lx}, {ly}) scroll {scroll_x}"
+            );
         }
     }
 }
