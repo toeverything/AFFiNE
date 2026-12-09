@@ -1,6 +1,7 @@
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
+    rc::Rc,
 };
 
 use blocksuite_editor::{
@@ -26,7 +27,7 @@ use crate::{
 
 use super::{
     INPUT_HEIGHT, LIST_PAD, QuickCommandId, QuickSearchItem, QuickSearchState, RESULT_ROW,
-    SECTION_HEADER, list_height, modal_top, row_ends,
+    SECTION_HEADER, list_height, modal_top,
 };
 
 /// Render the desktop command palette.
@@ -65,7 +66,7 @@ impl RenderOnce for QuickSearchModal {
         let t = workbench(&state.display_language);
         let qs = &state.quick_search;
         let store = &state.store;
-        let items = qs.items_with_split(store, &state.split);
+        let (items, ends) = qs.items_with_split(store, &state.split).into_parts();
         let palette = self.palette;
         let mode = state.theme;
         let tokens = crate::theme_tokens_for(mode);
@@ -75,8 +76,7 @@ impl RenderOnce for QuickSearchModal {
         let is_mac = app.platform_info().is_mac();
         let command_modifier = if is_mac { "⌘" } else { "Ctrl+" };
         let viewport = window.viewport_size();
-        let vp_w = f32::from(viewport.width);
-        let vp_h = f32::from(viewport.height);
+        let (vp_w, vp_h) = (f32::from(viewport.width), f32::from(viewport.height));
         let compact = vp_w < 640.0;
         let query = qs.query.trim();
         let needle = if qs.tag_filter_mode {
@@ -84,7 +84,6 @@ impl RenderOnce for QuickSearchModal {
         } else {
             query
         };
-        let ends = row_ends(&items);
         let content_height = ends.last().copied().unwrap_or(RESULT_ROW);
         let height = list_height(&ends, content_height, vp_w, vp_h, self.height);
         let max_scroll = (content_height - height).max(0.0);
@@ -97,8 +96,10 @@ impl RenderOnce for QuickSearchModal {
         };
 
         let mut rows = Vec::new();
-        for (index, item) in items.into_iter().enumerate().skip(first) {
-            let end = ends[index];
+        for (index, item) in items.iter().enumerate().skip(first) {
+            let Some(&end) = ends.get(index) else {
+                break;
+            };
             let offset = end - RESULT_ROW;
             let group_top = if index == 0 { 0.0 } else { ends[index - 1] };
             if group_top >= viewport_end {
@@ -124,7 +125,7 @@ impl RenderOnce for QuickSearchModal {
             if offset >= viewport_end {
                 break;
             }
-            let (id, snapshot, leading, title, subtitle, detail) = match &item {
+            let (id, snapshot, leading, title, subtitle, detail) = match item {
                 QuickSearchItem::Doc {
                     doc_id,
                     title,
@@ -132,51 +133,35 @@ impl RenderOnce for QuickSearchModal {
                     is_edgeless,
                     is_journal,
                     ..
-                } => {
-                    let mut hasher = DefaultHasher::new();
-                    doc_id.hash(&mut hasher);
-                    (
-                        ElementId::from(("quick-search-document", hasher.finish())),
-                        ui::snap_id!("desktop.qs.doc.{doc_id}"),
-                        Leading::Svg(if *is_journal {
-                            JOURNAL_ICON_SVG
-                        } else if *is_edgeless {
-                            EDGELESS_ICON_SVG
-                        } else {
-                            DOC_ICON_SVG
-                        }),
-                        if title.is_empty() {
-                            t.untitled.into()
-                        } else {
-                            title.clone()
-                        },
-                        if query.is_empty() {
-                            String::new()
-                        } else {
-                            summary.clone()
-                        },
-                        store
-                            .get_doc(doc_id)
-                            .map(|entry| updated_time(entry.meta.updated_at_ms))
-                            .unwrap_or_default(),
-                    )
-                }
-                QuickSearchItem::Block { hit, title } => {
-                    let mut hasher = DefaultHasher::new();
-                    (&hit.doc_id, &hit.block_id).hash(&mut hasher);
-                    (
-                        ElementId::from(("quick-search-block", hasher.finish())),
-                        ui::snap_id!("desktop.qs.block.{}.{}", hit.doc_id, hit.block_id),
-                        Leading::Svg(DOC_ICON_SVG),
-                        if title.is_empty() {
-                            t.untitled.into()
-                        } else {
-                            title.clone()
-                        },
-                        String::new(),
-                        String::new(),
-                    )
-                }
+                } => (
+                    hashed_id("quick-search-document", doc_id),
+                    ui::snap_id!("desktop.qs.doc.{doc_id}"),
+                    Leading::Svg(if *is_journal {
+                        JOURNAL_ICON_SVG
+                    } else if *is_edgeless {
+                        EDGELESS_ICON_SVG
+                    } else {
+                        DOC_ICON_SVG
+                    }),
+                    if title.is_empty() { t.untitled } else { title }.to_owned(),
+                    if query.is_empty() {
+                        String::new()
+                    } else {
+                        summary.clone()
+                    },
+                    store
+                        .get_doc(doc_id)
+                        .map(|entry| updated_time(entry.meta.updated_at_ms))
+                        .unwrap_or_default(),
+                ),
+                QuickSearchItem::Block { hit, title } => (
+                    hashed_id("quick-search-block", (&hit.doc_id, &hit.block_id)),
+                    ui::snap_id!("desktop.qs.block.{}.{}", hit.doc_id, hit.block_id),
+                    Leading::Svg(DOC_ICON_SVG),
+                    if title.is_empty() { t.untitled } else { title }.to_owned(),
+                    String::new(),
+                    String::new(),
+                ),
                 QuickSearchItem::Collection {
                     collection_id,
                     name,
@@ -221,7 +206,7 @@ impl RenderOnce for QuickSearchModal {
             };
             let title = highlighted(title, needle, palette);
             let subtitle = (!subtitle.is_empty()).then(|| highlighted(subtitle, needle, palette));
-            let subtitle = match &item {
+            let subtitle = match item {
                 QuickSearchItem::Block { hit, .. } => {
                     Some(highlighted_snippet(&hit.snippet, palette))
                 }
@@ -230,6 +215,7 @@ impl RenderOnce for QuickSearchModal {
             let is_command = matches!(item, QuickSearchItem::Command(_));
             let hover_shell = self.shell.clone();
             let shell = self.shell.clone();
+            let click_items = Rc::clone(&items);
             let leading: AnyElement = match leading {
                 Leading::Svg(icon) => svg()
                     .data(icon)
@@ -288,9 +274,11 @@ impl RenderOnce for QuickSearchModal {
                         });
                     })
                     .on_click(move |event, window, app| {
-                        shell.update(app, |shell, cx| {
-                            shell.submit_search_item(item.clone(), event.modifiers(), window, cx);
-                        });
+                        if let Some(item) = click_items.get(index).cloned() {
+                            shell.update(app, |shell, cx| {
+                                shell.submit_search_item(item, event.modifiers(), window, cx);
+                            });
+                        }
                     })
                     .child(leading)
                     .child(
@@ -543,6 +531,12 @@ enum Leading {
     TagDot(u32),
 }
 
+fn hashed_id(prefix: &'static str, key: impl Hash) -> ElementId {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    ElementId::from((prefix, hasher.finish()))
+}
+
 fn database_tag_color_to_affine_label(name: &str) -> &str {
     match name {
         "--affine-tag-red" | "--affine-v2-chip-label-red" => "--affine-palette-line-red",
@@ -601,22 +595,27 @@ fn command_icon(command: QuickCommandId) -> &'static [u8] {
     }
 }
 
+fn match_highlight(palette: DesktopPalette) -> HighlightStyle {
+    HighlightStyle {
+        font_weight: Some(FontWeight::SEMIBOLD),
+        color: Some(palette.accent),
+        ..HighlightStyle::default()
+    }
+}
+
 fn highlighted(text: String, query: &str, palette: DesktopPalette) -> StyledText {
     let spans = if query.is_empty() {
         Vec::new()
     } else {
         match_exact_substring_utf16(&text, query).map_or_else(Vec::new, |(_, spans)| spans)
     };
+    let style = match_highlight(palette);
     let highlights: Vec<_> = spans
         .into_iter()
         .map(|span| {
             (
                 utf16_to_byte(&text, span.start)..utf16_to_byte(&text, span.end),
-                HighlightStyle {
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    color: Some(palette.accent),
-                    ..HighlightStyle::default()
-                },
+                style,
             )
         })
         .collect();
@@ -629,6 +628,7 @@ fn highlighted_snippet(
 ) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
+    let style = match_highlight(palette);
     for part in parts {
         let start = text.len();
         text.extend(
@@ -637,14 +637,7 @@ fn highlighted_snippet(
                 .map(|c| if c.is_whitespace() { ' ' } else { c }),
         );
         if part.matched {
-            highlights.push((
-                start..text.len(),
-                HighlightStyle {
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    color: Some(palette.accent),
-                    ..HighlightStyle::default()
-                },
-            ));
+            highlights.push((start..text.len(), style));
         }
     }
     StyledText::new(text).with_highlights(highlights)
@@ -874,23 +867,27 @@ mod tests {
                 handle
                     .update(cx, |shell, _, cx| {
                         let state = &mut shell.state;
-                        let qs = &mut state.quick_search;
-                        qs.block_query.workspace = state.store.active_workspace().id.clone();
-                        qs.block_query.hits = vec![BlockSearchHit {
-                            doc_id: doc_id.clone(),
-                            block_id: block_id.into(),
-                            snippet: [
-                                ("Observe the violet ", false),
-                                ("quasar", true),
-                                (" tonight.", false),
-                            ]
-                            .into_iter()
-                            .map(|(text, matched)| SnippetPart {
-                                text: text.into(),
-                                matched,
-                            })
-                            .collect(),
-                        }];
+                        let ws_id = state.store.active_workspace().id.clone();
+                        state.quick_search.apply_block_hits(
+                            &state.store,
+                            &state.split,
+                            &ws_id,
+                            vec![BlockSearchHit {
+                                doc_id: doc_id.clone(),
+                                block_id: block_id.into(),
+                                snippet: [
+                                    ("Observe the violet ", false),
+                                    ("quasar", true),
+                                    (" tonight.", false),
+                                ]
+                                .into_iter()
+                                .map(|(text, matched)| SnippetPart {
+                                    text: text.into(),
+                                    matched,
+                                })
+                                .collect(),
+                            }],
+                        );
                         cx.notify();
                     })
                     .expect("desktop view");
@@ -1463,9 +1460,9 @@ mod tests {
                         let state = shell.state();
                         let qs = &state.quick_search;
                         let items = qs.items_with_split(&state.store, &state.split);
-                        let ends = row_ends(&items);
+                        let ends = items.row_ends();
                         let content_height = ends.last().copied().unwrap_or(0.0);
-                        let visible_height = list_height(&ends, content_height, 1280.0, 800.0, 422.0);
+                        let visible_height = list_height(ends, content_height, 1280.0, 800.0, 422.0);
                         assert!(content_height > visible_height);
 
                         let palette = crate::palette_for(theme);

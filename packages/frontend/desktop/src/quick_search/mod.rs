@@ -1,6 +1,6 @@
 //! Quick Search results, commands, and keyboard selection.
 
-use std::collections::HashSet;
+use std::{ops::Deref, rc::Rc};
 
 use affine_client::Scope;
 use affine_client::search::BlockSearchHit;
@@ -9,13 +9,14 @@ use ui::{Bounds, Context, Pixels, Point, Window};
 
 use crate::{
     DesktopAppState, ThemePreference,
-    doc_store::{DesktopDocStore, PageWidth, QUICK_SEARCH_DOC_LIMIT},
+    doc_store::{DesktopDocStore, PageWidth},
     i18n::{Locale, WorkbenchStrings, quick_command_label},
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
     workbench::DesktopShellView,
 };
 
 mod modal;
+mod query;
 
 pub(crate) use modal::render_quick_search_modal;
 
@@ -158,6 +159,77 @@ impl QuickSearchItem {
     }
 }
 
+/// Cached Quick Search results paired with cumulative row-end offsets.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QuickSearchItems {
+    items: Rc<[QuickSearchItem]>,
+    row_ends: Rc<[f32]>,
+}
+
+impl QuickSearchItems {
+    fn new(items: Rc<[QuickSearchItem]>, row_ends: Rc<[f32]>) -> Self {
+        Self { items, row_ends }
+    }
+
+    pub(crate) fn into_parts(self) -> (Rc<[QuickSearchItem]>, Rc<[f32]>) {
+        (self.items, self.row_ends)
+    }
+
+    pub(crate) fn row_ends(&self) -> &[f32] {
+        &self.row_ends
+    }
+}
+
+impl Deref for QuickSearchItems {
+    type Target = [QuickSearchItem];
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
+}
+
+impl IntoIterator for QuickSearchItems {
+    type Item = QuickSearchItem;
+    type IntoIter = QuickSearchItemsIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        QuickSearchItemsIter {
+            items: self.items,
+            index: 0,
+        }
+    }
+}
+
+/// Owned iterator over cached Quick Search items that clones only yielded entries.
+pub(crate) struct QuickSearchItemsIter {
+    items: Rc<[QuickSearchItem]>,
+    index: usize,
+}
+
+impl Iterator for QuickSearchItemsIter {
+    type Item = QuickSearchItem;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.items.get(self.index)?.clone();
+        self.index += 1;
+        Some(item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.items.len().saturating_sub(self.index);
+        (len, Some(len))
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        let next = self.index.checked_add(n)?;
+        let item = self.items.get(next).cloned();
+        self.index = next.saturating_add(1).min(self.items.len());
+        item
+    }
+}
+
+impl ExactSizeIterator for QuickSearchItemsIter {}
+
 /// Interactive state for the `Cmd/Ctrl+K` QuickSearch modal.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QuickSearchState {
@@ -174,47 +246,41 @@ pub struct QuickSearchState {
     pub(crate) locale: Locale,
     block_query: BlockQuery,
     block_source: Option<BlockSearchSource>,
+    results_cache: query::QuickSearchCacheSlot,
 }
 
 impl QuickSearchState {
-    pub fn open(&mut self) {
+    fn reset_session(&mut self) {
         self.block_query.reset();
-        self.open = true;
         self.query.clear();
-        self.tag_filter_mode = false;
         self.last_pointer_pos = None;
-        self.text_bounds = None;
         self.selected_index = 0;
         self.scroll_y = 0.0;
+    }
+
+    pub fn open(&mut self) {
+        self.reset_session();
+        self.open = true;
+        self.tag_filter_mode = false;
+        self.text_bounds = None;
     }
 
     pub fn close(&mut self) {
-        self.block_query.reset();
+        self.reset_session();
+        self.results_cache.clear();
         self.open = false;
-        self.query.clear();
         self.tag_filter_mode = false;
-        self.last_pointer_pos = None;
         self.text_bounds = None;
-        self.selected_index = 0;
-        self.scroll_y = 0.0;
     }
 
     pub fn enter_tag_filter_mode(&mut self) {
-        self.block_query.reset();
+        self.reset_session();
         self.tag_filter_mode = true;
-        self.query.clear();
-        self.last_pointer_pos = None;
-        self.selected_index = 0;
-        self.scroll_y = 0.0;
     }
 
     pub fn exit_tag_filter_mode(&mut self) {
-        self.block_query.reset();
+        self.reset_session();
         self.tag_filter_mode = false;
-        self.query.clear();
-        self.last_pointer_pos = None;
-        self.selected_index = 0;
-        self.scroll_y = 0.0;
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
@@ -232,194 +298,6 @@ impl QuickSearchState {
     pub fn set_block_search_source(&mut self, source: Option<BlockSearch>) {
         self.block_query.reset();
         self.block_source = source.map(BlockSearchSource);
-    }
-
-    /// Compute ordered document matches + matching quick commands.
-    pub fn items(&self, store: &DesktopDocStore) -> Vec<QuickSearchItem> {
-        self.items_with_recent(store, &[], None)
-    }
-
-    pub(crate) fn items_with_split(
-        &self,
-        store: &DesktopDocStore,
-        split: &SplitLayout,
-    ) -> Vec<QuickSearchItem> {
-        let active = split.active();
-        let page_width = active
-            .active_route()
-            .doc_id()
-            .filter(|_| active.active_mode() == DocViewMode::Page && !store.is_readonly_sqlite())
-            .filter(|id| store.get_doc(id).is_some_and(|entry| !entry.meta.trashed))
-            .map(|id| {
-                if store.effective_page_full_width(id) {
-                    PageWidth::Standard
-                } else {
-                    PageWidth::Full
-                }
-            });
-        if self.tag_filter_mode || !self.query.trim().is_empty() {
-            return self.items_with_recent(store, &[], page_width);
-        }
-
-        let scope = workspace_scope(store);
-        let active_doc = active.active_route().doc_id().filter(|_| {
-            active
-                .history
-                .current()
-                .is_none_or(|entry| entry.scope == scope)
-        });
-        let mut visits: Vec<_> = split
-            .history_entries()
-            .filter(|entry| entry.scope == scope)
-            .filter_map(|entry| Some((entry.visit_seq(), entry.target.doc_id()?)))
-            .collect();
-        visits.sort_by_key(|(seq, _)| std::cmp::Reverse(*seq));
-
-        let mut recent = Vec::with_capacity(RECENT_COUNT);
-        for id in active_doc
-            .into_iter()
-            .chain(visits.into_iter().map(|(_, id)| id))
-        {
-            if !recent.contains(&id) && store.get_doc(id).is_some_and(|entry| !entry.meta.trashed) {
-                recent.push(id);
-                if recent.len() == RECENT_COUNT {
-                    break;
-                }
-            }
-        }
-        self.items_with_recent(store, &recent, page_width)
-    }
-
-    fn items_with_recent(
-        &self,
-        store: &DesktopDocStore,
-        recent: &[&str],
-        page_width: Option<PageWidth>,
-    ) -> Vec<QuickSearchItem> {
-        let query = self.query.trim();
-        let tag_query = self
-            .tag_filter_mode
-            .then(|| query.strip_prefix('#').unwrap_or(query).trim());
-        let (collections, tags) = group_matches(store, query, tag_query);
-        let (text_hits, tag_hits) = if let Some(name) = tag_query {
-            (
-                Vec::new(),
-                store.search_tag_docs(name, QUICK_SEARCH_DOC_LIMIT),
-            )
-        } else {
-            let limit = if query.is_empty() {
-                16
-            } else {
-                QUICK_SEARCH_DOC_LIMIT
-            };
-            (store.search_docs(query, limit), Default::default())
-        };
-        let visited = recent.iter().map(|&id| (id, &[][..], true));
-        let matched = text_hits
-            .iter()
-            .map(|hit| (hit.doc_id.as_str(), hit.matched_tags.as_slice()))
-            .chain(
-                tag_hits
-                    .iter()
-                    .map(|hit| (hit.doc_id.as_str(), hit.matched_tags.as_slice())),
-            )
-            .filter(|(id, _)| !recent.contains(id))
-            .map(|(id, tags)| (id, tags, false));
-        let tagged_docs = if tag_query == Some("") {
-            let views = store.views();
-            let tagged: HashSet<_> = views.tags.iter().flat_map(|tag| &tag.docs).collect();
-            views
-                .visible
-                .iter()
-                .filter(|id| tagged.contains(id))
-                .take(QUICK_SEARCH_DOC_LIMIT)
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let docs = visited
-            .chain(matched)
-            .chain(tagged_docs.iter().map(|id| (id.as_str(), &[][..], false)))
-            .filter_map(|(doc_id, tags, recent)| {
-                let entry = store.get_doc(doc_id)?;
-                let summary = if tags.is_empty() {
-                    entry.meta.summary.clone()
-                } else {
-                    tags.iter()
-                        .map(|name| format!("#{name}"))
-                        .collect::<Vec<_>>()
-                        .join("  ")
-                };
-                Some(QuickSearchItem::Doc {
-                    doc_id: entry.meta.id.clone(),
-                    title: entry.meta.title.clone(),
-                    summary,
-                    is_edgeless: entry.meta.default_mode == DocMode::Edgeless,
-                    is_journal: entry.meta.journal_date.is_some(),
-                    recent,
-                })
-            })
-            .take(QUICK_SEARCH_DOC_LIMIT);
-        let mut out = Vec::new();
-        if tag_query.is_some() {
-            out.extend(tags);
-            out.extend(docs);
-            return out;
-        }
-        out.extend(docs);
-        if self.block_query.workspace == store.active_workspace().id {
-            for hit in &self.block_query.hits {
-                let Some(entry) = store
-                    .get_doc(&hit.doc_id)
-                    .filter(|entry| !entry.meta.trashed)
-                else {
-                    continue;
-                };
-                let block = || QuickSearchItem::Block {
-                    hit: hit.clone(),
-                    title: entry.meta.title.clone(),
-                };
-                let existing = out.iter_mut().find(|item| match item {
-                    QuickSearchItem::Doc { doc_id, .. } => doc_id == &hit.doc_id,
-                    QuickSearchItem::Block { hit: shown, .. } => shown.doc_id == hit.doc_id,
-                    _ => false,
-                });
-                match existing {
-                    None => out.push(block()),
-                    Some(item @ QuickSearchItem::Doc { .. })
-                        if text_hits.iter().any(|doc| {
-                            doc.doc_id == hit.doc_id
-                                && doc.title_highlights.is_empty()
-                                && doc.matched_tags.is_empty()
-                        }) =>
-                    {
-                        *item = block();
-                    }
-                    _ => {}
-                }
-            }
-        }
-        out.extend(collections);
-        out.extend(tags);
-        let q = query.to_lowercase();
-        for cmd in QuickCommandId::available(self.color_mode, page_width) {
-            if !q.is_empty() && matches!(cmd, QuickCommandId::NewPage | QuickCommandId::NewEdgeless)
-            {
-                continue;
-            }
-            if q.is_empty()
-                || cmd.label().to_lowercase().contains(&q)
-                || cmd.localized_label(self.locale).to_lowercase().contains(&q)
-            {
-                out.push(QuickSearchItem::Command(cmd));
-            }
-        }
-        if !query.is_empty() && !store.is_readonly_sqlite() {
-            out.push(QuickSearchItem::Command(QuickCommandId::NewPage));
-            out.push(QuickSearchItem::Command(QuickCommandId::NewEdgeless));
-        }
-        out
     }
 
     pub fn move_selection(&mut self, delta: isize, total: usize) {
@@ -457,6 +335,7 @@ impl std::fmt::Debug for BlockSearchSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct BlockQuery {
     generation: u64,
+    results_rev: u64,
     workspace: String,
     hits: Vec<BlockSearchHit>,
     selection_moved: bool,
@@ -465,6 +344,7 @@ struct BlockQuery {
 impl BlockQuery {
     fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.results_rev = self.results_rev.wrapping_add(1);
         self.workspace.clear();
         self.hits.clear();
         self.selection_moved = false;
@@ -481,14 +361,15 @@ impl QuickSearchState {
     ) {
         let selected = if self.block_query.selection_moved {
             self.items_with_split(store, split)
-                .into_iter()
-                .nth(self.selected_index)
+                .get(self.selected_index)
+                .cloned()
         } else {
             None
         };
         self.block_query.workspace.clear();
         self.block_query.workspace.push_str(workspace);
         self.block_query.hits = hits;
+        self.block_query.results_rev = self.block_query.results_rev.wrapping_add(1);
         if self.block_query.selection_moved {
             let items = self.items_with_split(store, split);
             self.selected_index = selected
@@ -582,62 +463,6 @@ impl DesktopShellView {
     }
 }
 
-fn group_matches(
-    store: &DesktopDocStore,
-    query: &str,
-    tag_query: Option<&str>,
-) -> (Vec<QuickSearchItem>, Vec<QuickSearchItem>) {
-    if tag_query.is_none() && query.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-
-    let views = store.views();
-    let query = tag_query.unwrap_or(query).to_lowercase();
-    let rank = |name: &str| {
-        let name = name.to_lowercase();
-        name.find(&query).map(|offset| (offset != 0, name))
-    };
-    let mut collections = Vec::new();
-    if tag_query.is_none() {
-        collections.extend(
-            store
-                .collections
-                .iter()
-                .zip(&views.collection_counts)
-                .filter_map(|(collection, &doc_count)| {
-                    Some((
-                        rank(&collection.name)?,
-                        QuickSearchItem::Collection {
-                            collection_id: collection.id.clone(),
-                            name: collection.name.clone(),
-                            doc_count,
-                        },
-                    ))
-                }),
-        );
-        collections.sort_by(|a, b| a.0.cmp(&b.0));
-    }
-
-    let mut tags: Vec<_> = views
-        .tags
-        .iter()
-        .filter_map(|tag| {
-            Some((
-                rank(&tag.definition.name)?,
-                QuickSearchItem::Tag {
-                    tag_name: tag.definition.id.clone(),
-                    doc_count: tag.docs.len(),
-                },
-            ))
-        })
-        .collect();
-    tags.sort_by(|a, b| a.0.cmp(&b.0));
-    (
-        collections.into_iter().map(|(_, item)| item).collect(),
-        tags.into_iter().map(|(_, item)| item).collect(),
-    )
-}
-
 fn workspace_scope(store: &DesktopDocStore) -> Scope {
     Scope::new(
         affine_store::LOCAL_USER_ID,
@@ -672,23 +497,6 @@ const LIST_PAD: f32 = 8.0;
 const RECENT_COUNT: usize = 3;
 const MAX_LIST_HEIGHT: f32 = 330.0;
 
-fn row_ends(items: &[QuickSearchItem]) -> Vec<f32> {
-    let mut end = 0.0;
-    let mut previous = "";
-    items
-        .iter()
-        .map(|item| {
-            let group = item.group();
-            if group != previous {
-                end += SECTION_HEADER;
-                previous = group;
-            }
-            end += RESULT_ROW;
-            end
-        })
-        .collect()
-}
-
 fn modal_top(vh: f32) -> f32 {
     (vh * 0.13).min((vh - INPUT_HEIGHT - 16.0).max(0.0)).round()
 }
@@ -714,17 +522,17 @@ fn list_height(ends: &[f32], content_height: f32, vw: f32, vh: f32, modal_height
 impl QuickSearchState {
     pub(crate) fn reveal_selection(
         &mut self,
-        items: &[QuickSearchItem],
+        items: &QuickSearchItems,
         vw: f32,
         vh: f32,
         modal_height: f32,
     ) {
-        let ends = row_ends(items);
+        let ends = items.row_ends();
         let (Some(&bottom), Some(&content_height)) = (ends.get(self.selected_index), ends.last())
         else {
             return;
         };
-        let visible = list_height(&ends, content_height, vw, vh, modal_height);
+        let visible = list_height(ends, content_height, vw, vh, modal_height);
         self.scroll_y = self
             .scroll_y
             .min(bottom - RESULT_ROW)
