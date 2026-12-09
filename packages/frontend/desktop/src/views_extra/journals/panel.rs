@@ -1,14 +1,9 @@
 //! What the Journal tab of the right sidebar shows under its month calendar: the journals that
 //! share the selected date, and the documents created or updated on that date.
 
-use std::{
-    cell::Cell,
-    collections::{BTreeMap, HashMap},
-    ops::Range,
-    rc::Rc,
-};
+use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc};
 
-use affine_store::directory::{DocId, DocMode, DocQuery};
+use affine_store::directory::DocMode;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
@@ -81,32 +76,25 @@ impl Activity {
     /// Read the index of `store`. `offset` gives the minutes that the local calendar runs ahead
     /// of UTC at a time.
     pub(super) fn read(store: &DesktopDocStore, offset: impl Fn(i64) -> i32) -> Self {
-        let created_at: HashMap<DocId, i64> = store
-            .directory
-            .query_docs(&DocQuery::default(), None)
-            .map(|page| {
-                page.entries
-                    .into_iter()
-                    .filter_map(|entry| {
-                        Some((entry.id, normalize_timestamp(entry.create_date_ms)?))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let views = store.views();
+        let created_at = store.visible_created_dates();
         let local_day = |ms: i64| {
             ms.saturating_add(i64::from(offset(ms)) * 60_000)
                 .div_euclid(DAY_MS)
         };
-        let (mut created, mut updated, mut journals) = (Vec::new(), Vec::new(), Vec::new());
-        for entry in store.docs.values().filter(|entry| !entry.meta.trashed) {
-            let id = &entry.meta.id;
+        let (mut created, mut updated, mut journals) = (
+            Vec::with_capacity(views.visible.len()),
+            Vec::with_capacity(views.visible.len()),
+            Vec::with_capacity(views.journals.len()),
+        );
+        for id in views.visible.iter() {
+            let Some(entry) = store.get_doc(id) else {
+                continue;
+            };
             if let Some(day) = entry.meta.journal_date.as_deref().and_then(parse_day) {
                 journals.push((id.clone(), 0, day));
             }
-            if let Some(&ms) = DocId::new(id.as_str())
-                .ok()
-                .and_then(|doc| created_at.get(&doc))
-            {
+            if let Some(&ms) = created_at.get(id.as_str()) {
                 created.push((id.clone(), ms, local_day(ms)));
             }
             if let Some(ms) = normalize_timestamp(entry.meta.updated_at_ms) {
@@ -943,6 +931,221 @@ mod tests {
                 activity.on(Field::Created, other).contains(&id),
                 "{tz} in {earlier}"
             );
+        }
+    }
+
+    #[test]
+    fn activity_read_matches_directory_query_and_reuses_created_dates_across_meta_revs() {
+        use std::{collections::HashMap, sync::Arc};
+
+        use affine_store::directory::{DocId, DocQuery};
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-09");
+        state.store.switch_workspace(1);
+        let day0 = super::parse_day("2026-12-07").unwrap();
+        let day1 = super::parse_day("2026-12-08").unwrap();
+        let day2 = super::parse_day("2026-12-09").unwrap();
+        let noon = |day: i64| day * super::DAY_MS + 43_200_000;
+
+        let d1 = state
+            .store
+            .create_doc("First", DocMode::Page, None, noon(day0) + 10);
+        let d2 = state
+            .store
+            .create_doc("Second", DocMode::Edgeless, None, noon(day0) + 10);
+        let d3 = state
+            .store
+            .create_doc("Journal", DocMode::Page, None, noon(day1) + 5);
+        let trashed = state
+            .store
+            .create_doc("Trashed", DocMode::Page, None, noon(day2));
+        state.store.docs.get_mut(&d2).unwrap().meta.updated_at_ms = noon(day2) + 50;
+        state.store.docs.get_mut(&d3).unwrap().meta.journal_date = Some("2026-12-08".into());
+        assert!(state.store.trash_doc(&trashed, noon(day2) + 100));
+        state.store.touch_meta();
+
+        let zone = super::LocalZone::from_tz(Some("UTC"));
+        let offset = |ms: i64| zone.offset_minutes(ms);
+        let actual = Activity::read(&state.store, offset);
+
+        // Reference computation matching the legacy `directory.query_docs` implementation.
+        let ref_created_at: HashMap<DocId, i64> = state
+            .store
+            .directory
+            .query_docs(&DocQuery::default(), None)
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter_map(|e| Some((e.id, super::normalize_timestamp(e.create_date_ms)?)))
+            .collect();
+        let local_day = |ms: i64| {
+            ms.saturating_add(i64::from(offset(ms)) * 60_000)
+                .div_euclid(super::DAY_MS)
+        };
+        let (mut ref_created, mut ref_updated, mut ref_journals) =
+            (Vec::new(), Vec::new(), Vec::new());
+        for entry in state.store.docs.values().filter(|e| !e.meta.trashed) {
+            let id = &entry.meta.id;
+            if let Some(day) = entry
+                .meta
+                .journal_date
+                .as_deref()
+                .and_then(super::parse_day)
+            {
+                ref_journals.push((id.clone(), 0, day));
+            }
+            if let Some(&ms) = DocId::new(id.as_str())
+                .ok()
+                .and_then(|doc| ref_created_at.get(&doc))
+            {
+                ref_created.push((id.clone(), ms, local_day(ms)));
+            }
+            if let Some(ms) = super::normalize_timestamp(entry.meta.updated_at_ms) {
+                ref_updated.push((id.clone(), ms, local_day(ms)));
+            }
+        }
+        assert_eq!(actual.created, by_day(ref_created));
+        assert_eq!(actual.updated, by_day(ref_updated));
+        assert_eq!(actual.journals, by_day(ref_journals));
+
+        // Meta-only edits reuse the cached created_dates map by pointer without rescanning root.
+        let cached_before = state.store.visible_created_dates();
+        state.store.docs.get_mut(&d1).unwrap().meta.journal_date = Some("2026-12-09".into());
+        state.store.touch_meta();
+        let updated = Activity::read(&state.store, offset);
+        let cached_after = state.store.visible_created_dates();
+        assert!(Arc::ptr_eq(&cached_before, &cached_after));
+        assert_eq!(updated.journals_on(day2), &[d1]);
+
+        // Creating a new doc advances root revision and invalidates cached created_dates.
+        let d4 = state
+            .store
+            .create_doc("Fourth", DocMode::Page, None, noon(day2) + 200);
+        let cached_new = state.store.visible_created_dates();
+        assert!(!Arc::ptr_eq(&cached_before, &cached_new));
+        let refreshed = Activity::read(&state.store, offset);
+        assert!(refreshed.on(Field::Created, day2).contains(&d4));
+    }
+
+    #[test]
+    fn in_place_directory_replacement_with_matching_root_revision_invalidates_created_dates() {
+        use std::sync::Arc;
+
+        use affine_store::{
+            directory::{CreateDocId, CreateDocRequest, DocId, WorkspaceDirectory},
+            workspace_db::WorkspaceDb,
+        };
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-09");
+        state.store.switch_workspace(1);
+        let workspace_id = state.store.active_workspace().id.clone();
+        let day = super::parse_day("2026-12-09").unwrap();
+        let noon = day * super::DAY_MS + 43_200_000;
+        let zone = super::LocalZone::from_tz(Some("UTC"));
+        let offset = |ms: i64| zone.offset_minutes(ms);
+
+        // Snapshot a root with one page and reopen via `from_root_update_v1` so `revision() == 1`.
+        let seed_id = state
+            .store
+            .create_doc("Seed", DocMode::Page, None, noon + 1);
+        let base_update = state
+            .store
+            .directory
+            .db()
+            .root()
+            .encode_update_v1()
+            .unwrap();
+        let base_db = WorkspaceDb::from_root_update_v1(
+            &workspace_id,
+            affine_store::LOCAL_USER_ID,
+            10,
+            &base_update,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(base_db.root().revision(), 1);
+        state.store.directory = WorkspaceDirectory::new(base_db);
+        state.store.load_navigation();
+        state.store.touch_meta();
+
+        let mut prev_cached = state.store.visible_created_dates();
+        assert!(prev_cached.contains_key(&seed_id));
+
+        // Build a replacement directory from a v1 snapshot containing an extra page (same
+        // workspace_id and `root.revision() == 1`), and verify both invalidation entry points.
+        for (idx, (doc_id, use_folders_changed)) in
+            [("remote-doc-nav", false), ("remote-doc-folder", true)]
+                .into_iter()
+                .enumerate()
+        {
+            let created_ms = noon + 100 + idx as i64;
+            let mut source_dir = WorkspaceDirectory::new(
+                WorkspaceDb::from_root_update_v1(
+                    &workspace_id,
+                    affine_store::LOCAL_USER_ID,
+                    20 + idx as u64,
+                    &base_update,
+                    &[],
+                )
+                .unwrap(),
+            );
+            source_dir
+                .create_doc(CreateDocRequest {
+                    id: CreateDocId::explicit(DocId::new(doc_id).unwrap()),
+                    title: format!("Remote {idx}"),
+                    mode: DocMode::Page,
+                    now_ms: created_ms,
+                })
+                .unwrap();
+            let next_update = source_dir.db().root().encode_update_v1().unwrap();
+            let replacement = WorkspaceDirectory::new(
+                WorkspaceDb::from_root_update_v1(
+                    &workspace_id,
+                    affine_store::LOCAL_USER_ID,
+                    30 + idx as u64,
+                    &next_update,
+                    &[],
+                )
+                .unwrap(),
+            );
+            assert_eq!(replacement.db().root().revision(), 1);
+
+            let template_doc =
+                state
+                    .store
+                    .create_doc(format!("Remote {idx}"), DocMode::Page, None, created_ms);
+            let mut entry = state.store.docs.remove(&template_doc).unwrap();
+            entry.meta.id = doc_id.to_owned();
+            state.store.docs.insert(doc_id.to_owned(), entry);
+
+            // Swap `store.directory` in place while `derived.created_dates` is still cached at
+            // `(workspace_id, 1)`, then verify the invalidation entry point clears it.
+            state.store.directory = replacement;
+            assert!(Arc::ptr_eq(
+                &prev_cached,
+                &state.store.visible_created_dates()
+            ));
+            if use_folders_changed {
+                state.store.folders_changed();
+            } else {
+                state.store.load_navigation();
+                state.store.touch_meta();
+            }
+
+            let next_cached = state.store.visible_created_dates();
+            assert!(
+                !Arc::ptr_eq(&prev_cached, &next_cached),
+                "cache must invalidate on {doc_id}"
+            );
+            let activity = Activity::read(&state.store, offset);
+            assert!(
+                activity
+                    .on(Field::Created, day)
+                    .iter()
+                    .any(|id| id == doc_id),
+                "Activity::read must include {doc_id}"
+            );
+            prev_cached = next_cached;
         }
     }
 }

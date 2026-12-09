@@ -187,7 +187,7 @@ enum RowRef {
     Tag(u32),
     CollectionDoc {
         col_idx: u32,
-        visible_idx: u32,
+        doc_idx: u32,
     },
     TagDoc {
         tag_idx: u32,
@@ -528,27 +528,24 @@ fn build_row_refs_with_lookup(
                         .as_ref()
                         .is_some_and(|groups| groups.has_collection(&collection.id))
                     {
-                        if views.collection_counts.get(index) == Some(&0) {
+                        let ids = views.collection_ids(store, index);
+                        if ids.is_empty() {
                             rows.push(RowRef::Empty("Empty collection", 1));
                         } else {
-                            for (visible_idx, doc_id) in views.visible.iter().enumerate() {
-                                if store
-                                    .get_doc(doc_id)
-                                    .is_some_and(|doc| collection.matches(&doc.meta))
-                                {
-                                    rows.push(RowRef::CollectionDoc {
-                                        col_idx: index as u32,
-                                        visible_idx: visible_idx as u32,
-                                    });
-                                    linked.push_children(
-                                        rows,
-                                        sidebar,
-                                        store,
-                                        || DocRoot::Collection(collection.id.clone()),
-                                        doc_id,
-                                        1,
-                                    );
-                                }
+                            rows.reserve(ids.len());
+                            for (doc_idx, doc_id) in ids.iter().enumerate() {
+                                rows.push(RowRef::CollectionDoc {
+                                    col_idx: index as u32,
+                                    doc_idx: doc_idx as u32,
+                                });
+                                linked.push_children(
+                                    rows,
+                                    sidebar,
+                                    store,
+                                    || DocRoot::Collection(collection.id.clone()),
+                                    doc_id,
+                                    1,
+                                );
                             }
                         }
                     }
@@ -712,12 +709,10 @@ fn materialize_row(
         },
         RowRef::Collection(idx) => Some(SidebarRow::Collection(*idx as usize)),
         RowRef::Tag(idx) => Some(SidebarRow::Tag(*idx as usize)),
-        RowRef::CollectionDoc {
-            col_idx,
-            visible_idx,
-        } => {
+        RowRef::CollectionDoc { col_idx, doc_idx } => {
             let col = store.collections.get(*col_idx as usize)?;
-            let doc_id = views.visible.get(*visible_idx as usize)?;
+            let ids = views.collection_ids(store, *col_idx as usize);
+            let doc_id = ids.get(*doc_idx as usize)?;
             Some(SidebarRow::GroupDoc {
                 group: TreeGroup::Collection(col.id.clone()),
                 doc_id: doc_id.clone(),
@@ -1476,7 +1471,127 @@ mod tests {
             .unwrap();
         assert!(matches!(
             refs[col0_pos + 1],
-            RowRef::CollectionDoc { col_idx: 0, .. }
+            RowRef::CollectionDoc {
+                col_idx: 0,
+                doc_idx: 0,
+            }
         ));
+    }
+
+    #[test]
+    fn expanded_collection_rows_match_visible_order_exclude_trashed_and_stay_lazy_for_collapsed() {
+        use affine_store::{
+            directory::DocMode,
+            workspace_db::{CollectionFilter, NavigationEdit, WorkspaceCollection},
+        };
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.switch_workspace(1);
+        store.docs.clear();
+        store.collections.clear();
+        let oldest = store.create_doc("Spec A", DocMode::Page, None, 100);
+        let newest = store.create_doc("Spec B", DocMode::Page, None, 300);
+        let middle = store.create_doc("Spec C", DocMode::Page, None, 200);
+        let trashed = store.create_doc("Spec Trashed", DocMode::Page, None, 400);
+        for id in [&oldest, &newest, &middle, &trashed] {
+            store.docs.get_mut(id).unwrap().meta.tags = vec!["spec".into()];
+        }
+        assert!(store.trash_doc(&trashed, 401));
+
+        let defs = [
+            WorkspaceCollection {
+                id: "col-expanded".into(),
+                name: "Expanded Specs".into(),
+                allow_list: Vec::new(),
+                filters: vec![CollectionFilter {
+                    kind: "system".into(),
+                    key: "tags".into(),
+                    method: "include-all".into(),
+                    value: Some("spec".into()),
+                }],
+            },
+            WorkspaceCollection {
+                id: "col-empty".into(),
+                name: "Empty Specs".into(),
+                allow_list: Vec::new(),
+                filters: Vec::new(),
+            },
+            WorkspaceCollection {
+                id: "col-collapsed".into(),
+                name: "Collapsed Specs".into(),
+                allow_list: vec![newest.clone()],
+                filters: Vec::new(),
+            },
+        ];
+        for (i, col) in defs.iter().enumerate() {
+            assert!(
+                store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(&NavigationEdit::CreateCollection(col.clone()), i as i64 + 1)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        store.load_navigation();
+        store.reindex_all();
+
+        let mut sidebar = SidebarState::default();
+        sidebar.expanded_sections = BTreeSet::from([SidebarSection::Collections]);
+        sidebar
+            .expanded_groups
+            .insert(TreeGroup::Collection("col-expanded".into()));
+        sidebar
+            .expanded_groups
+            .insert(TreeGroup::Collection("col-empty".into()));
+
+        let views = store.views();
+        let mut index = SidebarRowIndex::default();
+        index.sync(&sidebar, &store, &views);
+
+        // Only expanded collections populate their lazy caches; collapsed collection stays untouched.
+        assert!(views.has_cached_collection_ids(0));
+        assert!(views.has_cached_collection_ids(1));
+        assert!(!views.has_cached_collection_ids(2));
+        assert_eq!(views.cached_collection_count(2), None);
+
+        let rows: Vec<_> = index
+            .rows
+            .iter()
+            .filter_map(|row_ref| materialize_row(row_ref, &index, &views, &store))
+            .collect();
+        let legacy_docs: Vec<_> = views
+            .visible
+            .iter()
+            .filter(|id| {
+                store
+                    .get_doc(id)
+                    .is_some_and(|doc| store.collections[0].matches(&doc.meta))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            legacy_docs,
+            vec![newest.clone(), middle.clone(), oldest.clone()]
+        );
+        let expected_rows: Vec<_> =
+            std::iter::once(SidebarRow::Section(SidebarSection::Collections))
+                .chain(std::iter::once(SidebarRow::Collection(0)))
+                .chain(legacy_docs.into_iter().map(|doc_id| SidebarRow::GroupDoc {
+                    group: TreeGroup::Collection("col-expanded".into()),
+                    doc_id,
+                }))
+                .chain([
+                    SidebarRow::Collection(1),
+                    SidebarRow::Empty("Empty collection", 1),
+                    SidebarRow::Collection(2),
+                ])
+                .collect();
+        let col_rows: Vec<_> = rows
+            .into_iter()
+            .skip_while(|row| *row != SidebarRow::Section(SidebarSection::Collections))
+            .take_while(|row| !matches!(row, SidebarRow::Section(SidebarSection::Others)))
+            .collect();
+        assert_eq!(col_rows, expected_rows);
     }
 }

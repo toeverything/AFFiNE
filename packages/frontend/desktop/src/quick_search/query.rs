@@ -430,22 +430,18 @@ fn group_matches(
     };
     let mut collections = Vec::new();
     if tag_query.is_none() {
-        collections.extend(
-            store
-                .collections
-                .iter()
-                .zip(&views.collection_counts)
-                .filter_map(|(collection, &doc_count)| {
-                    Some((
-                        rank(&collection.name)?,
-                        QuickSearchItem::Collection {
-                            collection_id: collection.id.clone(),
-                            name: collection.name.clone(),
-                            doc_count,
-                        },
-                    ))
-                }),
-        );
+        collections.extend(store.collections.iter().enumerate().filter_map(
+            |(index, collection)| {
+                Some((
+                    rank(&collection.name)?,
+                    QuickSearchItem::Collection {
+                        collection_id: collection.id.clone(),
+                        name: collection.name.clone(),
+                        doc_count: views.collection_count(store, index),
+                    },
+                ))
+            },
+        ));
         collections.sort_by(|a, b| a.0.cmp(&b.0));
     }
 
@@ -799,5 +795,65 @@ mod tests {
             item,
             QuickSearchItem::Block { hit, .. } if hit.block_id == "blk-extra-dup"
         )));
+    }
+
+    #[test]
+    fn quick_search_filters_collection_names_before_reading_lazy_counts() {
+        use affine_store::workspace_db::{NavigationEdit, WorkspaceCollection};
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.switch_workspace(1);
+        store.docs.clear();
+        store.collections.clear();
+        let doc_a = store.create_doc("Doc A", DocMode::Page, None, 100);
+        let doc_b = store.create_doc("Doc B", DocMode::Page, None, 200);
+        for (i, (id, name, allow_list)) in [
+            ("col-alpha", "Alpha Archive", vec![doc_a.clone()]),
+            (
+                "col-beta",
+                "Beta Roadmap",
+                vec![doc_a.clone(), doc_b.clone()],
+            ),
+            ("col-gamma", "Gamma Notes", vec![doc_b]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(
+                        &NavigationEdit::CreateCollection(WorkspaceCollection {
+                            id: id.into(),
+                            name: name.into(),
+                            allow_list,
+                            filters: Vec::new(),
+                        }),
+                        i as i64 + 1,
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        store.load_navigation();
+        store.reindex_all();
+
+        let views = store.views();
+        let mut qs = QuickSearchState::default();
+        qs.open();
+        qs.set_query("beta");
+        let items = qs.items(&store);
+        assert!(items.iter().any(|item| matches!(
+            item,
+            QuickSearchItem::Collection {
+                collection_id,
+                doc_count,
+                ..
+            } if collection_id == "col-beta" && *doc_count == 2
+        )));
+        assert_eq!(views.cached_collection_count(0), None);
+        assert_eq!(views.cached_collection_count(1), Some(2));
+        assert_eq!(views.cached_collection_count(2), None);
     }
 }

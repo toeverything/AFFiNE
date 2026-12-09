@@ -206,7 +206,7 @@ pub(crate) struct DocViewData {
     pub(crate) journals: Arc<[String]>,
     pub(crate) tags: Vec<VisibleTag>,
     /// Matching visible document count of each collection, in `DesktopDocStore::collections` order.
-    pub(crate) collection_counts: Vec<usize>,
+    collection_counts: Vec<OnceLock<usize>>,
     collection_ids: Vec<OnceLock<Arc<[String]>>>,
     /// Whether a saved collection filters by a custom property.
     uses_property_filters: bool,
@@ -329,18 +329,6 @@ impl DocViews {
         let tags = visible_tags(store, &visible);
         let folders = SidebarFolderTree::build(store.folder_forest().as_deref(), store, &tags);
         let favorites = Self::visible_favorites(store, &folders, &tags);
-        let mut scratch = String::new();
-        let collection_counts = store
-            .collections
-            .iter()
-            .map(|collection| {
-                let compiled = CompiledCollection::new(&collection.rules);
-                visible
-                    .iter()
-                    .filter(|doc| compiled.matches(&doc.collection_facts(), &mut scratch))
-                    .count()
-            })
-            .collect();
         Self {
             favorites,
             data: Arc::new(DocViewData {
@@ -349,13 +337,69 @@ impl DocViews {
                 trashed: ids(trashed),
                 journals: ids(journals),
                 tags,
-                collection_counts,
+                collection_counts: store.collections.iter().map(|_| OnceLock::new()).collect(),
                 collection_ids: store.collections.iter().map(|_| OnceLock::new()).collect(),
                 uses_property_filters: store.saved_property_filters(),
                 filter_scope: OnceLock::new(),
                 dated_filter_scope: Mutex::new(None),
             }),
         }
+    }
+
+    fn collection_matches<'a>(
+        &'a self,
+        store: &'a DesktopDocStore,
+        collection: &'a super::DesktopCollection,
+    ) -> impl Iterator<Item = &'a String> {
+        let compiled = CompiledCollection::new(&collection.rules);
+        let mut scratch = String::new();
+        self.visible.iter().filter(move |id| {
+            store
+                .get_doc(id)
+                .is_some_and(|doc| compiled.matches(&doc.meta.collection_facts(), &mut scratch))
+        })
+    }
+
+    /// Matching visible document IDs of collection `index`, computed at most once per revision.
+    pub(crate) fn collection_ids(&self, store: &DesktopDocStore, index: usize) -> Arc<[String]> {
+        let Some(collection) = store.collections.get(index) else {
+            return Arc::default();
+        };
+        let load = || {
+            self.collection_matches(store, collection)
+                .cloned()
+                .collect()
+        };
+        let ids = self
+            .collection_ids
+            .get(index)
+            .map_or_else(load, |cell| Arc::clone(cell.get_or_init(load)));
+        if let Some(count) = self.collection_counts.get(index) {
+            let _ = count.set(ids.len());
+        }
+        ids
+    }
+
+    /// Matching visible document count of collection `index`, reusing cached IDs when present.
+    pub(crate) fn collection_count(&self, store: &DesktopDocStore, index: usize) -> usize {
+        if let Some(&count) = self.collection_counts.get(index).and_then(OnceLock::get) {
+            return count;
+        }
+        let Some(collection) = store.collections.get(index) else {
+            return 0;
+        };
+        let count = || {
+            self.collection_ids
+                .get(index)
+                .and_then(OnceLock::get)
+                .map_or_else(
+                    || self.collection_matches(store, collection).count(),
+                    |ids| ids.len(),
+                )
+        };
+        self.collection_counts
+            .get(index)
+            .map_or_else(count, |cell| *cell.get_or_init(count))
     }
 
     pub(super) fn filter_scope(
@@ -437,6 +481,7 @@ pub(crate) struct DerivedCache {
     pub(super) favorite_local_revision:
         Option<(String, Option<super::favorites::FavoriteRevision>)>,
     views: RefCell<Option<(ViewsKey, Arc<DocViews>)>>,
+    pub(super) created_dates: RefCell<Option<((String, u64), Arc<HashMap<String, i64>>)>>,
     search: RefCell<SearchCache>,
     work: Cell<DerivedWork>,
 }
@@ -502,6 +547,7 @@ impl DesktopDocStore {
     pub(crate) fn folders_changed(&mut self) {
         self.touch_meta();
         self.derived.folder_rev += 1;
+        *self.derived.created_dates.get_mut() = None;
     }
 
     /// The sanitized folder forest of the current folder rows, built once per folder revision.
@@ -574,17 +620,7 @@ impl DesktopDocStore {
         else {
             return Arc::default();
         };
-        let views = self.views();
-        let load = || {
-            self.docs_for_collection(col_id)
-                .into_iter()
-                .map(|doc| doc.id.clone())
-                .collect()
-        };
-        views
-            .collection_ids
-            .get(index)
-            .map_or_else(load, |ids| Arc::clone(ids.get_or_init(load)))
+        self.views().collection_ids(self, index)
     }
 
     /// Search visible documents using `WeightedSearchEngine`. When weighted search finds no
@@ -743,10 +779,136 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use affine_store::{directory::DocMode, workspace_db::NavigationEdit};
+    use affine_store::{
+        directory::DocMode,
+        workspace_db::{CollectionFilter, NavigationEdit, WorkspaceCollection},
+    };
 
     use super::*;
     use crate::quick_search::{QuickSearchItem, QuickSearchState};
+
+    impl DocViews {
+        pub(crate) fn cached_collection_count(&self, index: usize) -> Option<usize> {
+            self.collection_counts
+                .get(index)
+                .and_then(OnceLock::get)
+                .copied()
+        }
+
+        pub(crate) fn has_cached_collection_ids(&self, index: usize) -> bool {
+            self.collection_ids
+                .get(index)
+                .and_then(OnceLock::get)
+                .is_some()
+        }
+    }
+
+    #[test]
+    fn lazy_collection_counts_skip_cold_scan_and_match_ids_for_rule_and_property_collections() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.switch_workspace(1);
+        store.docs.clear();
+        store.collections.clear();
+        let now = 1_900_000_000_000;
+        let alpha = store.create_doc("Alpha Spec", DocMode::Page, None, now + 1);
+        let beta = store.create_doc("Beta Spec", DocMode::Edgeless, None, now + 2);
+        let trashed = store.create_doc("Alpha Trashed", DocMode::Page, None, now + 3);
+        store.docs.get_mut(&alpha).unwrap().meta.tags = vec!["rust".into()];
+        store.docs.get_mut(&beta).unwrap().meta.tags = vec!["rust".into()];
+        store.docs.get_mut(&trashed).unwrap().meta.tags = vec!["rust".into()];
+        assert!(store.trash_doc(&trashed, now + 4));
+
+        let status = store
+            .create_custom_property(&alpha, "Status", "text")
+            .unwrap();
+        assert!(store.set_custom_property_value(&alpha, &status, "done"));
+        assert!(store.set_custom_property_value(&beta, &status, "wip"));
+
+        let collections = [
+            WorkspaceCollection {
+                id: "col-tag".into(),
+                name: "Rust Tagged".into(),
+                allow_list: Vec::new(),
+                filters: vec![CollectionFilter {
+                    kind: "system".into(),
+                    key: "tags".into(),
+                    method: "include-all".into(),
+                    value: Some("rust".into()),
+                }],
+            },
+            WorkspaceCollection {
+                id: "col-allow".into(),
+                name: "Pinned Only".into(),
+                allow_list: vec![beta.clone(), trashed.clone()],
+                filters: Vec::new(),
+            },
+            WorkspaceCollection {
+                id: "col-prop".into(),
+                name: "Done Property".into(),
+                allow_list: Vec::new(),
+                filters: vec![CollectionFilter {
+                    kind: "property".into(),
+                    key: status.clone(),
+                    method: "is".into(),
+                    value: Some("done".into()),
+                }],
+            },
+        ];
+        for (i, col) in collections.iter().enumerate() {
+            assert!(
+                store
+                    .directory
+                    .db_mut()
+                    .edit_navigation(&NavigationEdit::CreateCollection(col.clone()), i as i64 + 1)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        store.load_navigation();
+        store.reindex_all();
+
+        let views = store.views();
+        for idx in 0..store.collections.len() {
+            assert_eq!(views.cached_collection_count(idx), None);
+            assert!(!views.has_cached_collection_ids(idx));
+        }
+
+        // Reading only the count for collection 0 leaves all other slots and its IDs uninitialized.
+        assert_eq!(views.collection_count(&store, 0), 2);
+        assert_eq!(views.cached_collection_count(0), Some(2));
+        assert!(!views.has_cached_collection_ids(0));
+        assert_eq!(views.cached_collection_count(1), None);
+        assert_eq!(views.cached_collection_count(2), None);
+
+        // Reading IDs for collection 1 seeds its count cache too.
+        let ids_1 = views.collection_ids(&store, 1);
+        assert_eq!(&*ids_1, std::slice::from_ref(&beta));
+        assert_eq!(views.cached_collection_count(1), Some(1));
+        assert_eq!(views.collection_count(&store, 1), ids_1.len());
+        assert_eq!(views.cached_collection_count(2), None);
+
+        // Custom property collection count matches IDs and updates after a property mutation.
+        assert_eq!(views.collection_count(&store, 2), 1);
+        assert_eq!(
+            &*views.collection_ids(&store, 2),
+            std::slice::from_ref(&alpha)
+        );
+        assert_eq!(views.collection_count(&store, 99), 0);
+        assert!(views.collection_ids(&store, 99).is_empty());
+
+        assert!(store.set_custom_property_value(&beta, &status, "done"));
+        let next_views = store.views();
+        assert!(!Arc::ptr_eq(&views, &next_views));
+        for idx in 0..store.collections.len() {
+            assert_eq!(next_views.cached_collection_count(idx), None);
+            assert!(!next_views.has_cached_collection_ids(idx));
+        }
+        assert_eq!(next_views.collection_count(&store, 2), 2);
+        assert_eq!(
+            &*next_views.collection_ids(&store, 2),
+            &[beta.clone(), alpha.clone()]
+        );
+    }
 
     #[test]
     fn tag_search_filters_before_top_eight_and_bounds_cache_at_1000_docs() {

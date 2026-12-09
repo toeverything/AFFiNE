@@ -75,13 +75,47 @@ pub(super) fn created_dates(root: &WorkspaceRootDoc) -> BTreeMap<String, i64> {
 }
 
 impl DesktopDocStore {
+    /// Creation timestamps of non-trashed canonical pages in the active workspace root, cached
+    /// by `(workspace_id, root_revision)`.
+    pub(crate) fn visible_created_dates(&self) -> Arc<HashMap<String, i64>> {
+        let workspace_id = self.active_workspace().id.as_str();
+        let root = self.directory.db().root();
+        let revision = root.revision();
+        if let Some(((cached_ws, cached_rev), dates)) = self.derived.created_dates.borrow().as_ref()
+            && *cached_rev == revision
+            && cached_ws == workspace_id
+        {
+            return Arc::clone(dates);
+        }
+        let dates: Arc<HashMap<String, i64>> = Arc::new(
+            root.list_pages()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|page| {
+                    !page.trashed
+                        && !page.id.is_empty()
+                        && !page.id.starts_with("db$")
+                        && !page.id.starts_with("userdata$")
+                })
+                .filter_map(|page| Some((page.id, stored_ms(page.create_date_ms)?)))
+                .collect(),
+        );
+        *self.derived.created_dates.borrow_mut() =
+            Some(((workspace_id.to_owned(), revision), Arc::clone(&dates)));
+        dates
+    }
+}
+
+impl DesktopDocStore {
     pub(crate) fn load_navigation(&mut self) {
         self.derived.properties_key.set(None);
+        *self.derived.created_dates.get_mut() = None;
         self.project_navigation(NavigationSnapshot::read(self.directory.db().root()));
     }
 
     pub(super) fn load_connected_navigation(&mut self) {
         self.derived.properties_key.set(None);
+        *self.derived.created_dates.get_mut() = None;
         let now = self.writer_now();
         self.derived.session_directory = self
             .with_session(now, |session| {
@@ -1022,7 +1056,16 @@ pub(super) mod tests {
                             let context = format!("connected={connected} {step} {}", record.id);
                             assert_eq!(preview, expected, "preview {context}");
                             assert_eq!(saved, expected, "saved {context}");
-                            assert_eq!(views.collection_counts[index], expected.len(), "{context}");
+                            assert_eq!(
+                                views.collection_count(store, index),
+                                expected.len(),
+                                "{context}"
+                            );
+                            assert_eq!(
+                                views.collection_ids(store, index).len(),
+                                expected.len(),
+                                "ids {context}"
+                            );
                         }
                     };
                 assert_members(store, [&[&a], &[&a], &[&a]], "initial");
