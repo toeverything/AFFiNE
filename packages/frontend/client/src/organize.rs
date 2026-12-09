@@ -100,16 +100,20 @@ impl FolderPlacement {
                 .join(" / ")
         }
     }
+}
 
-    fn sort_key(&self) -> Vec<(&str, &str)> {
-        let mut key: Vec<(&str, &str)> = self
-            .ancestors
-            .iter()
-            .map(|seg| (seg.index.as_str(), seg.folder_id.as_str()))
-            .collect();
-        key.push((self.leaf_index.as_str(), self.link_id.as_str()));
-        key
-    }
+fn cmp_tree_order(a: &FolderPlacement, b: &FolderPlacement) -> std::cmp::Ordering {
+    let key_a = a
+        .ancestors
+        .iter()
+        .map(|seg| (seg.index.as_str(), seg.folder_id.as_str()))
+        .chain(std::iter::once((a.leaf_index.as_str(), a.link_id.as_str())));
+    let key_b = b
+        .ancestors
+        .iter()
+        .map(|seg| (seg.index.as_str(), seg.folder_id.as_str()))
+        .chain(std::iter::once((b.leaf_index.as_str(), b.link_id.as_str())));
+    key_a.cmp(key_b)
 }
 
 /// Sanitized read-only folder forest built from a `db$folders` snapshot.
@@ -117,11 +121,15 @@ impl FolderPlacement {
 pub struct FolderForest {
     revision: u64,
     folders: BTreeMap<String, FolderRow>,
-    /// Valid child folder IDs per parent (`None` for roots), sorted by `(index, id)`.
-    child_folder_ids: BTreeMap<Option<String>, Vec<String>>,
+    /// Valid root folder IDs (`parent_id == None`), sorted by `(index, id)`.
+    root_folder_ids: Vec<String>,
+    /// Valid child folder IDs per non-empty parent folder ID, sorted by `(index, id)`.
+    child_folder_ids: BTreeMap<String, Vec<String>>,
     folder_chains: BTreeMap<String, Vec<FolderSegment>>,
     placements_by_doc: BTreeMap<String, Vec<FolderPlacement>>,
     placements_by_link: BTreeMap<String, FolderPlacement>,
+    /// Direct document link IDs per non-empty parent folder ID, sorted by `(leaf_index, link_id)`.
+    doc_link_ids_by_folder: BTreeMap<String, Vec<String>>,
     /// Collection and tag links per valid folder, sorted by `(index, id)`.
     group_links: BTreeMap<String, Vec<FolderLink>>,
 }
@@ -151,18 +159,28 @@ impl FolderForest {
             }
         }
 
-        let mut child_folder_ids: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+        let mut root_folder_ids: Vec<String> = Vec::new();
+        let mut child_folder_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in folders.values() {
-            child_folder_ids
-                .entry(row.parent_id.clone())
-                .or_default()
-                .push(row.id.clone());
+            match row.parent_id.as_deref() {
+                None => root_folder_ids.push(row.id.clone()),
+                Some(parent_id) => {
+                    child_folder_ids
+                        .entry(parent_id.to_owned())
+                        .or_default()
+                        .push(row.id.clone());
+                }
+            }
         }
-        for ids in child_folder_ids.values_mut() {
-            ids.sort_by(|a, b| {
-                let (a, b) = (&folders[a], &folders[b]);
-                a.index.cmp(&b.index).then_with(|| a.id.cmp(&b.id))
+        let sort_folder_ids = |ids: &mut Vec<String>| {
+            ids.sort_by(|a, b| match (folders.get(a), folders.get(b)) {
+                (Some(a), Some(b)) => a.index.cmp(&b.index).then_with(|| a.id.cmp(&b.id)),
+                _ => a.cmp(b),
             });
+        };
+        sort_folder_ids(&mut root_folder_ids);
+        for ids in child_folder_ids.values_mut() {
+            sort_folder_ids(ids);
         }
 
         // Collect valid `"doc"` leaf links, deduplicating identical `(parent_id, doc_id)` pairs.
@@ -177,9 +195,10 @@ impl FolderForest {
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        let mut seen_parent_doc: HashSet<(Option<String>, String)> = HashSet::new();
+        let mut seen_parent_doc: HashSet<(Option<&str>, &str)> = HashSet::new();
         let mut placements_by_doc: BTreeMap<String, Vec<FolderPlacement>> = BTreeMap::new();
         let mut placements_by_link: BTreeMap<String, FolderPlacement> = BTreeMap::new();
+        let mut doc_link_ids_by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
         for row in doc_rows {
             let ancestors = match row.parent_id.as_deref() {
@@ -196,7 +215,7 @@ impl FolderForest {
                 }
             };
 
-            let dedup_key = (row.parent_id.clone(), row.data.clone());
+            let dedup_key = (row.parent_id.as_deref(), row.data.as_str());
             if !seen_parent_doc.insert(dedup_key) {
                 continue;
             }
@@ -207,7 +226,22 @@ impl FolderForest {
                 ancestors,
                 leaf_index: row.index.clone(),
             };
-            placements_by_link.insert(placement.link_id.clone(), placement.clone());
+            if let Some(displaced) =
+                placements_by_link.insert(placement.link_id.clone(), placement.clone())
+                && let Some(old_folder) = displaced.ancestors.last()
+                && let Some(ids) = doc_link_ids_by_folder.get_mut(&old_folder.folder_id)
+            {
+                ids.retain(|id| id != &displaced.link_id);
+                if ids.is_empty() {
+                    doc_link_ids_by_folder.remove(&old_folder.folder_id);
+                }
+            }
+            if let Some(parent_id) = row.parent_id.as_deref() {
+                doc_link_ids_by_folder
+                    .entry(parent_id.to_owned())
+                    .or_default()
+                    .push(row.id.clone());
+            }
             placements_by_doc
                 .entry(placement.doc_id.clone())
                 .or_default()
@@ -215,7 +249,7 @@ impl FolderForest {
         }
 
         for list in placements_by_doc.values_mut() {
-            list.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+            list.sort_by(cmp_tree_order);
         }
 
         // Collection and tag links mount only inside a valid folder, as `0.27.5` shows the
@@ -252,10 +286,12 @@ impl FolderForest {
         Self {
             revision,
             folders,
+            root_folder_ids,
             child_folder_ids,
             folder_chains,
             placements_by_doc,
             placements_by_link,
+            doc_link_ids_by_folder,
             group_links,
         }
     }
@@ -296,29 +332,36 @@ impl FolderForest {
 
     /// Return direct child folders of `parent_id` (`None` for root folders) sorted by `(index, id)`.
     pub fn child_folders(&self, parent_id: Option<&str>) -> Vec<&FolderRow> {
-        self.child_folder_ids
-            .get(&parent_id.map(str::to_owned))
-            .into_iter()
-            .flatten()
-            .map(|id| &self.folders[id])
-            .collect()
+        let ids = match parent_id {
+            None => self.root_folder_ids.as_slice(),
+            Some(pid) => self
+                .child_folder_ids
+                .get(pid)
+                .map_or(&[][..], Vec::as_slice),
+        };
+        ids.iter().filter_map(|id| self.folders.get(id)).collect()
     }
 
     /// True pre-order DFS traversal of the sanitized folder tree with exact depth (`0, 1, 2, ...`).
     pub fn dfs_folders(&self) -> Vec<(&FolderRow, usize)> {
         fn walk<'a>(
             forest: &'a FolderForest,
-            parent_id: Option<&str>,
+            ids: &[String],
             depth: usize,
             out: &mut Vec<(&'a FolderRow, usize)>,
         ) {
-            for row in forest.child_folders(parent_id) {
+            for id in ids {
+                let Some(row) = forest.folders.get(id) else {
+                    continue;
+                };
                 out.push((row, depth));
-                walk(forest, Some(row.id.as_str()), depth + 1, out);
+                if let Some(children) = forest.child_folder_ids.get(id.as_str()) {
+                    walk(forest, children.as_slice(), depth + 1, out);
+                }
             }
         }
         let mut out = Vec::with_capacity(self.folders.len());
-        walk(self, None, 0, &mut out);
+        walk(self, self.root_folder_ids.as_slice(), 0, &mut out);
         out
     }
 
@@ -329,21 +372,12 @@ impl FolderForest {
 
     /// Return all valid document placements whose direct parent folder is `folder_id`.
     pub fn doc_links_in_folder(&self, folder_id: &str) -> Vec<&FolderPlacement> {
-        let mut out: Vec<&FolderPlacement> = self
-            .placements_by_link
-            .values()
-            .filter(|p| {
-                p.ancestors
-                    .last()
-                    .is_some_and(|seg| seg.folder_id == folder_id)
-            })
-            .collect();
-        out.sort_by(|a, b| {
-            a.leaf_index
-                .cmp(&b.leaf_index)
-                .then_with(|| a.link_id.cmp(&b.link_id))
-        });
-        out
+        self.doc_link_ids_by_folder
+            .get(folder_id)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|id| self.placements_by_link.get(id))
+            .collect()
     }
 }
 
@@ -949,5 +983,216 @@ mod tests {
                 "{folder} {kind:?} {target}"
             );
         }
+    }
+
+    #[test]
+    fn duplicate_doc_link_id_overwrites_cleanly_across_and_within_folders() {
+        // Cross-folder collision: `dup-cross` appears in `f-a` and `f-b` (f-b sorts after f-a).
+        // `f-a` becomes empty after displacement and must not retain a stale key.
+        // Same-folder collision: `dup-same` appears twice in `f-b` with different doc_ids.
+        let rows = vec![
+            folder("f-a", None, "A", "a0"),
+            folder("f-b", None, "B", "a1"),
+            doc_link("dup-cross", Some("f-a"), "doc-old", "a0"),
+            doc_link("dup-cross", Some("f-b"), "doc-new", "a2"),
+            doc_link("dup-same", Some("f-b"), "doc-s1", "a0"),
+            doc_link("dup-same", Some("f-b"), "doc-s2", "a3"),
+            doc_link("keep-b", Some("f-b"), "doc-keep", "a1"),
+        ];
+        let forest = FolderForest::from_rows(&rows, 7);
+
+        assert!(forest.doc_links_in_folder("f-a").is_empty());
+        assert!(!forest.doc_link_ids_by_folder.contains_key("f-a"));
+
+        let b_links: Vec<(&str, &str, &str)> = forest
+            .doc_links_in_folder("f-b")
+            .into_iter()
+            .map(|p| (p.link_id.as_str(), p.doc_id.as_str(), p.leaf_index.as_str()))
+            .collect();
+        assert_eq!(
+            b_links,
+            vec![
+                ("keep-b", "doc-keep", "a1"),
+                ("dup-cross", "doc-new", "a2"),
+                ("dup-same", "doc-s2", "a3"),
+            ]
+        );
+        assert_eq!(
+            forest
+                .placement_by_link("dup-cross")
+                .map(|p| p.doc_id.as_str()),
+            Some("doc-new")
+        );
+        assert_eq!(
+            forest
+                .placement_by_link("dup-same")
+                .map(|p| p.doc_id.as_str()),
+            Some("doc-s2")
+        );
+
+        // Equivalent forest without the displaced entries must match link and folder-index maps
+        // (confirming no stale empty keys remain in `doc_link_ids_by_folder`).
+        let clean_rows = vec![
+            folder("f-a", None, "A", "a0"),
+            folder("f-b", None, "B", "a1"),
+            doc_link("dup-cross", Some("f-b"), "doc-new", "a2"),
+            doc_link("keep-b", Some("f-b"), "doc-keep", "a1"),
+            doc_link("dup-same", Some("f-b"), "doc-s2", "a3"),
+        ];
+        let clean_forest = FolderForest::from_rows(&clean_rows, 7);
+        assert_eq!(forest.placements_by_link, clean_forest.placements_by_link);
+        assert_eq!(
+            forest.doc_link_ids_by_folder,
+            clean_forest.doc_link_ids_by_folder
+        );
+        assert_eq!(forest.root_folder_ids, clean_forest.root_folder_ids);
+        assert_eq!(forest.child_folder_ids, clean_forest.child_folder_ids);
+        assert_ne!(clean_forest, FolderForest::from_rows(&clean_rows, 8));
+    }
+
+    #[test]
+    fn root_none_and_empty_string_parent_are_isolated() {
+        let rows = vec![
+            folder("f-root", None, "RootFolder", "a0"),
+            folder("", None, "EmptyIdFolder", "a1"),
+            folder("f-under-empty", Some(""), "UnderEmpty", "a0"),
+            doc_link("l-root-doc", None, "doc-root", "a0"),
+            doc_link("l-empty-doc", Some(""), "doc-empty", "a0"),
+            doc_link("l-normal-doc", Some("f-root"), "doc-normal", "a0"),
+        ];
+        let forest = FolderForest::from_rows(&rows, 3);
+
+        let root_ids: Vec<&str> = forest
+            .child_folders(None)
+            .into_iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(root_ids, vec!["f-root", ""]);
+
+        let empty_children: Vec<&str> = forest
+            .child_folders(Some(""))
+            .into_iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(empty_children, vec!["f-under-empty"]);
+
+        assert!(forest.child_folders(Some("f-root")).is_empty());
+        assert!(!forest.child_folder_ids.contains_key("f-root"));
+
+        // Root doc (`parent_id == None`) must never enter `doc_link_ids_by_folder`.
+        assert_eq!(forest.placements_for_doc("doc-root").len(), 1);
+        let empty_docs: Vec<&str> = forest
+            .doc_links_in_folder("")
+            .into_iter()
+            .map(|p| p.doc_id.as_str())
+            .collect();
+        assert_eq!(empty_docs, vec!["doc-empty"]);
+    }
+
+    #[test]
+    fn indexed_queries_match_reference_on_deep_out_of_order_tree() {
+        let rows = vec![
+            folder("f-2", None, "Zeta", "b0"),
+            folder("f-1", None, "Alpha", "a0"),
+            folder("f-1-b", Some("f-1"), "Beta", "a1"),
+            folder("f-1-a", Some("f-1"), "Ante", "a0"),
+            folder("f-1-a-1", Some("f-1-a"), "Deep1", "a0"),
+            folder("f-1-a-1-x", Some("f-1-a-1"), "Deep2", "a0"),
+            folder("f-2-a", Some("f-2"), "SubZ", "a0"),
+            doc_link("d-3", Some("f-1-a-1-x"), "doc-shared", "a2"),
+            doc_link("d-1", Some("f-1-a-1-x"), "doc-1", "a0"),
+            doc_link("d-2", Some("f-1"), "doc-shared", "a1"),
+            doc_link("d-0", None, "doc-shared", "a0"),
+        ];
+        let forest = FolderForest::from_rows(&rows, 42);
+
+        // Reference naive child_folders
+        let ref_children = |parent: Option<&str>| -> Vec<&str> {
+            let mut out: Vec<&FolderRow> = forest
+                .folders
+                .values()
+                .filter(|r| r.parent_id.as_deref() == parent)
+                .collect();
+            out.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| a.id.cmp(&b.id)));
+            out.into_iter().map(|r| r.id.as_str()).collect()
+        };
+        // Reference naive dfs_folders
+        fn ref_dfs<'a>(
+            forest: &'a FolderForest,
+            parent: Option<&str>,
+            depth: usize,
+            out: &mut Vec<(&'a str, usize)>,
+        ) {
+            let mut children: Vec<&FolderRow> = forest
+                .folders
+                .values()
+                .filter(|r| r.parent_id.as_deref() == parent)
+                .collect();
+            children.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| a.id.cmp(&b.id)));
+            for row in children {
+                out.push((row.id.as_str(), depth));
+                ref_dfs(forest, Some(row.id.as_str()), depth + 1, out);
+            }
+        }
+        // Reference naive doc_links_in_folder
+        let ref_doc_links = |fid: &str| -> Vec<&str> {
+            let mut out: Vec<&FolderPlacement> = forest
+                .placements_by_link
+                .values()
+                .filter(|p| p.ancestors.last().is_some_and(|s| s.folder_id == fid))
+                .collect();
+            out.sort_by(|a, b| {
+                a.leaf_index
+                    .cmp(&b.leaf_index)
+                    .then_with(|| a.link_id.cmp(&b.link_id))
+            });
+            out.into_iter().map(|p| p.link_id.as_str()).collect()
+        };
+
+        let mut expected_dfs = Vec::new();
+        ref_dfs(&forest, None, 0, &mut expected_dfs);
+        let actual_dfs: Vec<(&str, usize)> = forest
+            .dfs_folders()
+            .into_iter()
+            .map(|(r, d)| (r.id.as_str(), d))
+            .collect();
+        assert_eq!(actual_dfs, expected_dfs);
+
+        for parent in [
+            None,
+            Some("f-1"),
+            Some("f-1-a"),
+            Some("f-1-a-1"),
+            Some("f-2"),
+            Some("missing"),
+        ] {
+            let actual: Vec<&str> = forest
+                .child_folders(parent)
+                .into_iter()
+                .map(|r| r.id.as_str())
+                .collect();
+            assert_eq!(actual, ref_children(parent), "parent={parent:?}");
+        }
+
+        for fid in ["f-1", "f-1-a", "f-1-a-1-x", "f-2", "missing"] {
+            let actual: Vec<&str> = forest
+                .doc_links_in_folder(fid)
+                .into_iter()
+                .map(|p| p.link_id.as_str())
+                .collect();
+            assert_eq!(actual, ref_doc_links(fid), "fid={fid}");
+        }
+
+        // Verify cmp_tree_order matches expected root -> deep order for shared doc.
+        let shared_links: Vec<&str> = forest
+            .placements_for_doc("doc-shared")
+            .iter()
+            .map(|p| p.link_id.as_str())
+            .collect();
+        assert_eq!(shared_links, vec!["d-0", "d-3", "d-2"]);
+
+        // Reversed input order produces an `Eq` forest.
+        let reversed_rows: Vec<FolderRow> = rows.iter().cloned().rev().collect();
+        assert_eq!(forest, FolderForest::from_rows(&reversed_rows, 42));
     }
 }
