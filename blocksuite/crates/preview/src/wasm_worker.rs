@@ -135,19 +135,18 @@ impl RawWorkerState {
                             as usize;
                     let source = std::str::from_utf8(&payload[4..])
                         .map_err(|e| format!("invalid utf8: {e}"))?;
-                    let pages = self
+                    let (page_count, page) = self
                         .engine
-                        .compile_typst_pages(source, PreviewDate::DEFAULT)
-                        .map_err(|e| e.to_string())?;
-                    let page = pages.get(page_index).ok_or_else(|| {
-                        format!(
-                            "typst page_index {page_index} out of range ({})",
-                            pages.len()
-                        )
-                    })?;
+                        .compile_typst_page_svg_with_count(source, PreviewDate::DEFAULT, page_index)
+                        .map_err(|e| match e {
+                            crate::PreviewError::PageOutOfRange { index, page_count } => {
+                                format!("typst page_index {index} out of range ({page_count})")
+                            }
+                            other => other.to_string(),
+                        })?;
                     let mut frame = Vec::with_capacity(5 + page.svg.len());
                     frame.push(1);
-                    frame.extend_from_slice(&(pages.len() as u32).to_le_bytes());
+                    frame.extend_from_slice(&(page_count as u32).to_le_bytes());
                     frame.extend_from_slice(page.svg.as_bytes());
                     Ok(frame)
                 }
@@ -274,18 +273,18 @@ impl RawWorkerState {
                         padding_pt,
                         color_css,
                     };
-                    let out = self
+                    let (width_pt, ascent_pt, descent_pt, image) = self
                         .engine
-                        .render_latex_rgba(latex, &opts, scale)
+                        .render_latex_rgba_arc(latex, &opts, scale)
                         .map_err(|e| e.to_string())?;
-                    let mut frame = Vec::with_capacity(21 + out.image.pixels.len());
+                    let mut frame = Vec::with_capacity(21 + image.pixels.len());
                     frame.push(1);
-                    frame.extend_from_slice(&(out.width_pt as f32).to_le_bytes());
-                    frame.extend_from_slice(&(out.ascent_pt as f32).to_le_bytes());
-                    frame.extend_from_slice(&(out.descent_pt as f32).to_le_bytes());
-                    frame.extend_from_slice(&out.image.width_px.to_le_bytes());
-                    frame.extend_from_slice(&out.image.height_px.to_le_bytes());
-                    frame.extend_from_slice(&out.image.pixels);
+                    frame.extend_from_slice(&(width_pt as f32).to_le_bytes());
+                    frame.extend_from_slice(&(ascent_pt as f32).to_le_bytes());
+                    frame.extend_from_slice(&(descent_pt as f32).to_le_bytes());
+                    frame.extend_from_slice(&image.width_px.to_le_bytes());
+                    frame.extend_from_slice(&image.height_px.to_le_bytes());
+                    frame.extend_from_slice(&image.pixels);
                     Ok(frame)
                 }
                 #[cfg(not(feature = "math"))]
@@ -402,6 +401,73 @@ mod tests {
         );
         let svg = std::str::from_utf8(&frame[5..]).unwrap();
         assert!(svg.contains("<svg") && svg.contains("<path"));
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn typst_opcode_renders_single_page_matching_full_compile_and_reports_out_of_range() {
+        let mut state = RawWorkerState::new();
+        for blob in crate::test_support::build_test_font_pool().font_blobs() {
+            state.engine.register_font(blob.to_vec()).unwrap();
+        }
+        let source = "#set page(width: 120pt, height: 50pt, margin: 4pt)\nPage 1\n#pagebreak()\nPage 2\n#pagebreak()\nPage 3\n#pagebreak()\nPage 4";
+        let expected_pages = state
+            .engine
+            .compile_typst_pages(source, PreviewDate::DEFAULT)
+            .unwrap();
+        assert_eq!(expected_pages.len(), 4);
+
+        for (page_index, expected) in expected_pages.iter().enumerate() {
+            state.input = [
+                &[4_u8][..],
+                &(page_index as u32).to_le_bytes(),
+                source.as_bytes(),
+            ]
+            .concat();
+            let frame = state.dispatch().unwrap();
+            assert_eq!(frame[0], 1);
+            assert_eq!(
+                u32::from_le_bytes([frame[1], frame[2], frame[3], frame[4]]),
+                4
+            );
+            assert_eq!(&frame[5..], expected.svg.as_bytes());
+        }
+
+        state.input = [&[4_u8][..], &4_u32.to_le_bytes(), source.as_bytes()].concat();
+        let err = state.dispatch().expect_err("out-of-range page must fail");
+        assert_eq!(err, "typst page_index 4 out of range (4)");
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn math_rgba_opcode_hit_and_miss_frames_are_byte_identical() {
+        let mut state = RawWorkerState::new();
+        let color = b"#222222";
+        let latex = br"\sum_{i=1}^{n} \frac{x_i^2}{\sqrt{y_i + 1}}";
+        let request = [
+            &[8_u8, 1][..],
+            &18.0_f32.to_le_bytes(),
+            &2.0_f32.to_le_bytes(),
+            &2.0_f32.to_le_bytes(),
+            &(color.len() as u16).to_le_bytes(),
+            &color[..],
+            &latex[..],
+        ]
+        .concat();
+
+        state.input = request.clone();
+        let cold_frame = state.dispatch().unwrap();
+        assert_eq!(cold_frame[0], 1);
+        let width_px = u32::from_le_bytes(cold_frame[13..17].try_into().unwrap());
+        let height_px = u32::from_le_bytes(cold_frame[17..21].try_into().unwrap());
+        assert!(width_px > 0 && height_px > 0);
+        assert_eq!(cold_frame.len(), 21 + (width_px * height_px * 4) as usize);
+        assert_eq!(state.engine.cache_mut().len(), 1);
+
+        state.input = request;
+        let warm_frame = state.dispatch().unwrap();
+        assert_eq!(cold_frame, warm_frame);
+        assert_eq!(state.engine.cache_mut().len(), 1);
     }
 
     #[test]

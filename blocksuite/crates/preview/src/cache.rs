@@ -1,8 +1,221 @@
 use std::collections::HashMap;
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+use std::collections::hash_map::RandomState;
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+use std::hash::BuildHasher;
 use std::hash::Hash;
 use std::sync::Arc;
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+use std::sync::OnceLock;
 
 use crate::svg_raster::RgbaImageBuffer;
+
+/// Fixed-size stack key for [`crate::PreviewEngine`]'s pixel cache.
+///
+/// Computed with a 4-way `u64` XXH64-round 256-bit fingerprint seeded with
+/// per-process entropy and domain-separated length-prefixed framing so cache
+/// lookups, insertions, and LRU evictions require zero heap allocations and
+/// never retain large diagram or document source strings in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PreviewCacheKey([u8; 32]);
+
+impl PreviewCacheKey {
+    /// Returns the raw 32-byte digest backing this key.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    #[cfg(any(
+        all(feature = "mermaid", feature = "svg-text"),
+        all(feature = "typst", feature = "svg-text"),
+        feature = "math"
+    ))]
+    pub(crate) const fn from_digest(digest: [u8; 32]) -> Self {
+        Self(digest)
+    }
+}
+
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+const XXH_PRIME64_1: u64 = 0x9E37_79B1_85EB_CA87;
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+const XXH_PRIME64_2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+const XXH_PRIME64_3: u64 = 0x1656_67B1_9E37_79F9;
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+const XXH_PRIME64_4: u64 = 0x85EB_CA77_C2B2_AE63;
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+const XXH_PRIME64_5: u64 = 0x27D4_EB2F_1656_67C5;
+
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+#[inline(always)]
+fn xxh64_round(acc: u64, lane: u64) -> u64 {
+    acc.wrapping_add(lane.wrapping_mul(XXH_PRIME64_2))
+        .rotate_left(31)
+        .wrapping_mul(XXH_PRIME64_1)
+}
+
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+#[inline(always)]
+fn fmix64(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    x ^ (x >> 33)
+}
+
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+fn process_key_seed() -> [u64; 4] {
+    static SEED: OnceLock<[u64; 4]> = OnceLock::new();
+    *SEED.get_or_init(|| {
+        [
+            RandomState::new().hash_one(XXH_PRIME64_1) ^ XXH_PRIME64_1,
+            RandomState::new().hash_one(XXH_PRIME64_2) ^ XXH_PRIME64_2,
+            RandomState::new().hash_one(XXH_PRIME64_3) ^ XXH_PRIME64_3,
+            RandomState::new().hash_one(XXH_PRIME64_4) ^ XXH_PRIME64_4,
+        ]
+    })
+}
+
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+pub(crate) struct FastKeyHasher {
+    lanes: [u64; 4],
+    total_len: u64,
+}
+
+#[cfg(any(
+    all(feature = "mermaid", feature = "svg-text"),
+    feature = "math",
+    feature = "typst"
+))]
+impl FastKeyHasher {
+    pub(crate) fn new(domain_tag: &[u8]) -> Self {
+        let mut hasher = Self {
+            lanes: process_key_seed(),
+            total_len: 0,
+        };
+        hasher.update_bytes(domain_tag);
+        hasher
+    }
+
+    #[cfg(any(
+        all(feature = "mermaid", feature = "svg-text"),
+        all(feature = "typst", feature = "svg-text"),
+        feature = "math"
+    ))]
+    #[inline]
+    pub(crate) fn update_u64(&mut self, value: u64) {
+        let idx = ((self.total_len >> 3) as usize) & 3;
+        self.total_len = self.total_len.wrapping_add(8);
+        self.lanes[idx] = xxh64_round(self.lanes[idx], value);
+    }
+
+    #[inline]
+    pub(crate) fn update_bytes(&mut self, bytes: &[u8]) {
+        let len = bytes.len() as u64;
+        self.total_len = self.total_len.wrapping_add(len).wrapping_add(8);
+        let [mut v0, mut v1, mut v2, mut v3] = self.lanes;
+        v0 = xxh64_round(v0, len ^ XXH_PRIME64_5);
+        v1 = xxh64_round(v1, self.total_len);
+
+        let (blocks, tail) = bytes.as_chunks::<32>();
+        for block in blocks {
+            let (words, _) = block.as_chunks::<8>();
+            if let [w0, w1, w2, w3] = words {
+                v0 = xxh64_round(v0, u64::from_le_bytes(*w0));
+                v1 = xxh64_round(v1, u64::from_le_bytes(*w1));
+                v2 = xxh64_round(v2, u64::from_le_bytes(*w2));
+                v3 = xxh64_round(v3, u64::from_le_bytes(*w3));
+            }
+        }
+        let (tail_words, rem) = tail.as_chunks::<8>();
+        for (i, word) in tail_words.iter().enumerate() {
+            let lane = u64::from_le_bytes(*word);
+            match i {
+                0 => v0 = xxh64_round(v0, lane),
+                1 => v1 = xxh64_round(v1, lane),
+                2 => v2 = xxh64_round(v2, lane),
+                _ => v3 = xxh64_round(v3, lane),
+            }
+        }
+        if !rem.is_empty() {
+            let mut last = [0u8; 8];
+            last[..rem.len()].copy_from_slice(rem);
+            let rem_word = u64::from_le_bytes(last);
+            v3 = xxh64_round(v3, rem_word ^ ((rem.len() as u64) << 56) ^ XXH_PRIME64_5);
+        }
+        self.lanes = [v0, v1, v2, v3];
+    }
+
+    pub(crate) fn finish(self) -> [u8; 32] {
+        let [mut v0, mut v1, mut v2, mut v3] = self.lanes;
+        let len = self.total_len;
+        v0 = fmix64(v0 ^ v1.rotate_left(17) ^ v2.rotate_left(31) ^ len);
+        v1 = fmix64(v1 ^ v2.rotate_left(19) ^ v3.rotate_left(37) ^ v0);
+        v2 = fmix64(v2 ^ v3.rotate_left(23) ^ v0.rotate_left(41) ^ v1);
+        v3 = fmix64(v3 ^ v0.rotate_left(29) ^ v1.rotate_left(43) ^ v2);
+
+        let o0 = fmix64(v0 ^ v3.rotate_left(13) ^ v2.rotate_left(37));
+        let o1 = fmix64(v1 ^ o0.rotate_left(21) ^ v3.rotate_left(47));
+        let o2 = fmix64(v2 ^ o1.rotate_left(27) ^ o0.rotate_left(53));
+        let o3 = fmix64(v3 ^ o2.rotate_left(33) ^ o1.rotate_left(11));
+
+        let mut out = [0u8; 32];
+        out[0..8].copy_from_slice(&o0.to_le_bytes());
+        out[8..16].copy_from_slice(&o1.to_le_bytes());
+        out[16..24].copy_from_slice(&o2.to_le_bytes());
+        out[24..32].copy_from_slice(&o3.to_le_bytes());
+        out
+    }
+}
 
 /// Dual-threshold cache limits for rasterized preview images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +300,11 @@ impl<K: Eq + Hash + Clone> PinnedPixelCache<K> {
     /// Returns true when the cache contains no entries.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Returns true when `key` is stored in the cache without updating LRU order.
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
     }
 
     /// Returns the total pixel bytes stored across all entries.
@@ -311,11 +529,16 @@ mod tests {
         });
         cache.insert("a", dummy_buffer(4, 4)); // 64 bytes
         cache.insert("b", dummy_buffer(4, 4)); // 64 bytes
-        // Touch "a" so "b" becomes least recently used.
+        // Touch "a" so "b" becomes least recently used; `contains_key` must not alter LRU order.
         assert!(cache.get(&"a").is_some());
+        assert!(cache.contains_key(&"b"));
+        assert!(!cache.contains_key(&"c"));
         let report = cache.insert("c", dummy_buffer(4, 4));
         assert_eq!(report.evicted_entries, 1);
         assert_eq!(report.evicted_bytes, 64);
+        assert!(!cache.contains_key(&"b"));
+        assert!(cache.contains_key(&"a"));
+        assert!(cache.contains_key(&"c"));
         assert!(cache.get(&"b").is_none());
         assert!(cache.get(&"a").is_some());
         assert!(cache.get(&"c").is_some());
