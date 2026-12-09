@@ -14,6 +14,25 @@ pub(crate) struct CalendarStrings {
     pub(crate) month: &'static str,
 }
 
+impl CalendarStrings {
+    pub(crate) fn format_date(&self, date: &str) -> Option<String> {
+        let mut parts = date.splitn(3, '-');
+        let year = parts.next()?.parse::<u16>().ok()?;
+        let month = parts.next()?.parse::<usize>().ok()?;
+        let day = parts.next()?.parse::<u8>().ok()?;
+        let month = self.date_months.get(month.checked_sub(1)?)?;
+        if !(1..=31).contains(&day) {
+            return None;
+        }
+        Some(
+            self.date
+                .replace("{year}", &year.to_string())
+                .replace("{month}", month)
+                .replace("{day}", &day.to_string()),
+        )
+    }
+}
+
 pub(super) fn strings(locale: Locale) -> &'static CalendarStrings {
     match locale {
         Locale::En => &CalendarStrings {

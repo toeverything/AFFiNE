@@ -638,93 +638,109 @@ fn custom_property_filters_offer_real_operators_and_keep_tag_choices() {
 }
 
 #[test]
-fn a_stale_property_row_does_not_add_another_property() {
-    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
-    let a = state
-        .store
-        .create_workspace_custom_property("A", "text")
-        .expect("A");
-    let b = state
-        .store
-        .create_workspace_custom_property("B", "text")
-        .expect("B");
-    let shell = Shell::open_at_height(state, 800);
-    shell.click("desktop.sidebar.all_docs");
-    shell.click("desktop.explorer.pinned.add");
-    shell.click("desktop.explorer.pinned.filter");
-    let option = |label| {
-        (7..9)
-            .map(|i| format!("desktop.explorer.filters.menu.item.{i}"))
-            .find(|id| shell.text(id).as_deref() == Some(label))
-            .expect("custom property option")
-    };
-    assert_eq!(option("A"), "desktop.explorer.filters.menu.item.7");
-    let stale = shell.center(&option("A"));
-    shell.app.update(|cx| {
-        assert!(
-            shell
-                .handle
-                .update(cx, |view, _, _| {
-                    view.state
-                        .store
-                        .edit_workspace_custom_property(&a, None, None, true)
-                })
-                .expect("delete A between frames")
-        );
-        AnyWindowHandle::from(shell.handle)
-            .update(cx, |_, window, cx| {
-                window.dispatch_event(
-                    ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
-                        position: stale,
-                        pressed_button: None,
-                        modifiers: Default::default(),
-                    }),
-                    cx,
-                );
-                window.dispatch_event(
-                    ui::PlatformInput::MouseDown(ui::MouseDownEvent {
-                        button: ui::MouseButton::Left,
-                        position: stale,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    cx,
-                );
-                window.dispatch_event(
-                    ui::PlatformInput::MouseUp(ui::MouseUpEvent {
-                        button: ui::MouseButton::Left,
-                        position: stale,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                    }),
-                    cx,
-                );
-            })
-            .expect("click the rendered A before the next frame");
-    });
-    shell.update(|_, _, cx| cx.notify());
-    shell.frame();
-    assert!(!shell.contains("desktop.explorer.filters.filter.0"));
-    assert_eq!(option("B"), "desktop.explorer.filters.menu.item.7");
-    shell.click(&option("B"));
-    shell.click("desktop.explorer.filters.save");
-    shell.type_text("Saved B");
-    shell.click("desktop.explorer.save_filters.confirm");
-    shell.update(|view, _, _| {
-        let saved = view
-            .state
+fn deleting_a_selected_property_does_not_save_its_neighbor() {
+    for key in [None, Some("enter"), Some("space")] {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let a = state
             .store
-            .collections
-            .iter()
-            .find(|c| c.name == "Saved B")
-            .expect("saved collection");
-        let [affine_client::domain::CollectionRule::Filter(filter)] = saved.rules.as_slice() else {
-            panic!("expected a single filter");
+            .create_workspace_custom_property("A", "text")
+            .expect("A");
+        let b = state
+            .store
+            .create_workspace_custom_property("B", "text")
+            .expect("B");
+        let shell = Shell::open_at_height(state, 800);
+        shell.click("desktop.sidebar.all_docs");
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.filter");
+        let option = |label| {
+            (7..9)
+                .map(|i| format!("desktop.explorer.filters.menu.item.{i}"))
+                .find(|id| shell.text(id).as_deref() == Some(label))
+                .expect("custom property option")
         };
-        assert_eq!(filter.params().kind, "property");
-        assert_eq!(filter.params().key, b);
-    });
+        assert_eq!(option("A"), "desktop.explorer.filters.menu.item.7");
+        let stale = shell.center(&option("A"));
+        if key.is_some() {
+            shell.key("up");
+            shell.key("up");
+        }
+        shell.app.update(|cx| {
+            assert!(
+                shell
+                    .handle
+                    .update(cx, |view, _, _| {
+                        view.state
+                            .store
+                            .edit_workspace_custom_property(&a, None, None, true)
+                    })
+                    .expect("delete A between frames")
+            );
+            AnyWindowHandle::from(shell.handle)
+                .update(cx, |_, window, cx| {
+                    if let Some(key) = key {
+                        window.dispatch_keystroke(Keystroke::parse(key).expect("key"), cx);
+                    } else {
+                        window.dispatch_event(
+                            ui::PlatformInput::MouseMove(ui::MouseMoveEvent {
+                                position: stale,
+                                pressed_button: None,
+                                modifiers: Default::default(),
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            ui::PlatformInput::MouseDown(ui::MouseDownEvent {
+                                button: ui::MouseButton::Left,
+                                position: stale,
+                                modifiers: Default::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            ui::PlatformInput::MouseUp(ui::MouseUpEvent {
+                                button: ui::MouseButton::Left,
+                                position: stale,
+                                modifiers: Default::default(),
+                                click_count: 1,
+                            }),
+                            cx,
+                        );
+                    }
+                })
+                .expect("choose the rendered A before the next frame");
+        });
+        shell.update(|_, _, cx| cx.notify());
+        shell.frame();
+        assert!(!shell.contains("desktop.explorer.filters.filter.0"));
+        assert_eq!(option("B"), "desktop.explorer.filters.menu.item.7");
+        if let Some(key) = key {
+            shell.key("up");
+            shell.key(key);
+        } else {
+            shell.click(&option("B"));
+        }
+        shell.click("desktop.explorer.filters.save");
+        shell.type_text("Saved B");
+        shell.click("desktop.explorer.save_filters.confirm");
+        shell.update(|view, _, _| {
+            let saved = view
+                .state
+                .store
+                .collections
+                .iter()
+                .find(|c| c.name == "Saved B")
+                .expect("saved collection");
+            let [affine_client::domain::CollectionRule::Filter(filter)] = saved.rules.as_slice()
+            else {
+                panic!("expected a single filter");
+            };
+            assert_eq!(filter.params().kind, "property");
+            assert_eq!(filter.params().key, b);
+        });
+    }
 }
 
 #[test]

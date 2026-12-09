@@ -121,12 +121,10 @@ impl RenderOnce for DocsExplorerTopbarHeader {
                     && controls.state.read(app).navigation_list.show_header_create
                     && !controls.shell.read(app).state.store.collections.is_empty())
                 .then(|| {
-                    super::overview::header_create(
-                        &controls,
-                        palette,
-                        !controls.shell.read(app).is_workspace_readonly(),
-                    )
-                    .into_any_element()
+                    let writable = !controls.shell.read(app).is_workspace_readonly();
+                    super::overview::header_create(&controls, palette, writable)
+                        .when(writable, |button| button.block_mouse_except_scroll())
+                        .into_any_element()
                 }),
             )
             .children(self.trailing)
@@ -165,6 +163,7 @@ fn placeholder_breadcrumb(controls: &Controls, palette: DesktopPalette, app: &Ap
                 .items_center()
                 .gap(px(4.))
                 .tab_stop(true)
+                .block_mouse_except_scroll()
                 .cursor_pointer()
                 .child(
                     svg()
@@ -237,6 +236,7 @@ fn navigation(
                     .snapshot(id, Some("desktop.workbench"))
                     .snapshot_text(label)
                     .tab_stop(true)
+                    .block_mouse_except_scroll()
                     .min_w_0()
                     .truncate()
                     .cursor_pointer()
@@ -296,6 +296,7 @@ fn view_toggle(
                     .id(id)
                     .snapshot(id, Some("desktop.workbench"))
                     .tab_stop(true)
+                    .block_mouse_except_scroll()
                     .size(px(24.0))
                     .flex()
                     .flex_shrink(0.0)
@@ -334,6 +335,7 @@ fn display_button(
         .snapshot(id, Some("desktop.workbench"))
         .snapshot_text(label)
         .tab_stop(true)
+        .block_mouse_except_scroll()
         .flex()
         .flex_shrink(0.0)
         .items_center()
@@ -379,6 +381,7 @@ fn new_doc_button(
             .items_center()
             .when(writable, |segment| {
                 segment
+                    .block_mouse_except_scroll()
                     .cursor_pointer()
                     .hover(move |style| style.bg(palette.hover_overlay))
             })
@@ -459,6 +462,7 @@ pub(super) fn tag_breadcrumb(
                     "desktop.explorer.breadcrumb.tags",
                     Some("desktop.workbench"),
                 )
+                .block_mouse_except_scroll()
                 .cursor_pointer()
                 .child(t.tags)
                 .on_click(controls.navigate(DesktopRoute::AllDocs, Some(Destination::Tags))),
@@ -478,6 +482,7 @@ pub(super) fn tag_breadcrumb(
                 .rounded(px(100.0))
                 .border_1()
                 .border_color(palette.border)
+                .block_mouse_except_scroll()
                 .cursor_pointer()
                 .child(
                     div()
@@ -578,6 +583,7 @@ pub(super) fn collection_header(
                             Some("desktop.workbench"),
                         )
                         .tab_stop(true)
+                        .block_mouse_except_scroll()
                         .cursor_pointer()
                         .snapshot_text(label)
                         .child(label)
@@ -680,7 +686,9 @@ pub(super) fn collection_actions(
                     .size(px(16.))
                     .text_color(palette.text_secondary)
             }))
-            .when(writable, |button| button.on_click(open(rules)))
+            .when(writable, |button| {
+                button.block_mouse_except_scroll().on_click(open(rules))
+            })
     };
     let language = &controls.shell.read(app).state.display_language;
     let locale = crate::i18n::Locale::parse(language);

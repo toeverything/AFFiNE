@@ -18,40 +18,34 @@ use super::{DesktopDocMeta, DesktopDocStore, PageWidth};
 const DOC_PROPERTIES: WorkspaceDbTableName = WorkspaceDbTableName::DocProperties;
 const TEMPLATE_DOC_SETTING_KEY: &str = "templateDoc";
 
-pub(crate) const SYSTEM_PROPERTIES: [(&str, &str, &str); 9] = [
-    ("tags", "a0000001", "always-show"),
-    ("docPrimaryMode", "a0000002", "always-hide"),
-    ("journal", "a0000003", "always-hide"),
-    ("template", "a00000031", "always-hide"),
-    ("createdAt", "a0000004", "always-show"),
-    ("updatedAt", "a0000005", "always-show"),
-    ("createdBy", "a0000006", "always-hide"),
-    ("edgelessTheme", "a0000007", "always-hide"),
-    ("pageWidth", "a0000008", "always-hide"),
-];
+pub(crate) const SYSTEM_PROPERTIES: [(&str, &str, &str); 9] = WorkspaceSession::BUILTIN_PROPERTIES;
 
 const PROPERTY_DEFINITIONS: WorkspaceDbTableName = WorkspaceDbTableName::DocCustomPropertyInfo;
 
-fn insert_system_visibility(
+fn insert_system_property(
     db: &mut WorkspaceDb,
     id: &str,
-    show: &str,
+    show: Option<&str>,
+    delete: bool,
 ) -> ClientResult<Option<Vec<u8>>> {
     let Some(&(_, index, default)) = SYSTEM_PROPERTIES.iter().find(|(key, _, _)| *key == id) else {
         return Ok(None);
     };
-    if show == default || !matches!(show, "always-show" | "hide-when-empty" | "always-hide") {
+    let show = show.filter(|show| {
+        *show != default && matches!(*show, "always-show" | "hide-when-empty" | "always-hide")
+    });
+    if show.is_none() && !delete {
         return Ok(None);
     }
     let row = DocCustomPropertyInfoRow {
         id: id.to_owned(),
         name: None,
         property_type: id.to_owned(),
-        show: Some(show.to_owned()),
+        show: show.map(str::to_owned),
         index: Some(index.to_owned()),
         icon: None,
         additional_data: None,
-        is_deleted: None,
+        is_deleted: delete.then_some(true),
     };
     db.upsert_db_row(PROPERTY_DEFINITIONS, &row)
         .map(Some)
@@ -187,12 +181,33 @@ impl DesktopDocStore {
     }
 
     pub fn create_workspace_custom_property(&mut self, name: &str, kind: &str) -> Option<String> {
+        self.create_workspace_property(name, kind, false)
+    }
+
+    pub(crate) fn create_workspace_property_before(
+        &mut self,
+        name: &str,
+        kind: &str,
+    ) -> Option<String> {
+        self.create_workspace_property(name, kind, true)
+    }
+
+    fn create_workspace_property(
+        &mut self,
+        name: &str,
+        kind: &str,
+        before: bool,
+    ) -> Option<String> {
         if self.is_readonly_sqlite() {
             return None;
         }
         let now = self.writer_now();
         let (id, table_sync) = match self.with_session(now, |session| {
-            let id = session.create_custom_property(name, kind, now)?;
+            let id = if before {
+                session.create_workspace_property_before(name, kind, now)?
+            } else {
+                session.create_custom_property(name, kind, now)?
+            };
             let sync = session
                 .directory()
                 .lock_directory()
@@ -204,14 +219,13 @@ impl DesktopDocStore {
             Some(Ok((id, sync))) => (id, sync),
             Some(Err(_)) => return None,
             None => {
-                let id = WorkspaceSession::create_custom_property_in(
-                    self.directory.db_mut(),
-                    name,
-                    kind,
-                )
-                .ok()
-                .flatten()
-                .map(|(id, _)| id);
+                let db = self.directory.db_mut();
+                let created = if before {
+                    WorkspaceSession::create_workspace_property_before_in(db, name, kind)
+                } else {
+                    WorkspaceSession::create_custom_property_in(db, name, kind)
+                };
+                let id = created.ok().flatten().map(|(id, _)| id);
                 (id, None)
             }
         };
@@ -237,23 +251,22 @@ impl DesktopDocStore {
         if self.is_readonly_sqlite() {
             return false;
         }
-        let missing_system_visibility = |db: &WorkspaceDb| {
-            show.filter(|_| {
-                name.is_none()
-                    && !delete
-                    && db
-                        .db_table(PROPERTY_DEFINITIONS)
-                        .is_none_or(|table| table.get_raw_row(id).is_none())
-            })
+        let needs_system_row = |db: &WorkspaceDb| {
+            name.is_none()
+                && (show.is_some() || delete)
+                && db
+                    .db_table(PROPERTY_DEFINITIONS)
+                    .is_none_or(|table| table.get_raw_row(id).is_none())
         };
         let now = self.writer_now();
         let (changed, table_sync) = match self.with_session(now, |session| {
-            let initial = missing_system_visibility(session.directory().lock_directory().db());
-            let changed = if let Some(show) = initial {
-                let diff = insert_system_visibility(
+            let initial = needs_system_row(session.directory().lock_directory().db());
+            let changed = if initial {
+                let diff = insert_system_property(
                     session.directory().lock_directory().db_mut(),
                     id,
                     show,
+                    delete,
                 )?;
                 if let Some(diff) = diff {
                     session.queue_doc_update(&PROPERTY_DEFINITIONS.local_doc_id(), diff, now)?;
@@ -276,8 +289,8 @@ impl DesktopDocStore {
             Some(Err(_)) => return false,
             None => {
                 let db = self.directory.db_mut();
-                let change = if let Some(show) = missing_system_visibility(db) {
-                    insert_system_visibility(db, id, show)
+                let change = if needs_system_row(db) {
+                    insert_system_property(db, id, show, delete)
                 } else {
                     WorkspaceSession::edit_custom_property_in(db, id, name, show, delete)
                 };

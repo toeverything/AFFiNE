@@ -201,11 +201,26 @@ fn open_rows(fcx: &FilterCx, app: &App) -> Option<(Option<&'static str>, Vec<Men
 
 /// Do what a click on row `row` of the open menu does.
 pub(crate) fn choose(fcx: &FilterCx, row: usize, app: &mut App) {
-    let Some((menu, _)) = fcx.menu.read(app).menu else {
+    let state = fcx.menu.read(app);
+    let Some((menu, _)) = state.menu else {
         return;
     };
-    if let Some(item) = open_rows(fcx, app).and_then(|(_, rows)| rows.into_iter().nth(row)) {
+    let property = state.highlighted_property.as_deref();
+    let item = open_rows(fcx, app).and_then(|(_, rows)| match property {
+        Some(id) => rows
+            .into_iter()
+            .find(|row| row.property.as_deref() == Some(id)),
+        None => rows.into_iter().nth(row),
+    });
+    if let Some(item) = item {
         apply(fcx, menu, item.property.as_deref(), &item.action, app);
+    } else if property.is_some() {
+        fcx.menu.update(app, |state, cx| {
+            state.highlight = None;
+            state.highlighted_property = None;
+            cx.notify();
+        });
+        fcx.shell.update(app, |_, cx| cx.notify());
     }
 }
 
@@ -241,25 +256,37 @@ fn apply(fcx: &FilterCx, menu: FilterMenu, property: Option<&str>, action: &Acti
 
 /// Move the highlight of the open menu `step` rows down, and scroll the row into view.
 pub(crate) fn move_highlight(fcx: &FilterCx, step: isize, window: &Window, app: &mut App) {
-    let Some((title, rows)) = open_rows(fcx, app) else {
+    let is_add = fcx
+        .menu
+        .read(app)
+        .menu
+        .is_some_and(|(menu, _)| menu == FilterMenu::AddFilter);
+    let (has_title, count) = if is_add {
+        (true, fcx.menu.read(app).rendered_add_rows.borrow().len())
+    } else if let Some((title, rows)) = open_rows(fcx, app) {
+        (title.is_some(), rows.len())
+    } else {
         return;
     };
-    let count = rows.len();
     if count == 0 {
         return;
     }
-    let (height, _) = rows_height(
-        count,
-        title.is_some(),
-        f32::from(window.viewport_size().height),
-    );
+    let (height, _) = rows_height(count, has_title, f32::from(window.viewport_size().height));
     fcx.menu.update(app, |state, cx| {
-        let row = match state.highlight {
+        let rendered = state.rendered_add_rows.get_mut();
+        let current = match state.highlighted_property.as_deref() {
+            Some(id) => rendered
+                .iter()
+                .position(|property| property.as_deref() == Some(id)),
+            None => state.highlight,
+        };
+        let row = match current {
             None if step > 0 => 0,
             None => count - 1,
             Some(row) => (row as isize + step).rem_euclid(count as isize) as usize,
         };
         state.highlight = Some(row);
+        state.highlighted_property = rendered.get(row).cloned().flatten();
         let top = row as f32 * ROW_HEIGHT;
         state.scroll = state.scroll.min(top).max(top + ROW_HEIGHT - height);
         cx.notify();
@@ -279,10 +306,20 @@ pub(crate) fn render(
     let state = fcx.menu.read(app);
     let (menu, position) = state.menu?;
     let (title, rows) = menu_rows(menu, filters, store, fcx)?;
+    if menu == FilterMenu::AddFilter {
+        let mut rendered = state.rendered_add_rows.borrow_mut();
+        rendered.clear();
+        rendered.extend(rows.iter().map(|row| row.property.clone()));
+    }
     let (height, total) = rows_height(rows.len(), title.is_some(), viewport);
     let max_scroll = total - height;
     let offset = ScrollAxis::new(state.scroll, max_scroll).offset;
-    let highlight = state.highlight;
+    let highlight = match state.highlighted_property.as_deref() {
+        Some(id) => rows
+            .iter()
+            .position(|row| row.property.as_deref() == Some(id)),
+        None => state.highlight,
+    };
     let close = fcx.clone();
     let mut panel = div()
         .id("filters.menu")

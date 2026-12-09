@@ -9,7 +9,7 @@ use crate::workbench::page_header::property_cells::{
 };
 
 use super::{
-    custom_rows::{Menu, Panel, Row, activate, date_month, icon},
+    custom_rows::{Menu, Panel, Row, activate, date_month},
     property_input::Commit,
 };
 
@@ -152,6 +152,12 @@ impl Panel<'_> {
                 let date = meta.journal_date.clone();
                 let today = shell.state.today_date.clone();
                 let checked = date.is_some();
+                let calendar = crate::i18n::shell_menu(&shell.state.display_language).calendar;
+                let display_date = date.as_deref().map(|date| {
+                    calendar
+                        .format_date(date)
+                        .unwrap_or_else(|| date.to_owned())
+                });
                 let palette = self.properties.palette;
                 let check =
                     property_checkbox(checked, palette.accent, super::icon_secondary(palette));
@@ -173,35 +179,40 @@ impl Panel<'_> {
                             );
                         },
                     ));
-                    if let Some(date) = date {
+                    if let Some((date, label)) = date.zip(display_date) {
                         let month = date_month(&date).unwrap_or_default();
-                        value = value.child(self.menu_trigger(
-                            "journal.date",
-                            &date,
-                            icons::TODAY,
-                            Menu::Journal(month),
-                        ));
+                        value = value.child(
+                            self.menu_trigger(
+                                "journal.date",
+                                &label,
+                                icons::TODAY,
+                                Menu::Journal(month),
+                            )
+                            .snapshot_text(label),
+                        );
                     }
                 } else {
-                    value = value.child(check).children(date);
+                    value = value.child(check).children(display_date);
                 }
                 Some(value)
             }
             "template" => {
                 let checked = store.doc_is_template(&self.properties.doc);
-                let glyph = if checked {
-                    icons::CHECKBOX_CHECKED_LINEAR
-                } else {
-                    icons::CHECKBOX_UNCHECKED
-                };
+                let palette = self.properties.palette;
+                let check =
+                    property_checkbox(checked, palette.accent, super::icon_secondary(palette));
                 Some(if writable {
-                    let (button, stop) = self.control(id, "", Some(glyph));
+                    let (button, stop) = self.control_row(id);
                     let save = self.builtin_commit(id);
-                    div().child(activate(button, stop, move |_, app| {
-                        save((!checked).to_string(), app);
-                    }))
+                    div().child(activate(
+                        button.px(px(1.0)).child(check),
+                        stop,
+                        move |_, app| {
+                            save((!checked).to_string(), app);
+                        },
+                    ))
                 } else {
-                    div().child(icon(glyph, self.properties.palette.text_secondary))
+                    div().child(check)
                 })
             }
             _ => None,

@@ -12,7 +12,7 @@ use super::{
     controls::{PopupTriggerBounds, dropdown, popup_panel, trigger_hit_area, workspace_card},
 };
 use crate::{
-    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG, SETTINGS_ICON_SVG,
+    DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG, SETTINGS_ICON_SVG,
     cloud::{DesktopCloudAccount, DesktopCloudState},
     doc_store::{DesktopDocStore, WorkspaceKind},
     i18n::{Locale, WorkbenchStrings},
@@ -97,20 +97,6 @@ fn avatar_initial(label: &str) -> String {
         .unwrap_or_else(|| "U".to_owned())
 }
 
-fn localized_sign_out(language: &str) -> &'static str {
-    match Locale::parse(language) {
-        Locale::ZhHans => "退出登录",
-        Locale::ZhHant => "登出",
-        Locale::Ja => "サインアウト",
-        Locale::Ko => "로그아웃",
-        Locale::De => "Abmelden",
-        Locale::Fr => "Se déconnecter",
-        Locale::Es => "Cerrar sesión",
-        Locale::PtBr => "Sair",
-        _ => "Sign out",
-    }
-}
-
 fn localized_not_signed_in(language: &str) -> &'static str {
     match Locale::parse(language) {
         Locale::ZhHans => "未登录",
@@ -144,7 +130,7 @@ fn user_avatar_circle(initial: String, size: f32, palette: DesktopPalette) -> ui
 pub(super) fn user_info_button(
     sidebar: &SidebarState,
     cloud: &DesktopCloudState,
-    t: &'static WorkbenchStrings,
+    _t: &'static WorkbenchStrings,
     language: &str,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
@@ -171,7 +157,6 @@ pub(super) fn user_info_button(
             name,
             email,
             quota,
-            t,
             language,
             palette,
             trigger_bounds.clone(),
@@ -220,13 +205,12 @@ fn user_info_menu(
     name: String,
     email: Option<String>,
     quota: Option<&Quota>,
-    t: &'static WorkbenchStrings,
     language: &str,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
-    let sign_out_label = localized_sign_out(language);
+    let copy = crate::i18n::shell_menu(language).desktop;
     let initial = avatar_initial(&name);
     let header = div()
         .flex()
@@ -270,28 +254,32 @@ fn user_info_menu(
         .child(
             menu_action_row(
                 "sidebar-user-settings",
-                SETTINGS_ICON_SVG,
-                t.settings,
+                ui_tokens::icons::ACCOUNT.svg.as_bytes(),
+                copy.account_settings,
                 palette.text_secondary,
                 palette.text_primary,
                 false,
                 palette,
             )
+            .snapshot(ui::snap_id!("sidebar-user-settings"), None)
+            .snapshot_text(copy.account_settings)
             .on_click(cx.listener(|this, _, window, cx| {
-                this.state.sidebar.dismiss_popups();
-                this.open_settings(window, cx);
+                close_drawer(&mut this.state.sidebar, window);
+                this.open_account_settings(window, cx);
             })),
         )
         .child(
             menu_action_row(
                 "sidebar-user-sign-out",
-                CLOSE_ICON_SVG,
-                sign_out_label,
-                palette.danger,
-                palette.danger,
+                ui_tokens::icons::EXPORT.svg.as_bytes(),
+                copy.sign_out,
+                palette.text_secondary,
+                palette.text_primary,
                 false,
                 palette,
             )
+            .snapshot(ui::snap_id!("sidebar-user-sign-out"), None)
+            .snapshot_text(copy.sign_out)
             .on_click(cx.listener(move |this, _, window, cx| {
                 close_drawer(&mut this.state.sidebar, window);
                 this.sign_out_cloud(scope.clone(), None, cx);
@@ -778,4 +766,111 @@ pub(super) fn workspace_list(
             }))
         }));
     list.child(footer)
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::remote::AccountProfile;
+    use affine_store::CanonicalOrigin;
+    use ui::{
+        AppContext, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{DesktopAppState, register_desktop_fonts};
+
+    #[test]
+    fn avatar_menu_localizes_actions_and_opens_account_settings() {
+        for (tag, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let shell = app.update(|cx| {
+                register_desktop_fonts(cx).unwrap();
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| {
+                            let state = DesktopAppState::seed_showcase(theme, "2026-12-04");
+                            let mut view = DesktopShellView::new(state, cx);
+                            let scope = AccountScope {
+                                origin: CanonicalOrigin::parse("https://example.com").unwrap(),
+                                user_id: "lin".into(),
+                            };
+                            view.cloud.active_scope = Some(scope.clone());
+                            view.cloud
+                                .access
+                                .insert(scope.clone(), AccountAccess::Active);
+                            view.cloud.accounts.entry(scope).or_default().profile =
+                                Some(AccountProfile {
+                                    id: "lin".into(),
+                                    name: Some("Lin".into()),
+                                    email: Some("lin@example.com".into()),
+                                    avatar_url: None,
+                                });
+                            view
+                        })
+                    },
+                )
+                .unwrap()
+            });
+            let window = platform.windows().remove(0);
+            window.request_frame();
+            let click = |id| {
+                let position = app.update(|cx| {
+                    shell
+                        .update(cx, |_, window, _| {
+                            let bounds = window.frame_snapshot().elements[id].bounds;
+                            point(px(bounds.x + bounds.width / 2.0), px(bounds.center_y()))
+                        })
+                        .unwrap()
+                });
+                window.simulate_click(position);
+                window.request_frame();
+            };
+            click("sidebar-user-info");
+            app.update(|cx| {
+                shell
+                    .update(cx, |_, window, _| {
+                        let frame = window.frame_snapshot();
+                        for (id, label) in [
+                            ("sidebar-user-settings", "Account Settings"),
+                            ("sidebar-user-sign-out", "Sign out"),
+                        ] {
+                            assert_eq!(frame.elements[id].text.as_deref(), Some(label));
+                        }
+                        if let Some(dir) = std::env::var_os("AFFINE_DESKTOP_SETTINGS_EVIDENCE") {
+                            window
+                                .render_to_image()
+                                .unwrap()
+                                .save(
+                                    std::path::Path::new(&dir)
+                                        .join(format!("account-menu-{tag}.png")),
+                                )
+                                .unwrap();
+                        }
+                    })
+                    .unwrap();
+            });
+            click("sidebar-user-settings");
+            app.update(|cx| {
+                shell
+                    .update(cx, |_, window, _| {
+                        assert!(
+                            window
+                                .frame_snapshot()
+                                .elements
+                                .contains_key("desktop.settings.account.title")
+                        );
+                    })
+                    .unwrap();
+            });
+        }
+    }
 }

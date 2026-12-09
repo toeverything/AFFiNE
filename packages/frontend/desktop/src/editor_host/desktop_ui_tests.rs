@@ -75,6 +75,22 @@ impl Desktop {
         self.frame();
     }
 
+    fn tab_to(&self, id: &str) {
+        assert!(
+            (0..160).any(|_| {
+                self.key("tab");
+                self.inspect(|_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .get(id)
+                        .is_some_and(|el| el.focused)
+                })
+            }),
+            "Tab did not reach {id}"
+        );
+    }
+
     fn scroll_at(&self, id: &str, dy: f32) {
         let position = self.inspect(|_, window, _| {
             let b = window.frame_snapshot().elements[id].bounds;
@@ -259,10 +275,7 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
     let desktop = Desktop::new(state);
 
     desktop.click("desktop.sidebar.settings");
-    // Account and Appearance come before Editor.
-    for _ in 0..3 {
-        desktop.key("tab");
-    }
+    desktop.tab_to("desktop.settings.editor");
     desktop.inspect(|_, window, _| {
         let image = window.render_to_image().unwrap();
         let elements = &window.frame_snapshot().elements;
@@ -288,10 +301,7 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
     desktop.evidence("after-settings-focus-editor-light.png");
     desktop.key("enter");
 
-    // Tab across the remaining categories, then through Sans to Serif.
-    for _ in 0..7 {
-        desktop.key("tab");
-    }
+    desktop.tab_to("desktop.settings.font.serif");
     desktop.inspect(|_, window, _| {
         let image = window.render_to_image().unwrap();
         let elements = &window.frame_snapshot().elements;
@@ -386,19 +396,7 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
     desktop.assert_font(Serif, 24);
 
     // Tab across the remaining Editor controls to the Close button, verify focus ring, and dismiss with Enter.
-    for _ in 0..160 {
-        desktop.key("tab");
-        let on_close = desktop.inspect(|_, window, _| {
-            window
-                .frame_snapshot()
-                .elements
-                .get("desktop.settings.close")
-                .is_some_and(|el| el.focused)
-        });
-        if on_close {
-            break;
-        }
-    }
+    desktop.tab_to("desktop.settings.close");
     desktop.inspect(|_, window, _| {
         let image = window.render_to_image().unwrap();
         let elements = &window.frame_snapshot().elements;
@@ -441,9 +439,7 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
             0
         );
     });
-    for _ in 0..6 {
-        desktop.key("tab");
-    }
+    desktop.tab_to("desktop.settings.font.sans");
     desktop.inspect(|_, window, _| {
         let image = window.render_to_image().unwrap();
         let elements = &window.frame_snapshot().elements;
@@ -479,14 +475,9 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
         state.open_settings();
         let desktop = Desktop::new_sized(state, w, h);
 
-        // Select Editor in the compact header after Account and Appearance.
-        for _ in 0..3 {
-            desktop.key("tab");
-        }
+        desktop.tab_to("desktop.settings.editor");
         desktop.key("enter");
-        for _ in 0..5 {
-            desktop.key("tab");
-        }
+        desktop.tab_to("desktop.settings.about");
         let assert_stop = |label: &str, id: &str, top_strip: Option<f32>, accent_ring: bool| {
             desktop.inspect(|_, window, _| {
                 let image = window.render_to_image().unwrap();
@@ -562,9 +553,7 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
     let mut wide_short = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03");
     wide_short.open_settings();
     let short_nav = Desktop::new_sized(wide_short, 800, 260);
-    for _ in 0..5 {
-        short_nav.key("tab");
-    }
+    short_nav.tab_to("desktop.settings.about");
     short_nav.inspect(|_, window, _| {
         let image = window.render_to_image().unwrap();
         let elements = &window.frame_snapshot().elements;

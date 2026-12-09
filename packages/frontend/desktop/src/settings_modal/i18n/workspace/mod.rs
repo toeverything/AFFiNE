@@ -51,11 +51,6 @@ pub(in crate::settings_modal) struct WorkspaceStrings {
     pub connect_summary: &'static str,
     pub seats: &'static str,
     pub member_count: &'static str,
-    pub refresh: &'static str,
-    pub overview: &'static str,
-    pub leave_workspace: &'static str,
-    pub leave_workspace_desc: &'static str,
-    pub danger_zone: &'static str,
     pub invite_members: &'static str,
     pub invite: &'static str,
     /// One day, three days, one week, and one month.
@@ -147,11 +142,6 @@ pub(in crate::settings_modal) const EN: WorkspaceStrings = WorkspaceStrings {
     connect_summary: "Connect to manage workspace members.",
     seats: "{count} of {limit} seats",
     member_count: "{count} members",
-    refresh: "Refresh",
-    overview: "Overview",
-    leave_workspace: "Leave workspace",
-    leave_workspace_desc: "Remove your access to this cloud workspace.",
-    danger_zone: "Danger zone",
     invite_members: "Invite members",
     invite: "Invite",
     link_ttl: ["1 day", "3 days", "1 week", "1 month"],
@@ -241,9 +231,6 @@ mod tests {
                 (t.add_property, EN.add_property),
                 (t.delete_property, EN.delete_property),
                 (t.members_title, EN.members_title),
-                (t.overview, EN.overview),
-                (t.leave_workspace, EN.leave_workspace),
-                (t.danger_zone, EN.danger_zone),
                 (t.local_notice, EN.local_notice),
             ] {
                 assert_ne!(copy, en, "{code} keeps English copy");

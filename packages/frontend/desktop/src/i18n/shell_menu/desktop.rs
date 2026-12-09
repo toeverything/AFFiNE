@@ -1,6 +1,9 @@
 use super::Locale;
 
 pub(crate) struct DesktopStrings {
+    pub(crate) account_settings: &'static str,
+    pub(crate) sign_out: &'static str,
+    pub(crate) local_workspace_title: &'static str,
     pub(crate) collection_create_failed: &'static str,
     pub(crate) cloud_usage: &'static str,
     pub(crate) page: &'static str,
@@ -24,6 +27,9 @@ pub(crate) struct DesktopStrings {
 pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
     match locale {
         Locale::En => &DesktopStrings {
+            account_settings: "Account Settings",
+            sign_out: "Sign out",
+            local_workspace_title: "{name} is saved locally",
             collection_create_failed: "The page could not be added to the collection. Try again.",
             cloud_usage: "Sync storage",
             page: "Page",
@@ -44,6 +50,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Show or hide the add icon option for docs without an icon.",
         },
         Locale::ZhHans => &DesktopStrings {
+            account_settings: "账户设置",
+            sign_out: "退出登录",
+            local_workspace_title: "{name} 已保存在本地",
             collection_create_failed: "无法将页面添加到精选。请重试。",
             cloud_usage: "云存储",
             page: "页面",
@@ -64,6 +73,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "显示或隐藏无图标文档的添加图标选项。",
         },
         Locale::ZhHant => &DesktopStrings {
+            account_settings: "帳號設定",
+            sign_out: "登出",
+            local_workspace_title: "{name} 已儲存在本機",
             collection_create_failed: "無法將頁面新增至精選。請重試。",
             cloud_usage: "雲存儲",
             page: "頁面",
@@ -84,6 +96,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "顯示或隱藏無圖示文件的新增圖示選項。",
         },
         Locale::Ja => &DesktopStrings {
+            account_settings: "アカウント設定",
+            sign_out: "サインアウト",
+            local_workspace_title: "{name} はローカルに保存されています",
             collection_create_failed: "ページをコレクションに追加できませんでした。もう一度お試しください。",
             cloud_usage: "同期ストレージ",
             page: "ページ",
@@ -104,6 +119,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "アイコンのないドキュメントで「アイコンを追加」を表示するかどうかを設定します。",
         },
         Locale::Ko => &DesktopStrings {
+            account_settings: "계정 설정",
+            sign_out: "로그아웃",
+            local_workspace_title: "{name}이(가) 로컬에 저장되었습니다",
             collection_create_failed: "컬렉션에 페이지를 추가할 수 없습니다. 다시 시도하세요.",
             cloud_usage: "클라우드 저장소",
             page: "페이지",
@@ -124,6 +142,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "아이콘이 없는 문서에서 이 옵션을 표시하거나 숨깁니다.",
         },
         Locale::De => &DesktopStrings {
+            account_settings: "Kontoeinstellungen",
+            sign_out: "Abmelden",
+            local_workspace_title: "{name} ist lokal gespeichert",
             collection_create_failed: "Die Seite konnte nicht zur Sammlung hinzugefügt werden. Versuche es erneut.",
             cloud_usage: "Sync-Speicher",
             page: "Seite",
@@ -144,6 +165,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Die Option zum Symbol hinzufügen für Seiten ohne Symbol anzeigen oder ausblenden.",
         },
         Locale::Fr => &DesktopStrings {
+            account_settings: "Paramètres du compte",
+            sign_out: "Se déconnecter",
+            local_workspace_title: "{name} est sauvegardé localement",
             collection_create_failed: "La page n’a pas pu être ajoutée à la collection. Réessayez.",
             cloud_usage: "Stockage cloud",
             page: "Page",
@@ -164,6 +188,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Afficher ou masquer cette option pour les documents sans icône.",
         },
         Locale::Es => &DesktopStrings {
+            account_settings: "Configuraciones de la cuenta",
+            sign_out: "Cerrar sesión",
+            local_workspace_title: "{name} se guardó localmente",
             collection_create_failed: "No se pudo añadir la página a la colección. Inténtalo de nuevo.",
             cloud_usage: "Almacenamiento en la nube",
             page: "Página",
@@ -184,6 +211,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Muestra u oculta esta opción en documentos sin icono.",
         },
         Locale::PtBr => &DesktopStrings {
+            account_settings: "Configurações da conta",
+            sign_out: "Sair",
+            local_workspace_title: "{name} está salvo localmente",
             collection_create_failed: "Não foi possível adicionar a página à coleção. Tente novamente.",
             cloud_usage: "Armazenamento na nuvem",
             page: "Página",
@@ -204,6 +234,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Mostre ou oculte essa opção em documentos sem ícone.",
         },
         Locale::Ru => &DesktopStrings {
+            account_settings: "Настройки учётной записи",
+            sign_out: "Выйти",
+            local_workspace_title: "{name} хранится локально",
             collection_create_failed: "Не удалось добавить страницу в коллекцию. Повторите попытку.",
             cloud_usage: "Облачное хранилище",
             page: "Страница",
@@ -224,6 +257,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Показывать или скрывать эту команду в документах без значка.",
         },
         Locale::Pl => &DesktopStrings {
+            account_settings: "Ustawienia konta",
+            sign_out: "Wyloguj się",
+            local_workspace_title: "Przestrzeń robocza {name} zapisana lokalnie",
             collection_create_failed: "Nie udało się dodać strony do kolekcji. Spróbuj ponownie.",
             cloud_usage: "Pamięć w chmurze",
             page: "Strona",
@@ -244,6 +280,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Pokaż lub ukryj tę opcję w dokumentach bez ikony.",
         },
         Locale::Uk => &DesktopStrings {
+            account_settings: "Налаштування облікового запису",
+            sign_out: "Вийти",
+            local_workspace_title: "{name} збережено локально",
             collection_create_failed: "Не вдалося додати сторінку до колекції. Спробуйте ще раз.",
             cloud_usage: "Хмарне сховище",
             page: "Сторінка",
@@ -264,6 +303,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Показувати або приховувати цю опцію в документах без піктограми.",
         },
         Locale::It => &DesktopStrings {
+            account_settings: "Impostazioni account",
+            sign_out: "Esci",
+            local_workspace_title: "{name} è salvato localmente",
             collection_create_failed: "Impossibile aggiungere la pagina alla raccolta. Riprova.",
             cloud_usage: "Archiviazione cloud",
             page: "Pagina",
@@ -284,6 +326,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Mostra o nascondi questa opzione nei documenti senza icona.",
         },
         Locale::Ca => &DesktopStrings {
+            account_settings: "Configuracions del compte",
+            sign_out: "Tancar sessió",
+            local_workspace_title: "{name} s'ha desat localment",
             collection_create_failed: "No s’ha pogut afegir la pàgina a la col·lecció. Torna-ho a provar.",
             cloud_usage: "Emmagatzematge al núvol",
             page: "Pàgina",
@@ -304,6 +349,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Mostra o amaga aquesta opció als documents sense icona.",
         },
         Locale::Da => &DesktopStrings {
+            account_settings: "Kontoindstillinger",
+            sign_out: "Log ud",
+            local_workspace_title: "{name} er gemt lokalt",
             collection_create_failed: "Siden kunne ikke føjes til samlingen. Prøv igen.",
             cloud_usage: "Cloudlager",
             page: "Side",
@@ -324,6 +372,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Vis eller skjul valgmuligheden for dokumenter uden ikon.",
         },
         Locale::NbNo => &DesktopStrings {
+            account_settings: "Kontoinnstillinger",
+            sign_out: "Logg ut",
+            local_workspace_title: "{name} er lagret lokalt",
             collection_create_failed: "Siden kunne ikke legges til i samlingen. Prøv igjen.",
             cloud_usage: "Skylagring",
             page: "Side",
@@ -344,6 +395,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Vis eller skjul alternativet for dokumenter uten ikon.",
         },
         Locale::SvSe => &DesktopStrings {
+            account_settings: "Kontoinställningar",
+            sign_out: "Logga ut",
+            local_workspace_title: "{name} sparas lokalt",
             collection_create_failed: "Det gick inte att lägga till sidan i samlingen. Försök igen.",
             cloud_usage: "Molnlagring",
             page: "Sida",
@@ -364,6 +418,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Visa eller dölj alternativet för dokument utan ikon.",
         },
         Locale::Ar => &DesktopStrings {
+            account_settings: "إعدادات الحساب",
+            sign_out: "تسجيل الخروج",
+            local_workspace_title: "{name} تم حفظها محليًا",
             collection_create_failed: "تعذرت إضافة الصفحة إلى المجموعة. حاول مرة أخرى.",
             cloud_usage: "التخزين السحابي",
             page: "صفحة",
@@ -384,6 +441,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "إظهار هذا الخيار أو إخفاؤه للمستندات التي لا تحمل أيقونة.",
         },
         Locale::Fa => &DesktopStrings {
+            account_settings: "تنظیمات حساب",
+            sign_out: "خروج",
+            local_workspace_title: "{name} به‌صورت محلی ذخیره شد",
             collection_create_failed: "صفحه به مجموعه اضافه نشد. دوباره تلاش کنید.",
             cloud_usage: "فضای ذخیره‌سازی ابری",
             page: "صفحه",
@@ -404,6 +464,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "این گزینه را برای سندهای بدون نماد نمایش دهید یا پنهان کنید.",
         },
         Locale::Tr => &DesktopStrings {
+            account_settings: "Hesap ayarları",
+            sign_out: "Oturumu kapat",
+            local_workspace_title: "{name} yerel olarak kaydedildi",
             collection_create_failed: "Sayfa koleksiyona eklenemedi. Tekrar deneyin.",
             cloud_usage: "Eşitleme depolama alanı",
             page: "Sayfa",
@@ -424,6 +487,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Simgesi olmayan belgelerde simge ekleme seçeneğini gösterin veya gizleyin.",
         },
         Locale::Hi => &DesktopStrings {
+            account_settings: "खाता सेटिंग्स",
+            sign_out: "साइन आउट करें",
+            local_workspace_title: "{name} स्थानीय रूप से सहेजा गया है",
             collection_create_failed: "पेज को संग्रह में नहीं जोड़ा जा सका। फिर से कोशिश करें।",
             cloud_usage: "क्लाउड स्टोरेज",
             page: "पृष्ठ",
@@ -444,6 +510,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "बिना आइकन वाले दस्तावेज़ों के लिए यह विकल्प दिखाएँ या छिपाएँ।",
         },
         Locale::Kk => &DesktopStrings {
+            account_settings: "Аккаунт баптаулары",
+            sign_out: "Шық",
+            local_workspace_title: "{name} жергілікті сақталған",
             collection_create_failed: "Бетті топтамаға қосу мүмкін болмады. Қайталап көріңіз.",
             cloud_usage: "Бұлттық қойма",
             page: "Бет",
@@ -464,6 +533,9 @@ pub(super) fn strings(locale: Locale) -> &'static DesktopStrings {
             display_add_icon_desc: "Белгішесі жоқ құжаттарда белгіше қосу опциясын көрсету немесе жасыру.",
         },
         Locale::Ur => &DesktopStrings {
+            account_settings: "اکاؤنٹ کی ترتیبات",
+            sign_out: "سائن آؤٹ کریں۔",
+            local_workspace_title: "{name} مقامی طور پر محفوظ ہے۔",
             collection_create_failed: "صفحہ مجموعے میں شامل نہیں ہو سکا۔ دوبارہ کوشش کریں۔",
             cloud_usage: "کلاؤڈ اسٹوریج",
             page: "صفحہ",

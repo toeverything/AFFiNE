@@ -10,14 +10,53 @@ const INFO: WorkspaceDbTableName = WorkspaceDbTableName::DocCustomPropertyInfo;
 const VALUES: WorkspaceDbTableName = WorkspaceDbTableName::DocProperties;
 
 impl WorkspaceSession {
+    /// The default property definitions in the workspace property table.
+    pub const BUILTIN_PROPERTIES: [(&str, &str, &str); 9] = [
+        ("tags", "a0000001", "always-show"),
+        ("docPrimaryMode", "a0000002", "always-hide"),
+        ("journal", "a0000003", "always-hide"),
+        ("template", "a00000031", "always-hide"),
+        ("createdAt", "a0000004", "always-show"),
+        ("updatedAt", "a0000005", "always-show"),
+        ("createdBy", "a0000006", "always-hide"),
+        ("edgelessTheme", "a0000007", "always-hide"),
+        ("pageWidth", "a0000008", "always-hide"),
+    ];
+
+    pub fn can_create_workspace_property(kind: &str) -> bool {
+        is_custom_kind(kind)
+            || Self::BUILTIN_PROPERTIES
+                .iter()
+                .any(|(id, _, _)| *id == kind)
+    }
+
+    pub fn create_workspace_property_before(
+        &mut self,
+        name: &str,
+        kind: &str,
+        now_ms: i64,
+    ) -> ClientResult<Option<String>> {
+        self.create_property(name, kind, now_ms, true)
+    }
+
     pub fn create_custom_property(
         &mut self,
         name: &str,
         kind: &str,
         now_ms: i64,
     ) -> ClientResult<Option<String>> {
+        self.create_property(name, kind, now_ms, false)
+    }
+
+    fn create_property(
+        &mut self,
+        name: &str,
+        kind: &str,
+        now_ms: i64,
+        before: bool,
+    ) -> ClientResult<Option<String>> {
         let created =
-            Self::create_custom_property_in(self.directory.lock_directory().db_mut(), name, kind)?;
+            Self::create_property_in(self.directory.lock_directory().db_mut(), name, kind, before)?;
         let Some((id, diff)) = created else {
             return Ok(None);
         };
@@ -112,11 +151,38 @@ impl WorkspaceSession {
         name: &str,
         kind: &str,
     ) -> ClientResult<Option<(String, Vec<u8>)>> {
+        Self::create_property_in(db, name, kind, false)
+    }
+
+    pub fn create_workspace_property_before_in(
+        db: &mut WorkspaceDb,
+        name: &str,
+        kind: &str,
+    ) -> ClientResult<Option<(String, Vec<u8>)>> {
+        Self::create_property_in(db, name, kind, true)
+    }
+
+    fn create_property_in(
+        db: &mut WorkspaceDb,
+        name: &str,
+        kind: &str,
+        before: bool,
+    ) -> ClientResult<Option<(String, Vec<u8>)>> {
         let name = name.trim();
-        if name.is_empty() || !matches!(kind, "text" | "number" | "checkbox" | "date") {
+        let builtin = Self::BUILTIN_PROPERTIES
+            .iter()
+            .find(|(id, _, _)| before && *id == kind);
+        if name.is_empty() || (!is_custom_kind(kind) && builtin.is_none()) {
             return Ok(None);
         }
         let rows = Self::custom_property_definitions(db);
+        if builtin.is_some()
+            && !rows
+                .iter()
+                .any(|row| row.id == kind && row.is_deleted == Some(true))
+        {
+            return Ok(None);
+        }
         let active = || rows.iter().filter(|row| row.is_deleted != Some(true));
         let taken = |name: &str| active().any(|row| row.name.as_deref() == Some(name));
         let unique_name = if taken(name) {
@@ -133,20 +199,38 @@ impl WorkspaceSession {
         } else {
             name.to_owned()
         };
-        let last = active()
-            .filter_map(|row| row.index.as_deref())
-            .rev()
-            .find(|index| generate_key_between(Some(index), None).is_ok())
-            .unwrap_or("a0000008");
-        let index = generate_key_between(Some(last.max("a0000008")), None)
+        let stored_indexes = active().filter_map(|row| row.index.as_deref());
+        let bounds = if before {
+            let implicit_indexes = Self::BUILTIN_PROPERTIES
+                .iter()
+                .filter(|(id, _, _)| rows.iter().all(|row| row.id != *id))
+                .map(|(_, index, _)| *index);
+            let first = stored_indexes
+                .chain(implicit_indexes)
+                .filter(|index| generate_key_between(None, Some(index)).is_ok())
+                .min();
+            (None, first)
+        } else {
+            let last = stored_indexes
+                .rev()
+                .find(|index| generate_key_between(Some(index), None).is_ok())
+                .unwrap_or("a0000008");
+            (Some(last.max("a0000008")), None)
+        };
+        let index = generate_key_between(bounds.0, bounds.1)
             .map_err(|err| ClientError::Store(err.to_string()))?;
-        let random = try_random_client_id().map_err(|err| ClientError::Store(err.to_string()))?;
-        let id = format!("{random:x}");
+        let id = if builtin.is_some() {
+            kind.to_owned()
+        } else {
+            let random =
+                try_random_client_id().map_err(|err| ClientError::Store(err.to_string()))?;
+            format!("{random:x}")
+        };
         let row = DocCustomPropertyInfoRow {
             id: id.clone(),
             name: Some(unique_name),
             property_type: kind.to_owned(),
-            show: None,
+            show: builtin.map(|(_, _, show)| (*show).to_owned()),
             index: Some(index),
             icon: None,
             additional_data: None,
@@ -271,6 +355,10 @@ fn valid_date(value: &str) -> bool {
         _ => 0,
     };
     (1..=days).contains(&day)
+}
+
+fn is_custom_kind(kind: &str) -> bool {
+    matches!(kind, "text" | "number" | "checkbox" | "date")
 }
 
 #[cfg(test)]

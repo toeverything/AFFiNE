@@ -14,7 +14,7 @@ use super::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{backup_page, i18n::backup_strings};
-use crate::{DesktopFlexExt, DesktopPalette, WorkspaceKind};
+use crate::{DesktopFlexExt, DesktopPalette};
 
 pub(super) fn action(
     id: &'static str,
@@ -101,8 +101,6 @@ impl SettingsModal {
         let b = billing_strings(&state.display_language);
         #[cfg(not(target_arch = "wasm32"))]
         let bk = backup_strings(&state.display_language);
-        let workspace = state.store.active_workspace().clone();
-        let is_cloud = workspace.kind == WorkspaceKind::Cloud;
         let palette = self.palette;
         let tokens = crate::theme_tokens_for(state.theme);
         let icon_color =
@@ -198,12 +196,7 @@ impl SettingsModal {
                 .chain(billing.account.then_some(Page::Billing))
                 .chain([Page::About])
                 .collect();
-            let tabs: &[Page] = if is_cloud {
-                &Page::WORKSPACE_CLOUD
-            } else {
-                &Page::WORKSPACE
-            };
-            let tabs: Vec<Page> = tabs
+            let tabs: Vec<Page> = Page::WORKSPACE
                 .iter()
                 .copied()
                 .chain(billing.workspace.then_some(Page::WorkspaceBilling))
@@ -231,12 +224,7 @@ impl SettingsModal {
                     .flex_1(),
                 )
         } else {
-            let tabs: &[Page] = if is_cloud {
-                &Page::ALL_CLOUD
-            } else {
-                &Page::ALL
-            };
-            let tabs = tabs.iter().copied().flat_map(|tab| {
+            let tabs = Page::ALL.into_iter().flat_map(|tab| {
                 #[cfg(not(target_arch = "wasm32"))]
                 let extra: &[Page] = match tab {
                     Page::Shortcuts => &[Page::Notifications, Page::Billing, Page::Backup],

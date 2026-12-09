@@ -605,8 +605,12 @@ fn visibility_menu_matches_web_geometry_and_colors_for_each_selection() -> Resul
 
 #[test]
 fn inspector_mode_journal_and_template_write_through_the_property_controls() -> Result<()> {
-    for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+    for (theme, name, language, date_label) in [
+        (ThemeMode::Light, "light", "en", "Dec 4, 2026"),
+        (ThemeMode::Dark, "dark", "fr", "4 déc. 2026"),
+    ] {
         let (mut state, _) = state(theme);
+        state.display_language = language.into();
         for id in ["docPrimaryMode", "journal", "template"] {
             assert!(state.store.edit_workspace_custom_property(
                 id,
@@ -630,6 +634,24 @@ fn inspector_mode_journal_and_template_write_through_the_property_controls() -> 
             assert_eq!(meta.meta.journal_date.as_deref(), Some("2026-12-04"));
             assert!(state.store.doc_is_template(DOC));
         })?;
+        shell.app.update(|cx| {
+            shell.handle.update(cx, |_, window, _| {
+                let frame = window.frame_snapshot();
+                let trigger = &frame.elements["desktop.inspector.custom.journal.date"];
+                assert_eq!(trigger.text.as_deref(), Some(date_label));
+            })
+        })?;
+        let icons = shell.collect_icon_sprites(0, 22.0)?;
+        for control in ["journal", "template"] {
+            let bounds = shell
+                .bounds(&format!("desktop.inspector.custom.{control}"))?
+                .context("checkbox control")?;
+            let (_, color) = icons
+                .iter()
+                .find(|(icon, _)| bounds.contains_point(icon.x + 11.0, icon.y + 11.0))
+                .context("22 px selected checkbox")?;
+            assert_hsla_close(*color, palette_for(theme).accent, control);
+        }
         if let Some(dir) = std::env::var_os("AFFINE_SHELL_EVIDENCE") {
             let bytes = shell.render_image()?;
             let image = image::RgbaImage::from_raw(1280, 800, bytes).context("inspector image")?;

@@ -89,6 +89,7 @@ pub struct DesktopShellView {
     pub(crate) focus_handle: FocusHandle,
     quick_search_focus: FocusHandle,
     settings_focus: FocusHandle,
+    settings_open_account: bool,
     collection_editor_focus: FocusHandle,
     header_focus: FocusHandle,
     pub(crate) page_header_focus: FocusHandle,
@@ -161,6 +162,7 @@ impl DesktopShellView {
             focus_handle: cx.focus_handle(),
             quick_search_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
+            settings_open_account: false,
             collection_editor_focus: cx.focus_handle(),
             header_focus: cx.focus_handle(),
             page_header_focus: cx.focus_handle(),
@@ -660,7 +662,7 @@ impl Render for DesktopShellView {
                 &self.state.store,
                 &self.state.draft_store,
                 &self.settings_focus,
-                interaction::modal_size(vp_w, vp_h, if vp_w < 480.0 { 496.0 } else { 448.0 }),
+                std::mem::take(&mut self.settings_open_account),
                 palette,
                 cx,
             ));
@@ -717,6 +719,13 @@ impl Render for DesktopShellView {
         self.editor_host.sync_html_embeds(panes_shielded, cx);
 
         root
+    }
+}
+
+impl DesktopShellView {
+    pub(crate) fn open_account_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open_account = true;
+        self.open_settings(window, cx);
     }
 }
 
@@ -1098,6 +1107,167 @@ mod tests {
                         })
                         .expect("desktop shell")
                 });
+            }
+        }
+    }
+
+    #[test]
+    fn split_header_clicks_reach_the_control_or_the_visible_dots() {
+        use crate::DesktopRoute;
+
+        const INDICATOR: &str = "desktop.pane.1.topbar.split_indicator";
+        const SPLIT_MENU: &str = "desktop.split_view.menu";
+        const LOCK: &str = "desktop.pane.1.topbar.lock_toggle";
+        const JOURNAL_PREV: &str = "desktop.pane.1.topbar.journal_previous";
+        const JOURNAL_NEXT: &str = "desktop.pane.1.topbar.journal_next";
+        const DAY_PREFIX: &str = "desktop.pane.1.topbar.day.";
+        const SELECT: &str = "desktop.pane.1.trash.select_all";
+        const EXPLORER_NAV: &[(&str, &str)] = &[
+            ("desktop.explorer.nav.docs", "desktop.list.doc.doc-arch"),
+            (
+                "desktop.explorer.nav.collections",
+                "desktop.explorer.overview.rules.col-rust-core",
+            ),
+            (
+                "desktop.explorer.nav.tags",
+                "desktop.explorer.overview.edit.rust",
+            ),
+            ("desktop.explorer.display", "desktop.explorer.display.body"),
+            ("desktop.explorer.new_doc.menu", "desktop.explorer.menu"),
+            ("desktop.explorer.new_doc", "desktop.pane.1.topbar.title"),
+            (
+                "desktop.explorer.breadcrumb.collections",
+                "desktop.explorer.overview.rules.col-rust-core",
+            ),
+            (
+                "desktop.explorer.breadcrumb.tags",
+                "desktop.explorer.overview.edit.rust",
+            ),
+            (
+                "desktop.explorer.breadcrumb.tag",
+                "desktop.explorer.tag_switcher",
+            ),
+        ];
+        let routes: [(DesktopRoute, &[(&str, &str)]); 6] = [
+            (DesktopRoute::Doc("doc-arch".into()), &[(LOCK, LOCK)]),
+            (
+                DesktopRoute::Journals,
+                &[(JOURNAL_PREV, DAY_PREFIX), (JOURNAL_NEXT, DAY_PREFIX)],
+            ),
+            (DesktopRoute::AllDocs, EXPLORER_NAV),
+            (
+                DesktopRoute::Collection("col-rust-core".into()),
+                EXPLORER_NAV,
+            ),
+            (DesktopRoute::Tag("rust".into()), EXPLORER_NAV),
+            (DesktopRoute::Trash, &[(SELECT, SELECT)]),
+        ];
+
+        for (route, controls) in routes {
+            for width in [390, 850, 1200, 1500] {
+                let open = || {
+                    let ui = HeaderTest::web(width, 800, true);
+                    ui.app.update(|cx| {
+                        ui.shell
+                            .update(cx, |shell, _, cx| {
+                                if route == DesktopRoute::Trash {
+                                    assert!(shell.state.trash_doc("doc-sync"));
+                                }
+                                shell.state.navigate_active_pane(route.clone());
+                                cx.notify();
+                            })
+                            .unwrap();
+                    });
+                    ui.window.request_frame();
+                    if route == DesktopRoute::Trash {
+                        ui.click("desktop.trash.select.doc-sync");
+                    }
+                    ui
+                };
+                let ui = open();
+                let frame = ui.app.update(|cx| {
+                    ui.shell
+                        .update(cx, |_, window, _| window.frame_snapshot().clone())
+                        .unwrap()
+                });
+                let split = frame.elements[INDICATOR].bounds;
+                let dot_inset = if route == DesktopRoute::Journals {
+                    4.0
+                } else {
+                    7.0
+                };
+                ui.window.simulate_click(point(
+                    px(split.x + split.width / 2.0),
+                    px(split.y + dot_inset),
+                ));
+                ui.window.request_frame();
+                ui.app.update(|cx| {
+                    ui.shell
+                        .update(cx, |_, window, _| {
+                            assert!(
+                                window.frame_snapshot().elements.contains_key(SPLIT_MENU),
+                                "{route:?}, {width}px"
+                            );
+                        })
+                        .unwrap();
+                });
+
+                for &(control, effect) in controls {
+                    let Some(target) = frame.elements.get(control) else {
+                        continue;
+                    };
+                    if !target.interactive {
+                        continue;
+                    }
+                    let split = frame.elements[INDICATOR].bounds;
+                    let bounds = target.bounds;
+                    let clip = target.content_mask;
+                    let left = split.x.max(bounds.x).max(clip.x);
+                    let top = split.y.max(bounds.y).max(clip.y);
+                    let right = split.right().min(bounds.right()).min(clip.right());
+                    let bottom = split.bottom().min(bounds.bottom()).min(clip.bottom());
+                    if left >= right || top >= bottom {
+                        continue;
+                    }
+                    let point = point(px((left + right) / 2.0), px((top + bottom) / 2.0));
+                    let ui = open();
+                    ui.window.simulate_click(point);
+                    ui.window.request_frame();
+                    ui.app.update(|cx| {
+                        ui.shell
+                            .update(cx, |shell, window, _| {
+                                let elements = &window.frame_snapshot().elements;
+                                assert!(
+                                    !elements.contains_key(SPLIT_MENU),
+                                    "{route:?}, {width}px, {control}"
+                                );
+                                match control {
+                                    LOCK => {
+                                        let pane = shell.state.split.active();
+                                        let tab = pane.active_tab();
+                                        assert!(shell.is_pane_locked(pane.id, tab.id, "doc-arch"));
+                                    }
+                                    SELECT => assert_ne!(elements[effect].text, target.text),
+                                    JOURNAL_PREV | JOURNAL_NEXT => {
+                                        let days = |elements: &std::collections::BTreeMap<_, _>| {
+                                            elements
+                                                .keys()
+                                                .filter_map(|id: &String| {
+                                                    id.strip_prefix(DAY_PREFIX).map(str::to_owned)
+                                                })
+                                                .collect::<Vec<_>>()
+                                        };
+                                        assert_ne!(days(elements), days(&frame.elements));
+                                    }
+                                    _ => assert!(
+                                        elements.keys().any(|id| id.starts_with(effect)),
+                                        "{route:?}, {width}px, {control} should show {effect}"
+                                    ),
+                                }
+                            })
+                            .unwrap();
+                    });
+                }
             }
         }
     }

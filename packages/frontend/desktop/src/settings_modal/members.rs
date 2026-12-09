@@ -15,9 +15,10 @@ use ui_kit::VirtualList;
 
 use super::{
     MODAL_ID, Page, SettingsModal,
-    controls::{FocusStops, ScrollRegion, section},
+    controls::{FocusStops, ScrollRegion, focus_stop, section},
     i18n::WorkspaceStrings,
     members_rows::member_row_height,
+    navigation::bind_action,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette, DesktopShellView,
@@ -29,28 +30,65 @@ impl SettingsModal {
     pub(super) fn workspace_members_sections(
         &self,
         w: &'static WorkspaceStrings,
-        _stops: &mut FocusStops,
+        stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Vec<Div> {
         let palette = self.palette;
-        let is_cloud =
-            self.shell.read(app).state().store.active_workspace().kind == WorkspaceKind::Cloud;
-        if !is_cloud {
-            let notice = div()
+        let view = self.shell.read(app);
+        let workspace = view.state().store.active_workspace();
+        if workspace.kind != WorkspaceKind::Cloud {
+            let language = &view.state().display_language;
+            let copy = crate::i18n::shell_menu(language).desktop;
+            let enable_cloud = crate::i18n::workbench(language).enable_cloud;
+            let workspace_id = workspace.id.clone();
+            let readonly = view.is_workspace_readonly();
+            let title = copy
+                .local_workspace_title
+                .replace("{name}", &workspace.name);
+            let intro = div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{} (0)", w.members_title));
+            let panel = div()
                 .snapshot(
                     ui::snap_id!("desktop.settings.members.local_notice"),
                     Some(MODAL_ID),
                 )
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.0))
                 .w_full()
-                .p(px(16.0))
+                .mt(px(24.0))
+                .p(px(10.0))
                 .rounded(px(8.0))
-                .border_1()
-                .border_color(palette.border)
-                .text_size(px(13.0))
-                .text_color(palette.text_secondary)
-                .child(w.local_notice);
-            return vec![section(None, [notice], palette)];
+                .bg(palette.bg_sidebar)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(palette.text_secondary)
+                        .child(w.local_notice),
+                );
+            let panel = if readonly {
+                panel
+            } else {
+                let id = "desktop.settings.members.enable_cloud";
+                let stop = focus_stop(id, stops, window, app);
+                let button = action_button(id, enable_cloud, palette, true, false)
+                    .snapshot_text(enable_cloud);
+                let shell = self.shell.downgrade();
+                panel.child(bind_action(button, stop, window, move |_, app| {
+                    let _ = shell.update(app, |view, cx| {
+                        if view.state().store.active_workspace().id == workspace_id
+                            && !view.is_workspace_readonly()
+                        {
+                            view.open_enable_cloud(cx);
+                        }
+                    });
+                }))
+            };
+            return vec![section(None, [intro, panel], palette)];
         }
 
         let active_cloud = self.shell.read(app).active_cloud_workspace();
@@ -110,7 +148,6 @@ impl SettingsModal {
                 }
             },
         );
-        let refresh_shell = self.shell.downgrade();
         let summary_row = div()
             .snapshot(
                 ui::snap_id!("desktop.settings.members.summary"),
@@ -127,19 +164,6 @@ impl SettingsModal {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_primary)
                     .child(summary_text),
-            )
-            .child(
-                action_button(
-                    "desktop.settings.members.refresh",
-                    w.refresh,
-                    palette,
-                    false,
-                    busy,
-                )
-                .on_click(move |_, _, app| {
-                    let _ = refresh_shell
-                        .update(app, |shell, cx| shell.load_workspace_members(true, cx));
-                }),
             );
         let mut overview_items = vec![summary_row];
         if let Some(msg) = notice {
@@ -168,7 +192,7 @@ impl SettingsModal {
                     .child(err),
             );
         }
-        sections.push(section(Some(w.overview), overview_items, palette));
+        sections.push(section(None, overview_items, palette));
 
         if let Some(confirm) = confirm {
             sections.push(self.render_member_confirm(w, confirm, busy, palette));
@@ -200,49 +224,6 @@ impl SettingsModal {
             window,
             app,
         ));
-
-        if caps.as_ref().is_some_and(|c| !c.is_owner) {
-            let leave_shell = self.shell.downgrade();
-            let leave_row = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(14.0))
-                                .child(w.leave_workspace),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(palette.text_secondary)
-                                .child(w.leave_workspace_desc),
-                        ),
-                )
-                .child(
-                    action_button(
-                        "desktop.settings.members.leave",
-                        w.leave_workspace,
-                        palette,
-                        false,
-                        busy,
-                    )
-                    .text_color(palette.danger)
-                    .on_click(move |_, _, app| {
-                        let _ =
-                            leave_shell.update(app, |shell, cx| shell.request_leave_workspace(cx));
-                    }),
-                );
-            sections.push(section(Some(w.danger_zone), [leave_row], palette));
-        }
 
         sections
     }
@@ -598,4 +579,70 @@ struct RowsPlacement {
     top: f32,
     /// Height of the visible part of the page.
     viewport: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::AccountAccess;
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui_tokens::ThemeMode;
+
+    use super::super::{Page, tests::Session};
+    use crate::cloud::CloudDialog;
+
+    #[test]
+    fn local_members_opens_cloud_setup_or_sign_in() {
+        const ENABLE: &str = "desktop.settings.members.enable_cloud";
+        for (theme, signed_in) in [(ThemeMode::Light, false), (ThemeMode::Dark, true)] {
+            let ui = Session::new(1280, 800, theme);
+            if signed_in {
+                ui.shell(|view, _, cx| {
+                    let scope = AccountScope {
+                        origin: CanonicalOrigin::parse("https://example.com").unwrap(),
+                        user_id: "lin".into(),
+                    };
+                    view.cloud.active_scope = Some(scope.clone());
+                    view.cloud.access.insert(scope, AccountAccess::Active);
+                    cx.notify();
+                });
+            }
+            ui.window.request_frame();
+            ui.click(Page::Members.id());
+            ui.shell(|_, window, _| {
+                let frame = window.frame_snapshot();
+                assert!(
+                    frame
+                        .elements
+                        .contains_key("desktop.settings.members.local_notice")
+                );
+                assert!(frame.elements[ENABLE].interactive);
+                assert!(
+                    !frame
+                        .elements
+                        .contains_key("desktop.settings.members.refresh")
+                );
+                assert!(
+                    !frame
+                        .elements
+                        .contains_key("desktop.settings.members.leave")
+                );
+            });
+            if let Some(dir) = std::env::var_os("AFFINE_DESKTOP_SETTINGS_EVIDENCE") {
+                let tag = if signed_in { "dark" } else { "light" };
+                ui.capture(&std::path::Path::new(&dir).join(format!("members-{tag}.png")));
+            }
+            ui.click(ENABLE);
+            ui.shell(|view, _, _| {
+                if signed_in {
+                    assert!(matches!(view.cloud.dialog, Some(CloudDialog::EnableCloud)));
+                } else {
+                    assert!(view.cloud.wake_sign_in_for_cloud);
+                    assert!(matches!(
+                        view.cloud.dialog,
+                        Some(CloudDialog::SignIn { .. })
+                    ));
+                }
+            });
+        }
+    }
 }

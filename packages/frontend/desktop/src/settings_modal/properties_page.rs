@@ -31,10 +31,6 @@ use crate::{
 const ADD_PROPERTY_ID: &str = "desktop.settings.properties.add";
 const CREATE_MENU_ID: &str = "desktop.settings.properties.menu.create";
 
-/// The property types that the workspace store creates. The menu lists the other types too, as
-/// `0.27.5` does, but they stay disabled.
-const CREATABLE_KINDS: [&str; 4] = ["text", "number", "checkbox", "date"];
-
 pub(super) fn can_write_properties(view: &DesktopShellView, workspace: &str) -> bool {
     !view.is_workspace_readonly() && view.state.store.active_workspace().id == workspace
 }
@@ -621,9 +617,10 @@ fn create_entries(
     PROPERTY_KINDS
         .iter()
         .zip(w.property_kinds)
+        .filter(|(kind, _)| affine_client::WorkspaceSession::can_create_workspace_property(kind))
         .map(|(&kind, name)| {
-            // `tags` is the only type with a unique ID in `0.27.5`.
-            let added = kind == "tags" && entries.iter().any(|entry| entry.id == "tags");
+            let added = SYSTEM_PROPERTIES.iter().any(|(id, _, _)| *id == kind)
+                && entries.iter().any(|entry| entry.id == kind);
             let shell = shell.clone();
             let workspace_id = workspace_id.to_owned();
             MenuEntry {
@@ -634,7 +631,7 @@ fn create_entries(
                 suffix: added.then_some(w.added),
                 selected: false,
                 danger: false,
-                enabled: !added && CREATABLE_KINDS.contains(&kind),
+                enabled: !added,
                 keep_open: false,
                 action: Rc::new(move |_, app| {
                     let _ = shell.update(app, |view, cx| {
@@ -642,7 +639,7 @@ fn create_entries(
                             && view
                                 .state
                                 .store
-                                .create_workspace_custom_property(name, kind)
+                                .create_workspace_property_before(name, kind)
                                 .is_some()
                         {
                             view.flush_persistence();

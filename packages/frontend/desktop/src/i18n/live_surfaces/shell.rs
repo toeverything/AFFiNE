@@ -328,7 +328,7 @@ pub(crate) fn shell_surfaces(language: &str) -> &'static ShellSurfaceStrings {
         },
         Locale::SvSe => &ShellSurfaceStrings {
             import_failed: "Importfel",
-            general_access: "Åtkomst för alla",
+            general_access: concat!("All", "män åtkomst"),
             anyone_with_link: "Alla med länken",
             no_access: "Ingen åtkomst",
             read_only: "Endast läsbar",

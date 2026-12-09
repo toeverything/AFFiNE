@@ -47,16 +47,7 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub(super) const ALL: [Self; 7] = [
-        Self::Appearance,
-        Self::Editor,
-        Self::Shortcuts,
-        Self::Preference,
-        Self::Properties,
-        Self::Storage,
-        Self::About,
-    ];
-    pub(super) const ALL_CLOUD: [Self; 8] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Editor,
         Self::Shortcuts,
@@ -74,8 +65,7 @@ impl Page {
         Self::Shortcuts,
         Self::Notifications,
     ];
-    pub(super) const WORKSPACE: [Self; 3] = [Self::Preference, Self::Properties, Self::Storage];
-    pub(super) const WORKSPACE_CLOUD: [Self; 4] = [
+    pub(super) const WORKSPACE: [Self; 4] = [
         Self::Preference,
         Self::Properties,
         Self::Members,

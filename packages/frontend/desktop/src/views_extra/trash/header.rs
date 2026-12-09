@@ -97,6 +97,7 @@ impl RenderOnce for TrashHeader {
                 .line_height(px(20.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(palette.text_secondary)
+                .block_mouse_except_scroll()
                 .cursor_pointer()
                 .hover(move |style| style.bg(palette.hover_color))
                 .child(label);

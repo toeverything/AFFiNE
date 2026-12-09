@@ -1,6 +1,6 @@
 use ui::{
     Div, ElementId, Entity, FontWeight, InteractiveElement, ParentElement, Stateful, Styled, div,
-    px, svg,
+    prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::{
     ThemeMode,
@@ -65,19 +65,19 @@ impl ArchiveRows<'_> {
         } else {
             item.formatted_size()
         };
-        let row_bounds = ui
+        let (more_bounds, row_bounds) = ui
             .window
             .use_keyed_state(
                 ("backup-row-anchor", ui::hash(&item.archive_id)),
                 ui.app,
-                |_, _| TriggerBounds::default(),
+                |_, _| (TriggerBounds::default(), TriggerBounds::default()),
             )
             .read(ui.app)
             .clone();
         let opener_id = ("backup-archive-row", ui::hash(&item.archive_id));
         let stop = (!self.busy)
             .then(|| focus_stop_named(ElementId::from(opener_id), ui.stops, ui.window, ui.app));
-        let actions = self.menu(ui, index, &item, row_bounds.clone());
+        let actions = self.menu(ui, index, &item, (more_bounds.clone(), row_bounds.clone()));
         let more = div()
             .id(("backup-archive-more", index))
             .snapshot(ui::snap_id!("{PREFIX}.item.{index}.more"), Some(MODAL_ID))
@@ -90,7 +90,7 @@ impl ArchiveRows<'_> {
             .flex()
             .items_center()
             .justify_center()
-            .child(measure_trigger(row_bounds))
+            .child(measure_trigger(more_bounds))
             .child(
                 svg()
                     .data(icons::MORE_VERTICAL.svg.as_bytes())
@@ -124,6 +124,8 @@ impl ArchiveRows<'_> {
             .min_h(px(52.0))
             .py(px(6.0))
             .rounded(px(6.0))
+            .relative()
+            .child(measure_trigger(row_bounds))
             .child(row(12.0).flex_1().min_w_0().child(avatar).child(meta))
             .child(
                 row(8.0)
@@ -159,7 +161,7 @@ impl ArchiveRows<'_> {
         ui: &mut ButtonUi<'_>,
         index: usize,
         item: &ArchivedWorkspace,
-        bounds: TriggerBounds,
+        (more_bounds, row_bounds): (TriggerBounds, TriggerBounds),
     ) -> Option<AnchoredOverlay> {
         let (_, opener) = self
             .state
@@ -189,11 +191,11 @@ impl ArchiveRows<'_> {
             .child(delete);
         let state = self.state.clone();
         Some(
-            AnchoredOverlay::for_trigger(bounds, OverlayPlacement::End, panel).on_dismiss(
-                move |window, app| {
+            AnchoredOverlay::for_trigger(more_bounds, OverlayPlacement::End, panel)
+                .ignore_bounds(row_bounds)
+                .on_dismiss(move |window, app| {
                     BackupPanelState::close_menu(&state, window, app);
-                },
-            ),
+                }),
         )
     }
 }
@@ -209,11 +211,7 @@ fn menu_item(
     let id = ElementId::from((action, index));
     let stop = focus_stop_named(id.clone(), ui.stops, ui.window, ui.app);
     let danger = action == "delete";
-    let color = if danger {
-        palette.danger
-    } else {
-        palette.text_primary
-    };
+    let group = "backup-archive-action";
     let item = row(8.0)
         .id(id)
         .snapshot(
@@ -224,15 +222,127 @@ fn menu_item(
         .rounded(px(4.0))
         .p(px(4.0))
         .cursor_pointer()
-        .text_color(color)
-        .hover(move |style| style.bg(palette.hover_color))
+        .group(group)
+        .text_color(palette.text_primary)
+        .hover(move |style| {
+            if danger {
+                style.bg(palette.danger_soft).text_color(palette.danger)
+            } else {
+                style.bg(palette.hover_color)
+            }
+        })
         .focus_visible(move |style| style.bg(palette.hover_color))
         .child(
             svg()
                 .data(icon.svg.as_bytes())
                 .size(px(20.0))
-                .text_color(color),
+                .text_color(palette.text_secondary)
+                .when(danger, |icon| {
+                    icon.group_hover(group, move |style| style.text_color(palette.danger))
+                }),
         )
         .child(div().flex_1().min_w_0().truncate().child(label));
     (item, stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use ui::{MouseMoveEvent, PlatformInput, point};
+    use ui_tokens::ThemeMode;
+
+    use super::super::{Page, tests::Session};
+    use crate::{
+        doc_store::{ArchiveFuture, ArchivedWorkspace, RestoredWorkspace, WorkspaceArchivePort},
+        palette_for,
+    };
+
+    struct Archive;
+
+    impl WorkspaceArchivePort for Archive {
+        fn list_archived_workspaces(&self) -> ArchiveFuture<'_, Vec<ArchivedWorkspace>> {
+            Box::pin(async {
+                Ok(vec![ArchivedWorkspace {
+                    archive_id: "archive".into(),
+                    original_workspace_id: None,
+                    name: "Travel notes".into(),
+                    archived_at_ms: 1_796_688_000_000,
+                    doc_count: 1,
+                    file_size_bytes: 4096,
+                }])
+            })
+        }
+
+        fn restore_archived_workspace<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> ArchiveFuture<'a, RestoredWorkspace> {
+            Box::pin(async { unreachable!() })
+        }
+
+        fn delete_archived_workspace_permanently<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> ArchiveFuture<'a, ()> {
+            Box::pin(async { unreachable!() })
+        }
+    }
+
+    #[test]
+    fn backup_menu_toggles_from_the_whole_row_and_colors_delete_only_on_hover() {
+        const ROW: &str = "desktop.settings.backup.item.0";
+        const DELETE: &str = "desktop.settings.backup.item.0.delete";
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let ui = Session::new(1280, 800, theme);
+            ui.shell(|view, _, cx| {
+                view.state.store.set_archive_port(Rc::new(Archive));
+                cx.notify();
+            });
+            ui.window.request_frame();
+            ui.click(Page::Backup.id());
+            ui.run_until_parked();
+            let row = ui.bounds(ROW);
+            let left = point(row.origin.x + super::px(24.0), row.center().y);
+            let has_delete =
+                || ui.shell(|_, window, _| window.frame_snapshot().elements.contains_key(DELETE));
+            ui.click_point(left);
+            assert!(has_delete());
+            ui.click_point(left);
+            assert!(!has_delete());
+            ui.click_point(left);
+            let delete = ui.bounds(DELETE);
+            let palette = palette_for(theme);
+            let colors = || {
+                ui.shell(|_, window, _| {
+                    let scene = window.rendered_scene();
+                    let inside =
+                        |x: f32, y: f32| delete.contains(&point(super::px(x), super::px(y)));
+                    let icon = scene
+                        .monochrome_sprites
+                        .iter()
+                        .find(|sprite| {
+                            let center = sprite.bounds.center();
+                            sprite.bounds.size.width.0 == 20.0 && inside(center.x.0, center.y.0)
+                        })
+                        .expect("delete icon");
+                    let tint = scene.quads.iter().any(|quad| {
+                        let center = quad.bounds.center();
+                        inside(center.x.0, center.y.0)
+                            && quad.background == palette.danger_soft.into()
+                    });
+                    (icon.color, tint)
+                })
+            };
+            assert_eq!(colors(), (palette.text_secondary, false));
+            ui.window
+                .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: delete.center(),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }));
+            ui.run_until_parked();
+            assert_eq!(colors(), (palette.danger, true));
+        }
+    }
 }

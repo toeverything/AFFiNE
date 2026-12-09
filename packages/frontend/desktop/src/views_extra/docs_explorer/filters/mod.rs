@@ -5,6 +5,8 @@
 mod definition;
 mod menu;
 
+use std::cell::RefCell;
+
 use definition::{definition, method_label};
 
 use super::resolve_overview_tag_color;
@@ -38,6 +40,8 @@ pub(crate) enum FilterMenu {
 pub(crate) struct FilterMenuState {
     pub(super) menu: Option<(FilterMenu, Point<Pixels>)>,
     pub(super) highlight: Option<usize>,
+    highlighted_property: Option<String>,
+    rendered_add_rows: RefCell<Vec<Option<String>>>,
     pub(super) focus_field: Option<usize>,
     scroll: f32,
 }
@@ -141,6 +145,8 @@ impl FilterCx {
         self.menu.update(app, |state, cx| {
             if state.menu.map(|(open, _)| open) != menu.map(|(open, _)| open) {
                 state.highlight = None;
+                state.highlighted_property = None;
+                state.rendered_add_rows.get_mut().clear();
                 state.scroll = 0.0;
             }
             state.menu = menu;

@@ -28,6 +28,7 @@ mod members_rows;
 mod navigation;
 mod notifications_page;
 mod pages;
+mod properties;
 mod properties_page;
 mod property_row;
 mod shortcuts_page;
@@ -79,6 +80,7 @@ pub(super) struct SettingsModal {
     focus: FocusHandle,
     pub(super) palette: DesktopPalette,
     pub(super) pref: ThemePreference,
+    opens_account: bool,
 }
 
 pub(crate) fn render_settings_modal(
@@ -86,7 +88,7 @@ pub(crate) fn render_settings_modal(
     _store: &DesktopDocStore,
     _draft_store: &ComposerDraftStore<DesktopDraftBackend>,
     focus: &FocusHandle,
-    _size: (f32, f32),
+    opens_account: bool,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -95,6 +97,7 @@ pub(crate) fn render_settings_modal(
         focus: focus.clone(),
         palette,
         pref,
+        opens_account,
     })
 }
 
@@ -129,7 +132,9 @@ impl RenderOnce for SettingsModal {
         let height = (vh - if compact { 32.0 } else { 64.0 }).clamp(0.0, 680.0);
         let opens_members = self.shell.read(app).state().settings_opens_members;
         let selection = window.use_keyed_state("desktop.settings.selection", app, |_, _| {
-            if opens_members {
+            if self.opens_account {
+                Page::Account
+            } else if opens_members {
                 Page::Members
             } else {
                 Page::Appearance
@@ -140,7 +145,6 @@ impl RenderOnce for SettingsModal {
         #[cfg(not(target_arch = "wasm32"))]
         let backup_visible = backup_page::is_visible(&self.shell, app);
         let state = self.shell.read(app).state();
-        let is_cloud = state.store.active_workspace().kind == crate::WorkspaceKind::Cloud;
         let account_card = account_page::AccountCard::of(self.shell.read(app));
         let page = match *selection.read(app) {
             Page::Account if !account_card.opens_account() => Page::Appearance,
@@ -148,7 +152,6 @@ impl RenderOnce for SettingsModal {
             Page::Backup if !backup_visible => Page::Appearance,
             Page::Notifications if !account_card.shows_notifications() => Page::Appearance,
             Page::Billing if !billing.account => Page::Appearance,
-            Page::Members if !is_cloud => Page::Preference,
             Page::WorkspaceBilling if !billing.workspace => Page::Preference,
             Page::License if !billing.license => Page::Preference,
             other => other,
@@ -1123,7 +1126,8 @@ mod tests {
 
     #[test]
     fn settings_alignment_pages_and_appearance_controls() {
-        assert_eq!(Page::ALL.len(), 7);
+        assert_eq!(Page::ALL.len(), 8);
+        assert!(Page::ALL.contains(&Page::Members));
         assert!(
             Page::ALL
                 .iter()

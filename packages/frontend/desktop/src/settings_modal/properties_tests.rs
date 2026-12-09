@@ -127,7 +127,10 @@ fn renames_from_the_row_menu_and_discards_the_focused_input_on_escape() {
 
     app.click(&row);
     replace_name(&app, "Outside", "Switched row");
-    app.click(TAGS_MORE);
+    let next = "desktop.settings.properties.item.pageWidth.more";
+    let menu = app.bounds(EDIT_MENU);
+    assert!(!menu.contains(&app.bounds(next).center()));
+    app.click(next);
     assert!(has(&app, EDIT_MENU));
     assert_eq!(definition(&app, &id).name.as_deref(), Some("Switched row"));
 }
@@ -272,4 +275,44 @@ fn property_delete_blocks_stale_clicks_and_moves_focus_when_the_workspace_become
     });
     app.click(DELETE_CONFIRM);
     assert_eq!(definitions(&app), before);
+}
+
+#[test]
+fn workspace_properties_restore_builtin_ids_and_insert_before_the_current_first_row() {
+    for (theme, tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        let app = Session::new(1280, 800, theme);
+        app.click(Page::Properties.id());
+
+        app.click(ADD);
+        if let Some(dir) = std::env::var_os("AFFINE_DESKTOP_SETTINGS_EVIDENCE") {
+            app.capture(&std::path::Path::new(&dir).join(format!("add-property-{tag}.png")));
+        }
+        assert!(app.press_key("escape"));
+
+        let first = create_property(&app, "text", "Text");
+        let second = create_property(&app, "number", "Number");
+        assert!(definition(&app, &second).index < definition(&app, &first).index);
+        let row = |id: &str| format!("desktop.settings.properties.item.{id}");
+        assert!(app.bounds(&row(&first)).origin.y < app.bounds(&row("tags")).origin.y);
+
+        for kind in ["tags", "journal", "template"] {
+            // Apply the same store edit a collaborator can send before the menu opens.
+            app.shell(|view, _, cx| {
+                assert!(
+                    view.state
+                        .store
+                        .edit_workspace_custom_property(kind, None, None, true)
+                );
+                cx.notify();
+            });
+            app.window.request_frame();
+            assert!(!has(&app, &row(kind)));
+            app.click(ADD);
+            app.click(&format!("desktop.settings.properties.create.{kind}"));
+            let restored = definition(&app, kind);
+            assert_eq!(restored.property_type, kind);
+            assert_eq!(restored.is_deleted, Some(false));
+            assert!(app.bounds(&row(kind)).origin.y < app.bounds(&row(&second)).origin.y);
+        }
+    }
 }
