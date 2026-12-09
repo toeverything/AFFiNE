@@ -96,19 +96,18 @@ impl Item {
         if style == StrokeStyle::None || width.is_some_and(|w| w <= 0.) {
             return;
         }
-        let mut b = width.map_or_else(
-            || PathBuilder::fill().with_style(ui::PathStyle::Fill(ui::FillOptions::non_zero())),
-            |w| PathBuilder::stroke(px(w as f32)),
-        );
-        if style == StrokeStyle::Dash && width.is_some() {
-            b = b.dash_array(&[px(12.), px(12.)]);
-        }
+        let make_builder = || path_builder(width, style == StrokeStyle::Dash);
         if roughness > 0. {
-            rough::emit(c, &mut b, seed, roughness)
+            let mut sink = rough::TranslatedPathSink::new(None, make_builder);
+            rough::emit(c, &mut sink, seed, roughness);
+            if let Some(builder) = sink.into_builder() {
+                self.finish_path(builder, color);
+            }
         } else {
-            c.emit(&mut b)
+            let mut builder = make_builder();
+            c.emit(&mut builder);
+            self.finish_path(builder, color);
         }
-        self.finish_path(b, color);
     }
     pub(super) fn finish_path(&mut self, builder: PathBuilder, color: Hsla) {
         if let Ok(path) = builder.build()
@@ -176,6 +175,39 @@ impl Item {
     }
 }
 
+fn path_builder(width: Option<f64>, dash: bool) -> PathBuilder {
+    let builder = width.map_or_else(
+        || PathBuilder::fill().with_style(ui::PathStyle::Fill(ui::FillOptions::non_zero())),
+        |w| PathBuilder::stroke(px(w as f32)),
+    );
+    if dash && width.is_some() {
+        builder.dash_array(&[px(12.), px(12.)])
+    } else {
+        builder
+    }
+}
+
+fn paint_rough_shape(item: &mut Item, s: &SurfaceShape, seed: i32, theme: PlaygroundTheme) {
+    if s.stroke_width <= 0. {
+        return;
+    }
+    let [x, y, _, _] = s.xywh;
+    let fill_width = s.stroke_width / 2.;
+    let inset = s.stroke_width.max(0.) / 2.;
+    let world = Some(P(x + inset, y + inset));
+    let mut fill = rough::TranslatedPathSink::new(world, || path_builder(Some(fill_width), false));
+    let mut outline = rough::TranslatedPathSink::new(world, || {
+        path_builder(Some(s.stroke_width), s.stroke_style == StrokeStyle::Dash)
+    });
+    rough::emit_shape(s, seed, &mut fill, &mut outline);
+    if let Some(builder) = fill.into_builder().filter(|_| fill_width != 0.) {
+        item.finish_path(builder, resolve(theme, &s.fill_color));
+    }
+    if let Some(builder) = outline.into_builder() {
+        item.finish_path(builder, resolve(theme, &s.stroke_color));
+    }
+}
+
 pub(super) fn layout_shape(
     item: &mut Item,
     s: &SurfaceShape,
@@ -184,33 +216,7 @@ pub(super) fn layout_shape(
     ts: &ui::WindowTextSystem,
 ) {
     if s.shape_style == ShapeStyle::Scribbled {
-        let (fill, outline) = rough::shape(s, seed);
-        let [x, y, _, _] = s.xywh;
-        let inset = s.stroke_width.max(0.) / 2.;
-        let world = |p: P| p.add(P(x + inset, y + inset));
-        for (contours, color, width, dash) in [
-            (fill, &s.fill_color, s.stroke_width / 2., false),
-            (
-                outline,
-                &s.stroke_color,
-                s.stroke_width,
-                s.stroke_style == StrokeStyle::Dash,
-            ),
-        ] {
-            if contours.is_empty() || width <= 0. {
-                continue;
-            }
-            let mut builder = PathBuilder::stroke(px(width as f32));
-            if dash {
-                builder = builder.dash_array(&[px(12.), px(12.)]);
-            }
-            for contour in contours {
-                if !contour.edges.is_empty() {
-                    contour.mapped(world).emit(&mut builder);
-                }
-            }
-            item.finish_path(builder, resolve(theme, color));
-        }
+        paint_rough_shape(item, s, seed, theme);
     } else {
         let contour = shapes::outline(s);
         if s.filled {
@@ -801,5 +807,78 @@ mod tests {
                 assert!(!layout.lines().is_empty(), "empty lines for {font_stack}");
             }
         });
+    }
+
+    #[test]
+    fn rough_shape_paint_matches_translated_contours() {
+        let theme = PlaygroundTheme::Light;
+        for kind in ["rect", "rounded", "ellipse", "triangle", "diamond"] {
+            for filled in [false, true] {
+                for style in ["none", "solid", "dash"] {
+                    for roughness in [0., 1.25] {
+                        let element = SurfaceElement::from_properties(
+                            "shape".into(),
+                            json!({
+                                "type": "shape",
+                                "shapeType": kind,
+                                "shapeStyle": "Scribbled",
+                                "xywh": [-38.25, 91.75, 112., 72.],
+                                "strokeWidth": 3.,
+                                "strokeStyle": style,
+                                "filled": filled,
+                                "roughness": roughness,
+                                "fillColor": "#ff0000",
+                                "strokeColor": "#0000ff"
+                            }),
+                            RichText::default(),
+                        );
+                        let SurfaceElementKind::Shape(s) = &element.kind else {
+                            unreachable!();
+                        };
+                        let bounds = WorldBounds {
+                            xywh: s.xywh,
+                            rotate: 0.,
+                        };
+                        let empty = Item::empty("shape".into(), &element, bounds);
+                        let mut expected = empty.clone();
+                        let mut actual = empty;
+
+                        let (fill, outline) = rough::shape(s, 125);
+                        let [x, y, _, _] = s.xywh;
+                        let inset = s.stroke_width / 2.;
+                        let world = |p: P| p.add(P(x + inset, y + inset));
+                        for (contours, color, width, dash) in [
+                            (fill, &s.fill_color, inset, false),
+                            (outline, &s.stroke_color, s.stroke_width, style == "dash"),
+                        ] {
+                            let mut builder = path_builder(Some(width), dash);
+                            for contour in contours {
+                                if !contour.edges.is_empty() {
+                                    contour.mapped(world).emit(&mut builder);
+                                }
+                            }
+                            expected.finish_path(builder, resolve(theme, color));
+                        }
+
+                        paint_rough_shape(&mut actual, s, 125, theme);
+                        let case = (kind, filled, style, roughness);
+                        assert_eq!(
+                            actual.paths.len(),
+                            usize::from(filled) + usize::from(style != "none"),
+                            "{case:?}"
+                        );
+                        assert_eq!(actual.paths.len(), expected.paths.len(), "{case:?}");
+                        assert_eq!(actual.bounds, expected.bounds, "{case:?}");
+                        for ((actual, color), (expected, expected_color)) in
+                            actual.paths.iter().zip(expected.paths.iter())
+                        {
+                            assert_eq!(color, expected_color, "{case:?}");
+                            assert_eq!(actual.bounds, expected.bounds, "{case:?}");
+                            assert_eq!(&*actual.vertices, &*expected.vertices, "{case:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

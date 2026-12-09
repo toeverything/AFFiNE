@@ -2,6 +2,56 @@ use super::{Contour, Edge, P, shapes};
 use blocksuite_playground_doc::read::{ShapeType, StrokeStyle, SurfaceShape};
 use ui::PathBuilder;
 
+pub(super) trait RoughSink {
+    fn move_to(&mut self, p: P);
+    fn cubic_to(&mut self, c1: P, c2: P, end: P);
+}
+
+pub(super) struct TranslatedPathSink<F> {
+    offset: Option<P>,
+    make_builder: F,
+    builder: Option<PathBuilder>,
+    pending_move: Option<P>,
+}
+
+impl<F> TranslatedPathSink<F> {
+    pub(super) fn new(offset: Option<P>, make_builder: F) -> Self {
+        Self {
+            offset,
+            make_builder,
+            builder: None,
+            pending_move: None,
+        }
+    }
+
+    pub(super) fn into_builder(self) -> Option<PathBuilder> {
+        self.builder
+    }
+}
+
+impl<F: FnMut() -> PathBuilder> RoughSink for TranslatedPathSink<F> {
+    fn move_to(&mut self, p: P) {
+        // Wait for an edge before the builder starts the subpath.
+        self.pending_move = Some(p);
+    }
+
+    fn cubic_to(&mut self, c1: P, c2: P, end: P) {
+        let translate = |p: P| self.offset.map_or(p, |offset| p.add(offset)).ui();
+        let builder = self.builder.get_or_insert_with(&mut self.make_builder);
+        if let Some(start) = self.pending_move.take() {
+            builder.move_to(translate(start));
+        }
+        builder.cubic_bezier_to(translate(end), translate(c1), translate(c2));
+    }
+}
+
+struct NoopSink;
+
+impl RoughSink for NoopSink {
+    fn move_to(&mut self, _: P) {}
+    fn cubic_to(&mut self, _: P, _: P, _: P) {}
+}
+
 struct Random(i32);
 impl Random {
     fn next(&mut self) -> f64 {
@@ -14,7 +64,7 @@ impl Random {
     fn jitter(&mut self, p: P, m: f64) -> P {
         p.add(P(self.offset(m), self.offset(m)))
     }
-    fn line(&mut self, b: &mut Vec<Contour>, a: P, z: P, roughness: f64) {
+    fn line(&mut self, sink: &mut impl RoughSink, a: P, z: P, roughness: f64) {
         let v = z.sub(a);
         let len = v.length();
         let gain = if len < 200. {
@@ -35,14 +85,11 @@ impl Random {
             let start = self.jitter(a, off);
             let c = self.jitter(a.add(v.scale(divergence)).add(bow), off);
             let d = self.jitter(a.add(v.scale(2. * divergence)).add(bow), off);
-            b.push(Contour {
-                start,
-                edges: vec![Edge::Cubic(c, d, self.jitter(z, off))],
-                closed: false,
-            });
+            sink.move_to(start);
+            sink.cubic_to(c, d, self.jitter(z, off));
         }
     }
-    fn cubic(&mut self, b: &mut Vec<Contour>, a: P, edge: [P; 3], roughness: f64) {
+    fn cubic(&mut self, sink: &mut impl RoughSink, a: P, edge: [P; 3], roughness: f64) {
         let [c, d, z] = edge;
         for (i, r) in [2., 2.3].into_iter().enumerate() {
             let start = if i == 0 {
@@ -51,83 +98,75 @@ impl Random {
                 self.jitter(a, 2. * roughness)
             };
             let end = self.jitter(z, r * roughness);
-            b.push(Contour {
-                start,
-                edges: vec![Edge::Cubic(
-                    self.jitter(c, r * roughness),
-                    self.jitter(d, r * roughness),
-                    end,
-                )],
-                closed: false,
-            });
+            sink.move_to(start);
+            sink.cubic_to(
+                self.jitter(c, r * roughness),
+                self.jitter(d, r * roughness),
+                end,
+            );
         }
     }
 }
-pub(super) fn emit(contour: &Contour, b: &mut PathBuilder, seed: i32, roughness: f64) {
+pub(super) fn emit(contour: &Contour, sink: &mut impl RoughSink, seed: i32, roughness: f64) {
     let mut rng = Random(if seed == 0 { 1 } else { seed });
-    let mut out = vec![];
     trace(
         contour,
-        &mut out,
+        sink,
         &mut rng,
         roughness,
         matches!(contour.edges.first(), Some(Edge::Cubic(..))),
     );
-    for path in out {
-        if !path.edges.is_empty() {
-            path.emit(b);
-        }
-    }
 }
-fn trace(contour: &Contour, b: &mut Vec<Contour>, rng: &mut Random, roughness: f64, svg: bool) {
+
+fn trace(
+    contour: &Contour,
+    sink: &mut impl RoughSink,
+    rng: &mut Random,
+    roughness: f64,
+    svg: bool,
+) {
     if svg {
-        b.push(Contour {
-            start: rng.jitter(contour.start, 2. * roughness),
-            edges: vec![],
-            closed: false,
-        });
+        sink.move_to(rng.jitter(contour.start, 2. * roughness));
     }
     let mut a = contour.start;
     for &e in &contour.edges {
         a = match e {
             Edge::Quad(c, z) => {
-                rng.cubic(b, a, [a.lerp(c, 2. / 3.), z.lerp(c, 2. / 3.), z], roughness);
+                rng.cubic(
+                    sink,
+                    a,
+                    [a.lerp(c, 2. / 3.), z.lerp(c, 2. / 3.), z],
+                    roughness,
+                );
                 z
             }
             Edge::Line(z) => {
-                rng.line(b, a, z, roughness);
+                rng.line(sink, a, z, roughness);
                 z
             }
             Edge::Cubic(c, d, z) => {
-                rng.cubic(b, a, [c, d, z], roughness);
+                rng.cubic(sink, a, [c, d, z], roughness);
                 z
             }
         }
     }
     if contour.closed {
-        rng.line(b, a, contour.start, roughness);
+        rng.line(sink, a, contour.start, roughness);
     }
 }
-fn curve(points: &[P]) -> Contour {
-    let edges = points
-        .windows(4)
-        .map(|p| {
-            Edge::Cubic(
-                p[1].add(p[2].sub(p[0]).scale(1. / 6.)),
-                p[2].add(p[1].sub(p[3]).scale(1. / 6.)),
-                p[2],
-            )
-        })
-        .collect();
-    Contour {
-        start: points[1],
-        edges,
-        closed: false,
+fn curve(points: &[P], sink: &mut impl RoughSink) {
+    sink.move_to(points[1]);
+    for p in points.windows(4) {
+        sink.cubic_to(
+            p[1].add(p[2].sub(p[0]).scale(1. / 6.)),
+            p[2].add(p[1].sub(p[3]).scale(1. / 6.)),
+            p[2],
+        );
     }
 }
 /// RoughJS curveFitting=1 ellipse. Even the two zero radius offsets consume
 /// random samples; keeping those draws preserves the seeded outline.
-fn ellipse(w: f64, h: f64, rng: &mut Random, roughness: f64) -> (Vec<Contour>, Vec<P>) {
+fn ellipse(w: f64, h: f64, rng: &mut Random, roughness: f64, sink: &mut impl RoughSink) -> Vec<P> {
     use std::f64::consts::{FRAC_PI_2, TAU};
     let (rx, ry) = (w * 0.5, h * 0.5);
     let center = P(rx, ry);
@@ -150,9 +189,9 @@ fn ellipse(w: f64, h: f64, rng: &mut Random, roughness: f64) -> (Vec<Contour>, V
         }
         let estimated = points[1..].to_vec();
         points.extend([sample(0.), sample(increment)]);
-        return (vec![curve(&points)], estimated);
+        curve(&points, sink);
+        return estimated;
     }
-    let mut contours = Vec::with_capacity(2);
     let mut estimated = vec![];
     let mut points = Vec::with_capacity(steps.min(4096.) as usize + 8);
     for (offset, overlap) in [(1., first_overlap), (1.5, 0.)] {
@@ -177,9 +216,9 @@ fn ellipse(w: f64, h: f64, rng: &mut Random, roughness: f64) -> (Vec<Contour>, V
             sample(start + overlap, 0.98),
             sample(start + overlap * 0.5, 0.9),
         ]);
-        contours.push(curve(&points));
+        curve(&points, sink);
     }
-    (contours, estimated)
+    estimated
 }
 
 fn sample_cubic([a, b, c, d]: [P; 4], out: &mut Vec<P>) {
@@ -275,15 +314,18 @@ struct ScanEdge {
     x: f64,
     slope: f64,
 }
-fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random) -> Vec<Contour> {
+fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random, sink: &mut impl RoughSink) {
     let Some(first_pt) = poly.first() else {
-        return vec![];
+        return;
     };
+    let (sin, cos) = 49_f64.to_radians().sin_cos();
+    let (inverse_sin, inverse_cos) = (-49_f64).to_radians().sin_cos();
+    let rotate = |P(x, y): P| P(cos * x - sin * y, sin * x + cos * y);
     let mut edges = Vec::with_capacity(poly.len());
-    let first_rot = first_pt.rotate(49.);
+    let first_rot = rotate(*first_pt);
     let mut prev = first_rot;
-    for (idx, p) in poly.iter().skip(1).enumerate() {
-        let next = p.rotate(49.);
+    for &p in &poly[1..] {
+        let next = rotate(p);
         if prev.1 != next.1 {
             let (lo, hi) = if prev.1 < next.1 {
                 (prev, next)
@@ -298,7 +340,6 @@ fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random) -> Vec<Cont
             });
         }
         prev = next;
-        let _ = idx;
     }
     if prev.1 != first_rot.1 {
         let (lo, hi) = if prev.1 < first_rot.1 {
@@ -319,9 +360,8 @@ fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random) -> Vec<Cont
             .then(a.x.total_cmp(&b.x))
             .then(a.ymax.total_cmp(&b.ymax))
     });
-    let mut out = vec![];
     let Some(first) = edges.first() else {
-        return out;
+        return;
     };
     let mut y = first.ymin;
     let gap = (width * 4.).max(0.1);
@@ -335,8 +375,14 @@ fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random) -> Vec<Cont
         active.retain(|e| e.ymax > y);
         active.sort_by(|a, b| a.x.total_cmp(&b.x));
         for pair in active.chunks_exact(2) {
-            let point = |edge: ScanEdge| P((edge.x + 0.5).floor(), y).rotate(-49.);
-            rng.line(&mut out, point(pair[0]), point(pair[1]), roughness);
+            let point = |edge: ScanEdge| {
+                let x = (edge.x + 0.5).floor();
+                P(
+                    inverse_cos * x - inverse_sin * y,
+                    inverse_sin * x + inverse_cos * y,
+                )
+            };
+            rng.line(sink, point(pair[0]), point(pair[1]), roughness);
         }
         if y + gap == y {
             break;
@@ -346,10 +392,29 @@ fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random) -> Vec<Cont
             edge.x += gap * edge.slope;
         }
     }
-    out
 }
-/// RoughJS computes fill and outline in local coordinates, sharing one RNG.
-pub(super) fn shape(s: &SurfaceShape, seed: i32) -> (Vec<Contour>, Vec<Contour>) {
+
+/// RoughJS uses one RNG for the local fill and outline.
+pub(super) fn emit_shape(
+    s: &SurfaceShape,
+    seed: i32,
+    fill: &mut impl RoughSink,
+    outline: &mut impl RoughSink,
+) {
+    if s.stroke_style == StrokeStyle::None {
+        // Ellipse, triangle, and diamond outlines advance the RNG before the fill.
+        generate_shape(s, seed, fill, &mut NoopSink);
+    } else {
+        generate_shape(s, seed, fill, outline);
+    }
+}
+
+fn generate_shape(
+    s: &SurfaceShape,
+    seed: i32,
+    fill: &mut impl RoughSink,
+    outline: &mut impl RoughSink,
+) {
     let mut rng = Random(if seed == 0 { 1 } else { seed });
     let [_, _, w, h] = s.xywh;
     let inset = s.stroke_width.max(0.) * 0.5;
@@ -359,31 +424,26 @@ pub(super) fn shape(s: &SurfaceShape, seed: i32) -> (Vec<Contour>, Vec<Contour>)
     } else {
         s.radius
     };
-    let mut outline = vec![];
-    let mut fill = vec![];
-    let visible = s.stroke_style != StrokeStyle::None;
     match s.shape_type {
         ShapeType::Ellipse => {
-            let (path, points) = ellipse(w.max(1.), h.max(1.), &mut rng, s.roughness);
-            if visible {
-                outline = path;
-            }
+            let points = ellipse(w.max(1.), h.max(1.), &mut rng, s.roughness, outline);
             if s.filled {
-                fill = hachure(&points, s.stroke_width, s.roughness, &mut rng);
+                hachure(&points, s.stroke_width, s.roughness, &mut rng, fill);
             }
         }
         ShapeType::Rect => {
             let contour = shapes::rounded_cubics(w, h, radius, radius);
             if s.filled {
-                fill = hachure(
+                hachure(
                     &points_on_path(&contour, s.roughness),
                     s.stroke_width,
                     s.roughness,
                     &mut rng,
+                    fill,
                 );
             }
-            if visible {
-                trace(&contour, &mut outline, &mut rng, s.roughness, true);
+            if s.stroke_style != StrokeStyle::None {
+                trace(&contour, outline, &mut rng, s.roughness, true);
             }
         }
         ShapeType::Triangle | ShapeType::Diamond => {
@@ -394,27 +454,96 @@ pub(super) fn shape(s: &SurfaceShape, seed: i32) -> (Vec<Contour>, Vec<Contour>)
             } else {
                 &dia
             };
-            trace(
-                &Contour::polygon(points, true),
-                &mut outline,
-                &mut rng,
-                s.roughness,
-                false,
-            );
-            if !visible {
-                outline.clear();
+            for (&a, &z) in points.iter().zip(points.iter().cycle().skip(1)) {
+                rng.line(outline, a, z, s.roughness);
             }
             if s.filled {
-                fill = hachure(points, s.stroke_width, s.roughness, &mut rng);
+                hachure(points, s.stroke_width, s.roughness, &mut rng, fill);
             }
         }
     }
-    (fill, outline)
 }
+
+#[cfg(test)]
+pub(super) use tests::shape;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct ContourSink(Vec<Contour>);
+
+    impl RoughSink for ContourSink {
+        fn move_to(&mut self, start: P) {
+            self.0.push(Contour {
+                start,
+                edges: Vec::new(),
+                closed: false,
+            });
+        }
+
+        fn cubic_to(&mut self, c1: P, c2: P, end: P) {
+            self.0
+                .last_mut()
+                .unwrap()
+                .edges
+                .push(Edge::Cubic(c1, c2, end));
+        }
+    }
+
+    pub(in crate::surface) fn shape(s: &SurfaceShape, seed: i32) -> (Vec<Contour>, Vec<Contour>) {
+        let mut fill = ContourSink::default();
+        let mut outline = ContourSink::default();
+        emit_shape(s, seed, &mut fill, &mut outline);
+        (fill.0, outline.0)
+    }
+
+    #[test]
+    fn translated_trace_matches_contours_with_and_without_svg_move() {
+        let start = P(1.25, -2.5);
+        let end = P(81.75, 44.5);
+        let offset = P(-124.25, 84.5);
+        let make_builder = || PathBuilder::stroke(ui::px(3.)).dash_array(&[ui::px(12.); 2]);
+        for edges in [
+            vec![],
+            vec![Edge::Line(end), Edge::Line(P(120., 10.))],
+            vec![Edge::Cubic(P(12., -16.), P(52., 60.), end)],
+            vec![Edge::Quad(P(100., -20.), end)],
+        ] {
+            let contour = Contour {
+                start,
+                edges,
+                closed: false,
+            };
+            for svg in [false, true] {
+                let mut collected = ContourSink::default();
+                let mut direct = TranslatedPathSink::new(Some(offset), make_builder);
+                trace(&contour, &mut collected, &mut Random(45), 1., svg);
+                trace(&contour, &mut direct, &mut Random(45), 1., svg);
+
+                if svg {
+                    let isolated = collected.0.remove(0);
+                    assert!(isolated.edges.is_empty());
+                    assert_eq!(isolated.start, Random(45).jitter(start, 2.));
+                }
+                assert_eq!(collected.0.len(), 2 * contour.edges.len());
+                if collected.0.is_empty() {
+                    assert!(direct.into_builder().is_none());
+                    continue;
+                }
+                let mut expected = make_builder();
+                for subpath in collected.0 {
+                    subpath.mapped(|p| p.add(offset)).emit(&mut expected);
+                }
+                let expected = expected.build().unwrap();
+                let actual = direct.into_builder().unwrap().build().unwrap();
+                assert_eq!(actual.bounds, expected.bounds);
+                assert_eq!(&*actual.vertices, &*expected.vertices);
+            }
+        }
+    }
+
     #[test]
     fn roughjs_random_sequence() {
         let mut r = Random(1);
@@ -446,6 +575,8 @@ mod tests {
         assert_eq!(pts[0], P(0., 0.));
 
         let mut rng = Random(1);
-        assert!(hachure(&[], 2.0, 1.0, &mut rng).is_empty());
+        let mut sink = ContourSink::default();
+        hachure(&[], 2.0, 1.0, &mut rng, &mut sink);
+        assert!(sink.0.is_empty());
     }
 }
