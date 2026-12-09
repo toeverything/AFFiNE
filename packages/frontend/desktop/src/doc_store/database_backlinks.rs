@@ -465,9 +465,16 @@ impl DesktopDocStore {
         edit: DatabaseCellEdit,
         now_ms: i64,
     ) -> bool {
-        if self.is_readonly_sqlite() {
+        if self.is_readonly_sqlite()
+            || !self
+                .docs
+                .get(&row.doc_id)
+                .is_some_and(|entry| !entry.meta.trashed)
+            || self.ensure_doc_hydrated(&row.doc_id) != Ok(true)
+        {
             return false;
         }
+        self.ensure_local_session_doc_loaded(&row.doc_id);
         let Some(entry) = self
             .docs
             .get_mut(&row.doc_id)
@@ -631,5 +638,238 @@ mod tests {
     #[test]
     fn canonically_equivalent_names_have_equal_keys() {
         assert_eq!(NameKey::new("Å"), NameKey::new("A\u{030a}"));
+    }
+
+    #[test]
+    fn database_backlink_cell_edits_hydrate_unhydrated_and_deferred_docs_and_persist() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{HostKind, WorkspaceSession};
+        use affine_store::workspace_db::{LOCAL_USER_ID, PageIdSource, WorkspaceDb};
+        use blocksuite_playground_doc::{
+            client_id_from_seed,
+            read::{BlockContent, DatabaseCellValue},
+            schema::{
+                BlockSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
+                ParagraphType,
+            },
+            session::PageDocSession,
+        };
+        use serde_json::json;
+
+        use super::{DatabaseBacklink, DatabaseCellEdit};
+        use crate::{
+            StoredDocs,
+            doc_store::{
+                DesktopDocStore, PendingUpdates, SessionWriter, load_workspace,
+                merge_pending_updates,
+            },
+        };
+
+        const SPACE: &str = "ws-db-backlink-lazy";
+        const DOC: &str = "doc-db-src";
+        const NOW_MS: i64 = 1_764_820_000_000;
+
+        let build_db_page = |seed: u64| {
+            let mut page = PageDocSession::new(DOC, client_id_from_seed(seed)).expect("page");
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Tracker".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .expect("root");
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .expect("note");
+            page.add_block(
+                "db-1",
+                BlockSpec::Database(DatabaseSpec {
+                    title: "Roadmap".into(),
+                    columns: vec![
+                        DatabaseColumnSpec {
+                            id: "col-title".into(),
+                            column_type: "title".into(),
+                            name: "Title".into(),
+                            data: json!({}),
+                        },
+                        DatabaseColumnSpec {
+                            id: "col-notes".into(),
+                            column_type: "rich-text".into(),
+                            name: "Notes".into(),
+                            data: json!({}),
+                        },
+                    ],
+                    views: vec![DatabaseViewSpec {
+                        id: "view-table".into(),
+                        name: "Table".into(),
+                        mode: "table".into(),
+                        raw: json!({"columns": []}),
+                    }],
+                    cells: std::collections::BTreeMap::from([(
+                        "row-1".into(),
+                        std::collections::BTreeMap::from([(
+                            "col-notes".into(),
+                            DatabaseCellSpec::RichText("initial".into()),
+                        )]),
+                    )]),
+                }),
+                Some("note"),
+                None,
+                3,
+            )
+            .expect("database");
+            page.add_block(
+                "row-1",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Row".into(),
+                },
+                Some("db-1"),
+                None,
+                4,
+            )
+            .expect("row");
+            page
+        };
+
+        let row = DatabaseBacklink {
+            doc_id: DOC.into(),
+            doc_title: "Tracker".into(),
+            database_id: "db-1".into(),
+            database_name: "Roadmap".into(),
+            row_id: "row-1".into(),
+            key: format!("{DOC}/db-1/row-1"),
+        };
+
+        let assert_note = |updates: &[Vec<u8>], expected: &str| {
+            let mut replayed = PageDocSession::new(DOC, client_id_from_seed(998)).expect("replay");
+            for upd in updates {
+                replayed.apply_remote_update_v1(upd).expect("apply");
+            }
+            let snap = replayed.read_page_snapshot().expect("snapshot");
+            let Some(BlockContent::Database(data)) = snap.block("db-1").map(|n| &n.content) else {
+                panic!("expected database block");
+            };
+            assert_eq!(
+                data.cells
+                    .get(&("row-1".into(), "col-notes".into()))
+                    .and_then(DatabaseCellValue::as_str),
+                Some(expected)
+            );
+        };
+
+        // 1. Unhydrated doc in a connected workspace hydrates from session and persists edit.
+        let mut db = WorkspaceDb::new(SPACE, LOCAL_USER_ID, client_id_from_seed(930));
+        db.initialize_meta().expect("init");
+        db.create_page(PageIdSource::Explicit(DOC), "Tracker", NOW_MS)
+            .expect("page");
+        let root_bytes = db.root().encode_update_v1().expect("root");
+        let session_db = WorkspaceDb::from_root_update_v1(
+            SPACE,
+            LOCAL_USER_ID,
+            client_id_from_seed(931),
+            &root_bytes,
+            &[],
+        )
+        .expect("session db");
+        let mut session = WorkspaceSession::from_local_workspace_db(
+            session_db,
+            client_id_from_seed(931),
+            HostKind::Web,
+            NOW_MS,
+        )
+        .expect("session");
+        let base_page = build_db_page(932);
+        let base_bytes = base_page.encode_update_v1().expect("base");
+        session.register_loaded_doc(DOC.to_owned(), base_page);
+        let shared = Arc::new(Mutex::new(session));
+        let pending = PendingUpdates::default();
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.workspaces[0].id = SPACE.to_owned();
+        let loaded = load_workspace(db, client_id_from_seed(933)).expect("load");
+        store.directory = loaded.directory;
+        store.docs = loaded.docs;
+        store.reindex_all();
+        store.bind_writer(SessionWriter::new(
+            SPACE,
+            shared.clone(),
+            pending.clone(),
+            NOW_MS,
+        ));
+        assert!(!store.get_doc(DOC).unwrap().is_hydrated());
+        assert!(store.edit_database_backlink_cell(
+            &row,
+            "col-notes",
+            DatabaseCellEdit::RichText("hydrated edit".into()),
+            NOW_MS + 10,
+        ));
+        assert!(store.get_doc(DOC).unwrap().is_hydrated());
+
+        let persisted: Vec<Vec<u8>> = {
+            let mut guard = shared.lock().unwrap();
+            merge_pending_updates(&pending, &mut guard, NOW_MS + 20).expect("merge");
+            guard
+                .drain_persist_updates()
+                .into_iter()
+                .filter(|u| u.doc_id == DOC)
+                .map(|u| u.update)
+                .collect()
+        };
+        assert!(!persisted.is_empty());
+        let mut replay_frames = vec![base_bytes];
+        replay_frames.extend(persisted);
+        assert_note(&replay_frames, "hydrated edit");
+
+        // 2. Deferred local session doc (open_local_session) loads into session before edit.
+        let base_bytes = build_db_page(934).encode_update_v1().expect("base");
+        let stored = StoredDocs::from([
+            (SPACE.to_owned(), vec![root_bytes]),
+            (DOC.to_owned(), vec![base_bytes.clone()]),
+        ]);
+        let mut deferred_store = DesktopDocStore::seed_showcase("2026-12-09");
+        deferred_store.workspaces[0].id = SPACE.to_owned();
+        let deferred_session = deferred_store
+            .open_local_session(Some(&stored), NOW_MS, |frames| Ok(frames[0].clone()))
+            .expect("open local");
+        assert_eq!(deferred_session.loaded_doc_count(), 0);
+        let shared = Arc::new(Mutex::new(deferred_session));
+        let pending = PendingUpdates::default();
+        deferred_store.bind_writer(SessionWriter::new(
+            SPACE,
+            shared.clone(),
+            pending.clone(),
+            NOW_MS,
+        ));
+
+        assert!(deferred_store.edit_database_backlink_cell(
+            &row,
+            "col-notes",
+            DatabaseCellEdit::RichText("deferred edit".into()),
+            NOW_MS + 10,
+        ));
+        assert!(shared.lock().unwrap().is_doc_loaded(DOC));
+        let mut replay_frames = vec![base_bytes];
+        {
+            let mut guard = shared.lock().unwrap();
+            merge_pending_updates(&pending, &mut guard, NOW_MS + 20).expect("merge");
+            replay_frames.extend(
+                guard
+                    .drain_persist_updates()
+                    .into_iter()
+                    .filter(|u| u.doc_id == DOC)
+                    .map(|u| u.update),
+            );
+        }
+        assert_note(&replay_frames, "deferred edit");
     }
 }

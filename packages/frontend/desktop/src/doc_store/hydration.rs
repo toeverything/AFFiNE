@@ -127,11 +127,7 @@ impl MergedWorkspace {
         )
         .with_context(|| format!("failed to decode workspace root `{space_id}`"))?;
         for (table, doc_id, bytes) in &self.userdata {
-            if *table == UserdataTableName::Favorite {
-                db.load_favorite_table(doc_id, bytes)?;
-            } else {
-                db.load_userdata_table(*table, bytes)?;
-            }
+            db.load_userdata_table_from(*table, doc_id, bytes)?;
         }
         Ok(db)
     }
@@ -322,6 +318,14 @@ impl DesktopDocStore {
                 .map_err(|e| format!("failed to read SQLite doc `{doc_id}`: {e}"))?;
             return self.hydrate_doc(doc_id, bytes);
         }
+        let now = self.writer_now();
+        if let Some(result) = self.with_session(now, |session| Ok(session.doc_update_v1(doc_id))) {
+            let bytes =
+                result.map_err(|e| format!("failed to read session doc `{doc_id}`: {e}"))?;
+            if bytes.is_some() || self.active_workspace().kind == WorkspaceKind::Cloud {
+                return self.hydrate_doc(doc_id, bytes);
+            }
+        }
         if let Some(entry) = self.docs.get_mut(doc_id) {
             entry.hydration = DocHydrationState::Hydrated;
             let (refs_changed, edges) = sync_entry_links(entry);
@@ -379,7 +383,7 @@ impl DesktopDocStore {
         Ok(true)
     }
 
-    fn ensure_local_session_doc_loaded(&mut self, doc_id: &str) {
+    pub(super) fn ensure_local_session_doc_loaded(&mut self, doc_id: &str) {
         if self.active_workspace().kind != WorkspaceKind::Local
             || self.is_readonly_sqlite()
             || !self.saves_active_workspace()
@@ -1724,6 +1728,152 @@ mod tests {
             text.plain.starts_with("Typed prefix: "),
             "unexpected p-1 text: {:?}",
             text.plain
+        );
+    }
+
+    #[test]
+    fn open_local_session_loads_all_legacy_userdata_tables_and_snapshots_first_write() {
+        use affine_store::workspace_db::{
+            DocIntegrationRefRow, FavoriteKind, FavoritePosition, FavoriteRef, SettingsRow,
+        };
+        use serde_json::json;
+
+        const SPACE: &str = "ws-legacy-userdata";
+        const NOW_MS: i64 = 1_764_710_000_000;
+
+        let mut legacy = WorkspaceDb::new(SPACE, "local-user", client_id_from_seed(811));
+        legacy.initialize_meta().expect("init");
+        legacy
+            .create_page(PageIdSource::Explicit("doc-a"), "Doc A", NOW_MS)
+            .expect("doc-a");
+        legacy
+            .create_page(PageIdSource::Explicit("doc-b"), "Doc B", NOW_MS + 1)
+            .expect("doc-b");
+        legacy
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "workspace:theme".into(),
+                    value: json!({"mode": "dark"}),
+                },
+            )
+            .expect("settings");
+        legacy
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, "doc-a"),
+                FavoritePosition::First,
+            )
+            .expect("favorite");
+        legacy
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-legacy".into(),
+                    integration_type: "readwise".into(),
+                    integration_id: "rw-1".into(),
+                    ref_meta: json!({"origin": "legacy"}),
+                },
+            )
+            .expect("ref");
+
+        let mut stored = StoredDocs::new();
+        for upd in legacy.drain_pending_updates() {
+            stored.entry(upd.doc_id).or_default().push(upd.update);
+        }
+
+        let mut other = WorkspaceDb::new(SPACE, "alice", client_id_from_seed(812));
+        let other_ref = other
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-alice".into(),
+                    integration_type: "calendar".into(),
+                    integration_id: "cal-alice".into(),
+                    ref_meta: json!({}),
+                },
+            )
+            .expect("other ref");
+        stored.insert(
+            UserdataTableName::DocIntegrationRef.local_doc_id("alice"),
+            vec![other_ref],
+        );
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.workspaces[0].id = SPACE.to_owned();
+        let session = store
+            .open_local_session(Some(&stored), NOW_MS, merge_test_frames)
+            .expect("open local");
+
+        let mut dir = session.directory().lock_directory();
+        let db = dir.db_mut();
+        let settings_upd = db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "editor:extra".into(),
+                    value: json!(1),
+                },
+            )
+            .expect("settings write");
+        let fav_upd = db
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, "doc-b"),
+                FavoritePosition::Last,
+            )
+            .expect("fav write")
+            .expect("fav bytes");
+        let ref_upd = db
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-new".into(),
+                    integration_type: "calendar".into(),
+                    integration_id: "cal-2".into(),
+                    ref_meta: json!({}),
+                },
+            )
+            .expect("ref write");
+        drop(dir);
+
+        let mut cold = WorkspaceDb::new(SPACE, LOCAL_USER_ID, client_id_from_seed(813));
+        cold.load_userdata_table(UserdataTableName::Settings, &settings_upd)
+            .expect("load settings");
+        cold.load_userdata_table(UserdataTableName::Favorite, &fav_upd)
+            .expect("load fav");
+        cold.load_userdata_table(UserdataTableName::DocIntegrationRef, &ref_upd)
+            .expect("load ref");
+
+        let settings = cold.userdata_table(UserdataTableName::Settings).unwrap();
+        assert!(
+            settings
+                .get_row::<SettingsRow>("workspace:theme")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            settings
+                .get_row::<SettingsRow>("editor:extra")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            cold.favorites()
+                .into_iter()
+                .map(|r| r.target)
+                .collect::<Vec<_>>(),
+            vec![
+                FavoriteRef::new(FavoriteKind::Doc, "doc-a"),
+                FavoriteRef::new(FavoriteKind::Doc, "doc-b"),
+            ]
+        );
+        let refs = cold
+            .userdata_table(UserdataTableName::DocIntegrationRef)
+            .unwrap()
+            .list_rows::<DocIntegrationRefRow>()
+            .unwrap();
+        assert_eq!(
+            refs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["ref-legacy", "ref-new"]
         );
     }
 }

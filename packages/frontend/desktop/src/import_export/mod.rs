@@ -27,7 +27,9 @@ use affine_client::ClientError;
 use affine_store::directory::{CreateDocId, CreateDocRequest, DocId, DocMode, WorkspaceDirectory};
 use anyhow::{Context as _, Result, bail, ensure};
 use blocksuite_editor::clipboard::{Slice, SliceBlock, sanitize::sanitize_slice};
-use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession, try_random_client_id};
+use blocksuite_playground_doc::{
+    read::PageSnapshot, schema::BlockSpec, session::PageDocSession, try_random_client_id,
+};
 
 use self::portable::{PortableBlob, PortableDoc, PortableDocBundle, SnapshotKind, snapshot_kind};
 
@@ -363,7 +365,13 @@ pub(crate) fn export(
         "This document is no longer open in an accessible workspace."
     );
     let stem = file_stem(&entry.meta.title);
-    let html = || document::html(entry, store, origin, workspace, images).map(String::into_bytes);
+    let html = || {
+        store
+            .with_export_doc(&entry.meta.id, |meta, _, snapshot| {
+                document::html(meta, snapshot, store, origin, workspace, images)
+            })
+            .map(String::into_bytes)
+    };
     let (suffix, _mime, bytes) = match format {
         ExportFormat::Snapshot => (
             ".bs.zip",
@@ -373,16 +381,30 @@ pub(crate) fn export(
         ExportFormat::CopyMarkdown => (
             ".md",
             "text/markdown;charset=utf-8",
-            document::markdown(entry, store, origin, workspace, None, None)?.into_bytes(),
+            store
+                .with_export_doc(&entry.meta.id, |meta, _, snapshot| {
+                    document::markdown(meta, snapshot, store, origin, workspace, None, None)
+                })?
+                .into_bytes(),
         ),
         ExportFormat::Markdown => {
             let assets = std::cell::RefCell::default();
-            let text = document::markdown(entry, store, origin, workspace, images, Some(&assets))?;
+            let text = store.with_export_doc(&entry.meta.id, |meta, _, snapshot| {
+                document::markdown(
+                    meta,
+                    snapshot,
+                    store,
+                    origin,
+                    workspace,
+                    images,
+                    Some(&assets),
+                )
+            })?;
             let assets = assets.into_inner();
             if assets.is_empty() {
                 (".md", "text/markdown;charset=utf-8", text.into_bytes())
             } else {
-                let zip = bundle::encode(vec![(stem.clone(), text)], assets, images)?;
+                let zip = encode_markdown_zip(vec![(stem.clone(), text)], assets, images, store)?;
                 (".zip", "application/zip", zip)
             }
         }
@@ -421,7 +443,114 @@ pub(crate) fn file_stem(title: &str) -> String {
     }
 }
 
+fn decode_export_page(id: &str, bytes: &[u8]) -> Result<(PageDocSession, PageSnapshot)> {
+    let client_id = try_random_client_id()?;
+    let mut page = PageDocSession::new(id, client_id)?;
+    if !bytes.is_empty() && bytes != [0, 0] {
+        page.apply_remote_update_v1(bytes)
+            .with_context(|| format!("failed to apply CRDT update for `{id}`"))?;
+    }
+    let snapshot = page
+        .read_page_snapshot()
+        .with_context(|| format!("failed to read page snapshot for `{id}`"))?;
+    Ok((page, snapshot))
+}
+
+fn encode_markdown_zip(
+    docs: Vec<(String, String)>,
+    assets: std::collections::BTreeMap<String, String>,
+    images: Option<&playground::room_client::BlobMap>,
+    store: &DesktopDocStore,
+) -> Result<Vec<u8>> {
+    let needs_sqlite = assets
+        .values()
+        .any(|source| images.is_none_or(|map| !map.contains_key(source)));
+    if !needs_sqlite {
+        return bundle::encode(docs, assets, images);
+    }
+    let mut resolved = playground::room_client::BlobMap::default();
+    for source in assets.values() {
+        if resolved.contains_key(source) {
+            continue;
+        }
+        if let Some(bytes) = images.and_then(|map| map.get(source)) {
+            resolved.insert(source.clone(), std::sync::Arc::clone(bytes));
+        } else if let Some(bytes) = store.load_sqlite_blob(source)? {
+            resolved.insert(source.clone(), std::sync::Arc::new(bytes));
+        }
+    }
+    bundle::encode(docs, assets, Some(&resolved))
+}
+
 impl DesktopDocStore {
+    fn read_export_doc_bytes(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(backing) = &self.sqlite_backing {
+            return backing
+                .load_doc_update(id)
+                .with_context(|| format!("failed to read SQLite doc `{id}`"));
+        }
+        Ok(self.session_doc_update_v1(id))
+    }
+
+    pub(super) fn load_sqlite_blob(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(backing) = &self.sqlite_backing {
+            return backing
+                .load_blob(key)
+                .with_context(|| format!("failed to read SQLite blob `{key}`"));
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = key;
+        Ok(None)
+    }
+
+    pub(super) fn with_export_doc<T>(
+        &self,
+        id: &str,
+        export: impl FnOnce(&DesktopDocMeta, &PageDocSession, &PageSnapshot) -> Result<T>,
+    ) -> Result<T> {
+        let entry = self.get_doc(id).context("The document is unavailable.")?;
+        if entry.is_hydrated() || entry.snapshot.root.is_some() {
+            return export(&entry.meta, &entry.session, &entry.snapshot);
+        }
+        if let Some(bytes) = self.read_export_doc_bytes(id)? {
+            let (page, snapshot) = decode_export_page(id, &bytes)?;
+            return export(&entry.meta, &page, &snapshot);
+        }
+        if self.has_readonly_sqlite_backing() || self.saves_active_workspace() {
+            bail!("The document is still loading.");
+        }
+        export(&entry.meta, &entry.session, &entry.snapshot)
+    }
+
+    pub(super) fn with_optional_export_snapshot<T>(
+        &self,
+        id: &str,
+        export: impl FnOnce(&PageSnapshot) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let Some(entry) = self.get_doc(id).filter(|entry| !entry.meta.trashed) else {
+            return Ok(None);
+        };
+        if entry.is_hydrated() || entry.snapshot.root.is_some() {
+            return entry
+                .snapshot
+                .root
+                .is_some()
+                .then(|| export(&entry.snapshot))
+                .transpose();
+        }
+        let Some(bytes) = self.read_export_doc_bytes(id)? else {
+            return Ok(None);
+        };
+        let (_, snapshot) = decode_export_page(id, &bytes)?;
+        snapshot
+            .root
+            .is_some()
+            .then(|| export(&snapshot))
+            .transpose()
+    }
+
     /// Export documents of the active workspace as one ZIP of Markdown files and the `assets/*`
     /// files that they link.
     pub fn export_markdown_bundle(
@@ -435,13 +564,21 @@ impl DesktopDocStore {
         let docs = ids
             .iter()
             .map(|id| {
-                let entry = self.get_doc(id).context("The document is unavailable.")?;
-                let text =
-                    document::markdown(entry, self, origin, workspace, images, Some(&assets))?;
-                Ok((file_stem(&entry.meta.title), text))
+                self.with_export_doc(id, |meta, _, snapshot| {
+                    let text = document::markdown(
+                        meta,
+                        snapshot,
+                        self,
+                        origin,
+                        workspace,
+                        images,
+                        Some(&assets),
+                    )?;
+                    Ok((file_stem(&meta.title), text))
+                })
             })
             .collect::<Result<Vec<_>>>()?;
-        bundle::encode(docs, assets.into_inner(), images)
+        encode_markdown_zip(docs, assets.into_inner(), images, self)
     }
 
     /// Export a document in the active workspace as a BlockSuite ZIP snapshot.
@@ -450,31 +587,25 @@ impl DesktopDocStore {
         id: &str,
         images: Option<&playground::room_client::BlobMap>,
     ) -> Result<Vec<u8>> {
-        let entry = self.get_doc(id).context("The document is unavailable.")?;
-        let root = entry
-            .snapshot
-            .root
-            .as_ref()
-            .context("The document has no page.")?;
-        let meta = self.directory.db().root().get_page(id)?;
-        let created_at_ms = meta
-            .as_ref()
-            .map_or(entry.meta.updated_at_ms, |meta| meta.create_date_ms);
-        let tags = meta
-            .as_ref()
-            .map_or(entry.meta.tags.as_slice(), |meta| meta.tags.as_slice());
-        compat_bs_zip_v1::encode(
-            &entry.session,
-            root,
-            &entry.meta.title,
-            created_at_ms,
-            tags,
-            |key| {
+        self.with_export_doc(id, |meta, session, snapshot| {
+            let root = snapshot
+                .root
+                .as_ref()
+                .context("The document has no page.")?;
+            let page_meta = self.directory.db().root().get_page(id)?;
+            let created_at_ms = page_meta
+                .as_ref()
+                .map_or(meta.updated_at_ms, |m| m.create_date_ms);
+            let tags = page_meta
+                .as_ref()
+                .map_or(meta.tags.as_slice(), |m| m.tags.as_slice());
+            compat_bs_zip_v1::encode(session, root, &meta.title, created_at_ms, tags, |key| {
                 images
                     .and_then(|images| images.get(key))
                     .map(|bytes| bytes.as_ref().clone())
-            },
-        )
+                    .or_else(|| self.load_sqlite_blob(key).ok().flatten())
+            })
+        })
     }
 }
 
@@ -508,3 +639,374 @@ mod cloud_tests;
 mod markdown_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lazy_export_tests {
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+    };
+
+    use affine_client::{HostKind, WorkspaceSession};
+    use affine_store::{
+        blob::compute_blob_key,
+        workspace_db::{LOCAL_USER_ID, PageIdSource, WorkspaceDb},
+    };
+    use anyhow::Result;
+    use blocksuite_playground_doc::{
+        client_id_from_seed,
+        read::BlockContent,
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+
+    use super::{bundle_tests::png, *};
+    use crate::{
+        WorkspaceKind,
+        doc_store::{PendingUpdates, SessionWriter, load_workspace},
+    };
+
+    fn page_bytes_with_blocks(
+        doc_id: &str,
+        title: &str,
+        blocks: Vec<(&str, BlockSpec)>,
+        seed: u64,
+    ) -> Result<Vec<u8>> {
+        let mut page = PageDocSession::new(doc_id, client_id_from_seed(seed))?;
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: title.to_owned(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, 2)?;
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            3,
+        )?;
+        for (idx, (id, spec)) in blocks.into_iter().enumerate() {
+            page.add_block(id, spec, Some("note"), None, 10 + idx as u64)?;
+        }
+        Ok(page.encode_update_v1()?)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn unhydrated_sqlite_exports_body_embedded_child_and_blobs_without_retaining_hydration()
+    -> Result<()> {
+        use affine_store::sqlite::{SetBlob, SqliteDocStorage};
+
+        let dir = std::env::temp_dir().join(format!(
+            "affine-desktop-lazy-export-sqlite-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let db_path = dir.join("lazy-export.affine");
+
+        let chart = png([22, 130, 210])?;
+        let spec = b"%PDF-1.4 lazy-spec".to_vec();
+        let img_key = compute_blob_key(&chart);
+        let att_key = compute_blob_key(&spec);
+
+        let mut ws_db = WorkspaceDb::new("ws-lazy-exp", LOCAL_USER_ID, client_id_from_seed(901));
+        ws_db.initialize_meta()?;
+        ws_db.create_page(PageIdSource::Explicit("doc-parent"), "Parent", 1_000)?;
+        ws_db.create_page(PageIdSource::Explicit("doc-child"), "Child", 1_001)?;
+        ws_db.create_page(PageIdSource::Explicit("doc-second"), "Second", 1_002)?;
+
+        let parent_bytes = page_bytes_with_blocks(
+            "doc-parent",
+            "Parent",
+            vec![
+                (
+                    "p1",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "Parent paragraph body".into(),
+                    },
+                ),
+                (
+                    "img1",
+                    BlockSpec::Image {
+                        source_id: img_key.clone(),
+                        caption: "Diagram".into(),
+                        width: 2.0,
+                        height: 2.0,
+                        xywh: None,
+                    },
+                ),
+                (
+                    "att1",
+                    BlockSpec::Attachment {
+                        name: "Spec.pdf".into(),
+                        source_id: att_key.clone(),
+                        mime_type: "application/pdf".into(),
+                        size: spec.len() as i64,
+                        caption: String::new(),
+                        embed: false,
+                    },
+                ),
+                (
+                    "emb1",
+                    BlockSpec::EmbedSyncedDoc {
+                        page_id: "doc-child".into(),
+                        caption: String::new(),
+                    },
+                ),
+            ],
+            902,
+        )?;
+        let child_bytes = page_bytes_with_blocks(
+            "doc-child",
+            "Child",
+            vec![(
+                "pc",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Embedded synced child body".into(),
+                },
+            )],
+            903,
+        )?;
+        let second_bytes = page_bytes_with_blocks(
+            "doc-second",
+            "Second",
+            vec![(
+                "ps",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Second document body".into(),
+                },
+            )],
+            904,
+        )?;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(async {
+            let storage = SqliteDocStorage::new(db_path.to_string_lossy().into_owned());
+            storage.connect().await?;
+            storage.set_space_id("ws-lazy-exp").await?;
+            storage
+                .push_update("ws-lazy-exp", ws_db.root().encode_update_v1()?, 1_000)
+                .await?;
+            storage
+                .push_update("doc-parent", parent_bytes, 1_001)
+                .await?;
+            storage.push_update("doc-child", child_bytes, 1_002).await?;
+            storage
+                .push_update("doc-second", second_bytes, 1_003)
+                .await?;
+            storage
+                .set_blob(SetBlob {
+                    key: img_key.clone(),
+                    data: chart.clone(),
+                    mime: "image/png".into(),
+                })
+                .await?;
+            storage
+                .set_blob(SetBlob {
+                    key: att_key.clone(),
+                    data: spec.clone(),
+                    mime: "application/pdf".into(),
+                })
+                .await?;
+            storage.checkpoint().await?;
+            storage.close().await;
+            anyhow::Ok(())
+        })?;
+
+        let (store, _) = DesktopDocStore::open_sqlite_file(&db_path)?;
+        for id in ["doc-parent", "doc-child", "doc-second"] {
+            let entry = store.get_doc(id).context("entry")?;
+            assert!(!entry.is_hydrated());
+            assert!(entry.snapshot.root.is_none());
+        }
+
+        let origin = "https://app.example.com";
+        let bundle_zip =
+            store.export_markdown_bundle(&["doc-parent", "doc-second"], origin, None)?;
+        let entries: BTreeMap<_, _> = mini_zip::read(&bundle_zip)?
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        let parent_md = std::str::from_utf8(&entries["Parent.md"])?;
+        let second_md = std::str::from_utf8(&entries["Second.md"])?;
+        assert!(parent_md.contains("Parent paragraph body"));
+        assert!(parent_md.contains("Embedded synced child body"));
+        assert!(second_md.contains("Second document body"));
+        assert_eq!(entries[&bundle::asset_path(&img_key, "png")], chart);
+        assert_eq!(entries[&bundle::asset_path(&att_key, "pdf")], spec);
+
+        let snap_zip = store.export_document_snapshot("doc-parent", None)?;
+        let decoded = compat_bs_zip_v1::decode(&snap_zip, 2_000)?;
+        assert_eq!(decoded.docs.len(), 1);
+        assert_eq!(decoded.blobs[&img_key].bytes, chart);
+        assert_eq!(decoded.blobs[&att_key].bytes, spec);
+        let (_, snap) = decode_export_page(&decoded.docs[0].id, &decoded.docs[0].update_v1)?;
+        assert!(snap.root.as_ref().unwrap().walk().any(|node| {
+            matches!(&node.content, BlockContent::Paragraph { text, .. } if text.plain == "Parent paragraph body")
+        }));
+
+        let parent_entry = store.get_doc("doc-parent").context("parent")?;
+        let html_file = export(
+            parent_entry,
+            ExportFormat::Html,
+            &store,
+            origin,
+            "ws-lazy-exp",
+            None,
+        )?;
+        let html = std::str::from_utf8(&html_file.bytes)?;
+        assert!(html.contains("Parent paragraph body"));
+        assert!(html.contains("Embedded synced child body"));
+        assert!(html.contains("data:image/png;base64,"));
+
+        let copy_md = export(
+            parent_entry,
+            ExportFormat::CopyMarkdown,
+            &store,
+            origin,
+            "ws-lazy-exp",
+            None,
+        )?;
+        let copy_text = std::str::from_utf8(&copy_md.bytes)?;
+        assert!(copy_text.contains("Parent paragraph body"));
+        assert!(copy_text.contains("Embedded synced child body"));
+        assert!(!copy_text.contains("<figure>"));
+
+        for id in ["doc-parent", "doc-child", "doc-second"] {
+            let entry = store.get_doc(id).context("entry after export")?;
+            assert!(!entry.is_hydrated(), "{id} must remain unhydrated");
+            assert!(entry.snapshot.root.is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn unhydrated_cloud_exports_from_connected_session_without_retaining_hydration() -> Result<()> {
+        const SPACE: &str = "ws-cloud-lazy-exp";
+        const NOW_MS: i64 = 1_764_800_000_000;
+
+        let mut db = WorkspaceDb::new(SPACE, LOCAL_USER_ID, client_id_from_seed(911));
+        db.initialize_meta()?;
+        db.create_page(PageIdSource::Explicit("doc-parent"), "Cloud Parent", NOW_MS)?;
+        db.create_page(
+            PageIdSource::Explicit("doc-child"),
+            "Cloud Child",
+            NOW_MS + 1,
+        )?;
+        db.create_page(
+            PageIdSource::Explicit("doc-missing"),
+            "Not Loaded Yet",
+            NOW_MS + 2,
+        )?;
+        let root_bytes = db.root().encode_update_v1()?;
+
+        let session_db = WorkspaceDb::from_root_update_v1(
+            SPACE,
+            LOCAL_USER_ID,
+            client_id_from_seed(912),
+            &root_bytes,
+            &[],
+        )?;
+        let mut session = WorkspaceSession::from_local_workspace_db(
+            session_db,
+            client_id_from_seed(912),
+            HostKind::Web,
+            NOW_MS,
+        )?;
+        let parent_bytes = page_bytes_with_blocks(
+            "doc-parent",
+            "Cloud Parent",
+            vec![
+                (
+                    "p1",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "Parent cloud body".into(),
+                    },
+                ),
+                (
+                    "emb1",
+                    BlockSpec::EmbedSyncedDoc {
+                        page_id: "doc-child".into(),
+                        caption: String::new(),
+                    },
+                ),
+            ],
+            913,
+        )?;
+        let child_bytes = page_bytes_with_blocks(
+            "doc-child",
+            "Cloud Child",
+            vec![(
+                "pc",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Child cloud body".into(),
+                },
+            )],
+            914,
+        )?;
+        for (id, bytes) in [("doc-parent", parent_bytes), ("doc-child", child_bytes)] {
+            let mut page = PageDocSession::new(id, client_id_from_seed(915))?;
+            page.apply_remote_update_v1(&bytes)?;
+            session.register_loaded_doc(id.to_owned(), page);
+        }
+
+        let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+        store.workspaces[0].id = SPACE.to_owned();
+        store.workspaces[0].kind = WorkspaceKind::Cloud;
+        let loaded = load_workspace(db, client_id_from_seed(916))?;
+        store.directory = loaded.directory;
+        store.docs = loaded.docs;
+        store.folder_rows = loaded.folder_rows;
+        store.reindex_all();
+        store.bind_writer(SessionWriter::new(
+            SPACE,
+            Arc::new(Mutex::new(session)),
+            PendingUpdates::default(),
+            NOW_MS,
+        ));
+
+        let bundle_zip =
+            store.export_markdown_bundle(&["doc-parent"], "https://app.example.com", None)?;
+        let entries: BTreeMap<_, _> = mini_zip::read(&bundle_zip)?
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        let md = std::str::from_utf8(&entries["Cloud Parent.md"])?;
+        assert!(md.contains("Parent cloud body"));
+        assert!(md.contains("Child cloud body"));
+
+        let snap_zip = store.export_document_snapshot("doc-parent", None)?;
+        let decoded = compat_bs_zip_v1::decode(&snap_zip, NOW_MS)?;
+        let (_, snap) = decode_export_page(&decoded.docs[0].id, &decoded.docs[0].update_v1)?;
+        assert!(snap.root.as_ref().unwrap().walk().any(|node| {
+            matches!(&node.content, BlockContent::Paragraph { text, .. } if text.plain == "Parent cloud body")
+        }));
+
+        assert!(
+            store
+                .export_markdown_bundle(&["doc-missing"], "https://app.example.com", None)
+                .is_err()
+        );
+        assert!(store.export_document_snapshot("doc-missing", None).is_err());
+
+        for id in ["doc-parent", "doc-child"] {
+            assert!(!store.get_doc(id).unwrap().is_hydrated());
+        }
+        Ok(())
+    }
+}

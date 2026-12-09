@@ -17,23 +17,26 @@ const DEFAULT_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 use affine_client::{LinkGraph, WeightedSearchEngine};
 use affine_store::{
     sqlite::SqliteDocStorage,
-    workspace_db::{LOCAL_USER_ID, UserdataTableName, WorkspaceDb, WorkspaceDbTableName},
+    workspace_db::{
+        LOCAL_USER_ID, USERDATA_TABLE_NAMES, UserdataTableName, WORKSPACE_DB_TABLE_NAMES,
+        WorkspaceDb, WorkspaceDbTableName,
+    },
 };
 use anyhow::{Context as _, Result};
 use blocksuite_playground_doc::try_random_client_id;
 
 use crate::doc_store::{
-    DesktopCollection, DesktopDocStore, DesktopWorkspace, LOCAL_DESKTOP_USER, LoadedWorkspace,
-    WorkspaceKind, load_workspace,
+    DesktopDocStore, DesktopWorkspace, LOCAL_DESKTOP_USER, LoadedWorkspace, WorkspaceKind,
+    load_workspace,
 };
 
 /// The stored state that opening a workspace reads: its ID, root, `db$` tables, `userdata$`
-/// settings and favorite tables, and blob count.
+/// tables with their source document IDs, and blob count.
 type WorkspaceOpenPayload = (
     String,
     Vec<u8>,
     Vec<(WorkspaceDbTableName, Vec<u8>)>,
-    [Option<Vec<u8>>; 2],
+    Vec<(UserdataTableName, String, Vec<u8>)>,
     usize,
 );
 
@@ -42,9 +45,9 @@ async fn read_userdata_table(
     storage: &SqliteDocStorage,
     doc_ids: &[String],
     table: UserdataTableName,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<(String, Vec<u8>)>> {
     let suffix = format!("${}", table.as_str());
-    let other_user = (table != UserdataTableName::Favorite)
+    let other_user = (table == UserdataTableName::Settings)
         .then(|| {
             doc_ids
                 .iter()
@@ -63,7 +66,7 @@ async fn read_userdata_table(
             .with_context(|| format!("failed to read SQLite user table `{doc_id}`"))?
             && !rec.bin.is_empty()
         {
-            return Ok(Some(rec.bin));
+            return Ok(Some((doc_id, rec.bin)));
         }
     }
     Ok(None)
@@ -93,6 +96,13 @@ enum SqliteWorkerReq {
         opens: Arc<AtomicU64>,
         busy_timeout: Duration,
         reply: mpsc::Sender<Result<Vec<(String, String, Vec<u8>)>>>,
+    },
+    LoadBlob {
+        path: PathBuf,
+        key: String,
+        opens: Arc<AtomicU64>,
+        busy_timeout: Duration,
+        reply: mpsc::Sender<Result<Option<Vec<u8>>>>,
     },
     /// The last handle of a backing went away: close its read connection.
     Release { opens: Arc<AtomicU64> },
@@ -124,13 +134,7 @@ async fn read_workspace_snapshot(storage: &SqliteDocStorage) -> Result<Workspace
         .ok_or_else(|| anyhow::anyhow!("SQLite workspace root document `{space_id}` is missing"))?;
 
     let mut db_tables: Vec<(WorkspaceDbTableName, Vec<u8>)> = Vec::new();
-    for table in [
-        WorkspaceDbTableName::Folders,
-        WorkspaceDbTableName::DocProperties,
-        WorkspaceDbTableName::DocCustomPropertyInfo,
-        WorkspaceDbTableName::PinnedCollections,
-        WorkspaceDbTableName::ExplorerIcon,
-    ] {
+    for &table in WORKSPACE_DB_TABLE_NAMES {
         let doc_id = table.local_doc_id();
         if let Some(rec) = storage
             .get_doc_readonly(&doc_id)
@@ -142,12 +146,11 @@ async fn read_workspace_snapshot(storage: &SqliteDocStorage) -> Result<Workspace
         }
     }
     let doc_ids = storage.list_doc_ids().await.unwrap_or_default();
-    let mut userdata = [None, None];
-    for (slot, table) in userdata
-        .iter_mut()
-        .zip([UserdataTableName::Settings, UserdataTableName::Favorite])
-    {
-        *slot = read_userdata_table(storage, &doc_ids, table).await?;
+    let mut userdata = Vec::new();
+    for &table in USERDATA_TABLE_NAMES {
+        if let Some((source_doc_id, bytes)) = read_userdata_table(storage, &doc_ids, table).await? {
+            userdata.push((table, source_doc_id, bytes));
+        }
     }
     Ok((space_id, root_bytes, db_tables, userdata, blobs.len()))
 }
@@ -329,6 +332,29 @@ async fn load_all_blobs(
     .await
 }
 
+async fn read_blob(storage: &SqliteDocStorage, key: &str) -> Result<Option<Vec<u8>>> {
+    storage
+        .get_blob(key)
+        .await
+        .map(|r| r.map(|rec| rec.data))
+        .map_err(anyhow::Error::from)
+}
+
+async fn load_blob(
+    cached: &mut Option<ReadConnection>,
+    path: &Path,
+    key: &str,
+    opens: &Arc<AtomicU64>,
+    busy_timeout: Duration,
+) -> Result<Option<Vec<u8>>> {
+    let key = key.to_owned();
+    with_read_connection(cached, path, opens, busy_timeout, move |storage| {
+        let key = key.clone();
+        Box::pin(async move { read_blob(storage, &key).await })
+    })
+    .await
+}
+
 async fn list_doc_ids(
     cached: &mut Option<ReadConnection>,
     path: &Path,
@@ -414,6 +440,22 @@ fn sqlite_worker() -> Result<&'static mpsc::Sender<SqliteWorkerReq>> {
                                 let res = rt.block_on(load_all_blobs(
                                     &mut cached,
                                     &path,
+                                    &opens,
+                                    busy_timeout,
+                                ));
+                                let _ = reply.send(res);
+                            }
+                            SqliteWorkerReq::LoadBlob {
+                                path,
+                                key,
+                                opens,
+                                busy_timeout,
+                                reply,
+                            } => {
+                                let res = rt.block_on(load_blob(
+                                    &mut cached,
+                                    &path,
+                                    &key,
                                     &opens,
                                     busy_timeout,
                                 ));
@@ -557,6 +599,23 @@ impl SqliteLazyBacking {
             .recv()
             .context("receiving sqlite blob export reply")?
     }
+
+    /// Read one non-deleted blob from SQLite without writing back.
+    pub fn load_blob(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        sqlite_worker()?
+            .send(SqliteWorkerReq::LoadBlob {
+                path: self.path.clone(),
+                key: key.to_string(),
+                opens: Arc::clone(&self.lease.opens),
+                busy_timeout: self.busy_timeout,
+                reply: reply_tx,
+            })
+            .map_err(|_| anyhow::anyhow!("sqlite read-only worker channel closed"))?;
+        reply_rx
+            .recv()
+            .context("receiving sqlite blob read reply")?
+    }
 }
 
 /// Summary metrics produced when opening a real SQLite workspace (strictly privacy-safe counts).
@@ -592,10 +651,9 @@ fn open_sqlite_workspace_with_timeout(
             reply: reply_tx,
         })
         .map_err(|_| anyhow::anyhow!("sqlite read-only worker channel closed"))?;
-    let (space_id, root_bytes, db_tables, [userdata_settings, userdata_favorite], blob_count) =
-        reply_rx
-            .recv()
-            .context("receiving sqlite workspace open reply")??;
+    let (space_id, root_bytes, db_tables, userdata, blob_count) = reply_rx
+        .recv()
+        .context("receiving sqlite workspace open reply")??;
 
     let client_id =
         try_random_client_id().context("failed to generate CSPRNG client_id for SQLite open")?;
@@ -622,13 +680,11 @@ fn open_sqlite_workspace_with_timeout(
             )
         })?;
     }
-    if let Some(bytes) = &userdata_settings {
-        db.load_userdata_table(UserdataTableName::Settings, bytes)
-            .context("failed to decode SQLite workspace settings table")?;
-    }
-    if let Some(bytes) = &userdata_favorite {
-        db.load_userdata_table(UserdataTableName::Favorite, bytes)
-            .context("failed to decode SQLite workspace favorite table")?;
+    for (table, source_doc_id, bytes) in &userdata {
+        db.load_userdata_table_from(*table, source_doc_id, bytes)
+            .with_context(|| {
+                format!("failed to decode SQLite workspace user table `{source_doc_id}`")
+            })?;
     }
     let pending_writebacks = db.pending_updates().len();
     let LoadedWorkspace {
@@ -649,13 +705,7 @@ fn open_sqlite_workspace_with_timeout(
         docs,
         folder_rows,
         folder_cache: Default::default(),
-        collections: vec![DesktopCollection {
-            id: "col-edgeless".into(),
-            name: "Whiteboards".into(),
-            rules: vec![affine_client::domain::CollectionRule::ModeIs(
-                "edgeless".into(),
-            )],
-        }],
+        collections: Vec::new(),
         tag_colors: BTreeMap::new(),
         link_graph: LinkGraph::default(),
         search_engine: WeightedSearchEngine::default(),
@@ -1159,6 +1209,253 @@ mod tests {
                 .is_none()
         );
         storage.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_userdata_lookup_skips_other_users_except_settings() {
+        use affine_store::workspace_db::{DocIntegrationRefRow, SettingsRow};
+        use serde_json::json;
+
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+        storage.set_space_id("workspace").await.unwrap();
+
+        let mut alice = WorkspaceDb::new("workspace", "alice", 13);
+        let ref_bytes = alice
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-alice".into(),
+                    integration_type: "readwise".into(),
+                    integration_id: "rw-1".into(),
+                    ref_meta: json!({"origin": "alice"}),
+                },
+            )
+            .unwrap();
+        let settings_bytes = alice
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "workspace:theme".into(),
+                    value: json!({"mode": "dark"}),
+                },
+            )
+            .unwrap();
+        let alice_ref_id = UserdataTableName::DocIntegrationRef.local_doc_id("alice");
+        let alice_settings_id = UserdataTableName::Settings.local_doc_id("alice");
+        storage
+            .push_update(&alice_ref_id, ref_bytes, 1_000)
+            .await
+            .unwrap();
+        storage
+            .push_update(&alice_settings_id, settings_bytes, 1_001)
+            .await
+            .unwrap();
+
+        let doc_ids = vec![alice_ref_id.clone(), alice_settings_id.clone()];
+        assert!(
+            read_userdata_table(&storage, &doc_ids, UserdataTableName::DocIntegrationRef)
+                .await
+                .unwrap()
+                .is_none(),
+            "other-user DocIntegrationRef must never fall back"
+        );
+        let (source_id, _) = read_userdata_table(&storage, &doc_ids, UserdataTableName::Settings)
+            .await
+            .unwrap()
+            .expect("Settings may fall back to another user");
+        assert_eq!(source_id, alice_settings_id);
+        storage.close().await;
+    }
+
+    #[test]
+    fn open_sqlite_preserves_all_userdata_tables_and_snapshots_legacy_first_write() {
+        use affine_store::workspace_db::{
+            DocIntegrationRefRow, FavoriteKind, FavoritePosition, FavoriteRef, SettingsRow,
+        };
+        use serde_json::json;
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "affine-desktop-sqlite-all-userdata-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("all-userdata.affine");
+        let db_str = db_path.to_string_lossy().into_owned();
+
+        let mut ws_db = WorkspaceDb::new("ws-all-userdata", "local-user", random_client_id());
+        ws_db.initialize_meta().unwrap();
+        ws_db
+            .create_page(PageIdSource::Explicit("doc-1"), "Doc 1", 1_764_366_000)
+            .unwrap();
+        ws_db
+            .create_page(PageIdSource::Explicit("doc-2"), "Doc 2", 1_764_366_001)
+            .unwrap();
+        ws_db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "workspace:theme".into(),
+                    value: json!({"mode": "dark"}),
+                },
+            )
+            .unwrap();
+        ws_db
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, "doc-1"),
+                FavoritePosition::First,
+            )
+            .unwrap();
+        ws_db
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-legacy".into(),
+                    integration_type: "readwise".into(),
+                    integration_id: "rw-legacy".into(),
+                    ref_meta: json!({"origin": "legacy"}),
+                },
+            )
+            .unwrap();
+        let mut pending = ws_db.drain_pending_updates();
+
+        let mut other_user = WorkspaceDb::new("ws-all-userdata", "alice", random_client_id());
+        other_user
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-alice".into(),
+                    integration_type: "calendar".into(),
+                    integration_id: "cal-alice".into(),
+                    ref_meta: json!({"origin": "alice"}),
+                },
+            )
+            .unwrap();
+        pending.extend(other_user.drain_pending_updates());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let writer = SqliteDocStorage::new(db_str.clone());
+            writer.connect().await.unwrap();
+            writer.set_space_id("ws-all-userdata").await.unwrap();
+            for (idx, upd) in pending.into_iter().enumerate() {
+                writer
+                    .push_update(&upd.doc_id, upd.update, 1_764_366_000 + idx as i64)
+                    .await
+                    .unwrap();
+            }
+            writer.checkpoint().await.unwrap();
+            writer.close().await;
+        });
+
+        let (mut store, stats) = open_sqlite_workspace(&db_path).unwrap();
+        assert_eq!(stats.pending_writebacks, 0);
+        assert!(store.collections.is_empty());
+
+        let db = store.directory.db();
+        assert_eq!(
+            db.userdata_table(UserdataTableName::Settings)
+                .unwrap()
+                .get_row::<SettingsRow>("workspace:theme")
+                .unwrap()
+                .unwrap()
+                .value,
+            json!({"mode": "dark"})
+        );
+        assert_eq!(
+            db.favorites()
+                .into_iter()
+                .map(|r| r.target)
+                .collect::<Vec<_>>(),
+            vec![FavoriteRef::new(FavoriteKind::Doc, "doc-1")]
+        );
+        let refs = db
+            .userdata_table(UserdataTableName::DocIntegrationRef)
+            .expect("DocIntegrationRef table must be loaded")
+            .list_rows::<DocIntegrationRefRow>()
+            .unwrap();
+        assert_eq!(
+            refs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["ref-legacy"]
+        );
+
+        // First write on each legacy `local-user` userdata table must emit a full snapshot under
+        // `LOCAL_USER_ID` so reloading from that single update keeps both legacy and new rows.
+        let db = store.directory.db_mut();
+        let settings_upd = db
+            .upsert_userdata_row(
+                UserdataTableName::Settings,
+                &SettingsRow {
+                    key: "editor:extra".into(),
+                    value: json!(true),
+                },
+            )
+            .unwrap();
+        let fav_upd = db
+            .place_favorite(
+                &FavoriteRef::new(FavoriteKind::Doc, "doc-2"),
+                FavoritePosition::Last,
+            )
+            .unwrap()
+            .unwrap();
+        let ref_upd = db
+            .upsert_userdata_row(
+                UserdataTableName::DocIntegrationRef,
+                &DocIntegrationRefRow {
+                    id: "ref-new".into(),
+                    integration_type: "calendar".into(),
+                    integration_id: "cal-new".into(),
+                    ref_meta: json!({"origin": "new"}),
+                },
+            )
+            .unwrap();
+
+        let mut cold = WorkspaceDb::new("ws-all-userdata", LOCAL_USER_ID, random_client_id());
+        cold.load_userdata_table(UserdataTableName::Settings, &settings_upd)
+            .unwrap();
+        cold.load_userdata_table(UserdataTableName::Favorite, &fav_upd)
+            .unwrap();
+        cold.load_userdata_table(UserdataTableName::DocIntegrationRef, &ref_upd)
+            .unwrap();
+
+        let cold_settings = cold.userdata_table(UserdataTableName::Settings).unwrap();
+        assert!(
+            cold_settings
+                .get_row::<SettingsRow>("workspace:theme")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            cold_settings
+                .get_row::<SettingsRow>("editor:extra")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            cold.favorites()
+                .into_iter()
+                .map(|r| r.target)
+                .collect::<Vec<_>>(),
+            vec![
+                FavoriteRef::new(FavoriteKind::Doc, "doc-1"),
+                FavoriteRef::new(FavoriteKind::Doc, "doc-2"),
+            ]
+        );
+        let cold_refs = cold
+            .userdata_table(UserdataTableName::DocIntegrationRef)
+            .unwrap()
+            .list_rows::<DocIntegrationRefRow>()
+            .unwrap();
+        assert_eq!(
+            cold_refs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["ref-legacy", "ref-new"]
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

@@ -106,6 +106,14 @@ impl DesktopDocStore {
             .is_some_and(|w| &w.workspace_id == active)
     }
 
+    /// Read the stored CRDT state of `doc_id` from the connected session of the active workspace
+    /// without mutating the store or holding the session lock across decoding.
+    pub(crate) fn session_doc_update_v1(&self, doc_id: &str) -> Option<Vec<u8>> {
+        let active = &self.workspaces[self.active_workspace_idx].id;
+        let writer = self.writer.as_ref().filter(|w| &w.workspace_id == active)?;
+        writer.session.lock().ok()?.doc_update_v1(doc_id)
+    }
+
     /// The connected session writer when it belongs to the active workspace.
     pub(crate) fn active_writer(&mut self) -> Option<&mut SessionWriter> {
         let active = &self.workspaces[self.active_workspace_idx].id;

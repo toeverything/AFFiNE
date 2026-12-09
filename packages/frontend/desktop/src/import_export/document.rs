@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeMap, fmt::Write};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, fmt::Write};
 
 use anyhow::{Context as _, Result};
 
@@ -8,14 +8,14 @@ use blocksuite_editor::{
 };
 use blocksuite_playground_doc::{
     read::{
-        BlockContent, BlockNode, DatabaseCellValue, DatabaseColumn, DatabaseData, RichText,
-        TableData,
+        BlockContent, BlockNode, DatabaseCellValue, DatabaseColumn, DatabaseData, PageSnapshot,
+        RichText, TableData,
     },
     schema::{ListType, ParagraphType},
 };
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
-use crate::doc_store::{DesktopDocStore, LiveDocEntry};
+use crate::doc_store::{DesktopDocMeta, DesktopDocStore};
 
 use super::{base64, bundle, image_mime, markdown_escape};
 use playground::room_client::BlobMap;
@@ -36,7 +36,8 @@ struct Document<'a> {
 /// With `assets`, images and attachments link `assets/*` files, and `assets` receives the ZIP
 /// path and blob ID of each one.
 pub(super) fn markdown(
-    entry: &LiveDocEntry,
+    meta: &DesktopDocMeta,
+    snapshot: &PageSnapshot,
     store: &DesktopDocStore,
     origin: &str,
     workspace: &str,
@@ -45,30 +46,31 @@ pub(super) fn markdown(
 ) -> Result<String> {
     let mut out = format!(
         "# {}\n\n",
-        markdown_escape::text(&entry.meta.title.replace('\n', " "))
+        markdown_escape::text(&meta.title.replace('\n', " "))
     );
     Document {
         html: false,
         store: Some(store),
-        root_doc: &entry.meta.id,
+        root_doc: &meta.id,
         embed_depth: 0,
         origin,
         workspace,
         images,
         assets,
     }
-    .write_body(entry, &mut out)?;
+    .write_body(snapshot, &mut out)?;
     Ok(out)
 }
 
 pub(super) fn html(
-    entry: &LiveDocEntry,
+    meta: &DesktopDocMeta,
+    snapshot: &PageSnapshot,
     store: &DesktopDocStore,
     origin: &str,
     workspace: &str,
     images: Option<&BlobMap>,
 ) -> Result<String> {
-    let title = escape(&entry.meta.title);
+    let title = escape(&meta.title);
     let mut out = format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{title}</title>
@@ -87,21 +89,21 @@ figure{{margin:1em 0;break-inside:avoid}} img{{display:block;max-width:100%;heig
     Document {
         html: true,
         store: Some(store),
-        root_doc: &entry.meta.id,
+        root_doc: &meta.id,
         embed_depth: 0,
         origin,
         workspace,
         images,
         assets: None,
     }
-    .write_body(entry, &mut out)?;
+    .write_body(snapshot, &mut out)?;
     out.push_str("</main></body></html>\n");
     Ok(out)
 }
 
 impl<'a> Document<'a> {
-    fn write_body(self, entry: &LiveDocEntry, out: &mut String) -> Result<()> {
-        if let Some(root) = &entry.snapshot.root {
+    fn write_body(self, snapshot: &PageSnapshot, out: &mut String) -> Result<()> {
+        if let Some(root) = &snapshot.root {
             for note in root
                 .children
                 .iter()
@@ -305,7 +307,7 @@ impl<'a> Document<'a> {
                 source_id, caption, ..
             } if !self.html && self.assets.is_some() && !source_id.is_empty() => {
                 let data = self.blob(source_id)?;
-                let extension = image_mime::sniff(data)
+                let extension = image_mime::sniff(&data)
                     .and_then(|mime| mime.strip_prefix("image/"))
                     .context("Cannot export this document because it contains an unsupported image format.")?;
                 self.asset_link(true, caption, source_id, extension, out);
@@ -317,12 +319,12 @@ impl<'a> Document<'a> {
                 caption,
                 ..
             } => {
-                let image = self
-                    .images
-                    .filter(|_| !source_id.is_empty())
-                    .and_then(|blobs| blobs.get(source_id))
-                    .map(|bytes| bytes.as_slice());
-                if let Some(data) = image {
+                let image = if self.html && !source_id.is_empty() {
+                    self.find_blob(source_id)?
+                } else {
+                    None
+                };
+                if let Some(data) = image.as_deref() {
                     let mime = image_mime::sniff(data)
                         .context("Cannot export this document because it contains an unsupported image format.")?;
                     out.push_str("<figure><img alt=\"\"");
@@ -342,19 +344,23 @@ impl<'a> Document<'a> {
             }
             BlockContent::EmbedLinkedDoc { page_id, .. } => self.document_link(page_id, out),
             BlockContent::EmbedSyncedDoc { page_id, .. } => {
-                if self.embed_depth == 0
+                let expanded = if self.embed_depth == 0
                     && page_id != self.root_doc
-                    && let Some(entry) = self.store.and_then(|store| store.get_doc(page_id))
-                    && entry.is_hydrated()
-                    && !entry.meta.trashed
-                    && entry.snapshot.root.is_some()
+                    && let Some(store) = self.store
                 {
-                    Self {
-                        embed_depth: 1,
-                        ..self
-                    }
-                    .write_body(entry, out)?;
+                    store
+                        .with_optional_export_snapshot(page_id, |snapshot| {
+                            Self {
+                                embed_depth: 1,
+                                ..self
+                            }
+                            .write_body(snapshot, out)
+                        })?
+                        .is_some()
                 } else {
+                    false
+                };
+                if !expanded {
                     self.document_link(page_id, out);
                 }
                 return Ok(());
@@ -380,10 +386,18 @@ impl<'a> Document<'a> {
         self.write_blocks(&block.children, out)
     }
 
-    fn blob(self, source_id: &str) -> Result<&'a [u8]> {
-        self.images
-            .and_then(|blobs| blobs.get(source_id))
-            .map(|bytes| bytes.as_slice())
+    fn find_blob(self, source_id: &str) -> Result<Option<Cow<'a, [u8]>>> {
+        if let Some(bytes) = self.images.and_then(|blobs| blobs.get(source_id)) {
+            return Ok(Some(Cow::Borrowed(bytes.as_slice())));
+        }
+        self.store
+            .map(|store| store.load_sqlite_blob(source_id))
+            .transpose()
+            .map(|bytes| bytes.flatten().map(Cow::Owned))
+    }
+
+    fn blob(self, source_id: &str) -> Result<Cow<'a, [u8]>> {
+        self.find_blob(source_id)?
             .context("Cannot export this document because an attachment is not loaded.")
     }
 
