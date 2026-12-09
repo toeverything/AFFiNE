@@ -74,6 +74,9 @@ export const Component = ({
   const [searchParams] = useSearchParams();
 
   const createOnceRef = useRef(false);
+  // Set when the page opens the last workspace. A later list update must not
+  // start a second navigation, for example to another workspace.
+  const openedLastRef = useRef(false);
 
   const createCloudWorkspace = useCallback(() => {
     if (createOnceRef.current) return;
@@ -91,7 +94,7 @@ export const Component = ({
   }, [defaultIndexRoute, jumpToPage, openPage, workspacesService]);
 
   useLayoutEffect(() => {
-    if (!navigating) {
+    if (!navigating || openedLastRef.current) {
       return;
     }
 
@@ -136,6 +139,7 @@ export const Component = ({
       const lastId = localStorage.getItem('last_workspace_id');
 
       const openWorkspace = list.find(w => w.id === lastId) ?? list[0];
+      openedLastRef.current = true;
       openPage(openWorkspace.id, defaultIndexRoute, RouteLogic.REPLACE);
     }
   }, [
