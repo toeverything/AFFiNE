@@ -53,7 +53,7 @@ fn license_card(license: &WorkspaceLicense, b: &BillingStrings, palette: Desktop
         .map_or_else(|| b.never_expires.to_owned(), format_day);
     let seats = b.seats_value.replace("{n}", &license.quantity.to_string());
     card(format!("{PREFIX}.card").into(), palette)
-        .snapshot_text(format!("{seats} · {expires}"))
+        .snapshot_text(ui::snap_id!("{seats} · {expires}"))
         .child(
             div()
                 .flex()

@@ -227,7 +227,7 @@ fn subscription_card(
         dates.push(b.ends.replace("{date}", &format_day(ms)));
     }
     card(id, palette)
-        .snapshot_text(format!("{} · {status_text}", plan_name(sub.plan, b)))
+        .snapshot_text(ui::snap_id!("{} · {status_text}", plan_name(sub.plan, b)))
         .child(secondary_line(b.current_plan, palette))
         .child(
             div()

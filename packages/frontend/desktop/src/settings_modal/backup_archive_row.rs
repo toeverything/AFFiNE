@@ -119,7 +119,7 @@ impl ArchiveRows<'_> {
         let row = row(12.0)
             .id(opener_id)
             .snapshot(ui::snap_id!("{PREFIX}.item.{index}"), Some(MODAL_ID))
-            .snapshot_text(format!("{title}\n{subtitle}"))
+            .snapshot_text(ui::snap_id!("{title}\n{subtitle}"))
             .justify_between()
             .min_h(px(52.0))
             .py(px(6.0))

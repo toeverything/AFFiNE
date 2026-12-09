@@ -218,7 +218,7 @@ impl PlaygroundView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_secondary)
                     .snapshot("chrome.presence.more", Some("chrome.topbar"))
-                    .snapshot_text(format!("+{hidden}"))
+                    .snapshot_text(ui::snap_id!("+{hidden}"))
                     .child(format!("+{hidden}"))
                     .into_any_element(),
             );

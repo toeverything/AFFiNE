@@ -133,7 +133,7 @@ pub(crate) fn render_history_modal(
                     ui::snap_id!("desktop.history.entry.{idx}"),
                     Some(MODAL_SNAPSHOT_ID),
                 )
-                .snapshot_text(format!("{time_label}\n{editor}"))
+                .snapshot_text(ui::snap_id!("{time_label}\n{editor}"))
                 .w_full()
                 .px(px(10.0))
                 .py(px(8.0))

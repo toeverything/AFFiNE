@@ -870,7 +870,7 @@ pub trait InteractiveElement: Sized {
     }
 
     #[cfg(not(any(test, feature = "harness")))]
-    #[inline]
+    #[inline(always)]
     fn snapshot(self, _id: impl Into<SharedString>, _parent_id: Option<&'static str>) -> Self {
         self
     }
@@ -886,7 +886,7 @@ pub trait InteractiveElement: Sized {
     }
 
     #[cfg(not(any(test, feature = "harness")))]
-    #[inline]
+    #[inline(always)]
     fn snapshot_scroll_range(self, _offset: Point<Pixels>, _max: Point<Pixels>) -> Self {
         self
     }
@@ -901,7 +901,7 @@ pub trait InteractiveElement: Sized {
     }
 
     #[cfg(not(any(test, feature = "harness")))]
-    #[inline]
+    #[inline(always)]
     fn snapshot_focused(self, _focused: bool) -> Self {
         self
     }
@@ -916,7 +916,7 @@ pub trait InteractiveElement: Sized {
     }
 
     #[cfg(not(any(test, feature = "harness")))]
-    #[inline]
+    #[inline(always)]
     fn snapshot_text(self, _text: impl Into<SharedString>) -> Self {
         self
     }

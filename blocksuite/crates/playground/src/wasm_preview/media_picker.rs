@@ -10,11 +10,13 @@ use crate::PlaygroundView;
 type MediaTarget = (WeakEntity<PlaygroundView>, ui::AsyncApp);
 
 std::thread_local! {
+    #[cfg(feature = "standalone-web")]
     static STANDALONE_PDF_TARGET: RefCell<Option<MediaTarget>> = const { RefCell::new(None) };
     static PENDING_MEDIA_TARGETS: RefCell<HashMap<u64, MediaTarget>> = RefCell::new(HashMap::new());
 }
 
 /// Sets the standalone page that accepts PDF imports without a picker request.
+#[cfg(feature = "standalone-web")]
 pub(crate) fn set_standalone_pdf_target(view: WeakEntity<PlaygroundView>, cx: &ui::App) {
     STANDALONE_PDF_TARGET.with(|slot| *slot.borrow_mut() = Some((view, cx.to_async())));
 }
@@ -95,7 +97,14 @@ fn with_media_target(
     let target = if let Some(req_id) = request_id {
         PENDING_MEDIA_TARGETS.with(|slot| slot.borrow().get(&req_id).cloned())
     } else {
-        STANDALONE_PDF_TARGET.with(|slot| slot.borrow().clone())
+        #[cfg(feature = "standalone-web")]
+        {
+            STANDALONE_PDF_TARGET.with(|slot| slot.borrow().clone())
+        }
+        #[cfg(not(feature = "standalone-web"))]
+        {
+            None
+        }
     };
     let Some((weak, app)) = target else {
         return;
@@ -198,6 +207,7 @@ pub fn finish_picked_media(request_id: f64) {
 }
 
 /// Callback invoked by the Web host to insert an embedded PDF attachment block into the active view.
+#[cfg(feature = "standalone-web")]
 #[wasm_bindgen]
 pub fn deliver_picked_pdf(bytes: &[u8], name: String) {
     if bytes.is_empty() {

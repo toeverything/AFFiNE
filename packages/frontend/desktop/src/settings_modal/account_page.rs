@@ -343,7 +343,7 @@ impl AccountCard {
                     }
                 },
             )
-            .snapshot_text(format!("{name}\n{subtitle}"))
+            .snapshot_text(ui::snap_id!("{name}\n{subtitle}"))
             .bg(if page == Page::Account {
                 palette.hover_color
             } else {

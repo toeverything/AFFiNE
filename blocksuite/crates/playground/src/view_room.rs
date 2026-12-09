@@ -446,7 +446,7 @@ pub(crate) fn web_is_touch_modality(window: &web_sys::Window, viewport_width: f3
     max_touch_points > 0.0 && viewport_width < 768.0
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 fn web_options() -> (PlaygroundOptions, Option<PlaygroundTheme>) {
     let mut options = PlaygroundOptions::default();
     let Some(window) = web_sys::window() else {
@@ -513,7 +513,7 @@ pub fn install_panic_hook() {
 /// The page fetches the fonts from its static font assets, which the preview
 /// workers share through the browser HTTP cache, and calls this once per font
 /// before [`wasm_main`]. Data with zero usable font faces throws.
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn register_web_font(bytes: &[u8]) -> Result<(), wasm_bindgen::JsError> {
     crate::theme::register_web_font_bytes(bytes.to_vec())
@@ -534,7 +534,7 @@ pub(crate) fn fresh_client_id() -> u64 {
     )
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 fn system_theme(appearance: ui::WindowAppearance) -> PlaygroundTheme {
     match appearance {
         ui::WindowAppearance::Light | ui::WindowAppearance::VibrantLight => PlaygroundTheme::Light,
@@ -548,7 +548,7 @@ fn system_theme(appearance: ui::WindowAppearance) -> PlaygroundTheme {
 /// [`register_web_font`]. It throws before it starts the application when the
 /// fonts miss a required family. The Web thin host (`/host/`) loads the same
 /// module only for its CRDT helpers and never calls it.
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", feature = "standalone-web"))]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn wasm_main() -> Result<(), wasm_bindgen::JsError> {
     crate::theme::check_web_fonts()

@@ -4,11 +4,14 @@
 
 mod media_picker;
 
+#[cfg(feature = "standalone-web")]
+#[allow(unused_imports)]
+pub use media_picker::deliver_picked_pdf;
 pub(crate) use media_picker::*;
 #[allow(unused_imports)]
 pub use media_picker::{
-    deliver_picked_attachment_for, deliver_picked_image_for, deliver_picked_pdf,
-    finish_picked_media, report_oversized_picked_media,
+    deliver_picked_attachment_for, deliver_picked_image_for, finish_picked_media,
+    report_oversized_picked_media,
 };
 
 use std::{

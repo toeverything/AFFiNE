@@ -564,7 +564,7 @@ pub(super) fn line_width_slider(
         let mut node = div()
             .id((id, idx))
             .snapshot(child_snap(&snap, key), Some(MODAL_ID))
-            .snapshot_text(format!("{key}px"))
+            .snapshot_text(ui::snap_id!("{key}px"))
             .absolute()
             .left(px(idx as f32 * SLIDER_STEP_PX))
             .top_0()

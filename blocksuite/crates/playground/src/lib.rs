@@ -68,7 +68,7 @@ pub use touch_selection::{
     SELECTION_ACTION_SELECT_ALL, SelectionEndpointAnchor, SelectionRectGeometry,
 };
 pub use view_room::register_platform_file_pickers;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "standalone-web"))]
 pub use view_room::wasm_main;
 
 use blocksuite_playground_doc::{
