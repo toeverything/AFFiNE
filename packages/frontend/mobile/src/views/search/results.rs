@@ -241,11 +241,11 @@ fn render_doc_hit_list(
         let hit_id = ui::SharedString::from(format!("mobile.search.hit.{doc_id}"));
         let doc = state.doc_by_id(&doc_id);
         let body_preview = doc.map_or("", |d| d.body_preview.as_str());
-        let doc_icon = match doc.map_or(HomeDocIcon::Page, HomeDocIcon::from_doc) {
-            HomeDocIcon::Page => icons::PAGE,
-            HomeDocIcon::Edgeless => icons::EDGELESS,
-            HomeDocIcon::Today => icons::TODAY,
-        };
+        let doc_icon = doc
+            .map_or(HomeDocIcon::Page, |d| {
+                HomeDocIcon::from_doc(d, &state.today_date)
+            })
+            .icon_def();
         let tags = workspace_tags(state.active_workspace(), &hit.matched_tags);
         let row_h = doc_hit_row_height(hit);
         let mut row = div()

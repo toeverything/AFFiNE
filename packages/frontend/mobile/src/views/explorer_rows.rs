@@ -75,11 +75,7 @@ pub(super) fn explorer_doc_row(
     cx: &mut Context<MobileShellView>,
 ) -> impl IntoElement {
     let (palette, dir) = (env.palette, env.dir);
-    let icon = match doc_icon {
-        HomeDocIcon::Page => icons::PAGE,
-        HomeDocIcon::Edgeless => icons::EDGELESS,
-        HomeDocIcon::Today => icons::TODAY,
-    };
+    let icon = doc_icon.icon_def();
     let mut row = row_dir(dir)
         .id(row_id.clone())
         .relative()

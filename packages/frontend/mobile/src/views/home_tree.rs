@@ -10,8 +10,8 @@ use ui_tokens::icons;
 
 use crate::{
     home_model::{
-        DENSE_AT, HEADER_H, HomeDocIcon, HomeGeometry, HomeRow, HomeRowAction, HomeSection, ROW_H,
-        TOP_H, activate_home_row, clamp_scroll, home_model, recent_max_scroll,
+        DENSE_AT, HEADER_H, HomeGeometry, HomeRow, HomeRowAction, HomeSection, ROW_H, TOP_H,
+        activate_home_row, clamp_scroll, home_model, recent_max_scroll,
     },
     state::MobileAppState,
 };
@@ -187,14 +187,7 @@ fn render_row(
                 .child(tree_icon(icons::FOLDER, palette))
                 .into_any_element(),
         ),
-        HomeRowAction::OpenDoc(_, _, doc_icon) => {
-            let icon_def = match doc_icon {
-                HomeDocIcon::Page => icons::PAGE,
-                HomeDocIcon::Edgeless => icons::EDGELESS,
-                HomeDocIcon::Today => icons::TODAY,
-            };
-            Some(tree_icon(icon_def, palette))
-        }
+        HomeRowAction::OpenDoc(_, _, doc_icon) => Some(tree_icon(doc_icon.icon_def(), palette)),
         HomeRowAction::Navigate(affine_client::NavTarget::Folder(_)) => {
             Some(tree_icon(icons::FOLDER, palette))
         }

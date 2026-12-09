@@ -10,6 +10,7 @@ use affine_client::{
     DirectKind, FolderForest, FolderForestState, FolderPlacement, NavTarget, Origin,
 };
 use affine_store::workspace_db::{FavoriteKind, FolderRow};
+use ui_tokens::{IconDef, icons};
 
 use crate::{
     explorer_model::row_window_overscan,
@@ -93,17 +94,33 @@ pub(crate) struct HomeDocRow {
 pub(crate) enum HomeDocIcon {
     Page,
     Edgeless,
+    Yesterday,
     Today,
+    Tomorrow,
 }
 
 impl HomeDocIcon {
-    pub(crate) fn from_doc(doc: &MobileDocRecord) -> Self {
-        if doc.journal_date.is_some() {
-            Self::Today
-        } else if doc.primary_mode == DocMode::Edgeless {
-            Self::Edgeless
-        } else {
-            Self::Page
+    pub(crate) fn from_doc(doc: &MobileDocRecord, today_date: &str) -> Self {
+        if let Some(date) = doc.journal_date.as_deref() {
+            return match date.cmp(today_date) {
+                std::cmp::Ordering::Less => Self::Yesterday,
+                std::cmp::Ordering::Equal => Self::Today,
+                std::cmp::Ordering::Greater => Self::Tomorrow,
+            };
+        }
+        match doc.primary_mode {
+            DocMode::Page => Self::Page,
+            DocMode::Edgeless => Self::Edgeless,
+        }
+    }
+
+    pub(crate) fn icon_def(self) -> IconDef {
+        match self {
+            Self::Page => icons::PAGE,
+            Self::Edgeless => icons::EDGELESS,
+            Self::Yesterday => icons::YESTERDAY,
+            Self::Today => icons::TODAY,
+            Self::Tomorrow => icons::TOMORROW,
         }
     }
 }
@@ -135,6 +152,7 @@ pub(crate) struct HomeModel {
 
 pub(crate) struct HomeKey {
     locale: MobileLocale,
+    today_date: String,
     docs_rev: u64,
     folder_rev: u64,
     folders_resolved: bool,
@@ -150,6 +168,7 @@ impl HomeKey {
         let ws = state.active_workspace();
         self.docs_rev == ws.docs_revision()
             && self.locale == state.locale()
+            && self.today_date == state.today_date
             && self.folder_rev == ws.folder_revision
             && self.folders_resolved == ws.folders_resolved
             && self.home_rev == state.home.revision
@@ -183,6 +202,7 @@ pub(crate) fn home_model(state: &mut MobileAppState) -> Arc<HomeModel> {
         || {
             let key = HomeKey {
                 locale: state.locale(),
+                today_date: state.today_date.clone(),
                 docs_rev: ws.docs_revision(),
                 folder_rev: ws.folder_revision,
                 folders_resolved: ws.folders_resolved,
@@ -291,7 +311,7 @@ fn build_model(state: &MobileAppState, forest: &FolderForestState) -> HomeModel 
     }
 }
 
-fn favorite_doc_row(doc: &MobileDocRecord, locale: MobileLocale) -> HomeRow {
+fn favorite_doc_row(doc: &MobileDocRecord, locale: MobileLocale, today_date: &str) -> HomeRow {
     HomeRow {
         id: format!("mobile.home.fav.{}", doc.id),
         title: doc.display_title(locale),
@@ -299,7 +319,7 @@ fn favorite_doc_row(doc: &MobileDocRecord, locale: MobileLocale) -> HomeRow {
         action: HomeRowAction::OpenDoc(
             doc.id.clone(),
             Origin::Direct(DirectKind::Home),
-            HomeDocIcon::from_doc(doc),
+            HomeDocIcon::from_doc(doc, today_date),
         ),
     }
 }
@@ -311,12 +331,13 @@ fn append_favorite_rows(
 ) {
     let ws = state.active_workspace();
     let locale = state.locale();
+    let today_date = state.today_date.as_str();
     let Some(records) = &ws.favorite_records else {
         rows.extend(
             ws.docs()
                 .iter()
                 .filter(|doc| doc.is_favorite && !doc.trashed)
-                .map(|doc| favorite_doc_row(doc, locale)),
+                .map(|doc| favorite_doc_row(doc, locale, today_date)),
         );
         return;
     };
@@ -327,7 +348,7 @@ fn append_favorite_rows(
         let (title, destination) = match target.kind {
             FavoriteKind::Doc => {
                 if let Some(doc) = ws.doc(id).filter(|doc| !doc.trashed) {
-                    rows.push(favorite_doc_row(doc, locale));
+                    rows.push(favorite_doc_row(doc, locale, today_date));
                 }
                 continue;
             }
@@ -438,7 +459,7 @@ fn append_organize_rows(rows: &mut Vec<HomeRow>, state: &MobileAppState, forest:
                     Origin::Placement {
                         link_id: placement.link_id.clone(),
                     },
-                    HomeDocIcon::from_doc(doc),
+                    HomeDocIcon::from_doc(doc, &state.today_date),
                 ),
             }),
         }
@@ -685,6 +706,86 @@ mod tests {
             state.active_workspace().history.current().unwrap().target,
             NavTarget::Folder(folder)
         );
+    }
+
+    #[test]
+    fn home_doc_icon_maps_modes_and_journal_dates_and_invalidates_on_day_rollover() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let mut doc = state.doc_by_id("doc-sync").unwrap().clone();
+        for (mode, journal_date, expected_icon, expected_def) in [
+            (DocMode::Page, None, HomeDocIcon::Page, icons::PAGE),
+            (
+                DocMode::Edgeless,
+                None,
+                HomeDocIcon::Edgeless,
+                icons::EDGELESS,
+            ),
+            (
+                DocMode::Page,
+                Some("2026-11-24"),
+                HomeDocIcon::Yesterday,
+                icons::YESTERDAY,
+            ),
+            (
+                DocMode::Edgeless,
+                Some("2026-11-25"),
+                HomeDocIcon::Today,
+                icons::TODAY,
+            ),
+            (
+                DocMode::Page,
+                Some("2026-11-26"),
+                HomeDocIcon::Tomorrow,
+                icons::TOMORROW,
+            ),
+        ] {
+            doc.primary_mode = mode;
+            doc.journal_date = journal_date.map(str::to_owned);
+            let icon = HomeDocIcon::from_doc(&doc, &state.today_date);
+            assert_eq!(icon, expected_icon, "{mode:?} / {journal_date:?}");
+            assert_eq!(icon.icon_def(), expected_def, "{mode:?} / {journal_date:?}");
+        }
+
+        {
+            let ws = state.active_workspace_mut();
+            ws.doc_mut("doc-journal").unwrap().is_favorite = true;
+            ws.folder_rows.push(FolderRow {
+                id: "l-journal-roll".into(),
+                parent_id: Some("f-eng".into()),
+                data: "doc-journal".into(),
+                folder_type: "doc".into(),
+                index: "a3".into(),
+            });
+            ws.folder_revision += 1;
+        }
+        let icon_for = |model: &HomeModel, id: &str| {
+            model
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .and_then(|row| match &row.action {
+                    HomeRowAction::OpenDoc(_, _, icon) => Some(*icon),
+                    _ => None,
+                })
+        };
+        for (today, expected) in [
+            ("2026-11-24", HomeDocIcon::Tomorrow),
+            ("2026-11-25", HomeDocIcon::Today),
+            ("2026-11-26", HomeDocIcon::Yesterday),
+        ] {
+            state.today_date = today.into();
+            let model = home_model(&mut state);
+            assert_eq!(
+                icon_for(&model, "mobile.home.fav.doc-journal"),
+                Some(expected),
+                "favorite journal icon when today={today}"
+            );
+            assert_eq!(
+                icon_for(&model, "mobile.home.placement.l-journal-roll"),
+                Some(expected),
+                "organize journal icon when today={today}"
+            );
+        }
     }
 
     #[test]

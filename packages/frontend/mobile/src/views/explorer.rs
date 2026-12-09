@@ -372,7 +372,9 @@ fn doc_row(
     };
     let doc_icon = state
         .doc_by_id(doc_id.as_ref())
-        .map_or(HomeDocIcon::Page, HomeDocIcon::from_doc);
+        .map_or(HomeDocIcon::Page, |doc| {
+            HomeDocIcon::from_doc(doc, &state.today_date)
+        });
     explorer_doc_row(
         row.element_id.clone(),
         doc_id.clone(),

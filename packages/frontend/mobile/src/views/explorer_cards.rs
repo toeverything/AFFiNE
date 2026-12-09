@@ -315,24 +315,77 @@ pub(super) fn render_menu(
     accepts_input: bool,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
-    let mut list = div().w_full().flex().flex_col();
-    for (id, label, icon) in menu_actions(state) {
+    let palette = env.palette;
+    let mut list = div()
+        .w_full()
+        .rounded(px(10.0))
+        .bg(palette.bg_canvas)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .overflow_hidden();
+    for (idx, (id, label, icon)) in menu_actions(state).into_iter().enumerate() {
+        if id == MENU_TRASH {
+            list = list.child(
+                div()
+                    .w_full()
+                    .h(px(8.0))
+                    .flex_shrink(0.0)
+                    .bg(palette.bg_pill)
+                    .border_t(px(1.0))
+                    .border_b(px(1.0))
+                    .border_color(palette.border),
+            );
+        } else if idx > 0 {
+            list = list.child(
+                div()
+                    .w_full()
+                    .h(px(1.0))
+                    .flex_shrink(0.0)
+                    .bg(palette.border),
+            );
+        }
+        let text_color = if id == MENU_TRASH {
+            palette.danger
+        } else {
+            palette.text_primary
+        };
+        let icon_color = if id == MENU_TRASH {
+            palette.danger
+        } else if icon == icons::FAVORITED {
+            palette.accent
+        } else {
+            palette.icon_primary
+        };
         let mut row = row_dir(env.dir)
             .id(id)
             .snapshot(ui::snap_id!("{id}"), Some("mobile.sheet.panel"))
             .relative()
             .w_full()
             .h(px(44.0))
-            .px(px(12.0))
-            .gap(px(8.0))
-            .text_color(if id == MENU_TRASH {
-                env.palette.danger
-            } else {
-                env.palette.text_primary
-            })
+            .flex_shrink(0.0)
+            .ps(px(14.0), env.dir)
+            .pe(px(14.0), env.dir)
+            .gap(px(10.0))
             .child(a11y_bounds_probe(id, env.a11y_bounds.clone()))
-            .child(svg().data(icon.svg.as_bytes()).size(px(18.0)))
-            .child(label);
+            .child(
+                svg()
+                    .data(icon.svg.as_bytes())
+                    .size(px(18.0))
+                    .flex_shrink(0.0)
+                    .text_color(icon_color),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(14.0))
+                    .text_color(text_color)
+                    .align_start_for(env.dir)
+                    .child(label),
+            );
         if accepts_input {
             row = row.on_click(cx.listener(move |this, _, _, cx| {
                 let now = this.now_ms(cx);
@@ -535,6 +588,130 @@ impl MobileShellView {
                 }
                 TouchGesture::PinchStart { .. } => self.card_swipe = None,
                 _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use ui::{Application, HeadlessPlatform, audit_frame_snapshot, prelude::*};
+    use ui_tokens::ThemeMode;
+
+    use super::{MENU_DUPLICATE, MENU_FAVORITE, MENU_TRASH};
+    use crate::{
+        MobileLocale, MobileTab, register_mobile_fonts, seed_showcase_state, views::MobileShellView,
+    };
+
+    #[test]
+    fn explorer_doc_actions_menu_draws_visible_icons_and_grouped_separator() {
+        for (mode, favorited) in [
+            (ThemeMode::Light, false),
+            (ThemeMode::Light, true),
+            (ThemeMode::Dark, false),
+            (ThemeMode::Dark, true),
+        ] {
+            let mut state = seed_showcase_state(MobileLocale::En, mode, "2026-11-25");
+            state
+                .active_workspace_mut()
+                .doc_mut("doc-arch")
+                .unwrap()
+                .is_favorite = favorited;
+            state.switch_tab(MobileTab::Explorer, 0.0);
+            assert!(state.open_explorer_doc_actions(
+                "doc-arch",
+                "mobile.explorer.card_menu.mobile.explorer.doc.14:ws-mobile-rustdoc-arch",
+                0.0,
+            ));
+            state.settle_animations(500.0);
+
+            let platform = HeadlessPlatform::new(390, 844, 1.0);
+            let slot = Rc::new(RefCell::new(None));
+            let win_slot = slot.clone();
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                register_mobile_fonts(cx).unwrap();
+                let wh = cx
+                    .open_window(ui::WindowOptions::default(), |_, cx| {
+                        cx.new(|cx| MobileShellView::new(state, cx))
+                    })
+                    .unwrap();
+                *win_slot.borrow_mut() = Some(wh);
+            });
+            let win = slot.borrow_mut().take().unwrap();
+            platform.windows()[0].request_frame();
+            platform.run_until_parked();
+
+            let (snap, img) = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    (
+                        window.frame_snapshot().clone(),
+                        window.render_to_image().unwrap(),
+                    )
+                })
+                .unwrap()
+            });
+            let violations = audit_frame_snapshot(&snap);
+            assert!(
+                violations.is_empty(),
+                "{mode:?} favorited={favorited}: {violations:?}"
+            );
+
+            let fav_rect = snap.elements[MENU_FAVORITE].bounds;
+            let dup_rect = snap.elements[MENU_DUPLICATE].bounds;
+            let trash_rect = snap.elements[MENU_TRASH].bounds;
+            assert!(
+                trash_rect.y - dup_rect.bottom() >= 7.5,
+                "expected grouped separator before Move to Trash ({:?} vs {:?})",
+                dup_rect,
+                trash_rect
+            );
+            assert!(
+                dup_rect.y - fav_rect.bottom() >= 0.5 && dup_rect.y - fav_rect.bottom() <= 2.0,
+                "expected 1px divider between Favorite and Duplicate"
+            );
+
+            for id in [MENU_FAVORITE, MENU_DUPLICATE, MENU_TRASH] {
+                let rect = snap.elements[id].bounds;
+                let bg = img
+                    .get_pixel((rect.x + 4.0) as u32, (rect.y + 4.0) as u32)
+                    .0;
+                let x0 = (rect.x + 14.0).round() as u32;
+                let y0 = (rect.center_y() - 9.0).round() as u32;
+                let mut ink = 0usize;
+                let mut accent_or_danger_ink = 0usize;
+                for dy in 0..18_u32 {
+                    for dx in 0..18_u32 {
+                        let px = img.get_pixel(x0 + dx, y0 + dy).0;
+                        let diff = [0, 1, 2]
+                            .into_iter()
+                            .map(|c| px[c].abs_diff(bg[c]))
+                            .max()
+                            .unwrap_or(0);
+                        if diff >= 24 {
+                            ink += 1;
+                            if id == MENU_TRASH && px[0] > px[1].saturating_add(30) {
+                                accent_or_danger_ink += 1;
+                            } else if id == MENU_FAVORITE
+                                && favorited
+                                && px[2] > px[0].saturating_add(30)
+                            {
+                                accent_or_danger_ink += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    ink >= 24,
+                    "{mode:?} favorited={favorited}: `{id}` icon must paint visible pixels (ink={ink})"
+                );
+                if id == MENU_TRASH || (id == MENU_FAVORITE && favorited) {
+                    assert!(
+                        accent_or_danger_ink >= 16,
+                        "{mode:?} favorited={favorited}: `{id}` icon must use danger/accent tint (tinted={accent_or_danger_ink})"
+                    );
+                }
             }
         }
     }

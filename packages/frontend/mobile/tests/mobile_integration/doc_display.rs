@@ -347,3 +347,231 @@ fn mounted_editor_refreshes_reference_icons_and_titles() {
         }
     }
 }
+
+#[test]
+fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
+    use affine_client::{DirectKind, NavTarget, Origin};
+    use affine_mobile::MobileTab;
+    use std::sync::Arc;
+    use ui::{SvgRenderer, SvgSize, audit_frame_snapshot};
+    use ui_tokens::{IconDef, icons};
+
+    let make_state = || {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, TODAY);
+        let ws = state.active_workspace_mut();
+        let template = ws.doc("doc-sync").unwrap().clone();
+        for doc in ws.docs_mut() {
+            doc.is_favorite = false;
+        }
+        for (id, title, primary_mode, date) in TARGETS {
+            let mut doc = template.clone();
+            doc.id = id.into();
+            doc.title = format!("JournalCheck {title}");
+            doc.primary_mode = primary_mode;
+            doc.journal_date = date.map(str::to_owned);
+            doc.is_favorite = true;
+            doc.body_preview.clear();
+            doc.tags.clear();
+            doc.updated_at_ms = 0;
+            if let Some(existing) = ws.doc_mut(id) {
+                *existing = doc;
+            } else {
+                ws.docs_mut().push(doc);
+            }
+        }
+        ws.collections[0].doc_ids = TARGETS.iter().map(|(id, ..)| (*id).to_owned()).collect();
+        state
+    };
+
+    let expected_icons: [(&str, IconDef); 5] = [
+        ("doc-sync", icons::PAGE),
+        ("board", icons::EDGELESS),
+        ("prev", icons::YESTERDAY),
+        ("day", icons::TODAY),
+        ("next", icons::TOMORROW),
+    ];
+
+    let render = |state: MobileAppState| {
+        let platform = HeadlessPlatform::new(390, 960, 1.0);
+        let handle = Rc::new(Cell::new(None));
+        let app = Application::with_platform(platform.clone()).run_embedded({
+            let handle = handle.clone();
+            move |cx| {
+                register_mobile_fonts(cx).unwrap();
+                handle.set(Some(
+                    cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(0.0), px(0.0)),
+                                size(px(390.0), px(960.0)),
+                            ))),
+                            ..WindowOptions::default()
+                        },
+                        |_, cx| cx.new(|cx| MobileShellView::new(state, cx)),
+                    )
+                    .unwrap(),
+                ));
+            }
+        });
+        let handle = handle.take().unwrap();
+        let window = &platform.windows()[0];
+        window.request_frame();
+        platform.run_until_parked();
+        window.request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    (
+                        window.frame_snapshot().clone(),
+                        window.render_to_image().unwrap(),
+                    )
+                })
+                .unwrap()
+        })
+    };
+
+    let all_candidates: [IconDef; 5] = [
+        icons::PAGE,
+        icons::EDGELESS,
+        icons::YESTERDAY,
+        icons::TODAY,
+        icons::TOMORROW,
+    ];
+    let svg = SvgRenderer::new(Arc::new(()));
+    let expected_masks: Vec<(&'static str, Vec<bool>)> = all_candidates
+        .into_iter()
+        .map(|candidate| {
+            let parsed = svg.parse_svg(candidate.svg.as_bytes()).unwrap();
+            let rendered = svg
+                .render_parsed(&parsed, SvgSize::ExactSize(size(16.into(), 16.into())))
+                .unwrap();
+            let alpha = rendered.as_bytes(0).unwrap();
+            let mask = (0..256)
+                .map(|idx| alpha[idx * 4 + 3] > 75)
+                .collect::<Vec<_>>();
+            (candidate.name, mask)
+        })
+        .collect();
+    let assert_row_icon = |route: &str,
+                           snap: &ui::FrameSnapshot,
+                           pixels: &ui::RgbaImage,
+                           row_id: &str,
+                           x_inset: f32,
+                           y_offset: f32,
+                           icon: IconDef| {
+        let rect = snap
+            .elements
+            .get(row_id)
+            .unwrap_or_else(|| panic!("{route}: missing `{row_id}`"))
+            .bounds;
+        let x = (rect.x + x_inset).round() as i32;
+        let y = (rect.y + y_offset).round() as i32;
+        let bg = pixels
+            .get_pixel((rect.x + 4.0) as u32, (rect.y + 4.0) as u32)
+            .0;
+        let score_mask = |expected_mask: &[bool]| -> (usize, usize) {
+            let mut best = (0usize, 1usize);
+            for y_shift in -1..=1 {
+                for x_shift in -1..=1 {
+                    let mut shared = 0usize;
+                    let mut union = 0usize;
+                    for dy in 0..16_i32 {
+                        for dx in 0..16_i32 {
+                            let expected_ink = expected_mask[(dy * 16 + dx) as usize];
+                            let px = pixels
+                                .get_pixel((x + x_shift + dx) as u32, (y + y_shift + dy) as u32)
+                                .0;
+                            let actual_ink =
+                                px[..3].iter().zip(bg).any(|(a, b)| a.abs_diff(b) > 36);
+                            shared += usize::from(expected_ink && actual_ink);
+                            union += usize::from(expected_ink || actual_ink);
+                        }
+                    }
+                    if union > 0 && shared * best.1 > best.0 * union {
+                        best = (shared, union);
+                    }
+                }
+            }
+            best
+        };
+        let mut scores: Vec<(&'static str, f32, usize, usize)> = expected_masks
+            .iter()
+            .map(|(name, mask)| {
+                let (s, u) = score_mask(mask);
+                (*name, s as f32 / u as f32, s, u)
+            })
+            .collect();
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+        assert_eq!(
+            scores[0].0, icon.name,
+            "{route} `{row_id}` top icon mismatch (expected {}): {scores:?}",
+            icon.name
+        );
+        assert!(
+            scores[0].3 > 16 && scores[0].1 >= 0.72,
+            "{route} `{row_id}` low IoU for {}: {scores:?}",
+            icon.name
+        );
+        assert!(
+            scores[0].1 >= scores[1].1 + 0.02,
+            "{route} `{row_id}` ambiguous icon match for {}: {scores:?}",
+            icon.name
+        );
+    };
+
+    let save_evidence = |name: &str, img: &ui::RgbaImage| {
+        if let Some(dir) = std::env::var_os("MOBILE_JOURNAL_ICONS_EVIDENCE") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            img.save(dir.join(name)).unwrap();
+        }
+    };
+
+    // 1. Home favorites tree
+    let mut home_state = make_state();
+    home_state.switch_tab(MobileTab::Home, 0.0);
+    home_state.home_scroll_y = 260.0;
+    let (home_snap, home_img) = render(home_state);
+    assert!(audit_frame_snapshot(&home_snap).is_empty());
+    save_evidence("home-journals-light.png", &home_img);
+    for (doc_id, icon) in expected_icons {
+        let row_id = format!("mobile.home.fav.{doc_id}");
+        assert_row_icon("home", &home_snap, &home_img, &row_id, 36.0, 14.0, icon);
+    }
+
+    // 2. Explorer collection drilldown
+    let mut exp_state = make_state();
+    exp_state.switch_tab(MobileTab::Explorer, 0.0);
+    exp_state.navigate_target(
+        NavTarget::Collection("col-core".into()),
+        Origin::Direct(DirectKind::AllDocs),
+    );
+    let (exp_snap, exp_img) = render(exp_state);
+    assert!(audit_frame_snapshot(&exp_snap).is_empty());
+    save_evidence("explorer-journals-light.png", &exp_img);
+    for (doc_id, icon) in expected_icons {
+        let row_id = format!("mobile.explorer.doc.14:ws-mobile-rust{doc_id}");
+        assert_row_icon("explorer", &exp_snap, &exp_img, &row_id, 14.0, 14.0, icon);
+    }
+
+    // 3. Search results
+    let mut search_state = make_state();
+    search_state.switch_tab(MobileTab::Search, 0.0);
+    search_state.search_query = "JournalCheck".into();
+    let (search_snap, search_img) = render(search_state);
+    assert!(audit_frame_snapshot(&search_snap).is_empty());
+    save_evidence("search-journals-light.png", &search_img);
+    for (doc_id, icon) in expected_icons {
+        let row_id = format!("mobile.search.hit.{doc_id}");
+        assert_row_icon(
+            "search",
+            &search_snap,
+            &search_img,
+            &row_id,
+            12.0,
+            13.5,
+            icon,
+        );
+    }
+}
