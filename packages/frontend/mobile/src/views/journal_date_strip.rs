@@ -179,6 +179,7 @@ pub(super) fn render_journal_date_strip(
     } else {
         0.0
     };
+    let read_only = state.active_workspace_read_only();
     let mut week_rows = div().w_full().flex().flex_col();
     for (row, week) in weeks.into_iter().enumerate() {
         let top = row as f32 * 48.0 - scroll_y;
@@ -189,6 +190,7 @@ pub(super) fn render_journal_date_strip(
                 days = days.child(div().flex_1().min_w(px(0.0)));
                 continue;
             }
+            let has_journal = state.has_journal_on(&date);
             let id = format!("mobile.page.journal_strip.day.{date}");
             let is_selected = date == selected;
             let text_color = if is_selected {
@@ -234,18 +236,22 @@ pub(super) fn render_journal_date_strip(
                         .text_color(text_color)
                         .child(day_num),
                 );
-            cell = cell.child(div().w(px(3.0)).h(px(3.0)).rounded(px(1.5)).bg(
-                if !state.has_journal_on(&date) {
-                    ui::transparent_black()
-                } else if is_selected {
-                    ui::white()
-                } else {
-                    palette.accent
-                },
-            ));
+            cell = cell.child(
+                div()
+                    .w(px(3.0))
+                    .h(px(3.0))
+                    .rounded(px(1.5))
+                    .bg(if !has_journal {
+                        ui::transparent_black()
+                    } else if is_selected {
+                        ui::white()
+                    } else {
+                        palette.accent
+                    }),
+            );
             if is_selected {
                 cell = cell.bg(palette.accent);
-            } else if !state.active_workspace_read_only() || state.has_journal_on(&date) {
+            } else if !read_only || has_journal {
                 cell = cell.on_click(cx.listener(move |this, _, _, cx| {
                     let t = this.now_ms(cx);
                     this.pick_journal_day(&date, t);

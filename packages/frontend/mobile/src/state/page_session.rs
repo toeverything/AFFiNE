@@ -391,29 +391,23 @@ impl MobileAppState {
             .map_or_else(Vec::new, |date| self.journal_conflicts_on(date))
     }
 
-    fn journals_on<'a>(&'a self, date: &str) -> impl Iterator<Item = &'a MobileDocRecord> {
-        self.active_workspace()
-            .docs()
-            .iter()
-            .filter(move |doc| !doc.trashed && doc.journal_date.as_deref() == Some(date))
+    fn journals_on(&self, date: &str) -> impl Iterator<Item = &MobileDocRecord> {
+        self.active_workspace().journals_on(date)
+    }
+
+    /// First untrashed journal of the active workspace for `date`.
+    pub(crate) fn first_journal_on(&self, date: &str) -> Option<&MobileDocRecord> {
+        self.journals_on(date).next()
     }
 
     /// Whether at least two untrashed journals share this date.
     pub(crate) fn has_journal_conflicts_on(&self, date: &str) -> bool {
-        self.journals_on(date).nth(1).is_some()
+        self.active_workspace().has_journal_conflicts_on(date)
     }
 
     /// Untrashed journals of the active workspace for `date`, when there is more than one.
     pub fn journal_conflicts_on(&self, date: &str) -> Vec<&MobileDocRecord> {
-        let mut journals = self.journals_on(date);
-        match (journals.next(), journals.next()) {
-            (Some(first), Some(second)) => {
-                let mut conflicts = vec![first, second];
-                conflicts.extend(journals);
-                conflicts
-            }
-            _ => Vec::new(),
-        }
+        self.active_workspace().journal_conflicts_on(date)
     }
 
     /// Journals the `JournalConflicts` sheet lists: those of the open journal's date on a page,
@@ -614,7 +608,7 @@ impl MobileAppState {
 
     /// Whether an untrashed journal of the active workspace has the journal date `date`.
     pub fn has_journal_on(&self, date: &str) -> bool {
-        self.journals_on(date).next().is_some()
+        self.active_workspace().has_journal_on(date)
     }
 
     /// Set the tag IDs of an untrashed document of the active workspace.
@@ -738,5 +732,122 @@ mod tests {
         assert!(!s.set_doc_primary_mode_scoped("ws-other", "doc-sync", DocMode::Page));
         assert!(!s.set_doc_primary_mode_scoped(&ws, "doc-trash", DocMode::Edgeless));
         assert!(s.page_readonly("doc-trash"));
+    }
+
+    #[test]
+    fn journal_date_index_matches_linear_scan_across_mutations_clones_and_empty_dates() {
+        let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        let make_doc = |id: &str, trashed: bool, journal_date: Option<&str>| MobileDocRecord {
+            id: id.into(),
+            title: id.into(),
+            body_preview: String::new(),
+            tags: Vec::new(),
+            updated_at_ms: 0,
+            is_favorite: false,
+            trashed,
+            journal_date: journal_date.map(str::to_string),
+            primary_mode: DocMode::Page,
+            clock: 1,
+            outgoing_edges: Vec::new(),
+            blocks: Vec::new(),
+        };
+
+        let ws = s.active_workspace_mut();
+        ws.docs_mut().extend([
+            make_doc("j-single", false, Some("2026-12-01")),
+            make_doc("j-conflict-1", false, Some("2026-12-02")),
+            make_doc("j-conflict-trashed", true, Some("2026-12-02")),
+            make_doc("j-conflict-2", false, Some("2026-12-02")),
+            make_doc("j-conflict-3", false, Some("2026-12-02")),
+            make_doc("j-empty-a", false, Some("")),
+            make_doc("j-empty-b", false, Some("")),
+        ]);
+
+        let assert_matches_linear = |state: &MobileAppState, dates: &[&str]| {
+            for &date in dates {
+                let expected: Vec<&str> = state
+                    .active_workspace()
+                    .docs()
+                    .iter()
+                    .filter(|d| !d.trashed && d.journal_date.as_deref() == Some(date))
+                    .map(|d| d.id.as_str())
+                    .collect();
+                assert_eq!(
+                    state.has_journal_on(date),
+                    !expected.is_empty(),
+                    "has {date}"
+                );
+                assert_eq!(
+                    state.first_journal_on(date).map(|d| d.id.as_str()),
+                    expected.first().copied(),
+                    "first {date}"
+                );
+                let indexed: Vec<&str> = state.journals_on(date).map(|d| d.id.as_str()).collect();
+                assert_eq!(indexed, expected, "list {date}");
+                assert_eq!(
+                    state.has_journal_conflicts_on(date),
+                    expected.len() > 1,
+                    "has_conflicts {date}"
+                );
+                let expected_conflicts = if expected.len() > 1 {
+                    expected
+                } else {
+                    Vec::new()
+                };
+                let indexed_conflicts: Vec<&str> = state
+                    .journal_conflicts_on(date)
+                    .iter()
+                    .map(|d| d.id.as_str())
+                    .collect();
+                assert_eq!(indexed_conflicts, expected_conflicts, "conflicts {date}");
+            }
+        };
+
+        let dates = ["2026-12-01", "2026-12-02", "2026-12-03", ""];
+        assert_matches_linear(&s, &dates);
+
+        // Warm doc_index and check journal_date_index does not bump index_builds,
+        // nor does doc_mut invalidate doc_index.
+        let _ = s.active_workspace().doc("j-conflict-1");
+        let builds_before = s.active_workspace().derived.stats().index_builds;
+        assert!(s.has_journal_on("2026-12-02"));
+        assert_eq!(
+            s.active_workspace().derived.stats().index_builds,
+            builds_before
+        );
+
+        // doc_mut mutating trashed and journal_date invalidates journal_dates immediately
+        // without clearing doc_index.
+        s.active_workspace_mut()
+            .doc_mut("j-conflict-1")
+            .unwrap()
+            .trashed = true;
+        s.active_workspace_mut()
+            .doc_mut("j-conflict-2")
+            .unwrap()
+            .journal_date = Some("2026-12-03".into());
+        assert_matches_linear(&s, &dates);
+        let _ = s.active_workspace().doc("j-conflict-1");
+        assert_eq!(
+            s.active_workspace().derived.stats().index_builds,
+            builds_before
+        );
+
+        // docs_mut add/remove invalidates journal_dates immediately.
+        s.active_workspace_mut()
+            .docs_mut()
+            .retain(|d| d.id != "j-empty-a");
+        s.active_workspace_mut()
+            .docs_mut()
+            .push(make_doc("j-new", false, Some("2026-12-01")));
+        assert_matches_linear(&s, &dates);
+
+        // WorkspaceData::clone() preserves doc_index without incrementing index_builds.
+        assert!(s.active_workspace().doc("j-new").is_some());
+        let cloned = s.active_workspace().clone();
+        let cloned_builds_before = cloned.derived.stats().index_builds;
+        assert!(cloned.doc("j-new").is_some());
+        assert_eq!(cloned.derived.stats().index_builds, cloned_builds_before);
+        assert!(cloned.has_journal_on("2026-12-01"));
     }
 }

@@ -98,6 +98,12 @@ pub(crate) struct NavigationTargets {
     pub(crate) doc_properties: Vec<MobileDocProperty>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct JournalSlots {
+    first: usize,
+    extra: Vec<usize>,
+}
+
 /// Revision bookkeeping of the documents and CRDT caches of one [`WorkspaceData`].
 #[derive(Clone, Debug)]
 pub(crate) struct DocRevisions {
@@ -110,6 +116,7 @@ pub(crate) struct DocRevisions {
     crdt: HashMap<String, u64>,
     crdt_generation: u64,
     index: OnceLock<HashMap<String, usize>>,
+    journal_dates: OnceLock<HashMap<String, JournalSlots>>,
 }
 
 impl Default for DocRevisions {
@@ -122,6 +129,7 @@ impl Default for DocRevisions {
             crdt: HashMap::new(),
             crdt_generation: rev,
             index: OnceLock::new(),
+            journal_dates: OnceLock::new(),
         }
     }
 }
@@ -309,6 +317,7 @@ impl WorkspaceData {
         self.revisions.bulk = rev;
         self.revisions.changes.clear();
         self.revisions.index = OnceLock::new();
+        self.revisions.journal_dates = OnceLock::new();
         &mut self.docs
     }
 
@@ -329,6 +338,7 @@ impl WorkspaceData {
         } else {
             self.revisions.changes.push((rev, id.to_string()));
         }
+        self.revisions.journal_dates = OnceLock::new();
         self.docs.get_mut(idx)
     }
 
@@ -369,6 +379,53 @@ impl WorkspaceData {
                 .map(|(i, d)| (d.id.clone(), i))
                 .collect()
         })
+    }
+
+    pub(crate) fn journal_date_index(&self) -> &HashMap<String, JournalSlots> {
+        self.revisions.journal_dates.get_or_init(|| {
+            let mut map: HashMap<String, JournalSlots> = HashMap::new();
+            for (idx, doc) in self.docs.iter().enumerate() {
+                if let (false, Some(date)) = (doc.trashed, doc.journal_date.as_deref()) {
+                    map.entry(date.to_string())
+                        .and_modify(|s| s.extra.push(idx))
+                        .or_insert_with(|| JournalSlots {
+                            first: idx,
+                            extra: Vec::new(),
+                        });
+                }
+            }
+            map
+        })
+    }
+
+    /// Untrashed journals of this workspace for `date`, in document slice order.
+    pub(crate) fn journals_on(&self, date: &str) -> impl Iterator<Item = &MobileDocRecord> {
+        self.journal_date_index()
+            .get(date)
+            .into_iter()
+            .flat_map(|s| std::iter::once(s.first).chain(s.extra.iter().copied()))
+            .filter_map(|idx| self.docs.get(idx))
+    }
+
+    /// Whether an untrashed journal of this workspace has `date`.
+    pub(crate) fn has_journal_on(&self, date: &str) -> bool {
+        self.journal_date_index().contains_key(date)
+    }
+
+    /// Whether at least two untrashed journals of this workspace share `date`.
+    pub(crate) fn has_journal_conflicts_on(&self, date: &str) -> bool {
+        self.journal_date_index()
+            .get(date)
+            .is_some_and(|s| !s.extra.is_empty())
+    }
+
+    /// Untrashed journals of this workspace for `date`, when there is more than one.
+    pub(crate) fn journal_conflicts_on(&self, date: &str) -> Vec<&MobileDocRecord> {
+        if self.has_journal_conflicts_on(date) {
+            self.journals_on(date).collect()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Cached Yjs V1 CRDT state bytes per document id.

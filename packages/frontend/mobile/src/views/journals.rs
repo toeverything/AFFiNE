@@ -278,11 +278,7 @@ pub(super) fn render_journals(
         .child(weekdays)
         .child(days);
 
-    let selected_doc = state
-        .active_workspace()
-        .docs()
-        .iter()
-        .find(|d| !d.trashed && d.journal_date.as_deref() == Some(selected_date.as_str()));
+    let selected_doc = state.first_journal_on(&selected_date);
     let has_entry = selected_doc.is_some();
     let (card_eyebrow, card_title) =
         journal_card_copy(&selected_date, &state.today_date, selected_doc, locale);
