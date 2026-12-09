@@ -394,7 +394,7 @@ pub(super) fn render_add_pinned_menu(
                             .flex_shrink(0.0)
                             .text_color(palette.text_secondary),
                     )
-                    .child("New collection"),
+                    .child(t.new_collection),
             );
     }
 

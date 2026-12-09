@@ -18,7 +18,8 @@ pub(crate) fn recovery_banner(
 ) -> Option<AnyElement> {
     #[cfg(target_arch = "wasm32")]
     if shell.cloud.web_storage_failed {
-        let message = "Cannot save workspace changes on this device. The app will try again.";
+        let message =
+            crate::i18n::collab_surfaces(&shell.state.display_language).web_storage_save_failed;
         return Some(
             div()
                 .id("desktop.shell.workspace_save_failed")
@@ -62,7 +63,7 @@ pub(crate) fn recovery_banner(
                 .child(
                     action_button(
                         "desktop.shell.workspace_open_failed_dismiss",
-                        "Dismiss",
+                        crate::i18n::collab_surfaces(&shell.state.display_language).dismiss,
                         palette,
                         false,
                         false,
@@ -82,6 +83,7 @@ pub(crate) fn recovery_banner(
     if access != AccountAccess::ReauthRequired {
         return None;
     }
+    let lang = &shell.state.display_language;
     Some(
         div()
             .id("desktop.shell.session_expired")
@@ -97,13 +99,13 @@ pub(crate) fn recovery_banner(
             .border_b_1()
             .border_color(palette.border)
             .child(note(
-                "Your session expired. Sign in to resume sync.",
+                crate::i18n::collab_surfaces(lang).session_expired_notice,
                 palette,
             ))
             .child(
                 action_button(
                     "desktop.shell.session_sign_in",
-                    "Sign in",
+                    crate::i18n::workbench(lang).sign_in,
                     palette,
                     false,
                     shell.cloud.busy,

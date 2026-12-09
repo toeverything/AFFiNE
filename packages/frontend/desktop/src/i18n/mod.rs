@@ -1,6 +1,9 @@
 //! Zero-allocation static localization tables and runtime lookup for the main desktop workbench.
 
 mod cjk;
+mod collab_surfaces;
+mod collab_surfaces_a;
+mod collab_surfaces_b;
 mod comments_notifications;
 mod comments_notifications_a;
 mod comments_notifications_b;
@@ -15,6 +18,8 @@ mod global_b;
 mod header_menu;
 mod helpers;
 pub(crate) mod history;
+mod history_a;
+mod history_b;
 mod labels;
 mod labels_a;
 mod labels_b;
@@ -29,6 +34,7 @@ mod sign_in;
 mod sign_in_a;
 mod sign_in_b;
 
+pub use collab_surfaces::*;
 pub use comments_notifications::*;
 pub use export_menu::*;
 pub use filters::*;

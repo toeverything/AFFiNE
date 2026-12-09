@@ -2,12 +2,20 @@ use affine_client::history::{HistoryBlockChange, HistoryDiff, HistoryLineChange}
 use ui::{Div, FontWeight, InteractiveElement, ParentElement, Styled, div, px};
 
 use super::MODAL_SNAPSHOT_ID;
-use crate::{DesktopFlexExt as _, DesktopPalette, i18n::history as copy_text};
+use crate::{
+    DesktopFlexExt as _, DesktopPalette,
+    i18n::{Locale, history as history_i18n},
+};
 
 const MAX_DIFF_BLOCKS: usize = 100;
 const MAX_DIFF_LINES: usize = 200;
 
-pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -> Div {
+pub(super) fn render_history_diff(
+    diff: &HistoryDiff,
+    locale: Locale,
+    palette: DesktopPalette,
+) -> Div {
+    let copy_text = history_i18n::history_for(locale);
     let mut container = div()
         .snapshot(
             ui::snap_id!("desktop.history.diff_body"),
@@ -34,7 +42,7 @@ pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_secondary)
-                        .child(copy_text::TITLE_CHANGE),
+                        .child(copy_text.title_change),
                 )
                 .child(
                     div()
@@ -56,7 +64,7 @@ pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -
             div()
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child(copy_text::NO_BLOCK_CHANGES),
+                .child(copy_text.no_block_changes),
         );
     }
 
@@ -64,7 +72,7 @@ pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -
         let card = match change {
             HistoryBlockChange::Added(summary) => diff_block_card(
                 idx,
-                copy_text::ADDED,
+                copy_text.added,
                 &summary.flavour,
                 &summary.id,
                 palette.accent,
@@ -77,13 +85,13 @@ pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -
                     .child(format!("+ {}", summary.text)),
             )
             .children(render_changed_props(
-                "Properties",
+                copy_text.properties,
                 &summary.properties,
                 palette,
             )),
             HistoryBlockChange::Removed(summary) => diff_block_card(
                 idx,
-                copy_text::REMOVED,
+                copy_text.removed,
                 &summary.flavour,
                 &summary.id,
                 palette.danger,
@@ -96,7 +104,7 @@ pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -
                     .child(format!("- {}", summary.text)),
             )
             .children(render_changed_props(
-                "Properties",
+                copy_text.properties,
                 &summary.properties,
                 palette,
             )),
@@ -107,7 +115,7 @@ pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -
             } => {
                 let mut card = diff_block_card(
                     idx,
-                    copy_text::MODIFIED,
+                    copy_text.modified,
                     &after.flavour,
                     &after.id,
                     palette.text_primary,
@@ -133,17 +141,20 @@ pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -
                         div()
                             .text_size(px(12.0))
                             .text_color(palette.text_secondary)
-                            .child(copy_text::omitted_diff_lines(lines.len() - MAX_DIFF_LINES)),
+                            .child(history_i18n::omitted_diff_lines(
+                                locale,
+                                lines.len() - MAX_DIFF_LINES,
+                            )),
                     );
                 }
                 card = card
                     .children(render_changed_props(
-                        copy_text::PREVIOUS_PROPERTIES,
+                        copy_text.previous_properties,
                         &before.properties,
                         palette,
                     ))
                     .children(render_changed_props(
-                        copy_text::RESTORED_PROPERTIES,
+                        copy_text.restored_properties,
                         &after.properties,
                         palette,
                     ));
@@ -158,7 +169,8 @@ pub(super) fn render_history_diff(diff: &HistoryDiff, palette: DesktopPalette) -
             div()
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
-                .child(copy_text::omitted_diff_blocks(
+                .child(history_i18n::omitted_diff_blocks(
+                    locale,
                     MAX_DIFF_BLOCKS,
                     diff.blocks.len() - MAX_DIFF_BLOCKS,
                 )),

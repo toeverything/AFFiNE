@@ -37,7 +37,6 @@ use crate::{
 const PRESENT_ID: &str = "desktop.inspector.frame.present";
 const EMPTY_ID: &str = "desktop.inspector.frame.empty";
 const LIST_ID: &str = "desktop.inspector.frame.list";
-const EMPTY_TEXT: &str = "Add frames to organize and present your Edgeless";
 /// `var(--light-brand-color, #1e96eb)`: no theme sets the variable, so both themes use the fallback.
 const SELECTED_BORDER: u32 = 0x1e96eb;
 const PREVIEW_HEIGHT: f32 = 170.0;
@@ -285,6 +284,7 @@ impl RenderOnce for FramePanel {
             &self.shell.read(app).state.display_language,
             app,
         );
+        let copy = crate::i18n::collab_surfaces(&self.shell.read(app).state.display_language);
         let header = div()
             .h(px(36.0))
             .px(px(8.0))
@@ -307,7 +307,7 @@ impl RenderOnce for FramePanel {
                             .text_ellipsis()
                             .text_size(px(14.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .child("All frames"),
+                            .child(copy.all_frames),
                     )
                     .child(frame_settings::settings_gear_button(
                         &settings_menu,
@@ -344,7 +344,7 @@ impl RenderOnce for FramePanel {
                             .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
-                    .child("Presentation")
+                    .child(copy.presentation)
                     .on_click(move |_, window, app| {
                         shell.update(app, |shell, cx| {
                             if let Some(editor) = present_target.active_editor(shell, cx) {
@@ -364,7 +364,7 @@ impl RenderOnce for FramePanel {
             div()
                 .id(EMPTY_ID)
                 .snapshot(ui::snap_id!("{EMPTY_ID}"), Some("desktop.inspector"))
-                .snapshot_text(EMPTY_TEXT)
+                .snapshot_text(copy.frames_empty)
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -380,7 +380,7 @@ impl RenderOnce for FramePanel {
                             .text_size(px(15.0))
                             .line_height(px(24.0))
                             .text_color(palette.text_secondary)
-                            .child(EMPTY_TEXT),
+                            .child(copy.frames_empty),
                     ),
                 ))
                 .into_any_element()

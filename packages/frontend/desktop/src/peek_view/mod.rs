@@ -556,7 +556,7 @@ pub(crate) fn render_peek_doc_info_modal(
         .justify_between()
         .text_size(px(18.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .child("Page information")
+        .child(crate::i18n::header_menu(&shell.state.display_language).page_information)
         .child(
             div()
                 .id("desktop.header.dialog.close")
@@ -676,7 +676,10 @@ impl RenderOnce for PeekModal {
                 .h_full()
                 .text_size(px(14.0))
                 .text_color(palette.text_muted)
-                .child("Document not found")
+                .child(
+                    crate::i18n::workbench(&self.shell.read(app).state.display_language)
+                        .doc_not_found,
+                )
                 .into_any_element()
         };
 

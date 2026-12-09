@@ -156,6 +156,9 @@ impl RenderOnce for OutlineRail {
                 .map(|index| first_heading + index),
         };
         let colors = RailColors::new(shell.state.theme);
+        let toc_title = crate::i18n::shell_menu(&shell.state.display_language).outline;
+        let open_tooltip =
+            crate::i18n::collab_surfaces(&shell.state.display_language).open_in_sidebar;
 
         let list = VirtualList::fixed(count, ROW_HEIGHT);
         let list_height = list
@@ -308,28 +311,30 @@ impl RenderOnce for OutlineRail {
                 row.style().justify_content = Some(ui::JustifyContent::FlexStart);
                 rows = rows.child(row);
             }
-            let panel = panel.child(self.header(collapse, colors)).child(
-                div()
-                    .id(ElementId::NamedInteger(
-                        SharedString::new_static("outline-rail-list"),
-                        self.pane,
-                    ))
-                    .h(px(list_height))
-                    .w_full()
-                    .overflow_hidden()
-                    .on_scroll(move |event, _, app| {
-                        scroll.update(app, |offset, cx| {
-                            let (_, dy) = wheel_delta(event, 0.0);
-                            let mut axis = ScrollAxis::new(*offset, max_scroll);
-                            if axis.apply(dy) {
-                                *offset = axis.offset;
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .child(rows),
-            );
+            let panel = panel
+                .child(self.header(collapse, colors, toc_title, open_tooltip))
+                .child(
+                    div()
+                        .id(ElementId::NamedInteger(
+                            SharedString::new_static("outline-rail-list"),
+                            self.pane,
+                        ))
+                        .h(px(list_height))
+                        .w_full()
+                        .overflow_hidden()
+                        .on_scroll(move |event, _, app| {
+                            scroll.update(app, |offset, cx| {
+                                let (_, dy) = wheel_delta(event, 0.0);
+                                let mut axis = ScrollAxis::new(*offset, max_scroll);
+                                if axis.apply(dy) {
+                                    *offset = axis.offset;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .child(rows),
+                );
             div()
                 .flex()
                 .items_start()
@@ -371,7 +376,13 @@ impl OutlineRail {
     /// `Table of Contents` and the `Open in sidebar` button above the heading list. The
     /// button collapses the panel and opens the Outline tab of the right sidebar for this
     /// pane, which hides the rail.
-    fn header(&self, hovered: Entity<bool>, colors: RailColors) -> impl IntoElement + use<> {
+    fn header(
+        &self,
+        hovered: Entity<bool>,
+        colors: RailColors,
+        toc_title: &'static str,
+        open_tooltip: &'static str,
+    ) -> impl IntoElement + use<> {
         let palette = self.palette;
         let shell = self.shell.clone();
         let workspace = self.workspace.clone();
@@ -412,7 +423,7 @@ impl OutlineRail {
                     .text_color(colors.icon),
             );
         open.interactivity()
-            .tooltip(move |_, app| app.new(|_| OpenTooltip(palette)).into());
+            .tooltip(move |_, app| app.new(|_| OpenTooltip(palette, open_tooltip)).into());
         div()
             .h(px(HEADER_HEIGHT))
             .w_full()
@@ -430,13 +441,13 @@ impl OutlineRail {
                     .line_height(px(20.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_secondary)
-                    .child("Table of Contents"),
+                    .child(toc_title),
             )
             .child(open)
     }
 }
 
-struct OpenTooltip(DesktopPalette);
+struct OpenTooltip(DesktopPalette, &'static str);
 
 impl ui::Render for OpenTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -447,7 +458,7 @@ impl ui::Render for OpenTooltip {
             .bg(self.0.bg_elevated)
             .text_color(self.0.text_primary)
             .text_size(px(12.0))
-            .child("Open in sidebar")
+            .child(self.1)
     }
 }
 

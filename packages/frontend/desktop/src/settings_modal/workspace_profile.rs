@@ -305,7 +305,10 @@ impl SettingsModal {
                         cx.notify();
                     });
                 })
-                .snapshot_text("Change workspace avatar")
+                .snapshot_text(
+                    crate::i18n::collab_surfaces(&self.shell.read(app).state().display_language)
+                        .change_workspace_avatar,
+                )
                 .child(portrait),
             )
         } else {
@@ -504,10 +507,11 @@ impl SettingsModal {
             );
         }
         let palette = self.palette;
+        let copy = crate::i18n::collab_surfaces(&self.shell.read(app).state().display_language);
         let notice = feedback.read(app).map(|feedback| {
             let (text, color) = match feedback {
-                RenameFeedback::Saved => ("Saved", palette.text_secondary),
-                RenameFeedback::Failed => ("Could not save the workspace name.", palette.danger),
+                RenameFeedback::Saved => (copy.workspace_name_saved, palette.text_secondary),
+                RenameFeedback::Failed => (copy.workspace_name_save_failed, palette.danger),
             };
             div()
                 .snapshot(

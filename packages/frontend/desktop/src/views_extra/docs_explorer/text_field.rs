@@ -21,6 +21,7 @@ pub(super) struct TextField {
     shell: Entity<DesktopShellView>,
     snapshot: (SharedString, &'static str),
     search: bool,
+    tag_search: bool,
 }
 
 impl TextField {
@@ -29,17 +30,19 @@ impl TextField {
         shell: Entity<DesktopShellView>,
         on_change: impl Fn(&str, &mut App) + 'static,
     ) -> Self {
-        Self::new(
+        let mut field = Self::new(
             focus,
             shell,
             (
                 "desktop.explorer.tag_search".into(),
                 "desktop.explorer.menu",
             ),
-            "Search tags",
+            "",
             String::new(),
             on_change,
-        )
+        );
+        field.tag_search = true;
+        field
     }
 
     pub(super) fn new(
@@ -58,6 +61,7 @@ impl TextField {
             shell,
             snapshot,
             search: true,
+            tag_search: false,
         }
     }
 
@@ -76,7 +80,19 @@ impl TextField {
 
 impl Render for TextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::palette_for(self.shell.read(cx).state.theme);
+        let (theme, tag_placeholder) = {
+            let shell = self.shell.read(cx);
+            (
+                shell.state.theme,
+                self.tag_search.then(|| {
+                    crate::i18n::collab_surfaces(&shell.state.display_language).search_tags
+                }),
+            )
+        };
+        if let Some(placeholder) = tag_placeholder {
+            self.field.placeholder = placeholder;
+        }
+        let palette = crate::palette_for(theme);
         let (id, parent) = self.snapshot.clone();
         let text = self.field.core.buffer.text();
         // A plain field reports its value. A search field also reports its prompt.

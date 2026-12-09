@@ -8,7 +8,11 @@ use ui::{
 
 use crate::{
     CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopShellView,
-    cloud::{InviteOutcomeKind, collab::format_invite_accepted_message, view::action_button},
+    cloud::{InviteOutcomeKind, view::action_button},
+    i18n::{
+        Locale, collab_surfaces_for, invite_for_email, invite_invited_by, invite_joined,
+        invite_workspace_on, workbench_for,
+    },
     workbench::backdrop,
 };
 
@@ -22,6 +26,9 @@ pub(crate) fn render_invite_modal(
     cx: &mut Context<DesktopShellView>,
 ) -> Option<AnyElement> {
     let invite = shell.collab.invite.as_ref()?;
+    let locale = Locale::parse(&shell.state.display_language);
+    let copy = collab_surfaces_for(locale);
+    let workbench = workbench_for(locale);
     let signed_in = shell.active_scope_for_origin(&invite.origin).is_some();
     let host = invite
         .origin
@@ -38,7 +45,7 @@ pub(crate) fn render_invite_modal(
             ui::snap_id!("desktop.invite.close"),
             Some(MODAL_SNAPSHOT_ID),
         )
-        .snapshot_text("Close")
+        .snapshot_text(copy.close)
         .size(px(30.0))
         .rounded(px(15.0))
         .flex()
@@ -64,13 +71,14 @@ pub(crate) fn render_invite_modal(
                 .text_size(px(18.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_primary)
-                .child("Workspace invitation"),
+                .child(copy.invite_title),
         )
         .child(close);
 
     let mut body = div().flex().flex_col().gap(px(12.0));
 
     if !signed_in {
+        let workspace_on_host = invite_workspace_on(locale, host);
         body = body
             .child(
                 div()
@@ -79,7 +87,7 @@ pub(crate) fn render_invite_modal(
                         ui::snap_id!("desktop.invite.signed_out_card"),
                         Some(MODAL_SNAPSHOT_ID),
                     )
-                    .snapshot_text(format!("A workspace on {host}"))
+                    .snapshot_text(workspace_on_host.clone())
                     .p(px(14.0))
                     .rounded(px(8.0))
                     .bg(palette.bg_surface)
@@ -93,19 +101,19 @@ pub(crate) fn render_invite_modal(
                             .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
-                            .child(format!("A workspace on {host}")),
+                            .child(workspace_on_host),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(palette.text_secondary)
-                            .child("Sign in to preview and accept this workspace invitation."),
+                            .child(copy.invite_sign_in_prompt),
                     ),
             )
             .child(
                 action_button(
                     "invite-sign-in",
-                    "Sign in to accept",
+                    copy.invite_sign_in_action,
                     palette,
                     true,
                     shell.cloud.busy,
@@ -121,52 +129,38 @@ pub(crate) fn render_invite_modal(
                     ui::snap_id!("desktop.invite.loading"),
                     Some(MODAL_SNAPSHOT_ID),
                 )
-                .snapshot_text("Loading...")
+                .snapshot_text(copy.loading)
                 .py(px(16.0))
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child("Loading..."),
+                .child(copy.loading),
         );
     } else if let Some(outcome) = &invite.outcome {
         let (msg, is_error) = match outcome {
-            InviteOutcomeKind::Accepted(name) => {
-                (format_invite_accepted_message(name.as_deref()), false)
+            InviteOutcomeKind::Accepted(name) => (invite_joined(locale, name.as_deref()), false),
+            InviteOutcomeKind::Status(MemberInviteStatus::UnderReview) => {
+                (copy.invite_status_under_review.to_owned(), false)
             }
-            InviteOutcomeKind::Status(MemberInviteStatus::UnderReview) => (
-                "Request submitted. Waiting for workspace admin approval.".to_owned(),
-                false,
-            ),
             InviteOutcomeKind::Status(MemberInviteStatus::Pending) => {
-                ("Invitation is pending confirmation.".to_owned(), false)
+                (copy.invite_status_pending.to_owned(), false)
             }
             InviteOutcomeKind::Status(
                 MemberInviteStatus::NeedMoreSeat | MemberInviteStatus::NeedMoreSeatAndReview,
-            ) => (
-                "This workspace has reached its member seat limit.".to_owned(),
-                true,
-            ),
+            ) => (copy.invite_status_seat_limit.to_owned(), true),
             InviteOutcomeKind::Status(MemberInviteStatus::AllocatingSeat) => {
-                ("Allocating a seat for your account...".to_owned(), false)
+                (copy.invite_status_allocating_seat.to_owned(), false)
             }
             InviteOutcomeKind::Status(MemberInviteStatus::Accepted) => {
-                ("Joined workspace.".to_owned(), false)
+                (copy.invite_status_accepted.to_owned(), false)
             }
-            InviteOutcomeKind::AlreadyMember => (
-                "You are already a member of this workspace.".to_owned(),
-                false,
-            ),
-            InviteOutcomeKind::SeatLimitReached => (
-                "This workspace has reached its member seat limit.".to_owned(),
-                true,
-            ),
-            InviteOutcomeKind::ExpiredOrRevoked => (
-                "This invitation has expired or been revoked.".to_owned(),
-                true,
-            ),
-            InviteOutcomeKind::OtherAccount => (
-                "This invitation belongs to a different account.".to_owned(),
-                true,
-            ),
+            InviteOutcomeKind::AlreadyMember => {
+                (copy.invite_status_already_member.to_owned(), false)
+            }
+            InviteOutcomeKind::SeatLimitReached => (copy.invite_status_seat_limit.to_owned(), true),
+            InviteOutcomeKind::ExpiredOrRevoked => {
+                (copy.invite_status_expired_or_revoked.to_owned(), true)
+            }
+            InviteOutcomeKind::OtherAccount => (copy.invite_status_other_account.to_owned(), true),
         };
         body = body
             .child(
@@ -191,7 +185,7 @@ pub(crate) fn render_invite_modal(
                     .child(msg),
             )
             .child(
-                action_button("invite-done", "Close", palette, true, false)
+                action_button("invite-done", copy.close, palette, true, false)
                     .snapshot(ui::snap_id!("desktop.invite.done"), None)
                     .on_click(cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx))),
             );
@@ -201,20 +195,20 @@ pub(crate) fn render_invite_modal(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Untitled workspace")
+            .unwrap_or(copy.invite_untitled_workspace)
             .to_owned();
         let inviter = preview
             .inviter_name
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|name| format!("Invited by {name}"));
+            .map(|name| invite_invited_by(locale, name));
         let target_email = preview
             .email
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|email| format!("For {email}"));
+            .map(|email| invite_for_email(locale, email));
 
         let mut card = div()
             .id("invite-preview")
@@ -269,9 +263,9 @@ pub(crate) fn render_invite_modal(
                     action_button(
                         "invite-accept",
                         if invite.accepting {
-                            "Accepting..."
+                            copy.invite_accepting
                         } else {
-                            "Accept invitation"
+                            copy.invite_accept
                         },
                         palette,
                         true,
@@ -282,9 +276,15 @@ pub(crate) fn render_invite_modal(
                     .on_click(cx.listener(|shell, _, _, cx| shell.accept_current_invite(cx))),
                 )
                 .child(
-                    action_button("invite-cancel", "Cancel", palette, false, invite.is_busy())
-                        .snapshot(ui::snap_id!("desktop.invite.cancel"), None)
-                        .on_click(cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx))),
+                    action_button(
+                        "invite-cancel",
+                        workbench.cancel,
+                        palette,
+                        false,
+                        invite.is_busy(),
+                    )
+                    .snapshot(ui::snap_id!("desktop.invite.cancel"), None)
+                    .on_click(cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx))),
                 ),
         );
     }

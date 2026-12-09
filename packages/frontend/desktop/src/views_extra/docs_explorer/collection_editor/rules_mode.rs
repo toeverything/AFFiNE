@@ -31,6 +31,7 @@ pub(super) fn render(
     let palette = ecx.palette;
     let viewport = f32::from(window.viewport_size().height);
     let menu = filters::render_menu(&editor.value.filters, store, &ecx.filters, viewport, app);
+    let tips_copy = crate::i18n::collab_surfaces_for(ecx.locale);
     let tips = div()
         .snapshot(
             "desktop.collection_editor.rules.tips",
@@ -52,7 +53,7 @@ pub(super) fn render(
             div()
                 .min_w_0()
                 .truncate()
-                .child("Docs that meet the rules will be added to the current collection"),
+                .child(tips_copy.collection_rules_tips_prefix),
         )
         .child(
             div()
@@ -60,8 +61,16 @@ pub(super) fn render(
                 .italic()
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .text_color(palette.accent)
-                .child("automatically"),
-        );
+                .child(tips_copy.collection_rules_tips_highlight),
+        )
+        .when(!tips_copy.collection_rules_tips_suffix.is_empty(), |row| {
+            row.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(tips_copy.collection_rules_tips_suffix),
+            )
+        });
     let left = div()
         .flex()
         .flex_1()

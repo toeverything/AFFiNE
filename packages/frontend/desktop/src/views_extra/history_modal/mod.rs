@@ -17,7 +17,7 @@ use ui::{
 use crate::{
     CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopShellView,
     cloud::{HistoryTab, view::action_button},
-    i18n::history as copy_text,
+    i18n::{Locale, history as history_i18n},
     workbench::backdrop,
 };
 
@@ -36,9 +36,11 @@ pub(crate) fn render_history_modal(
     let width = (vw - 48.0).clamp(0.0, 980.0);
     let height = (vh - 64.0).clamp(0.0, 680.0);
     let language = &shell.state.display_language;
+    let locale = Locale::parse(language);
+    let copy_text = history_i18n::history_for(locale);
     let copy = crate::i18n::history_timeline(language);
-    let workbench = crate::i18n::workbench(language);
-    let comments = crate::i18n::comments_notifications(language);
+    let workbench = crate::i18n::workbench_for(locale);
+    let comments = crate::i18n::comments_notifications_for(locale);
     let busy = history.is_busy();
     let restoring = history.restoring;
 
@@ -48,7 +50,7 @@ pub(crate) fn render_history_modal(
             ui::snap_id!("desktop.history.close"),
             Some(MODAL_SNAPSHOT_ID),
         )
-        .snapshot_text(copy_text::CLOSE)
+        .snapshot_text(copy_text.close)
         .size(px(30.0))
         .rounded(px(15.0))
         .flex()
@@ -109,9 +111,9 @@ pub(crate) fn render_history_modal(
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
                 .child(if history.loading_list {
-                    copy_text::LOADING_LIST
+                    copy_text.loading_list
                 } else {
-                    copy_text::EMPTY_LIST
+                    copy_text.empty_list
                 }),
         );
     } else {
@@ -123,7 +125,7 @@ pub(crate) fn render_history_modal(
                 .editor_name
                 .as_deref()
                 .filter(|name| !name.trim().is_empty())
-                .unwrap_or(copy_text::COLLABORATOR)
+                .unwrap_or(copy_text.collaborator)
                 .to_owned();
             let row = div()
                 .id(("history-entry", idx))
@@ -185,7 +187,7 @@ pub(crate) fn render_history_modal(
             action_button(
                 "history-load-more",
                 if history.loading_list {
-                    copy_text::LOADING
+                    copy_text.loading
                 } else {
                     comments.load_more
                 },
@@ -245,7 +247,7 @@ pub(crate) fn render_history_modal(
                 .child(
                     action_button(
                         "history-tab-changes",
-                        copy_text::CHANGES,
+                        copy_text.changes,
                         palette,
                         history.tab == HistoryTab::Changes,
                         false,
@@ -264,7 +266,7 @@ pub(crate) fn render_history_modal(
                 .bg(palette.bg_pill)
                 .text_size(px(11.0))
                 .text_color(palette.text_secondary)
-                .child(copy_text::READ_ONLY),
+                .child(copy_text.read_only),
         );
 
     let detail_content = if history.loading_snapshot {
@@ -276,24 +278,26 @@ pub(crate) fn render_history_modal(
             .p(px(24.0))
             .text_size(px(13.0))
             .text_color(palette.text_secondary)
-            .child(copy_text::LOADING_SNAPSHOT)
+            .child(copy_text.loading_snapshot)
     } else {
         match history.tab {
             HistoryTab::Preview => match history.preview_session.current() {
-                Some(snapshot) => render_preview_snapshot(snapshot, palette),
+                Some(snapshot) => {
+                    render_preview_snapshot(snapshot, locale, workbench.untitled, palette)
+                }
                 None => div()
                     .p(px(24.0))
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child(copy_text::SELECT_PREVIEW),
+                    .child(copy_text.select_preview),
             },
             HistoryTab::Changes => match &history.diff {
-                Some(diff) => render_history_diff(diff, palette),
+                Some(diff) => render_history_diff(diff, locale, palette),
                 None => div()
                     .p(px(24.0))
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child(copy_text::SELECT_CHANGES),
+                    .child(copy_text.select_changes),
             },
         }
     };
@@ -376,7 +380,7 @@ pub(crate) fn render_history_modal(
                 div()
                     .text_size(px(13.0))
                     .text_color(palette.text_primary)
-                    .child(copy_text::RESTORE_PROMPT),
+                    .child(copy_text.restore_prompt),
             )
             .child(
                 div()
@@ -397,7 +401,7 @@ pub(crate) fn render_history_modal(
                     .child(
                         action_button(
                             "history-confirm-restore",
-                            copy_text::CONFIRM_RESTORE,
+                            copy_text.confirm_restore,
                             palette,
                             true,
                             busy,
@@ -428,7 +432,7 @@ pub(crate) fn render_history_modal(
                 action_button(
                     "history-restore",
                     if restoring {
-                        copy_text::RESTORING
+                        copy_text.restoring
                     } else {
                         copy.restore
                     },
@@ -502,9 +506,15 @@ pub(crate) fn render_history_modal(
     )
 }
 
-fn render_preview_snapshot(snapshot: &PageSnapshot, palette: DesktopPalette) -> Div {
+fn render_preview_snapshot(
+    snapshot: &PageSnapshot,
+    locale: Locale,
+    untitled: &'static str,
+    palette: DesktopPalette,
+) -> Div {
+    let copy_text = history_i18n::history_for(locale);
     let title = if snapshot.title().trim().is_empty() {
-        "Untitled".to_owned()
+        untitled.to_owned()
     } else {
         snapshot.title().to_owned()
     };
@@ -550,7 +560,8 @@ fn render_preview_snapshot(snapshot: &PageSnapshot, palette: DesktopPalette) -> 
             div()
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
-                .child(copy_text::omitted_preview_blocks(
+                .child(history_i18n::omitted_preview_blocks(
+                    locale,
                     MAX_PREVIEW_BLOCKS,
                     omitted,
                 )),
@@ -561,7 +572,7 @@ fn render_preview_snapshot(snapshot: &PageSnapshot, palette: DesktopPalette) -> 
             div()
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child(copy_text::EMPTY_SNAPSHOT),
+                .child(copy_text.empty_snapshot),
         );
     }
     container

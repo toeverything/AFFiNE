@@ -16,6 +16,9 @@ use crate::{
         },
         view::action_button,
     },
+    i18n::{
+        Locale, collab_surfaces_for, public_image_summary, public_showing_sections, workbench_for,
+    },
 };
 
 const READER_ID: &str = "public-reader-root";
@@ -29,6 +32,10 @@ pub(crate) fn render_public_doc_reader(
     if !shell.public_reader.is_open() {
         return None;
     }
+
+    let locale = Locale::parse(&shell.state.display_language);
+    let copy = collab_surfaces_for(locale);
+    let workbench = workbench_for(locale);
 
     let host_label = shell
         .public_reader
@@ -60,7 +67,7 @@ pub(crate) fn render_public_doc_reader(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    action_button("public-reader-back", "Back", palette, false, false)
+                    action_button("public-reader-back", copy.back, palette, false, false)
                         .snapshot(ui::snap_id!("desktop.public_reader.back"), None)
                         .on_click(cx.listener(|shell, _, _, cx| shell.close_public_doc(cx))),
                 )
@@ -73,7 +80,7 @@ pub(crate) fn render_public_doc_reader(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_secondary)
-                        .child("Read-only public view"),
+                        .child(copy.public_read_only_badge),
                 ),
         )
         .child(
@@ -99,7 +106,7 @@ pub(crate) fn render_public_doc_reader(
             .justify_center()
             .text_size(px(14.0))
             .text_color(palette.text_secondary)
-            .child("Loading published document...")
+            .child(copy.public_loading)
             .into_any_element(),
         PublicReaderView::Unavailable {
             not_public,
@@ -134,9 +141,9 @@ pub(crate) fn render_public_doc_reader(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child(if *not_public {
-                                "Page not available"
+                                copy.public_page_not_available
                             } else {
-                                "Unable to open published page"
+                                copy.public_unable_to_open
                             }),
                     )
                     .child(
@@ -148,7 +155,7 @@ pub(crate) fn render_public_doc_reader(
                     .child(
                         action_button(
                             "public-reader-unavailable-back",
-                            "Back",
+                            copy.back,
                             palette,
                             true,
                             false,
@@ -160,8 +167,8 @@ pub(crate) fn render_public_doc_reader(
             .into_any_element(),
         PublicReaderView::Ready(doc) => {
             let mode_badge = match doc.mode {
-                PublicDocViewMode::Page => "Page",
-                PublicDocViewMode::Edgeless => "Edgeless",
+                PublicDocViewMode::Page => workbench.page,
+                PublicDocViewMode::Edgeless => workbench.edgeless,
             };
             let total = doc.paragraphs.len();
             let page_idx = shell.public_reader.section_page;
@@ -206,13 +213,13 @@ pub(crate) fn render_public_doc_reader(
                     div()
                         .text_size(px(14.0))
                         .text_color(palette.text_secondary)
-                        .child("This published page has no text content."),
+                        .child(copy.public_empty_page),
                 );
             } else {
                 for (offset, para) in visible.iter().enumerate() {
                     let global_idx = start + offset;
                     content = content.child(render_public_paragraph(
-                        global_idx, para, &doc.blobs, palette,
+                        global_idx, para, &doc.blobs, locale, palette,
                     ));
                 }
             }
@@ -220,7 +227,7 @@ pub(crate) fn render_public_doc_reader(
             if total > PUBLIC_SECTION_PAGE_SIZE {
                 let has_prev = page_idx > 0;
                 let has_next = page_idx + 1 < total_pages;
-                let range_label = format!("Showing {}-{} of {total} sections", start + 1, end);
+                let range_label = public_showing_sections(locale, start + 1, end, total);
                 content = content.child(
                     div()
                         .id("public-reader-pagination")
@@ -250,7 +257,7 @@ pub(crate) fn render_public_doc_reader(
                                 .child(
                                     action_button(
                                         "public-reader-prev-section",
-                                        "Previous section",
+                                        copy.public_prev_section,
                                         palette,
                                         false,
                                         !has_prev,
@@ -266,7 +273,7 @@ pub(crate) fn render_public_doc_reader(
                                 .child(
                                     action_button(
                                         "public-reader-next-section",
-                                        "Next section",
+                                        copy.public_next_section,
                                         palette,
                                         true,
                                         !has_next,
@@ -321,8 +328,10 @@ fn render_public_paragraph(
     global_idx: usize,
     para: &PublicParagraph,
     blobs: &BTreeMap<String, PublicImageBlob>,
+    locale: Locale,
     palette: DesktopPalette,
 ) -> AnyElement {
+    let copy = collab_surfaces_for(locale);
     let Some(source_id) = para.image_source_id.as_deref() else {
         return div()
             .id(("public-reader-para", global_idx))
@@ -339,7 +348,7 @@ fn render_public_paragraph(
     };
 
     let a11y_label = if para.text.is_empty() {
-        "Image".to_owned()
+        copy.public_image.to_owned()
     } else {
         para.text.clone()
     };
@@ -369,10 +378,10 @@ fn render_public_paragraph(
                     .rounded(px(6.0)),
             );
         } else {
-            let summary = format!(
-                "Image ({}, {} bytes)",
+            let summary = public_image_summary(
+                locale,
                 blob.content_type.as_deref().unwrap_or("image"),
-                blob.bytes.as_slice().len()
+                blob.bytes.as_slice().len(),
             );
             card = card.child(
                 div()
@@ -386,7 +395,7 @@ fn render_public_paragraph(
             div()
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child("Image unavailable."),
+                .child(copy.public_image_unavailable),
         );
     }
 
