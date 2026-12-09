@@ -95,7 +95,11 @@ export const Component = ({
       return;
     }
 
-    if (listIsLoading) {
+    // Do not wait for the server when the cached list has the last workspace.
+    const hasCachedLast =
+      searchParams.get('initCloud') !== 'true' &&
+      list.some(w => w.id === localStorage.getItem('last_workspace_id'));
+    if (listIsLoading && !hasCachedLast) {
       return;
     }
 
