@@ -2,7 +2,7 @@
 //!
 //! Enforces strict graph hygiene:
 //! - Returns [`FolderForestState::Unresolved`] whenever `!folders_resolved`.
-//! - Walks ancestor chains with per-path `visited` sets and depth cap [`MAX_FOLDER_DEPTH`] (`64`).
+//! - Resolves each ancestor chain once, without recursion, with depth cap [`MAX_FOLDER_DEPTH`] (`64`).
 //! - Drops entire corrupted branches (cycles, dangling `parent_id`, non-`"folder"` ancestors,
 //!   or tombstoned breaks) so they never inflate a document's valid placement count `M`.
 //! - Deduplicates duplicate leaf links pointing to the same `doc_id` under the same `parent_id`,
@@ -126,10 +126,13 @@ pub struct FolderForest {
     /// Valid child folder IDs per non-empty parent folder ID, sorted by `(index, id)`.
     child_folder_ids: BTreeMap<String, Vec<String>>,
     folder_chains: BTreeMap<String, Vec<FolderSegment>>,
-    placements_by_doc: BTreeMap<String, Vec<FolderPlacement>>,
-    placements_by_link: BTreeMap<String, FolderPlacement>,
-    /// Direct document link IDs per non-empty parent folder ID, sorted by `(leaf_index, link_id)`.
-    doc_link_ids_by_folder: BTreeMap<String, Vec<String>>,
+    /// The only copy of each placement: one slot per document in `doc_id` order, each slot
+    /// sorted by tree order. Other indexes point into it by `(doc_slot, slot_index)`.
+    doc_slots: Vec<Vec<FolderPlacement>>,
+    placements_by_link: BTreeMap<String, (usize, usize)>,
+    /// Direct document link placements per non-empty parent folder ID, sorted by
+    /// `(leaf_index, link_id)`.
+    doc_link_ids_by_folder: BTreeMap<String, Vec<(usize, usize)>>,
     /// Collection and tag links per valid folder, sorted by `(index, id)`.
     group_links: BTreeMap<String, Vec<FolderLink>>,
 }
@@ -145,43 +148,26 @@ impl FolderForest {
     /// Build a sanitized [`FolderForest`] from a read-only slice of live (non-deleted) [`FolderRow`]s.
     pub fn from_rows(rows: &[FolderRow], revision: u64) -> Self {
         let by_id: HashMap<&str, &FolderRow> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let (folders, folder_chains) = resolve_folder_chains(rows, &by_id);
 
-        // First validate every `"folder"` row's root-to-self chain.
-        let mut folders = BTreeMap::new();
-        let mut folder_chains = BTreeMap::new();
-        for row in rows {
-            if row.folder_type != "folder" {
-                continue;
-            }
-            if let Some(chain) = resolve_folder_chain(row.id.as_str(), &by_id) {
-                folders.insert(row.id.clone(), row.clone());
-                folder_chains.insert(row.id.clone(), chain);
-            }
-        }
-
-        let mut root_folder_ids: Vec<String> = Vec::new();
-        let mut child_folder_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut root_ids: Vec<(&str, &str)> = Vec::new();
+        let mut child_ids: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
         for row in folders.values() {
+            let key = (row.index.as_str(), row.id.as_str());
             match row.parent_id.as_deref() {
-                None => root_folder_ids.push(row.id.clone()),
-                Some(parent_id) => {
-                    child_folder_ids
-                        .entry(parent_id.to_owned())
-                        .or_default()
-                        .push(row.id.clone());
-                }
+                None => root_ids.push(key),
+                Some(parent_id) => child_ids.entry(parent_id).or_default().push(key),
             }
         }
-        let sort_folder_ids = |ids: &mut Vec<String>| {
-            ids.sort_by(|a, b| match (folders.get(a), folders.get(b)) {
-                (Some(a), Some(b)) => a.index.cmp(&b.index).then_with(|| a.id.cmp(&b.id)),
-                _ => a.cmp(b),
-            });
+        let sorted_ids = |mut ids: Vec<(&str, &str)>| -> Vec<String> {
+            ids.sort_unstable();
+            ids.into_iter().map(|(_, id)| id.to_owned()).collect()
         };
-        sort_folder_ids(&mut root_folder_ids);
-        for ids in child_folder_ids.values_mut() {
-            sort_folder_ids(ids);
-        }
+        let root_folder_ids = sorted_ids(root_ids);
+        let child_folder_ids: BTreeMap<String, Vec<String>> = child_ids
+            .into_iter()
+            .map(|(parent_id, ids)| (parent_id.to_owned(), sorted_ids(ids)))
+            .collect();
 
         // Collect valid `"doc"` leaf links, deduplicating identical `(parent_id, doc_id)` pairs.
         let mut doc_rows: Vec<&FolderRow> = rows
@@ -194,62 +180,61 @@ impl FolderForest {
                 .then_with(|| a.index.cmp(&b.index))
                 .then_with(|| a.id.cmp(&b.id))
         });
-
         let mut seen_parent_doc: HashSet<(Option<&str>, &str)> = HashSet::new();
-        let mut placements_by_doc: BTreeMap<String, Vec<FolderPlacement>> = BTreeMap::new();
-        let mut placements_by_link: BTreeMap<String, FolderPlacement> = BTreeMap::new();
-        let mut doc_link_ids_by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
+        let mut last_by_link: HashMap<&str, usize> = HashMap::new();
+        let mut leaves: Vec<(&FolderRow, &[FolderSegment])> = Vec::new();
         for row in doc_rows {
             let ancestors = match row.parent_id.as_deref() {
-                None => Vec::new(),
-                Some(parent_id) => {
-                    // Dangling parent, cycle, non-folder parent, or depth overflow -> drop branch.
-                    let Some(chain) = folder_chains.get(parent_id) else {
-                        continue;
-                    };
-                    if chain.len() >= MAX_FOLDER_DEPTH {
-                        continue;
-                    }
-                    chain.clone()
-                }
+                None => &[][..],
+                // Dangling parent, cycle, non-folder parent, or depth overflow -> drop branch.
+                Some(parent_id) => match folder_chains.get(parent_id) {
+                    Some(chain) if chain.len() < MAX_FOLDER_DEPTH => chain.as_slice(),
+                    _ => continue,
+                },
             };
-
-            let dedup_key = (row.parent_id.as_deref(), row.data.as_str());
-            if !seen_parent_doc.insert(dedup_key) {
-                continue;
+            if seen_parent_doc.insert((row.parent_id.as_deref(), row.data.as_str())) {
+                last_by_link.insert(row.id.as_str(), leaves.len());
+                leaves.push((row, ancestors));
             }
+        }
+        // A later row with the same link ID overwrites an earlier one.
+        let leaves: Vec<_> = (leaves.into_iter().enumerate())
+            .filter(|(i, (row, _))| last_by_link.get(row.id.as_str()) == Some(i))
+            .map(|(_, leaf)| leaf)
+            .collect();
 
-            let placement = FolderPlacement {
+        let mut by_doc: BTreeMap<&str, Vec<FolderPlacement>> = BTreeMap::new();
+        for (row, ancestors) in &leaves {
+            by_doc.entry(&row.data).or_default().push(FolderPlacement {
                 link_id: row.id.clone(),
                 doc_id: row.data.clone(),
-                ancestors,
+                ancestors: ancestors.to_vec(),
                 leaf_index: row.index.clone(),
-            };
-            if let Some(displaced) =
-                placements_by_link.insert(placement.link_id.clone(), placement.clone())
-                && let Some(old_folder) = displaced.ancestors.last()
-                && let Some(ids) = doc_link_ids_by_folder.get_mut(&old_folder.folder_id)
+            });
+        }
+        // Sort each slot before the coordinates are taken, as the sort moves placements.
+        let doc_slots: Vec<Vec<FolderPlacement>> = (by_doc.into_values())
+            .map(|mut slot| {
+                slot.sort_by(cmp_tree_order);
+                slot
+            })
+            .collect();
+        let placements_by_link: BTreeMap<String, (usize, usize)> = (doc_slots.iter().enumerate())
+            .flat_map(|(d, slot)| {
+                (slot.iter().enumerate()).map(move |(s, p)| (p.link_id.clone(), (d, s)))
+            })
+            .collect();
+        // `leaves` keeps the `(parent_id, index, id)` order, so each folder list is sorted.
+        let mut doc_link_ids_by_folder: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+        for (row, _) in &leaves {
+            if let Some(parent_id) = row.parent_id.as_deref()
+                && let Some(&at) = placements_by_link.get(row.id.as_str())
             {
-                ids.retain(|id| id != &displaced.link_id);
-                if ids.is_empty() {
-                    doc_link_ids_by_folder.remove(&old_folder.folder_id);
-                }
-            }
-            if let Some(parent_id) = row.parent_id.as_deref() {
                 doc_link_ids_by_folder
                     .entry(parent_id.to_owned())
                     .or_default()
-                    .push(row.id.clone());
+                    .push(at);
             }
-            placements_by_doc
-                .entry(placement.doc_id.clone())
-                .or_default()
-                .push(placement);
-        }
-
-        for list in placements_by_doc.values_mut() {
-            list.sort_by(cmp_tree_order);
         }
 
         // Collection and tag links mount only inside a valid folder, as `0.27.5` shows the
@@ -289,11 +274,15 @@ impl FolderForest {
             root_folder_ids,
             child_folder_ids,
             folder_chains,
-            placements_by_doc,
+            doc_slots,
             placements_by_link,
             doc_link_ids_by_folder,
             group_links,
         }
+    }
+
+    fn placement_at(&self, (doc_slot, at): (usize, usize)) -> Option<&FolderPlacement> {
+        self.doc_slots.get(doc_slot)?.get(at)
     }
 
     pub fn revision(&self) -> u64 {
@@ -302,15 +291,16 @@ impl FolderForest {
 
     /// Valid sanitized placements of `doc_id`, sorted by tree `(index, id)` order.
     pub fn placements_for_doc(&self, doc_id: &str) -> &[FolderPlacement] {
-        self.placements_by_doc
-            .get(doc_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        (self.doc_slots)
+            .binary_search_by(|slot| slot.first().map_or("", |p| p.doc_id.as_str()).cmp(doc_id))
+            .ok()
+            .and_then(|doc_slot| self.doc_slots.get(doc_slot))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Look up one valid placement by its stable `db$folders` leaf row ID.
     pub fn placement_by_link(&self, link_id: &str) -> Option<&FolderPlacement> {
-        self.placements_by_link.get(link_id)
+        self.placement_at(*self.placements_by_link.get(link_id)?)
     }
 
     /// Root-to-self folder chain for a valid folder ID.
@@ -376,7 +366,7 @@ impl FolderForest {
             .get(folder_id)
             .map_or(&[][..], Vec::as_slice)
             .iter()
-            .filter_map(|id| self.placements_by_link.get(id))
+            .filter_map(|&at| self.placement_at(at))
             .collect()
     }
 }
@@ -667,6 +657,75 @@ fn resolve_folder_chain(
 
     reversed.reverse();
     Some(reversed)
+}
+
+/// The resolution mark of one folder ID in [`resolve_folder_chains`].
+#[derive(Clone, Copy)]
+enum Mark {
+    /// On the current path, so a second visit is a cycle.
+    Visiting,
+    Invalid,
+    Valid,
+}
+
+/// Return the valid `"folder"` rows and their root-to-self chains. Each folder ID goes on the
+/// path at most once, so the work is `O(F)` and a long corrupt chain uses heap, not stack.
+fn resolve_folder_chains(
+    rows: &[FolderRow],
+    by_id: &HashMap<&str, &FolderRow>,
+) -> (
+    BTreeMap<String, FolderRow>,
+    BTreeMap<String, Vec<FolderSegment>>,
+) {
+    let mut folders = BTreeMap::new();
+    let mut chains: BTreeMap<String, Vec<FolderSegment>> = BTreeMap::new();
+    let mut marks: HashMap<&str, Mark> = HashMap::with_capacity(by_id.len());
+    let mut path: Vec<&FolderRow> = Vec::new();
+    for start in rows.iter().filter(|r| r.folder_type == "folder") {
+        // Walk up until a known mark, a root, or a broken link. `Some(None)` is the root.
+        let mut cur = start.id.as_str();
+        let mut base: Option<Option<&str>> = loop {
+            match marks.get(cur) {
+                Some(Mark::Valid) => break Some(Some(cur)),
+                Some(Mark::Visiting | Mark::Invalid) => break None,
+                None => {}
+            }
+            let Some(&row) = by_id.get(cur).filter(|r| r.folder_type == "folder") else {
+                break None;
+            };
+            marks.insert(cur, Mark::Visiting);
+            path.push(row);
+            match row.parent_id.as_deref() {
+                None => break Some(None),
+                Some(parent_id) => cur = parent_id,
+            }
+        };
+        // Unwind from the root side, so each chain extends the chain of its parent.
+        while let Some(row) = path.pop() {
+            let parent_chain = match base {
+                Some(None) => Some(&[][..]),
+                Some(Some(id)) => chains.get(id).map(Vec::as_slice),
+                None => None,
+            };
+            let Some(parent_chain) = parent_chain.filter(|c| c.len() < MAX_FOLDER_DEPTH) else {
+                marks.insert(&row.id, Mark::Invalid);
+                base = None;
+                continue;
+            };
+            let mut chain = Vec::with_capacity(parent_chain.len() + 1);
+            chain.extend_from_slice(parent_chain);
+            chain.push(FolderSegment {
+                folder_id: row.id.clone(),
+                name: row.data.clone(),
+                index: row.index.clone(),
+            });
+            chains.insert(row.id.clone(), chain);
+            folders.insert(row.id.clone(), row.clone());
+            marks.insert(&row.id, Mark::Valid);
+            base = Some(Some(&row.id));
+        }
+    }
+    (folders, chains)
 }
 
 #[cfg(test)]
@@ -1003,6 +1062,9 @@ mod tests {
 
         assert!(forest.doc_links_in_folder("f-a").is_empty());
         assert!(!forest.doc_link_ids_by_folder.contains_key("f-a"));
+        for overwritten in ["doc-old", "doc-s1"] {
+            assert!(forest.placements_for_doc(overwritten).is_empty());
+        }
 
         let b_links: Vec<(&str, &str, &str)> = forest
             .doc_links_in_folder("f-b")
@@ -1139,6 +1201,7 @@ mod tests {
             let mut out: Vec<&FolderPlacement> = forest
                 .placements_by_link
                 .values()
+                .filter_map(|&at| forest.placement_at(at))
                 .filter(|p| p.ancestors.last().is_some_and(|s| s.folder_id == fid))
                 .collect();
             out.sort_by(|a, b| {
@@ -1194,5 +1257,82 @@ mod tests {
         // Reversed input order produces an `Eq` forest.
         let reversed_rows: Vec<FolderRow> = rows.iter().cloned().rev().collect();
         assert_eq!(forest, FolderForest::from_rows(&reversed_rows, 42));
+    }
+
+    #[test]
+    fn folder_chains_resolve_deep_cyclic_and_broken_links_in_any_row_order() {
+        let chain_rows = |len: usize, top: Option<&str>| -> Vec<FolderRow> {
+            (0..len)
+                .map(|i| {
+                    let parent = if i == 0 {
+                        top.map(str::to_owned)
+                    } else {
+                        Some(format!("f-{}", i - 1))
+                    };
+                    folder(&format!("f-{i}"), parent.as_deref(), "Level", "a0")
+                })
+                .collect()
+        };
+        // A rooted chain keeps 64 levels. A chain of 10,000 levels without a root keeps none.
+        for (top, valid) in [(None, MAX_FOLDER_DEPTH), (Some("missing"), 0)] {
+            let mut rows = chain_rows(10_000, top);
+            rows.push(doc_link("l-63", Some("f-62"), "doc-63", "a0"));
+            rows.push(doc_link("l-64", Some("f-63"), "doc-64", "a0"));
+            for rows in [rows.clone(), rows.into_iter().rev().collect()] {
+                let forest = FolderForest::from_rows(&rows, 1);
+                assert_eq!(forest.folders.len(), valid, "{top:?}");
+                assert_eq!(forest.folder_chains.len(), valid, "{top:?}");
+                assert_eq!(forest.dfs_folders().len(), valid, "{top:?}");
+                let last = forest.folder_chain(&format!("f-{}", valid.max(1) - 1));
+                assert_eq!(last.map(<[_]>::len), (valid > 0).then_some(valid));
+                assert_eq!(
+                    forest.placements_for_doc("doc-63").len(),
+                    usize::from(valid > 0)
+                );
+                assert!(forest.placements_for_doc("doc-64").is_empty());
+            }
+        }
+
+        let rows = vec![
+            folder("", None, "Empty", "a0"),
+            folder("f-a", Some(""), "A", "a0"),
+            folder("f-self", Some("f-self"), "Self", "a0"),
+            folder("f-c", Some("f-x"), "C", "a0"),
+            folder("f-x", Some("f-y"), "X", "a0"),
+            folder("f-y", Some("f-x"), "Y", "a0"),
+            folder("f-under-c", Some("f-c"), "UnderC", "a0"),
+            folder("f-dangling", Some("missing"), "Dangling", "a0"),
+            folder("f-under-doc", Some("l-a"), "UnderDoc", "a0"),
+            doc_link("l-a", Some("f-a"), "doc-a", "a0"),
+            doc_link("l-c", Some("f-c"), "doc-c", "a0"),
+        ];
+        let forest = FolderForest::from_rows(&rows, 2);
+        for (id, chain) in [
+            ("", Some(vec![""])),
+            ("f-a", Some(vec!["", "f-a"])),
+            ("f-self", None),
+            ("f-c", None),
+            ("f-x", None),
+            ("f-y", None),
+            ("f-under-c", None),
+            ("f-dangling", None),
+            ("f-under-doc", None),
+        ] {
+            let actual = forest
+                .folder_chain(id)
+                .map(|c| c.iter().map(|s| s.folder_id.as_str()).collect::<Vec<_>>());
+            assert_eq!(actual, chain, "{id:?}");
+        }
+        assert_eq!(
+            forest.placements_for_doc("doc-a")[0].display_path(),
+            "Empty / A"
+        );
+        assert!(forest.placements_for_doc("doc-c").is_empty());
+        assert_eq!(forest.child_folder_ids.keys().collect::<Vec<_>>(), [""]);
+        for order in 0..rows.len() {
+            let mut rotated = rows.clone();
+            rotated.rotate_left(order);
+            assert_eq!(forest, FolderForest::from_rows(&rotated, 2), "{order}");
+        }
     }
 }
