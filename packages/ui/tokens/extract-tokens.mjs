@@ -105,6 +105,8 @@ const CORE_ICONS = [
   ['MINUS', 'MinusIcon'],
   // Database column menu & record peek
   ['DATABASE_TABLE_VIEW', 'DatabaseTableViewIcon'],
+  ['PROGRESS', 'ProgressIcon'],
+  ['SINGLE_SELECT', 'SingleSelectIcon'],
   ['CENTER_PEEK', 'CenterPeekIcon'],
   ['MOVE_LEFT', 'MoveLeftIcon'],
   ['ARROW_UP_BIG_TOP', 'ArrowUpBigTopIcon'],
@@ -190,7 +192,13 @@ const CORE_ICONS = [
   ['FLIP_DIRECTION', 'FlipDirectionIcon'],
   ['START_POINT', 'StartPointIcon'],
   ['START_POINT_ARROW', 'StartPointArrowIcon'],
+  ['START_POINT_TRIANGLE', 'StartPointTriangleIcon'],
+  ['START_POINT_CIRCLE', 'StartPointCircleIcon'],
+  ['START_POINT_DIAMOND', 'StartPointDiamondIcon'],
   ['END_POINT_ARROW', 'EndPointArrowIcon'],
+  ['END_POINT_TRIANGLE', 'EndPointTriangleIcon'],
+  ['END_POINT_CIRCLE', 'EndPointCircleIcon'],
+  ['END_POINT_DIAMOND', 'EndPointDiamondIcon'],
   ['LAYER', 'LayerIcon'],
   ['STOP_AI', 'StopAiIcon'],
   ['EXPAND_CLOSE', 'ExpandCloseIcon'],
@@ -232,6 +240,8 @@ const CORE_ICONS = [
   ['SMILE', 'SmileIcon'],
   ['UNLINK', 'UnlinkIcon'],
   ['STYLE', 'StyleIcon'],
+  ['STYLE_GENERAL', 'StyleGeneralIcon'],
+  ['STYLE_SCRIBBLE', 'StyleScribbleIcon'],
   ['RIGHT_LAYOUT', 'RightLayoutIcon'],
   ['RADIANT', 'RadiantIcon'],
   ['LAYOUT', 'LayoutIcon'],
@@ -1368,8 +1378,20 @@ mod tests {
         assert_eq!(icon_by_name("SettingsIcon"), Some(&SETTINGS));
         assert_eq!(icon_by_name("SidebarIcon"), Some(&SIDEBAR));
         assert_eq!(icon_by_name("TodayIcon"), Some(&TODAY));
+        assert_eq!(icon_by_name("ProgressIcon"), Some(&PROGRESS));
+        assert_eq!(icon_by_name("SingleSelectIcon"), Some(&SINGLE_SELECT));
+        assert_eq!(icon_by_name("MultiSelectIcon"), Some(&MULTI_SELECT));
+        assert_eq!(icon_by_name("EllipseIcon"), Some(&ELLIPSE));
         assert_eq!(icon_by_name("StartPointArrowIcon"), Some(&START_POINT_ARROW));
+        assert_eq!(icon_by_name("StartPointTriangleIcon"), Some(&START_POINT_TRIANGLE));
+        assert_eq!(icon_by_name("StartPointCircleIcon"), Some(&START_POINT_CIRCLE));
+        assert_eq!(icon_by_name("StartPointDiamondIcon"), Some(&START_POINT_DIAMOND));
         assert_eq!(icon_by_name("EndPointArrowIcon"), Some(&END_POINT_ARROW));
+        assert_eq!(icon_by_name("EndPointTriangleIcon"), Some(&END_POINT_TRIANGLE));
+        assert_eq!(icon_by_name("EndPointCircleIcon"), Some(&END_POINT_CIRCLE));
+        assert_eq!(icon_by_name("EndPointDiamondIcon"), Some(&END_POINT_DIAMOND));
+        assert_eq!(icon_by_name("StyleGeneralIcon"), Some(&STYLE_GENERAL));
+        assert_eq!(icon_by_name("StyleScribbleIcon"), Some(&STYLE_SCRIBBLE));
         assert_eq!(icon_by_name("LayerIcon"), Some(&LAYER));
         assert_eq!(icon_by_name("StopAiIcon"), Some(&STOP_AI));
         assert_eq!(icon_by_name("ExpandCloseIcon"), Some(&EXPAND_CLOSE));

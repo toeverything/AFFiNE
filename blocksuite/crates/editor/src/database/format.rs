@@ -203,11 +203,12 @@ pub fn resolve_tag_accent(raw: &str, theme: PlaygroundTheme) -> Hsla {
 pub fn column_icon_name(col_type: &str) -> &'static str {
     match col_type {
         "title" | "rich-text" => "TextIcon",
-        "select" | "tags" | "multi-select" => ui_tokens::icons::TAG.name,
+        "select" => ui_tokens::icons::SINGLE_SELECT.name,
+        "tags" | "multi-select" => ui_tokens::icons::MULTI_SELECT.name,
         "number" => ui_tokens::icons::NUMBER.name,
         "date" | "created-time" => ui_tokens::icons::DATE_TIME.name,
         "checkbox" => "CheckBoxCheckLinearIcon",
-        "progress" => "InformationIcon",
+        "progress" => ui_tokens::icons::PROGRESS.name,
         "link" => "LinkIcon",
         "image" => "ImageIcon",
         _ => ui_tokens::icons::INFORMATION.name,
@@ -302,15 +303,25 @@ mod tests {
         use ui_tokens::icons;
 
         for (kind, icon) in [
+            ("title", icons::TEXT),
+            ("rich-text", icons::TEXT),
             ("date", icons::DATE_TIME),
             ("created-time", icons::DATE_TIME),
-            ("select", icons::TAG),
-            ("tags", icons::TAG),
-            ("multi-select", icons::TAG),
+            ("select", icons::SINGLE_SELECT),
+            ("tags", icons::MULTI_SELECT),
+            ("multi-select", icons::MULTI_SELECT),
             ("number", icons::NUMBER),
+            ("checkbox", icons::CHECKBOX_CHECKED_LINEAR),
+            ("progress", icons::PROGRESS),
+            ("link", icons::LINK),
+            ("image", icons::IMAGE),
             ("other", icons::INFORMATION),
         ] {
-            assert_eq!(icons::icon_by_name(column_icon_name(kind)), Some(&icon));
+            assert_eq!(
+                icons::icon_by_name(column_icon_name(kind)),
+                Some(&icon),
+                "column type {kind}"
+            );
         }
     }
 

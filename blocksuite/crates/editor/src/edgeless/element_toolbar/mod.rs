@@ -319,16 +319,27 @@ pub struct ElementToolbarSummary {
     pub note_scale: f32,
 }
 
+fn rough_style_icon(scribbled: bool) -> &'static str {
+    if scribbled {
+        ui_tokens::icons::STYLE_SCRIBBLE.name
+    } else {
+        ui_tokens::icons::STYLE_GENERAL.name
+    }
+}
+
 fn connector_endpoint_icon(style: EndpointStyle, start: bool) -> &'static str {
     use ui_tokens::icons;
 
-    match style {
-        EndpointStyle::None => icons::START_POINT.name,
-        EndpointStyle::Arrow if start => icons::START_POINT_ARROW.name,
-        EndpointStyle::Arrow => icons::END_POINT_ARROW.name,
-        EndpointStyle::Triangle => icons::TRIANGLE.name,
-        EndpointStyle::Circle => icons::SHAPE.name,
-        EndpointStyle::Diamond => icons::DIAMOND.name,
+    match (style, start) {
+        (EndpointStyle::None, _) => icons::START_POINT.name,
+        (EndpointStyle::Arrow, true) => icons::START_POINT_ARROW.name,
+        (EndpointStyle::Arrow, false) => icons::END_POINT_ARROW.name,
+        (EndpointStyle::Triangle, true) => icons::START_POINT_TRIANGLE.name,
+        (EndpointStyle::Triangle, false) => icons::END_POINT_TRIANGLE.name,
+        (EndpointStyle::Circle, true) => icons::START_POINT_CIRCLE.name,
+        (EndpointStyle::Circle, false) => icons::END_POINT_CIRCLE.name,
+        (EndpointStyle::Diamond, true) => icons::START_POINT_DIAMOND.name,
+        (EndpointStyle::Diamond, false) => icons::END_POINT_DIAMOND.name,
     }
 }
 
@@ -523,4 +534,396 @@ pub(super) fn mindmap_toolbar_anchor_world_aabb(
     authoring
         .world_aabb_for_ids(|id| authoring.selection.contains(id) || visible_ids.contains(id))
         .unwrap_or(sel_box)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{block_flow::FlowRect, theme::PlaygroundTheme};
+    use ui::{
+        Application, HeadlessPlatform, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+        Render, div, point, prelude::*, px,
+    };
+
+    fn connector_summary(front: EndpointStyle, rear: EndpointStyle) -> ElementToolbarSummary {
+        let palette = PlaygroundTheme::Light.palette();
+        ElementToolbarSummary {
+            is_locked: false,
+            can_release_from_group: false,
+            can_wrap_frame: false,
+            can_group: false,
+            can_frame_section: false,
+            can_group_section: false,
+            can_copy_markdown: false,
+            can_align: false,
+            can_distribute: false,
+            can_draw_connector: false,
+            has_fill: false,
+            has_stroke: true,
+            stroke_is_text: false,
+            has_text_color: false,
+            has_text_align: false,
+            has_stroke_style: true,
+            has_stroke_width: true,
+            has_rough_style: true,
+            has_font_size: false,
+            has_shape_type: false,
+            has_connector_props: true,
+            shape_has_text: false,
+            connector_has_label: false,
+            can_add_text: true,
+            has_note_display: false,
+            has_note_shadow: false,
+            note_is_page_root: false,
+            has_frame_actions: false,
+            has_group_actions: false,
+            is_highlighter_width: false,
+            is_note_fill: false,
+            is_shape_text: false,
+            mindmap: None,
+            surface_block: None,
+            fill_color: palette.panel,
+            stroke_color: palette.icon,
+            text_color: palette.text_primary,
+            fill_color_value: ColorValue::Single("transparent".into()),
+            stroke_color_value: ColorValue::Single("#000000".into()),
+            text_color_value: ColorValue::Single("#000000".into()),
+            text_align: TextAlign::Center,
+            stroke_style: StrokeStyle::Solid,
+            stroke_width: 2.0,
+            scribbled: false,
+            font_size: 16.0,
+            typography: None,
+            shape_preset: ShapePreset::Rect,
+            connector_mode: ConnectorMode::Orthogonal,
+            front_endpoint: front,
+            rear_endpoint: rear,
+            note_in_page: false,
+            note_shadow: String::new(),
+            note_border_style: StrokeStyle::Solid,
+            note_border_size: 2.0,
+            note_border_radius: 8.0,
+            note_auto_height: true,
+            note_scale: 1.0,
+        }
+    }
+
+    struct ConnectorEndpointMenuView {
+        menu: ElementSubMenu,
+        summary: ElementToolbarSummary,
+        actions: Vec<EdgelessElementAction>,
+    }
+
+    impl EdgelessElementToolbarHost for ConnectorEndpointMenuView {
+        fn edgeless_element_action(
+            &mut self,
+            action: EdgelessElementAction,
+            _: &mut Window,
+            _: &mut Context<Self>,
+        ) {
+            self.actions.push(action);
+        }
+    }
+
+    impl Render for ConnectorEndpointMenuView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = PlaygroundTheme::Light;
+            let palette = theme.palette();
+            let trigger = FlowRect::new(140.0, 120.0, 28.0, 28.0);
+            let pill = popovers::build_sub_menu_pill(
+                self.menu,
+                &self.summary,
+                EdgelessMoreDocActions::default(),
+                trigger,
+                400.0,
+                220.0,
+                &palette,
+                theme,
+                window,
+                cx,
+            )
+            .map(|(el, _)| el);
+            div().size_full().bg(palette.panel).children(pill)
+        }
+    }
+
+    #[test]
+    fn connector_endpoint_icons_match_official_start_and_end_tokens() {
+        use ui_tokens::icons;
+
+        for (style, start, expected) in [
+            (EndpointStyle::None, true, icons::START_POINT),
+            (EndpointStyle::None, false, icons::START_POINT),
+            (EndpointStyle::Arrow, true, icons::START_POINT_ARROW),
+            (EndpointStyle::Arrow, false, icons::END_POINT_ARROW),
+            (EndpointStyle::Triangle, true, icons::START_POINT_TRIANGLE),
+            (EndpointStyle::Triangle, false, icons::END_POINT_TRIANGLE),
+            (EndpointStyle::Circle, true, icons::START_POINT_CIRCLE),
+            (EndpointStyle::Circle, false, icons::END_POINT_CIRCLE),
+            (EndpointStyle::Diamond, true, icons::START_POINT_DIAMOND),
+            (EndpointStyle::Diamond, false, icons::END_POINT_DIAMOND),
+        ] {
+            let name = connector_endpoint_icon(style, start);
+            assert_eq!(name, expected.name, "{style:?} start={start}");
+            assert_eq!(
+                icons::icon_by_name(name),
+                Some(&expected),
+                "{style:?} start={start}"
+            );
+        }
+
+        for (scribbled, expected) in [(false, icons::STYLE_GENERAL), (true, icons::STYLE_SCRIBBLE)]
+        {
+            let name = rough_style_icon(scribbled);
+            assert_eq!(name, expected.name, "scribbled={scribbled}");
+            assert_eq!(
+                icons::icon_by_name(name),
+                Some(&expected),
+                "scribbled={scribbled}"
+            );
+        }
+    }
+
+    #[test]
+    fn rough_style_submenu_renders_official_icons_and_dispatches_selection() {
+        let platform = HeadlessPlatform::new(400, 220, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ConnectorEndpointMenuView {
+                        menu: ElementSubMenu::RoughStyle,
+                        summary: connector_summary(EndpointStyle::None, EndpointStyle::Arrow),
+                        actions: Vec::new(),
+                    })
+                })
+            })
+            .unwrap();
+        let hw = platform.windows().into_iter().next().unwrap();
+        hw.request_frame();
+        platform.run_until_parked();
+
+        let (snapshot, image) = app
+            .update(|cx| {
+                win.update(cx, |_, window, _| {
+                    (
+                        window.frame_snapshot().clone(),
+                        window.render_to_image().unwrap(),
+                    )
+                })
+            })
+            .unwrap();
+
+        let mut prev_x = f32::NEG_INFINITY;
+        for id in ["general", "scribbled"] {
+            let key = format!("chrome.edgeless_element_toolbar.sub.{id}");
+            let bounds = snapshot.elements[&key].bounds;
+            assert!(bounds.x > prev_x, "rough style item {id} out of order");
+            prev_x = bounds.x;
+
+            let crop = image::imageops::crop_imm(
+                &image,
+                bounds.x as u32,
+                bounds.y as u32,
+                bounds.width as u32,
+                bounds.height as u32,
+            )
+            .to_image();
+            let bg = *crop.get_pixel(0, 0);
+            let ink = crop.pixels().filter(|px| **px != bg).count();
+            assert!(
+                ink >= 8,
+                "rough style item {id} must render visible official icon pixels, got {ink}"
+            );
+
+            let pos = point(
+                px(bounds.x + bounds.width * 0.5),
+                px(bounds.y + bounds.height * 0.5),
+            );
+            hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                position: pos,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                position: pos,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+            }));
+            platform.run_until_parked();
+        }
+
+        let recorded = app
+            .update(|cx| win.update(cx, |view, _, _| view.actions.clone()))
+            .unwrap();
+        assert_eq!(
+            recorded,
+            vec![
+                EdgelessElementAction::SetRoughStyle(false),
+                EdgelessElementAction::SetRoughStyle(true),
+            ]
+        );
+    }
+
+    #[test]
+    fn connector_endpoint_submenus_mirror_rear_order_and_dispatch_matching_styles() {
+        let cases: [(
+            ElementSubMenu,
+            [(&str, EndpointStyle, EdgelessElementAction); 5],
+        ); 2] = [
+            (
+                ElementSubMenu::ConnectorCaps,
+                [
+                    (
+                        "none",
+                        EndpointStyle::None,
+                        EdgelessElementAction::SetConnectorFrontEndpoint(EndpointStyle::None),
+                    ),
+                    (
+                        "arrow",
+                        EndpointStyle::Arrow,
+                        EdgelessElementAction::SetConnectorFrontEndpoint(EndpointStyle::Arrow),
+                    ),
+                    (
+                        "triangle",
+                        EndpointStyle::Triangle,
+                        EdgelessElementAction::SetConnectorFrontEndpoint(EndpointStyle::Triangle),
+                    ),
+                    (
+                        "circle",
+                        EndpointStyle::Circle,
+                        EdgelessElementAction::SetConnectorFrontEndpoint(EndpointStyle::Circle),
+                    ),
+                    (
+                        "diamond",
+                        EndpointStyle::Diamond,
+                        EdgelessElementAction::SetConnectorFrontEndpoint(EndpointStyle::Diamond),
+                    ),
+                ],
+            ),
+            (
+                ElementSubMenu::ConnectorEnd,
+                [
+                    (
+                        "diamond",
+                        EndpointStyle::Diamond,
+                        EdgelessElementAction::SetConnectorRearEndpoint(EndpointStyle::Diamond),
+                    ),
+                    (
+                        "circle",
+                        EndpointStyle::Circle,
+                        EdgelessElementAction::SetConnectorRearEndpoint(EndpointStyle::Circle),
+                    ),
+                    (
+                        "triangle",
+                        EndpointStyle::Triangle,
+                        EdgelessElementAction::SetConnectorRearEndpoint(EndpointStyle::Triangle),
+                    ),
+                    (
+                        "arrow",
+                        EndpointStyle::Arrow,
+                        EdgelessElementAction::SetConnectorRearEndpoint(EndpointStyle::Arrow),
+                    ),
+                    (
+                        "none",
+                        EndpointStyle::None,
+                        EdgelessElementAction::SetConnectorRearEndpoint(EndpointStyle::None),
+                    ),
+                ],
+            ),
+        ];
+
+        for (menu, expected_order) in cases {
+            let platform = HeadlessPlatform::new(400, 220, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+            let win = app
+                .update(|cx| {
+                    cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                        cx.new(|_| ConnectorEndpointMenuView {
+                            menu,
+                            summary: connector_summary(EndpointStyle::None, EndpointStyle::Arrow),
+                            actions: Vec::new(),
+                        })
+                    })
+                })
+                .unwrap();
+            let hw = platform.windows().into_iter().next().unwrap();
+            hw.request_frame();
+            platform.run_until_parked();
+
+            let (snapshot, image) = app
+                .update(|cx| {
+                    win.update(cx, |_, window, _| {
+                        (
+                            window.frame_snapshot().clone(),
+                            window.render_to_image().unwrap(),
+                        )
+                    })
+                })
+                .unwrap();
+
+            let mut prev_x = f32::NEG_INFINITY;
+            let mut expected_actions = Vec::new();
+            for (id, style, expected_action) in expected_order {
+                let key = format!("chrome.edgeless_element_toolbar.sub.{id}");
+                let bounds = snapshot.elements[&key].bounds;
+                assert!(
+                    bounds.x > prev_x,
+                    "{menu:?}: {id} ({style:?}) expected right of previous button ({prev_x}), got {}",
+                    bounds.x
+                );
+                prev_x = bounds.x;
+
+                let crop = image::imageops::crop_imm(
+                    &image,
+                    bounds.x as u32,
+                    bounds.y as u32,
+                    bounds.width as u32,
+                    bounds.height as u32,
+                )
+                .to_image();
+                let bg = *crop.get_pixel(0, 0);
+                let ink = crop.pixels().filter(|px| **px != bg).count();
+                assert!(
+                    ink >= 8,
+                    "{menu:?}: {id} must render visible official endpoint icon pixels, got {ink}"
+                );
+
+                let pos = point(
+                    px(bounds.x + bounds.width * 0.5),
+                    px(bounds.y + bounds.height * 0.5),
+                );
+                hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                    position: pos,
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }));
+                hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                    position: pos,
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }));
+                platform.run_until_parked();
+                expected_actions.push(expected_action);
+            }
+
+            let recorded = app
+                .update(|cx| win.update(cx, |view, _, _| view.actions.clone()))
+                .unwrap();
+            assert_eq!(
+                recorded, expected_actions,
+                "{menu:?} click dispatch mismatch"
+            );
+        }
+    }
 }

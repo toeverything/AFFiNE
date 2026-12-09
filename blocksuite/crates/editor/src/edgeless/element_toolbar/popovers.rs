@@ -31,6 +31,7 @@ use super::{
     media_toolbar::build_media_menu,
     more_menu::build_more_menu,
     note_style_panel::{build_note_style_panel, build_scale_dropdown},
+    rough_style_icon,
     widgets::{attach_tooltip, isolate_floating_chrome, toolbar_chrome_tokens},
 };
 
@@ -407,14 +408,14 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
                 (
                     "general",
                     "General",
-                    StripIcon::Glyph(ui_tokens::icons::SQUARE.name),
+                    StripIcon::Glyph(rough_style_icon(false)),
                     !summary.scribbled,
                     EdgelessElementAction::SetRoughStyle(false),
                 ),
                 (
                     "scribbled",
                     "Scribbled",
-                    StripIcon::Glyph(ui_tokens::icons::PEN.name),
+                    StripIcon::Glyph(rough_style_icon(true)),
                     summary.scribbled,
                     EdgelessElementAction::SetRoughStyle(true),
                 ),

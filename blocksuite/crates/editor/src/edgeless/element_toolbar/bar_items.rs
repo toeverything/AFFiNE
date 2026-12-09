@@ -12,6 +12,7 @@ use super::{
     connector_endpoint_icon, is_transparent_color,
     media_toolbar::append_media_toolbar_items,
     render::ToolbarRow,
+    rough_style_icon,
     widgets::{
         BTN_SIZE, ColorDotTokens, ICON_SIZE, align_action_btn, custom_icon_btn, icon_action_btn,
         paint_color_dot, stroke_style_btn, swatch_btn, text_action_btn, text_color_btn,
@@ -302,11 +303,7 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
                 "el-tb-rough",
                 ui::snap_id!("chrome.edgeless_element_toolbar.rough_style"),
                 "Style",
-                if summary.scribbled {
-                    ui_tokens::icons::PEN.name
-                } else {
-                    ui_tokens::icons::SQUARE.name
-                },
+                rough_style_icon(summary.scribbled),
                 open_sub == Some(ElementSubMenu::RoughStyle),
                 show_tooltips,
                 palette,

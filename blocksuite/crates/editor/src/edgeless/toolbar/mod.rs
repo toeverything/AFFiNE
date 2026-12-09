@@ -8,9 +8,7 @@ mod shape_icon;
 mod zoom_bar;
 
 use blocksuite_playground_doc::read::MindmapStyle;
-use ui::{
-    AnyElement, Context, MouseButton, PathBuilder, Window, canvas, div, point, prelude::*, px,
-};
+use ui::{AnyElement, Context, MouseButton, Window, canvas, div, prelude::*, px};
 
 pub(super) use super::BRUSH_LINE_WIDTHS;
 pub(super) use super::brush_panel::BrushPanelMotion;
@@ -168,6 +166,39 @@ const BTN_GAP: f32 = 2.0;
 const TOOL_COUNT: usize = 12;
 /// Rows the toolbar wraps into before its buttons shrink.
 const MAX_TOOL_ROWS: usize = 3;
+
+const SHAPE_PICKER_VARIANTS: [(&str, &str, &str, ShapePreset); 5] = [
+    (
+        "shape-rect",
+        "rect",
+        ui_tokens::icons::SQUARE.name,
+        ShapePreset::Rect,
+    ),
+    (
+        "shape-ellipse",
+        "ellipse",
+        ui_tokens::icons::ELLIPSE.name,
+        ShapePreset::Ellipse,
+    ),
+    (
+        "shape-diamond",
+        "diamond",
+        ui_tokens::icons::DIAMOND.name,
+        ShapePreset::Diamond,
+    ),
+    (
+        "shape-triangle",
+        "triangle",
+        ui_tokens::icons::TRIANGLE.name,
+        ShapePreset::Triangle,
+    ),
+    (
+        "shape-rounded-rect",
+        "rounded_rect",
+        ui_tokens::icons::ROUNDED_RECTANGLE.name,
+        ShapePreset::RoundedRect,
+    ),
+];
 
 struct ToolbarLayout {
     left: f32,
@@ -484,34 +515,6 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
             clamped
         };
         let bottom = (target_bottom - (1.0 - clamped) * SLIDE_OFFSET_PX).round();
-
-        let variants: [(
-            &'static str,
-            &'static str,
-            Option<&'static str>,
-            ShapePreset,
-        ); 5] = [
-            ("shape-rect", "rect", Some("SquareIcon"), ShapePreset::Rect),
-            ("shape-ellipse", "ellipse", None, ShapePreset::Ellipse),
-            (
-                "shape-diamond",
-                "diamond",
-                Some("DiamondIcon"),
-                ShapePreset::Diamond,
-            ),
-            (
-                "shape-triangle",
-                "triangle",
-                Some("TriangleIcon"),
-                ShapePreset::Triangle,
-            ),
-            (
-                "shape-rounded-rect",
-                "rounded_rect",
-                Some("RoundedRectangleIcon"),
-                ShapePreset::RoundedRect,
-            ),
-        ];
         let mut sub = creation_panel::panel(
             "edgeless-shape-picker",
             ui::snap_id!("chrome.edgeless_toolbar.shape_picker"),
@@ -527,7 +530,9 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
         }
         let shape = defaults.shape(picker.active_shape);
         let scribbled = shape.shape_style == super::defaults::ShapeStyle::Scribbled;
-        for (idx, (el_id, snap_suffix, icon_name, shape_kind)) in variants.into_iter().enumerate() {
+        for (idx, (el_id, snap_suffix, icon_name, shape_kind)) in
+            SHAPE_PICKER_VARIANTS.into_iter().enumerate()
+        {
             let active = picker.active_shape == shape_kind;
             let icon_color = if active { palette.brand } else { palette.icon };
             let mut btn = div()
@@ -550,10 +555,8 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
                                 shape_icon::paint_scribbled_shape(
                                     shape_kind, bounds, icon_color, window,
                                 );
-                            } else if let Some(name) = icon_name {
-                                IconPaint::named(name).paint(bounds, icon_color, window, cx);
                             } else {
-                                paint_ellipse_icon(bounds, icon_color, window);
+                                IconPaint::named(icon_name).paint(bounds, icon_color, window, cx);
                             }
                         },
                     )
@@ -630,48 +633,13 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
         .into_any_element()
 }
 
-/// BlockSuite `EdgelessEraserLightIcon` silhouette: a slanted eraser body over its band.
-fn paint_ellipse_icon(bounds: ui::Bounds<ui::Pixels>, color: ui::Hsla, window: &mut Window) {
-    const K: f32 = 0.552_284_75;
-    let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-    let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-    let rx = f32::from(bounds.size.width) * 0.38;
-    let ry = f32::from(bounds.size.height) * 0.38;
-    let mut pb = PathBuilder::stroke(px(1.25));
-    pb.move_to(point(px(cx), px(cy - ry)));
-    pb.cubic_bezier_to(
-        point(px(cx + rx), px(cy)),
-        point(px(cx + rx * K), px(cy - ry)),
-        point(px(cx + rx), px(cy - ry * K)),
-    );
-    pb.cubic_bezier_to(
-        point(px(cx), px(cy + ry)),
-        point(px(cx + rx), px(cy + ry * K)),
-        point(px(cx + rx * K), px(cy + ry)),
-    );
-    pb.cubic_bezier_to(
-        point(px(cx - rx), px(cy)),
-        point(px(cx - rx * K), px(cy + ry)),
-        point(px(cx - rx), px(cy + ry * K)),
-    );
-    pb.cubic_bezier_to(
-        point(px(cx), px(cy - ry)),
-        point(px(cx - rx), px(cy - ry * K)),
-        point(px(cx - rx * K), px(cy - ry)),
-    );
-    pb.close();
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, color);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use ui::{
         Application, HeadlessPlatform, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-        Render,
+        Render, point,
     };
 
     use super::*;
@@ -967,5 +935,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shape_picker_uses_official_ellipse_and_shape_icons() {
+        use ui_tokens::icons;
+
+        let expected = [
+            (ShapePreset::Rect, icons::SQUARE),
+            (ShapePreset::Ellipse, icons::ELLIPSE),
+            (ShapePreset::Diamond, icons::DIAMOND),
+            (ShapePreset::Triangle, icons::TRIANGLE),
+            (ShapePreset::RoundedRect, icons::ROUNDED_RECTANGLE),
+        ];
+        assert_eq!(SHAPE_PICKER_VARIANTS.len(), expected.len());
+        for ((_, _, icon_name, preset), (expected_preset, expected_icon)) in
+            SHAPE_PICKER_VARIANTS.iter().zip(expected.iter())
+        {
+            assert_eq!(preset, expected_preset);
+            assert_eq!(*icon_name, expected_icon.name);
+            assert_eq!(icons::icon_by_name(icon_name), Some(expected_icon));
+        }
+
+        let platform = HeadlessPlatform::new(800, 240, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ToolbarView {
+                        theme: PlaygroundTheme::Light,
+                        tool: EdgelessTool::Shape(ShapePreset::Rect),
+                    })
+                })
+            })
+            .unwrap();
+        let hw = platform.windows().into_iter().next().unwrap();
+        hw.request_frame();
+        platform.run_until_parked();
+        let (snapshot, image) = app
+            .update(|cx| {
+                win.update(cx, |_, window, _| {
+                    (
+                        window.frame_snapshot().clone(),
+                        window.render_to_image().unwrap(),
+                    )
+                })
+            })
+            .unwrap();
+        let b = snapshot.elements["chrome.edgeless_toolbar.shape.ellipse"].bounds;
+        let crop = image::imageops::crop_imm(
+            &image,
+            b.x as u32,
+            b.y as u32,
+            b.width as u32,
+            b.height as u32,
+        )
+        .to_image();
+        let bg = *crop.get_pixel(0, 0);
+        let ink_pixels = crop.pixels().filter(|px| **px != bg).count();
+        assert!(
+            ink_pixels >= 16,
+            "official EllipseIcon must paint visible pixels inside shape.ellipse button, got {ink_pixels}"
+        );
     }
 }
