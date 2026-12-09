@@ -15,7 +15,9 @@ use super::{
         is_editable_column_type, prelayout_table_row_rich_cells, rich_cell_prim_with_hit,
     },
     column_icon_name,
-    column_ops::{MIN_COLUMN_WIDTH, ResolvedTableCol, resolve_visible_columns},
+    column_ops::{
+        MIN_COLUMN_WIDTH, ResolvedTableCol, SelectColumnStyleCache, resolve_visible_columns,
+    },
     render::{DatabasePrim, DbRenderCtx},
     render_table_parts::{
         push_focus_outline, push_header_select, push_row_select, render_group_header,
@@ -30,8 +32,8 @@ const PAD_X: f32 = 8.0;
 #[allow(clippy::type_complexity)]
 /// Lay out the Table view of `ctx`. `groups` are its groups when the view is grouped (see
 /// `table_selection::table_groups`).
-pub(super) fn render_table_view(
-    ctx: &DbRenderCtx<'_>,
+pub(super) fn render_table_view<'a>(
+    ctx: &DbRenderCtx<'a>,
     groups: Option<Vec<DatabaseGroupBucket>>,
     top_y: f32,
     frozen_width: &mut f32,
@@ -193,6 +195,13 @@ pub(super) fn render_table_view(
     y += HEADER_HEIGHT;
 
     // 2. Rows (optionally grouped by `view.group_by`).
+    let mut select_caches: Vec<Option<SelectColumnStyleCache<'a>>> = cols
+        .iter()
+        .map(|col| {
+            matches!(col.col_type.as_str(), "select" | "multi-select")
+                .then(|| SelectColumnStyleCache::new(col.schema, ctx.theme))
+        })
+        .collect();
     if let Some(buckets) = groups {
         // A multi-select row shows in each group of its tags; only the focused group (or the
         // first group that shows the row) outlines its focused cell.
@@ -226,6 +235,7 @@ pub(super) fn render_table_view(
                     y += render_table_row(
                         ctx,
                         &cols,
+                        &mut select_caches,
                         &ordered_col_indices,
                         row,
                         focus_slot,
@@ -281,6 +291,7 @@ pub(super) fn render_table_view(
             y += render_table_row(
                 ctx,
                 &cols,
+                &mut select_caches,
                 &ordered_col_indices,
                 row,
                 true,
@@ -372,9 +383,10 @@ pub(super) fn render_table_view(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_table_row(
-    ctx: &DbRenderCtx<'_>,
-    cols: &[ResolvedTableCol<'_>],
+fn render_table_row<'a>(
+    ctx: &DbRenderCtx<'a>,
+    cols: &[ResolvedTableCol<'a>],
+    select_caches: &mut [Option<SelectColumnStyleCache<'a>>],
     ordered_col_indices: &[usize],
     row: &DatabaseRow,
     focus_slot: bool,
@@ -522,6 +534,7 @@ fn render_table_row(
         render_table_cell_value(
             ctx,
             col,
+            select_caches.get_mut(c_idx).and_then(Option::as_mut),
             row,
             rich_layouts.get(slot_idx).and_then(Option::as_ref),
             cell_rect,
@@ -705,5 +718,181 @@ mod tests {
         let cols_with_header = resolve_visible_columns(&view, &data);
         assert_eq!(cols_with_header[0].id, "col-notes");
         assert_eq!(cols_with_header[0].col_type, "rich-text");
+    }
+
+    #[test]
+    fn table_and_kanban_select_pills_reuse_cached_layouts_across_rows_and_cards() {
+        use std::rc::Rc;
+
+        use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseRow};
+        use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+        use crate::{
+            block_flow::FormFactor,
+            database::{DatabaseUiState, layout_database_block},
+            theme::PlaygroundTheme,
+        };
+
+        let make_row = |id: &str| DatabaseRow {
+            row_id: id.into(),
+            title: RichText {
+                plain: id.into(),
+                delta: vec![],
+            },
+            created_at: None,
+        };
+        let rows = vec![make_row("r1"), make_row("r2")];
+        let mut cells = BTreeMap::new();
+        for rid in ["r1", "r2"] {
+            cells.insert(
+                (rid.into(), "col-status".into()),
+                DatabaseCellValue::Text("opt-1".into()),
+            );
+            cells.insert(
+                (rid.into(), "col-tags".into()),
+                DatabaseCellValue::MultiSelect(vec!["tag-a".into(), "orphan".into()]),
+            );
+        }
+        let data = DatabaseData {
+            title: RichText {
+                plain: "DB".into(),
+                delta: vec![],
+            },
+            columns: vec![
+                DatabaseColumn {
+                    id: "title".into(),
+                    column_type: "title".into(),
+                    name: "Title".into(),
+                    data: json!({}),
+                },
+                DatabaseColumn {
+                    id: "col-status".into(),
+                    column_type: "select".into(),
+                    name: "Status".into(),
+                    data: json!({
+                        "options": [
+                            { "id": "opt-1", "value": "Open", "color": "var(--affine-tag-blue)" }
+                        ]
+                    }),
+                },
+                DatabaseColumn {
+                    id: "col-tags".into(),
+                    column_type: "multi-select".into(),
+                    name: "Tags".into(),
+                    data: json!({
+                        "options": [
+                            { "id": "tag-a", "value": "Alpha", "color": "var(--affine-tag-green)" }
+                        ]
+                    }),
+                },
+            ],
+            views: vec![
+                DatabaseView {
+                    id: "v-table".into(),
+                    name: "Table".into(),
+                    mode: DatabaseViewMode::Table,
+                    columns: vec![
+                        DatabaseViewColumn {
+                            id: "title".into(),
+                            width: Some(180.0),
+                            hide: None,
+                            stat_calc_type: None,
+                        },
+                        DatabaseViewColumn {
+                            id: "col-status".into(),
+                            width: Some(140.0),
+                            hide: None,
+                            stat_calc_type: None,
+                        },
+                        DatabaseViewColumn {
+                            id: "col-tags".into(),
+                            width: Some(200.0),
+                            hide: None,
+                            stat_calc_type: None,
+                        },
+                    ],
+                    filter: None,
+                    sort: None,
+                    group_by: None,
+                    group_properties: vec![],
+                    header: None,
+                    date: None,
+                    card: None,
+                    ui: None,
+                    extra: BTreeMap::new(),
+                },
+                DatabaseView {
+                    id: "v-kanban".into(),
+                    name: "Kanban".into(),
+                    mode: DatabaseViewMode::Kanban,
+                    columns: vec![DatabaseViewColumn {
+                        id: "col-tags".into(),
+                        width: None,
+                        hide: None,
+                        stat_calc_type: None,
+                    }],
+                    filter: None,
+                    sort: None,
+                    group_by: None,
+                    group_properties: vec![],
+                    header: None,
+                    date: None,
+                    card: None,
+                    ui: None,
+                    extra: BTreeMap::new(),
+                },
+            ],
+            cells,
+            rows,
+        };
+        let titles = BTreeMap::new();
+        let platform = HeadlessPlatform::new(900, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).expect("register fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                for view_id in ["v-table", "v-kanban"] {
+                    let ui_state = DatabaseUiState {
+                        active_view_id: Some(view_id.into()),
+                        ..Default::default()
+                    };
+                    let out = layout_database_block(
+                        &data,
+                        &ui_state,
+                        860.0,
+                        PlaygroundTheme::Light,
+                        Direction::Ltr,
+                        FormFactor::Desktop,
+                        false,
+                        0,
+                        &|_| 0,
+                        &titles,
+                        window,
+                    );
+                    let shared_text_layouts: Vec<_> = out
+                        .prims
+                        .iter()
+                        .filter_map(|p| match p {
+                            DatabasePrim::Text { layout, .. } if Rc::strong_count(layout) >= 2 => {
+                                Some(Rc::clone(layout))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert!(
+                        shared_text_layouts.len() >= 4,
+                        "{view_id}: expected repeated select/orphan pills to share cached Rc<InlineLayout>, found {}",
+                        shared_text_layouts.len()
+                    );
+                }
+            })
+            .expect("update window");
+        });
     }
 }

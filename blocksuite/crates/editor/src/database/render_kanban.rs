@@ -11,6 +11,7 @@ use super::{
     DatabaseActiveCellLayout, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseHitTarget,
     DatabasePopoverAnchor, InlineAxis,
     add_group::{ADD_GROUP_W, can_add_group, push_add_group_button},
+    column_ops::SelectColumnStyleCache,
     group_view_rows_with_titles,
     render::{DatabasePrim, DbRenderCtx},
     render_kanban_card::render_kanban_card,
@@ -36,8 +37,8 @@ impl DatabaseAuthoringHit {
 }
 
 #[allow(clippy::type_complexity)]
-pub(super) fn render_kanban_view(
-    ctx: &DbRenderCtx<'_>,
+pub(super) fn render_kanban_view<'a>(
+    ctx: &DbRenderCtx<'a>,
     top_y: f32,
 ) -> (
     f32,
@@ -114,6 +115,13 @@ pub(super) fn render_kanban_view(
     // Visible card properties ordered by `view.columns` first, then remaining schema columns
     // (mirroring `0.27.5` `kanban-view-manager.ts` `propertiesRaw$`), excluding title & groupBy.
     let visible_prop_ids = kanban_visible_columns(ctx.view, ctx.data, &group_by.column_id);
+    let mut select_caches: Vec<Option<SelectColumnStyleCache<'a>>> = visible_prop_ids
+        .iter()
+        .map(|col| {
+            matches!(col.column_type.as_str(), "select" | "multi-select")
+                .then(|| SelectColumnStyleCache::new(Some(col), ctx.theme))
+        })
+        .collect();
 
     let align = if ctx.direction.is_rtl() {
         InlineAlign::Right
@@ -260,6 +268,7 @@ pub(super) fn render_kanban_view(
                 &group_by.column_id,
                 &bucket.key,
                 &visible_prop_ids,
+                &mut select_caches,
                 lane_x + LANE_PAD,
                 cy,
                 card_w,

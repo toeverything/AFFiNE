@@ -69,45 +69,79 @@ fn local_midnight_utc_ms(day_idx: i64, offset_at_ms: &dyn Fn(i64) -> i32) -> i64
     }
 }
 
-/// Exact `@emotion/hash@0.9.2` MurmurHash2 over UTF-16 low bytes formatted in base-36,
-/// matching `0.27.5` `define.ts:226` `hash(v)` for string/rich-text group keys.
-pub(crate) fn emotion_hash(s: &str) -> String {
+fn format_base36_buf(mut n: u32, buf: &mut [u8; 8]) -> &str {
+    if n == 0 {
+        return "0";
+    }
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut pos = buf.len();
+    while n > 0 && pos > 0 {
+        pos -= 1;
+        if let Some(slot) = buf.get_mut(pos) {
+            *slot = DIGITS.get((n % 36) as usize).copied().unwrap_or(b'0');
+        }
+        n /= 36;
+    }
+    buf.get(pos..)
+        .and_then(|slice| std::str::from_utf8(slice).ok())
+        .unwrap_or_default()
+}
+
+/// Streaming `@emotion/hash@0.9.2` MurmurHash2 over UTF-16 low bytes formatted into a stack
+/// base-36 buffer with zero heap allocation.
+fn emotion_hash_buf<'a>(s: &str, buf: &'a mut [u8; 8]) -> &'a str {
     const M: u32 = 0x5bd1_e995;
-    let units: Vec<u8> = s.encode_utf16().map(|u| (u & 0xff) as u8).collect();
     let mut h: u32 = 0;
-    let mut chunks = units.chunks_exact(4);
-    for chunk in &mut chunks {
-        let mut k = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    let mut mix_word = |mut k: u32| {
         k = k.wrapping_mul(M);
         k ^= k >> 24;
         h = k.wrapping_mul(M) ^ h.wrapping_mul(M);
-    }
-    let rem = chunks.remainder();
-    if !rem.is_empty() {
-        if rem.len() >= 3 {
-            h ^= u32::from(rem[2]) << 16;
+    };
+    let finish_tail = |h: &mut u32, rem: &[u8]| {
+        if let Some(&b2) = rem.get(2) {
+            *h ^= u32::from(b2) << 16;
         }
-        if rem.len() >= 2 {
-            h ^= u32::from(rem[1]) << 8;
+        if let Some(&b1) = rem.get(1) {
+            *h ^= u32::from(b1) << 8;
         }
-        h ^= u32::from(rem[0]);
-        h = h.wrapping_mul(M);
+        if let Some(&b0) = rem.first() {
+            *h ^= u32::from(b0);
+            *h = h.wrapping_mul(M);
+        }
+    };
+    if s.is_ascii() {
+        let (chunks, rem) = s.as_bytes().as_chunks::<4>();
+        for &chunk in chunks {
+            mix_word(u32::from_le_bytes(chunk));
+        }
+        finish_tail(&mut h, rem);
+    } else {
+        let mut block = [0u8; 4];
+        let mut len = 0usize;
+        for unit in s.encode_utf16() {
+            if let Some(slot) = block.get_mut(len) {
+                *slot = (unit & 0xff) as u8;
+            }
+            len += 1;
+            if len == 4 {
+                mix_word(u32::from_le_bytes(block));
+                len = 0;
+            }
+        }
+        finish_tail(&mut h, block.get(..len).unwrap_or(&[]));
     }
     h ^= h >> 13;
     h = h.wrapping_mul(M);
     h ^= h >> 15;
-    if h == 0 {
-        return "0".to_string();
-    }
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut buf = Vec::with_capacity(8);
-    let mut n = h;
-    while n > 0 {
-        buf.push(DIGITS[(n % 36) as usize]);
-        n /= 36;
-    }
-    buf.reverse();
-    String::from_utf8(buf).unwrap_or_default()
+    format_base36_buf(h, buf)
+}
+
+/// Exact `@emotion/hash@0.9.2` MurmurHash2 over UTF-16 low bytes formatted in base-36,
+/// matching `0.27.5` `define.ts:226` `hash(v)` for string/rich-text group keys.
+#[cfg(test)]
+pub(crate) fn emotion_hash(s: &str) -> String {
+    let mut buf = [0u8; 8];
+    emotion_hash_buf(s, &mut buf).to_owned()
 }
 
 fn compare_date_keys(mode: &str, asc: bool, a: &str, b: &str) -> Ordering {
@@ -523,15 +557,20 @@ pub fn group_database_rows_with_titles(
                         row_idx,
                     );
                 } else {
-                    let k = emotion_hash(&label);
-                    push_bucket_row_owned(
-                        &mut bucket_rows,
-                        &mut key_meta,
-                        &mut default_keys,
-                        k,
-                        label,
-                        row_idx,
-                    );
+                    let mut hash_buf = [0u8; 8];
+                    let k = emotion_hash_buf(&label, &mut hash_buf);
+                    if let Some(bucket) = bucket_rows.get_mut(k) {
+                        bucket.push(row_idx);
+                    } else {
+                        push_bucket_row_owned(
+                            &mut bucket_rows,
+                            &mut key_meta,
+                            &mut default_keys,
+                            k.to_owned(),
+                            label,
+                            row_idx,
+                        );
+                    }
                 }
             }
             _ => {
@@ -1570,6 +1609,98 @@ mod tests {
             let expected =
                 reference_group_database_rows(&rows, &gb, &props, &data, 0, &|_| 0, &titles);
             assert_eq!(actual, expected, "mismatch for {col_id} ({col_type})");
+        }
+    }
+
+    #[test]
+    fn streaming_emotion_hash_matches_reference_across_ascii_cjk_emoji_and_zero() {
+        fn reference_emotion_hash(s: &str) -> String {
+            const M: u32 = 0x5bd1_e995;
+            let units: Vec<u8> = s.encode_utf16().map(|u| (u & 0xff) as u8).collect();
+            let mut h: u32 = 0;
+            let mut chunks = units.chunks_exact(4);
+            for chunk in &mut chunks {
+                let mut k = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                k = k.wrapping_mul(M);
+                k ^= k >> 24;
+                h = k.wrapping_mul(M) ^ h.wrapping_mul(M);
+            }
+            let rem = chunks.remainder();
+            if !rem.is_empty() {
+                if rem.len() >= 3 {
+                    h ^= u32::from(rem[2]) << 16;
+                }
+                if rem.len() >= 2 {
+                    h ^= u32::from(rem[1]) << 8;
+                }
+                h ^= u32::from(rem[0]);
+                h = h.wrapping_mul(M);
+            }
+            h ^= h >> 13;
+            h = h.wrapping_mul(M);
+            h ^= h >> 15;
+            if h == 0 {
+                return "0".to_string();
+            }
+            const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+            let mut buf = Vec::with_capacity(8);
+            let mut n = h;
+            while n > 0 {
+                buf.push(DIGITS[(n % 36) as usize]);
+                n /= 36;
+            }
+            buf.reverse();
+            String::from_utf8(buf).unwrap_or_default()
+        }
+
+        let mut buf = [0u8; 8];
+        for (value, expected) in [
+            (0u32, "0"),
+            (1, "1"),
+            (35, "z"),
+            (36, "10"),
+            (u32::MAX, "1z141z3"),
+        ] {
+            assert_eq!(
+                format_base36_buf(value, &mut buf),
+                expected,
+                "base36({value})"
+            );
+        }
+
+        let ascii_lengths: Vec<String> = (1..=16)
+            .map(|len| "abcdefghijklmnop"[..len].to_owned())
+            .collect();
+        let non_ascii = [
+            "",
+            "日",
+            "日本",
+            "日本語",
+            "中文分组测试",
+            "Alpha日本語123",
+            "🚀",
+            "a🚀",
+            "ab🚀",
+            "abc🚀",
+            "abcd🚀",
+            "🚀b",
+            "🚀bc",
+            "🎉🔥✨",
+            "👨‍👩‍👧‍👦",
+            "👍🏽",
+        ];
+        for input in ascii_lengths
+            .iter()
+            .map(String::as_str)
+            .chain(non_ascii.iter().copied())
+        {
+            let expected = reference_emotion_hash(input);
+            assert_eq!(
+                emotion_hash_buf(input, &mut buf),
+                expected,
+                "emotion_hash_buf({input:?})"
+            );
+            assert_eq!(emotion_hash(input), expected, "emotion_hash({input:?})");
         }
     }
 }

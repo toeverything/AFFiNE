@@ -15,7 +15,7 @@ use super::{
     DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseGroupBucket, DatabaseHitKind,
     DatabaseHitTarget, DatabasePopoverAnchor, DatabaseViewAction, ROW_SELECT_GUTTER_W,
     cell_editor::rich_cell_prim,
-    column_ops::{ResolvedTableCol, render_table_select_pills},
+    column_ops::{ResolvedTableCol, SelectColumnStyleCache, render_table_select_pills},
     format_database_created_time, format_database_date, format_database_progress,
     format_number_cell, isolate_ltr,
     render::{DatabasePrim, DbRenderCtx},
@@ -287,9 +287,10 @@ pub(super) fn push_focus_outline(
 /// Paint one non-editing Table cell value (using zero-allocation `DatabaseData::cell` lookup)
 /// and record its interactive hit targets.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_table_cell_value(
-    ctx: &DbRenderCtx<'_>,
-    col: &ResolvedTableCol<'_>,
+pub(super) fn render_table_cell_value<'a>(
+    ctx: &DbRenderCtx<'a>,
+    col: &ResolvedTableCol<'a>,
+    select_cache: Option<&mut SelectColumnStyleCache<'a>>,
     row: &DatabaseRow,
     rich_layout: Option<&Arc<LaidOutRichParagraph>>,
     cell_rect: FlowRect,
@@ -333,7 +334,20 @@ pub(super) fn render_table_cell_value(
             }
         }
         "select" | "multi-select" => {
-            render_table_select_pills(ctx, col, cell_val, cell_rect, inner_x, inner_w, prims);
+            if let Some(cache) = select_cache {
+                render_table_select_pills(ctx, cache, cell_val, cell_rect, inner_x, inner_w, prims);
+            } else {
+                let mut fallback = SelectColumnStyleCache::new(col.schema, ctx.theme);
+                render_table_select_pills(
+                    ctx,
+                    &mut fallback,
+                    cell_val,
+                    cell_rect,
+                    inner_x,
+                    inner_w,
+                    prims,
+                );
+            }
         }
         "checkbox" => {
             let checked = cell_val

@@ -1,6 +1,6 @@
 //! Single-card layout and property-line painter for the `affine:database` Kanban view.
 
-use blocksuite_playground_doc::read::{DatabaseColumn, DatabaseRow};
+use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseColumn, DatabaseRow};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
@@ -14,9 +14,10 @@ use super::{
         is_editable_column_type, kanban_active_rich_cell_from_laid, layout_rich_cell_sized,
         rich_cell_prim,
     },
+    column_ops::{SelectColumnStyleCache, for_each_select_cell_id},
     format_database_date, format_database_progress, format_number_cell,
     render::{DatabasePrim, DbRenderCtx},
-    resolve_rich_text_plain, resolve_tag_color,
+    resolve_rich_text_plain,
 };
 
 const CARD_PAD: f32 = 8.0;
@@ -24,12 +25,6 @@ const PILL_H: f32 = 20.0;
 const PILL_GAP_X: f32 = 4.0;
 const PILL_GAP_Y: f32 = 4.0;
 const PROP_GAP: f32 = 4.0;
-
-struct PillItem {
-    label: String,
-    bg: ui::Hsla,
-    ink: ui::Hsla,
-}
 
 enum KanbanProp {
     Text {
@@ -40,7 +35,8 @@ enum KanbanProp {
     Pills {
         col_id: String,
         col_type: String,
-        items: Vec<PillItem>,
+        pills: Vec<PlacedPill>,
+        height: f32,
     },
     Checkbox {
         col_id: String,
@@ -63,18 +59,17 @@ struct PlacedPill {
 }
 
 /// Lay out a row of Select / Multi-select pills horizontally with wrapping (`gap: 4px`).
-fn layout_wrapped_pills(
-    ctx: &DbRenderCtx<'_>,
-    items: &[PillItem],
+fn layout_wrapped_pills<'a>(
+    ctx: &DbRenderCtx<'a>,
+    cache: &mut SelectColumnStyleCache<'a>,
+    cell_val: &'a DatabaseCellValue,
     inner_w: f32,
 ) -> (Vec<PlacedPill>, f32) {
-    let mut placed = Vec::with_capacity(items.len());
+    let mut placed = Vec::new();
     let mut cur_x = 0.0_f32;
     let mut cur_y = 0.0_f32;
-    for item in items {
-        let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, item.ink);
-        let (_, layout) = ctx.truncate_text(&item.label, style, (inner_w - 12.0).max(1.0), PILL_H);
-        let pw = (layout.content_width().ceil() + 12.0).min(inner_w);
+    for_each_select_cell_id(cell_val, |opt_id| {
+        let (bg, layout, pw) = cache.measure_pill(ctx, opt_id, inner_w);
         if cur_x > 0.0 && cur_x + pw > inner_w + 0.5 {
             cur_x = 0.0;
             cur_y += PILL_H + PILL_GAP_Y;
@@ -83,11 +78,12 @@ fn layout_wrapped_pills(
             x_offset: cur_x,
             y_offset: cur_y,
             w: pw,
-            bg: item.bg,
+            bg,
             layout,
         });
         cur_x += pw + PILL_GAP_X;
-    }
+        true
+    });
     let total_h = if placed.is_empty() {
         PILL_H
     } else {
@@ -96,13 +92,15 @@ fn layout_wrapped_pills(
     (placed, total_h)
 }
 
-fn collect_kanban_card_props(
-    ctx: &DbRenderCtx<'_>,
+fn collect_kanban_card_props<'a>(
+    ctx: &DbRenderCtx<'a>,
     row: &DatabaseRow,
-    visible_prop_ids: &[&DatabaseColumn],
+    visible_prop_ids: &[&'a DatabaseColumn],
+    select_caches: &mut [Option<SelectColumnStyleCache<'a>>],
+    inner_w: f32,
 ) -> Vec<KanbanProp> {
     let mut prop_lines: Vec<KanbanProp> = Vec::new();
-    for col in visible_prop_ids {
+    for (col_idx, col) in visible_prop_ids.iter().enumerate() {
         let val = ctx.data.cell(&row.row_id, &col.id);
         let Some(val) = val.filter(|v| !v.is_empty()) else {
             if !ctx.mobile_readonly
@@ -120,27 +118,19 @@ fn collect_kanban_card_props(
         };
         match col.column_type.as_str() {
             "select" | "multi-select" => {
-                let opts = col.select_options();
-                let mut items = Vec::new();
-                for id in val.as_string_list() {
-                    let (lbl, clr) = opts
-                        .iter()
-                        .find(|o| o.id == id || o.value == id)
-                        .map_or((id.clone(), "var(--affine-tag-gray)"), |o| {
-                            (o.value.clone(), o.color.as_str())
-                        });
-                    let (bg, ink) = resolve_tag_color(clr, ctx.theme);
-                    items.push(PillItem {
-                        label: lbl,
-                        bg,
-                        ink,
-                    });
-                }
-                if !items.is_empty() {
+                let (pills, height) =
+                    if let Some(cache) = select_caches.get_mut(col_idx).and_then(Option::as_mut) {
+                        layout_wrapped_pills(ctx, cache, val, inner_w)
+                    } else {
+                        let mut fallback = SelectColumnStyleCache::new(Some(col), ctx.theme);
+                        layout_wrapped_pills(ctx, &mut fallback, val, inner_w)
+                    };
+                if !pills.is_empty() {
                     prop_lines.push(KanbanProp::Pills {
                         col_id: col.id.clone(),
                         col_type: col.column_type.clone(),
-                        items,
+                        pills,
+                        height,
                     });
                 }
             }
@@ -203,12 +193,13 @@ fn collect_kanban_card_props(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_kanban_card(
-    ctx: &DbRenderCtx<'_>,
+pub(super) fn render_kanban_card<'a>(
+    ctx: &DbRenderCtx<'a>,
     row: &DatabaseRow,
     group_col_id: &str,
     bucket_key: &str,
-    visible_prop_ids: &[&DatabaseColumn],
+    visible_prop_ids: &[&'a DatabaseColumn],
+    select_caches: &mut [Option<SelectColumnStyleCache<'a>>],
     card_x: f32,
     cy: f32,
     card_w: f32,
@@ -219,15 +210,17 @@ pub(super) fn render_kanban_card(
     popover_anchor: &mut Option<DatabasePopoverAnchor>,
     active_cell: &mut Option<DatabaseActiveCellLayout>,
 ) -> f32 {
-    let prop_lines = collect_kanban_card_props(ctx, row, visible_prop_ids);
+    let inner_x = card_x + CARD_PAD;
+    let inner_w = (card_w - 2.0 * CARD_PAD).max(1.0);
+    let prop_lines = collect_kanban_card_props(ctx, row, visible_prop_ids, select_caches, inner_w);
     let title_col_id = ctx
         .data
         .columns
         .iter()
         .find(|c| c.column_type == "title")
         .map_or("title", |c| c.id.as_str());
-    let title_inner_x = card_x + CARD_PAD;
-    let title_inner_w = (card_w - 2.0 * CARD_PAD).max(1.0);
+    let title_inner_x = inner_x;
+    let title_inner_w = inner_w;
     let title_editing = ctx
         .ui_state
         .authoring
@@ -248,8 +241,6 @@ pub(super) fn render_kanban_card(
     let title_lines = title_laid.as_ref().map_or(1, |l| l.lines().len().max(1));
     let title_h = (title_lines as f32 * 20.0 + 4.0).max(24.0);
 
-    let inner_x = card_x + CARD_PAD;
-    let inner_w = (card_w - 2.0 * CARD_PAD).max(1.0);
     let empty_rt = blocksuite_playground_doc::read::RichText::default();
     let active_rich_prop_laid: Option<(String, std::sync::Arc<crate::rich_text::LaidOutRichParagraph>)> =
         ctx.ui_state
@@ -285,39 +276,26 @@ pub(super) fn render_kanban_card(
         ((l.lines().len().max(1) as f32 * 18.0 + 2.0).max(20.0)) - 20.0
     });
 
-    // Pre-compute each property row's exact height (including horizontally wrapped multi-select pills).
-    let mut wrapped_pills: Vec<Option<Vec<PlacedPill>>> = Vec::with_capacity(prop_lines.len());
-    let mut prop_heights: Vec<f32> = Vec::with_capacity(prop_lines.len());
-    for prop in &prop_lines {
-        match prop {
-            KanbanProp::Pills { items, .. } => {
-                let (placed, h) = layout_wrapped_pills(ctx, items, inner_w);
-                wrapped_pills.push(Some(placed));
-                prop_heights.push(h);
-            }
-            KanbanProp::Text {
-                col_id, col_type, ..
-            } if col_type == "rich-text"
-                && active_rich_prop_laid
-                    .as_ref()
-                    .is_some_and(|(cid, _)| cid == col_id) =>
-            {
-                wrapped_pills.push(None);
-                prop_heights.push(20.0 + extra_prop_h);
-            }
-            _ => {
-                wrapped_pills.push(None);
-                prop_heights.push(20.0);
-            }
+    let prop_height = |prop: &KanbanProp| match prop {
+        KanbanProp::Pills { height, .. } => *height,
+        KanbanProp::Text {
+            col_id, col_type, ..
+        } if col_type == "rich-text"
+            && active_rich_prop_laid
+                .as_ref()
+                .is_some_and(|(cid, _)| cid == col_id) =>
+        {
+            20.0 + extra_prop_h
         }
-    }
+        _ => 20.0,
+    };
 
     let header_h = CARD_PAD + title_h + CARD_PAD;
     let body_h = if prop_lines.is_empty() {
         0.0
     } else {
         CARD_PAD
-            + prop_heights.iter().sum::<f32>()
+            + prop_lines.iter().map(prop_height).sum::<f32>()
             + prop_lines.len().saturating_sub(1) as f32 * PROP_GAP
             + CARD_PAD
     };
@@ -439,13 +417,15 @@ pub(super) fn render_kanban_card(
     }
 
     let mut py = card_rect.y + header_h + CARD_PAD;
-    for ((prop, this_prop_h), placed_pills) in
-        prop_lines.into_iter().zip(prop_heights).zip(wrapped_pills)
-    {
+    for prop in prop_lines {
+        let this_prop_h = prop_height(&prop);
         let prop_rect = FlowRect::new(inner_x, py, inner_w, this_prop_h);
         match prop {
             KanbanProp::Pills {
-                col_id, col_type, ..
+                col_id,
+                col_type,
+                pills,
+                ..
             } => {
                 let is_editing = ctx
                     .ui_state
@@ -459,33 +439,31 @@ pub(super) fn render_kanban_card(
                         scrolls_x: true,
                     });
                 }
-                if let Some(pills) = placed_pills {
-                    for pill in pills {
-                        let px_pos = if ctx.direction.is_rtl() {
-                            card_rect.right() - CARD_PAD - pill.x_offset - pill.w
-                        } else {
-                            inner_x + pill.x_offset
-                        };
-                        let pill_y = py + pill.y_offset;
-                        prims.push(DatabasePrim::Quad {
-                            rect: FlowRect::new(px_pos, pill_y, pill.w, PILL_H),
-                            fill: Some(pill.bg),
-                            border: is_editing.then_some(ctx.palette.brand),
-                            radius: 4.0,
-                            dashed: false,
-                        });
-                        prims.push(DatabasePrim::Text {
-                            x: px_pos + 6.0,
-                            y: pill_y,
-                            layout: pill.layout,
-                            clip: Some(FlowRect::new(
-                                px_pos + 3.0,
-                                pill_y,
-                                (pill.w - 6.0).max(1.0),
-                                PILL_H,
-                            )),
-                        });
-                    }
+                for pill in pills {
+                    let px_pos = if ctx.direction.is_rtl() {
+                        card_rect.right() - CARD_PAD - pill.x_offset - pill.w
+                    } else {
+                        inner_x + pill.x_offset
+                    };
+                    let pill_y = py + pill.y_offset;
+                    prims.push(DatabasePrim::Quad {
+                        rect: FlowRect::new(px_pos, pill_y, pill.w, PILL_H),
+                        fill: Some(pill.bg),
+                        border: is_editing.then_some(ctx.palette.brand),
+                        radius: 4.0,
+                        dashed: false,
+                    });
+                    prims.push(DatabasePrim::Text {
+                        x: px_pos + 6.0,
+                        y: pill_y,
+                        layout: pill.layout,
+                        clip: Some(FlowRect::new(
+                            px_pos + 3.0,
+                            pill_y,
+                            (pill.w - 6.0).max(1.0),
+                            PILL_H,
+                        )),
+                    });
                 }
                 if !ctx.mobile_readonly {
                     authoring_hits.push(DatabaseAuthoringHit {

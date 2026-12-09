@@ -1,6 +1,6 @@
 //! Screen-space column header action menu popover and Table select tag pill rendering.
 
-use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseColumn, DatabaseData};
+use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
@@ -9,8 +9,8 @@ use crate::{
 
 use super::{
     COLUMN_TYPES, ColumnAction, ColumnMenuState, DatabaseAuthoringHit, DatabaseAuthoringHitKind,
-    DatabasePrim, DbRenderCtx, NumberFormat, ResolvedTableCol, column_icon_name, column_type_label,
-    resolve_tag_color,
+    DatabasePrim, DbRenderCtx, NumberFormat, SelectColumnStyleCache, column_icon_name,
+    column_type_label, for_each_select_cell_id,
 };
 
 fn column_menu_rows(
@@ -460,37 +460,23 @@ pub(in crate::database) fn render_column_menu_at(
 }
 
 /// Paint horizontal select / multi-select tag pills inside a Table view cell.
-pub(in crate::database) fn render_table_select_pills(
-    ctx: &DbRenderCtx<'_>,
-    col: &ResolvedTableCol<'_>,
-    cell_val: Option<&DatabaseCellValue>,
+pub(in crate::database) fn render_table_select_pills<'a>(
+    ctx: &DbRenderCtx<'a>,
+    cache: &mut SelectColumnStyleCache<'a>,
+    cell_val: Option<&'a DatabaseCellValue>,
     cell_rect: FlowRect,
     inner_x: f32,
     inner_w: f32,
     prims: &mut Vec<DatabasePrim>,
 ) {
-    let ids = cell_val
-        .map(DatabaseCellValue::as_string_list)
-        .unwrap_or_default();
-    let options = col
-        .schema
-        .map(DatabaseColumn::select_options)
-        .unwrap_or_default();
+    let Some(cell_val) = cell_val else {
+        return;
+    };
     let mut px_cursor = inner_x;
-    for opt_id in ids {
-        let (label, color) = options
-            .iter()
-            .find(|o| o.id == opt_id || o.value == opt_id)
-            .map_or((opt_id.as_str(), "var(--affine-tag-gray)"), |o| {
-                (o.value.as_str(), o.color.as_str())
-            });
-        let (bg, ink) = resolve_tag_color(color, ctx.theme);
-        let style = InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, ink);
-        let max_text_w = (inner_w - 12.0).max(1.0);
-        let (_, measured) = ctx.truncate_text(label, style, max_text_w, 20.0);
-        let pill_w = (measured.content_width().ceil() + 12.0).min(inner_w);
+    for_each_select_cell_id(cell_val, |opt_id| {
+        let (bg, measured, pill_w) = cache.measure_pill(ctx, opt_id, inner_w);
         if px_cursor + pill_w > cell_rect.right() - 6.0 && px_cursor > inner_x {
-            break;
+            return false;
         }
         let pill_rect = FlowRect::new(px_cursor, cell_rect.y + 7.0, pill_w, 20.0);
         prims.push(DatabasePrim::Quad {
@@ -512,7 +498,8 @@ pub(in crate::database) fn render_table_select_pills(
             )),
         });
         px_cursor += pill_w + 4.0;
-    }
+        true
+    });
 }
 
 #[cfg(test)]
