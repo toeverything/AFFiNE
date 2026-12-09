@@ -368,6 +368,37 @@ fn edit_cell(row: &str, col: &str) -> impl Fn(&DatabaseAuthoringHitKind) -> bool
 }
 
 #[test]
+fn date_picker_quick_selects_month_and_year_without_editing_the_cell() {
+    let f = Fixture::open(PlaygroundTheme::Light);
+    let original = start_of(&f.db(), "r3");
+    f.click(edit_cell("r3", "col-start"));
+    f.view_action(DatabaseViewAction::DatePickerToggleMonths);
+    f.view_action(DatabaseViewAction::DatePickerChoose {
+        year: 2026,
+        month: Some(8),
+    });
+    f.view_action(DatabaseViewAction::DatePickerToggleYears);
+    f.view_action(DatabaseViewAction::DatePickerStepMonth { delta: 1 });
+    f.view_action(DatabaseViewAction::DatePickerChoose {
+        year: 2033,
+        month: None,
+    });
+
+    f.update(|v, w, _| {
+        let layout = v.flow_layout().unwrap();
+        let (_, overlay) = v.database_popover_overlay(&layout, w).expect("day grid");
+        let expected_day = days_from_civil(2033, 8, 15);
+        assert!(overlay.hits.iter().any(|hit| {
+            hit.kind
+                == DatabaseAuthoringHitKind::View(DatabaseViewAction::DatePickerPick {
+                    day_index: expected_day,
+                })
+        }));
+    });
+    assert_eq!(start_of(&f.db(), "r3"), original);
+}
+
+#[test]
 fn date_picker_pages_months_picks_and_clears_with_reopen_and_single_undo() {
     let f = Fixture::open(PlaygroundTheme::Light);
     let original = start_of(&f.db(), "r3").expect("r3 start");

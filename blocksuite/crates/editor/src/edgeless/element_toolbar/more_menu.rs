@@ -17,7 +17,7 @@ use crate::{
 use super::{
     EDGELESS_VIEWPORT_ID, EdgelessDocOpenMode, EdgelessElementAction, EdgelessElementToolbarHost,
     ElementToolbarSummary, SurfaceBlockKind,
-    widgets::{isolate_floating_chrome, paint_group_action_icon, toolbar_chrome_tokens},
+    widgets::{isolate_floating_chrome, toolbar_chrome_tokens},
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -101,7 +101,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         selection_section.push(MoreMenuItem {
             id: "group_section",
             label: "Group section",
-            icon: "",
+            icon: ui_tokens::icons::GROUP.name,
             shortcut: None,
             action: EdgelessElementAction::GroupSection,
             destructive: false,
@@ -111,7 +111,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         selection_section.push(MoreMenuItem {
             id: "ungroup",
             label: "Ungroup",
-            icon: "",
+            icon: ui_tokens::icons::UNGROUP.name,
             shortcut: None,
             action: EdgelessElementAction::Ungroup,
             destructive: false,
@@ -260,7 +260,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         clip_section.push(MoreMenuItem {
             id: "copy_as_markdown",
             label: "Copy as Markdown",
-            icon: "TextIcon",
+            icon: ui_tokens::icons::EXPORT_TO_MARKDOWN.name,
             shortcut: None,
             action: EdgelessElementAction::CopyAsMarkdown,
             destructive: false,
@@ -457,9 +457,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
                     canvas(
                         |_, _, _| (),
                         move |bounds, _, window, cx| {
-                            if !paint_group_action_icon(&item.action, bounds, icon_col, window) {
-                                IconPaint::named(icon_name).paint(bounds, icon_col, window, cx);
-                            }
+                            IconPaint::named(icon_name).paint(bounds, icon_col, window, cx);
                         },
                     )
                     .w(px(18.0))

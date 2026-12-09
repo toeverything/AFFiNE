@@ -8,6 +8,26 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const CORE_ICONS = [
   // Mode switch
+  ['TEXT_ALIGN_LEFT', 'TextAlignLeftIcon'],
+  ['TEXT_ALIGN_CENTER', 'TextAlignCenterIcon'],
+  ['TEXT_ALIGN_RIGHT', 'TextAlignRightIcon'],
+  ['FONT', 'FontIcon'],
+  ['TABLE', 'TableIcon'],
+  ['EMBED', 'EmbedIcon'],
+  ['EXPORT_TO_PDF', 'ExportToPdfIcon'],
+  ['DATABASE_KANBAN_VIEW', 'DatabaseKanbanViewIcon'],
+  ['DUAL_LINK', 'DualLinkIcon'],
+  ['NEW_PAGE', 'NewPageIcon'],
+  ['GROUP', 'GroupIcon'],
+  ['ARROW_LEFT_BIG', 'ArrowLeftBigIcon'],
+  ['HIGHLIGHT_DUOTONE', 'HighLightDuotoneIcon'],
+  ['TEXT_COLOR', 'TextColorIcon'],
+  ['TEXT_BACKGROUND', 'TextBackgroundDuotoneIcon'],
+  ['YOUTUBE_DUOTONE', 'YoutubeDuotoneIcon'],
+  ['GITHUB_DUOTONE', 'GithubDuotoneIcon'],
+  ['FIGMA_DUOTONE', 'FigmaDuotoneIcon'],
+  ['LOOM_LOGO_DUOTONE', 'LoomLogoDuotoneIcon'],
+  ['LOOM_LOGO', 'LoomLogoIcon'],
   ['PAGE', 'PageIcon'],
   ['EDGELESS', 'EdgelessIcon'],
   // Headings
@@ -1009,8 +1029,8 @@ function parseSvgAttributes(tagText) {
   return attrs;
 }
 
-function buildMonochromeIconSvg(viewBox, paths) {
-  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" fill="none">`;
+function buildMonochromeIconSvg(viewBox, paths, compact) {
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}"${compact ? '' : ' fill="none"'}>`;
   for (const p of paths) {
     svg += `<path d="${p.d}"`;
     const attr = (name, value) => {
@@ -1018,9 +1038,12 @@ function buildMonochromeIconSvg(viewBox, paths) {
         svg += ` ${name}="${value}"`;
       }
     };
-    attr('fill', p.fill === '' || p.fill === 'currentColor' ? '#000' : p.fill);
-    attr('fill-rule', p.fill_rule);
-    attr('clip-rule', p.clip_rule);
+    const fill = p.fill === '' || p.fill === 'currentColor' ? '#000' : p.fill;
+    attr('fill', compact && fill === '#000' ? '' : fill);
+    attr('fill-rule', compact && p.fill_rule === 'nonzero' ? '' : p.fill_rule);
+    attr('clip-rule', compact ? '' : p.clip_rule);
+    attr('opacity', compact ? p.opacity : '');
+    attr('fill-opacity', compact ? p.fill_opacity : '');
     attr('stroke', p.stroke === 'currentColor' ? '#000' : p.stroke);
     attr('stroke-linecap', p.stroke_linecap);
     attr('stroke-linejoin', p.stroke_linejoin);
@@ -1063,8 +1086,19 @@ function generateIconsRs(nodeModulesDir) {
     localToSvg.set(m[1], m[2]);
   }
 
+  const panel = JSON.parse(
+    fs.readFileSync(
+      path.join(nodeModulesDir, '@blocksuite/icons/dist/keywords/en.json'),
+      'utf8'
+    )
+  )['Emoji Panel'];
+  const panelNames = new Set(panel.map(({ name }) => `${name}Icon`));
+  const definitions = [
+    ...CORE_ICONS,
+    ...panel.map(({ name }) => [null, `${name}Icon`]),
+  ];
   const extracted = [];
-  for (const [rustConstName, exportName] of CORE_ICONS) {
+  for (const [rustConstName, exportName] of definitions) {
     const localName = exportToLocal.get(exportName);
     if (!localName) {
       throw new Error(
@@ -1093,6 +1127,8 @@ function generateIconsRs(nodeModulesDir) {
         fill_rule: attrs['fill-rule'] ?? 'nonzero',
         clip_rule: attrs['clip-rule'] ?? 'nonzero',
         fill: attrs.fill ?? inheritedFill,
+        opacity: attrs.opacity ?? '',
+        fill_opacity: attrs['fill-opacity'] ?? '',
         stroke: attrs.stroke ?? '',
         stroke_width: Number.isFinite(strokeWidthNum) ? strokeWidthNum : 0,
         stroke_linecap: attrs['stroke-linecap'] ?? '',
@@ -1108,30 +1144,51 @@ function generateIconsRs(nodeModulesDir) {
       rustConstName,
       exportName,
       viewBox,
-      svg: buildMonochromeIconSvg(viewBox, paths),
+      svg: buildMonochromeIconSvg(viewBox, paths, panelNames.has(exportName)),
       paths,
     });
   }
 
-  const sortedByExport = [...extracted].sort((a, b) =>
+  const core = extracted.filter(item => item.rustConstName);
+  const sortedByExport = [...core].sort((a, b) =>
     cmpCodeUnit(a.exportName, b.exportName)
   );
 
-  const renderIconDef = item => `IconDef {
-    name: ${rustStr(item.exportName)},
-    svg: ${rustStr(item.svg)},
-}`;
-
-  const constDefs = extracted
+  const constDefs = core
     .map(
       item =>
-        `pub const ${item.rustConstName}: IconDef = ${renderIconDef(item)};`
+        `pub const ${item.rustConstName}: IconDef = IconDef { name: ${rustStr(item.exportName)}, svg: ${rustStr(item.svg)} };`
     )
-    .join('\n\n');
+    .join('\n');
 
   const tableEntries = sortedByExport
     .map(item => `    ${item.rustConstName},`)
     .join('\n');
+
+  const panelEntries = extracted.slice(core.length).map((icon, index) => {
+    const keywords = [...new Set(panel[index].keywords)].join('|');
+    return `    (IconDef { name: ${rustStr(icon.exportName)}, svg: ${rustStr(icon.svg)} }, ${rustStr(keywords)}),`;
+  });
+
+  const layeredIcons = core.filter(({ exportName }) =>
+    ['FigmaDuotoneIcon', 'HighLightDuotoneIcon', 'LoomLogoIcon', 'LoomLogoDuotoneIcon', 'TextBackgroundDuotoneIcon', 'YoutubeDuotoneIcon'].includes(exportName)
+  );
+  const layerEntries = layeredIcons.map(({ exportName, viewBox, paths }) => {
+    const layers = paths.map((p, index) => {
+      const fill = exportName === 'LoomLogoIcon'
+        ? '#625df5'
+        : p.fill === 'red' ? '#ff0000' : p.fill;
+      const hex = fill.match(/^#([a-fA-F0-9]{3}|[a-fA-F0-9]{6})$/)?.[1];
+      const rgb = hex?.length === 3 ? [...hex].map(c => c + c).join('') : hex;
+      const usesThemeInk =
+        (exportName === 'TextBackgroundDuotoneIcon' && index !== 0) ||
+        (exportName === 'HighLightDuotoneIcon' && index === 1);
+      const paint = rgb && !usesThemeInk ? `Some(0x${rgb.toLowerCase()}u32)` : 'None';
+      const svg = buildMonochromeIconSvg(viewBox, [{ ...p, fill: p.fill === 'none' ? 'none' : '#000' }], true);
+      return `        (${rustStr(`${exportName}.layer.${index}`)}, ${rustStr(svg)}, ${paint}),`;
+    });
+    return `    (${rustStr(exportName)}, &[\n${layers.join('\n')}\n    ]),`;
+  });
 
   return `// @generated by packages/ui/tokens/extract-tokens.mjs
 // Source: @blocksuite/icons@${iconsPkg.version} (dist/lit.mjs)
@@ -1149,16 +1206,70 @@ pub const ALL_ICONS: &[IconDef] = &[
 ${tableEntries}
 ];
 
+#[rustfmt::skip]
+pub const EMOJI_PANEL: &[(IconDef, &str)] = &[
+${panelEntries.join('\n')}
+];
+
+type IconLayer = (&'static str, &'static str, Option<u32>);
+
+#[rustfmt::skip]
+const LAYERED_ICONS: &[(&str, &[IconLayer])] = &[
+${layerEntries.join('\n')}
+];
+
+pub fn icon_layers(name: &str) -> Option<&'static [IconLayer]> {
+    LAYERED_ICONS
+        .iter()
+        .find_map(|&(key, layers)| (key == name).then_some(layers))
+}
+
+pub fn matching_panel_icons(query: &str) -> impl Iterator<Item = (usize, &'static IconDef)> {
+    let query = query.to_ascii_lowercase();
+    EMOJI_PANEL
+        .iter()
+        .enumerate()
+        .filter(move |(_, (_, keywords))| keywords.split('|').any(|word| word.contains(&query)))
+        .map(|(index, (icon, _))| (index, icon))
+}
+
 pub fn icon_by_name(name: &str) -> Option<&'static IconDef> {
     ALL_ICONS
         .binary_search_by_key(&name, |icon| icon.name)
         .ok()
         .map(|idx| &ALL_ICONS[idx])
+        .or_else(|| {
+            EMOJI_PANEL
+                .iter()
+                .find_map(|(icon, _)| (icon.name == name).then_some(icon))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_catalog_keeps_its_order_and_matches_official_keywords() {
+        assert_eq!(EMOJI_PANEL.len(), 120);
+        assert_eq!(matching_panel_icons("").count(), 120);
+        assert_eq!(EMOJI_PANEL[0].0.name, "BackwardPanelIcon");
+        assert_eq!(EMOJI_PANEL[119].0.name, "YoutubePanelIcon");
+        assert!(matching_panel_icons("REPLAY").any(|(_, icon)| icon.name == "BackwardPanelIcon"));
+        assert_eq!(matching_panel_icons("play|").count(), 0);
+        for (icon, _) in EMOJI_PANEL {
+            assert_eq!(icon_by_name(icon.name), Some(icon));
+        }
+    }
+
+    #[test]
+    fn keyboard_duotones_use_theme_ink_for_the_outline_letter_and_pen() {
+        let background = icon_layers("TextBackgroundDuotoneIcon").unwrap();
+        for index in [1, 2] {
+            assert_eq!(background[index].2, None);
+        }
+        assert_eq!(icon_layers("HighLightDuotoneIcon").unwrap()[1].2, None);
+    }
 
     #[test]
     fn icons_are_sorted_in_rust_ord_and_round_trip() {

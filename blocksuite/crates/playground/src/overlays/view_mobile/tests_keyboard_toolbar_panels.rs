@@ -60,6 +60,44 @@ pub(super) fn reset_toolbar_dismissed(session: &MobileSession) {
     assert!(session.view(|v| v.keyboard_toolbar_visible()));
 }
 
+#[cfg(test)]
+mod icon_specs {
+    #[test]
+    fn mobile_toolbar_specs_resolve_to_generated_icons() {
+        use crate::overlays::{
+            DEFAULT_KEYBOARD_TOOLBAR_ITEMS, MORE_TOOL_PANEL_GROUPS, TEXT_SUB_TOOLBAR_ITEMS,
+            TURN_INTO_PANEL_ITEMS,
+        };
+
+        let names = DEFAULT_KEYBOARD_TOOLBAR_ITEMS
+            .iter()
+            .chain(&TEXT_SUB_TOOLBAR_ITEMS)
+            .map(|spec| spec.icon())
+            .chain(
+                MORE_TOOL_PANEL_GROUPS
+                    .iter()
+                    .flat_map(|group| group.items)
+                    .map(|spec| spec.icon),
+            )
+            .chain(TURN_INTO_PANEL_ITEMS.iter().map(|spec| spec.icon))
+            .chain([
+                "TextColorIcon",
+                "TextBackgroundDuotoneIcon",
+                "CloseIcon",
+                "ArrowLeftBigIcon",
+            ]);
+
+        for name in names {
+            assert!(
+                !blocksuite_editor::theme::IconPaint::named(name)
+                    .svg_str()
+                    .is_empty(),
+                "{name}"
+            );
+        }
+    }
+}
+
 #[test]
 fn panel_replaces_keyboard_slot_clamped_and_hides_software_keyboard() {
     for (width, height, form_factor, kb_height, expected_panel_h) in [

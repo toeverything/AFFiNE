@@ -168,8 +168,8 @@ fn doc_icon(app: &ShellHarness) -> Option<ExplorerIconData> {
 }
 
 #[test]
-fn icon_search_matches_icon_names_and_emoji_terms() {
-    for (query, name) in [("FoLdEr", "Folder"), ("arrow", "ArrowUpBig")] {
+fn icon_search_matches_official_keywords_and_emoji_terms() {
+    for (query, name) in [("FoLdEr", "FolderPanel"), ("replay", "BackwardPanel")] {
         assert!(
             catalog::entries(Tab::Icons, query, 0)
                 .iter()
@@ -210,8 +210,8 @@ fn page_header_picker_syncs_preview_and_keeps_saved_color_on_reopen() {
     app.click(&color);
     app.click(&format!("{HEADER}.swatch.0"));
     app.paste("folder");
-    app.click(&format!("{HEADER}.icon.FolderIcon"));
-    assert_eq!(doc_icon(&app), Some(affine_icon("Folder", 0)));
+    app.click(&format!("{HEADER}.icon.FolderPanelIcon"));
+    assert_eq!(doc_icon(&app), Some(affine_icon("FolderPanel", 0)));
 
     app.click("desktop.page_header.icon");
     assert!(app.has(&color));
@@ -221,7 +221,7 @@ fn page_header_picker_syncs_preview_and_keeps_saved_color_on_reopen() {
         view.state.display_language = "zh-Hans".into();
         view.state
             .store
-            .set_doc_icon(DOC, Some(&affine_icon("Page", 4)));
+            .set_doc_icon(DOC, Some(&affine_icon("FilePanel", 4)));
         cx.notify();
     });
     let frame = app.frame();
@@ -229,13 +229,13 @@ fn page_header_picker_syncs_preview_and_keeps_saved_color_on_reopen() {
         frame.elements[&format!("{HEADER}.remove")].text.as_deref(),
         Some("移除")
     );
-    app.paste("page");
+    app.paste("file");
     assert!(app.has(&format!("{HEADER}.current")));
     app.click(&format!("{HEADER}.search"));
     app.key("ctrl-a");
     app.paste("folder");
-    app.click(&format!("{HEADER}.icon.FolderIcon"));
-    assert_eq!(doc_icon(&app), Some(affine_icon("Folder", 4)));
+    app.click(&format!("{HEADER}.icon.FolderPanelIcon"));
+    assert_eq!(doc_icon(&app), Some(affine_icon("FolderPanel", 4)));
     app.click("desktop.page_header.icon");
     app.click(&format!("{HEADER}.remove"));
     assert_eq!(doc_icon(&app), None);
@@ -317,11 +317,11 @@ fn sidebar_rename_writes_and_removes_icons_from_each_explorer_target() {
         app.click(RENAME_ICON);
         app.click(&format!("{SIDEBAR}.icons_tab"));
         app.paste("folder");
-        app.click(&format!("{SIDEBAR}.icon.FolderIcon"));
+        app.click(&format!("{SIDEBAR}.icon.FolderPanelIcon"));
         app.update(|shell, _, _| {
             assert_eq!(
                 shell.state.store.explorer_icon(kind, id),
-                Some(affine_icon("Folder", 5))
+                Some(affine_icon("FolderPanel", 5))
             )
         });
         app.click(RENAME_ICON);
@@ -396,7 +396,7 @@ fn cached_sidebar_choice_cannot_write_to_a_readonly_or_changed_workspace() {
         app.app.update(|cx| {
             AnyWindowHandle::from(app.handle)
                 .update(cx, |_, window, cx| {
-                    pick(Some(affine_icon("Folder", 2)), window, cx);
+                    pick(Some(affine_icon("FolderPanel", 2)), window, cx);
                 })
                 .unwrap()
         });
@@ -633,10 +633,10 @@ fn recent_icons_keep_ten_unique_entries_in_use_order() {
         let first = entries[0].data("");
         let last = entries[10].data("");
         for entry in &entries[..11] {
-            catalog::RecentIcons::remember(&entry.data(""), cx);
+            super::IconPicker::remember(Some(&entry.data("")), cx);
         }
-        catalog::RecentIcons::remember(&first, cx);
-        let recent = catalog::RecentIcons::entries(Tab::Icons, cx);
+        super::IconPicker::remember(Some(&first), cx);
+        let recent = catalog::recent_entries(Tab::Icons, cx);
         assert_eq!(recent.len(), 10);
         assert_eq!(recent[0].data(""), first);
         assert_eq!(recent[1].data(""), last);
@@ -648,4 +648,96 @@ fn recent_icons_keep_ten_unique_entries_in_use_order() {
             1
         );
     });
+}
+
+#[test]
+fn native_recent_icons_are_shared_with_callout_and_restored_by_a_new_app() {
+    use blocksuite_playground_doc::{
+        schema::{BlockSpec, ParagraphType},
+        try_random_client_id,
+    };
+
+    let dir = std::env::temp_dir().join(format!(
+        "affine-icon-recents-{}-{:x}",
+        std::process::id(),
+        try_random_client_id().unwrap(),
+    ));
+    let open = || {
+        let mut state = showcase();
+        state.bind_prefs_path(dir.join("preferences.json"));
+        state.sidebar.expanded_sections = [crate::SidebarSection::Favorites].into_iter().collect();
+        let app = ShellHarness::open(state);
+        app.frame();
+        app.update(|shell, _, cx| {
+            let pane = shell.state.split.active().id;
+            let editor = shell.editor_host().pane_entity(pane).unwrap();
+            editor.update(cx, |editor, cx| {
+                editor.edit_document(cx, |doc| {
+                    let page = doc.workspace.page_mut(DOC).unwrap();
+                    page.add_block(
+                        "recent-test-callout",
+                        BlockSpec::Callout {
+                            icon: "💡".into(),
+                            background_color: None,
+                        },
+                        Some("note-arch"),
+                        Some(0),
+                        80,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "recent-test-paragraph",
+                        BlockSpec::Paragraph {
+                            paragraph_type: ParagraphType::Text,
+                            text: "Recent picker fixture".into(),
+                        },
+                        Some("recent-test-callout"),
+                        None,
+                        81,
+                    )
+                    .unwrap();
+                });
+            });
+        });
+        app
+    };
+    let open_sidebar = |app: &ShellHarness| {
+        app.click_with(
+            "desktop.sidebar.fav.doc-arch",
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+        app.click("Rename");
+        app.click(RENAME_ICON);
+        app.click(&format!("{SIDEBAR}.icons_tab"));
+    };
+    let check_callout = |app: &ShellHarness| {
+        app.click("page.block.recent-test-callout.callout_icon");
+        app.click("overlay.callout_icon_picker.tab.Icons");
+        assert_eq!(
+            app.frame().elements["overlay.callout_icon_picker.recent.0"]
+                .text
+                .as_deref(),
+            Some("FolderPanel")
+        );
+        app.key("escape");
+    };
+    {
+        let app = open();
+        open_sidebar(&app);
+        app.paste("folder");
+        app.click(&format!("{SIDEBAR}.icon.FolderPanelIcon"));
+        assert_eq!(doc_icon(&app), Some(affine_icon("FolderPanel", 5)));
+        app.key("escape");
+        check_callout(&app);
+    }
+    {
+        let app = open();
+        // Open Callout before either desktop picker touches the new application's history.
+        check_callout(&app);
+        open_sidebar(&app);
+        app.click(&format!("{SIDEBAR}.recent.entry.0"));
+        assert_eq!(doc_icon(&app), Some(affine_icon("FolderPanel", 5)));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

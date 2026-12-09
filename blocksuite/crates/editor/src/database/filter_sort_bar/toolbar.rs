@@ -6,7 +6,7 @@ use blocksuite_playground_doc::read::{DatabaseView, DatabaseViewMode};
 use ui_tokens::icons;
 
 use crate::{
-    block_flow::{FlowRect, InlineAlign, InlineLayout, InlineStyle},
+    block_flow::{FlowRect, InlineLayout, InlineStyle},
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
@@ -284,20 +284,16 @@ pub(in crate::database) fn render_active_rule_chips(
             )),
         });
         let rm_rect = FlowRect::new(rect.right() - 20.0, rect.y + 2.0, 18.0, 20.0);
-        prims.push(ctx.single_line_clipped(
-            "×",
-            InlineStyle::new(
-                FONT_SANS,
-                TYPOGRAPHY.font_xs_px,
-                600.0,
-                ctx.palette.text_secondary,
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(
+                rm_rect.x + (rm_rect.w - 14.0) * 0.5,
+                rm_rect.y + (rm_rect.h - 14.0) * 0.5,
+                14.0,
+                14.0,
             ),
-            rm_rect.x,
-            rm_rect.y,
-            rm_rect.w,
-            rm_rect.h,
-            InlineAlign::Center,
-        ));
+            icon: IconPaint::from_def(&ui_tokens::icons::CLOSE),
+            color: ctx.palette.text_secondary,
+        });
         authoring_hits.push(DatabaseAuthoringHit {
             rect,
             kind: DatabaseAuthoringHitKind::ToolbarRemoveFilter {
@@ -352,20 +348,16 @@ pub(in crate::database) fn render_active_rule_chips(
             )),
         });
         let rm_rect = FlowRect::new(rect.right() - 20.0, rect.y + 2.0, 18.0, 20.0);
-        prims.push(ctx.single_line_clipped(
-            "×",
-            InlineStyle::new(
-                FONT_SANS,
-                TYPOGRAPHY.font_xs_px,
-                600.0,
-                ctx.palette.text_secondary,
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(
+                rm_rect.x + (rm_rect.w - 14.0) * 0.5,
+                rm_rect.y + (rm_rect.h - 14.0) * 0.5,
+                14.0,
+                14.0,
             ),
-            rm_rect.x,
-            rm_rect.y,
-            rm_rect.w,
-            rm_rect.h,
-            InlineAlign::Center,
-        ));
+            icon: IconPaint::from_def(&ui_tokens::icons::CLOSE),
+            color: ctx.palette.text_secondary,
+        });
         authoring_hits.push(DatabaseAuthoringHit {
             rect: FlowRect::new(rect.x, rect.y, (rect.w - 22.0).max(1.0), rect.h),
             kind: DatabaseAuthoringHitKind::ToolbarToggleSortDir { index: idx },

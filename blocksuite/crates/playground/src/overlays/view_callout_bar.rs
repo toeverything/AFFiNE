@@ -869,7 +869,7 @@ mod tests {
         session.click(&session.frame(), TRIGGER);
         session.click(&session.frame(), "overlay.callout_icon_picker.tab.Icons");
         session.click(&session.frame(), "overlay.callout_icon_picker.glyph.0");
-        assert_eq!(icon(&session), "Information");
+        assert_eq!(icon(&session), "BackwardPanel");
         session.view(|view, _| {
             let wire = view
                 .page_snapshot()
@@ -879,7 +879,7 @@ mod tests {
                 wire,
                 Some(&serde_json::json!({
                     "type": "affine-icon",
-                    "name": "Information",
+                    "name": "BackwardPanel",
                     "color": "var(--affine-v2-block-callout-icon-blue)",
                 }))
             );
@@ -898,6 +898,23 @@ mod tests {
         assert!(reopened.elements.contains_key(first));
         session.click(&reopened, TRIGGER);
         assert!(!session.frame().elements.contains_key(PICKER));
+    }
+
+    #[test]
+    fn callout_search_keeps_empty_results_visible_below_recent_icons() {
+        let session = callout_page(900, 620, PlaygroundOptions::default());
+        let icons = "overlay.callout_icon_picker.tab.Icons";
+        session.click(&session.settle(), TRIGGER);
+        session.click(&session.frame(), icons);
+        session.click(&session.frame(), "overlay.callout_icon_picker.glyph.0");
+        session.click(&session.frame(), TRIGGER);
+        session.click(&session.frame(), icons);
+        session.type_text("no-match-query");
+        let frame = session.frame();
+        let recent = element(&frame, "overlay.callout_icon_picker.recent.0");
+        let empty = element(&frame, "overlay.callout_icon_picker.empty");
+        assert_eq!(empty.text.as_deref(), Some("No icons found"));
+        assert!(empty.bounds.y >= recent.bounds.y + recent.bounds.height);
     }
 
     #[test]
@@ -945,18 +962,20 @@ mod tests {
                 );
             });
         };
-        let information = "overlay.callout_icon_picker.glyph.0";
+        let backward = "overlay.callout_icon_picker.glyph.0";
         let icons_tab = "overlay.callout_icon_picker.tab.Icons";
         assert_glyph("Quote");
         session.click(&session.settle(), TRIGGER);
         session.click(&session.frame(), icons_tab);
-        session.click(&session.frame(), information);
-        assert_glyph("Information");
+        session.click(&session.frame(), backward);
+        assert_glyph("BackwardPanel");
 
         session.click(&session.frame(), TRIGGER);
         session.click(&session.frame(), icons_tab);
-        assert!(element(&session.frame(), information).focused);
-        assert_glyph("Information");
+        let frame = session.frame();
+        assert!(element(&frame, backward).focused);
+        assert!(element(&frame, "overlay.callout_icon_picker.recent.0").focused);
+        assert_glyph("BackwardPanel");
         session.key("escape");
         session.undo();
         assert_glyph("Quote");

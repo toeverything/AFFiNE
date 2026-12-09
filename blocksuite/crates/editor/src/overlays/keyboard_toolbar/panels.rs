@@ -2,14 +2,11 @@
 //! `Turn into`, and the `Highlight` swatches. All three use the `0.27.5` four-column
 //! grid of `keyboardToolPanelStyles` and paint only the rows inside the viewport.
 
-use ui::{AnyElement, ClickEvent, Context, FontWeight, Hsla, div, prelude::*, px};
+use ui::{ClickEvent, Context, FontWeight, div, prelude::*, px};
 
 use crate::{
     block_flow::FlowRect,
-    overlays::{
-        OverlayEvent, OverlayHost, Overlays,
-        paint_page::{emit, icon},
-    },
+    overlays::{OverlayEvent, OverlayHost, Overlays, paint_page::emit},
     theme::Palette,
 };
 
@@ -18,7 +15,7 @@ use super::{
     TURN_INTO_PANEL_ITEMS,
     config::{ToolPanelTile, panel_layout as layout},
     more_tool_groups,
-    render::{image_icon_glyph, inline_math_icon_glyph},
+    render::toolbar_icon,
 };
 
 /// The scrolled list that groups are painted into.
@@ -97,10 +94,15 @@ impl Overlays {
                     ),
                 ];
                 for (group_id, title, action) in groups {
+                    let icon = if group_id == "color" {
+                        "TextColorIcon"
+                    } else {
+                        "TextBackgroundDuotoneIcon"
+                    };
                     let tiles = HighlightColor::ALL.into_iter().map(|color| ToolPanelTile {
                         id: color.id(),
                         name: color.label().into(),
-                        icon: "",
+                        icon,
                         action: action(color),
                     });
                     paint_group(&mut list, group_id, title, tiles, palette, cx);
@@ -218,22 +220,6 @@ fn paint_group<'a, V: OverlayHost>(
     list.cursor_y += layout::group_height(count);
 }
 
-/// Button background and glyph color of a tile: Highlight swatches show their color.
-fn tile_colors(action: KeyboardToolbarAction, palette: &Palette) -> (Hsla, Hsla) {
-    let css = |var: Option<&str>| var.and_then(|v| palette.theme.css_color(v));
-    match action {
-        KeyboardToolbarAction::SetBgColor(color) => (
-            css(color.bg_css_var()).unwrap_or(palette.background_secondary),
-            palette.text_primary,
-        ),
-        KeyboardToolbarAction::SetTextColor(color) => (
-            palette.background_secondary,
-            css(color.fg_css_var()).unwrap_or(palette.text_primary),
-        ),
-        _ => (palette.background_secondary, palette.icon),
-    }
-}
-
 /// One grid item: a `64px` button with a `32px` glyph over a `13px` label.
 #[allow(clippy::too_many_arguments)]
 fn panel_tile<V: OverlayHost>(
@@ -247,33 +233,24 @@ fn panel_tile<V: OverlayHost>(
     cx: &mut Context<V>,
 ) -> ui::Stateful<ui::Div> {
     let action = tile.action;
-    let (button_bg, ink) = tile_colors(action, palette);
+    let css = |var: Option<&str>| var.and_then(|v| palette.theme.css_color(v));
+    let (ink, accent) = match action {
+        KeyboardToolbarAction::SetBgColor(color) => (
+            palette.text_primary,
+            css(color.bg_css_var().or(HighlightColor::Orange.bg_css_var())),
+        ),
+        KeyboardToolbarAction::SetTextColor(color) => (
+            css(color.fg_css_var().or(HighlightColor::Orange.fg_css_var()))
+                .unwrap_or(palette.text_primary),
+            None,
+        ),
+        _ => (palette.icon, None),
+    };
     let swatch = matches!(
         action,
         KeyboardToolbarAction::SetTextColor(_) | KeyboardToolbarAction::SetBgColor(_)
     );
-    let glyph: AnyElement = match action {
-        KeyboardToolbarAction::Date(kind) => div()
-            .text_size(px(16.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(ink)
-            .child(kind.badge())
-            .into_any_element(),
-        KeyboardToolbarAction::Image => image_icon_glyph(ink, layout::ICON_SIZE),
-        KeyboardToolbarAction::InlineMath => inline_math_icon_glyph(ink, layout::ICON_SIZE),
-        _ if swatch => div()
-            .text_size(px(24.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(ink)
-            .child("A")
-            .into_any_element(),
-        _ if !tile.icon.is_empty() => icon(tile.icon, layout::ICON_SIZE, ink).into_any_element(),
-        _ => div()
-            .text_size(px(12.0))
-            .text_color(ink)
-            .child(tile.name.clone())
-            .into_any_element(),
-    };
+    let glyph = toolbar_icon(tile.icon, layout::ICON_SIZE, ink, accent);
     let hover = palette.hover;
     let mut tile_el = div()
         .id((group_id, index))
@@ -308,7 +285,7 @@ fn panel_tile<V: OverlayHost>(
                 .w(px(rect.w))
                 .h(px(layout::BUTTON_HEIGHT))
                 .rounded(px(layout::BUTTON_RADIUS))
-                .bg(button_bg)
+                .bg(palette.background_secondary)
                 .when(swatch, |el| el.border_1().border_color(palette.border))
                 .when(!disabled, |el| el.hover(move |style| style.bg(hover)))
                 .flex()

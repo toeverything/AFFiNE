@@ -5,11 +5,12 @@ use blocksuite_playground_doc::read::DatabaseCellValue;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle, civil_from_days},
-    theme::{FONT_SANS, TYPOGRAPHY},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
     ActiveCellEditor, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseViewAction,
+    authoring::DatePickerMode,
     days_from_civil, local_day_index,
     render::{DatabasePrim, DbRenderCtx},
     weekday_from_days,
@@ -22,19 +23,10 @@ const CELL_W: f32 = 32.0;
 const CELL_H: f32 = 30.0;
 const FOOTER_H: f32 = 30.0;
 
+pub(super) const MIN_YEAR: i32 = 1000;
+pub(super) const MAX_YEAR: i32 = 2099;
 const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
@@ -63,8 +55,15 @@ pub(super) fn shown_month(
 
 /// Step `(year, month)` by `delta` months.
 pub(super) fn step_month((year, month): (i32, u32), delta: i32) -> (i32, u32) {
-    let total = year * 12 + month as i32 - 1 + delta;
+    let total = (year * 12 + month as i32 - 1)
+        .saturating_add(delta)
+        .clamp(MIN_YEAR * 12, MAX_YEAR * 12 + 11);
     (total.div_euclid(12), total.rem_euclid(12) as u32 + 1)
+}
+
+pub(super) fn year_page(cursor: i32) -> std::ops::RangeInclusive<i32> {
+    let start = MIN_YEAR + (cursor.clamp(MIN_YEAR, MAX_YEAR) - MIN_YEAR) / 12 * 12;
+    start..=(start + 11).min(MAX_YEAR)
 }
 
 /// The 42 day indexes of the Sunday-first grid that shows `(year, month)`.
@@ -89,14 +88,23 @@ fn push_button(
     prims: &mut Vec<DatabasePrim>,
     hits: &mut Vec<DatabaseAuthoringHit>,
 ) {
-    prims.push(ctx.single_line_clipped(
-        label,
-        InlineStyle::new(
+    let style = match action {
+        DatabaseViewAction::DatePickerToggleMonths | DatabaseViewAction::DatePickerToggleYears => {
+            InlineStyle::new(FONT_SANS, 14.0, 600.0, ctx.palette.text_primary)
+        }
+        DatabaseViewAction::DatePickerToday => {
+            InlineStyle::new(FONT_SANS, 12.0, 400.0, ctx.palette.icon)
+        }
+        _ => InlineStyle::new(
             FONT_SANS,
             TYPOGRAPHY.font_xs_px + 1.0,
             500.0,
             ctx.palette.text_secondary,
         ),
+    };
+    prims.push(ctx.single_line_clipped(
+        label,
+        style,
         rect.x,
         rect.y,
         rect.w,
@@ -131,47 +139,105 @@ pub(super) fn render_date_picker_at(
     let x0 = rect.x + PAD;
     let mut y = rect.y + PAD;
 
-    // 1. Header: `December 2026` with `Today`, `<` and `>`.
-    prims.push(ctx.single_line_clipped(
-        &format!("{} {}", MONTHS[month.1 as usize - 1], month.0),
-        InlineStyle::new(
-            FONT_SANS,
-            TYPOGRAPHY.font_sm_px,
-            600.0,
-            ctx.palette.text_primary,
-        ),
-        x0 + 4.0,
-        y,
-        7.0 * CELL_W - 112.0,
-        HEADER_H,
-        InlineAlign::Left,
-    ));
+    let mode = ctx.ui_state.authoring.date_picker_mode;
+    let (left, right_enabled) = match mode {
+        DatePickerMode::Days => (month > (MIN_YEAR, 1), month < (MAX_YEAR, 12)),
+        DatePickerMode::Months(year) => (year > MIN_YEAR, year < MAX_YEAR),
+        DatePickerMode::Years(cursor) => {
+            let years = year_page(cursor);
+            (*years.start() > MIN_YEAR, *years.end() < MAX_YEAR)
+        }
+    };
+    let nav_y = y + (HEADER_H - 20.0) * 0.5;
     let right = x0 + 7.0 * CELL_W;
-    let nav_y = y + (HEADER_H - 24.0) * 0.5;
-    push_button(
-        ctx,
-        FlowRect::new(right - 108.0, nav_y, 52.0, 24.0),
-        "Today",
-        DatabaseViewAction::DatePickerToday,
-        prims,
-        hits,
-    );
-    push_button(
-        ctx,
-        FlowRect::new(right - 52.0, nav_y, 24.0, 24.0),
-        "‹",
-        DatabaseViewAction::DatePickerStepMonth { delta: -1 },
-        prims,
-        hits,
-    );
-    push_button(
-        ctx,
-        FlowRect::new(right - 26.0, nav_y, 24.0, 24.0),
-        "›",
-        DatabaseViewAction::DatePickerStepMonth { delta: 1 },
-        prims,
-        hits,
-    );
+    let day_mode = mode == DatePickerMode::Days;
+
+    let nav_left = right - if day_mode { 92.0 } else { 56.0 };
+    for (x, delta, enabled, icon) in [
+        (nav_left, -1, left, &ui_tokens::icons::ARROW_LEFT_SMALL),
+        (
+            right - 20.0,
+            1,
+            right_enabled,
+            &ui_tokens::icons::ARROW_RIGHT_SMALL,
+        ),
+    ] {
+        let button = FlowRect::new(x, nav_y, 20.0, 20.0);
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(button.x + 2.0, button.y + 2.0, 16.0, 16.0),
+            icon: IconPaint::from_def(icon),
+            color: if enabled {
+                ctx.palette.icon
+            } else {
+                ctx.palette.icon.opacity(0.5)
+            },
+        });
+        if enabled {
+            hits.push(DatabaseAuthoringHit {
+                rect: button,
+                kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::DatePickerStepMonth {
+                    delta,
+                }),
+                scrolls_x: false,
+            });
+        }
+    }
+
+    if day_mode {
+        for (x, width, label, action) in [
+            (
+                x0,
+                34.0,
+                MONTHS[month.1 as usize - 1].to_owned(),
+                DatabaseViewAction::DatePickerToggleMonths,
+            ),
+            (
+                x0 + 34.0,
+                43.0,
+                month.0.to_string(),
+                DatabaseViewAction::DatePickerToggleYears,
+            ),
+            (
+                nav_left + 24.0,
+                44.0,
+                "TODAY".into(),
+                DatabaseViewAction::DatePickerToday,
+            ),
+        ] {
+            push_button(
+                ctx,
+                FlowRect::new(x, y + 3.0, width, 26.0),
+                &label,
+                action,
+                prims,
+                hits,
+            );
+        }
+    } else {
+        let (label, toggle) = match mode {
+            DatePickerMode::Months(year) => {
+                (year.to_string(), DatabaseViewAction::DatePickerToggleMonths)
+            }
+            DatePickerMode::Years(cursor) => {
+                let years = year_page(cursor);
+                (
+                    format!("{}-{}", years.start(), years.end()),
+                    DatabaseViewAction::DatePickerToggleYears,
+                )
+            }
+            DatePickerMode::Days => return,
+        };
+        push_button(
+            ctx,
+            FlowRect::new(x0, y + 3.0, 78.0, 26.0),
+            &label,
+            toggle,
+            prims,
+            hits,
+        );
+        quick_select(ctx, (x0, y + HEADER_H), mode, month, picked, prims, hits);
+        return;
+    }
     y += HEADER_H;
 
     // 2. Weekday labels.
@@ -265,9 +331,86 @@ pub(super) fn render_date_picker_at(
     );
 }
 
+fn quick_select(
+    ctx: &DbRenderCtx<'_>,
+    (x, y): (f32, f32),
+    mode: DatePickerMode,
+    shown: (i32, u32),
+    picked: Option<i64>,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) {
+    let selected_month = picked.map(|day| {
+        let (year, month, _) = civil_from_days(day);
+        (year as i32, month)
+    });
+    let mut tile =
+        |index: usize, width: f32, label: &str, selected: bool, year: i32, month: Option<u32>| {
+            let stride = (7.0 * CELL_W - width) * 0.5;
+            let tile = FlowRect::new(
+                x + (index % 3) as f32 * stride,
+                y + 26.0 + (index / 3) as f32 * 52.0,
+                width,
+                34.0,
+            );
+            let (ink, weight) = if selected {
+                (ctx.palette.brand, 600.0)
+            } else {
+                (ctx.palette.text_primary, 400.0)
+            };
+            prims.push(ctx.single_line_clipped(
+                label,
+                InlineStyle::new(FONT_SANS, 15.0, weight, ink),
+                tile.x,
+                tile.y,
+                tile.w,
+                tile.h,
+                InlineAlign::Center,
+            ));
+            hits.push(DatabaseAuthoringHit {
+                rect: tile,
+                kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::DatePickerChoose {
+                    year,
+                    month,
+                }),
+                scrolls_x: false,
+            });
+        };
+    match mode {
+        DatePickerMode::Months(year) => {
+            for (index, label) in MONTHS.into_iter().enumerate() {
+                let month = index as u32 + 1;
+                tile(
+                    index,
+                    36.0,
+                    label,
+                    selected_month == Some((year, month)),
+                    year,
+                    Some(month),
+                );
+            }
+        }
+        DatePickerMode::Years(cursor) => {
+            for (index, year) in year_page(cursor).enumerate() {
+                tile(index, 46.0, &year.to_string(), year == shown.0, year, None);
+            }
+        }
+        DatePickerMode::Days => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_select_year_pages_match_the_calendar_limits() {
+        assert_eq!(year_page(999), 1000..=1011);
+        assert_eq!(year_page(2026), 2020..=2031);
+        assert_eq!(year_page(2100), 2092..=2099);
+        assert_eq!(step_month((1000, 1), -1), (1000, 1));
+        assert_eq!(step_month((2099, 12), 1), (2099, 12));
+    }
 
     #[test]
     fn month_grid_paging_and_shown_month_follow_the_civil_calendar() {

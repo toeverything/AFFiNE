@@ -385,7 +385,7 @@ pub(super) fn build_media_menu<V: EdgelessElementToolbarHost>(
                 )
                 .snapshot_text(label)
                 .child(div().flex_1().child(label))
-                .child(if active { "\u{2713}" } else { "" }),
+                .children(active.then(|| super::widgets::menu_check(fg))),
         );
     }
 

@@ -309,7 +309,7 @@ pub(super) fn build_font_size_dropdown<V: EdgelessElementToolbarHost>(
                 )
                 .snapshot_text(&label)
                 .child(div().flex_1().child(label))
-                .child(if active { "\u{2713}" } else { "" }),
+                .children(active.then(|| super::widgets::menu_check(text_col))),
         );
     }
 

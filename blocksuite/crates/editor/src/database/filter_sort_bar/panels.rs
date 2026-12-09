@@ -1,6 +1,7 @@
 //! Sort and GroupBy screen-space popover panel renderers for `affine:database`.
 
 use blocksuite_playground_doc::read::{DatabaseColumn, DatabaseView, DatabaseViewMode};
+use ui_tokens::icons;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
@@ -124,7 +125,13 @@ pub(super) fn render_column_list(
         render_properties(ctx, view, rect, top, scroll, &style, prims, hits);
         return;
     }
-    let mut button = |index: usize, x: f32, width: f32, label: &str, kind: Hit| {
+    let mut button = |index: usize,
+                      label: &str,
+                      prefix: Option<IconPaint>,
+                      suffix: Option<IconPaint>,
+                      kind: Hit| {
+        let x = rect.x + 8.0;
+        let width = rect.w - 16.0;
         let y = top + index as f32 * 28.0 - scroll;
         let y1 = y.max(top);
         let y2 = (y + 28.0).min(rect.bottom() - 6.0);
@@ -132,21 +139,34 @@ pub(super) fn render_column_list(
             return;
         }
         let visible = FlowRect::new(x, y1, width, y2 - y1);
-        let (_, layout) = ctx.truncate_text(label, style.clone(), (width - 8.0).max(1.0), 28.0);
+        let inset = if prefix.is_some() { 26.0 } else { 4.0 };
+        let end = if suffix.is_some() { 24.0 } else { 4.0 };
+        let (_, layout) =
+            ctx.truncate_text(label, style.clone(), (width - inset - end).max(1.0), 28.0);
         prims.push(DatabasePrim::Text {
-            x: x + 4.0,
+            x: x + inset,
             y,
             layout,
             clip: Some(visible),
         });
+        if y + 6.0 >= y1 && y + 22.0 <= y2 {
+            for (icon, icon_x) in [(prefix, x + 4.0), (suffix, x + width - 20.0)] {
+                if let Some(icon) = icon {
+                    prims.push(DatabasePrim::Icon {
+                        rect: FlowRect::new(icon_x, y + 6.0, 16.0, 16.0),
+                        icon,
+                        color: ctx.palette.icon,
+                    });
+                }
+            }
+        }
         hits.push(DatabaseAuthoringHit {
             rect: visible,
             kind,
             scrolls_x: false,
         });
     };
-    let x = rect.x + 8.0;
-    let w = rect.w - 16.0;
+    let done = |selected: bool| selected.then(|| IconPaint::from_def(&icons::DONE));
     if panel == ActiveToolbarPanel::NewProperty {
         for (i, (id, label)) in COLUMN_TYPES
             .iter()
@@ -155,9 +175,9 @@ pub(super) fn render_column_list(
         {
             button(
                 i,
-                x,
-                w,
                 label,
+                Some(IconPaint::named(column_icon_name(id))),
+                None,
                 Hit::CreateProperty {
                     column_type: (*id).into(),
                 },
@@ -166,15 +186,29 @@ pub(super) fn render_column_list(
         return;
     }
     if panel == ActiveToolbarPanel::NewView {
-        for (i, (label, mode)) in [
-            ("Table", DatabaseViewMode::Table),
-            ("Kanban", DatabaseViewMode::Kanban),
-            ("Calendar", DatabaseViewMode::Calendar),
+        for (i, (label, mode, icon)) in [
+            (
+                "Table",
+                DatabaseViewMode::Table,
+                &icons::DATABASE_TABLE_VIEW,
+            ),
+            (
+                "Kanban",
+                DatabaseViewMode::Kanban,
+                &icons::DATABASE_KANBAN_VIEW,
+            ),
+            ("Calendar", DatabaseViewMode::Calendar, &icons::TODAY),
         ]
         .into_iter()
         .enumerate()
         {
-            button(i, x, w, label, Hit::CreateView { mode });
+            button(
+                i,
+                label,
+                Some(IconPaint::from_def(icon)),
+                None,
+                Hit::CreateView { mode },
+            );
         }
         return;
     }
@@ -189,13 +223,9 @@ pub(super) fn render_column_list(
         if end {
             button(
                 0,
-                x,
-                w,
-                if selected.is_none() {
-                    "✓ None"
-                } else {
-                    "None"
-                },
+                "None",
+                None,
+                done(selected.is_none()),
                 Hit::View(DatabaseViewAction::SetCalendarDateColumn {
                     end,
                     column_id: None,
@@ -209,16 +239,11 @@ pub(super) fn render_column_list(
             .iter()
             .filter(|col| col.column_type == "date")
         {
-            let label = if selected == Some(column.id.as_str()) {
-                format!("✓ {}", column.name)
-            } else {
-                column.name.clone()
-            };
             button(
                 idx,
-                x,
-                w,
-                &label,
+                &column.name,
+                Some(IconPaint::from_def(&icons::DATE_TIME)),
+                done(selected == Some(column.id.as_str())),
                 Hit::View(DatabaseViewAction::SetCalendarDateColumn {
                     end,
                     column_id: Some(column.id.clone()),
@@ -228,13 +253,13 @@ pub(super) fn render_column_list(
         }
         button(
             idx,
-            x,
-            w,
             if end {
                 "Create end date property"
             } else {
                 "Create date property"
             },
+            Some(IconPaint::from_def(&icons::PLUS)),
+            None,
             Hit::View(DatabaseViewAction::CreateCalendarDateColumn { end }),
         );
         return;
@@ -244,35 +269,40 @@ pub(super) fn render_column_list(
     if panel == ActiveToolbarPanel::GroupBy {
         button(
             0,
-            x,
-            w,
-            if group.is_none() { "✓ None" } else { "None" },
+            "None",
+            None,
+            done(group.is_none()),
             Hit::ToolbarSetGroupBy { column_id: None },
         );
     }
     for (i, col) in ctx.data.columns.iter().enumerate() {
         let id = &col.id;
+        let prefix = Some(IconPaint::named(column_icon_name(&col.column_type)));
         match panel {
             ActiveToolbarPanel::GroupBy => {
-                let label = format!("{}{}", if group == Some(id) { "✓ " } else { "" }, col.name);
                 button(
                     i + 1,
-                    x,
-                    w,
-                    &label,
+                    &col.name,
+                    prefix,
+                    done(group == Some(id)),
                     Hit::ToolbarSetGroupBy {
                         column_id: Some(id.clone()),
                     },
                 );
             }
             _ => {
-                let sort_rule = sort.iter().find(|r| r.column_id == *id);
-                let suffix = sort_rule.map_or("", |r| if r.desc { " ↓" } else { " ↑" });
+                let suffix = sort.iter().find(|rule| rule.column_id == *id).map(|rule| {
+                    IconPaint::from_def(if rule.desc {
+                        &icons::SORT_DOWN
+                    } else {
+                        &icons::SORT_UP
+                    })
+                });
                 button(
                     i,
-                    x,
-                    w,
-                    &format!("{}{suffix}", col.name),
+                    &col.name,
+                    prefix,
+                    suffix,
                     Hit::ToolbarAddOrFlipSort {
                         column_id: id.clone(),
                     },

@@ -9,7 +9,7 @@ use ui_tokens::icons;
 
 use super::{
     IconPicker,
-    catalog::{COLORS, Entry, HANDS, RecentIcons, Tab, color_index, entries},
+    catalog::{COLORS, Entry, HANDS, Tab, color_index, entries, recent_entries},
 };
 use crate::{
     DesktopFlexExt,
@@ -196,11 +196,7 @@ impl Render for IconPicker {
         );
         let swatches = self.palette_open.then(|| self.swatches(control_bounds, cx));
 
-        let recent = if self.query.trim().is_empty() {
-            RecentIcons::entries(self.tab, cx)
-        } else {
-            Vec::new()
-        };
+        let recent = recent_entries(self.tab, cx);
         let recent_height = if recent.is_empty() {
             0.0
         } else {
@@ -230,7 +226,18 @@ impl Render for IconPicker {
             }
             group
         });
-        let height_for_results = (height - 108.0 - recent_height).max(0.0);
+        let icons_header = (self.tab == Tab::Icons && !entries.is_empty()).then(|| {
+            div()
+                .h(px(30.0))
+                .flex_shrink(0.0)
+                .flex()
+                .items_center()
+                .text_size(px(12.0))
+                .text_color(palette.text_secondary)
+                .child(labels.icons)
+        });
+        let header_height = if icons_header.is_some() { 30.0 } else { 0.0 };
+        let height_for_results = (height - 108.0 - recent_height - header_height).max(0.0);
         let row_count = entries.len().div_ceil(columns);
         let max_scroll = (row_count as f32 * CELL - height_for_results).max(0.0);
         let offset = self.scroll.clamp(0.0, max_scroll);
@@ -348,7 +355,13 @@ impl Render for IconPicker {
             .child(header)
             .child(search)
             .children(recent)
-            .child(results)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(icons_header)
+                    .child(results),
+            )
             .children(swatches)
     }
 }

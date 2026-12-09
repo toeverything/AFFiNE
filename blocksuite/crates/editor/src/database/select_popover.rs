@@ -296,15 +296,16 @@ pub(super) fn render_select_popover_at(
                 clip: Some(chip),
             });
             let close = FlowRect::new(chip.right() - 22.0, chip.y, 22.0, chip.h);
-            prims.push(ctx.single_line_clipped(
-                "×",
-                style,
-                close.x,
-                close.y,
-                close.w,
-                close.h,
-                InlineAlign::Center,
-            ));
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(
+                    close.x + (close.w - 14.0) * 0.5,
+                    close.y + (close.h - 14.0) * 0.5,
+                    14.0,
+                    14.0,
+                ),
+                icon: IconPaint::from_def(&ui_tokens::icons::CLOSE),
+                color: ctx.palette.icon,
+            });
             authoring_hits.push(DatabaseAuthoringHit {
                 rect: close,
                 kind: DatabaseAuthoringHitKind::SelectToggleOption {

@@ -12,7 +12,7 @@ use crate::{
     theme::{Palette, TYPOGRAPHY},
 };
 
-use super::*;
+use super::{keyboard_toolbar::toolbar_icon, *};
 
 fn slash_context_for_scene(
     scene: &OverlayScene<'_>,
@@ -248,19 +248,7 @@ impl Overlays {
                             .snapshot_text(SharedString::from(entry.title().to_owned()));
                     }
                     let description = entry.description(&menu.context);
-                    let icon_child = match entry {
-                        SlashEntry::Item(item) => match item.command {
-                            SlashCommand::Align(align) => {
-                                align_glyph(align, palette.icon).into_any_element()
-                            }
-                            _ => icon(item.icon, 20.0, palette.icon).into_any_element(),
-                        },
-                        SlashEntry::Submenu { .. }
-                        | SlashEntry::SurfaceRef(_)
-                        | SlashEntry::Host(_) => {
-                            icon(entry.icon(), 20.0, palette.icon).into_any_element()
-                        }
-                    };
+                    let icon_child = toolbar_icon(entry.icon(), 20.0, palette.icon, None);
                     let mut row_el = element
                         .child(
                             div()
@@ -496,7 +484,7 @@ impl Overlays {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(item.icon, 20.0, palette.icon)),
+                            .child(toolbar_icon(item.icon, 20.0, palette.icon, None)),
                     )
                     .child(
                         div()

@@ -175,94 +175,36 @@ pub(super) fn toolbar_separator(border_col: Hsla) -> ui::Div {
         .child(div().w(px(0.5)).h(px(h)).bg(border_col))
 }
 
-pub(super) fn paint_group_action_icon(
-    action: &EdgelessElementAction,
-    bounds: Bounds<ui::Pixels>,
-    color: Hsla,
-    window: &mut ui::Window,
-) -> bool {
-    let rectangles: &[(f32, f32, f32, f32)] = match action {
-        EdgelessElementAction::Group => &[(3.5, 4.0, 17.0, 16.0)],
-        EdgelessElementAction::GroupSection => &[(8.0, 8.0, 6.0, 4.0), (10.0, 12.0, 6.0, 4.0)],
-        _ => return false,
-    };
-    let scale = bounds.size.width / 24.0;
-    let origin = bounds.origin;
-    let at = |x, y| point(origin.x + scale * x, origin.y + scale * y);
-    for &(x, y, w, h) in rectangles {
-        window.paint_quad(ui::quad(
-            Bounds::new(at(x, y), size(scale * w, scale * h)),
-            ui::Corners::all(scale * 1.5),
-            ui::transparent_black(),
-            ui::Edges::all(scale * 1.5),
-            color,
-            ui::BorderStyle::Solid,
-        ));
-    }
-    let mut lines = ui::PathBuilder::stroke(scale * 1.5);
-    match action {
-        EdgelessElementAction::Group => {
-            for x in [9.0, 15.0] {
-                lines.move_to(at(x, 4.0));
-                lines.line_to(at(x, 20.0));
-            }
-        }
-        EdgelessElementAction::GroupSection => {
-            for (x, dx) in [(4.0, 4.0), (20.0, -4.0)] {
-                for (y, dy) in [(4.0, 4.0), (20.0, -4.0)] {
-                    lines.move_to(at(x + dx, y));
-                    lines.line_to(at(x, y));
-                    lines.line_to(at(x, y + dy));
-                }
-            }
-        }
-        _ => return true,
-    }
-    if let Ok(path) = lines.build() {
-        window.paint_path(path, color);
-    }
-    true
+pub(super) fn menu_check(color: Hsla) -> ui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            IconPaint::from_def(&ui_tokens::icons::DONE).paint(bounds, color, window, cx);
+        },
+    )
+    .w(px(16.0))
+    .h(px(16.0))
 }
 
-/// Small downward chevron drawn inside dropdown trigger buttons (`EditorChevronDown`).
+/// Small downward chevron for dropdown triggers.
 pub(super) fn chevron_down_glyph(color: Hsla) -> ui::Canvas<()> {
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
-            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let mut pb = ui::PathBuilder::stroke(px(1.25));
-            pb.move_to(point(px(cx - 3.0), px(cy - 1.5)));
-            pb.line_to(point(px(cx), px(cy + 1.8)));
-            pb.line_to(point(px(cx + 3.0), px(cy - 1.5)));
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, color);
-            }
+        move |bounds, _, window, cx| {
+            IconPaint::from_def(&ui_tokens::icons::ARROW_DOWN_SMALL)
+                .paint(bounds, color, window, cx);
         },
     )
     .w(px(10.0))
     .h(px(10.0))
 }
 
-/// Vertical three-dot (`⋮`) glyph for the right-side More trigger (`MoreVerticalIcon`).
+/// Three-dot icon for the More trigger.
 pub(super) fn more_vertical_glyph(color: Hsla) -> ui::Canvas<()> {
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
-            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            for dy in [-5.0_f32, 0.0, 5.0] {
-                window.paint_quad(
-                    ui::fill(
-                        Bounds::new(
-                            point(px(cx - 1.3), px(cy + dy - 1.3)),
-                            size(px(2.6), px(2.6)),
-                        ),
-                        color,
-                    )
-                    .corner_radii(px(1.3)),
-                );
-            }
+        move |bounds, _, window, cx| {
+            IconPaint::from_def(&ui_tokens::icons::MORE_VERTICAL).paint(bounds, color, window, cx);
         },
     )
     .w(px(ICON_SIZE))
@@ -482,19 +424,19 @@ pub(super) fn text_action_btn<V: EdgelessElementToolbarHost>(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        if !paint_group_action_icon(&icon_action, bounds, icon_color, window) {
-                            let icon = match icon_action {
-                                EdgelessElementAction::WrapInFrame => &ui_tokens::icons::FRAME,
-                                EdgelessElementAction::InsertFrameIntoPage
-                                | EdgelessElementAction::InsertGroupIntoPage
-                                | EdgelessElementAction::ToggleNoteDisplayMode => {
-                                    &ui_tokens::icons::INSERT_INTO_PAGE
-                                }
-                                EdgelessElementAction::Ungroup => &ui_tokens::icons::UNGROUP,
-                                _ => &ui_tokens::icons::UNLOCK,
-                            };
-                            IconPaint::from_def(icon).paint(bounds, icon_color, window, cx);
-                        }
+                        use ui_tokens::icons;
+                        let icon = match icon_action {
+                            EdgelessElementAction::Group => &icons::GROUPING,
+                            EdgelessElementAction::WrapInFrame => &icons::FRAME,
+                            EdgelessElementAction::InsertFrameIntoPage
+                            | EdgelessElementAction::InsertGroupIntoPage
+                            | EdgelessElementAction::ToggleNoteDisplayMode => {
+                                &icons::INSERT_INTO_PAGE
+                            }
+                            EdgelessElementAction::Ungroup => &icons::UNGROUP,
+                            _ => &icons::UNLOCK,
+                        };
+                        IconPaint::from_def(icon).paint(bounds, icon_color, window, cx);
                     },
                 )
                 .w(px(ICON_SIZE))

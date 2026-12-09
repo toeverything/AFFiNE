@@ -203,6 +203,10 @@ impl Boot {
     /// Build the shell, make the pool write its workspaces, and open the link.
     pub fn mount(mut self, cx: &mut ui::Context<DesktopShellView>) -> (DesktopShellView, Running) {
         self.state.store.start_local_workspace_ids();
+        DesktopShellView::bind_recent_icon_file(
+            cx,
+            self.pool.store.data_dir().join("icon-recents"),
+        );
         let mut shell = self.options.mount_shell(self.state, cx);
         shell.set_clock(self.pool.clock.clone(), cx);
         let (window, store) = self.pool.window_store();

@@ -551,21 +551,21 @@ pub(super) fn render_column_menu_at(
             row_h,
             InlineAlign::Left,
         ));
-        if tag == "NumberFormat" {
-            prims.push(ctx.single_line_clipped(
-                "›",
-                InlineStyle::new(FONT_SANS, 14.0, 500.0, ctx.palette.text_secondary),
-                row_rect.right() - 14.0,
-                row_rect.y,
-                12.0,
-                row_h,
-                InlineAlign::Left,
-            ));
+        if matches!(tag, "NumberFormat" | "ToggleTypeSubmenu") {
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(
+                    row_rect.right() - 16.0,
+                    row_rect.y + (row_h - 14.0) * 0.5,
+                    14.0,
+                    14.0,
+                ),
+                icon: IconPaint::from_def(&ui_tokens::icons::ARROW_RIGHT_SMALL),
+                color: ctx.palette.text_secondary,
+            });
         }
         if tag == "ToggleTypeSubmenu" {
-            let type_badge = format!("{} ›", column_type_label(current_type));
             prims.push(ctx.single_line_clipped(
-                &type_badge,
+                column_type_label(current_type),
                 InlineStyle::new(
                     FONT_SANS,
                     TYPOGRAPHY.font_xs_px,
@@ -574,7 +574,7 @@ pub(super) fn render_column_menu_at(
                 ),
                 row_rect.right() - 78.0,
                 row_rect.y,
-                72.0,
+                58.0,
                 row_h,
                 InlineAlign::Right,
             ));

@@ -117,15 +117,6 @@ impl KeyboardToolbarDateKind {
             Self::Now => "Now",
         }
     }
-
-    pub const fn badge(self) -> &'static str {
-        match self {
-            Self::Today => "0d",
-            Self::Tomorrow => "+1",
-            Self::Yesterday => "-1",
-            Self::Now => "Now",
-        }
-    }
 }
 
 /// Active docked bottom panel of `KeyboardToolbar`.

@@ -127,6 +127,10 @@ impl DesktopShellView {
             state.sidebar.set_width(width);
         }
         preferences::restore_sidebar(state.prefs_path.as_deref(), &mut state.sidebar);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = &state.prefs_path {
+            Self::bind_recent_icon_file(cx, path.with_file_name("icon-recents"));
+        }
         let saved_sidebar = preferences::SidebarPrefs::of(&state.sidebar, None);
         let clock = cx.background_executor().clone();
         let started = clock.now();

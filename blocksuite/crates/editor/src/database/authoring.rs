@@ -100,6 +100,14 @@ pub struct KanbanDragState {
 }
 
 /// All transient authoring UI state for one `affine:database` block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum DatePickerMode {
+    #[default]
+    Days,
+    Months(i32),
+    Years(i32),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DatabaseAuthoringState {
     pub number_format_open: bool,
@@ -125,6 +133,7 @@ pub struct DatabaseAuthoringState {
     pub kanban_drag: Option<KanbanDragState>,
     /// Month `(year, month 1..=12)` the open `Date` picker shows; `None` follows the cell value.
     pub date_picker_month: Option<(i32, u32)>,
+    pub(super) date_picker_mode: DatePickerMode,
     /// `(column_id, group_key)` of the footer `Calculate` cell whose menu is open.
     pub calc_menu: Option<(String, String)>,
     /// Name typed into the `+ Add Group` field.
@@ -147,6 +156,7 @@ impl DatabaseAuthoringState {
         self.toolbar_from_settings = false;
         self.pending_filter = None;
         self.date_picker_month = None;
+        self.date_picker_mode = DatePickerMode::Days;
         self.calc_menu = None;
         self.group_name_draft.clear();
     }

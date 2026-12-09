@@ -9,7 +9,7 @@ use blocksuite_playground_doc::read::DatabaseView;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
-    theme::{FONT_SANS, TYPOGRAPHY},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
@@ -186,6 +186,11 @@ fn render_filter_panel_at(
         radius: 4.0,
         dashed: false,
     });
+    prims.push(DatabasePrim::Icon {
+        rect: FlowRect::new(col_rect.x + 6.0, col_rect.y + 5.0, 16.0, 16.0),
+        icon: IconPaint::named(column_icon_name(col_type)),
+        color: ctx.palette.icon,
+    });
     prims.push(ctx.single_line_clipped(
         col_name,
         InlineStyle::new(
@@ -194,15 +199,15 @@ fn render_filter_panel_at(
             500.0,
             ctx.palette.text_primary,
         ),
-        col_rect.x + 8.0,
+        col_rect.x + 26.0,
         col_rect.y,
-        col_rect.w - 24.0,
+        col_rect.w - 46.0,
         col_rect.h,
         InlineAlign::Left,
     ));
-    prims.push(DatabasePrim::Chevron {
+    prims.push(DatabasePrim::Icon {
         rect: FlowRect::new(col_rect.right() - 16.0, col_rect.y + 7.0, 12.0, 12.0),
-        collapsed: false,
+        icon: IconPaint::from_def(&ui_tokens::icons::ARROW_DOWN_SMALL),
         color: ctx.palette.text_secondary,
     });
     hits.push(DatabaseAuthoringHit {
@@ -233,9 +238,9 @@ fn render_filter_panel_at(
         op_rect.h,
         InlineAlign::Left,
     ));
-    prims.push(DatabasePrim::Chevron {
+    prims.push(DatabasePrim::Icon {
         rect: FlowRect::new(op_rect.right() - 16.0, op_rect.y + 7.0, 12.0, 12.0),
-        collapsed: false,
+        icon: IconPaint::from_def(&ui_tokens::icons::ARROW_DOWN_SMALL),
         color: ctx.palette.text_secondary,
     });
     hits.push(DatabaseAuthoringHit {
@@ -390,20 +395,16 @@ fn render_filter_panel_at(
             InlineAlign::Left,
         ));
         let rm_rect = FlowRect::new(row_rect.right() - 20.0, row_rect.y, 20.0, 22.0);
-        prims.push(ctx.single_line_clipped(
-            "×",
-            InlineStyle::new(
-                FONT_SANS,
-                TYPOGRAPHY.font_xs_px,
-                600.0,
-                ctx.palette.text_secondary,
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(
+                rm_rect.x + (rm_rect.w - 14.0) * 0.5,
+                rm_rect.y + (rm_rect.h - 14.0) * 0.5,
+                14.0,
+                14.0,
             ),
-            rm_rect.x,
-            rm_rect.y,
-            rm_rect.w,
-            rm_rect.h,
-            InlineAlign::Center,
-        ));
+            icon: IconPaint::from_def(&ui_tokens::icons::CLOSE),
+            color: ctx.palette.text_secondary,
+        });
         hits.push(DatabaseAuthoringHit {
             rect: rm_rect,
             kind: DatabaseAuthoringHitKind::ToolbarRemoveFilter {

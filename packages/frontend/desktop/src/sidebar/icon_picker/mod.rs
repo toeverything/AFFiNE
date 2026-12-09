@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use blocksuite_editor::overlays::{RecentIconKind, RecentIcons};
+
 use ui::{
     App, Context, Entity, FocusHandle, InteractiveElement, ParentElement, Pixels, Point, Window,
     div, px,
@@ -26,7 +28,7 @@ pub(crate) use sidebar::SidebarIconPicker;
 pub(super) use sidebar::rename_icon_button;
 
 use super::Popup;
-use catalog::{COLORS, RecentIcons, Tab, skin_index};
+use catalog::{COLORS, Tab, skin_index};
 
 #[cfg(test)]
 use super::template_menu;
@@ -51,6 +53,14 @@ pub(crate) struct IconPicker {
     palette: DesktopPalette,
     current: Option<ExplorerIconData>,
     prefix: &'static str,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DesktopShellView {
+    /// Bind a host profile's icon history before opening any picker.
+    pub fn bind_recent_icon_file(app: &mut App, path: std::path::PathBuf) {
+        RecentIcons::bind_file(app, path);
+    }
 }
 
 impl IconPicker {
@@ -130,8 +140,14 @@ impl IconPicker {
     }
 
     pub(crate) fn remember(value: Option<&ExplorerIconData>, app: &mut App) {
-        if let Some(value) = value {
-            RecentIcons::remember(value, app);
+        match value {
+            Some(ExplorerIconData::Emoji(glyph)) => {
+                RecentIcons::remember(app, RecentIconKind::Emoji, glyph)
+            }
+            Some(ExplorerIconData::AffineIcon { name, .. }) => {
+                RecentIcons::remember(app, RecentIconKind::Icon, name)
+            }
+            _ => {}
         }
     }
 

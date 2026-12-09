@@ -5,6 +5,7 @@ mod data;
 mod picker;
 
 pub use data::CALLOUT_ICON_PRESETS;
+pub use picker::{RecentIconKind, RecentIcons};
 
 use blocksuite_playground_doc::{read::BlockContent, schema::callout_icon_value};
 use ui::{

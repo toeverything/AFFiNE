@@ -7,7 +7,7 @@ use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData, DatabaseR
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
-    theme::{FONT_SANS, TYPOGRAPHY},
+    theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
 use super::{
@@ -446,15 +446,16 @@ pub(super) fn render_calc_menu_at(
             InlineAlign::Left,
         ));
         if selected {
-            prims.push(ctx.single_line_clipped(
-                "✓",
-                style,
-                item.right() - 24.0,
-                item.y,
-                16.0,
-                MENU_ITEM_H,
-                InlineAlign::Center,
-            ));
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(
+                    item.right() - 24.0,
+                    item.y + (MENU_ITEM_H - 14.0) * 0.5,
+                    14.0,
+                    14.0,
+                ),
+                icon: IconPaint::from_def(&ui_tokens::icons::DONE),
+                color: ctx.palette.icon,
+            });
         }
         hits.push(DatabaseAuthoringHit {
             rect: item,

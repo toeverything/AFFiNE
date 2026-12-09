@@ -1,6 +1,5 @@
-use std::collections::VecDeque;
-
-use ui::{App, Global};
+use blocksuite_editor::overlays::{RecentIconKind, RecentIcons};
+use ui::App;
 use ui_tokens::icons;
 
 use crate::doc_store::{EXPLORER_EMOJI_CATALOG, ExplorerIconData, matching_explorer_emoji};
@@ -85,9 +84,9 @@ fn emoji_with_skin(glyph: &'static str, skin: usize) -> ui::SharedString {
 }
 
 pub(super) fn entries(tab: Tab, query: &str, skin: usize) -> Vec<Entry> {
-    let query = query.trim().to_ascii_lowercase();
     match tab {
         Tab::Emoji => {
+            let query = query.trim().to_ascii_lowercase();
             let mut entries: Vec<_> = matching_explorer_emoji(&query)
                 .map(|(index, emoji)| Entry::Emoji(index, emoji_with_skin(emoji, skin)))
                 .collect();
@@ -103,53 +102,23 @@ pub(super) fn entries(tab: Tab, query: &str, skin: usize) -> Vec<Entry> {
             }
             entries
         }
-        Tab::Icons => icons::ALL_ICONS
-            .iter()
-            .filter(|icon| icon_name(icon).to_ascii_lowercase().contains(&query))
-            .map(Entry::Icon)
+        Tab::Icons => icons::matching_panel_icons(query)
+            .map(|(_, icon)| Entry::Icon(icon))
             .collect(),
     }
 }
 
-#[derive(Default)]
-pub(super) struct RecentIcons {
-    emoji: VecDeque<String>,
-    icons: VecDeque<String>,
-}
-
-impl Global for RecentIcons {}
-
-impl RecentIcons {
-    pub(super) fn remember(value: &ExplorerIconData, app: &mut App) {
-        let state = app.default_global::<Self>();
-        let (recent, item) = match value {
-            ExplorerIconData::Emoji(glyph) => (&mut state.emoji, glyph),
-            ExplorerIconData::AffineIcon { name, .. } => (&mut state.icons, name),
-            ExplorerIconData::Other(_) => return,
-        };
-        recent.retain(|previous| previous != item);
-        recent.push_front(item.clone());
-        recent.truncate(10);
-    }
-
-    pub(super) fn entries(tab: Tab, app: &App) -> Vec<Entry> {
-        if !app.has_global::<Self>() {
-            return Vec::new();
-        }
-        let state = app.global::<Self>();
-        match tab {
-            Tab::Emoji => state
-                .emoji
-                .iter()
-                .enumerate()
-                .map(|(index, glyph)| Entry::Emoji(index, glyph.clone().into()))
-                .collect(),
-            Tab::Icons => state
-                .icons
-                .iter()
-                .filter_map(|name| icons::ALL_ICONS.iter().find(|icon| icon_name(icon) == name))
-                .map(Entry::Icon)
-                .collect(),
-        }
+pub(super) fn recent_entries(tab: Tab, app: &mut App) -> Vec<Entry> {
+    match tab {
+        Tab::Emoji => RecentIcons::entries(app, RecentIconKind::Emoji)
+            .iter()
+            .enumerate()
+            .map(|(index, glyph)| Entry::Emoji(index, glyph.clone().into()))
+            .collect(),
+        Tab::Icons => RecentIcons::entries(app, RecentIconKind::Icon)
+            .iter()
+            .filter_map(|name| icons::icon_by_name(&format!("{name}Icon")))
+            .map(Entry::Icon)
+            .collect(),
     }
 }

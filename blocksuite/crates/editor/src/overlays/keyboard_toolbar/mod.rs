@@ -21,6 +21,7 @@ pub use config::{
     TURN_INTO_PANEL_ITEMS, ToolPanelGroupSpec, ToolbarActionSpec, ToolbarItemSpec,
     document_group_frame_tiles, is_flavour_supported,
 };
+pub(super) use render::toolbar_icon;
 pub use types::{
     HighlightColor, KeyboardToolbarAction, KeyboardToolbarDateKind, KeyboardToolbarLevel,
     KeyboardToolbarPanel,

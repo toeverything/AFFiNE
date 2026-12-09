@@ -50,7 +50,9 @@ mod transform;
 pub use attachment_toolbar::AttachmentToolbarAction;
 pub use bookmark_prompt::{BookmarkPrompt, BookmarkPromptKind};
 pub use bookmark_toolbar::{BookmarkCardStyle, BookmarkToolbarAction};
-pub use callout_bar::{CALLOUT_BG_COLORS, CALLOUT_ICON_PRESETS, CalloutAction};
+pub use callout_bar::{
+    CALLOUT_BG_COLORS, CALLOUT_ICON_PRESETS, CalloutAction, RecentIconKind, RecentIcons,
+};
 pub use caption_editor::{InlineCaptionEditor, block_caption_text};
 pub use code_lang_picker::{
     CODE_LANGUAGE_CATALOG, CODE_LANGUAGES, CodeLangPicker, CodeLanguageSpec,

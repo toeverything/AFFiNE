@@ -45,7 +45,7 @@ pub const fn is_flavour_supported(flavour: &str) -> bool {
 pub struct ToolbarActionSpec {
     pub id: &'static str,
     pub name: &'static str,
-    /// Icon name in `ui-tokens` (empty string falls back to typographic glyph).
+    /// Icon name in `ui-tokens` (empty string falls back to the label).
     pub icon: &'static str,
     pub action: KeyboardToolbarAction,
     /// Required BlockSuite flavour for `showWhen` gating (`None` = always supported).
@@ -226,7 +226,7 @@ pub const TURN_INTO_PANEL_ITEMS: [ToolbarActionSpec; 14] = [
     act(
         "inline_math",
         "Inline Eq",
-        "",
+        "TeXIcon",
         KeyboardToolbarAction::InlineMath,
         Some("affine:paragraph"),
     ),
@@ -234,7 +234,7 @@ pub const TURN_INTO_PANEL_ITEMS: [ToolbarActionSpec; 14] = [
     act(
         "callout",
         "Callout",
-        "InformationIcon",
+        "FontIcon",
         KeyboardToolbarAction::Callout,
         Some("affine:callout"),
     ),
@@ -248,7 +248,10 @@ pub const LIST_TOOL_ACTION_ITEMS: [ToolbarActionSpec; 3] = [
 ];
 
 const PAGE_TOOL_ITEMS: [ToolbarActionSpec; 2] = [
-    from_slash("new_doc", "new_page", Some("New Page"), None),
+    ToolbarActionSpec {
+        icon: "NewPageIcon",
+        ..from_slash("new_doc", "new_page", Some("New Page"), None)
+    },
     from_slash("linked_doc", "linked_page", Some("Linked Page"), None),
 ];
 
@@ -256,7 +259,7 @@ const CONTENT_MEDIA_ITEMS: [ToolbarActionSpec; 4] = [
     act(
         "image",
         "Image",
-        "",
+        "ImageIcon",
         KeyboardToolbarAction::Image,
         Some("affine:image"),
     ),
@@ -286,35 +289,35 @@ const EMBED_TOOL_ITEMS: [ToolbarActionSpec; 6] = [
     act(
         "embed_iframe",
         "Embed",
-        "LinkIcon",
+        "EmbedIcon",
         KeyboardToolbarAction::EmbedIframe,
         Some("affine:embed-iframe"),
     ),
     act(
         "embed_youtube",
         "Youtube",
-        "LinkIcon",
+        "YoutubeDuotoneIcon",
         KeyboardToolbarAction::EmbedYoutube,
         Some("affine:embed-youtube"),
     ),
     act(
         "embed_github",
         "Github",
-        "LinkIcon",
+        "GithubIcon",
         KeyboardToolbarAction::EmbedGithub,
         Some("affine:embed-github"),
     ),
     act(
         "embed_figma",
         "Figma",
-        "LinkIcon",
+        "FigmaDuotoneIcon",
         KeyboardToolbarAction::EmbedFigma,
         Some("affine:embed-figma"),
     ),
     act(
         "embed_loom",
         "Loom",
-        "LinkIcon",
+        "LoomLogoIcon",
         KeyboardToolbarAction::EmbedLoom,
         Some("affine:embed-loom"),
     ),
@@ -333,28 +336,28 @@ const DATE_TOOL_ITEMS: [ToolbarActionSpec; 4] = [
     act(
         "date_today",
         "Today",
-        "",
+        "TodayIcon",
         KeyboardToolbarAction::Date(KeyboardToolbarDateKind::Today),
         None,
     ),
     act(
         "date_tomorrow",
         "Tomorrow",
-        "",
+        "TomorrowIcon",
         KeyboardToolbarAction::Date(KeyboardToolbarDateKind::Tomorrow),
         None,
     ),
     act(
         "date_yesterday",
         "Yesterday",
-        "",
+        "YesterdayIcon",
         KeyboardToolbarAction::Date(KeyboardToolbarDateKind::Yesterday),
         None,
     ),
     act(
         "date_now",
         "Now",
-        "",
+        "NowIcon",
         KeyboardToolbarAction::Date(KeyboardToolbarDateKind::Now),
         None,
     ),
@@ -587,7 +590,7 @@ pub const TEXT_SUB_TOOLBAR_ITEMS: [ToolbarItemSpec; 9] = [
     ToolbarItemSpec::ToolPanel {
         id: "turn_into",
         name: "Turn into",
-        icon: "TextIcon",
+        icon: "FontIcon",
         panel: KeyboardToolbarPanel::TurnInto,
         action: KeyboardToolbarAction::ToggleTurnIntoPanel,
     },
@@ -636,14 +639,14 @@ pub const TEXT_SUB_TOOLBAR_ITEMS: [ToolbarItemSpec; 9] = [
     ToolbarItemSpec::Action(act(
         "inline_math",
         "InlineTex",
-        "",
+        "TeXIcon",
         KeyboardToolbarAction::InlineMath,
         None,
     )),
     ToolbarItemSpec::ToolPanel {
         id: "highlight",
         name: "Highlight",
-        icon: "",
+        icon: "HighLightDuotoneIcon",
         panel: KeyboardToolbarPanel::Highlight,
         action: KeyboardToolbarAction::ToggleHighlightPanel,
     },
@@ -661,20 +664,20 @@ pub const DEFAULT_KEYBOARD_TOOLBAR_ITEMS: [ToolbarItemSpec; 15] = [
     ToolbarItemSpec::SubToolbar {
         id: "text_style",
         name: "Aa",
-        icon: "",
+        icon: "TextIcon",
         action: KeyboardToolbarAction::OpenTextSubToolbar,
     },
     ToolbarItemSpec::Action(act(
         "image",
         "Image",
-        "",
+        "ImageIcon",
         KeyboardToolbarAction::Image,
         Some("affine:image"),
     )),
     ToolbarItemSpec::Action(hidden_act(
         "attachment",
         "Attachment",
-        "",
+        "AttachmentIcon",
         KeyboardToolbarAction::Attachment,
         Some("affine:attachment"),
     )),
@@ -720,7 +723,7 @@ pub const DEFAULT_KEYBOARD_TOOLBAR_ITEMS: [ToolbarItemSpec; 15] = [
     ToolbarItemSpec::Action(act(
         "duplicate",
         "Duplicate",
-        "NoteShadowDuotoneIcon",
+        "DuplicateIcon",
         KeyboardToolbarAction::Duplicate,
         None,
     )),
@@ -735,7 +738,7 @@ pub const DEFAULT_KEYBOARD_TOOLBAR_ITEMS: [ToolbarItemSpec; 15] = [
 
 #[cfg(test)]
 mod icon_tests {
-    use ui_tokens::icons::{DATABASE_TABLE_VIEW, GROUPING, icon_by_name};
+    use ui_tokens::icons::{DATABASE_KANBAN_VIEW, DATABASE_TABLE_VIEW, TABLE, TEX, icon_by_name};
 
     use super::*;
 
@@ -743,9 +746,9 @@ mod icon_tests {
     fn keyboard_tools_use_table_and_kanban_icons() {
         let tools = MORE_TOOL_PANEL_GROUPS.iter().flat_map(|group| group.items);
         for (id, icon) in [
-            ("table", DATABASE_TABLE_VIEW),
+            ("table", TABLE),
             ("database_table", DATABASE_TABLE_VIEW),
-            ("database_kanban", GROUPING),
+            ("database_kanban", DATABASE_KANBAN_VIEW),
         ] {
             let tool = tools.clone().find(|tool| tool.id == id).unwrap();
             assert_eq!(icon_by_name(tool.icon), Some(&icon), "{id}");
@@ -753,7 +756,7 @@ mod icon_tests {
     }
 
     #[test]
-    fn insert_panel_row3_math_icons_distinct_and_labels_fit_panel_height() {
+    fn insert_panel_math_uses_tex_and_fits_panel_height() {
         let eq = TURN_INTO_PANEL_ITEMS
             .iter()
             .find(|item| item.id == "equation_block")
@@ -762,10 +765,8 @@ mod icon_tests {
             .iter()
             .find(|item| item.id == "inline_math")
             .expect("inline_math item");
-        assert_ne!(
-            eq.icon, inline_math.icon,
-            "block and inline equation tools on Row 3 must have distinct visual icons"
-        );
+        assert_eq!(eq.icon, TEX.name);
+        assert_eq!(inline_math.icon, TEX.name);
         assert_eq!(
             crate::overlays::keyboard_toolbar::tool_panel_height(844.0, crate::TOPBAR_HEIGHT, None),
             crate::overlays::KEYBOARD_TOOL_PANEL_HEIGHT,

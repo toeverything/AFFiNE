@@ -1,4 +1,8 @@
+mod grid;
 mod header;
+mod recents;
+
+pub use recents::{RecentIconKind, RecentIcons};
 
 use std::{ops::Range, rc::Rc};
 
@@ -147,7 +151,7 @@ impl<V: OverlayHost> PickerPanel<V> {
         OverlayEvent::CalloutAction {
             block_id: self.block_id.clone(),
             action: match item {
-                PickerItem::Emoji(unicode) => CalloutAction::SetIcon(unicode.to_owned()),
+                PickerItem::Emoji(unicode) => CalloutAction::SetIcon(unicode.to_string()),
                 PickerItem::Glyph(glyph) => CalloutAction::SetGlyph {
                     name: glyph.name,
                     color: self.glyph_color.clone(),
@@ -157,42 +161,19 @@ impl<V: OverlayHost> PickerPanel<V> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PickerItem {
-    Emoji(&'static str),
+    Emoji(SharedString),
     Glyph(&'static ui_tokens::icons::IconDef),
 }
 
 impl PickerItem {
-    fn label(self) -> &'static str {
+    fn label(&self) -> &str {
         match self {
-            Self::Emoji(unicode) => unicode,
+            Self::Emoji(unicode) => unicode.as_ref(),
             Self::Glyph(glyph) => glyph.name.strip_suffix("Icon").unwrap_or(glyph.name),
         }
     }
-}
-
-fn matching_icons(query: &str) -> impl Iterator<Item = (usize, PickerItem)> {
-    use ui_tokens::icons;
-    let query = query.trim().to_ascii_lowercase();
-    [
-        &icons::INFORMATION,
-        &icons::WARNING,
-        &icons::QUOTE,
-        &icons::DONE,
-        &icons::TODAY,
-        &icons::FOLDER,
-        &icons::PAGE,
-        &icons::LINK,
-        &icons::EDIT,
-        &icons::PALETTE,
-        &icons::SEARCH,
-        &icons::SMILE_SOLID,
-    ]
-    .into_iter()
-    .map(PickerItem::Glyph)
-    .enumerate()
-    .filter(move |(_, item)| item.label().to_ascii_lowercase().contains(&query))
 }
 
 struct SearchHitTest {
@@ -334,28 +315,31 @@ impl<V: OverlayHost> PickerPanel<V> {
                 let _ = view.update(cx, |view, cx| {
                     if view.callout_picker_target_is_current(scope, &doc_id, &block_id) {
                         action_state.update(cx, |state, cx| state.finish(window, cx));
+                        if let OverlayEvent::CalloutAction { action, .. } = event {
+                            recents::remember(action, cx);
+                        }
                         view.dispatch_overlay(event.clone(), window, cx);
                     }
                 });
             },
         );
+        let show_icons = state.read(cx).show_icons;
+        let recent = recents::entries(show_icons, cx);
         let search = state.read(cx);
-        let focus = state.read(cx).focus.clone();
+        let focus = search.focus.clone();
         let focused = focus.is_focused(window);
         let palette = self.palette;
-        let hover = palette.hover;
-        let mut emoji_font = ui::font(FONT_SANS);
-        emoji_font.fallbacks = Some(crate::default_font_fallbacks());
         let shown: SharedString = search.field.text().into();
         let matches: Vec<_> = if search.show_icons {
-            matching_icons(&shown).collect()
+            ui_tokens::icons::matching_panel_icons(&shown)
+                .map(|(index, glyph)| (index, PickerItem::Glyph(glyph)))
+                .collect()
         } else {
             matching_emoji(&shown)
-                .map(|(index, emoji)| (index, PickerItem::Emoji(emoji)))
+                .map(|(index, emoji)| (index, PickerItem::Emoji(emoji.into())))
                 .collect()
         };
-        let show_icons = search.show_icons;
-        let first = matches.first().map(|&(_, item)| self.select(item));
+        let first = matches.first().map(|(_, item)| self.select(item.clone()));
         let input_width = self.rect.w - 2.0 * (self.pad + POPOVER_BORDER);
         let text_room =
             (input_width - 2.0 * (SEARCH_PAD + POPOVER_BORDER) - ICON_SIZE - GAP).max(0.0);
@@ -458,111 +442,12 @@ impl<V: OverlayHost> PickerPanel<V> {
                 ),
             );
 
+        let (grid, max_scroll) = self.grid(matches, recent, search, dispatch.clone());
         let step = self.tile + GAP;
-        let count = matches.len();
-        let content_height = (count.div_ceil(self.columns) as f32 * step - GAP).max(0.0);
-        let max_scroll = (content_height - self.grid_height).max(0.0);
-        let offset = search.scroll_y.min(max_scroll);
         let dispatch_scroll_state = state.clone();
-        let mut grid = div()
-            .id("callout-emoji-grid")
-            .relative()
-            .flex_none()
-            .h(px(self.grid_height))
-            .overflow_hidden();
-        for (slot, (index, choice)) in matches.into_iter().enumerate() {
-            let y = (slot / self.columns) as f32 * step - offset;
-            if y + self.tile <= 0.0 || y >= self.grid_height {
-                continue;
-            }
-            let x = (slot % self.columns) as f32 * step;
-            let label = choice.label();
-            let selected = self.current_icon == label;
-            let event = self.select(choice);
-            let item_dispatch = dispatch.clone();
-            let mut item = place(FlowRect::new(x, y, self.tile, self.tile))
-                .id((
-                    if show_icons {
-                        "callout-glyph"
-                    } else {
-                        "callout-emoji"
-                    },
-                    index,
-                ))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .when(selected, |el| {
-                    el.bg(palette.brand.opacity(0.14))
-                        .border_1()
-                        .border_color(palette.brand)
-                })
-                .hover(move |s| s.bg(hover))
-                .font(emoji_font.clone())
-                .text_size(px(if self.tile >= 44.0 { 21.0 } else { 18.0 }))
-                .on_click(move |_, window, cx| {
-                    item_dispatch(&event, window, cx);
-                })
-                .child(match choice {
-                    PickerItem::Emoji(emoji) => div().child(emoji).into_any_element(),
-                    PickerItem::Glyph(glyph) => {
-                        icon(glyph.name, 20.0, palette.icon).into_any_element()
-                    }
-                });
-            if y >= 0.0 && y + self.tile <= self.grid_height {
-                item = item
-                    .snapshot(
-                        format_args!(
-                            "overlay.callout_icon_picker.{}.{index}",
-                            if show_icons { "glyph" } else { "item" }
-                        ),
-                        Some(PICKER_ID),
-                    )
-                    .snapshot_focused(selected)
-                    .snapshot_text(label);
-            }
-            grid = grid.child(item);
-        }
-        if count == 0 {
-            let empty = if show_icons {
-                "No icons found"
-            } else {
-                "No emoji found"
-            };
-            grid = grid.child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(SEARCH_FONT))
-                    .text_color(palette.text_secondary)
-                    .snapshot("overlay.callout_icon_picker.empty", Some(PICKER_ID))
-                    .snapshot_text(empty)
-                    .child(empty),
-            );
-        }
-        if max_scroll > 0.0 {
-            let thumb_h = (self.grid_height * self.grid_height / content_height)
-                .max(12.0)
-                .min(self.grid_height);
-            let y = (self.grid_height - thumb_h) * offset / max_scroll;
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .right(px(0.0))
-                    .top(px(y))
-                    .w(px(3.0))
-                    .h(px(thumb_h))
-                    .rounded(px(2.0))
-                    .bg(palette.text_secondary.opacity(0.4)),
-            );
-        }
 
         let remove_dispatch = dispatch.clone();
-        let remove_event = self.select(PickerItem::Emoji(""));
+        let remove_event = self.select(PickerItem::Emoji("".into()));
         let header = self.header(&state, show_icons, move |_, window, cx| {
             remove_dispatch(&remove_event, window, cx);
         });

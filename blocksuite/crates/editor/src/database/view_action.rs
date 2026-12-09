@@ -10,10 +10,11 @@ use blocksuite_playground_doc::{
 
 use super::{
     ActiveToolbarPanel, AuthoringActionResult, DatabaseAuthoringKey, DatabaseFlowState,
+    authoring::DatePickerMode,
     authoring_id::fresh_database_id,
     calendar_edit::timestamp_on_day,
     cell_editor::next_tag_color,
-    date_picker::{shown_month, step_month},
+    date_picker::{MAX_YEAR, MIN_YEAR, shown_month, step_month, year_page},
     day_index_to_local_midnight_ms, local_day_index, resolve_effective_group_by,
     set_database_view_stat_calc,
     table_selection::delete_rows,
@@ -24,6 +25,12 @@ use super::{
 pub enum DatabaseViewAction {
     DatePickerStepMonth {
         delta: i32,
+    },
+    DatePickerToggleMonths,
+    DatePickerToggleYears,
+    DatePickerChoose {
+        year: i32,
+        month: Option<u32>,
     },
     DatePickerToday,
     DatePickerPick {
@@ -116,6 +123,7 @@ fn commit_date(
     let auth = flow_state.authoring_mut(block_id);
     if let DatePickerCommit::Today(today) = action {
         auth.date_picker_month = Some(shown_month(None, None, today));
+        auth.date_picker_mode = DatePickerMode::Days;
     } else {
         auth.dismiss_popovers();
     }
@@ -174,16 +182,69 @@ pub(super) fn handle_view_action(
 ) -> DocResult<AuthoringActionResult> {
     let today = local_day_index(flow_state.clock_ms, offset_at_ms);
     match action {
-        DatabaseViewAction::DatePickerStepMonth { delta } => {
+        DatabaseViewAction::DatePickerStepMonth { .. }
+        | DatabaseViewAction::DatePickerToggleMonths
+        | DatabaseViewAction::DatePickerToggleYears
+        | DatabaseViewAction::DatePickerChoose { .. } => {
             let auth = flow_state.authoring_mut(block_id);
-            let picked = auth.active_cell.as_ref().and_then(|ed| {
-                data.cells
-                    .get(&(ed.row_id.clone(), ed.column_id.clone()))
-                    .and_then(DatabaseCellValue::as_i64)
-                    .map(|ts| local_day_index(ts, offset_at_ms))
-            });
+            let Some(editor) = auth.active_cell.as_ref() else {
+                return Ok(done(false));
+            };
+            let picked = data
+                .cells
+                .get(&(editor.row_id.clone(), editor.column_id.clone()))
+                .and_then(DatabaseCellValue::as_i64)
+                .map(|ts| local_day_index(ts, offset_at_ms));
             let shown = shown_month(auth.date_picker_month, picked, today);
-            auth.date_picker_month = Some(step_month(shown, *delta));
+            match action {
+                DatabaseViewAction::DatePickerStepMonth { delta } => {
+                    auth.date_picker_mode = match auth.date_picker_mode {
+                        DatePickerMode::Days => {
+                            auth.date_picker_month = Some(step_month(shown, *delta));
+                            DatePickerMode::Days
+                        }
+                        DatePickerMode::Months(year) => DatePickerMode::Months(
+                            year.saturating_add(*delta).clamp(MIN_YEAR, MAX_YEAR),
+                        ),
+                        DatePickerMode::Years(year) => DatePickerMode::Years(
+                            year.saturating_add(delta.saturating_mul(12))
+                                .clamp(MIN_YEAR, MAX_YEAR),
+                        ),
+                    };
+                }
+                DatabaseViewAction::DatePickerToggleMonths => {
+                    auth.date_picker_mode = match auth.date_picker_mode {
+                        DatePickerMode::Months(_) => DatePickerMode::Days,
+                        _ => DatePickerMode::Months(shown.0.clamp(MIN_YEAR, MAX_YEAR)),
+                    };
+                }
+                DatabaseViewAction::DatePickerToggleYears => {
+                    auth.date_picker_mode = match auth.date_picker_mode {
+                        DatePickerMode::Years(_) => DatePickerMode::Days,
+                        _ => DatePickerMode::Years(shown.0.clamp(MIN_YEAR, MAX_YEAR)),
+                    };
+                }
+                DatabaseViewAction::DatePickerChoose { year, month } => {
+                    let selected = match (auth.date_picker_mode, month) {
+                        (DatePickerMode::Months(cursor), Some(month))
+                            if cursor == *year && (1..=12).contains(month) =>
+                        {
+                            Some(*month)
+                        }
+                        (DatePickerMode::Years(cursor), None)
+                            if year_page(cursor).contains(year) =>
+                        {
+                            Some(shown.1)
+                        }
+                        _ => None,
+                    };
+                    if let Some(month) = selected {
+                        auth.date_picker_month = Some((*year, month));
+                        auth.date_picker_mode = DatePickerMode::Days;
+                    }
+                }
+                _ => {}
+            }
             Ok(done(false))
         }
         DatabaseViewAction::DatePickerToday => commit_date(

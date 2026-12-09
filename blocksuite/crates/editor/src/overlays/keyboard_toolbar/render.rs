@@ -12,81 +12,47 @@ use crate::{
     theme::{Palette, TYPOGRAPHY},
 };
 
-/// The `Inline Eq` glyph (a crisp geometric summation `∑`), distinct from block `TeXIcon`.
-pub(super) fn inline_math_icon_glyph(color: Hsla, size: f32) -> AnyElement {
-    ui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let x = f32::from(bounds.origin.x);
-            let y = f32::from(bounds.origin.y);
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
-
-            let mut sigma = ui::PathBuilder::stroke(px(1.6));
-            sigma.move_to(ui::point(px(x + w * 0.74), px(y + h * 0.30)));
-            sigma.line_to(ui::point(px(x + w * 0.74), px(y + h * 0.22)));
-            sigma.line_to(ui::point(px(x + w * 0.26), px(y + h * 0.22)));
-            sigma.line_to(ui::point(px(x + w * 0.54), px(y + h * 0.50)));
-            sigma.line_to(ui::point(px(x + w * 0.26), px(y + h * 0.78)));
-            sigma.line_to(ui::point(px(x + w * 0.74), px(y + h * 0.78)));
-            sigma.line_to(ui::point(px(x + w * 0.74), px(y + h * 0.70)));
-            if let Ok(path) = sigma.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .w(px(size))
-    .h(px(size))
-    .into_any_element()
-}
-
-/// The `Image` glyph (frame, ridge and sun), `size` px square.
-pub(super) fn image_icon_glyph(color: Hsla, size: f32) -> AnyElement {
-    ui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let x = f32::from(bounds.origin.x);
-            let y = f32::from(bounds.origin.y);
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
-
-            let mut frame = ui::PathBuilder::stroke(px(1.5));
-            frame.move_to(ui::point(px(x + w * 0.16), px(y + h * 0.20)));
-            frame.line_to(ui::point(px(x + w * 0.84), px(y + h * 0.20)));
-            frame.line_to(ui::point(px(x + w * 0.84), px(y + h * 0.80)));
-            frame.line_to(ui::point(px(x + w * 0.16), px(y + h * 0.80)));
-            frame.close();
-            if let Ok(path) = frame.build() {
-                window.paint_path(path, color);
-            }
-
-            let mut ridge = ui::PathBuilder::stroke(px(1.5));
-            ridge.move_to(ui::point(px(x + w * 0.20), px(y + h * 0.72)));
-            ridge.line_to(ui::point(px(x + w * 0.44), px(y + h * 0.48)));
-            ridge.line_to(ui::point(px(x + w * 0.60), px(y + h * 0.64)));
-            ridge.line_to(ui::point(px(x + w * 0.72), px(y + h * 0.52)));
-            ridge.line_to(ui::point(px(x + w * 0.82), px(y + h * 0.68)));
-            if let Ok(path) = ridge.build() {
-                window.paint_path(path, color);
-            }
-
-            let mut sun = ui::PathBuilder::fill();
-            let cx_pt = x + w * 0.66;
-            let cy_pt = y + h * 0.36;
-            let r = w * 0.075;
-            sun.move_to(ui::point(px(cx_pt - r), px(cy_pt)));
-            sun.line_to(ui::point(px(cx_pt), px(cy_pt - r)));
-            sun.line_to(ui::point(px(cx_pt + r), px(cy_pt)));
-            sun.line_to(ui::point(px(cx_pt), px(cy_pt + r)));
-            sun.close();
-            if let Ok(path) = sun.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .w(px(size))
-    .h(px(size))
-    .into_any_element()
+pub(in crate::overlays) fn toolbar_icon(
+    name: &'static str,
+    size: f32,
+    ink: Hsla,
+    accent: Option<Hsla>,
+) -> AnyElement {
+    let Some(layers) = ui_tokens::icons::icon_layers(name) else {
+        return icon(name, size, ink).into_any_element();
+    };
+    div()
+        .relative()
+        .size(px(size))
+        .children(
+            layers
+                .iter()
+                .enumerate()
+                .map(move |(index, &(key, data, rgb))| {
+                    let color = if index == 0 {
+                        accent.or_else(|| rgb.map(|value| ui::rgb(value).into()))
+                    } else {
+                        rgb.map(|value| ui::rgb(value).into())
+                    }
+                    .unwrap_or(ink);
+                    ui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            let _ = window.paint_svg(
+                                bounds,
+                                key.into(),
+                                Some(data.as_bytes()),
+                                ui::TransformationMatrix::unit(),
+                                color,
+                                cx,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                }),
+        )
+        .into_any_element()
 }
 
 impl Overlays {
@@ -220,6 +186,13 @@ impl Overlays {
             let action = item.action();
             let disabled = self.is_action_disabled(action);
             let active = self.is_item_active(item, marks);
+            let accent = (action == KeyboardToolbarAction::ToggleHighlightPanel).then(|| {
+                marks
+                    .color
+                    .as_deref()
+                    .and_then(|value| palette.theme.css_color(value))
+                    .unwrap_or(palette.icon)
+            });
             let btn_el = self.render_strip_button(
                 item.id(),
                 item.name(),
@@ -228,6 +201,7 @@ impl Overlays {
                 disabled,
                 active,
                 fully_visible,
+                accent,
                 palette,
                 hover,
                 active_bg,
@@ -277,6 +251,7 @@ impl Overlays {
             false,
             false,
             true,
+            None,
             palette,
             hover,
             active_bg,
@@ -315,6 +290,7 @@ impl Overlays {
                 false,
                 false,
                 true,
+                None,
                 palette,
                 hover,
                 active_bg,
@@ -335,6 +311,7 @@ impl Overlays {
         disabled: bool,
         active: bool,
         record_snapshot: bool,
+        accent: Option<Hsla>,
         palette: &Palette,
         hover: Hsla,
         active_bg: Hsla,
@@ -376,36 +353,16 @@ impl Overlays {
                 }));
         }
 
-        match action {
-            KeyboardToolbarAction::ToggleMorePanel if active => button.child(
-                div()
-                    .text_size(px(20.0))
-                    .text_color(palette.brand)
-                    .child("\u{00D7}"),
-            ),
-            KeyboardToolbarAction::OpenTextSubToolbar => button.child("Aa"),
-            KeyboardToolbarAction::BackToMainToolbar => {
-                button.child(div().text_size(px(18.0)).child("\u{2190}"))
-            }
-            KeyboardToolbarAction::Image => button.child(image_icon_glyph(ink, 20.0)),
-            KeyboardToolbarAction::InlineMath => button.child(inline_math_icon_glyph(ink, 20.0)),
-            KeyboardToolbarAction::ToggleHighlightPanel => button.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(div().text_size(px(14.0)).line_height(px(15.0)).child("A"))
-                    .child(
-                        div()
-                            .w(px(14.0))
-                            .h(px(3.0))
-                            .rounded(px(1.5))
-                            .bg(palette.brand),
-                    ),
-            ),
-            _ if !icon_name.is_empty() => button.child(icon(icon_name, 20.0, ink)),
-            _ => button.child(label),
-        }
+        let icon_name = match action {
+            KeyboardToolbarAction::ToggleMorePanel if active => "CloseIcon",
+            KeyboardToolbarAction::BackToMainToolbar => "ArrowLeftBigIcon",
+            _ => icon_name,
+        };
+        let icon_ink = if action == KeyboardToolbarAction::ToggleHighlightPanel {
+            palette.icon
+        } else {
+            ink
+        };
+        button.child(toolbar_icon(icon_name, 20.0, icon_ink, accent))
     }
 }
