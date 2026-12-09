@@ -1,0 +1,265 @@
+//! Accessibility action dispatch and paint-time tree publication for `MobileShellView`.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+use affine_client::{AccessibilityTree, PlatformAccessibility};
+use ui::{Context, IntoElement, Styled, Window, WindowInsets, canvas, px};
+
+use crate::{
+    a11y::{
+        InMemoryPlatformAccessibility, MobileA11yAction, SafeAreaMetrics,
+        build_accessibility_tree_with_layout, perform_a11y_action_with_layout,
+    },
+    state::{MobileAppState, MobileRoute, MobileSheet, SettingsOthersLink},
+};
+
+use super::{A11yBoundsMap, MobileShellView, apply_measured_bounds};
+
+pub(super) fn default_a11y_sink() -> Arc<Mutex<dyn PlatformAccessibility + Send>> {
+    Arc::new(Mutex::new(InMemoryPlatformAccessibility::new()))
+}
+
+pub(super) fn new_a11y_bounds() -> A11yBoundsMap {
+    Rc::new(RefCell::new(HashMap::new()))
+}
+
+pub(super) fn initial_a11y_tree(state: &mut MobileAppState) -> AccessibilityTree {
+    build_accessibility_tree_with_layout(state, 390.0, 844.0, SafeAreaMetrics::default())
+}
+
+impl MobileShellView {
+    pub fn published_a11y_tree(&self) -> &AccessibilityTree {
+        &self.published_a11y_tree
+    }
+
+    pub(super) fn reset_a11y_bounds(&self) -> A11yBoundsMap {
+        self.a11y_bounds.borrow_mut().clear();
+        self.a11y_bounds.clone()
+    }
+
+    pub(super) fn resolve_frame_metrics(
+        &self,
+        window: &Window,
+    ) -> (f32, f32, WindowInsets, SafeAreaMetrics) {
+        let vp = window.viewport_size();
+        let viewport_w: f32 = vp.width.into();
+        let viewport_h: f32 = vp.height.into();
+        let raw_insets = self
+            .insets_override
+            .clone()
+            .unwrap_or_else(|| window.insets());
+        let safe_metrics = SafeAreaMetrics {
+            left: raw_insets.safe_area.left.into(),
+            top: raw_insets.safe_area.top.into(),
+            right: raw_insets.safe_area.right.into(),
+            bottom: raw_insets.safe_area.bottom.into(),
+            keyboard: raw_insets.ime.bottom.into(),
+        };
+        (viewport_w, viewport_h, raw_insets, safe_metrics)
+    }
+
+    /// Build the semantic tree for the current frame. The host `PlatformAccessibility` sink
+    /// publishes once at paint time after `apply_measured_bounds` fills layout rects.
+    pub(super) fn sync_a11y_tree(
+        &mut self,
+        viewport_w: f32,
+        viewport_h: f32,
+        safe_metrics: SafeAreaMetrics,
+    ) {
+        self.published_a11y_tree = build_accessibility_tree_with_layout(
+            &mut self.state,
+            viewport_w,
+            viewport_h,
+            safe_metrics,
+        );
+        self.last_viewport = (viewport_w, viewport_h);
+        self.last_safe_area = safe_metrics;
+    }
+
+    pub(super) fn a11y_publish_canvas(
+        &self,
+        sync_bounds: A11yBoundsMap,
+        cx: &Context<Self>,
+    ) -> ui::AnyElement {
+        let view_entity = cx.entity().clone();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                let measured = sync_bounds.borrow();
+                let _ = view_entity.update(cx, |this, cx| {
+                    this.measure_page_semantics(&sync_bounds, window, cx);
+                    apply_measured_bounds(&mut this.published_a11y_tree, &measured);
+                    if let Ok(mut sink) = this.a11y_sink.lock() {
+                        sink.publish_tree(&this.published_a11y_tree);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .w(px(0.0))
+        .h(px(0.0))
+        .into_any_element()
+    }
+
+    pub fn perform_a11y_action(
+        &mut self,
+        node_id: &str,
+        action: MobileA11yAction,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now_ms = self.now_ms(cx);
+        if action == MobileA11yAction::Activate
+            && (self.perform_export_a11y_action(node_id, cx)
+                || self.perform_page_chrome_a11y_action(node_id, cx)
+                || self.perform_collab_a11y_action(node_id, cx)
+                || self.perform_context_a11y_action(node_id, cx)
+                || self.perform_async_cloud_a11y_action(node_id, cx))
+        {
+            cx.notify();
+            return true;
+        }
+        let route_activation = action == MobileA11yAction::Activate
+            && self.state.active_sheet == MobileSheet::None
+            && self.published_a11y_tree.nodes.contains_key(node_id);
+        if route_activation {
+            let changed = if let Some(row) = node_id.strip_prefix("mobile.explorer.card_menu.") {
+                let Some(raw) = row.strip_prefix("mobile.explorer.doc.") else {
+                    return false;
+                };
+                let Some((workspace, doc)) = crate::decode_scoped_doc_target(raw) else {
+                    return false;
+                };
+                if workspace != self.state.active_workspace_id() {
+                    return false;
+                }
+                self.state.open_explorer_doc_actions(doc, node_id, now_ms)
+            } else if node_id == "mobile.tab.journals" {
+                self.open_today_journal(now_ms)
+            } else if let Some(date) = node_id.strip_prefix("mobile.page.journal_strip.day.") {
+                self.pick_journal_day(date, now_ms)
+            } else if node_id == "mobile.page.journal_strip.today_btn" {
+                let today = self.state.today_date.clone();
+                self.pick_journal_day(&today, now_ms)
+            } else if node_id == crate::state::NEW_PAGE_ID {
+                !self.create_doc_action(None, now_ms).is_empty()
+            } else if let Some(doc_id) = node_id.strip_prefix("mobile.home.star.") {
+                let ws_id = self.state.active_workspace_id().to_string();
+                self.state.can_write_doc(&ws_id, doc_id)
+                    && self.toggle_favorite_action(&ws_id, doc_id, now_ms)
+            } else {
+                return self.perform_other_a11y_action(node_id, action, now_ms, cx);
+            };
+            if changed {
+                cx.notify();
+            }
+            return changed;
+        }
+        self.perform_other_a11y_action(node_id, action, now_ms, cx)
+    }
+
+    fn perform_other_a11y_action(
+        &mut self,
+        node_id: &str,
+        action: MobileA11yAction,
+        now_ms: f64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if action == MobileA11yAction::Activate
+            && self.state.active_sheet == MobileSheet::ExplorerDocActions
+            && node_id.starts_with("mobile.sheet.explorer_doc.")
+        {
+            let changed = self.perform_explorer_menu_action(node_id, now_ms);
+            if changed {
+                cx.notify();
+            }
+            return changed;
+        }
+        let doc_write = node_id.starts_with("mobile.sheet.doc_info.tag.")
+            || matches!(
+                node_id,
+                "mobile.sheet.doc_action.default_mode"
+                    | "mobile.sheet.doc_action.favorite"
+                    | "mobile.sheet.doc_action.trash"
+            );
+        if action == MobileA11yAction::Activate
+            && doc_write
+            && self.state.page_doc_id().is_none_or(|id| {
+                !self
+                    .state
+                    .can_write_doc(self.state.active_workspace_id(), id)
+            })
+        {
+            return false;
+        }
+        if action == MobileA11yAction::Activate {
+            let target = [
+                "app.sheet.trash_confirm.",
+                "app.sheet.delete_confirm.",
+                "mobile.page.trash_restore_btn.",
+            ]
+            .iter()
+            .find_map(|prefix| node_id.strip_prefix(prefix))
+            .and_then(crate::decode_scoped_doc_target)
+            .or_else(|| {
+                if node_id == "mobile.sheet.journal_conflict.remove_mark" {
+                    Some((
+                        self.state.active_workspace_id(),
+                        self.state.journal_conflict_target()?,
+                    ))
+                } else {
+                    None
+                }
+            });
+            if target.is_some_and(|(ws, doc)| !self.state.can_write_doc(ws, doc)) {
+                return false;
+            }
+        }
+        if let Some(handled) = self.perform_bridged_a11y_action(node_id, action, now_ms) {
+            if handled {
+                cx.notify();
+            }
+            return handled;
+        }
+        if action == MobileA11yAction::Activate
+            && self.state.route == MobileRoute::Settings
+            && self.state.active_sheet == MobileSheet::None
+            && let Some(link) = SettingsOthersLink::from_a11y_id(node_id)
+        {
+            cx.open_url(link.url());
+            return true;
+        }
+        if action == MobileA11yAction::Activate
+            && node_id == "mobile.sheet.sign_in.change_email_btn"
+        {
+            self.cancel_native_auth();
+        }
+        let (vp_w, vp_h) = self.last_viewport;
+        let handled = perform_a11y_action_with_layout(
+            &mut self.state,
+            node_id,
+            action,
+            now_ms,
+            vp_w,
+            vp_h,
+            self.last_safe_area,
+        );
+        #[cfg(not(target_family = "wasm"))]
+        let handled = self.detach_inactive_workspace(now_ms) && handled;
+        if handled
+            && node_id == "mobile.settings.row.account"
+            && self.state.active_sheet == MobileSheet::Account
+            && let Some(scope) = self.state.cloud.active_account.clone()
+        {
+            self.refresh_account_sessions_action(scope, cx);
+        }
+        if handled {
+            cx.notify();
+        }
+        handled
+    }
+}
