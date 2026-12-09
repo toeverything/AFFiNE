@@ -1150,3 +1150,123 @@ fn bench_ltr_fast_path_200_char_line() {
         }),
     );
 }
+
+#[test]
+fn bidi_run_stamping_matches_reference() {
+    for text in [
+        "",
+        "Hello 123!",
+        "123?!",
+        "纯中文",
+        "中 English 文",
+        "שלום 123 hello",
+        "مرحبا ١٢٣ world",
+        "abc \u{10800} def \u{1E900}",
+        "a\u{200E}\u{200F}b",
+        "a\u{202A}שלום\u{202C}\u{202B}abc\u{202C}",
+        "a\u{202D}שלום\u{202C}\u{202E}abc\u{202C}",
+        "a\u{2066}abc\u{2069}\u{2067}שלום\u{2069}\u{2068}مرحبا\u{2069}",
+        "123\r\nשלום",
+        "１２３中\u{00AD}abc",
+    ] {
+        for base in [
+            BaseDirection::Ltr,
+            BaseDirection::AutoFirstStrong,
+            BaseDirection::Rtl,
+        ] {
+            let mut glyphs: Vec<_> = text
+                .char_indices()
+                .enumerate()
+                .map(|(i, (index, ch))| ShapedGlyph {
+                    id: GlyphId(ch as u32),
+                    position: point(px(i as f32), px(-(i as f32))),
+                    index,
+                    is_emoji: i % 2 == 0,
+                })
+                .collect();
+            let tail = glyphs.split_off(glyphs.len() / 2);
+            let sentinel = ShapedRun {
+                font_id: FontId(1),
+                ..run(7, vec![glyph(text.len() + 1, 50.0)])
+            };
+            let mut layout = layout_from(
+                text.len(),
+                50.0,
+                BaseDirection::AutoFirstStrong,
+                vec![run(5, glyphs), run(9, vec![]), run(3, tail), sentinel],
+            );
+
+            let mut expected = layout.clone();
+            expected.base_direction = base;
+            if !text.is_empty() {
+                let bidi = unicode_bidi::BidiInfo::new(text, base.to_bidi_level());
+                let mut runs: Vec<ShapedRun> = Vec::new();
+                for input in expected.runs {
+                    for glyph in input.glyphs {
+                        let level = bidi.levels.get(glyph.index).map_or(0, |l| l.number());
+                        let same_run = runs.last_mut().filter(|last| {
+                            last.font_id == input.font_id && last.bidi_level == level
+                        });
+                        if let Some(last) = same_run {
+                            last.glyphs.push(glyph);
+                        } else {
+                            runs.push(ShapedRun {
+                                font_id: input.font_id,
+                                bidi_level: level,
+                                glyphs: vec![glyph],
+                            });
+                        }
+                    }
+                }
+                expected.runs = runs;
+            }
+
+            layout.apply_bidi_levels(text, base);
+            let context = format!("{text:?} {base:?}");
+            assert_eq!(layout.base_direction, expected.base_direction, "{context}");
+            assert_eq!(layout.len, expected.len, "{context}");
+            assert_pixels_bit_eq(layout.font_size, expected.font_size, &context);
+            assert_pixels_bit_eq(layout.width, expected.width, &context);
+            assert_pixels_bit_eq(layout.ascent, expected.ascent, &context);
+            assert_pixels_bit_eq(layout.descent, expected.descent, &context);
+            assert_eq!(layout.runs.len(), expected.runs.len(), "{context}");
+            for (actual, expected) in layout.runs.iter().zip(&expected.runs) {
+                assert_eq!(actual.font_id, expected.font_id, "{context}");
+                assert_eq!(actual.bidi_level, expected.bidi_level, "{context}");
+                assert_eq!(actual.glyphs.len(), expected.glyphs.len(), "{context}");
+                for (actual, expected) in actual.glyphs.iter().zip(&expected.glyphs) {
+                    assert_eq!(actual.id, expected.id, "{context}");
+                    assert_eq!(actual.index, expected.index, "{context}");
+                    assert_eq!(actual.is_emoji, expected.is_emoji, "{context}");
+                    assert_pixels_bit_eq(actual.position.x, expected.position.x, &context);
+                    assert_pixels_bit_eq(actual.position.y, expected.position.y, &context);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ltr_bidi_run_stamping_merges_without_allocating_when_capacity_is_available() {
+    for text in ["a1!?bc", "中abc文", "全中文"] {
+        let indices: Vec<_> = text.char_indices().map(|(index, _)| index).collect();
+        let mut head = Vec::with_capacity(indices.len());
+        head.push(glyph(indices[0], 0.0));
+        let tail = indices[1..]
+            .iter()
+            .map(|&index| glyph(index, 5.0))
+            .collect();
+        let mut layout = layout_from(
+            text.len(),
+            10.0,
+            BaseDirection::Rtl,
+            vec![run(3, head), run(5, vec![]), run(7, tail)],
+        );
+        let ((), allocs) =
+            measure_allocs(|| layout.apply_bidi_levels(text, BaseDirection::AutoFirstStrong));
+        assert_eq!(allocs, 0, "{text:?}");
+        assert_eq!(layout.runs.len(), 1, "{text:?}");
+        assert_eq!(layout.runs[0].bidi_level, 0, "{text:?}");
+        assert!(layout.runs[0].glyphs.iter().map(|g| g.index).eq(indices));
+    }
+}

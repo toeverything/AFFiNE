@@ -62,6 +62,17 @@ pub struct BidiVisualRun {
     pub bidi_level: u8,
 }
 
+// These ranges have no right-to-left classes, Arabic numbers, or bidi controls.
+fn has_rtl_or_bidi_controls(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
+    text.chars().any(|c| {
+        let code = c as u32;
+        !(code < 0x0590 || (0x2E80..0xD800).contains(&code))
+    })
+}
+
 /// Returns a leading directional mark (`\u{200E}` LRM or `\u{200F}` RLM) when
 /// an explicit `base_direction` disagrees with the first strong directional
 /// character of `text`. Returns `None` for `AutoFirstStrong` or when the text
@@ -75,8 +86,12 @@ pub(crate) fn bidi_direction_override_mark(
         BaseDirection::Ltr => false,
         BaseDirection::Rtl => true,
     };
-    let (auto_dir, _) = resolve_paragraph_bidi_levels(text, BaseDirection::AutoFirstStrong);
-    if auto_dir.is_rtl() == want_rtl {
+    let auto_rtl = has_rtl_or_bidi_controls(text)
+        && unicode_bidi::BidiInfo::new(text, None)
+            .paragraphs
+            .first()
+            .is_some_and(|p| p.level.is_rtl());
+    if auto_rtl == want_rtl {
         None
     } else if want_rtl {
         Some('\u{200F}')
@@ -397,25 +412,42 @@ impl LineLayout {
         if text.is_empty() || self.runs.is_empty() {
             return;
         }
-        let (_, levels) = resolve_paragraph_bidi_levels(text, base_direction);
-        let mut split_runs = Vec::with_capacity(self.runs.len());
-        for run in self.runs.drain(..) {
-            for glyph in run.glyphs {
-                let level = levels.get(glyph.index).copied().unwrap_or(0);
-                if let Some(last) = split_runs.last_mut().filter(|last: &&mut ShapedRun| {
-                    last.font_id == run.font_id && last.bidi_level == level
-                }) {
-                    last.glyphs.push(glyph);
-                } else {
-                    split_runs.push(ShapedRun {
-                        font_id: run.font_id,
-                        glyphs: vec![glyph],
-                        bidi_level: level,
-                    });
+        if base_direction != BaseDirection::Rtl && !has_rtl_or_bidi_controls(text) {
+            for run in &mut self.runs {
+                run.bidi_level = 0;
+            }
+        } else {
+            let bidi = unicode_bidi::BidiInfo::new(text, base_direction.to_bidi_level());
+            let level_at =
+                |glyph: &ShapedGlyph| bidi.levels.get(glyph.index).map_or(0, |l| l.number());
+            if !self.runs.iter_mut().all(|run| {
+                run.bidi_level = run.glyphs.first().map_or(0, &level_at);
+                run.glyphs
+                    .iter()
+                    .skip(1)
+                    .all(|glyph| level_at(glyph) == run.bidi_level)
+            }) {
+                let mut split_runs = Vec::with_capacity(self.runs.len());
+                for run in self.runs.drain(..) {
+                    for glyphs in run.glyphs.chunk_by(|a, b| level_at(a) == level_at(b)) {
+                        split_runs.push(ShapedRun {
+                            font_id: run.font_id,
+                            bidi_level: glyphs.first().map_or(0, &level_at),
+                            glyphs: glyphs.to_vec(),
+                        });
+                    }
                 }
+                self.runs = split_runs;
             }
         }
-        self.runs = split_runs;
+        self.runs.retain(|run| !run.glyphs.is_empty());
+        self.runs.dedup_by(|next, prev| {
+            let merge = prev.font_id == next.font_id && prev.bidi_level == next.bidi_level;
+            if merge {
+                prev.glyphs.append(&mut next.glyphs);
+            }
+            merge
+        });
     }
 
     /// Add tracking once per shaped cluster, keeping mark glyphs with their base.
@@ -1988,6 +2020,45 @@ impl AsCacheKeyRef for CacheKeyRef<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bidi_override_mark_matches_paragraph_direction() {
+        for text in [
+            "",
+            "Hello 123!",
+            "123?!",
+            "纯中文",
+            "中 English 文",
+            "שלום 123",
+            "مرحبا 123",
+            "\u{10800}abc",
+            "\u{1E900}abc",
+            "\u{200E}שלום",
+            "\u{200F}abc",
+            "\u{202A}שלום\u{202C}",
+            "\u{202B}abc\u{202C}",
+            "\u{202D}שלום\u{202C}",
+            "\u{202E}abc\u{202C}",
+            "\u{2066}abc\u{2069}שלום",
+            "\u{2067}שלום\u{2069}abc",
+            "\u{2068}שלום\u{2069}abc",
+            "\nשלום",
+        ] {
+            let bidi = unicode_bidi::BidiInfo::new(text, None);
+            let rtl = bidi.paragraphs.first().is_some_and(|p| p.level.is_rtl());
+            for (base, expected) in [
+                (BaseDirection::Ltr, rtl.then_some('\u{200E}')),
+                (BaseDirection::Rtl, (!rtl).then_some('\u{200F}')),
+                (BaseDirection::AutoFirstStrong, None),
+            ] {
+                assert_eq!(
+                    bidi_direction_override_mark(text, base),
+                    expected,
+                    "{text:?} {base:?}"
+                );
+            }
+        }
+    }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
